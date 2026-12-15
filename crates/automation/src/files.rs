@@ -63,7 +63,12 @@ pub fn open_with_options(path: &Path, opts: &photocraft_io::ImportOptions) -> Re
 
 /// Previews for a `.pcraft` bundle.
 pub fn previews(doc: &Document) -> SaveOptions {
-    SaveOptions { thumbnail: Some(photocraft_compose::thumbnail(doc, 256)), composite: Some(photocraft_compose::thumbnail(doc, 1024)), ..Default::default() }
+    SaveOptions {
+        thumbnail: Some(photocraft_compose::thumbnail(doc, 256)),
+        composite: Some(photocraft_compose::thumbnail(doc, 1024)),
+        preview_icc: Some(std::sync::Arc::new(photocraft_io::pcraft_full_composite_icc(doc))),
+        ..Default::default()
+    }
 }
 
 /// [`previews`], plus the full-size composite when `opts` asks for it and it can be rendered
@@ -71,6 +76,9 @@ pub fn previews(doc: &Document) -> SaveOptions {
 /// read while they were rendered: the previews may then hold placeholder pixels, and the
 /// bundle's own scratch checks only cover reads made after it starts.
 fn native_options(doc: &Document, opts: &ExportOptions) -> Result<SaveOptions, AutomationError> {
+    if opts.strip_exif {
+        return Err(photocraft_io::IoError::Unsupported("EXIF removal requires a flat raster output format".into()).into());
+    }
     doc.scratch_health().map_err(AutomationError::Io)?;
     let generation = photocraft_raster::spill::read_error_generation();
     let mut out = previews(doc);

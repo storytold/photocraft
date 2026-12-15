@@ -37,8 +37,14 @@ fn at_index(doc: &Document, index: u64) -> Result<Entry> {
 
 /// Resolve one typed selector; a group-end index succeeds without selecting a layer.
 pub(crate) fn recorded_layer(s: &Session, selector: &Value) -> Result<Option<LayerId>> {
-    let fields = selector.as_object().filter(|fields| fields.len() == 1).ok_or_else(|| bad("layer reference needs one index or ordinal"))?;
+    let fields = selector.as_object().filter(|fields| fields.len() == 1).ok_or_else(|| bad("layer reference needs one index, ordinal or psdId"))?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
+    // A recorded layer id: the id the layer has in the PSD file, unknown in other documents.
+    if let Some(id) = fields.get("psdId") {
+        let id = id.as_u64().and_then(|id| u32::try_from(id).ok()).ok_or_else(|| bad("psdId must be a layer id from 0 to 4294967295"))?;
+        let layers = st.doc.walk();
+        return layers.iter().find(|(_, _, l)| l.psd_id == Some(id)).map(|(_, _, l)| Some(l.id)).ok_or_else(|| bad(format!("no layer with PSD layer id {id}")));
+    }
     if let Some(index) = fields.get("index") {
         let index = index.as_u64().ok_or_else(|| bad("layer index must be a non-negative integer"))?;
         return Ok(match at_index(&st.doc, index)? {

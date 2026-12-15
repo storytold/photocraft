@@ -101,6 +101,74 @@ fn tip_decoder_rejects_garbage() {
 }
 
 #[test]
+fn duplicate_names_keep_their_factory_entry_and_panel_order_after_restart() {
+    let dir = TempDir::new("duplicate-order");
+    let (mut s, _) = session(&dir);
+    let name = s.tools.presets[0].name.clone();
+    let library = Arc::make_mut(&mut *s.tools.presets);
+    library.push(sampled("Marker", "G1", tip8(2, 2, 1)));
+    library.push(sampled(&name, "G2", tip8(2, 2, 2)));
+    library.push(sampled(&name, "G1", tip8(2, 2, 3)));
+    library.push(sampled(&name, "G2", tip8(2, 2, 4)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let (reopened, warnings) = session(&dir);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(reopened.tools.presets.as_slice(), s.tools.presets.as_slice());
+}
+
+#[test]
+fn oversize_panel_order_preserves_the_previous_library() {
+    let mem = MemBackend::default();
+    let mut s = crate::session();
+    s.attach_preset_store(open(Box::new(mem.clone())));
+    Arc::make_mut(&mut *s.tools.presets).push(sampled("Original", "G", tip8(2, 2, 1)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let files_before = mem.list().unwrap();
+    let oversized = "D".repeat(MAX_INDEX_BYTES as usize / 2);
+    Arc::make_mut(&mut *s.tools.presets).extend(["G", "Other"].map(|group| sampled(&oversized, group, tip8(2, 2, 2))));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(!s.preset_store_mut().unwrap().take_warnings().is_empty());
+    assert_eq!(mem.list().unwrap(), files_before);
+    assert_eq!(open(Box::new(mem)).presets.len(), 1);
+}
+
+#[test]
+fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
+    let mem = MemBackend::default();
+    let (first, second, third) = ("one", "two", "three");
+    let mut saved = crate::session();
+    saved.attach_preset_store(open(Box::new(mem.clone())));
+    Arc::make_mut(&mut *saved.tools.presets).extend([first, second, third].map(|group| sampled("D", group, tip8(2, 2, 1))));
+    saved.brush_presets_changed();
+    saved.sync_preset_store();
+
+    let mut live = crate::session();
+    Arc::make_mut(&mut *live.tools.presets).push(sampled("D", "", tip8(2, 2, 2)));
+    Arc::make_mut(&mut *live.tools.presets).push(sampled("D", first, tip8(2, 2, 3)));
+    live.tools.current_preset = Some("D".into());
+    live.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(live.tools.remembered_preset_entry(), Some((Some(String::new()), 0)));
+    let groups: Vec<_> = live.tools.presets.iter().filter(|p| p.name == "D").map(|p| p.group.as_str()).collect();
+    assert_eq!(groups, [first, second, third, "", first]);
+
+    mem.remove(&group_file_name(first)).unwrap();
+    for group in [second, first] {
+        let mut restored = crate::session();
+        restored.tools.current_preset = Some("D".into());
+        restored.tools.pending_preset_entry = Some((Some(group.into()), 0));
+        restored.attach_preset_store(open(Box::new(mem.clone())));
+        if group == second {
+            assert_eq!(restored.tools.remembered_preset_entry(), Some((Some(second.into()), 0)));
+        } else {
+            assert!(restored.tools.current_preset.is_none());
+        }
+    }
+}
+
+#[test]
 fn group_with_sampled_8_and_16_bit_tips_round_trips() {
     let dir = TempDir::new("roundtrip");
     let (mut s, w) = session(&dir);
@@ -158,6 +226,84 @@ fn startup_with_many_groups_loads_them_all() {
         v
     });
     assert_eq!(groups, (0..25).map(|g| format!("Group {g}")).collect::<Vec<_>>(), "group order survives");
+}
+
+/// Make every group file in `dir` look written before the built-in groups were renamed (#17654).
+fn as_written_before_the_rename(dir: &TempDir) {
+    for f in dir.files().into_iter().filter(|f| f.ends_with(".pcbrushes")) {
+        let path = dir.0.join(&f);
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("currentNames");
+        std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+    }
+}
+
+fn groups(s: &Session) -> Vec<(String, String)> {
+    user(s).into_iter().map(|p| (p.name, p.group)).collect()
+}
+
+#[test]
+fn presets_saved_in_an_old_built_in_group_name_load_into_the_renamed_group() {
+    // #17654: "General" became "General Brushes"; an edited built-in or a user preset saved in the
+    // old name must not show up as a second group beside the renamed one.
+    let dir = TempDir::new("renamed-group");
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([sampled("Hard Round", "General", tip8(16, 16, 1)), sampled("Mine", "Dry Media", tip8(20, 16, 2))]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    as_written_before_the_rename(&dir);
+    assert!(dir.files().contains(&group_file_name("General")));
+
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(groups(&t), [("Hard Round".to_string(), "General Brushes".to_string()), ("Mine".to_string(), "Dry Media Brushes".to_string())]);
+    assert!(t.tools.presets.iter().all(|p| p.group != "General" && p.group != "Dry Media"), "no group keeps an old name");
+    // Attaching synced: the groups are saved under the new names and the old files are gone.
+    let files = dir.files();
+    assert!(files.contains(&group_file_name("General Brushes")) && !files.contains(&group_file_name("General")), "{files:?}");
+    let (u, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(groups(&u), groups(&t), "the renamed groups survive another restart");
+}
+
+#[test]
+fn an_old_group_file_and_its_tips_stay_until_the_renamed_group_is_saved() {
+    let dir = TempDir::new("renamed-group-unsaved");
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Mine", "General", tip8(24, 16, 3)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    as_written_before_the_rename(&dir);
+    let before = dir.files();
+    // A directory where the renamed group's file goes: writing it fails.
+    let blocker = dir.0.join(group_file_name("General Brushes"));
+    std::fs::create_dir_all(&blocker).unwrap();
+
+    let (_, w) = session(&dir);
+    assert!(w.iter().any(|w| w.contains("General Brushes")), "the failed save is reported: {w:?}");
+    let after = dir.files();
+    assert!(before.iter().all(|f| after.contains(f)), "the old file and its tips stay: {before:?} -> {after:?}");
+
+    std::fs::remove_dir(&blocker).unwrap();
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(groups(&t), [("Mine".to_string(), "General Brushes".to_string())], "the preset is intact");
+    let files = dir.files();
+    assert!(files.contains(&group_file_name("General Brushes")) && !files.contains(&group_file_name("General")), "the retry moves it: {files:?}");
+}
+
+#[test]
+fn a_user_group_named_like_an_old_built_in_group_keeps_its_name() {
+    // The built-ins no longer use "General", so a user may name a group that; only files written
+    // before the rename are moved (#17654).
+    let dir = TempDir::new("user-general");
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Mine", "General", tip8(16, 20, 4)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(groups(&t), [("Mine".to_string(), "General".to_string())]);
 }
 
 #[test]
@@ -409,6 +555,25 @@ fn folders_moved_into_other_folders_persist() {
     assert_eq!(folder(&t, "Kit Nib"), "Kit:Inks/Fine");
 }
 
+/// #10585: the remembered folder state of a set the loaded library doesn't have is dropped at attach; the sets of
+/// the stored actions and the session's own sets keep theirs.
+#[test]
+fn action_folder_preferences_of_missing_sets_are_dropped_at_attach() {
+    let mem = MemBackend::default();
+    let file = r#"{"version":1,"actions":[{"name":"Sharpen","steps":[],"set":"Kept.Set"}]}"#;
+    mem.files.lock().unwrap().insert(ACTIONS_FILE.into(), file.as_bytes().to_vec());
+    let mut s = crate::session();
+    s.edit_prefs(|prefs| {
+        for name in ["Kept.Set", "Empty.Set", "Gone.Set"] {
+            prefs.collapsed_action_sets.insert(name.into(), true);
+        }
+    });
+    s.execute("actions.newSet", json!({"name": "Empty.Set"})).unwrap();
+    s.attach_preset_store(open(Box::new(mem)));
+    let kept: Vec<&str> = s.prefs().collapsed_action_sets.keys().map(String::as_str).collect();
+    assert_eq!(kept, ["Empty.Set", "Kept.Set"]);
+}
+
 #[test]
 fn an_actions_file_that_failed_to_load_is_not_overwritten() {
     // e.g. written by a newer PhotoCraft: skipped on load, so recording an action must not replace it.
@@ -416,7 +581,11 @@ fn an_actions_file_that_failed_to_load_is_not_overwritten() {
     let newer = br#"{"version":2,"actions":[{"name":"Keep","steps":[]}]}"#.to_vec();
     mem.files.lock().unwrap().insert(ACTIONS_FILE.into(), newer.clone());
     let mut s = crate::session();
+    s.edit_prefs(|prefs| {
+        prefs.collapsed_action_sets.insert("Unread.Set".into(), true);
+    });
     s.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(s.prefs().collapsed_action_sets.get("Unread.Set"), Some(&true));
     s.execute("actions.record", json!({"name": "New"})).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
     s.sync_preset_store();
@@ -450,6 +619,178 @@ fn stored_action_ids_move_to_names_on_load() {
     assert!(!s.prefs().shortcuts.keys().any(|key| key.starts_with("actions.playById:")));
     let saved = String::from_utf8(mem.files.lock().unwrap()[ACTIONS_FILE].clone()).unwrap();
     assert!(!saved.contains(id), "{saved}");
+}
+
+#[test]
+fn startup_attachment_keeps_numeric_calls_in_their_source_list() {
+    use crate::actions_cmds::{Action, ActionStep};
+
+    let mem = MemBackend::default();
+    let store = json!({"version": 1, "actions": [
+        {"name": "Target", "steps": [["layer.new.layer", {"name": "From saved target"}]]},
+        {"name": "Clash", "steps": []},
+        {"name": "Caller", "steps": [["actions.play", {"action": 0}]]},
+        {"name": "Other", "steps": [
+            ["actions.play", {"action": 1}],
+            ["file.automate.batch", {"action": 0}],
+            ["file.automate.createDroplet", {"action": 0}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 0}]]}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 0}]], "calledActions": []}],
+            ["actions.play", {"action": 4}]
+        ]}
+    ]});
+    mem.write(ACTIONS_FILE, &serde_json::to_vec(&store).unwrap()).unwrap();
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action::new("Clash", Vec::new())).unwrap();
+    let early = vec![ActionStep::new("actions.play", json!({"action": 0})), ActionStep::new("actions.play", json!({"action": 2}))];
+    s.actions_mut().list.push(Action::new("Early", early)).unwrap();
+    assert!(s.attach_preset_store(open(Box::new(mem.clone()))).is_empty());
+
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Caller"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.active().unwrap().doc.layers.last().unwrap().name, "From saved target");
+
+    let mut reopened = crate::session();
+    assert!(reopened.attach_preset_store(open(Box::new(mem))).is_empty());
+    let effective_steps = |name| {
+        let action = reopened.actions().list.actions().iter().find(|action| action.name == name).unwrap();
+        action
+            .steps
+            .iter()
+            .map(|step| (&step.command, crate::actions_cmds::playback_params(&reopened, &step.command, &step.params).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(json!(effective_steps("Early")), json!([["actions.play", {"action": 0}], ["actions.play", {"action": -1}]]));
+    assert_eq!(
+        json!(effective_steps("Other")),
+        json!([
+            ["actions.play", {"action": -1}],
+            ["file.automate.batch", {"action": 2}],
+            ["file.automate.createDroplet", {"action": 2}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 2}]]}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 0}]], "calledActions": []}],
+            ["actions.play", {"action": -1}]
+        ])
+    );
+
+    let scoped_batch = json!({
+        "source": "open",
+        "action": "Caller",
+        "calledActions": [{"name": "Embedded", "steps": [["layer.new.layer", {"name": "From embedded target"}]]}],
+    });
+    for session in [&mut s, &mut reopened] {
+        if session.active().is_none() {
+            session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+        }
+        let played = session.execute("file.automate.batch", scoped_batch.clone()).unwrap();
+        assert_eq!(played["errors"], json!([]), "{played}");
+        assert_eq!(session.active().unwrap().doc.layers.last().unwrap().name, "From embedded target");
+    }
+
+    let mut steps = [("file.automate.batch".into(), scoped_batch)];
+    let captured = crate::actions_cmds::called_actions(reopened.actions().list.actions(), &mut steps);
+    let mut droplet_session = crate::session();
+    droplet_session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    droplet_session.actions_mut().list = ActionList::from_file(ActionsFile::new(captured, Vec::new()));
+    let [(command, params)] = steps;
+    let played = droplet_session.execute(&command, params).unwrap();
+    assert_eq!(played["errors"], json!([]), "{played}");
+    assert_eq!(droplet_session.active().unwrap().doc.layers.last().unwrap().name, "From embedded target");
+}
+
+#[test]
+fn duplicating_startup_rows_keeps_live_and_embedded_action_targets() {
+    use crate::actions_cmds::Action;
+
+    for duplicate in [json!({"action": "Early A"}), json!({"set": "Startup"})] {
+        let mem = MemBackend::default();
+        let stored = json!({"version": 1, "actions": [
+            {"name": "Saved Target", "steps": [["layer.new.layer", {"name": "Live target"}]]},
+            {"name": "Caller", "steps": [["actions.play", {"action": 0}]]},
+        ]});
+        mem.write(ACTIONS_FILE, &serde_json::to_vec(&stored).unwrap()).unwrap();
+        let mut s = crate::session();
+        for name in ["Early A", "Early B"] {
+            let mut action = Action::new(name, Vec::new());
+            action.set = Some("Startup".into());
+            s.actions_mut().list.push(action).unwrap();
+        }
+        assert!(s.attach_preset_store(open(Box::new(mem.clone()))).is_empty());
+
+        let duplicate_row = s.execute("actions.duplicate", duplicate.clone()).unwrap()["index"].as_u64().unwrap() as usize;
+        let target_row = s.actions().list.actions().iter().position(|action| action.name == "Saved Target").unwrap();
+        assert!(duplicate_row < target_row && target_row > 2, "the live target shifted after {duplicate}");
+        s.sync_preset_store();
+
+        let mut reopened = crate::session();
+        assert!(reopened.attach_preset_store(open(Box::new(mem))).is_empty());
+        for session in [&mut s, &mut reopened] {
+            session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+            let played = session.execute("actions.play", json!({"action": "Caller"})).unwrap();
+            assert!(played.get("failed").is_none(), "{duplicate}: {played}");
+            assert_eq!(session.active().unwrap().doc.layers.last().unwrap().name, "Live target");
+
+            let run = session
+                .execute(
+                    "file.automate.batch",
+                    json!({
+                "source": "open",
+                "action": "Caller",
+                "calledActions": [{"name": "Embedded", "steps": [["layer.new.layer", {"name": "Embedded target"}]]}],
+            } ),
+                )
+                .unwrap();
+            assert_eq!(run["errors"], json!([]), "{duplicate}: {run}");
+            assert_eq!(session.active().unwrap().doc.layers.last().unwrap().name, "Embedded target");
+        }
+    }
+}
+
+#[test]
+fn explicitly_edited_steps_keep_their_choice_when_returned_to_a_relocated_index() {
+    use crate::actions_cmds::{Action, restore_embedded_indices};
+
+    let mem = MemBackend::default();
+    let stored = json!({"version": 1, "actions": [
+        {"name": "First", "steps": []},
+        {"name": "Second", "steps": []},
+        {"name": "Caller", "steps": [
+            ["file.automate.batch", {"source": "open", "action": 1}],
+            ["actions.play", {"action": 1}],
+        ]},
+    ]});
+    mem.write(ACTIONS_FILE, &serde_json::to_vec(&stored).unwrap()).unwrap();
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action::new("Early", Vec::new())).unwrap();
+    assert!(s.attach_preset_store(open(Box::new(mem.clone()))).is_empty());
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+
+    let mut before_edit: Vec<_> = s.actions().list.actions()[3].steps.iter().map(|step| (step.command.clone(), step.params.clone())).collect();
+    assert!(before_edit.iter().all(|(_, p)| p["action"] == 2));
+    let old_settings = before_edit.clone();
+    restore_embedded_indices(&mut before_edit);
+    assert!(before_edit.iter().all(|(_, p)| p["action"] == 1));
+    let get = s.execute("actions.get", json!({"action": "Caller"})).unwrap();
+    assert_eq!(get["steps"], json!([["file.automate.batch", {"source": "open", "action": 2}], ["actions.play", {"action": 2}]]));
+
+    for index in [1, 2] {
+        let mut batch = old_settings[0].1.clone();
+        batch["action"] = json!(index);
+        let edited = s.execute("actions.recordAgain", json!({"action": "Caller", "step": 0, "params": batch})).unwrap();
+        assert_eq!(edited["result"]["errors"], json!([]), "{edited}");
+        let mut play = old_settings[1].1.clone();
+        play["action"] = json!(index);
+        s.execute("actions.delete", json!({"action": "Caller", "step": 1})).unwrap();
+        s.execute("actions.insert", json!({"action": "Caller", "id": "actions.play", "params": play})).unwrap();
+    }
+    s.sync_preset_store();
+
+    let mut reopened = crate::session();
+    assert!(reopened.attach_preset_store(open(Box::new(mem))).is_empty());
+    let mut changed: Vec<_> = reopened.actions().list.actions()[3].steps.iter().map(|step| (step.command.clone(), step.params.clone())).collect();
+    restore_embedded_indices(&mut changed);
+    assert!(changed.iter().all(|(_, p)| p["action"] == 2), "the explicit selection survives: {changed:?}");
 }
 
 /// A large pattern opens as a small preview (texture libraries run to gigabytes) and is read at
@@ -577,6 +918,122 @@ fn patterns_survive_a_restart() {
     let toner = older.patterns.items.iter().find(|p| p.name == "Toner").cloned().unwrap();
     assert_eq!(toner.source_mode, None, "an older index records no source");
     assert_eq!((toner.width, toner.height), (8, 6), "its pixels and size still load");
+}
+
+/// The colour table of the Indexed document a pattern was defined from (#16726) survives a
+/// restart, and an index written before that member loads the pattern with no table.
+#[test]
+fn an_indexed_patterns_colour_table_survives_a_restart() {
+    let dir = TempDir::new("pattern-table");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    define_pattern(&mut s, "Ink", "#c02040", 8);
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    s.execute("edit.definePattern", json!({"name": "Indexed ink", "rect": [0, 0, 4, 4]})).unwrap();
+    let table = s.active().unwrap().doc.color_table.clone();
+    assert!(table.is_some());
+
+    let (t, _) = session(&dir);
+    let ink = t.patterns.items.iter().find(|p| p.name == "Indexed ink").unwrap();
+    assert_eq!(ink.source_mode, Some(photocraft_color::ColorMode::Indexed));
+    assert_eq!(ink.source_table, table, "the table comes back with the pattern");
+    let rgb = t.patterns.items.iter().find(|p| p.name == "Ink").unwrap();
+    assert_eq!(rgb.source_table, None, "an RGB source has no table");
+
+    let index = dir.0.join(PATTERNS_FILE);
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    let mut removed = 0;
+    for entry in manifest["patterns"].as_array_mut().unwrap() {
+        removed += usize::from(entry.as_object_mut().unwrap().remove("source_table").is_some());
+    }
+    assert_eq!(removed, 1, "the writer names the member only where there is a table");
+    std::fs::write(&index, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+    let (older, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let ink = older.patterns.items.iter().find(|p| p.name == "Indexed ink").unwrap();
+    assert_eq!((ink.source_mode, ink.source_table.clone()), (Some(photocraft_color::ColorMode::Indexed), None), "an older index records no table");
+}
+
+/// A small pattern defined from an Indexed document with a full 256-colour table unique to `n`.
+fn indexed_pattern(name: String, n: u32) -> photocraft_doc::Pattern {
+    let fmt = photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, true);
+    let mut surface = photocraft_raster::Surface::new(fmt);
+    surface.write_region(photocraft_geom::Rect::new(0, 0, 2, 2), &[(n % 251) as f32 / 250.0; 16]);
+    let mut p = photocraft_doc::Pattern::new(name, surface, 2, 2);
+    p.source_mode = Some(photocraft_color::ColorMode::Indexed);
+    let colors = (0..256u32).map(|i| [(i ^ n) as u8, (n >> 8) as u8, (i + n) as u8]).collect();
+    p.source_table = Some(photocraft_doc::ColorTable { colors, transparent: Some((n % 256) as u8) });
+    p
+}
+
+/// #18716 review: a thousand Indexed patterns, each with its own 256-colour table, are saved
+/// and all come back after a restart (the tables no longer push `patterns.json` over its limit).
+#[test]
+fn a_thousand_indexed_patterns_with_full_tables_survive_a_restart() {
+    let mem = MemBackend::default();
+    let mut library = crate::pattern_cmds::PatternLibrary::default();
+    let added: Vec<photocraft_doc::Pattern> = (0..1000).map(|n| indexed_pattern(format!("Indexed {n}"), n)).collect();
+    library.items.extend(added.iter().cloned());
+    let mut files = patterns::PatternFiles::default();
+    let mut warnings = Vec::new();
+    patterns::sync(&mem, &mut files, &library, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (loaded, _) = patterns::load(&mem, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(loaded.len(), added.len(), "every pattern is in the saved index");
+    for (l, p) in loaded.iter().zip(&added) {
+        assert_eq!((&l.pattern.id, &l.pattern.source_mode, &l.pattern.source_table), (&p.id, &p.source_mode, &p.source_table));
+    }
+}
+
+/// #18716 review: a full library ([`patterns::MAX_PATTERNS`] Indexed patterns with 256-colour
+/// tables and 64-character names) fits the index byte limit.
+#[test]
+fn a_full_library_of_indexed_patterns_fits_the_index_limit() {
+    let entries: Vec<patterns::Entry> = (0..patterns::MAX_PATTERNS as u32)
+        .map(|n| {
+            let p = indexed_pattern(format!("{n:0>64}"), n);
+            patterns::Entry {
+                file: format!("pattern-{}.pat", p.id),
+                id: p.id,
+                name: p.name,
+                width: 30_000,
+                height: 30_000,
+                source_mode: p.source_mode,
+                source_table: p.source_table,
+            }
+        })
+        .collect();
+    let bytes = serde_json::to_vec_pretty(&json!({"version": 1, "patterns": entries})).unwrap();
+    assert!(bytes.len() as u64 <= patterns::MAX_PATTERN_INDEX_BYTES, "{} bytes", bytes.len());
+}
+
+/// #18716 review: when the index would be over its byte limit, nothing is written: no pattern
+/// file is left on disk that the index doesn't name.
+#[test]
+fn an_index_over_the_byte_limit_writes_no_pattern_files() {
+    let mem = MemBackend::default();
+    let mut library = crate::pattern_cmds::PatternLibrary::default();
+    // `.pat` names stop at 65,535 UTF-16 units, so it takes several long names.
+    let n = patterns::MAX_PATTERN_INDEX_BYTES as u32 / 60_000 + 1;
+    library.items.extend((0..n).map(|i| indexed_pattern(format!("{i:x<60000}"), i)));
+    let mut files = patterns::PatternFiles::default();
+    let mut warnings = Vec::new();
+    patterns::sync(&mem, &mut files, &library, &mut warnings);
+    assert_eq!(warnings, ["patterns: index byte limit exceeded"]);
+    assert!(mem.files.lock().unwrap().is_empty(), "no asset written without its index entry");
+}
+
+/// A stored source table that isn't whole six-digit hex colours (at most 256) is an error, not
+/// a panic or a wrong table.
+#[test]
+fn a_malformed_stored_colour_table_is_refused() {
+    let entry = |colors: &str| json!({"id": "a", "name": "a", "file": "pattern-a.pat", "source_table": {"colors": colors}});
+    let ok: patterns::Entry = serde_json::from_value(entry("C02040ffffff")).unwrap();
+    assert_eq!(ok.source_table.unwrap().colors, [[0xc0, 0x20, 0x40], [0xff, 0xff, 0xff]]);
+    for bad in ["c0204", "zz2040", "+12040", "c0204é", "ééé", &"000000".repeat(257)] {
+        assert!(serde_json::from_value::<patterns::Entry>(entry(bad)).is_err(), "{bad}");
+    }
 }
 
 fn define_pattern(s: &mut Session, name: &str, color: &str, width: u32) {

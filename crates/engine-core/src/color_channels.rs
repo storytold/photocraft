@@ -1,6 +1,8 @@
 //! Selected native colour components, shared by commands and live painting.
 use std::collections::BTreeSet;
 
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::LayerContent;
 use photocraft_raster::Surface;
 use serde_json::Value;
 
@@ -44,9 +46,22 @@ pub fn target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
     if p.get("target").is_some() { explicit(p, count) } else { Ok(selected(s)) }
 }
 
+/// The colour target of a Brush or Pencil stroke. In an 8-bit Multichannel document whose image is only
+/// its inks, the components are the inks (the document's pixel format is an RGB stand-in with three
+/// components, whatever the ink count), so an index is checked against the ink count; elsewhere it is
+/// [`target`].
+pub fn stroke_target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
+    let Some(st) = s.active() else { return target(s, p) };
+    if !(st.doc.mode == ColorMode::Multichannel && st.doc.depth == SampleType::U8 && st.doc.is_multichannel_inks_only()) {
+        return target(s, p);
+    }
+    let count = crate::multichannel_cmds::ink_names(&st.doc).len();
+    if p.get("target").is_some() { explicit(p, count) } else { Ok(st.channel_view.color_selection(count)) }
+}
+
 /// Protect unsupported operations before either the UI or automation can edit a whole layer.
 pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
-    let colors = match target(s, p) {
+    let colors = match if matches!(id, "paint.stroke" | "paint.pencil") { stroke_target(s, p) } else { target(s, p) } {
         Ok(Some(c)) => c,
         Ok(None) => return None,
         Err(e) => return Some(e.to_string()),
@@ -57,9 +72,16 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
             return Some("Select an existing pixel layer before rendering into colour channels".into());
         }
         if let Some(layer) = layer
-            && !matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
+            && !matches!(layer.content, LayerContent::Raster(_))
         {
-            return Some("Rasterize the layer before editing colour channels".into());
+            // These Background Eraser targets have command-specific refusals after the
+            // hidden-layer check, matching the canvas alerts.
+            let eraser_target_refusal = id == "paint.backgroundEraser"
+                && matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Group(_))
+                && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth != SampleType::F32);
+            if !eraser_target_refusal {
+                return Some("Rasterize the layer before editing colour channels".into());
+            }
         }
     }
     if id == "image.adjustments.hdrToning" {

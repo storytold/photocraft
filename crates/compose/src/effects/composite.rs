@@ -1,9 +1,11 @@
 use super::bevel::{BevelPaint, TextureCtx, bevel_geom, bevel_maps, satin_map};
 use super::distance::{INSIDE_EPS, Metric, dist_outside_by, local_coverage, stroke_inside_distance, stroke_outside_exact};
-use super::paint::{dissolves_in, glow_map, paint_color, paint_fx, paint_glow, paint_pattern, rgb, shadow_map};
+use super::paint::{
+    dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_gradient_overlay, paint_pattern, rgb, shadow_map, shape_burst_t,
+};
 use super::{
-    Bevel, BevelStyle, BlendMode, Buffer, Effect, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
-    PreparedPatterns, Rect, StrokePosition, psblend,
+    Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Glow, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern,
+    Placement, PreparedPatterns, Rect, StrokePosition, psblend,
 };
 use crate::{BufferAlloc, InfallibleBufferAlloc};
 
@@ -16,6 +18,15 @@ pub fn build_maps(layer: &Layer, shape: Vec<f32>, rect: Rect, light: &GlobalLigh
 /// How many region-sized arrays [`build_maps_prepared`] builds for `layer` (what
 /// [`FxMaps::bytes`] counts): the shape, each effect's maps, and a stroke's distance fields. Kept
 /// next to the builder so the effect cache's estimate (#8330) follows it.
+/// Whether an outside stroke fills beneath the edge pixels of `layer`'s estimated outline: an
+/// unfilled shape with a hard edge. On a feathered or less dense one the estimate would take every
+/// pixel of the soft ramp for an edge; so would it on one under an enabled layer or vector mask,
+/// whose feather, density or soft painting makes a ramp in the effect shape too.
+pub fn estimates_edge(layer: &Layer) -> bool {
+    let masked = layer.mask.as_ref().is_some_and(|m| m.enabled) || layer.vector_mask.as_ref().is_some_and(|v| v.enabled);
+    !masked && matches!(&layer.content, photocraft_doc::LayerContent::Shape(sh) if sh.fill.is_none() && !sh.has_soft_mask())
+}
+
 pub(crate) fn map_count(layer: &Layer) -> usize {
     let items: Vec<&Effect> = layer.effects.items.iter().filter(|e| e.enabled()).collect();
     let per: usize = items
@@ -31,8 +42,10 @@ pub(crate) fn map_count(layer: &Layer) -> usize {
     let has_stroke = items.iter().any(|e| matches!(e, Effect::Stroke(_)));
     let outside = usize::from(out_widths.iter().any(|&w| !stroke_outside_exact(w))) + usize::from(out_widths.iter().any(|&w| stroke_outside_exact(w)));
     let stroke = if has_stroke { 1 + outside } else { 0 };
-    let vector_outline =
-        if has_stroke && matches!(layer.content, photocraft_doc::LayerContent::Shape(_)) && crate::effect_outline(layer).is_none() { outside } else { 0 };
+    // A shape without a filled outline: its vector distance fields and, when unfilled, its
+    // estimated edge coverage. Only an outside stroke reads them.
+    let needs_vector_outline = outside > 0 && matches!(layer.content, photocraft_doc::LayerContent::Shape(_)) && crate::effect_outline(layer).is_none();
+    let vector_outline = if needs_vector_outline { outside + usize::from(estimates_edge(layer)) } else { 0 };
     1 + per + stroke + vector_outline
 }
 
@@ -120,12 +133,18 @@ pub(crate) fn build_maps_prepared(
     // Without an outline (unfilled shapes), estimate the vector outline from local coverage; it
     // picks the chamfer or the exact transform the same way.
     let outline = crate::effect_outline(layer).is_some();
-    let (vdout, vdout_exact) = if has_stroke && vector_shape && !outline {
+    let (vdout, vdout_exact, vcov) = if !out_widths.is_empty() && vector_shape && !outline {
         let lc = local_coverage(&shape);
-        (chamfer_out.then(|| dist_outside_by(&lc, Metric::Chamfer)), exact_out.then(|| dist_outside_by(&lc, Metric::Euclidean)))
+        (
+            chamfer_out.then(|| dist_outside_by(&lc, Metric::Chamfer)),
+            exact_out.then(|| dist_outside_by(&lc, Metric::Euclidean)),
+            estimates_edge(layer).then_some(lc.v),
+        )
     } else {
-        (None, None)
+        (None, None, None)
     };
+    let gradient_shape =
+        items.iter().any(|e| matches!(e, Effect::Stroke(st) if matches!(st.paint, FxPaint::Gradient(_)))).then(|| super::GradientShape::new(&shape, rect));
     let mut frames: Vec<(u32, Rect)> = Vec::new();
     for e in &items {
         if let Effect::Stroke(st) = e
@@ -133,11 +152,14 @@ pub(crate) fn build_maps_prepared(
         {
             let out_w = stroke_widths(st).1;
             if !frames.iter().any(|f| f.0 == out_w.to_bits()) {
-                frames.push((out_w.to_bits(), stroke_frame(&shape, out_w, rect)));
+                frames.push((out_w.to_bits(), stroke_frame(gradient_shape.as_ref().map_or(Rect::EMPTY, |s| s.bounds), out_w, rect)));
             }
         }
     }
-    FxMaps { rect, shape, per, bevel_paint, din, dout, dout_exact, vdout, vdout_exact, outline, frames }
+    FxMaps {
+        rect,
+        arrays: std::sync::Arc::new(FxArrays { shape, per, bevel_paint, din, dout, dout_exact, vdout, vdout_exact, vcov, outline, frames, gradient_shape }),
+    }
 }
 
 /// Far outside any shape (distance fill for cropped distance fields).
@@ -159,8 +181,26 @@ fn knock_out_exterior(map: &mut Map, shape: &Map, fill_opacity: f32) {
 /// attenuated twice). In any other mode the layer blends with what's beneath it, shadow and all:
 /// an Exclusion or Difference layer would invert it, Multiply darken by it, Screen show it as
 /// grey. Photoshop keeps it out from under the shape, so here it's knocked out wholly.
+/// Below 100 % fill a normal-mode layer knocks it out wholly too, not in proportion to the
+/// see-through share: in Photoshop 2026 a 50 % fill layer with a knocked-out shadow is exactly
+/// as bright inside as with no shadow; knocking out half left a quarter of the shadow under it.
 pub fn shadow_see_through(layer: &Layer) -> f32 {
-    if matches!(layer.blend, BlendMode::Normal | BlendMode::Dissolve | BlendMode::PassThrough) { 1.0 - layer.fill_opacity.clamp(0.0, 1.0) } else { 1.0 }
+    if matches!(layer.blend, BlendMode::Normal | BlendMode::Dissolve | BlendMode::PassThrough) && layer.fill_opacity >= 1.0 { 0.0 } else { 1.0 }
+}
+
+/// Blend Interior Effects as Group with Fill below 100 %: the interior effects are combined with
+/// the layer's content first, and Fill applies to that combination (`paint_interior`). Shared by
+/// the CPU path and the GPU planner.
+pub fn groups_interior(layer: &Layer) -> bool {
+    layer.advanced.blend_interior && layer.fill_opacity < 1.0
+}
+
+/// A shape without a fill is its stroke: the interior effects (overlays, satin, inner glow and
+/// shadow) paint over its vector stroke, which otherwise stays above them (#16271). Not when the
+/// interior effects are grouped with the content: Fill scales that group, and the vector stroke
+/// keeps its own opacity, so it stays above. Shared by the CPU path and the GPU planner.
+pub fn stroke_under_interior(layer: &Layer) -> bool {
+    matches!(&layer.content, photocraft_doc::LayerContent::Shape(s) if s.fill.is_none()) && !groups_interior(layer)
 }
 
 /// Blend Interior Effects as Group off (Photoshop's default): the layer's mode applies to its
@@ -228,10 +268,22 @@ pub(super) fn blends_inside(layer: &Layer) -> bool {
 }
 
 /// Composites `content` (the layer's own pixels over `big`, alpha already
-/// masked, clipped layers applied) plus its effects into `backdrop`.
-pub fn composite_with_effects(layer: &Layer, content: &Buffer, backdrop: &mut Buffer, maps: &FxMaps, layer_bounds: Rect, patterns: &[Pattern]) {
+/// masked, clipped layers applied) plus its effects into `backdrop`. `quantum` is the document
+/// depth's [`crate::adjustment_quantum`], which a dithered Gradient Overlay is rounded to as in the
+/// committed render.
+pub fn composite_with_effects(
+    layer: &Layer,
+    content: &Buffer,
+    backdrop: &mut Buffer,
+    maps: &FxMaps,
+    layer_bounds: Rect,
+    patterns: &[Pattern],
+    quantum: Option<f32>,
+) {
     let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES);
-    composite_with_effects_prepared(layer, content, backdrop, maps, layer_bounds, &prepared, None);
+    // The same frames a document render uses ([`crate::effects_frames`]).
+    let frames = (layer_bounds, crate::gradient_overlay_frame_in(layer, layer_bounds));
+    composite_with_effects_prepared(layer, content, backdrop, maps, frames, &prepared, (None, quantum));
 }
 
 pub(crate) fn composite_with_effects_prepared(
@@ -239,27 +291,29 @@ pub(crate) fn composite_with_effects_prepared(
     content: &Buffer,
     backdrop: &mut Buffer,
     maps: &FxMaps,
-    layer_bounds: Rect,
+    frames: (Rect, Rect),
     patterns: &PreparedPatterns<'_>,
-    vstroke: Option<VectorStroke<'_>>,
+    (vstroke, quantum): (Option<VectorStroke<'_>>, Option<f32>),
 ) {
-    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke), layer_bounds, patterns, &InfallibleBufferAlloc) {
+    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, quantum), frames, patterns, &InfallibleBufferAlloc) {
         Ok(()) => {}
         Err(never) => match never {},
     }
 }
 
+/// `frames` are the layer's effects frame and its Gradient Overlay box
+/// ([`crate::effects_frames`]).
 pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     layer: &Layer,
     content: &Buffer,
     backdrop: &mut Buffer,
-    prepared: (&FxMaps, Option<VectorStroke<'_>>),
-    layer_bounds: Rect,
+    prepared: (&FxMaps, Option<VectorStroke<'_>>, Option<f32>),
+    frames: (Rect, Rect),
     patterns: &PreparedPatterns<'_>,
     alloc: &A,
 ) -> Result<(), A::Error> {
-    let (maps, vstroke) = prepared;
-    let pass = EffectPass::new(layer, maps, content.rect, layer_bounds, patterns, vstroke.as_ref());
+    let (maps, vstroke, quantum) = prepared;
+    let pass = EffectPass::new(layer, maps, content.rect, frames, patterns, vstroke.as_ref(), quantum);
     let big = pass.big;
     let shape = pass.effect_shape(content);
     let rect = backdrop.rect;
@@ -287,8 +341,13 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     }
     let strokes: Vec<&photocraft_doc::StrokeFx> = pass.items.iter().filter_map(|e| if let Effect::Stroke(s) = e { Some(s) } else { None }).collect();
     let fields = pass.stroke_fields(!strokes.is_empty());
-    pass.paint_interior(&mut lay, &shape);
-    pass.paint_vector_stroke(&mut lay, &shape);
+    if stroke_under_interior(layer) {
+        pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
+        pass.paint_interior(&mut lay, &shape);
+    } else {
+        pass.paint_interior(&mut lay, &shape);
+        pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
+    }
     pass.paint_inside_strokes_with(&mut lay, &shape, &strokes, &fields, alloc)?;
     pass.paint_bevel(&mut lay, BevelPaint::Inner, Some(&shape));
     // The shape's own alpha.
@@ -357,6 +416,8 @@ struct StrokeFields {
     dout_exact: Option<Vec<f32>>,
     vdout: Option<Vec<f32>>,
     vdout_exact: Option<Vec<f32>>,
+    /// An unfilled shape's estimated edge coverage (it has no path to measure against).
+    vcov: Option<Vec<f32>>,
 }
 
 /// What compositing one layer's effects shares between its stages.
@@ -372,10 +433,16 @@ struct EffectPass<'a> {
     /// Layer bounds (gradients aligned with the layer use the whole layer, independent of the
     /// render rect).
     sb: Rect,
+    /// The box a Gradient Overlay aligned with the layer spans: the pixels at least half opaque
+    /// of an 8- or 16-bit pixel layer, else `sb` ([`crate::gradient_overlay_frame_in`]).
+    gb: Rect,
     /// Linked patterns tile from the effects reference point (else the layer's top-left).
     anchor: (f64, f64),
     /// The enabled effects. Multiple instances: the first listed is on top, so paint in reverse.
     items: Vec<&'a Effect>,
+    /// The document depth's levels a dithered gradient is rounded to ([`crate::adjustment_quantum`]);
+    /// `None` keeps it in float.
+    quantum: Option<f32>,
 }
 
 impl<'a> EffectPass<'a> {
@@ -383,11 +450,11 @@ impl<'a> EffectPass<'a> {
         layer: &'a Layer,
         maps: &'a FxMaps,
         big: Rect,
-        layer_bounds: Rect,
+        (sb, gb): (Rect, Rect),
         patterns: &'a PreparedPatterns<'a>,
         vstroke: Option<&'a VectorStroke<'a>>,
+        quantum: Option<f32>,
     ) -> Self {
-        let sb = layer_bounds;
         Self {
             layer,
             maps,
@@ -397,8 +464,10 @@ impl<'a> EffectPass<'a> {
             w: big.width() as usize,
             h: big.height() as usize,
             sb,
+            gb,
             anchor: layer.effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
             items: layer.effects.items.iter().filter(|e| e.enabled()).collect(),
+            quantum,
         }
     }
 
@@ -440,6 +509,12 @@ impl<'a> EffectPass<'a> {
         } else if self.maps.outline {
             let o = self.maps.crop(&self.maps.shape, big, 0.0);
             Map { w, h, v: o.v.iter().zip(&content.px).enumerate().map(|(i, (o, p))| o.max(self.union(i, p[3]))).collect() }
+        } else if crate::extents::fills_past_canvas(self.layer) {
+            // Past the canvas the content stops but the fill doesn't: the maps' shape goes on
+            // there (#9048), so an exterior effect isn't painted along the canvas border. The maps'
+            // shape is already masked and holds the stroke: joined after the union, as above.
+            let o = self.maps.crop(&self.maps.shape, big, 0.0);
+            Map { w, h, v: o.v.iter().zip(&content.px).enumerate().map(|(i, (o, p))| o.max(self.union(i, p[3]))).collect() }
         } else {
             Map { w, h, v: content.px.iter().enumerate().map(|(i, p)| self.union(i, p[3])).collect() }
         }
@@ -465,7 +540,7 @@ impl<'a> EffectPass<'a> {
                 // The glow is behind the shape, not painted across its interior when Fill is 0 %.
                 // Preserve the existing anti-aliased edge when the fill is fully opaque.
                 knock_out_exterior(&mut m, shape, self.layer.fill_opacity);
-                paint_glow(work, &m, g, self.sb, self.anchor, self.big, self.patterns);
+                paint_glow(work, &m, g, self.sb, self.anchor, self.big, self.patterns, None);
             }
         }
     }
@@ -473,7 +548,7 @@ impl<'a> EffectPass<'a> {
     /// Blend Interior Effects as Group: the interior effects (overlays, satin, inner glow) are
     /// combined with the content first, and fill opacity applies to the combination.
     fn interior_group(&self) -> bool {
-        self.layer.advanced.blend_interior && self.layer.fill_opacity < 1.0
+        groups_interior(self.layer)
     }
 
     /// The layer's own pixels at fill opacity, with their alpha made relative to `shape`.
@@ -507,8 +582,9 @@ impl<'a> EffectPass<'a> {
             }
         }
         for (_, e) in self.rev() {
-            if let Effect::GradientOverlay { common, gradient, .. } = e {
-                paint_fx(lay, &full, &FxPaint::Gradient(gradient.clone()), sb, anchor, big, common.blend, common.opacity, patterns)
+            if let Effect::GradientOverlay { common, gradient, dither, .. } = e {
+                let frame = crate::gradient_overlay_box(gradient, (sb, self.gb));
+                paint_gradient_overlay(lay, &full, gradient, dither.then_some(self.quantum), frame, common.blend, common.opacity)
             }
         }
         for (_, e) in self.rev() {
@@ -524,7 +600,9 @@ impl<'a> EffectPass<'a> {
         }
         for (i, e) in self.rev() {
             if let Effect::InnerGlow(g) = e {
-                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), g, sb, anchor, big, patterns);
+                // Inner Glow's Jitter is not measured yet: it keeps painting without scatter.
+                let unjittered = Glow { jitter: 0.0, ..g.clone() };
+                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), &unjittered, sb, anchor, big, patterns, Some(&full));
             }
         }
         if self.interior_group() {
@@ -542,14 +620,23 @@ impl<'a> EffectPass<'a> {
 
     /// A stroked shape's vector stroke: Photoshop draws it above the fill's clipped layers and
     /// interior effects, below the stroke effect (psd-tools stroke-composite).
-    fn paint_vector_stroke(&self, lay: &mut Buffer, shape: &Map) {
+    ///
+    /// `premerged` is the backdrop (with the exterior effects) and the text gamma when the layer
+    /// merged into it before its interior effects ([`premerges_layer`]). The stroke is part of the
+    /// layer's own pixels, so it then takes the layer's mode against that backdrop and covers the
+    /// interior effects by its coverage; the final merge is Normal (#21901).
+    fn paint_vector_stroke(&self, lay: &mut Buffer, shape: &Map, premerged: Option<(&Buffer, f32)>) {
         let Some(vs) = self.vstroke else {
             return;
         };
-        let fill = self.layer.fill_opacity;
+        let opacity = if crate::split_layer_fill(self.layer) { 1.0 } else { self.layer.fill_opacity };
         for (i, ((p, s), a)) in lay.px.iter_mut().zip(&vs.stroke.px).zip(&shape.v).enumerate() {
             if s[3] > 0.0 && inside(*a) {
-                *p = psblend::composite(BlendMode::Normal, *p, [s[0], s[1], s[2], fill * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
+                let rgb = match premerged.and_then(|(work, gamma)| work.px.get(i).map(|w| (w, gamma))) {
+                    Some((w, gamma)) => psblend::composite_gamma(self.layer.blend, *w, [s[0], s[1], s[2], 1.0], 1.0, gamma),
+                    None => *s,
+                };
+                *p = psblend::composite(BlendMode::Normal, *p, [rgb[0], rgb[1], rgb[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
             }
         }
     }
@@ -571,6 +658,7 @@ impl<'a> EffectPass<'a> {
             dout_exact: crop_out(&maps.dout_exact),
             vdout: crop_out(&maps.vdout),
             vdout_exact: crop_out(&maps.vdout_exact),
+            vcov: maps.vcov.as_ref().map(|c| maps.crop_vec(c, big, 1.0)),
         }
     }
 
@@ -614,14 +702,19 @@ impl<'a> EffectPass<'a> {
             for ((coverage, &a), &distance) in m.v.iter_mut().zip(&shape.v).zip(&fields.din) {
                 *coverage = inside_stroke_coverage(a, distance, limit);
             }
+            let burst = burst_gradient(st).map(|g| (g, burst_inside(st, &fields.din)));
+            let paint_stroke = |dst: &mut Buffer, blend: BlendMode| match &burst {
+                Some((g, t)) => paint_burst(dst, &m, g, t, blend, opacity),
+                None => paint_fx(dst, &m, &st.paint, self.stroke_frame(st), self.anchor, self.big, blend, opacity, self.patterns),
+            };
             if st.common.blend == BlendMode::Normal {
                 let mut stroke_px = alloc.filled(self.big, [0.0; 4])?;
-                paint_fx(&mut stroke_px, &m, &st.paint, self.stroke_frame(st), self.anchor, self.big, BlendMode::Normal, opacity, self.patterns);
+                paint_stroke(&mut stroke_px, BlendMode::Normal);
                 for ((pixel, &paint), &coverage) in lay.px.iter_mut().zip(&stroke_px.px).zip(&m.v) {
                     replace_under_stroke(pixel, paint, coverage);
                 }
             } else {
-                paint_fx(lay, &m, &st.paint, self.stroke_frame(st), self.anchor, self.big, st.common.blend, st.common.opacity, self.patterns);
+                paint_stroke(lay, st.common.blend);
             }
         }
         Ok(())
@@ -671,6 +764,7 @@ impl<'a> EffectPass<'a> {
                 continue;
             }
             let share = self.outside_share(st, shape, lay, fields, &mut cover, alloc)?;
+            let burst = burst_gradient(st).map(|g| (g, burst_outside(st, outside_field(fields, out_w, self.vector_outline()))));
             // The stroke blended over the backdrop at full coverage.
             let mut blended = alloc.clone(&base)?;
             let mut ones = alloc.scalar_filled(self.big, 0.0)?;
@@ -682,7 +776,10 @@ impl<'a> EffectPass<'a> {
             let ones = Map { w, h, v: ones };
             // The share already carries the Dissolve choice, so the paint itself composites as Normal.
             let paint_blend = if st.common.blend == BlendMode::Dissolve { BlendMode::Normal } else { st.common.blend };
-            paint_fx(&mut blended, &ones, &st.paint, self.stroke_frame(st), self.anchor, self.big, paint_blend, 1.0, self.patterns);
+            match &burst {
+                Some((g, t)) => paint_burst(&mut blended, &ones, g, t, paint_blend, 1.0),
+                None => paint_fx(&mut blended, &ones, &st.paint, self.stroke_frame(st), self.anchor, self.big, paint_blend, 1.0, self.patterns),
+            }
             for ((a, b), s) in acc.px.iter_mut().zip(&blended.px).zip(&share) {
                 if *s > 0.0 {
                     for c in 0..3 {
@@ -705,6 +802,11 @@ impl<'a> EffectPass<'a> {
         Ok(())
     }
 
+    /// `true` for shape layers without a filled outline, whose vector outline is stroked.
+    fn vector_outline(&self) -> bool {
+        matches!(self.layer.content, photocraft_doc::LayerContent::Shape(_)) && !self.maps.outline
+    }
+
     /// The share of each pixel an outside stroke `st` (outside width `out_w`) takes: its coverage
     /// × opacity not yet taken by the strokes above, which `cover` accumulates.
     fn outside_share<A: BufferAlloc>(
@@ -720,23 +822,25 @@ impl<'a> EffectPass<'a> {
         let (w, big) = (self.w, self.big);
         // Shape layers without a filled outline stroke their vector outline, estimated from local
         // coverage; every other layer strokes its shape. The width then picks the field.
-        let vector_shape = matches!(self.layer.content, photocraft_doc::LayerContent::Shape(_));
-        let vector_outline = vector_shape && !self.maps.outline;
+        let vector_outline = self.vector_outline();
         // Shape layers: Photoshop strokes the vector outline (estimated from local coverage
         // for unfilled shapes); the stroke never shows through the shape's pixels. Along a
         // filled shape's outline it covers the part of each edge pixel outside the path.
-        let exact = stroke_outside_exact(out_w);
-        let d: &[f32] = match (vector_outline, exact) {
-            (true, true) => fields.vdout_exact.as_deref(),
-            (true, false) => fields.vdout.as_deref(),
-            (false, true) => fields.dout_exact.as_deref(),
-            (false, false) => fields.dout.as_deref(),
-        }
-        .unwrap_or_default();
+        let d = outside_field(fields, out_w, vector_outline);
+        let estimated = if vector_outline { fields.vcov.as_deref() } else { None };
         let mut share = alloc.scalar_filled(self.big, 0.0)?;
         for (i, sh) in share.iter_mut().enumerate() {
             let band = (out_w + 0.5 - d[i]).clamp(0.0, 1.0);
-            let k = if inside(shape.v[i]) { if vector_outline { 0.0 } else { band * outline_share(shape.v[i], lay.px[i][3]) } } else { band };
+            // An unfilled outline has no path to measure an edge pixel against: its coverage is
+            // estimated from its neighbours, so the stroke fills the rest of the pixel beneath
+            // the edge (a hard 0 here let the backdrop show between a line and its stroke).
+            let k = if inside(shape.v[i]) {
+                // A vector outline with no estimate (a soft fill) counts as fully covered.
+                let cov = if vector_outline { estimated.and_then(|c| c.get(i)).copied().unwrap_or(1.0) } else { shape.v[i] };
+                band * outline_share(cov, lay.px[i][3])
+            } else {
+                band
+            };
             let mut k = k * st.common.opacity;
             if st.common.blend == BlendMode::Dissolve {
                 let (x, y) = (i64::from(big.x0) + (i % w) as i64, i64::from(big.y0) + (i / w) as i64);
@@ -785,6 +889,43 @@ pub fn outline_share(cov: f32, l: f32) -> f32 {
     if rest <= 1e-6 { 1.0 } else { (outside / rest).min(1.0) }
 }
 
+/// The distance field an outside stroke of width `out_w` reads (`vector_outline`: the stroked
+/// vector outline's; the width picks the exact field or the chamfer one).
+fn outside_field(fields: &StrokeFields, out_w: f32, vector_outline: bool) -> &[f32] {
+    match (vector_outline, stroke_outside_exact(out_w)) {
+        (true, true) => fields.vdout_exact.as_deref(),
+        (true, false) => fields.vdout.as_deref(),
+        (false, true) => fields.dout_exact.as_deref(),
+        (false, false) => fields.dout.as_deref(),
+    }
+    .unwrap_or_default()
+}
+
+/// The gradient of a Shape Burst stroke, whose positions follow the stroke's outline.
+fn burst_gradient(st: &photocraft_doc::StrokeFx) -> Option<&photocraft_doc::Gradient> {
+    match &st.paint {
+        FxPaint::Gradient(g) if g.style == photocraft_doc::GradientStyle::ShapeBurst => Some(g),
+        _ => None,
+    }
+}
+
+/// Sample Shape Burst on the inside part of the stroke, from the layer's edge or, for a
+/// Center stroke, from the stroke's inner border.
+fn burst_inside(st: &photocraft_doc::StrokeFx, din: &[f32]) -> impl Fn(usize) -> f32 {
+    let (in_w, _) = stroke_widths(st);
+    let center = st.position == StrokePosition::Center;
+    let size = st.size;
+    move |i| din.get(i).map_or(0.0, |&d| shape_burst_t(if center { in_w - d } else { d }, size, center))
+}
+
+/// Sample Shape Burst on the outside part, measuring from the stroke's outer border.
+fn burst_outside(st: &photocraft_doc::StrokeFx, dout: &[f32]) -> impl Fn(usize) -> f32 {
+    let (_, out_w) = stroke_widths(st);
+    let center = st.position == StrokePosition::Center;
+    let size = st.size;
+    move |i| dout.get(i).map_or(0.0, |&d| shape_burst_t(out_w - d, size, center))
+}
+
 /// (inside width, outside width) of a stroke.
 pub fn stroke_widths(st: &photocraft_doc::StrokeFx) -> (f32, f32) {
     match st.position {
@@ -799,20 +940,12 @@ pub fn stroke_widths(st: &photocraft_doc::StrokeFx) -> (f32, f32) {
 /// spans the gradient over the stroke's extent, not the layer's: a 4 px outside stroke around a
 /// 22 px square runs its 90° gradient over 28 px (psd-tools stroke-effects), a 3 px one around
 /// 36 px of type over 40 px (psd-tools effect-stroke-gradient).
-fn stroke_frame(shape: &Map, out_w: f32, rect: Rect) -> Rect {
-    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
-    for y in 0..shape.h {
-        for x in 0..shape.w {
-            if shape.v[y * shape.w + x] > INSIDE_EPS {
-                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-            }
-        }
-    }
-    if x0 == usize::MAX {
+fn stroke_frame(bounds: Rect, out_w: f32, rect: Rect) -> Rect {
+    if bounds.is_empty() {
         return rect;
     }
     let grow = if out_w.is_finite() { (out_w.min(MAX_REACH).ceil() as i32 - 1).max(0) } else { 0 };
-    Rect::new(rect.x0 + x0 as i32, rect.y0 + y0 as i32, rect.x0 + x1 as i32, rect.y0 + y1 as i32).inflate(grow)
+    bounds.inflate(grow)
 }
 
 /// A stroked shape's vector stroke, composited apart from its fill (which the compositor then
@@ -906,7 +1039,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None);
+        let pass = EffectPass::new(&layer, &maps, rect, (rect, rect), &patterns, None, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);
@@ -947,7 +1080,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None);
+        let pass = EffectPass::new(&layer, &maps, rect, (rect, rect), &patterns, None, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);

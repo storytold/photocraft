@@ -104,7 +104,7 @@ fn set_mask_with(s: &mut Session, p: &Value, label: &str, mask: Option<LayerMask
 pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let bad = |m: &str| EngineError::BadParams { cmd: "layer.layerMask.moveTo".into(), msg: m.into() };
     let from = layer_param(s, p)?;
-    let to = mask_destination(s, p)?;
+    let to = mask_destination(s, p, "layer.layerMask.moveTo")?;
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
     if from == to {
@@ -112,6 +112,9 @@ pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.edit("Add Layer Mask", |doc, _| {
         let mask = doc.layer(from).ok_or(EngineError::NoLayer(from))?.mask.clone().ok_or_else(|| bad("the layer has no layer mask"))?;
+        if doc.is_background(to) {
+            return Err(bad("the Background cannot receive a layer mask drop"));
+        }
         if doc.layer(to).ok_or(EngineError::NoLayer(to))?.mask.is_some() && !replace {
             return Err(bad("the layer already has a layer mask (pass `replace`)"));
         }
@@ -119,8 +122,6 @@ pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
         if !copy {
             check_all_unlocked(doc, from)?;
         }
-        // The Background can't hold a mask, so it becomes a normal layer first, as for Add Mask.
-        crate::extra_cmds::background_to_layer_for_mask(doc, to);
         doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?.mask = Some(mask);
         if !copy {
             doc.layer_mut(from).ok_or(EngineError::NoLayer(from))?.mask = None;
@@ -130,11 +131,9 @@ pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": from.0, "to": to.0, "copy": copy}))
 }
 
-/// `layer.layerMask.moveTo`'s `to`: an id, or a name (as a recorded step keeps it) with
-/// `toOccurrence` choosing among the layers that share it, in document order (required when
-/// several do).
-fn mask_destination(s: &Session, p: &Value) -> Result<LayerId> {
-    let bad = |m: String| EngineError::BadParams { cmd: "layer.layerMask.moveTo".into(), msg: m };
+/// The destination of a mask transfer, as an id or a recorded name and occurrence.
+pub(super) fn mask_destination(s: &Session, p: &Value, cmd: &str) -> Result<LayerId> {
+    let bad = |m: String| EngineError::BadParams { cmd: cmd.into(), msg: m };
     match p.get("to") {
         Some(Value::String(name)) => {
             let occurrence = p
@@ -180,6 +179,12 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
         && m.linked
     {
         m.surface = move_px(&m.surface, mask_wrap);
+    }
+    // A video layer moves as a whole: every frame and its original footage, not only the frame the content shows.
+    if let Some(v) = l.video.as_mut() {
+        for f in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
+            *f = move_px(f, wrap);
+        }
     }
     match &mut l.content {
         LayerContent::Raster(s) => *s = move_px(s, wrap),
@@ -229,36 +234,109 @@ pub(crate) fn layer_copy(doc: &Document, id: LayerId, add_copy: bool) -> Result<
     Ok(dup)
 }
 
+/// Layer › Merge Down: `upper` composited onto the layer right below it, into one raster layer
+/// in that layer's place. From the desktop app ([`Session::start`]) the pair is composited on a
+/// worker with the document locked (#210): on a 1.1-gigapixel storyboard that took 0.2–1.7 s on
+/// the UI thread, long enough on Wayland for the compositor to drop the window.
+pub(super) fn merge_down(s: &mut Session, upper: LayerId) -> Result<Value> {
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let lower = layer_below(&doc, upper)?;
+    let label = "Merge Down";
+    crate::jobs::run(
+        s,
+        label,
+        true,
+        move |ctx| {
+            ctx.progress(0.0, label);
+            let below = doc.layer(lower).ok_or(EngineError::NoLayer(lower))?;
+            let above = doc.layer(upper).ok_or(EngineError::NoLayer(upper))?;
+            pixels::merge_down(&doc, below, above)
+        },
+        move |s, merged| {
+            s.edit(label, |doc, active| {
+                // The document was locked while the job ran, so the pair is where it was.
+                if layer_below(doc, upper)? != lower {
+                    return Err(EngineError::Other("the layers changed while they were merged".into()));
+                }
+                let at = doc.path_of(lower).ok_or(EngineError::NoLayer(lower))?;
+                doc.remove(upper);
+                *doc.layer_at_mut(&at).ok_or(EngineError::NoLayer(lower))? = merged;
+                *active = Some(lower);
+                Ok(())
+            })?;
+            Ok(Value::Null)
+        },
+    )
+}
+
+/// The layer right below `id` in its group: the one Merge Down merges it into.
+fn layer_below(doc: &Document, id: LayerId) -> Result<LayerId> {
+    let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+    let Some((&idx, parent)) = path.split_last() else { return Err(EngineError::NoLayer(id)) };
+    if idx == 0 {
+        return Err(EngineError::Other("no layer below to merge into".into()));
+    }
+    let mut below = parent.to_vec();
+    below.push(idx - 1);
+    Ok(doc.layer_at(&below).ok_or(EngineError::NoLayer(id))?.id)
+}
+
 /// Layer › Merge Group (⌘E with a group selected, #3832): the group's visible contents, as they
 /// show, become one pixel layer in its place, named after it. Like Photoshop, the layer keeps the
 /// group's opacity, blend mode (Pass Through becomes Normal), clipping and locks; the group's mask
 /// and style are applied to the pixels.
+///
+/// From the desktop app ([`Session::start`]) the group is composited on a worker with the document
+/// locked, as Merge Down is.
 pub(super) fn merge_group(s: &mut Session, id: LayerId) -> Result<Value> {
-    s.edit("Merge Group", |doc, active| {
-        let group = doc.layer(id).ok_or(EngineError::NoLayer(id))?.clone();
-        if !group.visible {
-            return Err(EngineError::Other("the group is hidden".into()));
-        }
-        let fmt = doc.pixel_format();
-        let fmt = photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true);
-        let mut solo = group.clone();
-        solo.opacity = 1.0;
-        solo.blend = photocraft_doc::BlendMode::Normal;
-        solo.clipped = false;
-        let mut tmp = doc.clone();
-        tmp.layers = vec![solo].into();
-        let mut merged = Layer::new(group.name.clone(), LayerContent::Raster(pixels::composite_layers_uncropped(&tmp, fmt)));
-        merged.id = group.id;
-        merged.opacity = group.opacity;
-        merged.blend = if group.blend == photocraft_doc::BlendMode::PassThrough { photocraft_doc::BlendMode::Normal } else { group.blend };
-        merged.clipped = group.clipped;
-        merged.locks = group.locks;
-        *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = merged;
-        *active = Some(id);
-        Ok(())
-    })?;
-    Ok(json!({ "layer": id.0 }))
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    if !doc.layer(id).ok_or(EngineError::NoLayer(id))?.visible {
+        return Err(EngineError::Other("the group is hidden".into()));
+    }
+    let label = "Merge Group";
+    crate::jobs::run(
+        s,
+        label,
+        true,
+        move |ctx| {
+            ctx.progress(0.0, label);
+            merged_group(&doc, id)
+        },
+        move |s, merged| {
+            s.edit(label, |doc, active| {
+                *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = merged;
+                *active = Some(id);
+                Ok(())
+            })?;
+            Ok(json!({ "layer": id.0 }))
+        },
+    )
 }
+
+/// Group `id` of `doc` composited into one raster layer, with the group's id, opacity, blend mode,
+/// clipping and locks.
+fn merged_group(doc: &Document, id: LayerId) -> Result<Layer> {
+    let group = doc.layer(id).ok_or(EngineError::NoLayer(id))?.clone();
+    let fmt = doc.pixel_format();
+    let fmt = photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true);
+    let mut solo = group.clone();
+    solo.opacity = 1.0;
+    solo.blend = photocraft_doc::BlendMode::Normal;
+    solo.clipped = false;
+    let mut tmp = doc.clone();
+    tmp.layers = vec![solo].into();
+    let mut merged = Layer::new(group.name.clone(), LayerContent::Raster(pixels::composite_layers_uncropped(&tmp, fmt)?));
+    merged.id = group.id;
+    merged.opacity = group.opacity;
+    merged.blend = if group.blend == photocraft_doc::BlendMode::PassThrough { photocraft_doc::BlendMode::Normal } else { group.blend };
+    merged.clipped = group.clipped;
+    merged.locks = group.locks;
+    Ok(merged)
+}
+
+#[cfg(test)]
+#[path = "layer_mask_move_background_tests.rs"]
+mod layer_mask_move_background_tests;
 
 #[cfg(test)]
 mod tests {
