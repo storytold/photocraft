@@ -93,6 +93,9 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     if let Some(label) = crate::actions::library::edit_undo_label(app) {
         return Some(label);
     }
+    if let Some(label) = crate::type_tool::insertion_style::plain_paste_undo_label(app) {
+        return Some(label);
+    }
     match app.session.active()?.history.undo_label()? {
         "Master Opacity Change" => Some("Undo Master Opacity Change"),
         _ => None,
@@ -144,6 +147,17 @@ fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
             let to_paragraph = TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.get());
             (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, false)
         }
+    }
+}
+
+/// The Type rows the text edit decides: Paste without Formatting while editing with text on the clipboard (#18250),
+/// Paste Lorem Ipsum only while text is edited, Match Font only while it is not (as in the reference application).
+fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    match id {
+        crate::type_tool::insertion_style::PASTE_PLAIN => Some(crate::type_tool::insertion_style::plain_paste_enabled(app)),
+        "type.pasteLoremIpsum" => Some(app.ui.text_edit.is_some() && app.session.is_enabled(id)),
+        crate::dialogs::match_font_ui::COMMAND => Some(crate::dialogs::match_font_ui::enabled(app)),
+        _ => None,
     }
 }
 
@@ -225,8 +239,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         return enabled;
     }
     // The view command wrapper otherwise uses the engine's document-level availability.
-    if id == "type.pasteLoremIpsum" {
-        return app.ui.text_edit.is_some() && app.session.is_enabled(id);
+    if let Some(enabled) = type_edit_enabled(app, id) {
+        return enabled;
     }
     if let Some(e) = crate::view_cmds::is_enabled(app, id) {
         return e;

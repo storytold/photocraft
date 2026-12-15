@@ -240,6 +240,9 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             }
         }));
     }
+    if id == crate::type_tool::insertion_style::PASTE_PLAIN && params.as_object().is_none_or(|object| object.is_empty()) {
+        return Some(crate::type_tool::insertion_style::plain_paste(app));
+    }
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::begin(app).map(|_| Value::Null));
     }
@@ -993,6 +996,8 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.run(id, params.clone())
         })()),
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
+        // Type › Match Font… without params: its window (with params: the engine searches or applies).
+        crate::dialogs::match_font_ui::COMMAND if params.as_object().is_none_or(|object| object.is_empty()) => Some(crate::dialogs::match_font_ui::open(app)),
         command if steps_type_size(command) && params.as_object().is_none_or(|object| object.is_empty()) => Some((|| {
             if crate::type_tool::step_bare_caret_size(app, id) {
                 return Ok(Value::Null);

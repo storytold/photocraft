@@ -312,6 +312,7 @@ edit.copy
 edit.copyMerged
 edit.paste
 file.newFromClipboard
+edit.pasteSpecial.pasteWithoutFormatting
 edit.pasteSpecial.pasteInPlace
 layer.new.layerViaCopy
 layer.new.layerViaCut
@@ -368,6 +369,7 @@ paint.backgroundEraser
 brush.presets.importAbr
 brush.presets.importImage
 gradient.presets.importGrd
+gradient.presets.exportGrd
 style.presets.importAsl
 style.presets.exportAsl
 actions.replace
@@ -876,6 +878,7 @@ notes.list
 file.import.notes
 type.font.favorite
 type.font.library
+type.matchFont
 history.undo
 history.redo
 history.deleteState

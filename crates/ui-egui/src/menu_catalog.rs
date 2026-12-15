@@ -90,6 +90,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit"], "Copy", None, "edit.copy"),
     (&["Edit"], "Copy Merged", Some("Cmd+Shift+C"), "edit.copyMerged"),
     (&["Edit"], "Paste", None, "edit.paste"),
+    (&["Edit", "Paste Special"], "Paste without Formatting", None, "edit.pasteSpecial.pasteWithoutFormatting"),
     (&["Edit", "Paste Special"], "Paste in Place", Some("Cmd+Shift+V"), "edit.pasteSpecial.pasteInPlace"),
     (&["Edit", "Paste Special"], "Paste Into", Some("Cmd+Alt+Shift+V"), "edit.pasteSpecial.pasteInto"),
     (&["Edit", "Paste Special"], "Paste Outside", None, "edit.pasteSpecial.pasteOutside"),
@@ -535,6 +536,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     // ids stay registered for automation; the shortcuts list shows this one toggle name.
     (&["Type"], "Convert Point and Paragraph Text", None, "type.convertTextShape"),
     (&["Type"], "Warp Text…", None, "type.warpText"),
+    (&["Type"], "Match Font…", None, "type.matchFont"),
     (&["Type"], "---", None, "---"),
     (&["Type", "Font Preview Size"], "Small", None, "type.fontPreviewSize.small"),
     (&["Type", "Font Preview Size"], "Medium", None, "type.fontPreviewSize.medium"),
