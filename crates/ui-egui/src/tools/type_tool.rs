@@ -135,9 +135,13 @@ mod saved_path_tests;
 #[cfg(test)]
 mod font_commit_tests;
 #[cfg(test)]
+<<<<<<< HEAD
 mod font_picker_first_style_tests;
 #[cfg(test)]
 mod font_picker_recent_tests;
+=======
+mod font_field_escape_tests;
+>>>>>>> refs/sm/bb-integration-batch-141226A
 #[cfg(test)]
 mod font_picker_tests;
 #[cfg(test)]

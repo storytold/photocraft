@@ -344,6 +344,10 @@ mod save_a_copy_name_tests;
 mod arrange_enabled_tests;
 
 #[cfg(test)]
+#[path = "view_cmds/arrange_match_rotation_enabled_tests.rs"]
+mod arrange_match_rotation_enabled_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/arrange_n_up_placement_tests.rs"]
 mod arrange_n_up_placement_tests;
 
@@ -378,3 +382,7 @@ mod view_show_submenu_entries_tests;
 #[cfg(test)]
 #[path = "view_snap_to_per_document_tests.rs"]
 mod view_snap_to_per_document_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_n_up_window_count_tests.rs"]
+mod arrange_n_up_window_count_tests;

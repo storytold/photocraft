@@ -541,6 +541,10 @@ mod brush_options_bar_typing_filter_tests;
 mod brush_enter_focus_tests;
 
 #[cfg(test)]
+#[path = "../options_bar_click_caret_tests.rs"]
+mod options_bar_click_caret_tests;
+
+#[cfg(test)]
 #[path = "../../brush_angle_field_tests.rs"]
 mod brush_angle_field_tests;
 
