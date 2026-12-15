@@ -2421,3 +2421,60 @@ fn color_lookup_profile_picker_reports_the_wrong_class_without_changing_source()
     assert_eq!(after["deviceLink"], Value::Null);
     assert_eq!(history(h.state()), steps);
 }
+
+use craft::cms;
+#[path = "../../../../engine-core/src/cmd/color_lookup_profile_fixture.rs"]
+mod profile_fixture;
+
+#[test]
+fn color_lookup_picker_loads_both_valid_icc_classes_and_applies_on_ok() {
+    use craft::host::{Picked, ScriptedFiles};
+    use egui::accesskit::Role;
+    use std::sync::Arc;
+
+    use craft::cms::ProfileClass;
+    for (class, combo, load, key, other) in [
+        (ProfileClass::Abstract, "Abstract Profile", "Load Abstract Profile.", "abstract", "deviceLink"),
+        (ProfileClass::DeviceLink, "Device Link Profile", "Load DeviceLink Profile.", "deviceLink", "abstract"),
+    ] {
+        let files = Arc::new(ScriptedFiles::held());
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files.clone()), ..Default::default() });
+        app.run("file.new", json!({"width": 4, "height": 3, "mode": "rgb", "depth": 8, "background": "#a36c39"})).unwrap();
+        let id = open(&mut app, COLOR_LOOKUP).unwrap();
+        set(&mut app, id, "lut", json!("warm"));
+        let steps = history(&app);
+        let sample = |app: &PhotocraftApp| app.session.active().unwrap().doc.layers[0].surface().unwrap().rgba(1, 1);
+        let before = sample(&app);
+        let bytes = profile_fixture::fixture(class);
+        let expected = profile_fixture::expected(&bytes, [before[0], before[1], before[2]]);
+        let mut h = harness(app, egui::vec2(1100.0, 800.0));
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::ComboBox, combo).click();
+        h.run_steps(4);
+        h.query_all_by_role(Role::ListBoxOption)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.trim_end_matches(['…', '.']) == load.trim_end_matches('.')))
+            .expect("the named Load option")
+            .click();
+        h.run_steps(4);
+        let request = files.requests().last().unwrap().clone();
+        assert_eq!(request.filters[0].extensions, ["icc", "icm"]);
+        files.answer(Picked::Contents(vec![("authored.icc".into(), bytes.clone())])).unwrap();
+        h.state_mut().poll_file_dialog();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, combo).value().as_deref(), Some("authored.icc"));
+        let params = command_params(COLOR_LOOKUP, &fields_of(h.state(), id));
+        assert_eq!(params["lut"], "none");
+        assert!(params.get(other).is_none());
+        assert_eq!(params[key]["data"], json!(photocraft_paint::tile::b64_encode(&bytes)));
+        assert_eq!(history(h.state()), steps);
+        assert_eq!(sample(h.state()), before);
+        h.get_by_label("OK").click();
+        h.run_steps(5);
+        assert!(!is_open(h.state(), id));
+        assert_eq!(history(h.state()), steps + 1);
+        let after = sample(h.state());
+        assert_ne!(after, before);
+        assert!(after[..3].iter().zip(expected).all(|(got, want)| (got - want).abs() <= 1.0 / 255.0), "{key}: {after:?} versus {expected:?}");
+        assert_eq!(after[3], before[3]);
+    }
+}
