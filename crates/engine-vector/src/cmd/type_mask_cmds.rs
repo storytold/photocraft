@@ -25,12 +25,9 @@ use crate::{EngineError, Result, Session};
 const CMD: &str = "type.createSelection";
 /// What an allocation failure names: the buffers are no longer bounded by the canvas.
 const PURPOSE: &str = "the Type Mask selection";
-/// The history state a Type Mask makes, named after its tool as the reference application names it
-/// (#12071, #13097).
-pub const TYPE_MASK_LABEL: &str = "Type Mask Tool";
-
-/// The history state of a committed Type Mask, as the reference names it (#12071). The tools'
-/// working layer is relabelled to it as soon as it is made, so typing never lists New Type Layer.
+/// The history state of a committed Type Mask, named after its tool as the reference application
+/// names it (#12071, #13097). The tools' working layer is relabelled to it as soon as it is made, so
+/// typing never lists New Type Layer.
 pub const TYPE_MASK_LABEL: &str = "Type Mask Tool";
 
 fn bad(msg: impl Into<String>) -> EngineError {
