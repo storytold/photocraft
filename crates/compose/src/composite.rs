@@ -1,6 +1,6 @@
 use super::content::{channel_weights, empty_in, render_content_with, restore_channels, surface_to_buffer_with};
 use super::ctx::Ctx;
-use super::extents::{effects_frame, effects_reach, mask_k, mask_vals, recycle_mask, shapeless_stroke_bounds};
+use super::extents::{effects_frame, effects_frames, effects_reach, mask_k, mask_vals, recycle_mask, shapeless_stroke_bounds};
 use super::fx_cache::effect_maps_with;
 use super::{BlendMode, Buffer, BufferAlloc, Fill, InfallibleBufferAlloc, Layer, LayerContent, Rect, Surface, advanced, blend, effects, psblend, shape_split};
 
@@ -403,6 +403,20 @@ fn composite_layer_plain_with<A: BufferAlloc>(
     alloc: &A,
 ) -> Result<(), A::Error> {
     let rect = backdrop.rect;
+    // An ordinary zero-opacity raster cannot contribute, so native conversion must not
+    // validate its hidden channels. Clipping bases, advanced blending, effects and Fill
+    // retain their source coverage and existing special-blend behavior.
+    if alloc.render_mode().is_some()
+        && layer.opacity == 0.0
+        && layer.blend == BlendMode::Normal
+        && matches!(layer.content, LayerContent::Raster(_))
+        && clipped.is_empty()
+        && layer.advanced.is_default()
+        && layer.frame.is_none()
+        && !effects::has_effects(layer)
+    {
+        return Ok(());
+    }
     // A TSL-off stroke base that is transparent here can still have visible clipped siblings;
     // keep the full clipping path for it instead of the stroke-bounds shortcut. Other bases keep
     // the usual skip (their clipped layers vanish with them).
@@ -560,7 +574,9 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         recycle_mask(mask);
         return Ok(());
     }
-    if !matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_))
+    // A projected source must go through the fallible profile-aware surface reader.
+    if alloc.render_mode().is_none()
+        && !matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_))
         && let Some(s) = layer.surface()
         && layer.blend == BlendMode::Normal
         && opacity >= 1.0
@@ -583,7 +599,8 @@ fn composite_layer_plain_with<A: BufferAlloc>(
     }
     // The row-at-a-time fast path blends like `blend_into_fill`; Transparency Shapes Layer off
     // with one of the special eight needs `blend_layer_into`'s per-pixel mask split.
-    if clipped.is_empty()
+    if alloc.render_mode().is_none()
+        && clipped.is_empty()
         && (layer.advanced.transparency_shapes || !psblend::fill_is_special(layer.blend))
         && let Some(surf) = pixel_surface(layer)
     {
@@ -611,7 +628,15 @@ fn composite_layer_effects_with<A: BufferAlloc>(layer: &Layer, clipped: &[Layer]
     advanced::composite_clipped_with(clipped, &mut content, cx, alloc)?;
     let vstroke = parts.as_ref().map(|(s, m)| effects::VectorStroke { stroke: s, mask: m.as_deref() });
     let maps = effect_maps_with(layer, rect, cx, alloc)?;
-    effects::composite_with_effects_prepared_with(layer, &content, backdrop, (&maps, vstroke), effects_frame(layer, cx.canvas), cx.patterns, alloc)?;
+    effects::composite_with_effects_prepared_with(
+        layer,
+        &content,
+        backdrop,
+        (&maps, vstroke, adjustment_quantum(cx.depth)),
+        effects_frames(layer, cx.canvas),
+        cx.patterns,
+        alloc,
+    )?;
     if let Some((_, mask)) = parts {
         recycle_mask(mask);
     }
@@ -679,8 +704,58 @@ pub(crate) fn composite_atop_with<A: BufferAlloc>(layer: &Layer, base: &mut Buff
     Ok(())
 }
 
+/// Whether `layer`, clipped to a base, is a pass-through group whose children composite onto the
+/// clipping group's content (the base and the layers clipped below it) instead of rendering
+/// isolated: a group holding an adjustment layer, which isolated has nothing to adjust (#12612).
+/// The isolating cases of an unclipped pass-through group (Fill below 100%, effects, Blend If, a
+/// Frame) keep it isolated.
+pub fn clipped_group_passes_through(layer: &Layer, mode: photocraft_color::ColorMode) -> bool {
+    fn holds_adjustment(children: &[Layer]) -> bool {
+        children.iter().any(|c| {
+            c.visible
+                && match &c.content {
+                    LayerContent::Adjustment(_) => true,
+                    LayerContent::Group(g) => c.blend == BlendMode::PassThrough && holds_adjustment(&g.children),
+                    _ => false,
+                }
+        })
+    }
+    matches!(&layer.content, LayerContent::Group(g) if g.artboard.is_none() && holds_adjustment(&g.children))
+        && layer.frame.is_none()
+        && layer.blend == BlendMode::PassThrough
+        && layer.fill_opacity >= 1.0
+        && !effects::has_effects(layer)
+        && !blend_if_active(layer, mode)
+}
+
 fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx: &Ctx, alloc: &A) -> Result<(), A::Error> {
     let rect = base.rect;
+    if let LayerContent::Group(g) = &layer.content
+        && clipped_group_passes_through(layer, cx.mode)
+    {
+        // The children composite onto the base as if it were opaque, as a clipped pixel layer
+        // blends below; the result is mixed back by the group's opacity and masks inside the
+        // base's alpha. Its own alpha weighs in too, so a child's knockout leaves the base showing.
+        let mut opaque = alloc.clone(base)?;
+        for p in &mut opaque.px {
+            p[3] = 1.0;
+        }
+        composite_stack_at_with(&g.children, &mut opaque, cx, advanced::Scope::ISOLATED, alloc)?;
+        let mv = mask_vals(layer, rect, cx);
+        for (i, (p, o)) in base.px.iter_mut().zip(&opaque.px).enumerate() {
+            let k = layer.opacity * mask_k(&mv, i) * o[3].clamp(0.0, 1.0);
+            if p[3] <= 0.0 || k <= 0.0 {
+                continue;
+            }
+            // `p·(1−k) + o·k`, as `blend_back` mixes, so a huge 32-bit base keeps a small result.
+            let j = 1.0 - k;
+            for c in 0..3 {
+                p[c] = p[c] * j + o[c] * k;
+            }
+        }
+        recycle_mask(mv);
+        return Ok(());
+    }
     if let LayerContent::Adjustment(adj) = &layer.content {
         let mut adjusted = alloc.clone(base)?;
         cx.apply_adjustment(adj, &mut adjusted);
@@ -729,7 +804,15 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             p[3] = 1.0;
         }
         let maps = effect_maps_with(layer, rect, cx, alloc)?;
-        effects::composite_with_effects_prepared_with(layer, &content, &mut opaque, (&maps, vstroke), effects_frame(layer, cx.canvas), cx.patterns, alloc)?;
+        effects::composite_with_effects_prepared_with(
+            layer,
+            &content,
+            &mut opaque,
+            (&maps, vstroke, adjustment_quantum(cx.depth)),
+            effects_frames(layer, cx.canvas),
+            cx.patterns,
+            alloc,
+        )?;
         if let Some((_, mask)) = parts {
             recycle_mask(mask);
         }
@@ -748,17 +831,27 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
         }
         return Ok(());
     }
-    let (content, opacity) = if split_layer_fill(layer)
+    // Transparency Shapes Layer off in one of the special eight takes the layer's own
+    // transparency inside the blend, as Fill, and covers with Opacity × masks only, as
+    // `blend_layer_into` does for an unclipped layer (#24130). A stroked shape whose Fill can
+    // scale its coverage directly keeps the split path, where the stroke blends at the layer's
+    // full equation.
+    let (content, opacity, shapeless, mv) = if split_layer_fill(layer)
         && let Some((mut content, stroke, mask)) = split_parts_with(layer, rect, cx, alloc)?
     {
         merge_shape_stroke(&mut content, &stroke, &mask, layer.fill_opacity);
         recycle_mask(mask);
-        (content, layer.opacity)
+        (content, layer.opacity, false, None)
     } else {
         let Some(content) = render_content_with(layer, rect, cx, alloc)? else { return Ok(()) };
-        (content, layer.opacity * layer.fill_opacity)
+        if !layer.advanced.transparency_shapes && psblend::fill_is_special(layer.blend) {
+            (content, layer.opacity, true, mask_vals(layer, rect, cx))
+        } else {
+            (content, layer.opacity * layer.fill_opacity, false, None)
+        }
     };
     let gamma = text_gamma(layer);
+    let fill = layer.fill_opacity.clamp(0.0, 1.0);
     for (i, p) in base.px.iter_mut().enumerate() {
         let alpha = p[3];
         if alpha <= 0.0 {
@@ -775,10 +868,24 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             }
             continue;
         }
-        // Blend as if the base were opaque, then keep the base's alpha.
-        let r = blend::composite_gamma(layer.blend, [p[0], p[1], p[2], 1.0], s, opacity, gamma);
-        *p = [r[0], r[1], r[2], alpha];
+        if shapeless {
+            // `content` carries alpha × masks; split them again, as `blend_layer_into` does:
+            // the masks carry the coverage, the layer's own alpha blends as Fill.
+            if s[3] <= 0.0 {
+                continue;
+            }
+            let m = mv.as_ref().map_or(1.0, |v| v.get(i).copied().unwrap_or(1.0));
+            let cover = m.max(s[3]);
+            let own = (s[3] / cover).clamp(0.0, 1.0);
+            let r = psblend::composite_fill(layer.blend, [p[0], p[1], p[2], 1.0], [s[0], s[1], s[2], cover], opacity, fill * own, gamma);
+            *p = [r[0], r[1], r[2], alpha];
+        } else {
+            // Blend as if the base were opaque, then keep the base's alpha.
+            let r = blend::composite_gamma(layer.blend, [p[0], p[1], p[2], 1.0], s, opacity, gamma);
+            *p = [r[0], r[1], r[2], alpha];
+        }
     }
+    recycle_mask(mv);
     Ok(())
 }
 
@@ -801,13 +908,16 @@ fn blend_layer_into(backdrop: &mut Buffer, src: &Buffer, layer: &Layer, cx: &Ctx
     let mv = mask_vals(layer, backdrop.rect, cx);
     let fill = fill.clamp(0.0, 1.0);
     for (i, (b, s)) in backdrop.px.iter_mut().zip(&src.px).enumerate() {
-        // `src` carries alpha × masks; split them again.
+        // `src` carries alpha × masks; split them again. A Frame's stroke lies over its masked
+        // content, so alpha can be more than the masks let through: it covers there, as with the
+        // option on, instead of vanishing where the mask is 0 (#15600).
         let m = mv.as_ref().map_or(1.0, |v| v.get(i).copied().unwrap_or(1.0));
-        if s[3] <= 0.0 || m <= 0.0 {
+        if s[3] <= 0.0 {
             continue;
         }
-        let alpha = (s[3] / m).clamp(0.0, 1.0);
-        *b = psblend::composite_fill(mode, *b, [s[0], s[1], s[2], m], opacity, fill * alpha, gamma);
+        let cover = m.max(s[3]);
+        let alpha = (s[3] / cover).clamp(0.0, 1.0);
+        *b = psblend::composite_fill(mode, *b, [s[0], s[1], s[2], cover], opacity, fill * alpha, gamma);
     }
     recycle_mask(mv);
 }

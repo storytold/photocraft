@@ -92,6 +92,21 @@ fn customize_open(h: &Harness<'static, Box<PhotocraftApp>>) -> bool {
 }
 
 #[test]
+fn edit_toolbar_from_the_edit_menu_leaves_the_tool_and_the_empty_slot_alone() {
+    let mut h = harness(COLUMN);
+    let ctx = h.state().ctx().clone();
+
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, "edit.toolbar", serde_json::json!({})).expect("Edit > Toolbar runs");
+    h.run_steps(4);
+
+    assert!(reply["dialog"].is_string(), "Edit > Toolbar opens the Edit Toolbar dialog");
+    assert!(!h.state().framework.dialogs.is_empty(), "Edit > Toolbar leaves a dialog open");
+    assert_eq!(h.state().ui.tool, Tool::Move, "the current tool stays");
+    assert!(rows(&h).is_empty(), "the menu opens no slot flyout");
+    cell(&h);
+}
+
+#[test]
 fn a_hold_opens_one_checked_edit_toolbar_row_to_the_right() {
     let mut h = harness(COLUMN);
     let (at, right) = cell(&h);

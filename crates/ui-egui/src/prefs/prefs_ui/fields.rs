@@ -45,6 +45,7 @@ struct GeneralPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+pub(super) const EXPORT_LOCATION: &str = "export.quickExportLocation";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 
 #[path = "raw_workflow_presets.rs"]
@@ -150,20 +151,26 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
-    // The artboard controls share two rows, with the inactive row gated by the checkbox in between.
+    // The artboard controls share two rows, with the inactive row gated by the checkbox in between. They stay ungrouped,
+    // like the Canvas guide rows: the page draws ungrouped rows first, so a named group would move them below the smart
+    // guide, grid and slice rows.
     use super::custom_rows::artboard_guides;
-    for key in ["guidesGridAndSlices.guideColor", "guidesGridAndSlices.guideStyle"] {
-        tweak(&mut rules, key, |r| r.group("Guides"));
-    }
-    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
+    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.custom_rows());
     for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
         tweak(&mut rules, key, |r| r.hidden());
     }
 
-    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
-    // Graphics block (the backend's row) draws the adapter on Linux.
+    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
+    // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the Graphics block
+    // (the backend's row) draws the adapter on Linux.
     for path in [
         "interface.theme",
+        "interface.fullScreenWithMenusCanvasColor",
+        "interface.fullScreenWithMenusCanvasCustomColor",
+        "interface.fullScreenCanvasColor",
+        "interface.fullScreenCanvasCustomColor",
+        "interface.artboardsCanvasColor",
+        "interface.artboardsCanvasCustomColor",
         "interface.lightTheme",
         "interface.darkTheme",
         "interface.favoriteThemes",
@@ -190,6 +197,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
     });
+    tweak(&mut rules, "type.enableGlyphAlternates", |r| {
+        r.label("Enable Type layer glyph alternates").help("Determines whether to show Type layer glyph alternates flyout")
+    });
     // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
     if cfg!(target_os = "windows") {
         tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
@@ -201,9 +211,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
-    // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
-    // whole-number row does not.
+    // RAW Defaults › Resolution handles typed commas and range alerts (#18027) and draws its unit
+    // selector alongside the number.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
+    tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
@@ -221,6 +232,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
+    // The Type checkbox has a hover tooltip, drawn by its own standard checkbox row.
+    tweak(&mut rules, "type.setDefaultFontSizeAutomatically", |r| r.label("Set default font size automatically").custom_rows());
     // The web build picks its backends from the page's query string and never reads the backend preference, so it has no
     // Graphics block to show.
     if cfg!(target_arch = "wasm32") {
@@ -234,12 +247,31 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
-    // JPEG and WebP have independent settings; unrelated format controls stay out of view.
+    // JPEG, PNG and WebP have independent settings; unrelated format controls stay out of view.
+    tweak(&mut rules, "export.pngSmallerFile", |r| r.shown_when("export.quickExportFormat", "png"));
     tweak(&mut rules, "export.jpegQuality", |r| r.shown_when("export.quickExportFormat", "jpg"));
+    tweak(&mut rules, "export.pngTransparency", |r| r.shown_when("export.quickExportFormat", "png"));
     tweak(&mut rules, "export.webpLossless", |r| r.shown_when("export.quickExportFormat", "webp"));
     tweak(&mut rules, "export.webpQuality", |r| r.shown_when("export.quickExportFormat", "webp").shown_when("export.webpLossless", "false"));
     tweak(&mut rules, "export.convertToSrgb", |r| r.shown_unless("export.quickExportFormat", "exr"));
     tweak(&mut rules, "export.metadata", |r| r.shown_unless("export.quickExportFormat", "exr"));
+    // Export › titled groups in the reference order (#13783); the location is two radio buttons and the remembered
+    // last folder is not a control. Settings added later come after the groups.
+    for (key, group) in [
+        ("quickExportFormat", "Quick Export Format"),
+        ("pngSmallerFile", "Quick Export Format"),
+        ("jpegQuality", "Quick Export Format"),
+        ("pngTransparency", "Quick Export Format"),
+        ("webpLossless", "Quick Export Format"),
+        ("webpQuality", "Quick Export Format"),
+        ("quickExportLocation", "Quick Export Location"),
+        ("metadata", "Quick Export Metadata"),
+        ("convertToSrgb", "Quick Export Color Space"),
+    ] {
+        tweak(&mut rules, &format!("export.{key}"), |r| r.group(group));
+    }
+    tweak(&mut rules, EXPORT_LOCATION, |r| r.custom_rows());
+    tweak(&mut rules, "export.lastFolder", |r| r.hidden());
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
 
@@ -252,7 +284,20 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 /// `prefs::Interface` lists its fields in this order.
 fn interface_group(key: &str) -> &'static str {
     match key {
-        "appearanceMode" | "darkTheme" | "lightTheme" | "favoriteThemes" | "density" | "canvasColor" | "canvasCustomColor" | "canvasBorder" => "Appearance",
+        "appearanceMode"
+        | "darkTheme"
+        | "lightTheme"
+        | "favoriteThemes"
+        | "density"
+        | "canvasColor"
+        | "canvasCustomColor"
+        | "fullScreenWithMenusCanvasColor"
+        | "fullScreenWithMenusCanvasCustomColor"
+        | "fullScreenCanvasColor"
+        | "fullScreenCanvasCustomColor"
+        | "artboardsCanvasColor"
+        | "artboardsCanvasCustomColor"
+        | "canvasBorder" => "Appearance",
         "language" | "uiFontSize" | "uiScale" => "Presentation",
         _ => "Options",
     }
@@ -268,15 +313,22 @@ fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOn
 fn label_override(key: &str) -> Option<&'static str> {
     Some(match key {
         "appearanceMode" => "Appearance Mode",
+        "arrowKeysRotateBrushTip" => "Arrow Keys Rotate Brush Tip",
         "exrAcesCg" => "Open color-less EXR as ACEScg",
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
         // Units & Rulers › Column Size (in points), as translated for New Guide Layout.
         "columnWidth" => "Column width",
+        // Export › Quick Export Color Space, as the reference application writes it (#13783).
+        "convertToSrgb" => "Convert to sRGB",
+        // Export › PNG's option, as the reference application labels it (#13785).
+        "pngSmallerFile" => "Smaller File (8-bit)",
         // These controls appear only for WebP, so they reuse the translated labels.
         "webpLossless" => "Lossless",
         "webpQuality" => "Quality",
+        // Shown only for PNG, under the format (#13784).
+        "pngTransparency" => "Transparency",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
         "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
@@ -305,6 +357,13 @@ pub(super) fn choice_label(v: &str) -> String {
         "windowsInk" => "Windows Ink (default)".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
+        // Export › Quick Export Format, as the reference application lists them (#13783).
+        "png" => "PNG".into(),
+        "jpg" => "JPG".into(),
+        "gif" => "GIF".into(),
+        "webp" => "WebP".into(),
+        // Export › Quick Export Metadata's choice, as the reference application names it (#13788).
+        "copyright" => "Copyright and Contact Info".into(),
         "cm" => "Centimeters".into(),
         "mm" => "Millimeters".into(),
         "75" | "80" | "85" | "90" | "95" | "100" | "105" | "110" | "115" | "120" | "125" | "150" | "175" | "200" | "250" | "300" => format!("{v}%"),

@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 
 use photocraft_doc::{Document, LayerContent, LayerId};
-use photocraft_text::spell::Dictionary;
+use photocraft_text::spell::{Language, misspellings_for_layer};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
@@ -58,13 +58,24 @@ fn char_offsets(text: &str, offsets: &[usize]) -> Vec<usize> {
 /// stack, then from the bottom up to just below it, as the reference does (#14174). Without a
 /// type layer to start at, top to bottom (Layers panel order).
 fn type_layers(doc: &Document, start: Option<LayerId>) -> Vec<LayerId> {
-    let mut layers: Vec<(LayerId, bool)> =
-        doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(p, _, l)| (l.id, doc.locks_at(&p).all)).collect();
-    match start.and_then(|id| layers.iter().position(|(l, _)| *l == id)) {
+    ordered_type_layers(doc, start, false)
+}
+
+/// [`type_layers`], or with `any_start` the order starts at `start` whatever its kind: the selected
+/// layers of Check All Layers off run upward from the active layer even when it is not a type
+/// layer (#14184).
+fn ordered_type_layers(doc: &Document, start: Option<LayerId>, any_start: bool) -> Vec<LayerId> {
+    let mut layers: Vec<(LayerId, bool, bool)> = doc
+        .walk()
+        .into_iter()
+        .filter(|(_, _, l)| any_start || matches!(l.content, LayerContent::Text(_)))
+        .map(|(p, _, l)| (l.id, matches!(l.content, LayerContent::Text(_)), doc.locks_at(&p).all))
+        .collect();
+    match start.and_then(|id| layers.iter().position(|(l, _, _)| *l == id)) {
         Some(i) => layers.rotate_left(i),
         None => layers.reverse(),
     }
-    layers.into_iter().filter(|(_, locked)| !locked).map(|(id, _)| id).collect()
+    layers.into_iter().filter(|(_, text, locked)| *text && !locked).map(|(id, _, _)| id).collect()
 }
 
 fn text(doc: &Document, id: LayerId) -> Option<&str> {
@@ -85,7 +96,7 @@ fn accepted(s: &Session, p: &Value) -> HashSet<String> {
 
 fn layers_param(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    if p.get("allLayers").and_then(Value::as_bool) == Some(false) || p.get("layer").is_some() {
+    if p.get("layer").is_some() {
         let active = layer_param(s, p)?;
         return Ok(type_layers(&st.doc, None).into_iter().filter(|id| *id == active).collect());
     }
@@ -96,28 +107,44 @@ fn layers_param(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
         Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().map(LayerId).ok_or_else(|| bad("edit.checkSpelling", "`from` must be a layer id"))?),
     };
+    if p.get("allLayers").and_then(Value::as_bool) == Some(false) {
+        // Check All Layers off: the selected type layers, in the same start-at-active, upward,
+        // wrap order (#14184). The dialog passes the selection it was opened with as `layers`.
+        let selected = match p.get("layers") {
+            None => st.selected_layers().to_vec(),
+            Some(v) => v
+                .as_array()
+                .and_then(|ids| ids.iter().map(|id| id.as_u64().map(LayerId)).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| bad("edit.checkSpelling", "`layers` must be an array of layer ids"))?,
+        };
+        return Ok(ordered_type_layers(&st.doc, start, true).into_iter().filter(|id| selected.contains(id)).collect());
+    }
     Ok(type_layers(&st.doc, start))
 }
 
 fn list(s: &Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let dict = Dictionary::english();
     let ok = accepted(s, p);
     let max = p.get("suggestions").and_then(Value::as_u64).unwrap_or(5) as usize;
     let mut out = Vec::new();
     for id in layers_param(s, p)? {
-        let Some(t) = text(&st.doc, id) else { continue };
-        let found = dict.misspellings(t, &ok);
+        let Some(LayerContent::Text(layer)) = st.doc.layer(id).map(|layer| &layer.content) else { continue };
+        let t = &layer.text;
+        let found = misspellings_for_layer(layer, &ok, max);
         // Convert every start/end byte offset to a character offset in one pass over the
         // text, instead of rescanning the prefix with char_at twice per misspelling.
         let mut offsets = Vec::with_capacity(found.len() * 2);
         for m in &found {
-            offsets.push(m.start);
-            offsets.push(m.end);
+            offsets.push(m.misspelling.start);
+            offsets.push(m.misspelling.end);
         }
         let chars = char_offsets(t, &offsets);
         for (i, m) in found.iter().enumerate() {
-            out.push(json!({ "layer": id.0, "start": chars[i * 2], "end": chars[i * 2 + 1], "word": m.word, "suggestions": dict.suggest(&m.word, max) }));
+            out.push(json!({
+                "layer": id.0, "start": chars[i * 2], "end": chars[i * 2 + 1],
+                "word": m.misspelling.word, "suggestions": m.suggestions,
+                "language": m.language.tag(), "languageName": m.language.name()
+            }));
         }
     }
     Ok(json!({ "misspellings": out, "count": out.len() }))
@@ -234,10 +261,17 @@ fn check_spelling(s: &mut Session, p: &Value) -> Result<Value> {
         "suggest" => {
             let w = p.get("word").and_then(Value::as_str).unwrap_or("");
             let ok = accepted(s, p);
-            let d = Dictionary::english();
-            Ok(
-                json!({ "word": w, "correct": d.check(w, &ok), "suggestions": d.suggest(w, p.get("suggestions").and_then(Value::as_u64).unwrap_or(5) as usize) }),
-            )
+            let language = Language::from_tag(p.get("language").and_then(Value::as_str));
+            let max = p.get("suggestions").and_then(Value::as_u64).unwrap_or(5) as usize;
+            let (correct, suggestions) = language.map_or_else(
+                || (true, Vec::new()),
+                |language| {
+                    let dictionary = language.dictionary();
+                    (dictionary.check(w, &ok), dictionary.suggest(w, max))
+                },
+            );
+            Ok(json!({ "word": w, "correct": correct, "suggestions": suggestions,
+                    "language": language.map(Language::tag), "languageName": language.map(Language::name) }))
         }
         other => Err(bad("edit.checkSpelling", format!("unknown action {other:?}"))),
     }
@@ -291,7 +325,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Check Spelling…",
             menu: &["Edit"],
             shortcut: None,
-            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true,"layer":id|name? (check one layer),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word]? (Ignore All for this check),"suggestions":n=5; change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word"} → list: {"misspellings":[{"layer","start","end","word","suggestions"}],"count"} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
+            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true (false: the selected type layers),"layers":[id]? (with allLayers false: these layers instead of the selected ones),"layer":id|name? (check one layer),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word]? (Ignore All for this check),"suggestions":n=5; change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word"; suggest: "language":BCP-47? (default en-US; unsupported languages are not flagged)} → list: {"misspellings":[{"layer","start","end","word","suggestions","language","languageName"}],"count"} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
             // Any open document, also one without type layers, where it lists nothing.
             enabled: crate::commands::has_doc,
             journal: true,
@@ -506,3 +540,7 @@ mod enabled_tests;
 #[cfg(test)]
 #[path = "type_spell_order_tests.rs"]
 mod order_tests;
+
+#[cfg(test)]
+#[path = "type_spell_selected_tests.rs"]
+mod selected_tests;

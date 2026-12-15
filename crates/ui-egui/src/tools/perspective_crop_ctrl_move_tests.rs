@@ -92,6 +92,8 @@ fn command_with_nothing_pending_is_the_move_tool_until_released() {
 fn command_clicks_with_nothing_pending_pick_and_place_no_corner() {
     let (mut app, target, mover) = app();
     assert_eq!(app.session.active().unwrap().active_layer, Some(mover));
+    // The Move that ⌘ summons takes Auto-Select as it is set (#9619): on, the click picks.
+    app.ui.tool_options.move_auto_select = true;
     testing::click(&mut app, [320.0, 230.0], Modifiers::COMMAND);
     assert_eq!(app.session.active().unwrap().active_layer, Some(target), "the click picked the layer under it");
     for p in [[20.0, 20.0], [200.0, 30.0], [210.0, 150.0], [30.0, 140.0]] {

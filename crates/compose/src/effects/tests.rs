@@ -679,18 +679,21 @@ fn chisel_fields_do_not_depend_on_the_threads() {
     }
     maps.push(patchy);
     maps.push(aa_bar(64, 64, 40.0, 220.0, 30.0));
+    let edges = |s: &SharpEdges| s.pixels.iter().map(|p| (p.at, p.cov.to_bits(), p.edge.offset.to_bits(), p.edge.normal.map(f32::to_bits))).collect::<Vec<_>>();
+    let reaches = [3.0f32, 12.0];
     for (k, m) in maps.iter().enumerate() {
-        for reach in [3.0f32, 12.0] {
-            let one = with_threads(1, || (sharp_edges(m), distance_field_of(m, reach)));
-            // 2 threads give groups of several units with a short last one, 16 one unit a group: the two ways `par_units` splits work (#15652).
-            for threads in [2, 16] {
-                let many = with_threads(threads, || (sharp_edges(m), distance_field_of(m, reach)));
-                assert_eq!(one.0.slot, many.0.slot, "map {k} sharp slots on {threads} threads");
-                let edges = |s: &SharpEdges| {
-                    s.pixels.iter().map(|p| (p.at, p.cov.to_bits(), p.edge.offset.to_bits(), p.edge.normal.map(f32::to_bits))).collect::<Vec<_>>()
-                };
-                assert_eq!(edges(&one.0), edges(&many.0), "map {k} sharp edges on {threads} threads");
-                for (a, b) in one.1.iter().zip(&many.1) {
+        // Sharp-edge extraction has no reach parameter. The distance fields still use both reaches.
+        let one_edges = with_threads(1, || sharp_edges(m));
+        let one_edge_bits = edges(&one_edges);
+        let one_fields = reaches.map(|reach| with_threads(1, || distance_field_of(m, reach)));
+        // 2 threads give groups of several units with a short last one, 16 one unit a group: the two ways par_units splits work (#15652).
+        for threads in [2, 16] {
+            let many_edges = with_threads(threads, || sharp_edges(m));
+            assert_eq!(one_edges.slot, many_edges.slot, "map {k} sharp slots on {threads} threads");
+            assert_eq!(one_edge_bits, edges(&many_edges), "map {k} sharp edges on {threads} threads");
+            for (reach, one) in reaches.into_iter().zip(&one_fields) {
+                let many = with_threads(threads, || distance_field_of(m, reach));
+                for (a, b) in one.iter().zip(&many) {
                     assert_eq!(bits(a), bits(b), "map {k}, reach {reach} on {threads} threads");
                 }
             }
@@ -1319,6 +1322,29 @@ fn shifting_by_hostile_distances_does_not_overflow() {
     for d in [1.0e30, -1.0e30, f32::INFINITY, f32::NAN] {
         let s = m.shifted(d, d, 0.0);
         assert_eq!(s.v.len(), 144);
+    }
+}
+
+/// The edge coverage an unfilled outline's outside stroke is measured against is geometric
+/// (#9659): a line drawn at 40 % opacity covers its edge pixels by the same share as an opaque
+/// one, because each pixel is taken relative to its neighbourhood's maximum, not to full opacity.
+#[test]
+fn local_coverage_of_a_faded_line_is_that_of_an_opaque_one() {
+    use super::distance::{INSIDE_EPS, local_coverage};
+    for deg in [0.0, 17.0, 45.0, 80.0] {
+        let opaque = aa_bar(60, 40, deg, 40.0, 5.0);
+        for opacity in [0.4_f32, 0.8] {
+            let faded = Map { w: opaque.w, h: opaque.h, v: opaque.v.iter().map(|a| a * opacity).collect() };
+            let (want, got) = (local_coverage(&opaque), local_coverage(&faded));
+            for (i, (w, g)) in want.v.iter().zip(&got.v).enumerate() {
+                // A pixel the fade takes under the "inside" threshold counts as outside: it is
+                // too faint to carry an estimate either way.
+                if opaque.v[i] * opacity <= INSIDE_EPS {
+                    continue;
+                }
+                assert!((w - g).abs() < 1e-4, "bar at {deg} deg, opacity {opacity}: pixel ({}, {}) is {g}, opaque {w}", i % opaque.w, i / opaque.w);
+            }
+        }
     }
 }
 

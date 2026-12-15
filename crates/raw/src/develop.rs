@@ -280,6 +280,11 @@ pub(crate) fn resolve_neutral(s: &Sensor, opts: &DevelopOptions, sc: &Scale, war
     })
 }
 
+/// The note for colour from [`crate::spectral`]'s matrices.
+pub(crate) fn spectral_note(c: &crate::spectral::Camera) -> String {
+    format!("colour from the measured camera matrices of the {} {}", c.make, c.model)
+}
+
 /// Develops sensor data.
 pub fn develop_sensor(s: &Sensor, opts: &DevelopOptions) -> Result<Developed> {
     develop(s, opts, true)
@@ -288,6 +293,12 @@ pub fn develop_sensor(s: &Sensor, opts: &DevelopOptions) -> Result<Developed> {
 /// [`develop_sensor`]; `allow_fused` false keeps the full-frame path (what the tests compare the
 /// fused one against).
 fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Developed> {
+    develop_with(s, opts, allow_fused, None)
+}
+
+/// [`develop`]; `strip_rows` replaces the rows a shared Bayer strip keeps (the tests compare
+/// strip heights with it).
+fn develop_with(s: &Sensor, opts: &DevelopOptions, allow_fused: bool, strip_rows: Option<usize>) -> Result<Developed> {
     let c = s.crop;
     let samples = s.width.checked_mul(s.height).and_then(|n| n.checked_mul(s.samples));
     if c.is_empty()
@@ -321,8 +332,12 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
     let shared = matches!(opts.demosaic, Demosaic::Bilinear | Demosaic::Ahd);
     let fused = allow_fused && opts.tone.is_neutral() && s.black_point <= 0.0 && (bayer || !shared);
     let orient_copy = opts.orient && (2..=8).contains(&s.orientation);
-    let jobs = working_memory(c.width, c.height, s.cfa.is_some(), bayer, Shape { fused, orient_copy }, opts, par::workers())?;
     let mut warnings = s.warnings.clone();
+    let (jobs, planned_rows, warp, warp_region) = plan(s, bayer, Shape { fused, orient_copy, warp: false }, opts, &mut warnings)?;
+    let strip = strip_rows.unwrap_or(planned_rows).max(1);
+    let fused = fused && !warp;
+    let crop = c;
+    let c = if warp { warp_region } else { crop };
     let sc = Scale::new(s);
 
     let neutral = resolve_neutral(s, opts, &sc, &mut warnings)?;
@@ -342,12 +357,18 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
             l.to_xyz
         }
         (None, Some(m)) => m,
-        (None, None) => {
-            if s.format != RawFormat::Dng && !mono {
-                warnings.push("no colour calibration for this camera; camera colours are treated as sRGB primaries".into());
+        (None, None) => match crate::spectral::for_sensor(s).and_then(|c| crate::spectral::color_info(c).balanced_to_xyz_d50(neutral).map(|m| (c, m))) {
+            Some((c, m)) => {
+                warnings.push(spectral_note(c));
+                m
             }
-            color::srgb_to_xyz_d50()
-        }
+            None => {
+                if s.format != RawFormat::Dng && !mono {
+                    warnings.push("no colour calibration for this camera; camera colours are treated as sRGB primaries".into());
+                }
+                color::srgb_to_xyz_d50()
+            }
+        },
     };
     let gain = 2f64.powf(s.baseline_exposure + opts.exposure.clamp(-10.0, 10.0));
     let out_m = color::scale(&color::mul(&color::xyz_d50_to_prophoto(), &to_xyz), gain);
@@ -525,8 +546,8 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
                     });
                     fused_out = Some(o);
                 } else {
-                    par::chunks_mut_grouped(&mut o, band * w * 3, jobs, |b, chunk| {
-                        let y0 = b * band;
+                    par::chunks_mut_grouped(&mut o, strip * w * 3, jobs, |b, chunk| {
+                        let y0 = b * strip;
                         let rows = chunk.len() / (w * 3);
                         let y_start = y0.saturating_sub(PAD);
                         let y_end = (y0 + rows + PAD).min(h);
@@ -631,6 +652,10 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
         }
     }
 
+    let (mut rgb, w, h) = warp_linear(s, warp, rgb, w, h, c, crop);
+    let band = par::band_rows(w);
+    let pattern = crop_pattern(s, bayer, c, crop, pattern);
+
     let out = match fused_out {
         Some(out) => out,
         None => {
@@ -697,6 +722,87 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
 
 /// The normalized sensor level from which a sample counts as clipped (as LightCraft's develop).
 const SENSOR_CLIP: f32 = 0.99;
+
+/// The working memory (simultaneous jobs) and whether and on what region the lens correction
+/// runs. DNG OpcodeList3 WarpRectilinear runs on the demosaiced camera-space image of the whole
+/// active area, before the default crop: with a warp, the active area is developed and the crop
+/// taken after it (the crop alone when the active area does not hold it). A warp that does not
+/// fit in the memory limit is left out, and the warnings say so.
+fn plan(s: &Sensor, bayer: bool, shape: Shape, opts: &DevelopOptions, warnings: &mut Vec<String>) -> Result<(usize, usize, bool, crate::sensor::Rect)> {
+    let (a, c) = (s.active, s.crop);
+    let active_holds_crop = !a.is_empty()
+        && a.x <= c.x
+        && a.y <= c.y
+        && a.x.checked_add(a.width).is_some_and(|r| r <= s.width && c.x + c.width <= r)
+        && a.y.checked_add(a.height).is_some_and(|b| b <= s.height && c.y + c.height <= b);
+    let region = if active_holds_crop { a } else { c };
+    let memory = |warp: bool| {
+        let r = if warp { region } else { c };
+        let shape = Shape { fused: shape.fused && !warp, warp, ..shape };
+        plan_memory(r.width, r.height, s.cfa.is_some(), bayer, shape, opts, par::workers())
+    };
+    let warp = !s.warps.is_empty();
+    match memory(warp) {
+        Ok((jobs, rows)) => Ok((jobs, rows, warp, region)),
+        Err(RawError::LimitExceeded(_)) if warp => {
+            warnings.push("the lens distortion correction is not applied: the frame is too large to correct within the memory limit".into());
+            let (jobs, rows) = memory(false)?;
+            Ok((jobs, rows, false, c))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Applies the sensor's `WarpRectilinear` opcodes, in order, to `rgb`: the demosaiced, balanced
+/// camera-space frame (`w × h`) of `region`, which is the active area (the opcodes' image) or, when
+/// that does not hold the crop, the crop itself. Returns the `crop` part of the warped frame.
+fn warp_linear(
+    s: &Sensor,
+    warp: bool,
+    mut rgb: Vec<f32>,
+    w: usize,
+    h: usize,
+    region: crate::sensor::Rect,
+    crop: crate::sensor::Rect,
+) -> (Vec<f32>, usize, usize) {
+    if !warp {
+        return (rgb, w, h);
+    }
+    for warp in s.warps.iter().take(crate::opcodes::MAX_WARPS) {
+        if let Some(warped) = warp.apply(&rgb, w, h) {
+            rgb = warped;
+        }
+    }
+    let (dx, dy) = (crop.x.saturating_sub(region.x), crop.y.saturating_sub(region.y));
+    if (dx, dy, crop.width, crop.height) == (0, 0, w, h) || dx.saturating_add(crop.width) > w || dy.saturating_add(crop.height) > h {
+        return (rgb, w, h);
+    }
+    let mut out = Vec::with_capacity(crop.width * crop.height * 3);
+    for row in rgb.chunks_exact(w * 3).skip(dy).take(crop.height) {
+        out.extend_from_slice(&row[dx * 3..(dx + crop.width) * 3]);
+    }
+    (out, crop.width, crop.height)
+}
+
+/// The pattern of the frame `develop` returns: `pattern` as read from the developed region `c`, or,
+/// when a warp developed the active area and the crop was taken after it, the one seen from `crop`.
+fn crop_pattern(s: &Sensor, bayer: bool, c: crate::sensor::Rect, crop: crate::sensor::Rect, pattern: Option<String>) -> Option<String> {
+    if c == crop {
+        return pattern;
+    }
+    s.cfa.as_ref().map(|cfa| pattern_name(cfa, bayer, crop.x, crop.y))
+}
+
+/// The CFA pattern seen from data coordinates (`x`, `y`), as [`RawInfo::cfa`] names it.
+fn pattern_name(cfa: &crate::sensor::Cfa, bayer: bool, x: usize, y: usize) -> String {
+    let names = |p: &[u8]| p.iter().map(|c| ['R', 'G', 'B'][usize::from(*c).min(2)]).collect::<String>();
+    if bayer {
+        names(&cfa.phase(x, y))
+    } else {
+        let pat = Pattern::of(cfa, x, y);
+        pat.colors.chunks(pat.w.max(1)).map(names).collect::<Vec<_>>().join("/")
+    }
+}
 
 /// Whether any sample of the crop reaches [`SENSOR_CLIP`]; `sensor_row` fills one row of
 /// normalized sensor values (before white balance, not clipped).
@@ -796,13 +902,15 @@ fn rebuild_white(to_prophoto: &Mat3) -> [f32; 3] {
     }
 }
 
-/// How the frame is developed, for [`working_memory`].
+/// How the frame is developed, for [`plan`].
 #[derive(Clone, Copy)]
 struct Shape {
     /// Demosaic and encode band by band (no full RGB frame).
     fused: bool,
     /// The orientation copies the encoded frame.
     orient_copy: bool,
+    /// A lens-distortion warp resamples the f32 RGB frame into a copy (never fused).
+    warp: bool,
 }
 
 /// Bytes one worker of the fused path holds for a band of `band_rows` rows: the f32 RGB band
@@ -813,6 +921,12 @@ fn fused_band_bytes(w: usize, h: usize, band_rows: usize, window: bool) -> u64 {
     let window = if window { (rows + 2 * PAD as u64).saturating_mul((w + 2 * PAD) as u64).saturating_mul(4) } else { 0 };
     rgb.saturating_add(window)
 }
+
+/// Rows a shared Bayer strip keeps when it fits the memory limit. craft-develop demosaics each
+/// strip on its own, in AHD tiles of 128 pixels with a 6-pixel margin, so an inside strip of
+/// 116 rows plus `PAD` above and below is exactly one row of tiles. `par::band_rows` strips (10
+/// rows for a 6264-pixel-wide frame) made every tile compute 34 rows to keep 10 (#23901).
+const SHARED_STRIP_ROWS: usize = 128 - 2 * PAD;
 
 // Shared Bayer strip demosaic at the pinned craft-develop revision. Count outer
 // buffers per live strip and the nested AHD tile scratch per active rayon worker.
@@ -845,20 +959,36 @@ fn shared_bayer_peak(w: usize, h: usize, rows: usize, ahd: bool, jobs: usize, wo
 /// the f32 RGB frame: it has the u16 output (6 bytes a pixel) next to the CFA plane, plus a band
 /// buffer and the scratch per simultaneous band, and an orientation copy of the output afterwards. Sensor storage belongs
 /// to the caller and is checked separately by the decoder.
-fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts: &DevelopOptions, workers: usize) -> Result<usize> {
+///
+/// Returns the bands to run at once and the rows each shared Bayer strip keeps
+/// (`par::band_rows` for the other paths, which don't use it).
+fn plan_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts: &DevelopOptions, workers: usize) -> Result<(usize, usize)> {
     let limits = &opts.limits;
-    let Shape { fused, orient_copy } = shape;
-    limits.check(w as u64, h as u64, if fused { 6 } else { 18 })?;
+    let Shape { fused, orient_copy, warp } = shape;
+    limits.check(
+        w as u64,
+        h as u64,
+        if warp {
+            24
+        } else if fused {
+            6
+        } else {
+            18
+        },
+    )?;
     let pixels = (w as u64).saturating_mul(h as u64);
     let table = (GAMMA_STEPS as u64 + 2) * 4;
     // Encode phase: the f32 RGB frame and the output, or (fused) the output and its oriented copy.
+    // A warp holds the f32 frame and its warped copy, then the copy and the crop taken from it.
     let output = pixels.saturating_mul(match (fused, orient_copy) {
+        _ if warp => 24,
         (false, _) => 18,
         (true, false) => 6,
         (true, true) => 12,
     });
     let mut peak = output.saturating_add(table);
     let mut jobs = workers.max(1);
+    let mut strip_rows = par::band_rows(w);
     // Fused: the u16 output and, per worker running a band, one band of f32 RGB.
     let band_of = |rows: usize, window: bool| if fused { fused_band_bytes(w, h, rows, window) } else { 0 };
     // Fewer bands at once when the bands of every worker don't fit next to `base` (at least one).
@@ -881,9 +1011,13 @@ fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts
         let plane = if fused && bayer { 0 } else { plane };
         let mut mosaic = pixels.saturating_mul(frame).saturating_add(plane).saturating_add(table);
         if bayer && fused && matches!(opts.demosaic, Demosaic::Bilinear | Demosaic::Ahd) {
-            let rows = par::band_rows(w);
+            let ahd = opts.demosaic == Demosaic::Ahd;
+            // Tile-high strips when one fits next to the output, else the narrower bands.
+            let tall_fits = mosaic.saturating_add(shared_bayer_peak(w, h, SHARED_STRIP_ROWS.min(h), ahd, 1, workers.max(1))) <= limits.max_alloc;
+            let rows = if tall_fits { SHARED_STRIP_ROWS } else { par::band_rows(w).min(SHARED_STRIP_ROWS) };
+            strip_rows = rows;
             jobs = jobs.min(h.div_ceil(rows)).max(1);
-            let strip_peak = |jobs| shared_bayer_peak(w, h, rows.min(h), opts.demosaic == Demosaic::Ahd, jobs, workers.max(1));
+            let strip_peak = |jobs| shared_bayer_peak(w, h, rows.min(h), ahd, jobs, workers.max(1));
             while jobs > 1 && mosaic.saturating_add(strip_peak(jobs)) > limits.max_alloc {
                 jobs -= 1;
             }
@@ -906,7 +1040,13 @@ fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts
     if peak > limits.max_alloc || usize::try_from(peak).is_err() {
         return Err(RawError::LimitExceeded(format!("{peak} bytes of RAW working memory exceed {}", limits.max_alloc)));
     }
-    Ok(jobs.max(1))
+    Ok((jobs.max(1), strip_rows))
+}
+
+/// The bands [`plan_memory`] runs at once.
+#[cfg(test)]
+fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts: &DevelopOptions, workers: usize) -> Result<usize> {
+    plan_memory(w, h, cfa, bayer, shape, opts, workers).map(|(jobs, _)| jobs)
 }
 
 /// Gain-map factors (DNG OpcodeList2 GainMap) for data row `y`, columns
@@ -1103,13 +1243,14 @@ pub(crate) fn orient(src: Vec<u16>, w: usize, h: usize, o: u16) -> (Vec<u16>, us
 mod tests {
     use super::*;
 
-    const FULL: Shape = Shape { fused: false, orient_copy: false };
-    const FUSED: Shape = Shape { fused: true, orient_copy: false };
+    const FULL: Shape = Shape { fused: false, orient_copy: false, warp: false };
+    const FUSED: Shape = Shape { fused: true, orient_copy: false, warp: false };
 
     /// A `w × h` sensor with a pseudo-random gradient, black 64, white 4000.
     fn test_sensor(w: usize, h: usize, cfa: Option<crate::Cfa>, samples: usize) -> Sensor {
         use crate::*;
-        let data = (0..w * h * samples).map(|i| 64 + ((i * 7919 + i / w * 104_729 + i / 5 * 31) % 4100) as u16).collect();
+        // In u64 so wide fixtures don't overflow `usize` on wasm32.
+        let data = (0..(w * h * samples) as u64).map(|i| 64 + ((i * 7919 + i / w as u64 * 104_729 + i / 5 * 31) % 4100) as u16).collect();
         Sensor {
             format: RawFormat::Dng,
             make: None,
@@ -1131,6 +1272,7 @@ mod tests {
             baseline_exposure: 0.0,
             gain_maps: Vec::new(),
             polynomials: Vec::new(),
+            warps: Vec::new(),
             tone_curve: vec![[0.18, 0.3], [1.0, 1.0]],
             black_point: 0.0,
             warnings: Vec::new(),
@@ -1336,7 +1478,7 @@ mod tests {
         s.data = (0..w * h).map(|i| if disc(i % w, i / w) { 4000 } else { 1000 }).collect();
         let tint = [[1.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0]];
         let to_xyz = color::mul(&color::invert(&color::xyz_d50_to_prophoto()).unwrap(), &tint);
-        let look = CameraLook { to_xyz, tone: None, delta_e: 1.0, delta_e_fallback: 2.0 };
+        let look = CameraLook { to_xyz, tone: None, delta_e: 1.0, delta_e_fallback: 2.0, tone_only: false };
         let opts = DevelopOptions { white_balance: WhiteBalance::Multipliers([2.0, 1.0, 2.0]), exposure: -2.0, camera_look: Some(look), ..Default::default() };
         for method in [Demosaic::Ahd, Demosaic::Bilinear] {
             for fused in [true, false] {
@@ -1563,7 +1705,7 @@ mod tests {
         for method in [Demosaic::Bilinear, Demosaic::Mhc, Demosaic::Ahd] {
             opts.demosaic = method;
             for (fused, orient_copy) in [(false, false), (true, false), (true, true)] {
-                let shape = Shape { fused, orient_copy };
+                let shape = Shape { fused, orient_copy, warp: false };
                 for workers in [1, 10, 32, 128] {
                     let jobs = working_memory(11648, 8736, true, true, shape, &opts, workers).unwrap();
                     assert!(jobs <= workers);
@@ -1626,6 +1768,50 @@ mod tests {
         }
     }
 
+    /// Tile-high shared Bayer strips (#23901) give the same pixels as the `par::band_rows` strips
+    /// they replace: frames whose old and new strip seams fall on different rows, one strip
+    /// tall, with a last strip shorter than its padding, a single row, and narrow enough for
+    /// `band_rows` to be taller than the new strips; every CFA phase, both shared methods.
+    #[test]
+    fn shared_bayer_strip_height_does_not_change_pixels() {
+        let frames = [(6264, 119), (1031, 250), (600, 233), (300, 117), (97, 1), (5, 130)];
+        for (w, h) in frames {
+            for (k, pattern) in ["RGGB", "GRBG", "GBRG", "BGGR"].into_iter().enumerate() {
+                let mut s = test_sensor(w, h, crate::Cfa::bayer(pattern), 1);
+                // Below the sensor clip (0.99 of white), so the strips run rather than the
+                // whole-frame highlight rebuild.
+                s.data = (0..(w * h) as u64).map(|i| 64 + ((i * 7919 + i / w as u64 * 104_729 + i / 5 * 31) % 3800) as u16).collect();
+                assert!(s.data.iter().all(|&v| (f32::from(v) - 64.0) / (4000.0 - 64.0) < SENSOR_CLIP));
+                s.color.as_shot_neutral = Some([0.57, 1.0, 0.73]);
+                let demosaic = if k % 2 == 0 { Demosaic::Ahd } else { Demosaic::Bilinear };
+                let opts = DevelopOptions { demosaic, ..Default::default() };
+                let old = with_threads(3, || develop_with(&s, &opts, true, Some(par::band_rows(w))).unwrap());
+                let new = with_threads(3, || develop_with(&s, &opts, true, None).unwrap());
+                assert_eq!((new.width, new.height), (old.width, old.height));
+                let first_difference = old.rgb.as_chunks::<3>().0.iter().zip(new.rgb.as_chunks::<3>().0).position(|(a, b)| a != b);
+                assert_eq!(old.rgb.len(), new.rgb.len());
+                assert_eq!(first_difference, None, "{w}x{h} {pattern} {demosaic:?}: first differing pixel (index)");
+            }
+        }
+    }
+
+    /// A 6264-pixel-wide frame keeps 116 rows a strip (one row of AHD tiles with the padding)
+    /// rather than `band_rows`' 10, and only falls back to the narrower bands when a tall strip
+    /// does not fit next to the output.
+    #[test]
+    fn shared_bayer_strips_are_one_tile_row_high_when_they_fit() {
+        let (w, h, workers) = (6264usize, 4180usize, 16);
+        let opts = DevelopOptions::default();
+        assert_eq!(plan_memory(w, h, true, true, FUSED, &opts, workers).unwrap(), (workers, SHARED_STRIP_ROWS));
+        assert_eq!(SHARED_STRIP_ROWS + 2 * PAD, 128);
+        let base = (w * h * 6) as u64 + (GAMMA_STEPS as u64 + 2) * 4;
+        let mut tight = opts.clone();
+        tight.limits.max_alloc = base + shared_bayer_peak(w, h, SHARED_STRIP_ROWS, true, 1, workers) - 1;
+        let (jobs, rows) = plan_memory(w, h, true, true, FUSED, &tight, workers).unwrap();
+        assert_eq!(rows, par::band_rows(w));
+        assert!(base + shared_bayer_peak(w, h, rows, true, jobs, workers) <= tight.limits.max_alloc);
+    }
+
     #[test]
     fn working_memory_accounts_for_padding_and_at_least_one_ahd_band() {
         let mut opts = DevelopOptions { demosaic: Demosaic::Ahd, ..Default::default() };
@@ -1655,7 +1841,7 @@ mod tests {
         exact(&mut opts, true, true, FUSED, w * h * 6 + table + band);
         // An oriented frame needs the output twice; a monochrome sensor has no plane.
         let mono_band = 65 * w * 12;
-        exact(&mut opts, false, true, Shape { fused: true, orient_copy: true }, w * h * 12 + table);
+        exact(&mut opts, false, true, Shape { fused: true, orient_copy: true, warp: false }, w * h * 12 + table);
         exact(&mut opts, false, true, FUSED, w * h * 6 + mono_band);
         // X-Trans keeps its plane and its green plane.
         exact(&mut opts, true, false, FUSED, w * h * 10 + plane + table + mono_band);
