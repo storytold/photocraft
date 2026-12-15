@@ -144,7 +144,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
                                 EditEvent::Set { after, .. } => format!("Set(stops={})", after.color.len()),
                                 EditEvent::Update { value, .. } => format!("Update(stops={})", value.color.len()),
                                 EditEvent::Commit { after, .. } => format!("Commit(stops={})", after.color.len()),
-                                EditEvent::Cancel { .. } => "Cancel".to_owned(),
+                                EditEvent::Cancel { reason, .. } => format!("Cancel({reason:?})"),
                                 _ => "Other".to_owned(),
                             })
                             .collect();
