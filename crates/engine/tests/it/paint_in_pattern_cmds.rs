@@ -113,12 +113,12 @@ fn a_pattern_that_would_paint_nothing_is_reported() {
 
 #[test]
 fn define_pattern_accepts_edges_over_4000_up_to_8000() {
-    for (w, ok) in [(4100, true), (8000, true), (8001, false)] {
+    for (w, h, ok) in [(4100, 2, true), (8000, 2, true), (8001, 2, true), (10_000, 2, true), (30_000, 2, true), (2, 30_000, true), (30_001, 2, false)] {
         let mut s = Session::new();
-        s.execute("file.new", json!({"width": w, "height": 2, "depth": 8})).unwrap();
+        s.execute("file.new", json!({"width": w, "height": h, "depth": 8})).unwrap();
         s.execute("edit.fill", json!({"color": "#336699"})).unwrap();
         let r = s.execute("edit.definePattern", json!({}));
-        assert_eq!(r.is_ok(), ok, "width {w}: {r:?}");
+        assert_eq!(r.is_ok(), ok, "size {w}x{h}: {r:?}");
     }
 }
 
