@@ -759,6 +759,8 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool>
     sm.cache = Some(pixels);
     sm.source_size = size;
     *smart_mut(doc, id)? = sm;
+    // The layer shows the file as it is now: no longer out of date once saved and opened again (#18180).
+    crate::link_watch::record_read(doc, id);
     Ok(true)
 }
 

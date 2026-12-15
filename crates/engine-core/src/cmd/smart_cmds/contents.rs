@@ -112,7 +112,9 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
         let mut warnings = std::collections::BTreeSet::new();
         for (instance, new) in &changed {
             let instance = *instance;
-            smart_mut(doc, instance)?.source = new.clone();
+            let sm = smart_mut(doc, instance)?;
+            sm.source = new.clone();
+            sm.source_size = None;
             warnings
                 .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
             refresh_or_fail(doc, instance)?;
