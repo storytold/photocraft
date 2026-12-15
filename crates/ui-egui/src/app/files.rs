@@ -127,6 +127,13 @@ impl PhotocraftApp {
             doc.name = opened_name.clone();
         }
         let name = &opened_name;
+        // Links of a project that was moved or renamed point at its files again (#6608); a
+        // background open does this on its worker.
+        let read_only = photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes);
+        if let Some(p) = path.filter(|p| !photocraft_engine::file_cmds::is_template(p)).filter(|_| !read_only) {
+            let found = photocraft_engine::link_find::moved_links(&doc, p);
+            photocraft_engine::link_find::relink(&mut doc, &found);
+        }
         // Preferences › Raw Defaults › Resolution, as the engine's open applies it.
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         // Edit › Color Settings policies apply on open; Ask When Opening holds the file back
@@ -141,7 +148,7 @@ impl PhotocraftApp {
             self,
             open_prompt::Held {
                 doc,
-                read_only: photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes),
+                read_only,
                 damage_pending: damaged,
                 name: name.to_string(),
                 path: path.map(str::to_string),

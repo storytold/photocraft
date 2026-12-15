@@ -267,6 +267,11 @@ pub fn open_bytes_as_with_options(
     if raw_settings.is_some() && s.color().open_question(&doc).is_some() {
         return Err(EngineError::Other(format!("{name}: a color profile question requires interactive opening or suppressWarnings")));
     }
+    // Links of a project that was moved or renamed point at its files again (#6608).
+    if let Some(p) = &path {
+        let found = crate::link_find::moved_links(&doc, p);
+        crate::link_find::relink(&mut doc, &found);
+    }
     // Color Settings policies (preserve / convert / discard the embedded profile).
     let (i, color) = s.open_document(doc, path.filter(|_| !r.source_read_only));
     if let Some(st) = s.active_mut() {
