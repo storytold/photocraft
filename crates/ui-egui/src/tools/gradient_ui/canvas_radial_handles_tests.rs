@@ -64,7 +64,8 @@ fn a_radial_centre_drag_moves_the_whole_gradient_in_one_state() {
 #[test]
 fn a_drag_on_the_radial_circle_sets_the_radius_as_the_end_point_does() {
     // The circle's left and bottom points, and the end point itself, each dragged 50 px away from the centre.
-    let cases = [("end point", [600.0, 300.0], [650.0, 300.0]), ("circle left", [200.0, 300.0], [150.0, 300.0]), ("circle bottom", [400.0, 500.0], [400.0, 550.0])];
+    let cases =
+        [("end point", [600.0, 300.0], [650.0, 300.0]), ("circle left", [200.0, 300.0], [150.0, 300.0]), ("circle bottom", [400.0, 500.0], [400.0, 550.0])];
     let mut scales = Vec::new();
     for (name, from, to) in cases {
         let mut app = fill("radial", [400.0, 300.0], [600.0, 300.0]);

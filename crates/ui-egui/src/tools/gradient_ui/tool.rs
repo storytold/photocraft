@@ -400,8 +400,7 @@ impl CanvasTool for GradientTool<'_> {
         // press whose batch also releases Alt still samples, and a press without Alt keeps the overlay's handles. A
         // running sample keeps the whole image until its release.
         let pending = pending(self.scope, self.host);
-        let selected =
-            self.scope.with_app(|app| app.session.active_index() == Some(self.host.idx) && super::live_overlay::sample_target(app).is_some());
+        let selected = self.scope.with_app(|app| app.session.active_index() == Some(self.host.idx) && super::live_overlay::sample_target(app).is_some());
         if !pending && !selected {
             return Vec::new();
         }
