@@ -80,12 +80,12 @@ fn a_dir_and_export_preferences_choose_the_folder_and_format() {
     assert_eq!(r["format"], "jpg");
     assert_eq!(names(tmp.path()), ["Blue Board.jpg", "Red Board.jpg"]);
     assert_eq!(image(&files(&r)[1]).0, 40);
-    // Location: Same Folder writes beside the saved document, without a dialog.
+    // Location: the assets folder next to the saved document (`site-assets`, #13794), without a dialog.
     let saved = tempfile::tempdir().unwrap();
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png", "quickExportLocation": "sameFolder"})).unwrap();
     s.active_mut().unwrap().path = Some(saved.path().join("site.psd").to_string_lossy().into_owned());
     s.execute("file.export.quickExport", json!({})).unwrap();
-    assert_eq!(names(saved.path()), ["Blue Board.png", "Red Board.png"]);
+    assert_eq!(names(&saved.path().join("site-assets")), ["Blue Board.png", "Red Board.png"]);
     s.execute("prefs.reset", json!({"path": "export"})).unwrap();
 }
 
@@ -105,8 +105,8 @@ fn boards_with_the_same_name_get_files_of_their_own() {
     assert_eq!(names(tmp.path()), ["Board_1-2.png", "board_1.png"]);
 }
 
-/// Same Folder never writes a board's file over the document's own file (#6599): the UI asks
-/// for a folder instead.
+/// A board's file never replaces the document's own file (#6599): a `dir` that would is refused
+/// before anything is written, and the assets-folder location (#13794) writes beside it instead.
 #[test]
 fn a_board_named_like_the_documents_file_is_not_written_over_it_unasked() {
     let mut s = two_boards();
@@ -115,11 +115,15 @@ fn a_board_named_like_the_documents_file_is_not_written_over_it_unasked() {
     std::fs::write(&own, b"original").unwrap();
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png", "quickExportLocation": "sameFolder"})).unwrap();
     s.active_mut().unwrap().path = Some(own.to_string_lossy().into_owned());
-    assert!(crate::web_cmds::quick_export_target_is_own_file(&s));
-    let e = s.execute("file.export.quickExport", json!({})).unwrap_err().to_string();
+    let e = s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()})).unwrap_err().to_string();
     assert!(e.contains("own file"), "{e}");
     assert_eq!(std::fs::read(&own).unwrap(), b"original");
     assert_eq!(names(tmp.path()), ["Red Board.png"], "nothing written");
+    // The assets folder holds the boards' files, so the document's own file is not among them.
+    assert!(!crate::web_cmds::quick_export_target_is_own_file(&s));
+    s.execute("file.export.quickExport", json!({})).unwrap();
+    assert_eq!(std::fs::read(&own).unwrap(), b"original");
+    assert_eq!(names(&tmp.path().join("Red Board-assets")), ["Blue Board.png", "Red Board.png"]);
     s.execute("prefs.reset", json!({"path": "export"})).unwrap();
 }
 
