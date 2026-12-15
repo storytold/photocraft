@@ -81,6 +81,23 @@ fn new_document_psd_and_subsequent_save_as_adopt_the_written_file_name() {
 }
 
 #[test]
+fn byte_opened_renamed_native_file_records_its_suggested_name_portably() {
+    let mut app = app();
+    let bytes = Rc::new(RefCell::new(Vec::new()));
+    let written = bytes.clone();
+    app.services.write = Some(Box::new(move |_, data| {
+        *written.borrow_mut() = data.to_vec();
+        Ok(())
+    }));
+    app.save_as(Some("stored-title.pcraft".into())).unwrap();
+    let native = bytes.borrow().clone();
+
+    app.open_bytes("renamed-file.pcraft", &native).unwrap();
+    assert_ne!(app.session.active().unwrap().doc.name, "renamed-file.pcraft");
+    assert_eq!(app.save_as_record("copies/renamed-file.pcraft"), json!({"folder": "copies", "extension": "pcraft"}));
+    assert_eq!(app.save_as_record("copies/custom-name.pcraft"), json!({"path": "copies/custom-name.pcraft"}));
+}
+#[test]
 fn failed_encode_or_write_keeps_the_previous_name_path_and_dirty_state() {
     for saved_before in [false, true] {
         let mut app = app();

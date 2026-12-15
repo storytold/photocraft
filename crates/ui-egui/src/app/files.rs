@@ -433,7 +433,7 @@ impl PhotocraftApp {
     /// or its own for a document never saved ("Untitled" for one with no name).
     fn own_file_stem(&self) -> Option<String> {
         let st = self.session.active()?;
-        let source = st.path.as_deref().unwrap_or(&st.doc.name);
+        let source = st.path.as_deref().or(st.source_filename.as_deref()).unwrap_or(&st.doc.name);
         let stem = std::path::Path::new(source).file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
         Some(stem.unwrap_or_else(|| "Untitled".into()))
     }
