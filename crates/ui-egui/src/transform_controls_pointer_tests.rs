@@ -189,6 +189,20 @@ fn warp_command_reports_an_error_on_an_overset_paragraph() {
     assert!(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_none()));
 }
 
+/// Warp first applies a box that was moved or scaled. When that commit runs in the background the caller is told so,
+/// not given the status line the running job has just cleared.
+#[test]
+fn warp_while_the_transform_is_still_being_applied_says_so() {
+    let (mut app, ctx) = overset_paragraph();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(8.0, 0.0)));
+    app.background_jobs = true;
+    let result = crate::transform_tool::begin_warp(&mut app, &ctx);
+    assert!(crate::transform_tool::committing(&app).is_some(), "the commit runs in the background");
+    assert_eq!(result, Err("Free Transform is still being applied".into()));
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_none()), "the box stays and no warp opens");
+}
+
 #[test]
 fn empty_layers_still_have_no_free_transform_box() {
     let (mut app, ctx, _) = fixture();

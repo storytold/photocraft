@@ -3,7 +3,7 @@ use craft::behavior::kurbo::Rect;
 use craft::draw::ui::transform::{TransformEdit, TransformSession};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures, StyledPreview};
 
-use super::commit::{cancel, commit};
+use super::commit::{STILL_APPLYING, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{Above, AbovePlan, preview_image};
@@ -839,7 +839,9 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     if app.ui.transform.as_ref().is_some_and(|t| !t.session.is_untouched()) {
         commit(app);
         if app.ui.transform.is_some() {
-            return Err(app.ui.status.clone()); // refused: the box stays as it was
+            // The box stays as it was: the commit was refused (the status says why), or it runs in the background
+            // and has not answered yet.
+            return Err(if committing(app).is_some() { STILL_APPLYING.into() } else { app.ui.status.clone() });
         }
         if let Err(e) = begin(app, ctx) {
             app.ui.status = e.clone();
