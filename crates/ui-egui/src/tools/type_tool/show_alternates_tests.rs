@@ -35,7 +35,6 @@ fn editing() -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
     super::super::edit_active(&mut app, &ctx).unwrap();
     let mut h = Harness::builder().allow_missing_glyphs().with_step_dt(1.0 / 60.0).with_context(app.ctx().clone()).with_size(vec2(1200.0, 800.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
-            super::super::controls::CC[5].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
@@ -194,16 +193,12 @@ fn choosing_it_shows_the_alternates_under_the_text_and_a_pick_sets_that_glyph() 
     let (mut h, id) = editing();
     // "1 " with its space: the popup is for the "1", as the reference showed the alternates of "o" for "Hello ".
     drag_over(&mut h, id, 3, 4);
-    eprintln!("P after drag {}", super::PROBE.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(selection(&h), (3, 5));
     h.run_steps(120);
-    eprintln!("P after 120 {} cc={:?}", super::PROBE.load(std::sync::atomic::Ordering::Relaxed), super::super::controls::CC.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>());
     assert!(!popup(&h), "with the preference off the drag shows no flyout");
     choose_row(&mut h);
-    eprintln!("P after choose {} cc={:?}", super::PROBE.load(std::sync::atomic::Ordering::Relaxed), super::super::controls::CC.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>());
     h.run_steps(60);
-    let dump: Vec<String> = format!("{:#?}", h.root()).lines().filter(|l| l.contains("lyph") || l.contains("lternate") || l.contains("opover")).map(str::to_owned).collect();
-    assert!(popup(&h), "the popup shows at once, preference off; probe={} flyout={:?} tree={dump:?}", super::PROBE.load(std::sync::atomic::Ordering::Relaxed), h.state().canvas_tools.type_tool.glyph_flyout);
+    assert!(popup(&h), "the popup shows at once, preference off");
     let shown = cells(&h);
     assert!(!shown.is_empty(), "the alternates of \"1\" are listed");
     let under = glyph(&mut h, id, 3, 0.5).y;
