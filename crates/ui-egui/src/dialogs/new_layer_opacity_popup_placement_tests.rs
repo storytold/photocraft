@@ -6,7 +6,7 @@
 use egui::accesskit::Role;
 use egui::{Key, Rect};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::COMMAND;
@@ -80,7 +80,11 @@ fn the_strip_stays_where_it_opened_while_the_value_changes() {
     let slider = open(&mut h);
     // Focus the slider with a press on the knob, under the arrow, which leaves the value where it is.
     let knob = arrow(&h).center().x;
-    h.click_at(egui::pos2(knob, slider.center().y));
+    let at = egui::pos2(knob, slider.center().y);
+    h.hover_at(at);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.drop_at(at);
     h.run_steps(2);
     h.key_press(Key::End);
     h.run_steps(4);
