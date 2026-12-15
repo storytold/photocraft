@@ -279,6 +279,10 @@ pub(crate) fn render_fill(f: &Fill, rect: Rect, canvas: Rect, patterns: &pattern
 /// vanish with it.
 pub(crate) fn empty_in(layer: &Layer, rect: Rect) -> bool {
     if effects::has_effects(layer) {
+        // An adjustment layer changes the backdrop wherever it lies, however far its effects reach.
+        if matches!(layer.content, LayerContent::Adjustment(_)) {
+            return false;
+        }
         // Render tiles away from a small text layer and its effects skip it entirely.
         return effects_reach(layer).is_some_and(|r| r.intersect(&rect).is_empty());
     }

@@ -412,6 +412,122 @@ fn transform_menu_keeps_the_requested_mode_when_a_large_preview_finishes() {
 }
 
 #[test]
+fn large_frame_start_keeps_its_box_live_while_the_preview_is_pending() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint opposite corners", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[1.0, 0.0, 0.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Content;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 4097.0, 4096.0], "the Frame press opens from source geometry immediately");
+    assert!(app.ui.frame_tool.auto_transform, "release still owns the automatic Frame transform");
+    assert!(matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Pending(_)));
+    move_box(&mut app, 12.0, 0.0);
+    let moved = corners([12.0, 0.0, 4109.0, 4096.0]);
+    assert_eq!(quad_of(open(&app)), moved, "the drag updates the live transform before preparation resolves");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert!(preview_ready(&app), "the pending composite installs after the box has responded");
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 4097.0, 4096.0], "the transform retains its source frame");
+    assert_eq!(quad_of(open(&app)), moved, "preparation preserves the user's drag in the transformed corners");
+}
+
+#[test]
+fn small_uncovered_frame_preview_is_ready_on_press_with_background_jobs() {
+    let mut app = app_with_square(16, photocraft_geom::Rect::new(0, 0, 16, 16));
+    let content = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.frame", json!({"layer": content.0, "x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Frame;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 16.0, 16.0]);
+    assert!(app.ui.frame_tool.auto_transform);
+    assert!(matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Ready));
+    assert!(preview_ready(&app), "the bounded rectangular frame preview is available on press");
+}
+
+#[test]
+fn small_frame_start_uses_a_large_covering_composite_in_the_background() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let moving = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint small moving layer", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(8, 8, 24, 24), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let covering = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("bound the covering composite", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[0.0, 0.0, 1.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": moving.0})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    let plan = AbovePlan::new(doc, moving);
+    // The production threshold is 16 MP; only the covering composite reaches it here.
+    const PREPARE_IN_BACKGROUND_PX: u64 = 16 << 20;
+    assert!(plan.area() >= PREPARE_IN_BACKGROUND_PX, "the covering composite alone crosses the background threshold");
+    assert!(photocraft_engine::transform_cmds::transform_frame_of(doc, &[moving]).size().area() < PREPARE_IN_BACKGROUND_PX);
+
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Content;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert!(app.ui.transform.is_some(), "the Frame box opens immediately");
+    assert!(
+        matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Pending(_)),
+        "the expensive covering composite prepares asynchronously"
+    );
+    move_box(&mut app, 12.0, 0.0);
+    let moved = corners([20.0, 8.0, 36.0, 24.0]);
+    assert_eq!(quad_of(open(&app)), moved, "the Frame gesture responds before covering bounds finish");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert!(preview_ready(&app), "the existing worker path installs the covering preview");
+    assert_eq!(quad_of(open(&app)), moved, "installing the preview preserves the gesture");
+    let above = app.transform_preview.as_ref().unwrap().above.as_ref().expect("covering layers remain in the preview");
+    assert_eq!(above.ids, [covering]);
+    assert!(above.shown.is_some(), "the covering composite remains available after asynchronous preparation");
+}
+
+#[test]
 fn free_transform_nudges_before_a_drag_when_started_from_layers() {
     use craft::ui::runtime::focus;
 
@@ -2515,6 +2631,32 @@ fn ending_the_transform_brings_back_the_tools_options_bar() {
         assert!(h.state().ui.transform.is_none(), "{key:?} ended the transform");
         assert!(h.query_by_label("Reverse").is_some(), "after {key:?} the Gradient members are back");
     }
+}
+
+/// #15971: turning off "Maintain aspect ratio" in the options bar survives a restart: the click is
+/// saved with the tool options and a fresh app restores the link off.
+#[test]
+fn the_aspect_link_stays_off_after_a_restart() {
+    use egui_kittest::kittest::Queryable as _;
+    let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    assert!(app.ui.tool_options.transform.aspect_linked, "the link starts on");
+    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    // The Properties panel's Transform section has a link of its own; the options bar's is the top one.
+    let links = h.query_all_by_label("Maintain aspect ratio");
+    links.min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).unwrap().click();
+    h.run_steps(2);
+    assert!(!h.state().ui.tool_options.transform.aspect_linked, "the click turned the link off");
+    crate::tool_memory::persist(h.state_mut(), &ctx);
+    let saved = h.state().session.prefs().tool_options.clone();
+
+    let mut restarted = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    restarted.session.prefs.edit(|p| p.tool_options = saved);
+    crate::tool_memory::restore(&mut restarted);
+    assert!(!restarted.ui.tool_options.transform.aspect_linked, "the link is still off after a restart");
 }
 
 #[test]

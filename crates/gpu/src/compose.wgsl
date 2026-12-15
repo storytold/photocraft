@@ -66,6 +66,7 @@ const F_TEXT_GAMMA: u32 = 8192u; // blend / atop / fx merge: type layer, mix cov
 const F_LAYER_SHAPE: u32 = 1048576u; // fx merge: B is the shape; layer = its colour at fill p0.x inside it × its alpha
 const F_SHAPELESS: u32 = 8388608u;   // blend / layer blend: Transparency Shapes Layer off, special eight (content alpha joins Fill; coverage = opacity × mask)
 const F_COVER: u32 = 16777216u;      // content: coverage record, k = alpha × mask × opacity (r: k >= 1, g: k <= 0, b: (1 − k) × 1024, a: k × 1024)
+const F_ESTIMATE_EDGE: u32 = 33554432u; // outside strokes: unfilled shape, estimate edge coverage (effects::estimates_edge)
 
 @group(0) @binding(0) var<uniform> chunk: Chunk;
 @group(0) @binding(1) var<uniform> op: Op;
@@ -270,15 +271,24 @@ fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
 }
 
 // What Darker Color and Lighter Color compare: `lum`, or on 8-bit documents
-// photocraft_color::blend::level_lum (the 8-bit pixel's whole level, a half rounding down; integer
-// arithmetic, as float division is not exact).
+// photocraft_color::blend::level_lum, with the same arithmetic: the luminosity is rounded once to
+// a whole level, a half rounding down (#24420). Integers, as float division is not exact. Half-float
+// accumulation leaves these 8-bit compares to the CPU (Compositor::check_accumulation).
 fn color_lum(c: vec3<f32>) -> f32 {
+    if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
+    let s = clamp(c, vec3(0.0), vec3(1.0)) * 255.0;
+    let sixteenths = u32(floor(dot(s, vec3(30.0, 59.0, 11.0)) * 16.0 + 0.5));
+    return f32((sixteenths + 799u) / 1600u);
+}
+
+// color_lum of a source: on 8-bit documents, of the 8-bit pixel nearest it, as
+// photocraft_color::blend::blend_rgb_8bit (only the backdrop keeps its fractions).
+fn source_lum(c: vec3<f32>) -> f32 {
     if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
     // floor plus the fraction's own test, like the CPU's round(): adding 0.5 first rounds a
     // value just below a half level up in f32.
     let s = clamp(c, vec3(0.0), vec3(1.0)) * 255.0;
-    let q = vec3<u32>(floor(s) + select(vec3(0.0), vec3(1.0), fract(s) >= vec3(0.5)));
-    return f32((30u * q.r + 59u * q.g + 11u * q.b + 49u) / 100u);
+    return color_lum((floor(s) + select(vec3(0.0), vec3(1.0), fract(s) >= vec3(0.5))) / 255.0);
 }
 
 fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
@@ -289,8 +299,8 @@ fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
         case 25: { return set_lum(set_sat(cb, sat(cs)), lum(cb), top); } // Saturation
         case 26: { return set_lum(cs, lum(cb), top); }                  // Color
         case 27: { return set_lum(cb, lum(cs), top); }                  // Luminosity
-        case 7: { return select(cb, cs, color_lum(cs) < color_lum(cb)); }  // DarkerColor
-        case 12: { return select(cb, cs, color_lum(cs) > color_lum(cb)); } // LighterColor
+        case 7: { return select(cb, cs, source_lum(cs) < color_lum(cb)); }  // DarkerColor
+        case 12: { return select(cb, cs, source_lum(cs) > color_lum(cb)); } // LighterColor
         default: {
             return vec3(blend_channel(mode, cb.r, cs.r), blend_channel(mode, cb.g, cs.g), blend_channel(mode, cb.b, cs.b));
         }
@@ -1467,22 +1477,33 @@ fn fs_fxstroke(in: VOut) -> @location(0) vec4<f32> {
     var cover = 0.0;
     var lay_a = 0.0;
     let vector = (op.flags & F_VECTOR) != 0u;
-    if (!first || outline || !vector) {
-        let cv = textureLoad(tex_c, p, 0);
-        cover = cv.r;
-        lay_a = cv.g;
-    }
+    let cv = textureLoad(tex_c, p, 0);
+    cover = cv.r;
+    lay_a = cv.g;
     var k = map_value(d, 0.0);
     if (outline) {
         k = k * outline_share(a, lay_a);
     } else if (a > INSIDE_EPS) {
         // Pixel layers: the stroke shows beneath only through the part the shape leaves
         // (`effects.rs`): (1 - a) / (1 - layer alpha), none beneath a fully covered pixel.
-        if (vector) {
-            k = 0.0;
-        } else {
-            k = k * outline_share(a, lay_a);
+        // Unfilled shape layers: the same, with the edge pixel's coverage estimated as its alpha
+        // relative to the largest around it (`effects::local_coverage`). Other shape layers
+        // without an outline count as fully covered.
+        var edge = select(a, 1.0, vector);
+        if (vector && (op.flags & F_ESTIMATE_EDGE) != 0u) {
+            let dims = vec2<i32>(textureDimensions(tex_b));
+            var mx = a;
+            for (var dy = -1; dy <= 1; dy++) {
+                for (var dx = -1; dx <= 1; dx++) {
+                    let q = p + vec2<i32>(dx, dy);
+                    if (q.x >= 0 && q.y >= 0 && q.x < dims.x && q.y < dims.y) {
+                        mx = max(mx, textureLoad(tex_b, q, 0).a);
+                    }
+                }
+            }
+            edge = min(a / mx, 1.0);
         }
+        k = k * outline_share(edge, lay_a);
     }
     var cov = k * op.opacity;
     if (op.mode == M_DISSOLVE) {

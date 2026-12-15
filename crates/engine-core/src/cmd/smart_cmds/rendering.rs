@@ -440,6 +440,22 @@ pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }
 
+/// The exact source-pixel box of a native AI/PDF/EPS source's vector preview, without Stack Mode:
+/// the frame PhotoCraft writes as the placed size, which can be fractional where
+/// [`source_box`]'s display canvas is rounded to whole pixels. `None` without a valid preview.
+pub(crate) fn preview_frame_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    let preview = sm.vector_preview.as_ref()?;
+    if sm.stack_mode.is_some() {
+        return None;
+    }
+    let (_, bytes) = source_bytes(&doc.metadata, &sm.source)?;
+    if bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(&bytes) {
+        return None;
+    }
+    let (w, h) = photocraft_io::vector_preview::frame_metadata(preview, native_digest(&bytes))?;
+    Some([0.0, 0.0, w, h])
+}
+
 /// Renders a smart object from its source. `Ok(None)` when the source is unavailable (a missing
 /// linked file, or a PSD placed layer without embedded data): callers keep the existing cache.
 pub fn render(doc: &Document, sm: &SmartObject) -> Result<Option<Surface>> {
