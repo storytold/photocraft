@@ -68,3 +68,21 @@ fn end_aligned_point_type_keeps_its_end_at_the_anchor_with_a_first_line_indent()
 
     assert!((after.0 - before.0).abs() < 0.01, "the line end stays at the anchor: {before:?} -> {after:?}");
 }
+
+#[test]
+fn right_to_left_point_type_first_line_indent_moves_like_paragraph_type_for_each_alignment() {
+    let text = "שלום עולם";
+    for align in ["left", "center", "right"] {
+        let mut s = session();
+        let point = create(&mut s, json!({"x": 300, "y": 200, "text": text, "size": 24, "align": align}));
+        let boxed = create(&mut s, json!({"box": [100, 400, 400, 200], "text": text, "size": 24, "align": align}));
+        let (p0, b0) = (caret(&mut s, point, 0), caret(&mut s, boxed, 0));
+        indent(&mut s, point, 36.0);
+        indent(&mut s, boxed, 36.0);
+        let (p1, b1) = (caret(&mut s, point, 0), caret(&mut s, boxed, 0));
+        let (point_shift, box_shift) = (p1.0 - p0.0, b1.0 - b0.0);
+
+        assert!((point_shift - box_shift).abs() < 0.5, "{align}: point type moves {point_shift} px, paragraph type {box_shift} px");
+        assert!((p1.1 - p0.1).abs() < 0.01, "{align}: the baseline stays: {p0:?} -> {p1:?}");
+    }
+}

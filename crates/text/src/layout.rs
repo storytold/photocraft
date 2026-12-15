@@ -397,6 +397,7 @@ impl Layouter {
             flow.pending_space += para.ps.space_before_pt * env.k;
         }
         let nlines = layout.len();
+        let rtl = layout.is_rtl();
         for (li, line) in layout.lines().enumerate() {
             // Area type: the slot the breaker gave this line.
             let slot = area_slots.get(li).copied();
@@ -404,7 +405,7 @@ impl Layouter {
                 flow.stop = true;
                 break;
             }
-            let Some(frame) = para.frame_line(&line, li, nlines, slot, flow) else {
+            let Some(frame) = para.frame_line(&line, li, nlines, rtl, slot, flow) else {
                 flow.stop = true;
                 break;
             };
