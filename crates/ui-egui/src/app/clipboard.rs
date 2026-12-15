@@ -1,4 +1,5 @@
 use super::PhotocraftApp;
+use crate::OsClipExport;
 
 /// `surface`'s pixels in `b` as straight RGBA8 bytes, row by row (read in parallel bands).
 fn rgba8(surface: &photocraft_raster::Surface, b: photocraft_geom::Rect) -> Option<Vec<u8>> {
@@ -142,7 +143,7 @@ impl PhotocraftApp {
             let surface = clip.surface.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             let spawned = std::thread::Builder::new().name("photocraft-clipboard-export".into()).spawn(move || {
-                let _ = tx.send((b.width(), b.height(), rgba8(&surface, b)));
+                let _ = tx.send(OsClipExport { width: b.width(), height: b.height(), bytes: rgba8(&surface, b) });
             });
             if spawned.is_ok() {
                 self.os_clip_export = Some(rx);
@@ -161,7 +162,7 @@ impl PhotocraftApp {
     pub(crate) fn poll_os_clipboard_export(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.os_clip_export else { return };
         match rx.try_recv() {
-            Ok((w, h, bytes)) => {
+            Ok(OsClipExport { width: w, height: h, bytes }) => {
                 self.os_clip_export = None;
                 if std::mem::take(&mut self.os_clip_export_again) {
                     self.export_os_clipboard();
