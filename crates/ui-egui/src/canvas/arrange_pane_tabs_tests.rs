@@ -62,7 +62,7 @@ fn panes(h: &H) -> Vec<Pane> {
             let mut names: Vec<String> = group
                 .documents
                 .iter()
-                .filter_map(|&id| crate::canvas::tabs::document_index(app, id))
+                .filter_map(|&key| crate::canvas::tabs::document_index(app, key.doc))
                 .map(|i| app.session.documents()[i].doc.name.clone())
                 .collect();
             names.sort();
