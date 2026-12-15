@@ -158,6 +158,24 @@ impl WarpStyle {
     pub fn is_preset(self) -> bool {
         Self::PRESETS.contains(&self)
     }
+
+    /// Where a preset's bend handle sits on its box before the warp, as `(across, down)` fractions of the box for the
+    /// horizontal orientation (a vertical warp swaps them); `None` for a style with no bend. Measured on the
+    /// reference application (#22370): the handle is the warp's image of this point.
+    pub fn bend_handle(self) -> Option<(f64, f64)> {
+        Some(match self {
+            WarpStyle::Arc | WarpStyle::ArcUpper | WarpStyle::Arch | WarpStyle::Bulge | WarpStyle::ShellUpper | WarpStyle::Inflate | WarpStyle::Squeeze => {
+                (0.5, 0.0)
+            }
+            WarpStyle::ArcLower | WarpStyle::ShellLower => (0.5, 1.0),
+            WarpStyle::Flag | WarpStyle::Fish => (0.25, 0.0),
+            WarpStyle::Wave => (0.25, 0.5),
+            WarpStyle::Rise => (0.0, 0.0),
+            WarpStyle::Fisheye => (0.5, 1.0 / 3.0),
+            WarpStyle::Twist => (1.0 / 3.0, 0.5),
+            WarpStyle::None | WarpStyle::Custom | WarpStyle::Cylinder => return None,
+        })
+    }
 }
 
 /// A preset style prepared for one box: its control grid and the box it bends.
@@ -411,7 +429,12 @@ fn bernstein(t: f64) -> [f64; 4] {
 }
 
 fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+    std::array::from_fn(|i| {
+        // Split parameters lie in [0, 1]. Opposite-sign endpoints can overflow b - a;
+        // their weighted terms have opposite signs, so that form cannot overflow.
+        // For same-sign endpoints, the difference is finite and keeps the usual rounding.
+        if a[i].is_sign_negative() != b[i].is_sign_negative() { (1.0 - t) * a[i] + t * b[i] } else { a[i] + (b[i] - a[i]) * t }
+    })
 }
 
 /// De Casteljau split of a cubic at `t`: 7 points (left 0..=3, right 3..=6).
@@ -646,8 +669,12 @@ impl BezierMesh {
     }
 
     /// Splits the patch column containing `s` at `s` (a vertical split line). Exact: the surface
-    /// is unchanged. Returns false when `s` is on or too close to an existing boundary.
+    /// is unchanged. Returns false for malformed meshes, at the 64-column limit, or when `s`
+    /// is on or too close to an existing boundary.
     pub fn split_u(&mut self, s: f64) -> bool {
+        if !self.is_valid() || self.us.len() >= 65 {
+            return false;
+        }
         let (pi, a) = Self::locate(&self.us, s);
         if !(0.01..=0.99).contains(&a) {
             return false;
@@ -666,8 +693,12 @@ impl BezierMesh {
         true
     }
 
-    /// Splits the patch row containing `t` at `t` (a horizontal split line). Exact.
+    /// Splits the patch row containing `t` at `t` (a horizontal split line). Exact; rejects
+    /// malformed meshes and splits beyond the 64-row limit.
     pub fn split_v(&mut self, t: f64) -> bool {
+        if !self.is_valid() || self.vs.len() >= 65 {
+            return false;
+        }
         self.transpose();
         let ok = self.split_u(t);
         self.transpose();
@@ -676,8 +707,12 @@ impl BezierMesh {
 
     /// Removes interior vertical boundary `k` (1..us.len()-1), merging its two patch columns.
     /// Exact when the patches came from an unedited split; otherwise the outer control points are
-    /// kept and the inner handles extrapolated.
+    /// kept and the inner handles extrapolated. Returns false without changes for malformed
+    /// meshes or extrapolated handles outside the finite coordinate range.
     pub fn remove_split_u(&mut self, k: usize) -> bool {
+        if !self.is_valid() {
+            return false;
+        }
         if k == 0 || k >= self.us.len().saturating_sub(1) {
             return false;
         }
@@ -691,6 +726,11 @@ impl BezierMesh {
             // De Casteljau inverse: q1 = lerp(p0, p1, a), r2 = lerp(p2, p3, a).
             let p1 = [(q1[0] - (1.0 - a) * p0[0]) / a, (q1[1] - (1.0 - a) * p0[1]) / a];
             let p2 = [(r2[0] - a * p3[0]) / (1.0 - a), (r2[1] - a * p3[1]) / (1.0 - a)];
+            // An edited patch can require handles outside f64's finite range when
+            // merging. Refuse the candidate before replacing any knots or points.
+            if !p1.iter().chain(p2.iter()).all(|v| v.is_finite()) {
+                return false;
+            }
             pts.extend_from_slice(&row[..c0]);
             pts.extend_from_slice(&[p0, p1, p2, p3]);
             pts.extend_from_slice(&row[c0 + 7..]);
@@ -700,8 +740,11 @@ impl BezierMesh {
         true
     }
 
-    /// Removes interior horizontal boundary `k`.
+    /// Removes interior horizontal boundary `k`; rejects malformed meshes and non-finite results.
     pub fn remove_split_v(&mut self, k: usize) -> bool {
+        if !self.is_valid() {
+            return false;
+        }
         self.transpose();
         let ok = self.remove_split_u(k);
         self.transpose();
@@ -744,8 +787,12 @@ impl BezierMesh {
         for _ in 0..12 {
             let h = 1e-5;
             let q = self.eval(s, t);
-            let (qs, qt) = (self.eval(s + h, t), self.eval(s, t + h));
-            let (a, b, c, d) = ((qs[0] - q[0]) / h, (qt[0] - q[0]) / h, (qs[1] - q[1]) / h, (qt[1] - q[1]) / h);
+            // eval clamps parameters to the box. Step inward near the upper edges;
+            // stepping outside would yield a zero derivative and stop refinement.
+            let hs = if s + h <= 1.0 { h } else { -h };
+            let ht = if t + h <= 1.0 { h } else { -h };
+            let (qs, qt) = (self.eval(s + hs, t), self.eval(s, t + ht));
+            let (a, b, c, d) = ((qs[0] - q[0]) / hs, (qt[0] - q[0]) / ht, (qs[1] - q[1]) / hs, (qt[1] - q[1]) / ht);
             let det = a * d - b * c;
             if det.abs() < 1e-12 {
                 break;
@@ -768,16 +815,24 @@ impl BezierMesh {
     /// its anchors and the neighbouring cells and dividers bend with the pull. Then the four inner
     /// control points of the grabbed patch make up the rest, so the grabbed point lands exactly at
     /// its start + `d`. Grabbing near an anchor moves that anchor more, and the inner points less.
+    /// Malformed meshes, non-finite inputs and drags whose result overflows are left unchanged.
     pub fn pull(&mut self, base: &[[f64; 2]], s: f64, t: f64, d: [f64; 2]) {
         /// Within this distance of the mesh border (in 0..1 box units) a grab starts to drag the
         /// border with it; further in, the border stays exactly where it is.
         const BORDER_ZONE: f64 = 0.12;
         /// Falloff radius, in the grabbed patch's size.
         const REACH: f64 = 1.8;
-        if base.len() != self.points.len() || !d.iter().all(|v| v.is_finite()) {
+        if !self.is_valid()
+            || base.len() != self.points.len()
+            || !s.is_finite()
+            || !t.is_finite()
+            || !d.iter().all(|v| v.is_finite())
+            || !base.iter().flatten().all(|v| v.is_finite())
+        {
             return;
         }
-        self.points.copy_from_slice(base);
+        // Keep the last displayed grid until the candidate has finite coordinates.
+        let previous_points = std::mem::replace(&mut self.points, base.to_vec());
         let (cols, rows) = (self.us.len() - 1, self.vs.len() - 1);
         let (pi, a) = Self::locate(&self.us, s);
         let (pj, b) = Self::locate(&self.vs, t);
@@ -915,6 +970,9 @@ impl BezierMesh {
                 self.smooth_lines((3 * pi).saturating_sub(3), 3 * pi + 7, (3 * pj).saturating_sub(3), 3 * pj + 7);
             }
         }
+        if !self.points.iter().flatten().all(|v| v.is_finite()) {
+            self.points = previous_points;
+        }
     }
 
     /// Makes the tangent equal on both sides of every interior grid line, for the control points
@@ -955,11 +1013,19 @@ impl BezierMesh {
     /// - a handle moves with the two points beside it across its line, and the handle opposite
     ///   it on the same anchor turns the other way (with its two neighbours), so the line keeps
     ///   passing straight through the anchor instead of creasing there.
+    ///
+    /// Malformed meshes, non-finite inputs and drags whose result overflows are left unchanged.
     pub fn drag_point(&mut self, base: &[[f64; 2]], index: usize, d: [f64; 2]) {
-        if base.len() != self.points.len() || index >= base.len() || !d.iter().all(|v| v.is_finite()) {
+        if !self.is_valid()
+            || base.len() != self.points.len()
+            || index >= base.len()
+            || !d.iter().all(|v| v.is_finite())
+            || !base.iter().flatten().all(|v| v.is_finite())
+        {
             return;
         }
-        self.points.copy_from_slice(base);
+        // Keep the last displayed grid until the candidate has finite coordinates.
+        let previous_points = std::mem::replace(&mut self.points, base.to_vec());
         let (nx, ny) = (self.nx(), self.ny());
         let (i, j) = (index % nx, index / nx);
         let mut shift = |i: isize, j: isize, d: [f64; 2]| {
@@ -1007,6 +1073,9 @@ impl BezierMesh {
             }
             // An inner point of a patch has no handle of its own.
             _ => shift(ii, jj, d),
+        }
+        if !self.points.iter().flatten().all(|v| v.is_finite()) {
+            self.points = previous_points;
         }
     }
 
@@ -1142,6 +1211,54 @@ impl Warp {
     fn box_point(&self, s: f64, t: f64) -> [f64; 2] {
         let b = self.bounds;
         [b[0] + s * (b[2] - b[0]), b[1] + t * (b[3] - b[1])]
+    }
+
+    /// Where this preset's bend handle sits in output space ([`WarpStyle::bend_handle`] taken through the warp);
+    /// `None` for a warp that is no preset.
+    pub fn bend_handle(&self) -> Option<[f64; 2]> {
+        let (across, down) = self.style.bend_handle()?;
+        let (across, down) = if self.vertical { (down, across) } else { (across, down) };
+        let [x0, y0, x1, y1] = self.bounds;
+        let (x, y) = self.map(x0 + across * (x1 - x0), y0 + down * (y1 - y0));
+        (x.is_finite() && y.is_finite()).then_some([x, y])
+    }
+
+    /// The bend (-100..100) that puts the bend handle nearest to `target`, the other values kept: the handle follows
+    /// the pointer along its path. A scan in steps of 0.5 finds the nearest stretch, a ternary search refines it. The
+    /// current bend stays unless another lies strictly nearer, so a handle that sits still for every bend (Arch with
+    /// V 100 folds its top edge to one point) changes nothing; also for a warp that is no preset or a target that is
+    /// not a point.
+    pub fn bend_for_handle(&self, target: [f64; 2]) -> f64 {
+        let distance = |bend: f64| match (Warp { bend, ..self.clone() }).bend_handle() {
+            Some([x, y]) => (x - target[0]).hypot(y - target[1]),
+            None => f64::INFINITY,
+        };
+        if self.style.bend_handle().is_none() || !(target[0].is_finite() && target[1].is_finite()) {
+            return self.bend;
+        }
+        const STEP: f64 = 0.5;
+        // Nearer by less than this is a tie, which the current bend wins.
+        const NEARER: f64 = 1e-9;
+        let current = self.bend.clamp(-100.0, 100.0);
+        let (mut best, mut best_d) = (current, distance(current));
+        for i in 0..=400 {
+            let bend = -100.0 + STEP * f64::from(i);
+            let d = distance(bend);
+            if d < best_d - NEARER {
+                (best, best_d) = (bend, d);
+            }
+        }
+        let (mut lo, mut hi) = ((best - STEP).max(-100.0), (best + STEP).min(100.0));
+        for _ in 0..60 {
+            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if distance(a) <= distance(b) {
+                hi = b;
+            } else {
+                lo = a;
+            }
+        }
+        let refined = (lo + hi) / 2.0;
+        if distance(refined) < best_d - NEARER { refined } else { best }
     }
 
     /// Maps a source point (inside the box) to output space.

@@ -1,12 +1,12 @@
 //! Tests that run paint commands, moved from the engine-core `new_layer` tests: 1 test(s).
 
-use photocraft_doc::BlendMode;
+use photocraft_doc::{BlendMode, Layer};
 
 use photocraft_geom::Rect;
 
 use serde_json::json;
 
-use photocraft_engine::new_layer::neutral_color;
+use photocraft_engine::new_layer::{greyed_modes, neutral_color};
 
 use photocraft_engine::Session;
 
@@ -41,9 +41,27 @@ fn neutral_fills_leave_the_image_unchanged() {
         let s0 = busy(mode, depth);
         let doc0 = s0.active().unwrap().doc.clone();
         let shown = photocraft_compose::render(&doc0, doc0.bounds());
-        for m in BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()) {
+        for (m, neutral) in BlendMode::LAYER_MODES.into_iter().filter_map(|m| neutral_color(m).map(|(rgb, _)| (m, rgb))) {
             let mut s = busy(mode, depth);
-            s.execute("layer.new.layer", json!({"mode": m.label(), "fillNeutral": true})).unwrap();
+            let result = s.execute("layer.new.layer", json!({"mode": m.label(), "fillNeutral": true}));
+            if greyed_modes(&doc0).contains(&m) {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(m.label()) && error.contains("not available"), "{error}");
+                assert_eq!(s.active().unwrap().doc.layers.len(), doc0.layers.len());
+                // A file can still contain a layer in a mode that New Layer cannot create at this depth.
+                s.edit("Imported neutral layer", |doc, active| {
+                    let fmt = doc.pixel_format();
+                    let bounds = doc.bounds();
+                    let mut layer = Layer::raster("Imported neutral layer", fmt);
+                    layer.blend = m;
+                    layer.surface_mut().unwrap().fill_rect(bounds, &photocraft_raster::from_rgba(&fmt, [neutral[0], neutral[1], neutral[2], 1.0]));
+                    *active = Some(doc.insert_above(*active, layer));
+                    Ok(())
+                })
+                .unwrap();
+            } else {
+                result.unwrap();
+            }
             let doc = &s.active().unwrap().doc;
             let top = doc.layers.last().unwrap();
             assert_eq!(top.blend, m);

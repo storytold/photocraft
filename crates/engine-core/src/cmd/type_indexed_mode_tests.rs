@@ -8,11 +8,10 @@
 //! session, which is what [`commit`] below runs and what `ui-egui`'s `commit_here` now does for the
 //! Type tool in these modes.
 //!
-//! `type.create` itself stays mode-agnostic on purpose, and
-//! [`the_type_layer_command_keeps_making_the_tools_working_layer`] pins that: the tools make the
-//! layer they edit and show on canvas with that command, on the first click already with text in it
-//! when Preferences > Type > "Fill new type layers with placeholder text" is on (the default), so a
-//! mode branch there would take away the layer the session types into.
+//! `type.create` is refused in these modes (#17921), but the tools still make the layer they edit
+//! and show on canvas with it, on the first click already with text in it when Preferences > Type >
+//! "Fill new type layers with placeholder text" is on (the default), and
+//! [`the_type_tools_still_make_their_working_layer_in_these_modes`] pins that.
 //!
 //! The issue measures the horizontal point text you click and type, and lists paragraph text and
 //! vertical type under *Not measured*, where its rule is that today's behaviour stays:
@@ -111,16 +110,26 @@ fn rgb_grayscale_cmyk_and_lab_keep_making_type_layers_at_every_depth() {
 }
 
 #[test]
-fn the_type_layer_command_keeps_making_the_tools_working_layer_in_these_modes() {
-    // `type.create` is the primitive the Type tools create the layer they edit with (and scripts and
-    // actions their text layers with), so the colour-mode branch is the commit's, not its own.
+fn the_type_tools_still_make_their_working_layer_in_these_modes() {
+    // `type.create` is refused in these modes (#17921, pinned in
+    // `type_create_special_modes_refused_tests`); the Type tools still make the layer they edit with
+    // it, with `type_tool_working_layer` set for that one call, so the colour-mode branch stays the
+    // commit's.
     for (name, make) in [("Indexed Color", indexed as fn() -> Session), ("Bitmap", bitmap as fn() -> Session)] {
         let mut s = make();
-        let id = s.execute("type.create", typed(false)).unwrap()["layer"].as_u64().unwrap();
-        assert!(matches!(s.active().unwrap().doc.layer(LayerId(id)).unwrap().content, LayerContent::Text(_)), "{name}: the command still makes the layer");
+        let id = tool_layer(&mut s, typed(false));
+        assert!(matches!(s.active().unwrap().doc.layer(LayerId(id)).unwrap().content, LayerContent::Text(_)), "{name}: the tool still gets its layer");
         assert!(s.active().unwrap().doc.selection.is_none(), "{name}: and selects nothing itself");
         assert_eq!(history(&s).last().map(String::as_str), Some("New Type Layer"), "{name}: its own step name");
     }
+}
+
+/// The working layer a Type tool's click makes, as `ui-egui`'s `create_layer` makes it.
+fn tool_layer(s: &mut Session, p: Value) -> u64 {
+    s.type_tool_working_layer = true;
+    let made = s.execute("type.create", p);
+    s.type_tool_working_layer = false;
+    made.unwrap()["layer"].as_u64().unwrap()
 }
 
 #[test]
@@ -131,7 +140,7 @@ fn a_refused_conversion_leaves_the_typed_text_and_the_document_alone() {
     for (name, make) in [("Indexed Color", indexed as fn() -> Session), ("Bitmap", bitmap as fn() -> Session)] {
         let mut s = make();
         let only = s.active().unwrap().doc.layers[0].id.0;
-        let layer = s.execute("type.create", typed(true)).unwrap()["layer"].as_u64().unwrap();
+        let layer = tool_layer(&mut s, typed(true));
         s.execute("layer.delete", json!({"layer": only})).unwrap();
         let (pixels_before, steps, label) = (pixels(&s), history(&s).len(), history(&s).last().cloned());
 
