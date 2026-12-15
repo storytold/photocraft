@@ -81,6 +81,14 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
             p[key] = value.clone();
         }
     }
+    // New text is in the interface language's language unless the tool or the saved default type styles set one
+    // (#20244). Only new layers and the panels' defaults read this: a layer that sets no language keeps none.
+    if p.get("language").is_none()
+        && app.session.type_defaults.as_ref().is_none_or(|(c, _)| c.language.is_none())
+        && let Some(tag) = super::values::locale_language(crate::i18n::current().code())
+    {
+        p["language"] = json!(tag);
+    }
     p["font"] = json!(o.type_font);
     p["fontStyle"] = json!(o.type_style);
     p["size"] = json!(o.type_size);
@@ -184,8 +192,12 @@ pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::Char
 
 /// Change tool defaults without creating a document edit. The engine owns the style schema;
 /// keep its property names rather than maintaining another style parser in the shell.
-pub(super) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
+/// An explicit size also becomes the active document's choice for new horizontal type.
+pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     let Some(props) = props.as_object() else { return };
+    if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+        super::options_bar::remember_size_choice(app, size as f32);
+    }
     let o = &mut app.ui.tool_options;
     for (key, value) in props {
         match key.as_str() {
@@ -259,10 +271,13 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    if app.run("type.setStyle", p).is_ok()
-        && let Some(kept) = kept
-    {
-        insertion_style::rebase(app, kept, &props);
+    if app.run("type.setStyle", p).is_ok() {
+        if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+            super::options_bar::remember_size_choice(app, size as f32);
+        }
+        if let Some(kept) = kept {
+            insertion_style::rebase(app, kept, &props);
+        }
     }
 }
 

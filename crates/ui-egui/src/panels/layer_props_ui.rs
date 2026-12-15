@@ -259,7 +259,8 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// the fields take no caret and no edit, so Enter and Escape stay the transform's. A live shape's fields are greyed
 /// as well; the others keep their look. The key holds whether a box is open and, while one is, the focused widget, so
 /// a caret that lands in a field runs the section, which lets it go.
-fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4]) {
+/// `type_box`: the box is a type layer's changed Free Transform box ([`changed_type_box`]); its fields are greyed too.
+fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], type_box: bool) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
     // Half the last decimal the fields show: a live line shows two (#13265), so a hundredth of a pixel is an edit.
@@ -269,12 +270,12 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let mut key = MemoKey::new();
     key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
+    let boxed = app.ui.transform.is_some();
+    key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
-    let boxed = app.ui.transform.is_some();
-    key.feed_hash(&(boxed, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
+    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box };
     let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
 }
 
@@ -294,11 +295,13 @@ struct TransformBody<'a> {
     doc: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds the tolerances")]
     tol: (f32, f32),
+    #[memo_props(covered_by = "key", reason = "the key holds whether the box is a type layer's changed one")]
+    type_box: bool,
 }
 
 /// The Transform section's run: the fields, then the edits they report.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
-    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, .. } = body;
+    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
     let line = line_row(layer, [bb[0], bb[1]]);
@@ -317,12 +320,13 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     let is_line = line.is_some();
     let mut unlinked = false;
     let boxed = app.ui.transform.is_some();
-    let greyed = boxed && matches!(layer.content, LayerContent::Shape(_));
+    let greyed = boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)));
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
     let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
-        let fields = craft::ui::runtime::env::with_env(
+        let linked = if is_line { Bind::bound(&mut unlinked) } else { Bind::bound(&mut app.ui.properties_linked) };
+        let (fields, flip) = craft::ui::runtime::env::with_env(
             ui,
             |set| {
                 if greyed {
@@ -332,7 +336,6 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
                 }
             },
             |ui| {
-                let linked = if is_line { Bind::bound(&mut unlinked) } else { Bind::bound(&mut app.ui.properties_linked) };
                 let mut fields = TransformFields::new(tl!("Transform"), Bind::given(row), rect, linked)
                     .groups(groups)
                     .document(Size::new(dw, dh))
@@ -350,7 +353,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
         );
         // Where the section's body (the fields, not the header) stands; a closed section shows none.
         body = Some(ui.min_rect());
-        fields
+        (fields, flip)
     });
     if boxed {
         // A click puts no caret in the fields, and a caret they held when the box opened goes: with one, Enter and
@@ -403,14 +406,50 @@ fn flip_buttons(ui: &mut egui::Ui) -> Option<&'static str> {
         .flatten()
 }
 
+/// A type layer's Free Transform box once it has been changed (#20037): the axis-aligned bounds of the box as last
+/// applied, so a running drag shows the values from before it. `None` for any other layer, with no box open on this
+/// layer alone, and for a box not changed yet; Warp keeps today's committed values.
+fn changed_type_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
+    if !matches!(layer.content, LayerContent::Text(_)) {
+        return None;
+    }
+    let t = app.ui.transform.as_ref()?;
+    let alone = t.layers.iter().all(|&id| id == t.layer);
+    if t.layer != layer.id.0 || !alone || t.selection || t.target.is_some() || t.path.is_some() || t.session.warp().is_some() {
+        return None;
+    }
+    let quad = t.session.applied_state().quad;
+    if quad == BoxState::from_rect(t.session.rect()).quad {
+        return None;
+    }
+    let (xs, ys) = (quad.map(|p| p.x), quad.map(|p| p.y));
+    let lo = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
+    let hi = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    Some([lo(xs), lo(ys), hi(xs), hi(ys)])
+}
+
+/// [`changed_type_box`] of the active layer, for the Properties panel's version: releasing a drag on the box changes
+/// what the Transform section shows without running a command or changing the document. A running drag leaves it as it
+/// was.
+pub(crate) fn changed_type_box_key(app: &PhotocraftApp) -> Option<[u64; 4]> {
+    let st = app.session.active()?;
+    let layer = st.doc.layer(st.active_layer?)?;
+    changed_type_box(app, layer).map(|bb| bb.map(f64::to_bits))
+}
+
 /// Properties body for a non-adjustment layer: Transform, Align and Distribute, the kind's own
 /// sections (Character/Paragraph/Type Options for type, Appearance/Shape for shapes), then Quick
 /// Actions, all with the same collapsible headers (#155). `components`: the Transform of selected path components is
 /// already shown, in place of the layer's.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
     if !components && let Some(s) = layer.surface() {
-        let bb = frame(layer, app.layer_frame_bounds(layer, s));
-        transform_section(app, ui, layer, bb);
+        match changed_type_box(app, layer) {
+            Some(bb) => transform_section(app, ui, layer, bb, true),
+            None => {
+                let bb = frame(layer, app.layer_frame_bounds(layer, s));
+                transform_section(app, ui, layer, bb, false);
+            }
+        }
     }
     // Gradient fills: their gradient first, as in Photoshop's Properties panel.
     if matches!(layer.content, LayerContent::Fill(photocraft_doc::Fill::Gradient { .. })) {
@@ -759,6 +798,52 @@ mod tests {
         assert_eq!((c.0, c.1, c.2 - c.0, c.3 - c.1), (200.0, 150.0, 200.0, 150.0), "the path is exactly 200 × 150");
     }
 
+    /// Properties › Transform X/Y/W/H frame the pixels left after the Eraser (#19303): a full erase
+    /// of the right half shrinks W; a half-opacity erase still counts those pixels. Soft shapes keep
+    /// their path frame via [`PhotocraftApp::layer_frame_bounds`] and [`frame`] (#5846).
+    #[test]
+    fn properties_transform_follows_painted_bounds_after_the_eraser() {
+        use photocraft_geom::Rect;
+        let xywh = |r: Rect| (r.x0, r.y0, r.width(), r.height());
+        let props_frame = |app: &mut PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let layer = st.doc.layer(st.active_layer.unwrap()).unwrap().clone();
+            let surface = layer.surface().unwrap().clone();
+            app.layer_frame_bounds(&layer, &surface)
+        };
+        // Opaque 100×100 block at (40, 30) on a new layer.
+        fn block(depth: u32) -> photocraft_engine::Session {
+            let mut s = photocraft_engine::Session::new();
+            s.execute("file.new", json!({"width": 200, "height": 200, "depth": depth})).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            s.execute("select.rect", json!({"x": 40, "y": 30, "width": 100, "height": 100})).unwrap();
+            s.execute("edit.fill", json!({"color": "#2050c0"})).unwrap();
+            s.execute("select.deselect", json!({})).unwrap();
+            s
+        }
+        for depth in [8u32, 16, 32] {
+            let mut app = PhotocraftApp::new(block(depth), crate::Services::default());
+            assert_eq!(xywh(props_frame(&mut app)), (40, 30, 100, 100), "{depth}-bit: painted block");
+
+            // Selection keeps the erase edge straight; the stroke covers the right half.
+            app.run("select.rect", json!({"x": 90, "y": 30, "width": 50, "height": 100})).unwrap();
+            app.run(
+                "paint.stroke",
+                json!({"points": [[60, 20], [60, 80], [60, 140], [120, 140], [120, 80], [120, 20]], "size": 120, "hardness": 1.0, "erase": true}),
+            )
+            .unwrap();
+            app.run("select.deselect", json!({})).unwrap();
+            assert_eq!(xywh(props_frame(&mut app)), (40, 30, 50, 100), "{depth}-bit: full erase drops the right half");
+
+            let mut s = block(depth);
+            s.execute("select.rect", json!({"x": 90, "y": 30, "width": 50, "height": 100})).unwrap();
+            s.execute("paint.stroke", json!({"points": [[115, 80], [116, 80]], "size": 130, "hardness": 1.0, "opacity": 0.5, "erase": true})).unwrap();
+            s.execute("select.deselect", json!({})).unwrap();
+            let mut app = PhotocraftApp::new(s, crate::Services::default());
+            assert_eq!(xywh(props_frame(&mut app)), (40, 30, 100, 100), "{depth}-bit: 50% erase still counts");
+        }
+    }
+
     /// #9181 review: a shape's fractional path takes a W edit smaller than half a pixel (400.25
     /// px typed as 400), while a pixel layer still ignores sub-pixel noise.
     #[test]
@@ -795,3 +880,6 @@ mod line_properties_transform_tests;
 #[cfg(test)]
 #[path = "path_components_properties_tests.rs"]
 mod path_components_properties_tests;
+#[cfg(test)]
+#[path = "properties_type_transform_greyed_tests.rs"]
+mod properties_type_transform_greyed_tests;
