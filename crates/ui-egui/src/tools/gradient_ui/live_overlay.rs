@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use super::{active_gradient, edit_canvas_stop_color, edited_fill, live_mode, stops};
 use crate::PhotocraftApp;
+use crate::canvas::document_display::CanvasHost;
 use crate::state::Tool;
 
 thread_local! {
@@ -71,6 +72,36 @@ pub(crate) fn held_selection(layer: LayerId, stops: &GradientStops) -> Option<St
 /// Keeps `selection` as the stop shared for `layer` (or none).
 pub(crate) fn set_shared_selection(layer: LayerId, selection: Option<StopRef>) {
     SHARED_SELECTION.with(|cell| *cell.borrow_mut() = (Some(layer), selection));
+}
+
+/// A selected colour stop of the live gradient that an Alt press on the image samples into (#17501): the stop the
+/// canvas and the Properties ramp share ([`held_selection`]), with the fill it belongs to, so a release after the
+/// layer, the document or the ramp changed edits nothing.
+#[derive(Clone)]
+pub(super) struct SampleTarget {
+    pub document: u64,
+    pub layer: LayerId,
+    /// Invalidates a gesture even when layer selection returns to the same layer before release.
+    pub layer_changes: u64,
+    pub fill: Fill,
+    pub index: usize,
+}
+
+/// The selected colour stop of the live canvas, validated against the current document and fill. The opacity stops'
+/// line (#19546) shows no colour stop to sample into: Alt keeps the foreground Eyedropper there (not measured).
+pub(super) fn sample_target(app: &PhotocraftApp) -> Option<SampleTarget> {
+    if !live_mode(app) || app.dialog_open() || app.ui.transform.is_some() || app.ui.gradient_opacity_stops {
+        return None;
+    }
+    let document = app.session.active()?.doc.id;
+    // The shared slot belongs to the document the overlay last showed; layer ids repeat across documents.
+    if SHARED_DOCUMENT.with(|cell| *cell.borrow()) != Some(document) {
+        return None;
+    }
+    let (layer, ..) = active_gradient(app)?;
+    let fill = fill_of(&layer)?;
+    let StopRef::Color(index) = held_selection(layer.id, &stops::of_fill(fill))? else { return None };
+    Some(SampleTarget { document: document.0, layer: layer.id, layer_changes: app.session.active_layer_changes(), fill: fill.clone(), index })
 }
 
 /// The overlay's style for a document fill style: Radial and Angle share the circle the overlay draws.
@@ -192,8 +223,8 @@ fn fill_of(layer: &Layer) -> Option<&Fill> {
 /// committed (the document then holds the value). `at` is the canvas body rect, as the canvas's other controls take
 /// it. A pass applies only its own events, so a second pass in one frame,
 /// which carries none of the first pass's input, runs no command twice.
-pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(LayerId, Fill)> {
-    if !live_mode(app) {
+pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasHost) -> Option<(LayerId, Fill)> {
+    if !live_mode(app) || !host.is_primary(app) || app.session.active_index() != Some(host.idx) {
         return None;
     }
     // ⌘ is the Move tool (`hold_keys::cmd_moves`): the overlay steps aside while it is held.
@@ -257,6 +288,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
         (false, _) => selection,
     };
     set_shared_selection(layer.id, selection);
+    if sample_target(app).is_some() {
+        crate::canvas::cursor_policy::gradient_stop_hover_cursor(ui, canvas);
+    }
     // The opacity line's stops have no colour to pick.
     if let Some(requested) = out.color_requested.as_ref().filter(|_| !opacity) {
         edit_canvas_stop_color(app, layer.id, requested.index);
@@ -291,3 +325,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
 #[cfg(test)]
 #[path = "canvas_shared_selection_tests.rs"]
 mod canvas_shared_selection_tests;
+
+#[cfg(test)]
+#[path = "canvas_alt_stop_color_tests.rs"]
+mod canvas_alt_stop_color_tests;
