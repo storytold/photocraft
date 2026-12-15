@@ -154,17 +154,17 @@ fn linked_layers(doc: &Document) -> Vec<LayerId> {
         .map(|(_, _, l)| l.id)
         .collect()
 }
-fn has_any_linked(s: &Session) -> std::result::Result<(), String> {
+/// Document-wide smart-object commands (Update All Modified Content, Embed All Linked): enabled
+/// whenever the document contains at least one smart object, embedded or linked (#18462).
+fn has_any_smart(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if linked_layers(&d.doc).is_empty() { Err("the document has no linked smart object".into()) } else { Ok(()) }
+    if d.doc.walk().into_iter().any(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))) { Ok(()) } else { Err("the document has no smart object".into()) }
 }
 /// Embed All Linked: reads every linked file first, so a missing one refuses the whole step.
+/// With only embedded smart objects in the document, records one history step and changes nothing.
 fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let ids = linked_layers(doc);
-    if ids.is_empty() {
-        return Err(other("the document has no linked smart object"));
-    }
     let mut sources = Vec::with_capacity(ids.len());
     for id in &ids {
         let src = &smart(doc, *id)?.source;
@@ -179,25 +179,21 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     }
     let parent = doc.id;
     let contents: Vec<SmartContentsId> = ids.iter().map(|id| smart(doc, *id).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
-    s.edit("Embed All Linked Smart Objects", |doc, _| {
+    let warnings = s.edit("Embed All Linked Smart Objects", |doc, _| {
+        let mut warnings = std::collections::BTreeSet::new();
         for (id, src) in ids.iter().zip(sources) {
             smart_mut(doc, *id)?.source = src;
+            warnings.extend(rendering::unapplied_filters(smart(doc, *id)?));
             refresh_or_fail(doc, *id)?;
         }
-        Ok(())
+        Ok(warnings)
     })?;
     s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
-    Ok(json!({"embedded": ids.iter().map(|l| l.0).collect::<Vec<_>>()}))
+    let warnings: Vec<_> = warnings.iter().map(|name| rendering::unapplied_filter_warning(name)).collect();
+    Ok(json!({"embedded": ids.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
-}
-fn can_update_all_contents(s: &Session) -> std::result::Result<(), String> {
-    let doc = &s.active().ok_or("no document open")?.doc;
-    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed) && !doc.walk().iter().any(|(_, _, layer)| matches!(&layer.content, LayerContent::Smart(_))) {
-        return Err("the document has no smart object".into());
-    }
-    Ok(())
 }
 fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
     if active_smart(s)?.smart_filters.is_empty() { Err("the smart object has no smart filters".into()) } else { Ok(()) }
@@ -244,6 +240,7 @@ mod reset_transform_noop_tests;
 mod source;
 
 pub(crate) use contents::on_close;
+pub(crate) use contents::replace_placed_contents;
 pub use contents::{commit_child, contents_of, replace_contents_bytes, replace_contents_from_bytes};
 use contents::{convert_to_embedded, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all};
 use filters::smart_mut;
@@ -349,7 +346,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             crate::link_watch::update_changed
         ),
-        spec!("layer.smartObjects.updateAllModifiedContent", "Update All Modified Content", SO, "{}", can_update_all_contents, |s, _| update_all(s)),
+        spec!("layer.smartObjects.updateAllModifiedContent", "Update All Modified Content", SO, "{}", has_any_smart, |s, _| update_all(s)),
         spec!(
             "layer.smartObjects.convertToLayers",
             "Convert to Layers",
@@ -363,8 +360,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.embedAllLinked",
             "Embed All Linked",
             SO,
-            "{} (every linked smart object of the active document becomes embedded in one history step; a linked file that can't be read refuses the whole step and the error names it) -> {embedded: [layer ids]}",
-            has_any_linked,
+            "{} (every linked smart object of the active document becomes embedded in one history step; a linked file that can't be read refuses the whole step and the error names it) -> {embedded: [layer ids], warnings: [str]}",
+            has_any_smart,
             embed_all_linked
         ),
         spec!(
@@ -477,6 +474,10 @@ pub fn specs() -> Vec<CommandSpec> {
 mod stack_cache;
 mod unpack;
 
+#[cfg(test)]
+mod document_wide_enabled_tests;
+#[cfg(test)]
+mod history_names_tests;
 #[cfg(test)]
 mod indexed_bitmap_tests;
 #[cfg(test)]

@@ -6,17 +6,21 @@ use craft::behavior::geometry::crop::normalized_angle;
 use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Rect as Rect64, Size};
 use craft::behavior::{CanvasView, PixelSize};
+use craft::host::target::{Caps, WindowChrome, WindowState};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
-    Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor,
-    PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space, easing_view,
-    ruler_guide, tool_pass,
+    Autoscroll, Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard,
+    PasteboardColor, PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space,
+    easing_view, ruler_guide, tool_pass,
 };
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
-use craft::ui::contract::{Bind, Props, Show, ShowContainer};
+use craft::ui::contract::{Bind, Props, Show, ShowContainer, grip_band};
 use craft::ui::primitives::Checker;
 use craft::ui::runtime::env::Label;
-use craft::ui::style::DataColor;
+use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::overlay::{self, Rank};
+use craft::ui::runtime::windows::WindowHost;
+use craft::ui::style::{DataColor, StyleCx};
 use egui::{Color32, Pos2, Rect};
 
 use super::gpu_picture::{GpuPicture, GpuRequest, gpu_picture};
@@ -51,6 +55,25 @@ mod opening_zoom_ladder_tests;
 #[path = "hand_scroll_all_windows_tests.rs"]
 mod hand_scroll_all_windows_tests;
 
+#[cfg(test)]
+pub(crate) fn free_transform_focus_trace_id() -> egui::Id {
+    egui::Id::unique("trace-free-transform-focus")
+}
+
+fn overlay_blocks_transform_focus(ctx: &egui::Context) -> bool {
+    let Some(top) = overlay::top(ctx) else { return false };
+    let Some(mut root) = overlay::entry(ctx, top) else { return true };
+    while let Some(parent) = root.parent.and_then(|id| overlay::entry(ctx, id)).filter(|entry| !entry.exiting) {
+        root = parent;
+    }
+    // A plain floating task bar or panel has a focus scope, but only takes keys inside it.
+    // The stack orders families by their highest rank, so a Window/Toast-only family at
+    // the top rules out a live popup or modal above the document.
+    overlay::family(ctx, root.id)
+        .into_iter()
+        .any(|id| overlay::entry(ctx, id).is_none_or(|entry| !entry.exiting && !matches!(entry.rank, Rank::Window | Rank::Toast)))
+}
+
 impl View {
     /// This view as the framework's canvas view of `rect` at `ppp` device pixels per point, mirrored by View › Flip
     /// Horizontal and stretched by View › Pixel Aspect Ratio Correction.
@@ -71,43 +94,53 @@ impl View {
     pub(crate) fn set_from(&mut self, view: &CanvasView, ppp: f32) {
         self.zoom = (view.zoom * f64::from(ppp)) as f32;
         self.center = [view.center.x as f32, view.center.y as f32];
-        self.rotation = normalized_angle(view.rotation) as f32;
+        self.rotation = kept_angle(view.rotation) as f32;
     }
 }
 
-/// Where a document canvas is shown: document `idx` in document window `window` (Window › New Window, a floating
-/// document) or in the main document area (`None`). A window id names one canvas wherever the window draws (its own
-/// viewport or the main one), and one document can show in both the main area and a window, so the window is the
-/// canvas's identity.
+/// A view rotation in degrees as the app keeps it: an angle in -180..=180 comes back exactly, so -180 and 180 are both
+/// kept as given; any other angle is brought into (-180, 180], and one that is not finite is 0.
+pub(crate) fn kept_angle(deg: f64) -> f64 {
+    if (-180.0..=180.0).contains(&deg) { deg } else { normalized_angle(deg) }
+}
+
+/// Where a document canvas is shown: view `view` of document `idx` (`ViewKey::view`) in document window `window`
+/// (Window › New Window, a floating document) or in the main document area (`None`). A window id names one canvas
+/// wherever the window draws (its own viewport or the main one), and one document can show in both the main area and a
+/// window, or in two panes of the main area as two views (#16893), so the window and the view are the canvas's
+/// identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CanvasHost {
     pub idx: usize,
     pub window: Option<u64>,
+    pub view: u32,
 }
 
 impl CanvasHost {
-    /// Document `idx`'s canvas in the main window's document area.
+    /// Document `idx`'s first view in the main window's document area.
     pub fn main(idx: usize) -> Self {
-        Self { idx, window: None }
+        Self { idx, window: None, view: 0 }
+    }
+
+    /// Document `idx`'s front view (`ExtraViews::front`) in the main window's document area.
+    pub(crate) fn main_front(app: &PhotocraftApp, idx: usize) -> Self {
+        let view = super::document_windows::front_key(app, idx).map_or(0, |key| key.view);
+        Self { idx, window: None, view }
     }
 
     /// The canvas that shows document `idx`'s own view, the one the Navigator, the status bar's zoom, the tools and
-    /// the dialogs' canvas picks work on: the floating document window that draws it, else the main document area.
-    /// A New Window for Document keeps a view of its own, so it is never the document's own canvas.
+    /// the dialogs' canvas picks work on: its front view (the active tab's or window's), in the floating document
+    /// window that draws it, else in the main document area. A document's other views (New Window for Document) are
+    /// never its own canvas.
     pub(crate) fn primary(app: &PhotocraftApp, idx: usize) -> Self {
+        let main = Self::main_front(app, idx);
         // The full-screen modes show a floating document in the main document area, its window put away (#16846).
         if super::document_windows::full_screen_shows_active(app) {
-            return Self::main(idx);
+            return main;
         }
-        let window = app
-            .ui
-            .document_windows
-            .floating
-            .iter()
-            .filter(|(g, _)| !app.ui.window_views.contains_key(&g.id))
-            .find(|(g, _)| g.shown.or_else(|| g.documents.first().copied()).and_then(|d| super::tabs::document_index(app, d)) == Some(idx))
-            .map(|(g, _)| g.id);
-        Self { idx, window }
+        let Some(front) = super::document_windows::front_key(app, idx) else { return main };
+        let window = app.ui.document_windows.floating.iter().find(|(g, _)| g.shown.or_else(|| g.documents.first().copied()) == Some(front)).map(|(g, _)| g.id);
+        Self { window, ..main }
     }
 
     /// Whether this canvas shows document `idx`'s own view ([`primary`](Self::primary)).
@@ -206,6 +239,17 @@ pub(crate) fn scroll_bar_thickness(app: &PhotocraftApp, ui: &egui::Ui) -> f32 {
     if app.ui.view.hides_chrome() { 0.0 } else { craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md }
 }
 
+/// Stops a tool's auto-pan at the visible image edge while keeping the stored view in whole-canvas coordinates.
+pub(super) fn autoscroll_view(view: &mut CanvasView, step: egui::Vec2, size: Size, covered: CoveredEdges) -> bool {
+    let visible_rect = covered.uncovered(view.rect);
+    let mut visible = *view;
+    visible.rect = visible_rect;
+    visible.center = view.to_doc(visible_rect.center());
+    let Some(moved) = Autoscroll::scroll(&mut visible, step, size) else { return false };
+    view.center += moved;
+    true
+}
+
 /// What the view commands fit and fill: the document, its artboard (the active board, else the last, production's
 /// Fit Artboard), and the resolutions Print Size and Actual Pixels read. Fit Layers asks [`layer_bounds`] itself. Fit
 /// on Screen fits inside the part of the canvas the scroll bars, `bars` points thick, leave, with a margin of whole
@@ -289,6 +333,31 @@ fn pasteboard_color(app: &PhotocraftApp, idx: usize) -> PasteboardColor {
     }
 }
 
+/// Keep the drawn rulers inside the resize grips of a restored Windows window with an app-drawn frame.
+fn ruler_canvas_rect(ui: &egui::Ui, rect: Rect) -> Rect {
+    let ctx = ui.ctx();
+    let shell = WindowHost::of(ctx).shell();
+    if !shell.caps.contains(Caps::OS_RESIZES_UNDECORATED) || shell.window.chrome != WindowChrome::Integrated || shell.window.state != WindowState::Normal {
+        return rect;
+    }
+
+    let to_viewport = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    let bounds = to_viewport * rect;
+    let window = ctx.viewport_rect();
+    let grip = StyleCx::with_root(ctx, |cx| grip_band(cx.tokens));
+    // Include one physical pixel so a hit on the very first ruler pixel is outside the resize grip.
+    let pixel = 1.0 / ctx.pixels_per_point();
+    let mut inside = window.shrink(grip + pixel);
+    // Corner grips reach twice as far along their horizontal edges.
+    let corner = 2.0 * grip + pixel;
+    if bounds.top() < window.top() + corner || bounds.bottom() > window.bottom() - corner {
+        inside.min.x += grip;
+        inside.max.x -= grip;
+    }
+    let inset = bounds.intersect(inside);
+    if inset.is_positive() && inset != bounds { to_viewport.inverse() * inset } else { rect }
+}
+
 /// Shows document `pass.host.idx` in a framework `Canvas` over `pass.rect` through `view`: the canvas folds the wheel,
 /// pinch, page keys, view commands and the Overscroll clamp into the view, eases PhotoCraft's own eased zooms, and its
 /// body shows the pasteboard and the canvas controls, runs the tool host on the canvas's tool input, and last shows
@@ -296,6 +365,7 @@ fn pasteboard_color(app: &PhotocraftApp, idx: usize) -> PasteboardColor {
 /// press and moves did. `view` is the view after the canvas's pass.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, pass: &CanvasPass<'_>) -> Shown {
     let (ctx, host, idx, doc, output, rect, ppp) = (pass.ctx, pass.host, pass.host.idx, pass.doc, pass.output, pass.rect, pass.ppp);
+    let rect = if app.ui.extras.rulers { ruler_canvas_rect(ui, rect) } else { rect };
     let given = view.canvas_view(rect, ppp, pass.flip, pass.aspect);
     let id = host.canvas_id();
     // A discrete zoom eases from the view it was asked for in. A measuring run starts no ease, so the request waits for
@@ -404,8 +474,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         pasteboards(app, ui, body.rect, idx, border, label.clone());
         guides = super::rulers::show(app, ui, host, ruler_guide(&body.env));
         if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
-            // The ordinary Type selection stays visible over the tint.
-            crate::type_tool::mask_tint(app, ui, body.rect, layer);
+            // The ordinary Type selection stays visible over the tint. The glyphs are the shown
+            // document's, so a type preview moves them before it is applied (#20797).
+            let (shown, key) = super::display_doc(app, idx);
+            crate::type_tool::mask_tint_of(app, ui, body.rect, &shown, key, layer);
         }
         selection_controls(app, ui, body.rect, idx, &label);
         // The Levels clipping display, over the picture and under the controls: it joins the canvas's picture slot
@@ -450,7 +522,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                 }
             }
             app.tip_cell = None;
-            let response = tools::run(app, ui, host, &input, body_shown);
+            let response = tools::run(app, ui, host, &input, body_shown, target.covered);
             crate::tools::brush_feedback::show_tip_cell(ui, app, body.rect, response.cursor.as_ref());
             hosted = Some(response);
         }
@@ -463,7 +535,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             .then(|| {
                 let (xf, target) = (if jumped { &space.view } else { &drawn }, &given);
                 // PLAN: `live` is the field canvas-widgets-w32 adds to `GpuRequest` (cw.P19); its name follows w32's decision.
-                gpu_picture(app, &GpuRequest { ctx, idx, doc, output, view: xf, target, zoom: view.zoom, render_zoom: view.zoom, live: live.as_ref() })
+                gpu_picture(app, &GpuRequest { ctx, host, doc, output, view: xf, target, zoom: view.zoom, render_zoom: view.zoom, live: live.as_ref() })
             })
             .flatten();
         match &picture {
@@ -553,6 +625,47 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         super::rulers::run_rulers(app, rulers);
     }
     let canvas_output = shown.output;
+    // The active canvas now has a current keyboard stop. Take it once, after a layer box was shown.
+    #[cfg(test)]
+    let trace_focus = ctx.data(|data| data.get_temp::<bool>(free_transform_focus_trace_id()).unwrap_or(false));
+    #[cfg(test)]
+    if trace_focus && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending) {
+        eprintln!(
+            "canvas={:?}, measuring={measuring}, primary={primary}, active={:?}, idx={idx}, dialog={}, popup={}, blocking_overlay={}, top={:?}, egui_focus={:?}",
+            canvas_output.response.id,
+            app.session.active_index(),
+            app.dialog_open(),
+            ctx.any_popup_open(),
+            overlay_blocks_transform_focus(ctx),
+            overlay::top(ctx).and_then(|id| overlay::entry(ctx, id)).map(|entry| (entry.id, entry.rank)),
+            ctx.memory(|memory| memory.focused()),
+        );
+    }
+    if !measuring
+        && primary
+        && app.session.active_index() == Some(idx)
+        && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending)
+        && !app.dialog_open()
+        && !ctx.any_popup_open()
+        && !overlay_blocks_transform_focus(ctx)
+    {
+        let canvas = canvas_output.response.id;
+        let focused = focus::focused_rec(ctx);
+        #[cfg(test)]
+        if trace_focus {
+            eprintln!("canvas focus gate accepted: registered={:?}", focused.as_ref().map(|rec| (rec.stop.id, focus::takes_letters(&rec.stop.keys))));
+        }
+        if !ctx.text_edit_focused() && focused.is_some_and(|rec| rec.stop.id != canvas && !focus::takes_letters(&rec.stop.keys)) {
+            focus::request(ctx, FocusTarget::Id(canvas));
+            #[cfg(test)]
+            if trace_focus {
+                eprintln!("canvas focus immediately after request={:?}", ctx.memory(|memory| memory.focused()));
+            }
+        }
+        if let Some(transform) = app.ui.transform.as_mut() {
+            transform.canvas_focus_pending = false;
+        }
+    }
     let response = hosted.unwrap_or_default();
     // The host also echoes the canvas's view (for example when rulers inset its rect). Only an actual tool
     // edit takes precedence over the scroll bars or compass.
@@ -702,7 +815,7 @@ fn canvas_controls(
     crate::type_path_placement::show(app, ui, rect);
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.
-    let session = if primary { crate::transform_tool::show_in_canvas(app, ui, rect, now) } else { crate::transform_tool::SessionShown::default() };
+    let session = if primary { crate::transform_tool::show_in_canvas(app, ui, rect, now, doc) } else { crate::transform_tool::SessionShown::default() };
     let session_box_shown = session.shown;
     reported.transform_snapped = session.snapped;
     reported.transform_picture = session.picture;
@@ -751,8 +864,9 @@ fn canvas_controls(
         RotateView::new("Rotate View", Bind::bound(&mut rotation), shown.flip_x).show_at(ui, RotateView::compass_rect(ui, rect));
         shown.rotation = rotation;
     }
-    // One contextual task bar per window: the active document's tile carries it, not the tile drawn last.
-    if app.session.active_index() == Some(host.idx) {
+    // One contextual task bar per window: the active document's tile carries it, not the tile drawn last, and of two
+    // views of that document only the front one's (#16893).
+    if app.session.active_index() == Some(host.idx) && super::document_windows::front_key(app, host.idx).is_some_and(|front| front.view == host.view) {
         let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
         if primary {
             drawn |= crate::transform_task_bar::show(app, ui, bar_area);

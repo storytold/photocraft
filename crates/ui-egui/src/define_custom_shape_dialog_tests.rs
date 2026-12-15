@@ -194,3 +194,41 @@ fn direct_command_name_defaults_and_invalid_path_refusal_are_unchanged() {
     assert!(h.state_mut().run(COMMAND, json!({"path":"missing","name":"Not stored"})).is_err());
     assert_eq!(h.state().session.edit_state.custom_shapes, before);
 }
+
+#[test]
+fn submitting_the_same_default_twice_keeps_both_shapes_addressable() {
+    for pen in [false, true] {
+        let mut h = harness(0).unwrap();
+        let rectangle = outline();
+        let mut triangle = outline();
+        triangle.subpaths[0].knots.pop();
+        for path in [&rectangle, &triangle] {
+            h.state_mut()
+                .session
+                .edit("Synthetic outline", |doc, _| {
+                    doc.work_path = Some(path.clone());
+                    Ok(())
+                })
+                .unwrap();
+            h.state_mut().ui.selected_path = Some("work".into());
+            open(&mut h, pen).unwrap();
+            let field = h.get_by_role_and_label(Role::TextInput, "Name");
+            assert!(field.is_focused());
+            assert_eq!(field.value().as_deref(), Some("Shape 1"));
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+            assert!(h.query_by_role_and_label(Role::Dialog, "Shape Name").is_none());
+        }
+        let shapes = &h.state().session.edit_state.custom_shapes;
+        assert_eq!(shapes.len(), 2);
+        assert_eq!((&*shapes[0].name, &shapes[0].path), ("Shape 1", &rectangle));
+        assert_eq!((&*shapes[1].name, &shapes[1].path), ("Shape 1", &triangle));
+        for (position, knots) in [(1, 3), (0, 4)] {
+            let placed = h.state_mut().run("shape.presets.place", json!({"preset": "Shape 1", "group": "Custom Shapes", "position": position})).unwrap();
+            let id = photocraft_doc::LayerId(placed["layer"].as_u64().unwrap());
+            let layer = h.state().session.active().unwrap().doc.layer(id).unwrap();
+            let photocraft_doc::LayerContent::Shape(shape) = &layer.content else { panic!("the preset places a shape layer") };
+            assert_eq!(shape.path.subpaths[0].knots.len(), knots, "the position, not the repeated name, selects the geometry");
+        }
+    }
+}
