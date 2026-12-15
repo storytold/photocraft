@@ -392,7 +392,8 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         let (id, p) = if app.session.tools.brush.mixer.solid_colors_only {
             ("paint.mixerLoad", json!({"x": at[0], "y": at[1]}))
         } else {
-            ("brush.mixer.sample", json!({"points": [[at[0], at[1], pressure, pen.tilt_x, pen.tilt_y, pen.rotation]], "target": paint_target(app)}))
+            let target = super::strokes::mixer_alt_load_target(app);
+            ("brush.mixer.sample", json!({"points": [[at[0], at[1], pressure, pen.tilt_x, pen.tilt_y, pen.rotation]], "target": target}))
         };
         if let Err(e) = app.run(id, p) {
             app.ui.status = e;

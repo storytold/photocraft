@@ -1215,7 +1215,7 @@ fn log_error(msg: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1433,8 +1433,9 @@ mod tests {
     }
 
     /// Held by tests that make a tile unreadable: the process-wide failure count they assert on
-    /// must not see another such test's tile.
-    static READ_FAILURES: Mutex<()> = Mutex::new(());
+    /// must not see another such test's tile. Tests elsewhere in the crate that need
+    /// [`any_failed`] to stay false (the solid-selection proof) take it too (#24481).
+    pub(crate) static READ_FAILURES: Mutex<()> = Mutex::new(());
 
     #[test]
     fn failed_read_retains_backing_and_blocks_commit_until_repaired() {
