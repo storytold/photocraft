@@ -23,7 +23,16 @@ fn create(app: &mut PhotocraftApp, text: &str) -> u64 {
         .unwrap()
 }
 fn select(app: &mut PhotocraftApp, layer: u64, start: usize, end: usize) {
-    app.ui.text_edit = Some(TextEdit { layer, document: None, caret: end, anchor: start, session: "plain-paste-session".into(), created: false, mask: false });
+    app.ui.text_edit = Some(TextEdit {
+        layer,
+        document: None,
+        caret: end,
+        anchor: start,
+        session: "plain-paste-session".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
 }
 fn text(app: &PhotocraftApp, id: u64) -> &photocraft_doc::TextLayer {
     let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(LayerId(id)).unwrap().content else { panic!("text") };

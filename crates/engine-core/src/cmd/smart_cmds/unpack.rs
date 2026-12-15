@@ -93,7 +93,7 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], ca
         return Ok(());
     }
     // Unlike a whole-pixel shift, this path re-renders nested smart objects from their sources.
-    // Check every read before transforming anything; refresh_text keeps errors as fallback pixels.
+    // Check every read before transforming anything; missing nested sources keep their fallback pixels.
     if s.authorize.is_some() {
         let mut pending: Vec<&Layer> = layers.iter().collect();
         while let Some(l) = pending.pop() {
@@ -113,7 +113,7 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], ca
     }
     for l in layers {
         released(l, |l| crate::transform_cmds::transform_layer_in_canvas(l, &h, affine, Interp::Bicubic, canvas))?;
-        crate::transform_cmds::refresh_text(doc, l);
+        crate::transform_cmds::refresh_transformed_content(doc, l, !h.is_identity())?;
     }
     Ok(())
 }
