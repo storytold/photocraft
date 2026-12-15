@@ -41,7 +41,7 @@ fn toggle(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     let request = app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::WarpRequested, 0.0);
     assert!(matches!(request, Some(TransformRequest::NeedWarp { .. })), "the toggle asks for a warp");
-    enter_warp(app, &ctx);
+    enter_warp(app, &ctx).unwrap();
     assert!(app.ui.transform.as_ref().unwrap().session.warp().is_some(), "Warp mode");
 }
 
