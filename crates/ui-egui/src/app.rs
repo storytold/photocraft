@@ -169,6 +169,7 @@ impl PhotocraftApp {
             type_path_damage: None,
             type_box_preview: None,
             type_font_preview: None,
+            match_font: Default::default(),
             color_picker_preview: None,
             layer_box: None,
             finished_pens: Vec::new(),

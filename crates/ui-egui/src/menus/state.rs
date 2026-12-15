@@ -228,6 +228,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if id == "type.pasteLoremIpsum" {
         return app.ui.text_edit.is_some() && app.session.is_enabled(id);
     }
+    // Greyed while text is being edited, as in the reference application.
+    if id == crate::dialogs::match_font_ui::COMMAND {
+        return crate::dialogs::match_font_ui::enabled(app);
+    }
     if let Some(e) = crate::view_cmds::is_enabled(app, id) {
         return e;
     }
