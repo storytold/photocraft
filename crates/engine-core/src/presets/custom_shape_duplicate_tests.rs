@@ -330,3 +330,19 @@ fn a_padded_group_without_the_shape_refuses_a_rename_or_delete_by_name() {
     assert!(edit(&mut s, json!({"action": "delete", "preset": "X", "group": " Set "})).is_err(), "delete is refused");
     assert_eq!(s.presets().shapes, before, "X in \"Set\" is unchanged");
 }
+
+/// A list of names to delete from a padded group (` Set ` next to `Set`) deletes from that group, not the trimmed one.
+#[test]
+fn a_list_of_names_deletes_from_the_padded_group() {
+    let mut s = two_tris();
+    let shapes = super::all_groups(&s).pop().unwrap().items;
+    let tri = shapes[0].clone();
+    s.presets_mut().shapes.push(super::Group::new("Set", vec![tri.clone()]));
+    s.presets_mut().shapes.push(super::Group::new(" Set ", vec![tri]));
+    let (set, padded) = (s.presets().shapes.len() - 2, s.presets().shapes.len() - 1);
+    edit(&mut s, json!({"action": "delete", "preset": ["TriS"], "group": " Set "})).unwrap();
+    assert_eq!(s.presets().shapes[set].items.len(), 1, "\"Set\" is unchanged");
+    assert!(s.presets().shapes[padded].items.is_empty(), "\" Set \" lost the shape");
+    assert!(edit(&mut s, json!({"action": "delete", "preset": ["TriS"], "group": " Set "})).is_err(), "no shape left there");
+    assert_eq!(s.presets().shapes[set].items.len(), 1);
+}

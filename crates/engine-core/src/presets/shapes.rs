@@ -552,6 +552,34 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     // `position` picks a preset of a group the same way: a preset can share its name with a custom shape, or with a
     // preset of another group (`shape.presets.reset` with `append`).
     let stored = s.presets().shapes.len();
+    // A list of names to delete from a padded `group` a library group has exactly: each name must be in that group
+    // (all or nothing), or the presets' edit would trim the group and delete from the other one.
+    if action == "delete"
+        && p.get("position").is_none()
+        && let Some(Value::Array(names)) = p.get("preset")
+        && p.get("group").and_then(Value::as_str).is_some_and(|g| g != g.trim() && s.presets().shapes.iter().any(|x| x.name == g))
+    {
+        let mut found = Vec::new();
+        for name in names.iter().filter_map(Value::as_str) {
+            let mut one = p.clone();
+            one["preset"] = json!(name);
+            let at = locate(s, &one, CMD)?.ok_or_else(|| bad(CMD, format!("no preset \"{name}\"")))?;
+            found.push(at);
+        }
+        found.sort_unstable();
+        found.dedup();
+        for &(gi, i) in found.iter().rev() {
+            if gi == stored {
+                if i < s.edit_state.custom_shapes.len() {
+                    s.edit_state.custom_shapes.remove(i);
+                }
+            } else if let Some(g) = s.presets_mut().shapes.get_mut(gi).filter(|g| i < g.items.len()) {
+                g.items.remove(i);
+            }
+        }
+        presets_changed(s);
+        return Ok(json!({"deleted": found.len()}));
+    }
     let at = match action.as_str() {
         "rename" | "delete" if p.get("position").is_some() => locate(s, p, CMD)?,
         // Without a position, the first shape of the name in `group` (in every group without one; a preset of that
