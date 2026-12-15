@@ -3,9 +3,10 @@
 //! and the OS's "open these documents" requests (macOS Finder double-click, Open With, drops on the
 //! Dock icon) all go through [`PhotocraftApp::open_file`], so each one names the document after the
 //! file, remembers its path (File › Save writes back to it) and adds it to Open Recent. Failures
-//! are shown as errors (status bar + notice); import warnings as a notice.
+//! are shown as modal alerts and in the status bar; import warnings as a notice.
 
 use crate::{PhotocraftApp, notices};
+use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog};
 use craft::ui::runtime::drag::OsFile;
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use photocraft_doc::DocId;
@@ -206,6 +207,64 @@ pub fn display_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| path.to_string())
 }
 
+// Named PSD/PSB/templates deliberately keep the PSD parser's errors for direct callers. Only
+// its missing file-header signature means unrecognized content; damaged internal signatures
+// (8BIM, etc.) and a recognized 8BPS file's other parse errors must retain their reasons.
+fn unrecognized_open_reason(reason: &str) -> bool {
+    if reason == "codec: unrecognized image format" {
+        return true;
+    }
+    let Some(signature) = reason.strip_prefix("PSD: invalid signature [").and_then(|s| s.strip_suffix("], expected 8BPS")) else {
+        return false;
+    };
+    let mut values = signature.split(", ");
+    let mut found = [0u8; 4];
+    for byte in &mut found {
+        let Some(text) = values.next() else { return false };
+        let Ok(value) = text.parse::<u8>() else { return false };
+        if text != value.to_string() {
+            return false;
+        }
+        *byte = value;
+    }
+    values.next().is_none() && &found != b"8BPS"
+}
+
+/// One failed file, rendered by the shared alert. Distinct instances keep a multi-file open's
+/// errors separate; a plain HostedAlert has one fixed identity and would replace the earlier file.
+struct OpenFailureAlert {
+    id: DialogId,
+    alert: HostedAlert,
+}
+
+impl StackDialog for OpenFailureAlert {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        self.id
+    }
+    fn instance(&self) -> Option<DialogId> {
+        Some(self.id)
+    }
+    fn key(&self) -> Option<&str> {
+        self.alert.key()
+    }
+    fn json_fields(&self) -> Option<serde_json::Value> {
+        self.alert.json_fields()
+    }
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<()> {
+        self.alert.confirm(ctx)
+    }
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<()>> {
+        ui.push_id(self.id, |ui| self.alert.show(ui, stack)).inner
+    }
+}
+
+/// Acknowledgements contain no command; drain every completed occurrence without reopening it.
+pub(crate) fn take_open_alerts(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    while app.framework.dialogs.take_keyed::<OpenFailureAlert>().is_some() {}
+}
+
 impl PhotocraftApp {
     /// Open `bytes` read from the file at `path`: the document is named after the file, keeps
     /// `path` for File › Save unless it is a derivative preview, and `path` goes to the top of Open Recent. Returns the import
@@ -337,7 +396,7 @@ impl PhotocraftApp {
             // prompt that is answered later all place the file at its place in the set.
             match self.open_path_placed(abs, None, Some(order)) {
                 Ok(_) => opened += 1,
-                Err(e) => self.open_failed(&display_name(abs), &e),
+                Err(e) => self.open_failed(abs, &e),
             }
         }
         crate::jobs_ui::end_batch(self);
@@ -371,12 +430,31 @@ impl PhotocraftApp {
         true
     }
 
-    /// Show "Couldn't open <name>: <error>" as an error (status bar + notice).
-    pub fn open_failed(&mut self, name: &str, err: &str) {
-        self.failed({
+    /// Report one failed open in an OK alert, naming its source file once. Pass the source path
+    /// when available so its exact prefix can be removed from filesystem read errors too.
+    pub fn open_failed(&mut self, source: &str, err: &str) {
+        let name = display_name(source);
+        let source_prefix = format!("{source}: ");
+        let name_prefix = format!("{name}: ");
+        // The native background importer wraps its path-prefixed read error in the file name.
+        let wrapped_source_prefix = format!("{name}: {source}: ");
+        let reason = (source != name)
+            .then(|| err.strip_prefix(&wrapped_source_prefix))
+            .flatten()
+            .or_else(|| err.strip_prefix(&source_prefix))
+            .or_else(|| err.strip_prefix(&name_prefix))
+            .unwrap_or(err);
+        let msg = if unrecognized_open_reason(reason) {
+            crate::i18n::fmt(tl!("Could not open \"{name}\" because PhotoCraft does not recognize this type of file."), &[("name", &name)])
+        } else {
             let template = "Couldn't open {name}: {error}";
-            crate::i18n::fmt(tl!(template), &[("name", name), ("error", err)])
-        });
+            crate::i18n::fmt(tl!(template), &[("name", &name), ("error", reason)])
+        };
+        log::warn!("{msg}");
+        self.ui.status = msg.clone();
+        self.ui.status_error = true;
+        let id = crate::jobs_ui::open_failure_id(self);
+        self.framework.dialogs.open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new("PhotoCraft", msg)) });
     }
 
     /// Show "Couldn't place <name>: <error>" as an error (status bar + notice).
@@ -393,11 +471,20 @@ impl PhotocraftApp {
     /// Files dropped onto the window, routed by `to` ([`DropTo`]). Preset files (brushes,
     /// gradients) always go to their libraries. A native drop carries an absolute path, read in
     /// bounded reads (#375); a drop without a path carries its bytes.
+    ///
+    /// Files dropped together to be opened are taken in name order ([`natural_cmp`]: `page_2`
+    /// before `page_10`), not the order the OS happens to list them in, and their tabs keep that
+    /// order however long each takes to open in the background (#12806). Files dropped on the
+    /// canvas are placed in the order they arrive.
     pub(crate) fn open_dropped(&mut self, ctx: &egui::Context, files: Vec<OsFile>, to: DropTo) {
         // Files dragged in from another app's window bring PhotoCraft to the front and give it the keyboard, as
         // Photoshop does, instead of leaving it behind the source (#5687). A drop on a floating panel's window
         // brings the main window.
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        let mut files: Vec<(String, OsFile)> = files.into_iter().map(|f| (dropped_name(&f), f)).collect();
+        if !matches!(to, DropTo::Canvas { .. }) {
+            files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+        }
         // The log tells a drop that never reached the app (the operating system, or an elevated
         // process, refused it) from one the app routed (#10492). File names stay out of it.
         log::info!("{} file(s) dropped on the window: {to:?}", files.len());
@@ -412,30 +499,46 @@ impl PhotocraftApp {
         // A box still open from an earlier drop (or any Free Transform) is applied first (#4833):
         // the queue below places the next file only once no box is open, so a separate drop
         // would otherwise wait unseen for ↩. Files dropped together still go one by one.
-        if matches!(to, DropTo::Canvas { .. }) && self.ui.transform.is_some() && files.iter().any(|f| to.route(&dropped_name(f)) == DropRoute::Place) {
+        if matches!(to, DropTo::Canvas { .. })
+            && self.ui.transform.is_some()
+            && !self.place_refused()
+            && files.iter().any(|(name, _)| to.route(name) == DropRoute::Place)
+        {
             crate::transform_tool::commit(self);
         }
-        for f in files {
-            let name = dropped_name(&f);
+        // Away from the tab strip the files are a set opened together, like File › Open's: a
+        // file that opens sooner than one before it still gets its tab after it. On the strip
+        // each file carries its own slot instead.
+        let batch = slot.is_none().then(|| crate::jobs_ui::begin_batch(self));
+        for (seq, (name, f)) in files.into_iter().enumerate() {
+            let source = f.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
             let route = to.route(&name);
+
             if let Some(why) = f.path.as_deref().and_then(folder_error) {
                 match route {
                     DropRoute::Place => self.failed(crate::i18n::fmt(tl!("Couldn't place {name}: {error}"), &[("name", &name), ("error", &why)])),
-                    DropRoute::Open => self.open_failed(&name, &why),
+                    DropRoute::Open => self.open_failed(&source, &why),
                 }
                 continue;
             }
             if route == DropRoute::Place {
+                if self.refuse_place().is_some() {
+                    continue;
+                }
                 if let Some(doc) = self.session.active().map(|st| st.doc.id) {
                     self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame });
                 }
                 continue;
             }
-            match self.open_dropped_file(&f, &name, slot) {
+            let order = batch.map(|batch| crate::jobs_ui::OpenOrder { batch, seq });
+            match self.open_dropped_file(&f, &name, slot, order) {
                 Ok(true) => slot = slot.map(|s| s + 1),
                 Ok(false) => {}
-                Err(e) => self.open_failed(&name, &e),
+                Err(e) => self.open_failed(&source, &e),
             }
+        }
+        if batch.is_some() {
+            crate::jobs_ui::end_batch(self);
         }
     }
 
@@ -458,10 +561,24 @@ impl PhotocraftApp {
         let to = self.drop_to(ctx, at);
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
-        if places.contains(&true) && self.ui.transform.is_some() {
+        if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
         places
+    }
+
+    /// Whether the active document takes no placed files (#19764).
+    fn place_refused(&self) -> bool {
+        self.session.active().is_some_and(|st| photocraft_engine::file_cmds::place_refusal(&st.doc).is_some())
+    }
+
+    /// When the active document takes no placed files (#19764), says why in an OK alert and
+    /// returns that message.
+    pub(crate) fn refuse_place(&mut self) -> Option<String> {
+        self.session.active().and_then(|st| photocraft_engine::file_cmds::place_refusal(&st.doc))?;
+        let why = tl!("Placing is not available for Indexed Color documents.");
+        crate::dialogs::alerts::alert(self, why);
+        Some(why.to_owned())
     }
 
     /// Where a web-build or window-wide drop at `at` lands (`canvas::window_drop`). Over a
@@ -486,16 +603,17 @@ impl PhotocraftApp {
     }
 
     /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
-    /// answered). True when it took the slot.
-    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>) -> Result<bool, String> {
+    /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
+    /// took the slot.
+    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
         if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
-            self.open_path_placed(&path_text(path, false)?, slot, None)?;
+            self.open_path_placed(&path_text(path, false)?, slot, order)?;
         } else if let Some(bytes) = &f.bytes {
-            self.open_bytes_placed(name, bytes, None, slot, None)?;
+            self.open_bytes_placed(name, bytes, None, slot, order)?;
         } else {
             return Err(tl!("couldn't read the file").to_string());
         }
@@ -527,6 +645,17 @@ impl PhotocraftApp {
         }
         // A box still preparing (or its canceled job not yet handled) holds the queue too: the
         // next place would lock the document before a canceled place could be taken back.
+        // The web build's drops arrive here without passing `open_dropped`. Refused before the
+        // wait for an open transform, so the alert comes when they land.
+        if let Some(active) = self.session.active().map(|st| st.doc.id)
+            && self.place_refused()
+        {
+            if self.drop_places.iter().any(|(doc, _)| *doc == active) {
+                self.drop_places.retain(|(doc, _)| *doc != active);
+                self.refuse_place();
+            }
+            return;
+        }
         while self.ui.transform.is_none() && self.transform_preparing.is_none() && self.jobs.place.is_none() && self.session.active_job().is_none() {
             let Some(active) = self.session.active().map(|st| st.doc.id) else { return };
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {
@@ -729,7 +858,7 @@ fn visible_canvas_centre(app: &PhotocraftApp) -> Option<[f64; 2]> {
 /// Order names like a file browser does: runs of digits by their value (`File_2` before
 /// `File_10`), everything else case-insensitively; names equal that way fall back to the exact
 /// text so the order is total.
-pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
     loop {
@@ -804,3 +933,6 @@ mod dialog_order_tests;
 mod place_multiple_files_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod unreadable_alert_tests;

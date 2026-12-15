@@ -59,13 +59,21 @@ fn assert_in_mode(s: &Session, mode: &str, what: &str) {
     assert!(modes.iter().all(|m| m == mode_name(mode)), "{what}: colours {modes:?} in a {mode} document");
 }
 
+fn effect_colour_params(kind: &str) -> Value {
+    match kind {
+        "bevelEmboss" => json!({"highlightColor": "#ff3300", "shadowColor": "#334488"}),
+        "gradientOverlay" => json!({"from": "#ff3300", "to": "#3366ff"}),
+        _ => json!({"color": "#ff3300"}),
+    }
+}
+
 #[test]
 fn every_effect_command_stores_colours_in_the_document_mode() {
     for mode in ["gray", "cmyk", "rgb"] {
         for depth in [8, 16, 32] {
             for kind in KINDS {
                 let mut s = session(mode, depth);
-                s.execute(&format!("layer.layerStyle.{kind}"), json!({"color": "#ff3300"})).unwrap();
+                s.execute(&format!("layer.layerStyle.{kind}"), effect_colour_params(kind)).unwrap();
                 assert_in_mode(&s, mode, &format!("{mode}/{depth} {kind}"));
             }
         }
@@ -76,7 +84,7 @@ fn every_effect_command_stores_colours_in_the_document_mode() {
 fn the_layer_style_dialog_stores_colours_in_the_document_mode() {
     for mode in ["gray", "cmyk"] {
         let mut s = session(mode, 8);
-        let effects: Vec<Value> = KINDS.iter().map(|k| json!({"kind": k, "params": {"color": "#ff3300"}})).collect();
+        let effects: Vec<Value> = KINDS.iter().map(|kind| json!({"kind": kind, "params": effect_colour_params(kind)})).collect();
         s.execute("layer.layerStyle.replace", json!({ "effects": effects })).unwrap();
         assert_in_mode(&s, mode, &format!("{mode} layer.layerStyle.replace"));
     }

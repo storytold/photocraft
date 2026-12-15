@@ -14,18 +14,39 @@
 use crate::presets::PresetsExt;
 use photocraft_color::Color;
 use photocraft_compose::gradient_fill as gf;
-use photocraft_doc::{Document, Fill, GradientStyle, Layer, LayerContent, LayerId};
+use photocraft_doc::effects::GradientInterpolation;
+use photocraft_doc::{ColorMode, Document, Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
+use photocraft_io::gradient_bake;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, check_pixels_unlocked, layer_param, parse_blend};
 use crate::presets::gradients::{GradientPreset, transparency_param};
 use crate::{EngineError, Result, Session};
 
+mod source;
+pub use source::{fill_in_mode, rebake, source_view};
+
 pub const CREATE: &str = "gradient.fill.create";
 pub const SET: &str = "gradient.fill.set";
 pub const STOP: &str = "gradient.fill.stop";
 pub const GET: &str = "gradient.fill.get";
+/// A Gradient tool drag cannot create a fill from a selection with Lock All.
+pub const LOCK_ALL_REFUSAL: &str = "Could not use the gradient tool because the layer is locked.";
+
+/// The refusal shared by Gradient tool releases and direct Gradient Fill creation.
+pub fn create_mode_refusal(mode: ColorMode) -> Option<&'static str> {
+    match mode {
+        ColorMode::Indexed => {
+            Some("Could not use the gradient tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
+        }
+        ColorMode::Bitmap => Some("Could not use the gradient tool because it does not work with Bitmap images (convert image to Grayscale mode to edit)."),
+        ColorMode::Multichannel => {
+            Some("Could not use the gradient tool because it does not work with Multichannel images (convert image to RGB Color mode to edit).")
+        }
+        _ => None,
+    }
+}
 
 /// Largest coordinate accepted for a start/end point (pixels).
 const MAX_COORD: f32 = 1.0e7;
@@ -77,7 +98,8 @@ fn style_param(cmd: &str, p: &Value) -> Result<Option<GradientStyle>> {
 
 pub fn style_name(s: GradientStyle) -> &'static str {
     match s {
-        GradientStyle::Linear => "linear",
+        // Shape Burst belongs to strokes; a fill (a PSD can carry it) is laid out and reported as Linear.
+        GradientStyle::Linear | GradientStyle::ShapeBurst => "linear",
         GradientStyle::Radial => "radial",
         GradientStyle::Angle => "angle",
         GradientStyle::Reflected => "reflected",
@@ -173,10 +195,16 @@ fn frame_with_align(layer: &Layer, f: &Fill, canvas: Rect) -> Rect {
 /// Applies `gradient.fill.set` params to a gradient fill (`layer` gives its frame; `fg`/`bg`
 /// resolve stop colours). Pure, so the canvas previews a handle drag with exactly what the
 /// command will commit.
+///
+/// A fill that keeps Photoshop's own gradient (#13557) is edited through it: `stops`,
+/// `midpoints` and `transparency` are its stops, `method` and `smoothness` its interpolation,
+/// and the result is baked again ([`source_view`]).
 pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4], bg: [f32; 4]) -> Result<Fill> {
     const CMD: &str = SET;
-    let mut out = f.clone();
-    let Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align } = &mut out else {
+    let view = source_view(f);
+    let mut out = view.clone();
+    source::apply_interpolation_params(CMD, &mut out, p)?;
+    let Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ } = &mut out else {
         return Err(bad(CMD, "not a gradient fill"));
     };
     let old_frame = frame_with_align(layer, f, canvas);
@@ -217,6 +245,7 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
             offset: *offset,
             dither: *dither,
             align: *align,
+            interpolation: None,
         };
         frame_with_align(layer, &tmp, canvas)
     };
@@ -283,12 +312,13 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
         }
         *midpoints = mids;
     }
-    Ok(out)
+    Ok(source::rebake(out, &view, f))
 }
 
 /// The Gradient Fill layer `gradient.fill.create` adds to `doc` for `p` (also the canvas's live
 /// preview of a Gradient tool drag): laid out on the canvas, so the handles land exactly where
-/// the drag was, and masked by the selection (`create` then drops the selection, #12196).
+/// the drag was. The selection becomes its mask (`create` then drops it, #12196); without a
+/// selection it uses the same default-mask preference as a new fill layer from the Layer menu.
 pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     const CMD: &str = CREATE;
     let from = point(CMD, p, "from")?.ok_or_else(|| bad(CMD, "missing `from` [x, y]"))?;
@@ -308,23 +338,143 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         return Err(bad(CMD, "the document is empty"));
     }
     let (angle, scale, offset) = gf::from_handles(style, from, to, canvas, 0.0);
-    let fill = Fill::Gradient { stops, angle, scale: clamp_scale(scale), style, reverse, opacity_stops, midpoints: Vec::new(), offset, dither, align: false }
-        .in_mode(doc.mode);
+    let fill = Fill::Gradient {
+        stops,
+        angle,
+        scale: clamp_scale(scale),
+        style,
+        reverse,
+        opacity_stops,
+        midpoints: Vec::new(),
+        offset,
+        dither,
+        align: false,
+        interpolation: None,
+    };
+    // Baked from the colours as given, then converted once to the document's mode (`fill_in_mode`).
+    let fill = fill_in_mode(with_default_method(fill), doc.mode);
     let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
     l.opacity = opacity;
     l.blend = blend;
     l.mask = crate::commands::selection_mask(doc)?;
+    if l.mask.is_none() && crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true) {
+        l.mask = Some(crate::commands::mask_at_depth(photocraft_doc::LayerMask::reveal_all(), doc.depth)?);
+    }
     Ok(l)
+}
+
+/// The layer `gradient.fill.create` puts its new layer above when that isn't the active layer:
+/// the topmost of several selected layers (#17516). `None` for one selected layer, and for a
+/// selection with a group or a layer inside a group (not measured), which keep the active layer,
+/// and for one that includes a layer with Lock All, which keeps it too (the fill would otherwise go
+/// above that locked layer).
+pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
+    if st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| l.locks.all)) {
+        return None;
+    }
+    crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
+}
+
+/// A new Gradient Fill layer's fill: Smooth method, converted to `mode` ([`fill_in_mode`]).
+pub(crate) fn default_method_in_mode(f: Fill, mode: ColorMode) -> Fill {
+    fill_in_mode(with_default_method(f), mode)
+}
+
+/// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
+/// baked. Smoothness stays 0: Smooth's colour curve doesn't depend on it, and the opacity ramp
+/// keeps its straight interpolation (Smooth transparency was measured only for the Classic drag).
+fn with_default_method(f: Fill) -> Fill {
+    let mut edited = f.clone();
+    if let Fill::Gradient { stops, interpolation, .. } = &mut edited {
+        *interpolation = Some(Box::new(GradientInterpolation::new(gradient_bake::Method::Smooth.name(), 0.0, stops.clone())));
+    }
+    source::rebake(edited, &f, &f)
+}
+
+/// A refused tool draw leaves a pending floating selection and its History untouched.
+pub(crate) fn admit_target_locks(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != CREATE || p.get("respectTargetLocks").and_then(Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let selected = d.selected_layers();
+    // Artboard targets were not part of the Gradient tool's measured refusal.
+    if selected.iter().all(|&id| d.doc.artboard_of(id).is_none()) && selected.iter().any(|&id| d.doc.effective_locks(id).all) {
+        return Err(EngineError::Other(LOCK_ALL_REFUSAL.into()));
+    }
+    Ok(())
+}
+
+/// The empty pixel layer a live gradient turns into the Gradient fill layer: Photoshop converts
+/// the active layer in place (name and place kept) instead of adding one above it when it is a
+/// visible, unlocked pixel layer with no pixels and no mask (neither the layer nor a group around
+/// it hidden or locked). Any other layer, and the cases not measured (hidden, locked, masked), get
+/// a new layer above as before.
+pub fn convert_target(doc: &Document, active: Option<LayerId>) -> Option<LayerId> {
+    let l = doc.layer(active?)?;
+    let LayerContent::Raster(pixels) = &l.content else { return None };
+    // A lock or a hidden state on a group around the layer counts as the layer's own.
+    let free = doc.effective_locks(l.id) == photocraft_doc::Locks::default() && doc.path_of(l.id).is_some_and(|p| doc.shown_at(&p));
+    let plain = free && l.mask.is_none() && l.vector_mask.is_none();
+    // A video layer's current frame can be empty while its other frames hold pixels.
+    (plain && l.frame.is_none() && l.video.is_none() && pixels.content_bounds().is_empty()).then_some(l.id)
+}
+
+/// `new` takes the place of the empty pixel layer `old`: the id, name, label, clipping, link,
+/// effects, blending options, PSD layer id, XMP packet and the PSD blocks that don't describe a
+/// content kind stay (the mode and opacity are the Gradient tool's), and the layer is revealed by
+/// a white mask unless the selection already masks it.
+pub fn convert_in_place(doc: &mut Document, old: LayerId, mut new: Layer) -> Result<LayerId> {
+    let depth = doc.depth;
+    let mask = match new.mask.take() {
+        Some(m) => m,
+        None => crate::commands::mask_at_depth(photocraft_doc::LayerMask::reveal_all(), depth)?,
+    };
+    let slot = doc.layer_mut(old).ok_or(EngineError::NoLayer(old))?;
+    new.id = old;
+    new.name = slot.name.clone();
+    new.label = slot.label;
+    new.clipped = slot.clipped;
+    new.link_group = slot.link_group;
+    new.effects = slot.effects.clone();
+    new.fill_opacity = slot.fill_opacity;
+    new.excluded_channels = slot.excluded_channels;
+    new.blend_if = slot.blend_if.clone();
+    new.advanced = slot.advanced;
+    new.psd_id = slot.psd_id;
+    new.xmp = slot.xmp.clone();
+    new.psd_blocks = slot.psd_blocks.iter().filter(|(k, _)| !content_block(k)).cloned().collect();
+    new.mask = Some(mask);
+    *slot = new;
+    Ok(old)
+}
+
+/// PSD blocks that describe what a layer *is* (a fill or adjustment, a shape or vector mask, type,
+/// a smart object, a frame): the converted layer is a new Gradient fill, so they would reopen it
+/// as the old kind. The others (layer version, blending extras, ...) stay with the layer.
+fn content_block(key: &[u8; 4]) -> bool {
+    crate::vector_cmds::SHAPE_BLOCKS.contains(&key) || matches!(key, b"TySh" | b"tySh" | b"lmfx" | b"SoLd" | b"PlLd" | b"SoLE" | b"pcFr")
 }
 
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
+        if let Some(message) = create_mode_refusal(d.doc.mode) {
+            return Err(EngineError::Other(message.into()));
+        }
         new_layer(s, &d.doc, p)?
     };
+    let top = s.active().and_then(create_anchor);
+    let several = s.active().is_some_and(|st| st.selected_layers().len() > 1);
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         doc.selection = None;
-        let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);
+        // Several selected layers keep the new layer above the topmost of them (#17516); only a
+        // lone empty active layer is converted in place.
+        let convert = convert_target(doc, *active).filter(|_| !several);
+        let id = match convert {
+            Some(old) => convert_in_place(doc, old, layer)?,
+            None => crate::layer_place::insert_new(doc, top.or(*active), layer, crate::layer_place::Place::AutoEditable),
+        };
         *active = Some(id);
         Ok(id)
     })?;
@@ -333,6 +483,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    let gesture = Gesture::of(SET, p, &Gesture::SET_GESTURES)?;
     let (fill, _) = gradient_of(s, id, SET)?;
     let (fg, bg) = (s.tools.foreground, s.tools.background);
     let (layer, canvas) = {
@@ -340,10 +491,67 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         (d.doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?, d.doc.bounds())
     };
     let new = apply_set(&layer, &fill, canvas, p, fg, bg)?;
-    if new != fill {
-        replace_fill(s, id, "Edit Gradient Fill", new)?;
+    // A midpoint's drag records a state even where it leaves the gradient as it was (#17495).
+    if new != fill || gesture == Some(Gesture::ChangeColorSpread) {
+        replace_fill(s, id, gesture.map_or("Edit Gradient Fill", Gesture::label), new)?;
     }
     describe(s, id)
+}
+
+/// The canvas gesture an edit of a gradient fill was made by, the `gesture` param of [`SET`] and [`STOP`]: the
+/// History state takes its name. A call without it, from the Properties panel or the control channel, records
+/// "Edit Gradient Fill" (#17495).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    MoveEndpoint,
+    MoveGradient,
+    NewColorStop,
+    MoveColorStop,
+    DeleteColorStop,
+    ChangeColorSpread,
+    ChangeStopColor,
+}
+
+impl Gesture {
+    /// The History gestures accepted by the gradient settings command.
+    const SET_GESTURES: [Self; 6] =
+        [Self::MoveEndpoint, Self::MoveGradient, Self::NewColorStop, Self::MoveColorStop, Self::DeleteColorStop, Self::ChangeColorSpread];
+
+    /// The gesture's `gesture` param and the name of the History state it records (the reference application's),
+    /// the one place that lists them.
+    const fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::MoveEndpoint => ("moveEndpoint", "Move endpoint"),
+            Self::MoveGradient => ("moveGradient", "Move gradient"),
+            Self::NewColorStop => ("newColorStop", "New color stop"),
+            Self::MoveColorStop => ("moveColorStop", "Move color stop"),
+            Self::DeleteColorStop => ("deleteColorStop", "Delete color stop"),
+            Self::ChangeColorSpread => ("changeColorSpread", "Change gradient color spread"),
+            Self::ChangeStopColor => ("changeStopColor", "Change color stop color"),
+        }
+    }
+
+    /// The `gesture` param that names the gesture.
+    pub const fn param(self) -> &'static str {
+        self.names().0
+    }
+
+    /// The name of the state the gesture records.
+    const fn label(self) -> &'static str {
+        self.names().1
+    }
+
+    /// The `gesture` param of `p`: `None` when the call names none.
+    fn of(cmd: &str, p: &Value, allowed: &[Self]) -> Result<Option<Self>> {
+        match p.get("gesture") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(g)) => allowed.iter().copied().find(|gesture| gesture.param() == g).map(Some).ok_or_else(|| {
+                let names = allowed.iter().copied().map(Self::param).collect::<Vec<_>>().join("|");
+                bad(cmd, format!("unknown `gesture` `{g}` ({names})"))
+            }),
+            Some(_) => Err(bad(cmd, "`gesture` is a string")),
+        }
+    }
 }
 
 fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<()> {
@@ -354,7 +562,7 @@ fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<
     s.edit(label, |doc, _| {
         let mode = doc.mode;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        l.content = LayerContent::Fill(new.in_mode(mode));
+        l.content = LayerContent::Fill(fill_in_mode(new, mode));
         Ok(())
     })
 }
@@ -375,10 +583,20 @@ fn unpair(v: Vec<(f32, Color, f32)>) -> (Vec<(f32, Color)>, Vec<f32>) {
     (v.into_iter().map(|(t, c, _)| (t, c)).collect(), mids)
 }
 
-/// Applies a `gradient.fill.stop` edit to a gradient fill. Pure (see [`apply_set`]).
+/// Applies a `gradient.fill.stop` edit to a gradient fill. Pure (see [`apply_set`]). A fill that
+/// keeps Photoshop's own gradient has its stops edited, then baked again (#13557).
 pub fn apply_stop(f: &Fill, p: &Value, fg: [f32; 4], bg: [f32; 4]) -> Result<Fill> {
+    let view = source_view(f);
+    let edited = apply_stop_to(&view, f, p, fg, bg)?;
+    Ok(source::rebake(edited, &view, f))
+}
+
+/// [`apply_stop`] on `view`; `rendered` is the fill as it renders, which a new stop takes its
+/// colour from.
+fn apply_stop_to(view: &Fill, rendered: &Fill, p: &Value, fg: [f32; 4], bg: [f32; 4]) -> Result<Fill> {
     const CMD: &str = STOP;
-    let mut out = f.clone();
+    let f = rendered;
+    let mut out = view.clone();
     let Fill::Gradient { stops, opacity_stops, midpoints, .. } = &mut out else { return Err(bad(CMD, "not a gradient fill")) };
     let action = p.get("action").and_then(Value::as_str).ok_or_else(|| bad(CMD, "missing `action` (add|move|delete|color|opacity|midpoint)"))?;
     let opacity_kind = match p.get("kind").and_then(Value::as_str).unwrap_or("color") {
@@ -505,25 +723,33 @@ fn ramp_color_alpha(f: &Fill, t: f32) -> f32 {
         offset: (0.0, 0.0),
         dither: false,
         align: true,
+        interpolation: None,
     };
     gf::Ramp::new(&bare).map_or(1.0, |r| r.sample(t)[3]).max(1e-6)
 }
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
     if new != fill {
-        replace_fill(s, id, "Edit Gradient Fill", new)?;
+        replace_fill(s, id, gesture.map_or("Edit Gradient Fill", Gesture::label), new)?;
     }
     describe(s, id)
 }
 
 /// A gradient fill layer's settings as JSON (`gradient.fill.get`).
+///
+/// A fill that keeps Photoshop's own gradient (#13557) describes its stops, midpoints and
+/// transparency, with its `method` and `smoothness` (0..100).
 pub fn describe_fill(f: &Fill, frame: Rect) -> Value {
-    let Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align } = f else { return Value::Null };
+    let view = source_view(f);
+    let Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } = &view else {
+        return Value::Null;
+    };
     let (from, to) = gf::handles(*style, *angle, *scale, *offset, frame);
-    json!({
+    let mut v = json!({
         "style": style_name(*style),
         "angle": angle,
         "scale": scale * 100.0,
@@ -536,7 +762,12 @@ pub fn describe_fill(f: &Fill, frame: Rect) -> Value {
         "stops": stops.iter().map(|(t, c)| json!([t, hex(c)])).collect::<Vec<_>>(),
         "transparency": opacity_stops.iter().map(|(t, a)| json!([t, a * 100.0])).collect::<Vec<_>>(),
         "midpoints": midpoints,
-    })
+    });
+    if let Some(src) = interpolation {
+        v["method"] = json!(src.method);
+        v["smoothness"] = json!(src.smoothness);
+    }
+    v
 }
 
 fn describe(s: &Session, id: LayerId) -> Result<Value> {
@@ -558,7 +789,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient (Live)",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient),"reverse":bool=false,"dither":bool=true,"opacity":0..100=100,"mode":"normal|multiply|…"="normal"} → {"layer":id}; a Gradient Fill layer above the active layer, masked by the selection"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient),"reverse":bool=false,"dither":bool=true,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","respectTargetLocks":bool=false (use the Gradient tool's Lock All refusal)} → {"layer":id}; a Gradient Fill layer above the active layer, masked by the selection"##,
             enabled: has_doc,
             run: create,
             journal: true,
@@ -568,7 +799,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Fill",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?} → the gradient (see gradient.fill.get)"##,
+            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it the state is Edit Gradient Fill, and a `changeColorSpread` records a state even where the gradient is unchanged"##,
             enabled: has_gradient_fill,
             run: set,
             journal: true,
@@ -578,7 +809,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Stop",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"action":"add|move|delete|color|opacity|midpoint","kind":"color|opacity"="color","index":stop (midpoint: segment) number,"location":0..1 (midpoint: of the segment),"color":"#rrggbb"|[r,g,b,a]|"foreground"|"background" (add: default the colour there),"opacity":0..100} → the gradient"##,
+            params: r##"{"layer":id?,"action":"add|move|delete|color|opacity|midpoint","kind":"color|opacity"="color","index":stop (midpoint: segment) number,"location":0..1 (midpoint: of the segment),"color":"#rrggbb"|[r,g,b,a]|"foreground"|"background" (add: default the colour there),"opacity":0..100,"gesture":"changeStopColor"?} → the gradient; `gesture` names the canvas gesture and so its History state (the Color Picker of a stop on the canvas), as the reference names it; without it the state is Edit Gradient Fill"##,
             enabled: has_gradient_fill,
             run: stop,
             journal: true,
@@ -588,7 +819,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient Fill Settings",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?} → {"style","angle","scale":%,"offset":[%,%],"reverse","dither","align","from":[x,y],"to":[x,y],"stops":[[t,"#hex"]],"transparency":[[t,%]],"midpoints":[…]}"##,
+            params: r##"{"layer":id?} → {"style","angle","scale":%,"offset":[%,%],"reverse","dither","align","from":[x,y],"to":[x,y],"stops":[[t,"#hex"]],"transparency":[[t,%]],"midpoints":[…],"method"?,"smoothness"?} (a gradient read from a PSD with Smoothness or a method: Photoshop's own stops, not the baked ones)"##,
             enabled: has_gradient_fill,
             run: get,
             journal: false,
@@ -597,8 +828,28 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "gradient_fill_default_mask_tests.rs"]
+mod gradient_fill_default_mask_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]
 mod gradient_fill_selection_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_method_tests.rs"]
+mod gradient_fill_method_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_mode_refusal_tests.rs"]
+mod gradient_fill_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_multi_select_tests.rs"]
+mod gradient_fill_multi_select_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_fg_bg_stops_tests.rs"]
+mod gradient_fill_fg_bg_stops_tests;

@@ -45,7 +45,7 @@ contract tests check the in-repo part on every main PR; the settings scan also r
 Stable releases still come only from `refs/heads/release`. History does not carry over a switch between `release` and `nightly-signer`, so the switch happens
 before the first publication.
 
-**Manual actors.** `bflatastic`, `dylanmtaylor`, `echelon`, `FredApps` and `skylartaylor`, in the
+**Manual actors.** `aiongg`, `bflatastic`, `dylanmtaylor`, `echelon`, `FredApps` and `skylartaylor`, in the
 producer's `manual-actors` and the policy's `manual_actors`. The list mirrors the release-managers
 team (id 19837241), leaving out `echelon-robot`, which can only read photocraft; update it by PR
 in both places when the team changes.
