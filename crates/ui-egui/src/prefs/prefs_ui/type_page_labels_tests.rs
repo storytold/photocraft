@@ -116,10 +116,7 @@ fn the_text_engine_note_is_display_only() {
     let h = page();
     let note = h.get_by_role_and_label(Role::Group, "Text Engine");
     note.get_by_role_and_label(Role::Image, "Text Engine");
-    assert!(
-        note.query_all_by_role(Role::Label).any(|node| label(&node).contains("text engine")),
-        "the note describes PhotoCraft's text engine"
-    );
+    assert!(note.query_all_by_role(Role::Label).any(|node| label(&node).contains("text engine")), "the note describes PhotoCraft's text engine");
     for role in [Role::Button, Role::Link, Role::CheckBox, Role::TextInput, Role::SpinButton, Role::ComboBox] {
         assert!(note.query_all_by_role(role).next().is_none(), "the note holds no {role:?}");
     }
