@@ -65,25 +65,34 @@ fn decompress(data: &[u8], expected: usize, what: &str) -> Result<Vec<u8>> {
     decompress_bounded(data, expected, Some(expected), what)
 }
 
-fn hash_bytes(b: &[u8]) -> Hash {
+pub(crate) fn hash_bytes(b: &[u8]) -> Hash {
     craft_pcraft_bundle::hash_content(b)
 }
 
+#[cfg(test)]
+/// Encode an untagged preview for comparison with native bundle members.
 fn png(img: &Rgba8Image) -> Result<Vec<u8>> {
     png_tagged(img, None)
 }
 
-/// [`png`] with `icc` embedded.
+/// Encode preview pixels with an optional ICC profile.
 fn png_tagged(img: &Rgba8Image, icc: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(img.pixels.len()).map_err(|_| FormatError::LimitExceeded("not enough memory for PNG pixels".into()))?;
     pixels.extend_from_slice(&img.pixels);
-    let image = photocraft_codecs::Image::from_u8(img.width, img.height, photocraft_codecs::ChannelLayout::Rgba, pixels)
-        .map_err(|e| FormatError::Unsupported(format!("preview: {e}")))?
-        .with_icc(icc.map(<[u8]>::to_vec));
+    let mut image = photocraft_codecs::Image::from_u8(img.width, img.height, photocraft_codecs::ChannelLayout::Rgba, pixels)
+        .map_err(|e| FormatError::Unsupported(format!("preview: {e}")))?;
+    if let Some(icc) = icc {
+        let mut owned = Vec::new();
+        owned.try_reserve_exact(icc.len()).map_err(|_| FormatError::LimitExceeded("not enough memory for PNG profile".into()))?;
+        owned.extend_from_slice(icc);
+        image.icc = Some(owned);
+    }
     photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).map_err(|e| FormatError::Unsupported(format!("preview: {e}")))
 }
 
+/// Encode supplied preview pixels with their explicit reduced or full ICC profile.
+/// Reduced encoding errors abort the save; a full-size encoding error omits that optional PNG.
 fn previews(opts: &SaveOptions) -> Result<Vec<(&'static str, Vec<u8>)>> {
     let (full, (composite, thumbnail)) = beside(
         opts.full_composite.is_some() && (opts.thumbnail.is_some() || opts.composite.is_some()),
@@ -91,8 +100,8 @@ fn previews(opts: &SaveOptions) -> Result<Vec<(&'static str, Vec<u8>)>> {
         || {
             beside(
                 opts.thumbnail.is_some() && opts.composite.is_some(),
-                || opts.composite.as_ref().map(png).transpose(),
-                || opts.thumbnail.as_ref().map(png).transpose(),
+                || opts.composite.as_ref().map(|img| png_tagged(img, opts.preview_icc.as_deref().map(Vec::as_slice))).transpose(),
+                || opts.thumbnail.as_ref().map(|img| png_tagged(img, opts.preview_icc.as_deref().map(Vec::as_slice))).transpose(),
             )
         },
     );
@@ -155,14 +164,58 @@ impl ByteSource for ZipSource<'_> {
 fn bundle_error(error: craft_pcraft_bundle::Error) -> FormatError {
     match error {
         craft_pcraft_bundle::Error::LimitExceeded { entry, limit } => FormatError::LimitExceeded(format!("`{entry}` exceeds {limit} bytes")),
-        // A ZIP member past its read bound arrives as a craft-zip error, not as `LimitExceeded`.
         craft_pcraft_bundle::Error::Zip(error) => crate::zip::map_read_error(error),
         other => FormatError::corrupt(other.to_string()),
     }
 }
 
-/// [`bundle_error`] for a directory save. A save decodes nothing, so craft-pcraft-bundle's `Io`
-/// there is a real I/O failure (a locked or read-only file, a full disk), not a damaged bundle.
+#[cfg(test)]
+mod bundle_error_tests {
+    use super::*;
+
+    #[test]
+    fn shared_save_io_errors_keep_the_native_io_type_and_message() {
+        let error = save_error(craft_pcraft_bundle::Error::Io("manifest publication failed".into()));
+        let FormatError::Io(error) = error else { panic!("I/O failure must remain typed") };
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(error.to_string(), "manifest publication failed");
+    }
+
+    #[test]
+    fn direct_and_nested_zip_limits_remain_limits() {
+        let error = bundle_error(craft_pcraft_bundle::Error::LimitExceeded { entry: "manifest.json".into(), limit: 16 });
+        assert!(matches!(error, FormatError::LimitExceeded(message) if message == "`manifest.json` exceeds 16 bytes"));
+        for error in [
+            craft_zip::Error::TooManyEntries { declared: 3, limit: 2 },
+            craft_zip::Error::TooManyEndRecords(2),
+            craft_zip::Error::EntryTooLarge { name: "manifest.json".into(), limit: 16 },
+            craft_zip::Error::BudgetSpent { name: "manifest.json".into(), limit: 16 },
+        ] {
+            let message = format!("zip: {error}");
+            assert!(matches!(bundle_error(craft_pcraft_bundle::Error::Zip(error)), FormatError::LimitExceeded(found) if found == message));
+        }
+    }
+
+    #[test]
+    fn malformed_paths_archives_and_hashes_remain_corrupt() {
+        for error in [
+            craft_pcraft_bundle::Error::Io("invalid compressed frame".into()),
+            craft_pcraft_bundle::Error::InvalidPath("../manifest.json".into()),
+            craft_pcraft_bundle::Error::InvalidBundle("missing manifest".into()),
+            craft_pcraft_bundle::Error::HashMismatch("tiles/object.zst".into()),
+            craft_pcraft_bundle::Error::Zip(craft_zip::Error::NotZip("truncated".into())),
+            craft_pcraft_bundle::Error::Zip(craft_zip::Error::Entry { name: "manifest.json".into(), msg: "checksum".into() }),
+        ] {
+            let message = match &error {
+                craft_pcraft_bundle::Error::Zip(e) => format!("zip: {e}"),
+                _ => error.to_string(),
+            };
+            assert!(matches!(bundle_error(error), FormatError::Corrupt(found) if found == message));
+        }
+    }
+}
+
+/// Save failures are I/O errors; read-time decompression errors remain corrupt data.
 fn save_error(error: craft_pcraft_bundle::Error) -> FormatError {
     match error {
         craft_pcraft_bundle::Error::Io(message) => FormatError::Io(std::io::Error::other(message)),
@@ -260,11 +313,15 @@ pub(crate) fn read_full_composite_entry(src: &dyn ByteSource, opts: &LoadOptions
 
 pub(crate) fn read_manifest(src: &dyn ByteSource, opts: &LoadOptions) -> Result<Manifest> {
     let raw = src.get(MANIFEST, opts.max_manifest_bytes)?;
+    read_manifest_bytes(&raw, opts)
+}
+
+pub(crate) fn read_manifest_bytes(raw: &[u8], opts: &LoadOptions) -> Result<Manifest> {
     // serde_json stops at 128 levels (about 40 nested groups); `read_manifest_with` checks the
     // nesting and the items in one pass, then parses without that limit.
     let limits = manifest_limits(opts.max_manifest_bytes);
     let mut layers = Vec::new();
-    let mut m: Manifest = craft_pcraft_format::read_manifest_with(&raw, &limits, crate::migrate::STEPS, FORMAT_VERSION, |mut document| {
+    let mut m: Manifest = craft_pcraft_format::read_manifest_with(raw, &limits, crate::migrate::STEPS, FORMAT_VERSION, |mut document| {
         layers = take_array(&mut document, "/layers");
         Ok::<_, FormatError>(serde_json::from_value(document)?)
     })?;
@@ -397,6 +454,10 @@ pub(crate) fn load(src: &dyn ByteSource, opts: &LoadOptions) -> Result<Document>
 /// content.
 pub(crate) fn load_measured(src: &dyn ByteSource, opts: &LoadOptions) -> Result<(Document, u64)> {
     let m = read_manifest(src, opts)?;
+    load_manifest(src, opts, &m)
+}
+
+pub(crate) fn load_manifest(src: &dyn ByteSource, opts: &LoadOptions, m: &Manifest) -> Result<(Document, u64)> {
     admit_canvas(m.document.size, opts)?;
     let mut fetch = LoadFetch { src, opts: *opts, total: 0, blobs: HashMap::new() };
     let mut loader = Loader {
@@ -1082,7 +1143,10 @@ impl PcraftWriter {
         convert::check_nesting(&doc.layers)?;
         let mut c = Collect { hash_cache: Some(&mut self.hash_cache), blob_hash_cache: Some(&mut self.blob_hash_cache), ..Default::default() };
         let document = convert::doc_m(doc, &mut c)?;
-        let mut model = Manifest::new(format!("photocraft-format {}", env!("CARGO_PKG_VERSION")), document);
+        // Reuse the existing shared build-version override; stable without it is byte-identical.
+        // This is writer provenance only, never a format-version bump or a migration trigger.
+        let writer_version = option_env!("PHOTOCRAFT_OVERRIDE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        let mut model = Manifest::new(format!("photocraft-format {writer_version}"), document);
         model.thumbnail = opts.thumbnail.as_ref().map(|_| THUMB.to_owned());
         model.composite = opts.composite.as_ref().map(|_| COMPOSITE.to_owned());
         let full_composite = opts.full_composite.is_some();
@@ -1186,8 +1250,23 @@ impl PcraftWriter {
     /// atomically and removes unreferenced objects. The whole save holds the bundle's
     /// `save.lock`, so saves of one bundle from other writers or processes wait their turn.
     pub fn save_dir(&mut self, doc: &Document, dir: &Path, opts: &SaveOptions) -> Result<SaveStats> {
+        self.save_recovery_dir(doc, dir, opts, None)
+    }
+
+    pub(crate) fn save_recovery_dir(
+        &mut self,
+        doc: &Document,
+        dir: &Path,
+        opts: &SaveOptions,
+        recovery: Option<&crate::autosave::RecoveryInfo>,
+    ) -> Result<SaveStats> {
         let generation = photocraft_raster::spill::read_error_generation();
         let mut prepared = self.prepare(doc, opts)?;
+        if let Some(recovery) = recovery {
+            prepared.model.document.committed_recovery = Some(serde_json::to_value(recovery)?);
+            prepared.manifest = manifest_json(&prepared.model, prepared.full_composite)?;
+            prepared.stats.manifest_bytes = prepared.manifest.len();
+        }
         let previews = previews(opts)?;
         prepared.match_previews(&previews)?;
         let mut writer = craft_pcraft_bundle::ZipBundleWriter::default();
@@ -1568,6 +1647,47 @@ fn parallel_previews_preserve_conversion_blobs_and_propagate_report_limits() {
     doc.metadata.import_conversion = Some(report);
     let recovered = writer.save_zip(&doc, &opts).unwrap().0;
     assert_eq!(crate::load_from_bytes(&recovered).unwrap().metadata.import_conversion, doc.metadata.import_conversion);
+}
+
+#[cfg(test)]
+#[test]
+/// ZIP and directory rewrites preserve samples and keep reduced and full tags independent.
+fn reduced_preview_profiles_are_explicit_and_independent_of_the_full_profile() {
+    use std::sync::Arc;
+
+    let doc = Document::new("profiles", photocraft_geom::Size::new(2, 1), photocraft_color::ColorMode::Rgb, SampleType::U8);
+    let image = Rgba8Image { width: 2, height: 1, pixels: vec![64, 128, 191, 91, 220, 10, 90, 0] };
+    let preview_icc = Arc::new((0..600).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+    let full_icc = vec![17; 400];
+    let dir = std::env::temp_dir().join(format!("pcraft-preview-profiles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut writer = PcraftWriter::new();
+    for tagged in [true, false] {
+        for full_tagged in [true, false] {
+            let opts = SaveOptions {
+                thumbnail: Some(image.clone()),
+                composite: Some(image.clone()),
+                preview_icc: tagged.then(|| preview_icc.clone()),
+                full_composite: Some(image.clone()),
+                full_composite_icc: full_tagged.then(|| full_icc.clone()),
+            };
+            let (bytes, _) = writer.save_zip(&doc, &opts).unwrap();
+            let zip = ZipReader::new(&bytes).unwrap();
+            writer.save_dir(&doc, &dir, &opts).unwrap();
+            for (name, icc) in [
+                (THUMB, opts.preview_icc.as_deref().map(Vec::as_slice)),
+                (COMPOSITE, opts.preview_icc.as_deref().map(Vec::as_slice)),
+                (FULL_COMPOSITE, opts.full_composite_icc.as_deref()),
+            ] {
+                let png = zip.read_by_name(name, usize::MAX).unwrap();
+                assert_eq!(std::fs::read(dir.join(name)).unwrap(), png);
+                let decoded = photocraft_codecs::decode(&png).unwrap();
+                assert_eq!(decoded.icc.as_deref(), icc, "{name}, reduced={tagged}, full={full_tagged}");
+                assert_eq!(decoded.to_rgba8(), image.pixels);
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(test)]

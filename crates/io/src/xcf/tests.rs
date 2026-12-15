@@ -331,6 +331,28 @@ fn a_layer_decodes_with_every_compression() {
 }
 
 #[test]
+fn xcf_import_can_be_cancelled_while_parsing_layer_metadata() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut img = TestImage::rgb8(3, 3);
+    img.layers.push(TestLayer::rgba("first", 3, 3, rgba(3, 3, |_, _| [1, 2, 3, 255])));
+    img.layers.push(TestLayer::rgba("second", 3, 3, rgba(3, 3, |_, _| [4, 5, 6, 255])));
+    let mut bytes = img.write();
+    // Make the second layer independently invalid. If cancellation is checked after parsing
+    // its metadata, this must produce a format error instead of `Cancelled`.
+    let second_name = bytes.windows(b"second\0".len()).position(|w| w == b"second\0").unwrap();
+    bytes[second_name - 4..second_name].copy_from_slice(&99u32.to_be_bytes());
+    assert!(matches!(super::import("invalid.xcf", &bytes, &Interrupt::NONE), Err(IoError::Xcf(_))));
+    let checks = AtomicUsize::new(0);
+    let cancel = || checks.fetch_add(1, Ordering::Relaxed) >= 1;
+
+    let result = super::import("cancel.xcf", &bytes, &Interrupt::cancel_only(&cancel));
+
+    assert!(matches!(result, Err(IoError::Cancelled)));
+    assert_eq!(checks.load(Ordering::Relaxed), 2, "cancellation stops before parsing the second layer");
+}
+
+#[test]
 fn every_truncation_errors_never_panics() {
     let mut img = TestImage::rgb8(20, 20);
     img.layers.push(TestLayer::rgba("A", 20, 20, rgba(20, 20, |x, y| [x as u8, y as u8, 0, 255])));
@@ -805,4 +827,20 @@ fn blank_layers_are_not_charged_for_pruned_tiles() {
         write_pixels(&mut surface, &px, 0, 0, &mut budget).unwrap();
     }
     assert_eq!(budget, MAX_PIXEL_BYTES);
+}
+
+#[test]
+fn an_rle_run_of_zero_length_is_an_error() {
+    // Long runs (op 127 / 128) carry a 16-bit length; zero consumes input without producing output.
+    let mut img = TestImage::rgb8(2, 1);
+    img.layers.push(TestLayer::rgba("R", 2, 1, vec![10, 20, 30, 40, 11, 21, 31, 41]));
+    let bytes = img.write();
+    assert!(open(&bytes).is_ok());
+    // The first colour plane is a two-pixel literal: [256 - 2, 10, 11].
+    let at = bytes.windows(3).position(|w| w == [254, 10, 11]).expect("the first plane's literal");
+    for op in [127, 128] {
+        let mut hostile = bytes.clone();
+        hostile[at..at + 3].copy_from_slice(&[op, 0, 0]);
+        assert!(open(&hostile).is_err(), "op {op}");
+    }
 }

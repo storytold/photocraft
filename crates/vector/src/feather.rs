@@ -5,23 +5,38 @@
 use photocraft_doc::Path;
 use photocraft_geom::Rect;
 
-/// Gaussian sigma of a mask feather of `px` pixels (Properties › Feather): the feather itself.
-/// Blurred with exactly that variance, psd-tools mask-parameters-no-real-channel.psd (6 px vector
-/// and 3 px pixel feather) matches Photoshop within 1.5 levels and layer_mask_data.psd's
-/// feathered edges are 27 % → 4 % off (the rest are its shapes' antialiased edges).
+/// Gaussian sigma of a mask feather of `px` pixels (Properties › Feather): the feather itself,
+/// widened by [`SMALL_FEATHER_VARIANCE`] for the small ones. Blurred with that variance,
+/// psd-tools mask-parameters-no-real-channel.psd (6 px vector and 3 px pixel feather) matches
+/// Photoshop within 1.5 levels and layer_mask_data.psd's feathered edges are 27 % → 4 % off (the
+/// rest are its shapes' antialiased edges).
 pub fn feather_sigma(px: f32) -> f32 {
-    if px.is_finite() { (px * FEATHER_SIGMA).clamp(0.0, MAX_FEATHER_SIGMA) } else { 0.0 }
+    if px.is_finite() && px > 0.0 {
+        let px = px.min(MAX_FEATHER_SIGMA);
+        (px * px + SMALL_FEATHER_VARIANCE * px.min(1.0)).sqrt().min(MAX_FEATHER_SIGMA)
+    } else {
+        0.0
+    }
 }
 
-const FEATHER_SIGMA: f32 = 1.0;
+/// Photoshop's small feathers spread wider than sigma = feather: measured on a binary edge, a
+/// 1 px feather has the variance 1.18, not 1, and from 1 to 10 px sigma² = feather² + 1/6 keeps
+/// its edge within 2 levels (sigma = feather was 8 off at 1 px, #9476). Below 1 px the extra
+/// variance shrinks with the feather, so a tiny feather still barely blurs.
+const SMALL_FEATHER_VARIANCE: f32 = 1.0 / 6.0;
 /// Photoshop's feather tops out at 1000 px.
-const MAX_FEATHER_SIGMA: f32 = 1000.0 * FEATHER_SIGMA;
+const MAX_FEATHER_SIGMA: f32 = 1000.0;
 
 /// `r` grown by a feather of Gaussian `sigma`: how far the blur carries a mask's edge (three
 /// sigmas and two pixels, beyond which it is constant to well under a level).
 pub fn grow(r: Rect, sigma: f32) -> Rect {
-    let m = (sigma * 3.0).ceil() as i32 + 2;
+    let m = grow_margin(sigma);
     if r.is_empty() { r } else { Rect::new(r.x0.saturating_sub(m), r.y0.saturating_sub(m), r.x1.saturating_add(m), r.y1.saturating_add(m)) }
+}
+
+/// The margin [`grow`] adds on each side for a feather of Gaussian `sigma`.
+pub fn grow_margin(sigma: f32) -> i32 {
+    (sigma * 3.0).ceil() as i32 + 2
 }
 
 /// Where a feathered path mask can differ from its value far outside the path: the path's control
@@ -217,11 +232,20 @@ pub fn gaussian(v: &mut [f32], w: usize, h: usize, sigma: f32) {
         return;
     }
     let Some(pass) = BoxPass::for_sigma(sigma) else { return };
-    // Each pass reads `r + 1` samples past a pixel, so three see `3(r + 1)` past the edge. Clamping
-    // every pass at the edge instead repeated the blurred values there, which brightened a 32 px
-    // feather by up to 12 levels where the canvas cut it off.
-    let m = pass.r.saturating_add(1).saturating_mul(3);
-    blur_plane(v, w, h, pass, m);
+    // Clamping every pass at the edge instead of padding by the reach repeated the blurred values
+    // there, which brightened a 32 px feather by up to 12 levels where the canvas cut it off.
+    blur_plane(v, w, h, pass, pass_reach(pass));
+}
+
+/// How many samples past a pixel [`gaussian`] reads along each axis: each pass reads `r + 1`
+/// past it, so three read `3(r + 1)`. A block of a plane blurred with this much of the plane
+/// around it gets the same values as the whole plane (0: nothing to blur).
+pub fn reach(sigma: f32) -> usize {
+    BoxPass::for_sigma(sigma).map_or(0, pass_reach)
+}
+
+fn pass_reach(pass: BoxPass) -> usize {
+    pass.r.saturating_add(1).saturating_mul(3)
 }
 
 /// Three box passes along each axis of the `w`×`h` plane, every line continued `halo` samples
@@ -296,9 +320,10 @@ mod tests {
         assert!(BoxPass::for_sigma(f32::MAX).is_some_and(|p| p.r < 2000 && (0.0..1.0).contains(&p.end)));
     }
 
-    /// A feathered edge follows the Gaussian Photoshop draws with sigma = feather: psd-tools
-    /// mask-parameters-no-real-channel.psd (a 6 px vector and 3 px pixel feather) matches it
-    /// within 1.5 levels, where whole-pixel boxes were 4 off.
+    /// A feathered edge follows the Gaussian Photoshop draws with sigma = [`feather_sigma`] (for
+    /// 6 px, within 0.02 px of the feather): psd-tools mask-parameters-no-real-channel.psd (a 6 px
+    /// vector and 3 px pixel feather) matches it within 1.5 levels, where whole-pixel boxes were
+    /// 4 off.
     #[test]
     fn a_feathered_edge_is_a_gaussian_step() {
         // erf, Abramowitz & Stegun 7.1.26 (1.5e-7).
@@ -307,7 +332,7 @@ mod tests {
             let y = 1.0 - (((((1.061_405_429 * t - 1.453_152_027) * t) + 1.421_413_741) * t - 0.284_496_736) * t + 0.254_829_592) * t * (-x * x).exp();
             y.copysign(x)
         };
-        let (w, edge, sigma) = (240usize, 120usize, 6.0f32);
+        let (w, edge, sigma) = (240usize, 120usize, feather_sigma(6.0));
         let mut v: Vec<f32> = (0..w).map(|i| if i >= edge { 1.0 } else { 0.0 }).collect();
         gaussian(&mut v, w, 1, sigma);
         for (i, &got) in v.iter().enumerate().skip(edge - 24).take(48) {
@@ -315,6 +340,45 @@ mod tests {
             let want = 0.5 * (1.0 + erf(d / std::f64::consts::SQRT_2));
             // Three boxes are not quite a Gaussian: within 2.5 levels (whole boxes: 4.6).
             assert!((f64::from(got) - want).abs() < 0.01, "{i}: {got} vs Gaussian {want}");
+        }
+    }
+
+    /// #9476: Photoshop's Properties › Feather on a synthetic 256×128 mask, white on x 64..192,
+    /// y 32..96: row 64 from x 60 and the pixel (64, 33), as 8-bit levels. Sigma = feather was up
+    /// to 8 levels off at 1 px.
+    #[test]
+    fn small_feathers_spread_as_photoshops_do() {
+        let cases: [(f32, [u8; 8], u8); 3] = [
+            (1.0, [0, 2, 20, 80, 175, 235, 253, 255], 161),
+            (1.5, [3, 14, 43, 95, 160, 212, 241, 252], 133),
+            (2.0, [12, 29, 60, 104, 151, 195, 226, 243], 116),
+        ];
+        let (w, h) = (256usize, 128usize);
+        for (feather, row, corner) in cases {
+            let mut v: Vec<f32> = (0..w * h).map(|i| if (64..192).contains(&(i % w)) && (32..96).contains(&(i / w)) { 1.0 } else { 0.0 }).collect();
+            gaussian(&mut v, w, h, feather_sigma(feather));
+            let level = |x: usize, y: usize| (v[y * w + x] * 255.0).round() as i32;
+            for (x, &want) in (60..).zip(&row) {
+                assert!((level(x, 64) - i32::from(want)).abs() <= 2, "{feather} px at x {x}: {} vs Photoshop {want}", level(x, 64));
+            }
+            assert!((level(64, 33) - i32::from(corner)).abs() <= 2, "{feather} px at (64, 33): {} vs Photoshop {corner}", level(64, 33));
+        }
+        assert_eq!(feather_sigma(0.0), 0.0);
+        assert_eq!(feather_sigma(f32::NAN), 0.0);
+        assert!(feather_sigma(0.01) < 0.1, "a tiny feather barely blurs");
+        assert!((feather_sigma(1000.0) - 1000.0).abs() < 1e-3);
+    }
+
+    /// A half-pixel feather blurs between none and a 1 px one, and the 3 px and 6 px feathers
+    /// (psd-tools mask-parameters-no-real-channel.psd's) keep sigma = feather within 0.05 px, so
+    /// the small-feather widening leaves the large feathers' calibration as it was.
+    #[test]
+    fn feather_sigma_widens_only_small_feathers() {
+        let half = feather_sigma(0.5);
+        assert!(half.is_finite() && feather_sigma(0.0) < half && half < feather_sigma(1.0), "0.5 px: {half}");
+        for feather in [3.0f32, 6.0] {
+            let sigma = feather_sigma(feather);
+            assert!((sigma - feather).abs() < 0.05, "{feather} px: sigma {sigma}");
         }
     }
 
