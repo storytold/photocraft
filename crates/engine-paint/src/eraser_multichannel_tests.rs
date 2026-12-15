@@ -196,6 +196,24 @@ fn a_colour_component_target_erases_only_those_inks() {
 }
 
 #[test]
+fn pattern_preview_wraps_eraser_on_selected_inks_and_pixels() {
+    for (wrap, point) in [(false, [1, 20]), (true, [1, 20]), (true, [81, -20])] {
+        let mut s = layerless();
+        let edge = tones(&s, 39, 20);
+        let outside = tones(&s, 39, 17);
+        let start = tones(&s, 0, 20);
+        s.tools.background = rgb([0, 0, 0]);
+        s.execute("select.rect", json!({"x": 36, "y": 18, "width": 4, "height": 4})).unwrap();
+        s.execute("paint.stroke", erase(json!({"points": [point], "size": 12, "wrap": wrap, "target": {"color": 1}}))).unwrap();
+        let after = tones(&s, 39, 20);
+        assert_eq!(after[1] < edge[1], wrap, "opposite edge for wrap={wrap}, point={point:?}");
+        assert_eq!((after[0], after[2]), (edge[0], edge[2]), "unselected inks");
+        assert_eq!(tones(&s, 39, 17), outside, "outside the pixel selection");
+        assert_eq!(tones(&s, 0, 20), start, "the starting edge is not selected");
+    }
+}
+
+#[test]
 fn build_up_is_refused_not_ignored() {
     let mut s = session(8);
     let before = tones(&s, 20, 20);

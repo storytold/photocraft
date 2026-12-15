@@ -445,8 +445,10 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let erase_bg = if bitmap_erase { bitmap_erase_bg(s, raw_bg) } else { bg };
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
+            let canvas = doc.bounds();
+            let wrap = flag(p, "wrap", false) && !canvas.is_empty();
             if let Some(grey) = ink_erase {
-                return Ok(erase_inks(doc, &brush, grey, &pts, zoom, ink_colors));
+                return Ok(erase_inks(doc, &brush, grey, &pts, zoom, ink_colors, wrap));
             }
             if let Some(l) = live {
                 let (surf, _) = crate::channel_cmds::target_surface(doc, id, p)?;
@@ -456,10 +458,8 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let sel = doc.selection.clone();
             let mut table = paint_color_table(doc, p);
             let bitmap_eraser = is_bitmap_eraser(doc, p, &brush) && !short_low_flow;
-            let canvas = doc.bounds();
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
-            let wrap = flag(p, "wrap", false) && !canvas.is_empty();
             let offset = canonical_offset(pts.first(), canvas, wrap);
             let pts = if offset == (0.0, 0.0) { pts } else { shifted(&pts, offset) };
             let mut brush = brush;
@@ -601,9 +601,21 @@ fn erase_inks(
     pts: &[StrokePoint],
     zoom: f32,
     colors: Option<crate::color_channels::ColorChannels>,
+    wrap: bool,
 ) -> Rect {
+    if pts.is_empty() {
+        return Rect::EMPTY;
+    }
     let sel = doc.selection.clone();
     let canvas = doc.bounds();
+    let offset = canonical_offset(pts.first(), canvas, wrap);
+    let shifted_points;
+    let pts = if offset == (0.0, 0.0) {
+        pts
+    } else {
+        shifted_points = shifted(pts, offset);
+        &shifted_points
+    };
     let ink = 1.0 - grey[0];
     // The tone is a density, not a colour to vary: Color Dynamics would turn it into a hue.
     let brush = BrushSettings { erase: false, color: [ink, ink, ink, grey[3]], color_cmyk: None, color_dynamics: Default::default(), ..brush.clone() };
@@ -613,7 +625,14 @@ fn erase_inks(
             continue;
         }
         let clip = paintable_area(canvas, surf);
-        dmg = dmg.union(&render_stroke_clipped(surf, &brush, pts, sel.as_ref(), false, zoom, Some(clip)));
+        let pre = surf.clone();
+        let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
+        if wrap {
+            renderer = renderer.with_wrap(canvas);
+        }
+        renderer.push(pts);
+        renderer.finish();
+        dmg = dmg.union(&renderer.composite(&pre, surf, sel.as_ref(), false, true));
     }
     dmg
 }
@@ -1279,15 +1298,20 @@ impl LiveStroke {
         self.initial_damage
     }
 
+    /// Convert a renderer position back to the document coordinates of the visible pointer tile.
+    fn feedback_position(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        [x - self.offset.0, y - self.offset.1]
+    }
+
     /// `(brush, pointer)` document positions while smoothing holds the brush back from the
     /// pointer: the canvas draws a line between them.
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
-        self.renderer.smoothing_string()
+        self.renderer.smoothing_string().map(|(brush, pointer)| (self.feedback_position(brush), self.feedback_position(pointer)))
     }
 
     /// Pulled String Mode's brush end and string length, in document units: the canvas rings the brush end with it.
     pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
-        self.renderer.pulled_string()
+        self.renderer.pulled_string().map(|(center, radius)| (self.feedback_position(center), radius))
     }
 
     /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or

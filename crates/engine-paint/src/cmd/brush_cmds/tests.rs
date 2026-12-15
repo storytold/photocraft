@@ -2093,6 +2093,28 @@ fn pattern_preview_eraser_wraps_inside_the_selection() {
 }
 
 #[test]
+fn pattern_preview_smoothing_feedback_stays_in_the_pointer_tile() {
+    let s = session(60, 40);
+    let stroke = |start, end| {
+        let p = json!({
+            "points": [start], "wrap": true, "target": "pixels", "seed": 17,
+            "brush": {"smoothing": {"enabled": true, "amount": 0.5, "pulledString": true}}
+        });
+        let mut live = LiveStroke::begin(&s, &p).unwrap();
+        live.push(&[end]).unwrap();
+        (live.smoothing_string().expect("smoothing leash"), live.pulled_string().expect("pulled-string ring"))
+    };
+    let ((brush, pointer), (center, radius)) = stroke([4, 20], StrokePoint::without_pressure(24.0, 26.0));
+    let ((repeat_brush, repeat_pointer), (repeat_center, repeat_radius)) = stroke([124, -20], StrokePoint::without_pressure(144.0, -14.0));
+    let in_repeat = |[x, y]: [f64; 2]| [x + 120.0, y - 40.0];
+    assert_eq!(pointer, [24.0, 26.0]);
+    assert_eq!(repeat_brush, in_repeat(brush));
+    assert_eq!(repeat_pointer, [144.0, -14.0]);
+    assert_eq!(repeat_center, in_repeat(center));
+    assert_eq!(repeat_radius, radius);
+}
+
+#[test]
 fn pattern_preview_large_brush_does_not_build_up_opacity_where_copies_overlap() {
     let mut s = session(16, 16);
     s.execute("paint.stroke", json!({"points": [[8, 8]], "size": 80, "hardness": 1.0, "opacity": 0.4, "flow": 0.4, "wrap": true, "seed": 17})).unwrap();
