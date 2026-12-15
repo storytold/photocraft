@@ -439,7 +439,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
         // What the controls report for the host's pass.
         let mut body_shown = tools::BodyShown::default();
-        eprintln!("DBG dd canvas_controls");
         let live = canvas_controls(app, ui, body.rect, (host, output), &space, &mut turned, &mut body_shown);
         // The Free Transform preview joins the picture slot after the document, which is prepared after the tools.
         let transform_picture = std::mem::take(&mut body_shown.transform_picture);
