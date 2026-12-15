@@ -1082,9 +1082,6 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
             s.execute("layer.rasterize.shape", json!({"layer": id.0, "coalesce": key}))?;
         }
         "smart" => {
-            // Refused before anything changes: a smart object under Lock All keeps its
-            // contents, as in the reference application (#18460).
-            crate::smart_cmds::lock_all(s, id)?;
             s.coalesce_request = Some(key.to_string());
             let r = s.edit("Rasterize Smart Object", |doc, _| {
                 let snapshot = doc.clone();
@@ -1136,6 +1133,11 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
 /// rasterize"), every selected layer the command applies to, in one history step.
 pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) -> Result<Value> {
     let ids = crate::layer_multi_cmds::targets(s, p)?;
+    if only == Some("smart") {
+        // Refused before a step starts: a smart object under Lock All keeps its contents, as in
+        // the reference application (#18460). Rasterize > Layer and All Layers were not measured.
+        crate::smart_cmds::lock_all(s, &crate::smart_cmds::rasterize_targets(s, p)?)?;
+    }
     rasterize_layers(s, ids, only, rasterize_one)
 }
 

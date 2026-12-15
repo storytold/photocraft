@@ -75,6 +75,33 @@ fn greyed_and_refused_when_the_smart_object_has_lock_all() {
     }
 }
 
+/// Selects `ids`, the last one clicked last (active).
+fn select(s: &mut Session, ids: &[LayerId]) {
+    for (i, id) in ids.iter().enumerate() {
+        s.execute("layer.select", if i == 0 { json!({"layer": id.0}) } else { json!({"layer": id.0, "mode": "add"}) }).unwrap();
+    }
+    assert_eq!(s.active().unwrap().selected_layers().len(), ids.len(), "the fixture selects {ids:?}");
+}
+
+/// The lock that counts is on the smart object the item runs on, not on the active layer: with
+/// two smart objects selected and only the inactive, top-most one locked, Edit Contents (which
+/// opens the top-most one), Convert to Layers and Rasterize (which take every selected smart
+/// object) are greyed and refused.
+#[test]
+fn the_lock_on_the_targeted_smart_object_counts_not_the_active_layer() {
+    let (mut s, low) = smart_session();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s);
+    let high = LayerId(s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap());
+    select(&mut s, &[high]);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    select(&mut s, &[high, low]);
+    assert!(!layer(&s, low).locks.all && layer(&s, high).locks.all, "only the inactive one is locked");
+    for cmd in [EDIT, CONVERT, RASTERIZE] {
+        refused(&mut s, cmd, json!({}), "locked");
+    }
+}
+
 /// The items that stay enabled in the reference application: the lock leaves their enabled
 /// state as it is.
 #[test]
@@ -87,7 +114,13 @@ fn export_embed_convert_update_and_stack_mode_keep_their_enabled_state() {
         Ok(())
     })
     .unwrap();
-    let kept = ["layer.smartObjects.exportContents", "layer.smartObjects.embedAllLinked", "layer.smartObjects.convertToLinked", "layer.smartObjects.updateAllModifiedContent", "layer.smartObjects.stackMode.mean"];
+    let kept = [
+        "layer.smartObjects.exportContents",
+        "layer.smartObjects.embedAllLinked",
+        "layer.smartObjects.convertToLinked",
+        "layer.smartObjects.updateAllModifiedContent",
+        "layer.smartObjects.stackMode.mean",
+    ];
     for cmd in kept {
         assert!(s.is_enabled(cmd), "{cmd} enabled without the lock");
     }
