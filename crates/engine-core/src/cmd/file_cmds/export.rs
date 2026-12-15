@@ -231,26 +231,8 @@ pub fn export_layer_channels_with(s: &Session, p: &Value, mut write: impl FnMut(
         one.mode = ColorMode::Grayscale;
         one.icc_profile = None;
         let fmt = PixelFormat::new(ColorMode::Grayscale, one.depth, true);
-        let bpp = fmt.bytes_per_pixel();
-        let source = &mask.surface;
-        // Missing tiles read the mask's default; only the tiles it actually holds are written,
-        // one tile at a time, so a reveal-all mask or two distant tiles never materialise the
-        // whole canvas.
-        let default_value = source.default_pixel().first().copied().unwrap_or(0.0);
-        let mut surf = Surface::with_default(fmt, &[default_value, 1.0]);
         let canvas = one.bounds();
-        let mut held: Vec<Rect> = source.tiles().map(|(coord, _)| coord.rect().intersect(&canvas)).filter(|r| !r.is_empty()).collect();
-        held.sort_by_key(|r| (r.y0, r.x0));
-        for area in held {
-            surf.try_write_rows_with(area, |y, x0, dst| {
-                let mut row = vec![0.0f32; dst.len() / bpp];
-                source.sample_row_strided(y, x0, 1, 0, &mut row);
-                for (v, out) in row.iter().zip(dst.chunks_exact_mut(bpp)) {
-                    photocraft_raster::encode_pixel(&fmt, &[*v, 1.0], out);
-                }
-            })
-            .map_err(|e| crate::allocation::error("exporting the layer mask", &e.to_string()))?;
-        }
+        let surf = mask_export_surface(&mask.surface, fmt, canvas)?;
         let mut only = Layer::new(target.name.clone(), LayerContent::Raster(surf));
         only.id = target.id;
         one.layers = vec![only].into();
@@ -280,6 +262,31 @@ pub fn export_layer_channels_with(s: &Session, p: &Value, mut write: impl FnMut(
     let (bytes, _warnings) = encode(&one, &name, save)?;
     write(&name, &bytes)?;
     Ok(vec![name])
+}
+
+/// The mask channel of `source` as a grayscale surface at the document's depth: only the tiles
+/// the mask actually holds are copied, one tile at a time, so a reveal-all mask or two distant
+/// tiles never materialise the canvas between them. The output surface lives until `encode`
+/// runs, so its tiles are charged to the memory gate before any is allocated (#23913 review).
+fn mask_export_surface(source: &Surface, fmt: PixelFormat, canvas: Rect) -> Result<Surface> {
+    let default_value = source.default_pixel().first().copied().unwrap_or(0.0);
+    let mut held: Vec<Rect> = source.tiles().map(|(coord, _)| coord.rect().intersect(&canvas)).filter(|r| !r.is_empty()).collect();
+    held.sort_by_key(|r| (r.y0, r.x0));
+    let need = photocraft_raster::stored_tiles_bytes(held.len() as u64, &fmt);
+    crate::memory_gate::ensure("export the layer mask", need)?;
+    let mut surf = Surface::with_default(fmt, &[default_value, 1.0]);
+    let bpp = fmt.bytes_per_pixel();
+    for area in held {
+        surf.try_write_rows_with(area, |y, x0, dst| {
+            let mut row = vec![0.0f32; dst.len() / bpp];
+            source.sample_row_strided(y, x0, 1, 0, &mut row);
+            for (v, out) in row.iter().zip(dst.chunks_exact_mut(bpp)) {
+                photocraft_raster::encode_pixel(&fmt, &[*v, 1.0], out);
+            }
+        })
+        .map_err(|e| crate::allocation::error("exporting the layer mask", &e.to_string()))?;
+    }
+    Ok(surf)
 }
 
 /// How deep [`plan_layer_exports`] follows groups before refusing the document.

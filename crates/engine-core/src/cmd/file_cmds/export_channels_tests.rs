@@ -2,6 +2,7 @@
 //! blend stripped, or its mask surface as grayscale over the canvas.
 
 use super::*;
+use photocraft_color::SampleType;
 
 /// A 20x15 document: `Art` (red over the whole canvas, right half masked away, half opacity,
 /// Multiply) inside `Grp` (its own mask: left untouched at the reveal default, right painted
@@ -96,37 +97,50 @@ fn mask_export_is_the_raw_channel_over_the_canvas() {
 }
 
 /// #23913 review: a present non-string `kind` or `format` is an error, never a silent fallback
-/// to pixels/PNG (the bridge handler rejects it too); a sparse mask with two distant tiles
-/// exports its values without materialising every tile between them.
+/// to pixels/PNG (the bridge handler rejects it too); a sparse mask with two distant held tiles
+/// exports its values without materialising the tiles between them.
 #[test]
 fn non_string_params_refuse_and_a_sparse_mask_exports_its_tiles() {
     let mut s = session();
-    s.edit("channels", |doc, _| {
-        let grp = doc.layers.iter_mut().find(|l| l.name == "Grp").expect("Grp");
-        let mask = grp.mask.as_mut().expect("Grp mask");
-        // Clear the painted right half, then paint only the top-left and bottom-right corners:
-        // the mask surface's tiles are far apart, with a large default gap between them.
-        mask.surface.write_region(Rect::new(10, 0, 20, 15), &vec![1.0f32; 10 * 15]);
-        mask.surface.write_pixel(0, 0, &[0.25]);
-        mask.surface.write_pixel(19, 14, &[0.75]);
-        Ok(())
-    })
-    .unwrap();
-    let grp = layer_id(&s, "Grp");
     for bad in [
-        json!({"layer": grp, "kind": 5}),
-        json!({"layer": grp, "kind": true}),
-        json!({"layer": grp, "format": 5}),
-        json!({"layer": grp, "format": null}),
-        json!({"layer": grp, "kind": {"x": 1}}),
+        json!({"layer": layer_id(&s, "Grp"), "kind": 5}),
+        json!({"layer": layer_id(&s, "Grp"), "kind": true}),
+        json!({"layer": layer_id(&s, "Grp"), "format": 5}),
+        json!({"layer": layer_id(&s, "Grp"), "format": null}),
+        json!({"layer": layer_id(&s, "Grp"), "kind": {"x": 1}}),
     ] {
         assert!(export_layer_channels_with(&s, &bad, |_, _| Ok(())).is_err(), "{bad} must be refused");
     }
-    let left = channel_pixel(&s, json!({"layer": grp, "kind": "mask"}), 0, 0);
-    let right = channel_pixel(&s, json!({"layer": grp, "kind": "mask"}), 19, 14);
-    let middle = channel_pixel(&s, json!({"layer": grp, "kind": "mask"}), 10, 7);
-    assert!((left[0] - 0.25).abs() < 0.02, "top-left painted value: {left:?}");
-    assert!((right[0] - 0.75).abs() < 0.02, "bottom-right painted value: {right:?}");
+
+    // A 1024 x 1024 document (4 x 4 tiles): a mask painted only in the top-left and bottom-right
+    // tiles has two distant held tiles and a default-reveal gap of 14 tiles between them.
+    s.execute("file.new", json!({"width": 1024, "height": 1024, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Sparse"})).unwrap();
+    let source = {
+        let mut source: Option<Surface> = None;
+        s.edit("channels", |doc, _| {
+            let l = doc.layers.iter_mut().find(|l| l.name == "Sparse").expect("Sparse");
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.surface.write_pixel(0, 0, &[0.25]);
+            mask.surface.write_pixel(1023, 1023, &[0.75]);
+            source = Some(mask.surface.clone());
+            l.mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        source.unwrap()
+    };
+    assert_eq!(source.tile_count(), 2, "the fixture holds exactly two distant tiles");
+    let fmt = PixelFormat::new(ColorMode::Grayscale, SampleType::U8, true);
+    let exported = mask_export_surface(&source, fmt, Rect::new(0, 0, 1024, 1024)).unwrap();
+    assert_eq!(exported.tile_count(), 2, "only the two held tiles are materialised, not the gap");
+    // The exported mask decodes to the two painted values with the default reveal between them.
+    let id = layer_id(&s, "Sparse");
+    let top = channel_pixel(&s, json!({"layer": id, "kind": "mask"}), 0, 0);
+    let bottom = channel_pixel(&s, json!({"layer": id, "kind": "mask"}), 1023, 1023);
+    let middle = channel_pixel(&s, json!({"layer": id, "kind": "mask"}), 512, 512);
+    assert!((top[0] - 0.25).abs() < 0.02, "top-left painted value: {top:?}");
+    assert!((bottom[0] - 0.75).abs() < 0.02, "bottom-right painted value: {bottom:?}");
     assert_eq!(middle[0], 1.0, "the untouched default fills the gap: {middle:?}");
 }
 
@@ -169,6 +183,40 @@ fn indexed_document_exports_the_mask_and_pixels_without_its_palette() {
     assert!((mask[0] - 0.25).abs() < 0.02, "mask value kept: {mask:?}");
     let pixels = channel_pixel(&s, json!({"layer": id}), 10, 7);
     assert!((pixels[0] - 0.5).abs() < 0.02 && (pixels[1] - 0.5).abs() < 0.02, "layer gray kept, not palette-mapped: {pixels:?}");
+}
+
+/// #23913 review: the mask export's peak memory is bounded before any tile is allocated. A dense
+/// 4096 x 4096 mask with the headroom simulated to a fraction of its output refuses and writes
+/// nothing; the same mask exports when the room is enough.
+#[test]
+fn a_mask_export_that_does_not_fit_the_memory_gate_is_refused() {
+    let mut s = session();
+    s.execute("file.new", json!({"width": 4096, "height": 4096, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Big"})).unwrap();
+    s.edit("channels", |doc, _| {
+        let big = doc.layers.iter_mut().find(|l| l.name == "Big").expect("Big");
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        // A dense 4K mask: 4096 / 256 = 16 x 16 held tiles, about 16 MiB of output surface at U8.
+        mask.surface.write_region(Rect::new(0, 0, 4096, 4096), &vec![1.0f32; 4096 * 4096]);
+        big.mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    let id = layer_id(&s, "Big");
+    let room = 1 << 20; // 1 MiB simulated room: far below the 16 MiB output + reserve.
+    photocraft_raster::headroom::simulate_available(Some(room));
+    let outcome = export_layer_channels_with(&s, &json!({"layer": id, "kind": "mask"}), |_, _| Ok(()));
+    photocraft_raster::headroom::simulate_available(None);
+    let error = outcome.expect_err("the gate refuses a mask that cannot fit").to_string();
+    assert!(error.contains("Not enough memory"), "{error}");
+    // Without the simulation the same mask exports.
+    let mut written = 0;
+    export_layer_channels_with(&s, &json!({"layer": id, "kind": "mask"}), |_, bytes| {
+        written = bytes.len();
+        Ok(())
+    })
+    .unwrap();
+    assert!(written > 0);
 }
 
 /// A Duotone document's inks are not applied to a mask export either.

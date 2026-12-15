@@ -2520,7 +2520,9 @@ fn layer_export_refuses_bad_param_types_and_compares_the_workspace_destination()
     let layer = app.session.active().unwrap().doc.layers[0].id.0;
     let doc = app.session.active().unwrap().doc.id;
     app.services.automation_write_image = Some(Box::new(|_path: &str, _bytes: &[u8]| Ok(())));
-    app.services.automation_write_location = Some(Box::new(|path: &str| Some(format!("/work/{path}"))));
+    // Like the real workspace writer: relative request paths land under `/work`, absolute paths
+    // inside the root stay as spelled.
+    app.services.automation_write_location = Some(Box::new(|path: &str| Some(if path.starts_with('/') { path.to_string() } else { format!("/work/{path}") })));
 
     for bad in [
         json!({"layer": layer, "path": "bad.png", "kind": 5}),
@@ -2532,37 +2534,61 @@ fn layer_export_refuses_bad_param_types_and_compares_the_workspace_destination()
         assert!(r["error"].as_str().unwrap().contains("must be a string"), "{bad}: {r}");
     }
 
-    // The request path `shared.png` writes `/work/shared.png`: a save to that on-disk path is
-    // the same file even though the raw strings differ.
+    // A background save recorded with the raw relative request path is the same destination as
+    // the absolute export path under the write root.
     app.jobs.saves.push(crate::jobs_ui::SaveJob {
         job: photocraft_engine::jobs::JobId(1),
         doc,
         revision: 1,
-        path: "/work/shared.png".into(),
+        path: "shared.png".into(),
         copy: false,
         automation: false,
         state: Default::default(),
         ended: false,
         foreground: false,
     });
-    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "shared.png"}));
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "/work/shared.png"}));
     assert_eq!(r["ok"], false, "{r}");
     assert!(r["error"].as_str().unwrap().contains("still running"), "{r}");
     app.jobs.saves.clear();
 
     // The active document bound to `/work/shared.png` reads unsaved when `shared.png` is written,
-    // and another tab bound to that same on-disk path is detached.
+    // and another tab bound to the relative spelling is detached too.
     app.session.active_mut().unwrap().path = Some("/work/shared.png".into());
     let other_doc = app.session.active().unwrap().doc.clone();
-    app.session.add_document((*other_doc).clone(), Some("/work/shared.png".into()));
+    app.session.add_document((*other_doc).clone(), Some("shared.png".into()));
     let other = app.session.active().unwrap().doc.id;
     app.session.set_active(0);
     let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "shared.png"}));
     assert_eq!(r["ok"], true, "{r}");
     assert!(app.session.active().unwrap().is_dirty(), "the document bound to the written file reads unsaved");
     let other_st = app.session.document_mut(other).unwrap();
-    assert_eq!(other_st.path, None, "the tab bound to the same on-disk path is detached");
+    assert_eq!(other_st.path, None, "the tab bound to the same destination is detached");
     assert!(other_st.is_dirty(), "the detached tab is marked unsaved");
+}
+
+/// #23913 review: a document opened with a relative request path keeps that spelling; the export
+/// over its own file stamps it under the stored path, so a later external change is detected
+/// before Save.
+#[test]
+fn layer_export_stamps_the_document_under_its_stored_path() {
+    let (mut app, _ctx) = app_with_document();
+    let layer = app.session.active().unwrap().doc.layers[0].id.0;
+    let doc = app.session.active().unwrap().doc.id;
+    app.services.automation_write_image = Some(Box::new(|_path: &str, _bytes: &[u8]| Ok(())));
+    app.services.automation_write_location = Some(Box::new(|path: &str| Some(if path.starts_with('/') { path.to_string() } else { format!("/work/{path}") })));
+    let stamps: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, u64>>> = Default::default();
+    let map = stamps.clone();
+    app.services.file_stamp = Some(Box::new(move |path: &str| map.borrow().get(path).map(|&len| crate::FileStamp { len, modified: None })));
+    stamps.borrow_mut().insert("shared.png".into(), 10);
+    app.session.active_mut().unwrap().path = Some("shared.png".into());
+
+    app.layer_export_automation("shared.png", json!({"layer": layer})).unwrap();
+    assert!(app.session.active().unwrap().is_dirty());
+    // The stamp is keyed by the stored spelling: an external change is seen through it.
+    assert!(!app.changed_on_disk(doc, "shared.png"));
+    stamps.borrow_mut().insert("shared.png".into(), 99);
+    assert!(app.changed_on_disk(doc, "shared.png"), "the export recorded the stamp under the stored path");
 }
 
 /// #23913 review: a pending Free Transform preview exports nothing (the committed pixels are
