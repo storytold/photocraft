@@ -1380,6 +1380,79 @@ fn unedited_photoshop_era_block_is_byte_identical() {
     assert_eq!(slots.len(), 3);
 }
 
+/// A style run of [`photoshop_era_txt2_with_runs`]: its length and its `Features` keys.
+type EraRun<'a> = (i64, Option<Vec<(&'a str, i64)>>);
+
+/// An older-only block (#23443) for one layer of `text`, its style runs `(length, Features)` as
+/// given: `None` is a run without a `Features` dictionary, as in [`photoshop_era_objects`].
+fn photoshop_era_txt2_with_runs(text: &str, runs: &[EraRun<'_>]) -> Vec<u8> {
+    use crate::engine_data::Value as E;
+    let style_run = |(len, features): &EraRun<'_>| {
+        let sheet = match features {
+            Some(keys) => {
+                let keys = keys.iter().map(|(k, v)| ((*k).into(), E::Int(*v))).collect();
+                E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("Features".into(), E::Dict(keys))]))])
+            }
+            None => E::Dict(vec![("0".into(), E::String(String::new()))]),
+        };
+        E::Dict(vec![("RunData".into(), sheet), ("Length".into(), E::Int(*len))])
+    };
+    let mut objects = photoshop_era_objects(&[text]);
+    let model = objects
+        .get_mut("TextObjects")
+        .and_then(|o| match o {
+            E::Array(a) => a.first_mut(),
+            _ => None,
+        })
+        .and_then(|e| e.get_mut("Model"))
+        .unwrap();
+    model.set("StyleRun", E::Dict(vec![("RunArray".into(), E::Array(runs.iter().map(style_run).collect()))]));
+    crate::engine_data::write_bare(&[("98".into(), E::Dict(vec![("0".into(), E::Int(14))])), ("0".into(), E::dict()), ("DocumentObjects".into(), objects)])
+}
+
+/// The auto-kern modes `layer` reopens with from its saved `Txt2` block `out` (at index 0).
+fn reopened_kerning(layer: &TextLayer, out: &[u8]) -> Vec<photocraft_doc::text::Kerning> {
+    let tysh = with_text_index(&crate::psd::build_tysh(layer, 72.0, None).unwrap(), 0);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(out).unwrap());
+    back.char_runs().iter().map(|r| r.style.kerning).collect()
+}
+
+/// CodeRabbit on #23727: an older-only block whose runs say no auto-kern mode reopens as Metrics,
+/// so a layer set to Optical still gets the numbered object that says so; and a stylistic set,
+/// which import reads only from the numbered objects, too.
+#[test]
+fn photoshop_era_block_without_a_kern_mode_keeps_optical_in_a_numbered_object() {
+    use photocraft_doc::text::Kerning;
+    let prev = photoshop_era_txt2(&["AVA"]);
+    let t = styled("AVA", CharStyle { kerning: Kerning::Optical, ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    let parsed = crate::psd::parse_txt2(&out).unwrap();
+    assert!(parsed.path(&["1", "1"]).is_some(), "the numbered object carries the mode:\n{}", String::from_utf8_lossy(&out));
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Optical));
+    // A layer set to Off reopens as Off from EngineData, so it needs no numbered object.
+    let t = styled("AVA", CharStyle { kerning: Kerning::Off, ..Default::default() });
+    assert!(crate::psd::build_txt2(&[(0, &t)], Some(&prev)) == prev, "Off reopens the same without one");
+    // So does a Txt2-only OpenType setting: import reads none from the older objects.
+    let ss01 = photocraft_doc::text::FontFeature { tag: "ss01".into(), value: 1 };
+    let t = styled("AVA", CharStyle { features: vec![ss01], ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "the numbered object carries the stylistic set");
+}
+
+/// CodeRabbit on #23727: a mismatch the older objects can't take (their first run has no
+/// `Features` to restyle from) still writes the numbered objects that carry the edit.
+#[test]
+fn photoshop_era_mismatch_that_cannot_be_written_back_keeps_the_numbered_objects() {
+    use photocraft_doc::text::Kerning;
+    let prev = photoshop_era_txt2_with_runs("AVA", &[(2, None), (2, Some(vec![("AutoKern", 2)]))]);
+    // The file's later run is Optical; the layer is Metrics now.
+    let t = styled("AVA", CharStyle { kerning: Kerning::Metrics, ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "the numbered objects are written");
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Metrics), "{:?}", reopened_kerning(&t, &out));
+}
+
 /// When both lists hold the layer's text, the block is written back byte for byte — #2374 holds
 /// for the older objects too: re-encoding them would only risk Photoshop refusing the file.
 #[test]
