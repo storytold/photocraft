@@ -1391,6 +1391,10 @@ mod native_tests;
 mod window_menu_front_tab_check_tests;
 
 #[cfg(test)]
+#[path = "window_character_paragraph_group_tests.rs"]
+mod window_character_paragraph_group_tests;
+
+#[cfg(test)]
 #[path = "dock_collapsed_column_names_tests.rs"]
 mod dock_collapsed_column_names_tests;
 
