@@ -65,7 +65,7 @@ fn choose_disabled(h: &H) -> bool {
 #[test]
 fn choose_is_greyed_until_folder_and_nothing_shows_before_a_pick() {
     let (mut h, id) = opened(None);
-    assert_eq!(h.query_all_by_label("Browse…").count(), 1, "only the Path row's Browse… (#13710); Output has Choose…");
+    assert_eq!(h.query_all_by_label("Browse…").count(), 1, "only Errors' Save As… has Browse…: Save Droplet In has Choose... and Output Choose… (#15872)");
     assert!(choose_disabled(&h), "greyed with Destination None");
     set(&mut h, id, "destination", json!("saveAndClose"));
     assert!(choose_disabled(&h), "greyed with Save and Close (not measured to enable it)");
