@@ -126,7 +126,7 @@ impl PhotocraftApp {
             return;
         }
         let Some(clip) = self.session.clipboard.as_ref() else { return };
-        let b = clip.bounds;
+        let b = if self.session.prefs().general.export_clipboard_selection_frame { clip.selection_frame.unwrap_or(clip.bounds) } else { clip.bounds };
         if b.is_empty() {
             return;
         }
@@ -255,6 +255,7 @@ impl PhotocraftApp {
             source: None,
             svg: None,
             board: None,
+            selection_frame: None,
         });
         // The SVG that came with this image (a vector app puts both): a later internal copy is
         // newer than it, so Paste As must not bring it back while it is unchanged.

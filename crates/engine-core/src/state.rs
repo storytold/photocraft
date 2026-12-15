@@ -54,6 +54,8 @@ pub struct Clip {
     /// from one: Paste into another board of the same document keeps their place on the board
     /// ([`board_shift`](crate::edit_cmds::board_shift), #8788). None outside boards, across several, or for a copied board.
     pub board: Option<(LayerId, Rect)>,
+    /// The clipped selection frame at copy time, when a pixel selection was active.
+    pub selection_frame: Option<Rect>,
 }
 
 // ---------------------------------------------------------------------------------------------

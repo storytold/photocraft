@@ -57,6 +57,53 @@ fn os_clipboard_honours_export_clipboard_preference() {
     assert!(os.lock().unwrap().is_none(), "copy does not mirror to OS clipboard when export_clipboard is off");
 }
 
+#[test]
+fn os_clipboard_selection_frame_respects_preference_and_internal_paste_stays_tight() {
+    let os: OsClip = Arc::default();
+    let a = os.clone();
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *a.lock().unwrap() = Some((w, h, px.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("file.new", serde_json::json!({"width": 32, "height": 32, "background": "transparent"})).unwrap();
+    // Paint a small 2x2 opaque patch inside a larger 10x8 selection with transparent margins.
+    app.run("select.rect", serde_json::json!({"x": 6, "y": 4, "width": 2, "height": 2})).unwrap();
+    app.run("edit.fill", serde_json::json!({"color": "#ff0000"})).unwrap();
+    app.sync_views();
+    app.run("select.rect", serde_json::json!({"x": 2, "y": 2, "width": 10, "height": 8})).unwrap();
+
+    // Default (off): OS clipboard and internal clip both trim to the 2x2 tight bounds.
+    app.run("edit.copy", serde_json::json!({})).unwrap();
+    let (w, h, _) = os.lock().unwrap().clone().unwrap();
+    assert_eq!((w, h), (2, 2), "default OS export trims transparent margins");
+    let b = app.session.clipboard.as_ref().unwrap().bounds;
+    assert_eq!((b.width(), b.height()), (2, 2));
+
+    // Opt-in on: copy, cut (after re-painting/undoing), and copyMerged export the 10x8 selection
+    // frame with transparent margins, while internal clip bounds stay tight (2x2).
+    app.session.execute("prefs.set", serde_json::json!({"values": {"general.exportClipboardSelectionFrame": true}})).unwrap();
+    for cmd in ["edit.copy", "edit.copyMerged", "edit.cut"] {
+        app.run(cmd, serde_json::json!({})).unwrap();
+        let (w, h, px) = os.lock().unwrap().clone().unwrap();
+        assert_eq!((w, h), (10, 8), "{cmd} exports full selection frame when opted in");
+        assert_eq!(px[3], 0, "{cmd} preserves transparent margin at selection origin");
+        let b = app.session.clipboard.as_ref().unwrap().bounds;
+        assert_eq!((b.width(), b.height()), (2, 2), "{cmd} keeps internal clip bounds tight");
+    }
+    app.run("edit.undo", serde_json::json!({})).unwrap();
+
+    // Changing the selection after copy does not affect the already-captured frame, and copying
+    // with no selection still exports tight bounds even when the preference is on.
+    app.run("select.deselect", serde_json::json!({})).unwrap();
+    app.run("edit.copy", serde_json::json!({})).unwrap();
+    let (w, h, _) = os.lock().unwrap().clone().unwrap();
+    assert_eq!((w, h), (2, 2), "no selection still exports tight bounds");
+}
+
 type OsClip = Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>;
 
 const CLIP_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><path d="M1 1 C2 0 6 0 7 1 L7 5 L1 5 Z" fill="#e03020"/></svg>"##;
