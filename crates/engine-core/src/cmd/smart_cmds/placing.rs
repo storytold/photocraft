@@ -157,13 +157,13 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         refresh_or_fail(doc, id)?;
         // `new ∘ old⁻¹ ∘ old` only lands on the reset map to within float noise, and could leave a
         // Distort placement behind as a nearly affine one: store the exact map. Resetting also
-        // establishes decoded-pixel coordinates (`source_box`), so detach any retained PSD placed
-        // block whose `Sz` belonged to the pre-reset placement.
-        if let Some(l) = doc.layer_mut(id) {
-            if let LayerContent::Smart(sm) = &mut l.content {
-                set_placement(sm, new);
+        // establishes decoded-pixel coordinates (`source_box`), so rebase `Sz  ` on any retained
+        // PSD placed block without discarding source-selection metadata (`PgNm`, `Crop`, etc.).
+        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            set_placement(sm, new);
+            if let Some(rebased) = sm.psd_raw.as_deref().and_then(|raw| photocraft_io::smart_map::rebase_sold_size(raw, (x1 - x0, y1 - y0))) {
+                sm.psd_raw = Some(Arc::new(rebased));
             }
-            detach_psd(l);
         }
         Ok(json!({"layer": id.0, "transform": to.m}))
     })

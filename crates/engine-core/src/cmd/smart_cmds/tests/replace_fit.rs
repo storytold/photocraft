@@ -510,6 +510,17 @@ fn replace_after_reset_transforms_uses_decoded_frame_not_stale_sold_size() {
     };
     let mut warnings = Vec::new();
     let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut warnings);
+    let mut parsed = photocraft_io::smart_map::parse_sold(&sold).expect("valid SoLd");
+    // Simulate a multi-page PDF smart object selecting page 2: Reset Transforms must preserve
+    // source-selection fields (`PgNm`, `totalPages`, `Crop`) while rebasing `Sz  `.
+    for (k, v) in &mut parsed.descriptor.items {
+        if k.is("PgNm") {
+            *v = craft_psd::descriptor::Value::Integer(2);
+        } else if k.is("totalPages") {
+            *v = craft_psd::descriptor::Value::Integer(5);
+        }
+    }
+    let sold = photocraft_io::smart_map::sold_bytes(Some(&parsed.descriptor), &spec, &mut warnings);
     let parsed = photocraft_io::smart_map::parse_sold(&sold).expect("valid SoLd");
 
     let mut s = session(8);
@@ -526,7 +537,11 @@ fn replace_after_reset_transforms_uses_decoded_frame_not_stale_sold_size() {
 
     placing::reset_transform(&mut s, &json!({ "layer": id.0 })).expect("reset transform");
     let doc_after_reset = s.active().unwrap().doc.clone();
-    let reset_corners = corners(&doc_after_reset, &smart_of(&doc_after_reset, id));
+    let reset_sm = smart_of(&doc_after_reset, id);
+    let reset_sold = photocraft_io::smart_map::parse_sold(reset_sm.psd_raw.as_deref().expect("psd_raw retained after reset")).expect("valid rebased SoLd");
+    assert_eq!(reset_sold.descriptor.get("PgNm"), Some(&craft_psd::descriptor::Value::Integer(2)), "PgNm must be preserved across reset");
+    assert_eq!(reset_sold.descriptor.get("totalPages"), Some(&craft_psd::descriptor::Value::Integer(5)), "totalPages must be preserved across reset");
+    let reset_corners = corners(&doc_after_reset, &reset_sm);
     let reset_bbox = bbox(&reset_corners);
     assert!(reset_bbox[2] - reset_bbox[0] > 200.0, "reset establishes decoded 300-dpi width: {reset_bbox:?}");
 
