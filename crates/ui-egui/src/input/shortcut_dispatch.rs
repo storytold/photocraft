@@ -772,6 +772,10 @@ fn label(id: &str) -> String {
 /// document's canvas. The runtime still prefers the actual focused component.
 pub(crate) fn update_view_shortcut_target(app: &PhotocraftApp, ctx: &egui::Context) {
     use crate::canvas::document_display::CanvasHost;
+    if app.session.image_workspace_active() {
+        craft::ui::runtime::commands::note_page_root(ctx, egui::ViewportId::ROOT, crate::image_workspace_ui::command_root(app));
+        return;
+    }
 
     let target = app
         .session

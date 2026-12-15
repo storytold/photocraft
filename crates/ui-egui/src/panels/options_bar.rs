@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 use craft::behavior::overlay::Align;
 use craft::behavior::{EditEvents, IconId, NumberCodec};
 use craft::ui::bars::{Bar, BarCommands, BarHome, BarKind, BarOutput, BarTool};
-use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
+use craft::ui::buttons::{Button, IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
@@ -236,6 +236,9 @@ fn answer(app: &mut PhotocraftApp, ui: &egui::Ui, tool: Tool, end: End, out: &Ba
 /// The bar's members in order: Home, the tool icon, then the active tool's options.
 fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     lead(app, ui);
+    if app.home_screen_up() {
+        return;
+    }
     // A Layer Style page a drag on the image edits says so (#14985).
     if let Some(h) = crate::dialogs::canvas_input::drag_hint(app) {
         crate::option_cells::hint(ui, h);
@@ -304,6 +307,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 struct LeadProps<'a> {
     home_on: bool,
     home_enabled: bool,
+    switch_visible: bool,
+    show_tool: bool,
     tool: Tool,
     /// The tool picker is greyed while warping, as in the reference.
     warping: bool,
@@ -316,6 +321,7 @@ struct LeadProps<'a> {
 enum LeadEvent {
     /// Home was toggled.
     Home,
+    ImageWorkspace,
     /// A row of the tool icon's menu was picked.
     Reset(Reset),
     /// The tool preset picker reported something.
@@ -332,6 +338,8 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         home_on: on,
         // Escape can reveal an empty workspace even while auto-show remains on.
         home_enabled: documents > 0 || !on,
+        switch_visible: app.ui.image_workspace.switch_visible,
+        show_tool: !on,
         tool: app.ui.tool,
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
         picker: tool_preset_picker::PickerProps::of(app),
@@ -341,6 +349,9 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for event in sent {
         match event {
             LeadEvent::Home => crate::canvas::start_screen::toggle_home(app),
+            LeadEvent::ImageWorkspace => {
+                let _ = app.run("workspace.image.enter", json!({}));
+            }
             LeadEvent::Reset(reset) => {
                 if let Err(e) = crate::menus::invoke(app, ui.ctx(), reset.command(), json!({})) {
                     app.ui.status = e;
@@ -355,9 +366,19 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// line, so without the row they would stand at the top of the view, the small arrow above the icon's middle (#17946).
 fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
     let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-        let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
-        if home.events.value().is_some() {
-            props.out.send(LeadEvent::Home);
+        // Home already supplies its own navigation entry; keep the new workspace entry
+        // discoverable there without duplicating the Home button in its accessibility tree.
+        if !props.home_on {
+            let home = BarHome::new(tl!("Home").to_owned(), Bind::given(false)).enabled(props.home_enabled).show(ui);
+            if home.events.value().is_some() {
+                props.out.send(LeadEvent::Home);
+            }
+        }
+        if props.switch_visible && Button::new(tl!("Image workspace")).show(ui).clicked() {
+            props.out.send(LeadEvent::ImageWorkspace);
+        }
+        if !props.show_tool {
+            return;
         }
         let tool =
             BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).preset_picker(props.picker.open()).show(ui);

@@ -88,6 +88,7 @@ pub use cmd as commands;
 pub use cmd::actions_cmds;
 pub use cmd::actions_edit_cmds;
 pub use cmd::adjust_cmds;
+pub use cmd::ai_editor_cmds;
 pub use cmd::analysis_cmds;
 pub use cmd::artboard_cmds;
 pub use cmd::atn_cmds;
@@ -209,6 +210,8 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
 
 #[derive(Default)]
 pub struct Session {
+    /// The isolated local image workspace, separate from document and file history.
+    pub(crate) image_workspace: Option<ai_editor_cmds::Editor>,
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
     docs: Vec<craft_tracked::Tracked<DocState>>,
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.

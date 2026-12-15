@@ -38,6 +38,7 @@ pub mod file_open;
 pub mod frame_stages;
 pub mod gpu_memo;
 pub mod gpu_status;
+pub mod image_workspace_ui;
 #[cfg(windows)]
 pub mod update_file_claims;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1011,6 +1012,9 @@ mod type_missing_font_brackets_tests;
 #[cfg(test)]
 mod input_tests;
 
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod ai_editor_workspace_tests;
 #[cfg(test)]
 mod home_chrome_tests;
 

@@ -117,6 +117,7 @@ const TABLES: &[Table] = &[
     ("mask_view_cmds", crate::mask_view_cmds::specs),
     ("layer_mask_props_cmds", crate::layer_mask_props_cmds::specs),
     ("actions_cmds", crate::actions_cmds::specs),
+    ("ai_editor_cmds", crate::ai_editor_cmds::specs),
 ];
 
 /// This crate's command tables, in registry order.

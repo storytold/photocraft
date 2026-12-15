@@ -1055,3 +1055,14 @@ curves.presets.list
 curves.presets.save
 curves.presets.load
 curves.presets.delete
+workspace.image.enter
+workspace.image.leave
+workspace.image.info
+workspace.image.crop
+workspace.image.rotate
+workspace.image.flip
+workspace.image.undo
+workspace.image.redo
+workspace.image.download
+workspace.image.discard
+workspace.image.version

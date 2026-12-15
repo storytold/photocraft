@@ -232,6 +232,7 @@ impl PhotocraftApp {
         }
         // Home is only the menu bar and the Home content; the saved panel prefs are untouched.
         let home = self.home_screen_up();
+        let image_workspace = self.session.image_workspace_active();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
         // The tool preset picker hangs from the options bar's tool icon: with the bar not drawn nothing could show or
@@ -239,7 +240,7 @@ impl PhotocraftApp {
         if home || !options_bar {
             self.ui.tool_preset_picker = false;
         }
-        let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
+        let shell_status = status_bar && !home && !image_workspace && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
         let auto_show_hidden_panels = self.session.prefs().workspace.auto_show_hidden_panels;
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
@@ -258,18 +259,25 @@ impl PhotocraftApp {
             .screen_mode(Bind::bound(&mut mode))
             // Auto-Show Hidden Panels: the pointer at the start or end edge shows the hidden toolbar or dock after a
             // short pause, and hides it a moment after the pointer leaves.
-            .edge_reveal(auto_show_hidden_panels)
+            .edge_reveal(auto_show_hidden_panels && !image_workspace)
             .delay_side_reveal(true)
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
-            .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
+            .options_bar(
+                options_bar && !image_workspace && (!home || self.ui.image_workspace.switch_visible),
+                |app| Some(panels::region_versions::options_bar(app)),
+                |ui, _cx, app| panels::options_bar(app, ui),
+            )
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
             .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
-                canvas::document_area::each_pass(app, ui.ctx());
-                if home {
+                if image_workspace {
+                    crate::image_workspace_ui::show(app, ui);
+                } else if home {
+                    canvas::document_area::each_pass(app, ui.ctx());
                     canvas::document_area(app, ui);
                 } else {
+                    canvas::document_area::each_pass(app, ui.ctx());
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
                     crate::panel_docking::show(app, ui, panels_hidden);
@@ -298,12 +306,14 @@ impl PhotocraftApp {
         // The Keyboard Shortcuts dialog draws while its session is open.
         prefs_ui::show_shortcuts(self, ui);
         crate::dialogs::run(self, ui);
-        canvas::extra_windows(self, ui);
-        crate::layer_transfer::finish(self, &ctx);
+        if !image_workspace {
+            canvas::extra_windows(self, ui);
+            crate::layer_transfer::finish(self, &ctx);
+        }
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
-        if !crate::dialogs::find_replace_ui::escape(self, &ctx) && !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
+        if !image_workspace && !crate::dialogs::find_replace_ui::escape(self, &ctx) && !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
             crate::shortcuts::escape_keys(self, &ctx);
         }
         // A device lost while drawing this frame: switch to the CPU canvas before the next one.

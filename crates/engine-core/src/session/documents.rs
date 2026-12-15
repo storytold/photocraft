@@ -333,6 +333,9 @@ impl Session {
         if index >= self.docs.len() {
             return None;
         }
+        if let Some(id) = self.docs.get(index).map(|state| state.doc.id) {
+            crate::ai_editor_cmds::document_closing(self, id);
+        }
         for closing in &crate::registry::hooks().document_closing {
             closing(self, index);
         }

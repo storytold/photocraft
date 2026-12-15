@@ -819,6 +819,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window"], "Timeline", None, "window.panel.timeline"),
     (&["Window"], "Tool Presets", None, "window.panel.toolPresets"),
     (&["Window"], "---", None, "---"),
+    (&["Window"], "Image workspace switch", None, "window.toggle.imageWorkspaceSwitch"),
     (&["Window"], "Options", None, "window.panel.options"),
     (&["Window"], "Tools", None, "window.panel.tools"),
     (&["Window"], "Contextual Task Bar", None, "window.panel.contextualTaskBar"),

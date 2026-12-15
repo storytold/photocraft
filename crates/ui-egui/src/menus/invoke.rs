@@ -95,6 +95,9 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     {
         authorize(id, &params)?;
     }
+    if let Some(message) = crate::image_workspace_ui::refusal(app, id) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: message.into() });
+    }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
     if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
@@ -578,6 +581,9 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
 }
 
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+    if let Some(result) = crate::image_workspace_ui::invoke(app, id, &params) {
+        return result.map_err(EngineError::Other);
+    }
     let disabled = |message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message };
     // File › Save and the unsaved-changes prompt's Save write from here without `run`: they must
     // not write Apply Data Set's Preview either. The dialog shows it again on the next frame.
