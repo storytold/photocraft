@@ -510,7 +510,13 @@ fn command_params(fields: &DialogFields, opening: &DialogFields, xmp: Option<&st
         .into_iter()
         .chain(iptc::EXTRA_KEYS.iter().copied())
         .filter(|&key| fields.text(key) != opening.text(key))
-        .map(|key| (key.to_owned(), json!(fields.text(key).unwrap_or_default())))
+        .map(|key| {
+            let text = fields.text(key).unwrap_or_default();
+            // The Author field displays creators separated by semicolons. Pass
+            // structured items so a comma inside a name is not a separator.
+            let value = if key == "author" { json!(text.split(';').map(str::trim).filter(|name| !name.is_empty()).collect::<Vec<_>>()) } else { json!(text) };
+            (key.to_owned(), value)
+        })
         .collect();
     if params.is_empty() && xmp.is_none_or(|stored| stored.trim().is_empty()) {
         // #21953: OK initializes the empty packet shown by Raw Data. This empty

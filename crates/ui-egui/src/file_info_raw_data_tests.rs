@@ -574,3 +574,46 @@ fn iptc_raw_preview_and_ok_create_the_same_packet_from_blank_or_no_xmp() {
         }
     }
 }
+
+#[test]
+fn author_edits_keep_comma_names_as_ordered_creator_items() {
+    let creator = "<dc:creator><rdf:Seq><rdf:li>Smith, John</rdf:li></rdf:Seq></dc:creator>";
+    let packet = PACKET.replace("</rdf:Description>", &format!("{creator}</rdf:Description>"));
+    let mut h = harness(Some(&packet));
+    let mut opening = "Smith, John";
+    for (input, canonical, items) in [
+        ("Smith, Jane", "Smith, Jane", "<rdf:li>Smith, Jane</rdf:li>"),
+        (" Smith, Jane ; ; Díaz, Alex ; ", "Smith, Jane; Díaz, Alex", "<rdf:li>Smith, Jane</rdf:li><rdf:li>Díaz, Alex</rdf:li>"),
+        ("", "", ""),
+    ] {
+        open(&mut h);
+        assert_eq!(fields(&mut h)["author"], opening);
+        set(&mut h, "category", json!("basic"));
+        set(&mut h, "author", json!(input));
+        show_raw_data(&mut h);
+        let draft = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+        let old_history = h.state().session.active().unwrap().history.entries().len();
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        assert!(h.state().framework.dialogs.is_empty());
+        let active = h.state().session.active().unwrap();
+        let stored = active.doc.metadata.xmp.as_deref().unwrap();
+        assert_eq!(raw_data_text(stored), draft);
+        assert_eq!(active.history.entries().len(), old_history + 1);
+        if items.is_empty() {
+            assert!(!stored.contains("<dc:creator>"), "{stored}");
+        } else {
+            assert!(stored.contains(&format!("<dc:creator><rdf:Seq>{items}</rdf:Seq></dc:creator>")), "{stored}");
+        }
+        let before = active.doc.metadata.xmp.clone();
+        open(&mut h);
+        assert_eq!(fields(&mut h)["author"], canonical);
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        assert!(h.state().framework.dialogs.is_empty());
+        let active = h.state().session.active().unwrap();
+        assert_eq!(active.doc.metadata.xmp, before);
+        assert_eq!(active.history.entries().len(), old_history + 1);
+        opening = canonical;
+    }
+}
