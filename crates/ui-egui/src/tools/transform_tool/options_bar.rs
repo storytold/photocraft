@@ -314,8 +314,8 @@ fn open_custom_grid(app: &mut PhotocraftApp) {
     };
     let rows = vec![row(COLUMNS, "Columns:"), row(ROWS, "Rows:")];
     let fields = DialogFields::from_pairs([(COLUMNS, FieldValue::Number(CUSTOM_GRID_DEFAULT)), (ROWS, FieldValue::Number(CUSTOM_GRID_DEFAULT))]);
-    crate::dialogs::params::open_param_unsaved(app, CUSTOM_GRID, fields, serde_json::Value::Null, move |_fields: &mut DialogFields| {
-        ParamDialog::new(CUSTOM_GRID, tl!("Custom Grid Size"), rows.clone())
+    crate::dialogs::params::open_param_unsaved(app, CUSTOM_GRID, fields, serde_json::Value::Null, move |fields: &mut DialogFields| {
+        ParamDialog::new(CUSTOM_GRID, tl!("Custom Grid Size"), rows.clone()).values(Bind::bound(fields))
     });
 }
 

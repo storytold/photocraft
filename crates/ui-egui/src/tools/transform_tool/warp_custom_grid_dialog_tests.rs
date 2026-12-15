@@ -19,20 +19,16 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 const RANGE_ALERT: &str = "An integer between 1 and 50 is required. Closest value inserted.";
 
-/// The options bar and the dialogs over a 400 × 300 document with a filled pixel layer, Warp open on it.
+/// The whole window over a 400 × 300 document with a filled pixel layer, Warp open on it.
 fn warping() -> H {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    app.run("layer.new.layer", json!({})).unwrap();
-    app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(2400.0, 900.0)).with_step_dt(1.0 / 60.0).with_context(app.ctx().clone()).build_ui_state(
-        |ui, app: &mut Box<PhotocraftApp>| {
-            crate::panels::options_bar(app, ui);
-            crate::dialogs::run(app, ui);
-        },
-        app,
-    );
-    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1000.0)).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+        app
+    });
     h.run_steps(4);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.warp", json!({})).unwrap();
