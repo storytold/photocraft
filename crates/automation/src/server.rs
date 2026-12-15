@@ -162,6 +162,15 @@ pub struct ImportDataSetsParams {
     /// Field delimiter (default `,`).
     #[serde(default)]
     pub delimiter: Option<String>,
+    /// Text encoding: `auto` (default), `latin1`, `macRoman`, `utf8` or `utf16` (little-endian).
+    #[serde(default, deserialize_with = "present_string")]
+    pub encoding: Option<String>,
+}
+
+/// An optional string that, once given, is a string: an explicit `null` is refused, as `file.import.variableDataSets`
+/// refuses it, instead of reading as left out.
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -180,6 +189,10 @@ pub struct NewParams {
     /// white | black | transparent | #rrggbb
     #[serde(default)]
     pub background: Option<String>,
+    /// Pixels per inch, 1 to 30000 (default 72). Sets the print size and the ppi written to
+    /// exported files; the pixel dimensions stay as given.
+    #[serde(default)]
+    pub resolution: Option<f64>,
     #[serde(default)]
     pub name: Option<String>,
 }
@@ -860,7 +873,9 @@ impl PhotocraftMcp {
         }
     }
 
-    #[tool(description = "Open an image or document file and make it active. Returns index, size and import warnings.")]
+    #[tool(
+        description = "Open an image or document file and make it active. Returns index, size and import warnings. A file that is already open is not read again: its document, unsaved edits included, is made active and returned with alreadyOpen: true. The only open option, approve_high_memory, has nothing left to approve for such a file and is ignored. After Save As to a layered file, the document counts as that new file and the original path opens afresh. This reuse is the headless server's; with a bridge to the desktop app, the app opens the file as its own Open does."
+    )]
     async fn doc_open(&self, Parameters(p): Parameters<OpenParams>) -> Result<CallToolResult, McpError> {
         let path = PathBuf::from(&p.path);
         let approve = p.approve_high_memory;
@@ -954,12 +969,15 @@ impl PhotocraftMcp {
         if let Some(v) = p.delimiter {
             opts.insert("delimiter".into(), json!(v));
         }
+        if let Some(v) = p.encoding {
+            opts.insert("encoding".into(), json!(v));
+        }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);
         self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await.map_or_else(|| Ok(disabled_tool(HEADLESS_FILE_TOOL_ERROR.into())), to_result)
     }
 
-    #[tool(description = "Create a new document (defaults: 1920x1080 RGB 8-bit white).")]
+    #[tool(description = "Create a new document (defaults: 1920x1080 RGB 8-bit white, 72 ppi).")]
     async fn doc_new(&self, Parameters(p): Parameters<NewParams>) -> Result<CallToolResult, McpError> {
         let mut params = serde_json::Map::new();
         if let Some(v) = p.width {
@@ -976,6 +994,9 @@ impl PhotocraftMcp {
         }
         if let Some(v) = p.background {
             params.insert("background".into(), v.into());
+        }
+        if let Some(v) = p.resolution {
+            params.insert("resolution".into(), v.into());
         }
         if let Some(v) = p.name {
             params.insert("name".into(), v.into());

@@ -228,13 +228,16 @@ impl PhotocraftApp {
     /// `file.save` and `file.saveAs` with `tgaBits` (no Targa Options), `ddsCompression` or
     /// `ddsMipmaps` (no DDS Options), or `quality` or `jpegFormat` (no JPEG Options).
     pub fn save_as_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
-        self.save_dialog_flow(path, choices, false)
+        self.save_dialog_flow(path, choices, false, false)
     }
 
     /// [`Self::save_as_with`]. `plain_save` marks File › Save that had to ask for a file name
     /// (a flat file): confirming the document's own file is recorded as a `file.save` step,
     /// which writes whichever file the action is played on, not as a Save As to a fixed path.
-    pub(crate) fn save_dialog_flow(&mut self, path: Option<String>, choices: FormatChoices, plain_save: bool) -> Result<Value, String> {
+    /// `from_save` marks any dialog File › Save opened, including a layered file that can't hold
+    /// the document (`plain_save` false there): it keeps every type, not Edit › Customize Save
+    /// Dialog File Formats' list.
+    pub(crate) fn save_dialog_flow(&mut self, path: Option<String>, choices: FormatChoices, plain_save: bool, from_save: bool) -> Result<Value, String> {
         if self.smart_svg.modal_open() {
             return Err("Answer Edit SVG Contents before starting a save".into());
         }
@@ -282,7 +285,8 @@ impl PhotocraftApp {
             }
         };
         let doc = st.doc.id;
-        self.pick_save(&suggested, move |app, path| {
+        let title = (!plain_save).then(|| tl!("Save As").to_string());
+        self.pick_save_as(&suggested, !(plain_save || from_save), title, move |app, path| {
             app.with_document(doc, |app| {
                 let own = app.session.active().and_then(|st| st.path.clone());
                 // Confirming the document's own file: ask first if another app changed it (#6596).
@@ -534,6 +538,7 @@ impl PhotocraftApp {
         if id == "file.saveACopy" {
             let path = params.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("Save a Copy needs a `path`")?;
             // A copy: the document keeps its own file and unsaved state, as when recorded (#4373).
+            crate::type_tool::commit_before_reading(self);
             let doc = self.session.active().ok_or("no document")?.doc.clone();
             return crate::view_cmds::write_copy(self, &doc, path, choices);
         }
@@ -606,6 +611,9 @@ impl PhotocraftApp {
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
     pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+        // The file holds the committed text and its name, not the layer's provisional "Layer N"
+        // (#12047).
+        crate::type_tool::commit_before_reading(self);
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
@@ -860,6 +868,8 @@ impl PhotocraftApp {
         use photocraft_engine::error::AutomationErrorCode;
 
         let no_document = || EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() };
+        // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
+        crate::type_tool::commit_before_reading(self);
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).

@@ -417,7 +417,7 @@ impl Framework {
             self.lang = lang;
             self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref()));
         }
-        let rtl = i18n::framework_i18n().from_code(lang).is_some_and(|l| i18n::framework_i18n().rtl(l));
+        let rtl = crate::direction::is_rtl();
         let root = match theme.library() {
             Some(def) => base_root().library_theme(Arc::clone(def)),
             None => base_root().theme(theme.id().clone()),
@@ -946,6 +946,18 @@ impl BuildApp for egui_kittest::HarnessBuilder<Box<PhotocraftApp>> {
         app.framework.test_body = Some(Box::new(body));
         let ctx = app.ctx().clone();
         self.with_context(ctx).build_eframe(move |_| app)
+    }
+}
+
+#[cfg(test)]
+impl Framework {
+    /// Gives the framework a host that writes numbers the way the region `tag` (`de-DE`) does, from catalogs of its
+    /// own: the shared ones keep the system region, so other tests running at the same time are not affected.
+    pub(crate) fn use_number_region(&mut self, tag: &str) {
+        let (i18n, _) = craft::i18n::I18n::from_owned(Vec::new(), &["en"]);
+        i18n.set_region(&craft::i18n::Region::from_tag(tag), craft::i18n::Digits::Latin);
+        let host = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: env!("CARGO_PKG_VERSION") }).i18n(Arc::new(i18n));
+        self.host = Arc::new(host.build());
     }
 }
 
