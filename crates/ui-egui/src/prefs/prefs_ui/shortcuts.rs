@@ -1443,7 +1443,7 @@ impl MenusNode<'_> {
 /// The menus `rows` make, top-level menus in the menu bar's order, each level in the order its first row comes, as the
 /// menu bar builds them (`from_items`). Separators are no rows here, and a submenu with no item goes.
 pub(crate) fn menus_tree(rows: &[Row]) -> Vec<MenusNode<'_>> {
-    menus_tree_in(rows, crate::menus::TOP_MENUS)
+    menus_tree_in(rows, &crate::menus::TOP_MENUS)
 }
 
 /// The panel flyouts as [`menus_tree`] gives the menus: a top-level menu per panel that has items, alphabetical by its
