@@ -181,14 +181,14 @@ fn cmyk_profile_snapshot(app: &PhotocraftApp, roles: CmykRoles) -> serde_json::M
     profiles
 }
 
-fn prior_profile_for_role<'a>(
+fn prior_profile_for_role(
     previous_roles: Option<CmykRoles>,
     current_roles: CmykRoles,
-    old_profiles: Option<&'a serde_json::Map<String, Value>>,
+    old_profiles: Option<&serde_json::Map<String, Value>>,
     pair_index: usize,
     role_index: usize,
     association: Option<([f32; 3], [f32; 4])>,
-) -> Option<&'a str> {
+) -> Option<&str> {
     let previous = previous_roles?;
     let association = association?;
     let known_id = |key: &str| {
