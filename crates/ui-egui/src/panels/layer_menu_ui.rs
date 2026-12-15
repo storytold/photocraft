@@ -240,6 +240,12 @@ pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bo
     !multi && !group && if mode == ColorMode::Indexed { !background } else { background && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel) }
 }
 
+/// Whether `id` counts as a Background for the menus: the transparent Indexed document's Index layer has the
+/// Background's traits (#20026) but the Index layer's short menus (#20029), so it does not.
+pub(crate) fn menu_background(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> bool {
+    doc.is_background(id) && !(doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some()))
+}
+
 /// Frame, artboard and video rows were not measured for the common entries (#18483); they keep today's menu.
 fn keeps_today_common_menu(l: &Layer) -> bool {
     l.artboard().is_some() || l.frame.is_some() || l.video.is_some()

@@ -696,7 +696,7 @@ impl LayerTree for PhotoLayers {
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
         match menu_kind(self, target) {
             MenuKind::Layer(id) => {
-                let background = self.doc().is_background(id);
+                let background = crate::layer_menu_ui::menu_background(self.doc(), id);
                 // A Background's name menu has no colour rows (#18482); its thumbnail and selection menus keep them.
                 !crate::layer_menu_ui::short_background_menu(
                     self.doc().mode,
@@ -932,8 +932,16 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
 /// a mask thumbnail's menu, a layer thumbnail's, an effects row's, or the empty space's.
 pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<MenuRow<String>> {
     let has_selection = tree.doc().selection.is_some();
-    let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id)
-        if crate::layer_menu_ui::short_background_menu(tree.doc().mode, tree.doc().is_background(id), target.on_selection, tree.doc().layer(id).is_some_and(Layer::is_group)));
+    let short_menu = |id: LayerId| {
+        let doc = tree.doc();
+        crate::layer_menu_ui::short_background_menu(
+            doc.mode,
+            crate::layer_menu_ui::menu_background(doc, id),
+            target.on_selection,
+            doc.layer(id).is_some_and(Layer::is_group),
+        )
+    };
+    let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id) if short_menu(id));
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool, name_layer: Option<&Layer>| -> Vec<Entry<String>> {
         let mut out: Vec<Entry<String>> = Vec::new();
         for e in entries {
@@ -1099,7 +1107,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
         }
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
-            let background = tree.doc().is_background(id);
+            let background = crate::layer_menu_ui::menu_background(tree.doc(), id);
             let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
             let with_group = selection_has_group(tree);
             let mode = tree.doc().mode;
