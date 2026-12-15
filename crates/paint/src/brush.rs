@@ -164,6 +164,23 @@ pub struct ShapeDynamics {
     pub brush_projection: bool,
 }
 
+impl ShapeDynamics {
+    /// Whether this enabled section can vary a dab's size, angle, roundness, flips or projection.
+    /// Stored sliders and controls do not affect rendering while the section is disabled.
+    pub fn is_active(&self) -> bool {
+        self.enabled
+            && (self.size.control != Control::Off
+                || self.size.jitter != 0.0
+                || self.angle.control != Control::Off
+                || self.angle.jitter != 0.0
+                || self.roundness.control != Control::Off
+                || self.roundness.jitter != 0.0
+                || self.flip_x_jitter
+                || self.flip_y_jitter
+                || self.brush_projection)
+    }
+}
+
 /// Scattering.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
@@ -890,13 +907,21 @@ impl BrushPreset {
         // Copy the locked Dual Brush after scaling the preset's own tip.
         let mut b = b.picked_over(current);
         if !self.captures.tool_settings {
-            b.mode = current.mode;
-            b.opacity = current.opacity;
-            b.flow = current.flow;
-            b.pressure_size = current.pressure_size;
-            b.pressure_opacity = current.pressure_opacity;
+            b.keep_tool_settings(current);
         }
         b
+    }
+}
+
+impl BrushSettings {
+    /// Takes the options bar's tool settings from `current`: Mode, Opacity, Flow and the two
+    /// pressure toggles. A preset that doesn't capture tool settings leaves these as they were.
+    pub fn keep_tool_settings(&mut self, current: &BrushSettings) {
+        self.mode = current.mode;
+        self.opacity = current.opacity;
+        self.flow = current.flow;
+        self.pressure_size = current.pressure_size;
+        self.pressure_opacity = current.pressure_opacity;
     }
 }
 

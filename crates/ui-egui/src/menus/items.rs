@@ -170,9 +170,11 @@ fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option
     }
 }
 
-fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
+pub(super) fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
     if let Some(on) = checked(app, id) {
-        row = row.kind(ItemKind::Check(on));
+        // While View › Snap is off, a checked Snap To target shows the mixed dash instead of a check (#19608).
+        let dashed = on && id.starts_with("view.snapTo.") && !app.active_snap();
+        row = row.kind(if dashed { ItemKind::Mixed } else { ItemKind::Check(on) });
     }
     row
 }
@@ -190,6 +192,22 @@ fn decorate(row: &mut Row) {
         row.alternate = Some(Alternate::new(Mods::ALT, CommandRef::with_params(id, json!({"lastSettings": true}))));
     } else if let Some(stamp) = photocraft_engine::stamp_cmds::alt_variant(&id) {
         row.alternate = Some(Alternate::new(Mods::ALT, CommandRef::new(stamp)));
+    }
+}
+
+/// View › Pixel Aspect Ratio: saved custom ratios follow the presets, checked while in use, as Photoshop lists them
+/// (#9950). They go at the end of the submenu, after the last preset, so they stay listed whichever preset comes last.
+fn saved_pixel_aspect_ratios(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    let pp = ["View", "Pixel Aspect Ratio"];
+    if !app.ui.shell.custom_pars.is_empty()
+        && let Some(after) = rows.iter().rposition(|i| i.path == pp)
+    {
+        let entries = app.ui.shell.custom_pars.iter().map(|c| {
+            let id = format!("{}{}", crate::workspace_ui::SAVED_PAR, c.name);
+            with_state(app, &id, Row::new(&pp, id.as_str(), format!("{} ({})", c.name, c.ratio)).enabled(true))
+        });
+        let listed: Vec<Row> = std::iter::once(Row::separator(&pp)).chain(entries).collect();
+        rows.splice(after + 1..after + 1, listed);
     }
 }
 
@@ -282,7 +300,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     if let Some(item) = find(&mut rows, "file.export.quickExportAsPng") {
         let prefs = app.session.prefs();
         let format = quick_export_format_name(cfg!(target_arch = "wasm32"), prefs.export.quick_export_format, prefs.export.png_smaller_file);
-        item.label = format!("Quick Export as {format}");
+        // An ellipsis when the item opens a save dialog first (#17123).
+        let ellipsis = if crate::export_dialog::quick_export_asks_for_path(&app.session) { "…" } else { "" };
+        item.label = format!("Quick Export as {format}{ellipsis}");
     }
     // Smart Objects › Reveal in Finder names this platform's file manager (UI-217-19).
     if let Some(item) = find(&mut rows, "layer.smartObjects.revealInFinder") {
@@ -330,6 +350,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
+    saved_pixel_aspect_ratios(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
         let update = rows.remove(at);
@@ -534,6 +555,16 @@ fn build(app: &PhotocraftApp) -> Built {
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
     set_scale_submenu_availability(&mut bar);
+    // The native menu needs the submenu itself disabled, even when every child is disabled.
+    if app.ui.text_edit.is_some()
+        && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")
+        && let Some(enabled) = menu.children.iter_mut().find_map(|node| match node {
+            Node::Submenu { label, enabled, .. } if label == "Font Preview Size" => Some(enabled),
+            _ => None,
+        })
+    {
+        *enabled = false;
+    }
     bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("file.exit"), ItemRole::Quit);
     for (title, role) in [("File", MenuRole::File), ("Edit", MenuRole::Edit), ("View", MenuRole::View), ("Window", MenuRole::Window), ("Help", MenuRole::Help)]

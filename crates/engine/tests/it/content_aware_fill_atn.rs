@@ -83,32 +83,33 @@ fn pixels(s: &Session, id: LayerId) -> Vec<f32> {
 /// Imported flags retain their values and native pixel results through saved actions.
 #[test]
 fn typed_flags_survive_saved_descriptors_and_public_playback() {
-    for event in [AtnEvent::Code(*b"Fl  "), AtnEvent::name("fill")] {
-        for values in [[false, true, true, true], [true, false, false, false], [true, false, false, true]] {
-            let mut d = descriptor();
-            let mut params = json!({"contents": "contentAware"});
-            for ((key, param), value) in FLAGS.into_iter().zip(values) {
-                d = d.with(key, D::Boolean(value));
-                params[param] = json!(value);
-            }
-            let (mut direct, direct_id) = fixture();
-            direct.execute("edit.fill", params.clone()).unwrap();
-            let expected = pixels(&direct, direct_id);
-            if values[1] {
-                let (mut default, default_id) = fixture();
-                default.execute("edit.fill", json!({"contents": "contentAware"})).unwrap();
-                assert_ne!(expected, pixels(&default, default_id), "combined options must change the fixture");
-            }
-            if values[3] {
-                let (mut unrotated, unrotated_id) = fixture();
-                let mut off = params.clone();
-                off["rotationAdaptation"] = json!(false);
-                unrotated.execute("edit.fill", off).unwrap();
-                assert!(expected != pixels(&unrotated, unrotated_id), "the action fixture must distinguish rotated candidates");
-            }
+    for values in [[false, true, true, true], [true, false, false, false], [true, false, false, true]] {
+        let mut d = descriptor();
+        let mut params = json!({"contents": "contentAware"});
+        for ((key, param), value) in FLAGS.into_iter().zip(values) {
+            d = d.with(key, D::Boolean(value));
+            params[param] = json!(value);
+        }
+        let (mut direct, direct_id) = fixture();
+        direct.execute("edit.fill", params.clone()).unwrap();
+        let expected = pixels(&direct, direct_id);
+        if values[1] {
+            let (mut default, default_id) = fixture();
+            default.execute("edit.fill", json!({"contents": "contentAware"})).unwrap();
+            assert_ne!(expected, pixels(&default, default_id), "combined options must change the fixture");
+        }
+        if values[3] {
+            let (mut unrotated, unrotated_id) = fixture();
+            let mut off = params.clone();
+            off["rotationAdaptation"] = json!(false);
+            unrotated.execute("edit.fill", off).unwrap();
+            assert!(expected != pixels(&unrotated, unrotated_id), "the action fixture must distinguish rotated candidates");
+        }
+        // Both event encodings use the same native options and expected pixels.
+        for event in [AtnEvent::Code(*b"Fl  "), AtnEvent::name("fill")] {
             let (mut replay, replay_id) = fixture();
-            assert_eq!(load(&mut replay, &recorded(event.clone(), d))["unsupported"], json!([]));
-            assert_eq!(replay.actions().list.actions()[0].steps, vec![ActionStep::new("edit.fill", params)], "CAF flags must import without loss");
+            assert_eq!(load(&mut replay, &recorded(event, d.clone()))["unsupported"], json!([]));
+            assert_eq!(replay.actions().list.actions()[0].steps, vec![ActionStep::new("edit.fill", params.clone())], "CAF flags must import without loss");
             let saved = save(&mut replay);
             let parsed = atn::parse(&saved).unwrap();
             let saved_d = parsed.actions[0].items[0].descriptor.as_ref().unwrap();

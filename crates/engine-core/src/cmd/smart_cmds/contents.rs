@@ -1,6 +1,6 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
-use super::rendering::{refresh, refresh_or_fail, source_box, unapplied_filters};
+use super::rendering::{refresh, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
     Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
@@ -49,8 +49,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             if fit {
                 warnings.extend(fit_replaced_contents(doc, instance, frame)?);
             }
-            warnings
-                .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
+            warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             refresh_or_fail(doc, instance)?;
         }
         Ok((doc.id, contents_id, changed, warnings))
@@ -88,12 +87,11 @@ pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     let contents: Vec<SmartContentsId> = changed.iter().map(|layer| smart(doc, *layer).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
-    let (parent, warnings) = s.edit("Convert to Embedded", |doc, _| {
+    let (parent, warnings) = s.edit("Embed Linked Smart Object", |doc, _| {
         let mut warnings = std::collections::BTreeSet::new();
         for &instance in &changed {
             smart_mut(doc, instance)?.source = new.clone();
-            warnings
-                .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
+            warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             refresh_or_fail(doc, instance)?;
         }
         Ok((doc.id, warnings))
@@ -259,6 +257,24 @@ pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, byt
     set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, true)
 }
 
+/// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its
+/// contents, placed by `transform`. The layer stays a smart object and its smart filters re-render
+/// over the new contents. Other instances sharing its contents keep theirs, so the layer gets
+/// contents of its own. The old warp, Distort/Perspective and stack mode belonged to the old
+/// contents and are cleared (not measured in the reference application).
+pub(crate) fn replace_placed_contents(doc: &mut Document, id: LayerId, source: SmartSource, transform: photocraft_geom::Affine) -> Result<()> {
+    let sm = smart_mut(doc, id)?;
+    sm.contents_id = SmartContentsId::fresh();
+    sm.source = source;
+    sm.vector_preview = None;
+    sm.transform = transform;
+    sm.perspective = None;
+    sm.warp = None;
+    sm.stack_mode = None;
+    detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
+    refresh_or_fail(doc, id)
+}
+
 /// The file name and bytes of smart object `id`'s contents.
 pub fn contents_of(doc: &Document, id: LayerId) -> Result<(String, Arc<Vec<u8>>)> {
     source_bytes(&doc.metadata, &smart(doc, id)?.source).ok_or_else(|| other("the smart object's contents are unavailable"))
@@ -400,7 +416,7 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
         .map(|(_, _, l)| l.id)
         .collect();
     let mut updated = Vec::new();
-    s.edit("Update All Modified Content", |doc, _| {
+    s.edit("Update All Modified Smart Objects", |doc, _| {
         for id in &ids {
             if refresh(doc, *id)? {
                 updated.push(id.0);
