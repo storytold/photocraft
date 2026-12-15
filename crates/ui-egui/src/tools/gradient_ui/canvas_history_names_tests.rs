@@ -1,6 +1,6 @@
 //! #17495: each on-canvas edit of a live gradient records one History state under the reference application's name.
-//! `gradient.fill.set` and `gradient.fill.stop` without a `gesture`, which is how the Properties panel and the control
-//! channel run them, keep "Edit Gradient Fill".
+//! Without a `gesture`, the Properties panel and control channel derive History from the changed properties.
+//! Geometry edits keep their generic description; a single stop color edit has its own description.
 
 use egui::Modifiers;
 use serde_json::{Value, json};
@@ -162,35 +162,35 @@ fn delete_on_a_selected_stop_and_the_canvas_color_picker_record_their_states() {
     });
 }
 
-/// Insert and the arrows were not measured: their `Set` events keep the name they had.
+/// Insert was not measured: its `Set` keeps the name it had. The arrows turn the gradient (#18678).
 #[test]
-fn insert_and_the_arrow_keys_keep_edit_gradient_fill() {
+fn insert_keeps_edit_gradient_fill_and_an_arrow_records_its_turn() {
     let (mut app, _) = small_document();
     let on_line = along(&mut app, 1.0 / 3.0);
     let at = above(&mut app, on_line, 15.0);
     press(&mut app, at, Modifiers::NONE);
     release(&mut app, at, Modifiers::NONE);
     assert_eq!(stops(&mut app), 3);
-    records(&mut app, "Edit Gradient Fill", |app| key(app, egui::Key::ArrowRight, Modifiers::NONE));
+    records(&mut app, "Change gradient angle", |app| key(app, egui::Key::ArrowRight, Modifiers::NONE));
     records(&mut app, "Edit Gradient Fill", |app| key(app, egui::Key::Insert, Modifiers::NONE));
     assert_eq!(stops(&mut app), 4, "Insert added a stop");
 }
 
 #[test]
-fn without_a_gesture_the_state_keeps_edit_gradient_fill() {
+fn without_a_gesture_geometry_stays_generic_and_single_stop_color_is_classified() {
     let (mut app, layer) = small_document();
     // As the control channel runs them.
     app.run(cmds::SET, json!({"layer": layer.0, "from": [20, 60], "to": [170, 70]})).unwrap();
     assert_eq!(label(&app).as_deref(), Some("Edit Gradient Fill"), "gradient.fill.set");
     app.run(cmds::STOP, json!({"layer": layer.0, "action": "color", "index": 0, "color": "#ff0000"})).unwrap();
-    assert_eq!(label(&app).as_deref(), Some("Edit Gradient Fill"), "gradient.fill.stop");
+    assert_eq!(label(&app).as_deref(), Some("Change color stop color"), "gradient.fill.stop");
     // As the Properties panel runs the stop's Color Picker.
     crate::gradient_ui::edit_stop_color(&mut app, layer, 1);
     let dialog = crate::color_picker_ui::top(&app).expect("the Properties panel's stop opens the Color Picker");
     let ctx = app.ctx().clone();
     app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!("#00ff00")).unwrap();
     crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
-    assert_eq!(label(&app).as_deref(), Some("Edit Gradient Fill"), "the Properties panel's Color Picker");
+    assert_eq!(label(&app).as_deref(), Some("Change color stop color"), "the Properties panel's Color Picker");
 }
 
 #[test]
