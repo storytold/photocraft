@@ -161,7 +161,7 @@ fn fill_picker(h: &AppHarness) -> Option<craft::ui::dialog::DialogId> {
 
 #[test]
 fn bar_shows_after_remove_background_and_after_undoing_back_to_it() {
-    let (mut h, _) = photo();
+    let (h, _) = photo();
     assert!(!shown(&h), "a plain pixel layer has the image bar");
     let (mut h, id) = harness();
     assert!(shown(&h), "Remove Background shows the bar");

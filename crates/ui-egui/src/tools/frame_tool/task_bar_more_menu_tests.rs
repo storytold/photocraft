@@ -6,7 +6,7 @@ use crate::PhotocraftApp;
 use crate::app::framework::BuildApp as _;
 use crate::state::Tool;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_doc::{Layer, LayerId};
 use photocraft_geom::Rect;
 use serde_json::json;

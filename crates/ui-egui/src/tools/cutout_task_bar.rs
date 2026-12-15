@@ -27,7 +27,6 @@ use craft::ui::choice::{Radio, RadioGroup};
 use craft::ui::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::Divider;
 use craft::ui::popover::Popover;
-use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use photocraft_doc::{LayerContent, LayerId};
 use serde_json::{Value, json};

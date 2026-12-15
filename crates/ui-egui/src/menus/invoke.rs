@@ -649,16 +649,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
         }
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
-        // so Cancel leaves neither an orphan layer nor an undo/redo history entry.
-        // Explicit parameters continue straight to the engine.
-        "layer.newFillLayer.solidColor" if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::solid_fill_ui::open_new(app).ok_or_else(|| no_document("no document is open"))?;
-            Ok(dialog_reply(dialog))
-        }
-        // Fill Behind (the cut-out bar's bucket, #19674) opens the Color Picker the same way: the fill layer is added on
-        // OK. Explicit parameters (a `color`, another `layer`) go straight to the engine.
-        photocraft_engine::solid_fill_cmds::FILL_BEHIND if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::solid_fill_ui::open_fill_behind(app).ok_or_else(|| no_document("no layer is active"))?;
+        // so Cancel leaves neither an orphan layer nor an undo/redo history entry. Fill Behind (the cut-out bar's
+        // bucket, #19674) works the same way. Explicit parameters continue straight to the engine.
+        "layer.newFillLayer.solidColor" | photocraft_engine::solid_fill_cmds::FILL_BEHIND if params.as_object().is_none_or(|o| o.is_empty()) => {
+            let dialog = crate::solid_fill_ui::open_interactive(app, id).ok_or_else(|| no_document("no document is open"))?;
             Ok(dialog_reply(dialog))
         }
         // Solid Color fills and solid-colour shapes use the Color Picker, Pattern fills the Pattern

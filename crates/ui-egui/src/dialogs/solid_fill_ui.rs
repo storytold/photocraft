@@ -50,6 +50,11 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Option<DialogId> {
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", Srgba::from_rgb_array(rgb), kept, PickTarget::NewSolidFill { document }))
 }
 
+/// The Color Picker of an interactive `layer.newFillLayer.solidColor` or `layer.fillBehind` (`id`).
+pub(crate) fn open_interactive(app: &mut PhotocraftApp, id: &str) -> Option<DialogId> {
+    if id == cmds::FILL_BEHIND { open_fill_behind(app) } else { open_new(app) }
+}
+
 /// Fill behind the active layer (the cut-out bar's bucket, #19674): the picker opens with the foreground as for a new
 /// Solid Color fill, and OK adds the fill layer below that layer in one step. Cancel adds nothing.
 pub(crate) fn open_fill_behind(app: &mut PhotocraftApp) -> Option<DialogId> {
