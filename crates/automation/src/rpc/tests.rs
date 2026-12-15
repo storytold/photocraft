@@ -719,6 +719,8 @@ fn layer_export_channel_writes_raw_pixels_beneath_the_write_root() {
     let badge = h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap()["layer"].clone();
 
     // Raw pixels of the (empty, transparent) Badge layer, at the document's size.
+    let listed = h.handle("methods", Value::Null).unwrap();
+    assert!(listed.as_array().unwrap().iter().any(|m| m == "layer.exportChannel"), "clients discover the method through `methods`");
     let exported = h.handle("layer.exportChannel", json!({"layer": badge, "path": "badge.png"})).unwrap();
     assert_eq!(exported["path"], "badge.png", "{exported}");
     assert_eq!(exported["files"], json!(["badge.png"]), "files names the file actually written, not the encoder's layer.png");
