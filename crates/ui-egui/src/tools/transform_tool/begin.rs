@@ -70,7 +70,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     }
     let target = crate::canvas::paint_target(app);
     let st = app.session.active().ok_or("no document")?;
-    let (doc, revision) = (st.doc.clone(), st.revision);
+    let (mut doc, revision) = (st.doc.clone(), st.revision);
     let lone = photocraft_engine::transform_cmds::lone_target(&doc, st.active_layer, &json!({ "target": target })).map_err(|e| e.to_string())?.cloned();
     if let Some(surf) = lone {
         return begin_lone(app, ctx, doc, surf, target);
@@ -85,7 +85,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     if targets != [id] {
         return begin_several(app, ctx, doc, revision, id, targets);
     }
-    let layer = doc.layer(id).ok_or("no layer")?;
+    let mut layer = doc.layer(id).ok_or("no layer")?;
     let frame_only =
         app.ui.tool == crate::state::Tool::Frame && layer.frame.is_some() && crate::frame_tool::target(app, layer) == crate::frame_tool::Target::Frame;
     if photocraft_engine::transform_cmds::locked_for_transform(&doc, id) {
@@ -96,11 +96,18 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     if matches!(layer.content, LayerContent::Adjustment(_)) && layer.mask.is_none() {
         return Err("Adjustment layers have nothing to transform".into());
     }
-    // With a selection the box is the selection's (#5297).
-    let painted = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
-    let b =
-        if painted.is_empty() { crate::type_transform::paragraph_frame_without_ink(layer).ok_or("Could not transform: the layer is empty")? } else { painted };
+    let (mut painted, mut b) = single_frame(&doc, layer)?;
     crate::type_tool::commit(app);
+    // Naming a newly typed paragraph replaces the document. Its box and preview must use the committed layer.
+    if painted.is_empty()
+        && let Some(st) = app.session.active()
+        && st.doc.id == doc.id
+        && !Arc::ptr_eq(&st.doc, &doc)
+    {
+        doc = st.doc.clone();
+        layer = doc.layer(id).ok_or("no layer")?;
+        (painted, b) = single_frame(&doc, layer)?;
+    }
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     let session = app.ui.alloc_id();
     let allow = type_allow(matches!(layer.content, LayerContent::Text(_)));
@@ -237,6 +244,14 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
             finish(app, prepared)
         }
     }
+}
+
+/// With a selection the box is the selection's (#5297). An overset paragraph has a box but no pixels.
+fn single_frame(doc: &Document, layer: &photocraft_doc::Layer) -> Result<(photocraft_geom::Rect, photocraft_geom::Rect), &'static str> {
+    let painted = photocraft_engine::transform_cmds::transform_frame(doc, layer);
+    let frame =
+        if painted.is_empty() { crate::type_transform::paragraph_frame_without_ink(layer).ok_or("Could not transform: the layer is empty")? } else { painted };
+    Ok((painted, frame))
 }
 
 /// A layer box whose moving and covering pixels add up to this many prepares in the background
@@ -714,20 +729,19 @@ pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
             return Err(WARP_ONE_LAYER.into());
         }
     }
-    enter_warp(app, ctx);
-    Ok(())
+    enter_warp(app, ctx)
 }
 
 /// Switch to Warp mode: a smart object's existing warp (when the box is untouched), else a
 /// custom mesh following the current box (so a transform made first carries over). Editable type
 /// gets its own Warp Text style instead ([`enter_type_warp`]). This answers
 /// `TransformRequest::NeedWarp` of the session's `WarpRequested`.
-pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some(t) = app.ui.transform.as_ref() else { return };
+pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    let Some(t) = app.ui.transform.as_ref() else { return Ok(()) };
     // Warp moves layers and paths (#3027): a lone mask or channel keeps the box, and so do
     // several layers (#6501) and Content-Aware Scale; their content allows no warp.
     if !t.session.allows().warp || t.session.warp().is_some() {
-        return;
+        return Ok(());
     }
     let (layer, untouched) = (t.layer, t.session.is_untouched() && !t.selection && t.path.is_none());
     if warps_type(app) {
@@ -743,7 +757,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
             swap_mode_texels(pv);
         }
         report_warp(app, w.clone(), false, true);
-        return;
+        return Ok(());
     }
     // The stored warp is edited only when the source can be previewed without it: the texels
     // the box opened with have the warp in them, and the mesh would warp them again.
@@ -752,9 +766,9 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         && preview_without_smart_warp(app, ctx, w.bounds)
     {
         report_warp(app, w, false, true);
-        return;
+        return Ok(());
     }
-    let Some(t) = app.ui.transform.as_ref() else { return };
+    let Some(t) = app.ui.transform.as_ref() else { return Ok(()) };
     let (rect, quad) = (t.rect_array(), t.quad_array());
     let h = Homography::rect_to_quad(rect, quad).unwrap_or(Homography::IDENTITY);
     let mesh = BezierMesh::identity(rect, 1, 1).map_points(|p| {
@@ -762,6 +776,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         [x, y]
     });
     report_warp(app, Warp::custom(mesh, rect), false, false);
+    Ok(())
 }
 
 /// Whether the active layer is warped: a Warp box is open on it, or it is a smart object with a
@@ -820,21 +835,21 @@ pub fn warps_type(app: &PhotocraftApp) -> bool {
 /// Warp on editable type, as in Photoshop: no rasterizing, no mesh to drag, just the warp styles
 /// of the options bar (Warp Text's). A box scaled or rotated first is applied first (that keeps
 /// type editable). The preview shows the type without its current Warp Text, under that style.
-fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
+fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     if app.ui.transform.as_ref().is_some_and(|t| !t.session.is_untouched()) {
         commit(app);
         if app.ui.transform.is_some() {
-            return; // refused: the box stays as it was
+            return Err(app.ui.status.clone()); // refused: the box stays as it was
         }
         if let Err(e) = begin(app, ctx) {
-            app.ui.status = e;
-            return;
+            app.ui.status = e.clone();
+            return Err(e);
         }
     }
-    let (Some(t), Some(st)) = (app.ui.transform.as_ref(), app.session.active()) else { return };
+    let (Some(t), Some(st)) = (app.ui.transform.as_ref(), app.session.active()) else { return Ok(()) };
     let (id, session) = (LayerId(t.layer), t.id);
     let doc = st.doc.clone();
-    let Some(LayerContent::Text(text)) = doc.layer(id).map(|l| &l.content) else { return };
+    let Some(LayerContent::Text(text)) = doc.layer(id).map(|l| &l.content) else { return Ok(()) };
     let current = text.warp.clone();
     let mut plain = (*doc).clone();
     if let Some(LayerContent::Text(tt)) = plain.layer_mut(id).map(|l| &mut l.content)
@@ -846,7 +861,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
         // Overset text paints nothing: the box is the paragraph frame, which has no type to warp.
         app.ui.status = "Could not warp: the text has no visible type to warp".into();
-        return;
+        return Err(app.ui.status.clone());
     };
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     if current.is_some()
@@ -869,6 +884,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // PLAN: the session's frame stays the box's; the warp's bounds carry the frame without the old Warp Text, and
     // the preview and the commit read `warp.bounds`.
     report_warp(app, warp, true, false);
+    Ok(())
 }
 
 /// Leave Warp mode (back to the box; warp edits are dropped, like Photoshop's mode toggle on an

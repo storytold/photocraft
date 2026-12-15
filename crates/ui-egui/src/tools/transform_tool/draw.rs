@@ -64,8 +64,8 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
             }
         }
     }
-    if need_warp {
-        begin::enter_warp(app, ui.ctx());
+    if need_warp && let Err(error) = begin::enter_warp(app, ui.ctx()) {
+        app.ui.status = error;
     }
     if let Some((events, split)) = &mesh {
         warp::grid_edit(app, events, *split);

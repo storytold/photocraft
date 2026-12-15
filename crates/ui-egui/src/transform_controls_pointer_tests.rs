@@ -160,16 +160,33 @@ fn move_controls_can_transform_an_overset_paragraph() {
     assert_eq!(restored["transform"], before["transform"]);
 }
 
-#[test]
-fn warp_on_an_overset_paragraph_says_it_cannot_warp() {
+const NO_VISIBLE_TYPE: &str = "Could not warp: the text has no visible type to warp";
+
+fn overset_paragraph() -> (Box<PhotocraftApp>, egui::Context) {
     let (mut app, ctx, _) = fixture();
     let created = app.run("type.create", json!({"box": [150, 175, 125, 38], "text": "Sample", "size": 72})).unwrap();
     let id = LayerId(created["layer"].as_u64().unwrap());
     assert!(bounds(&app, id).is_empty(), "all of the text is overset");
     app.ui.status.clear();
-    crate::transform_tool::begin_warp(&mut app, &ctx).unwrap();
+    (app, ctx)
+}
+
+#[test]
+fn warp_on_an_overset_paragraph_says_it_cannot_warp() {
+    let (mut app, ctx) = overset_paragraph();
+    assert_eq!(crate::transform_tool::begin_warp(&mut app, &ctx), Err(NO_VISIBLE_TYPE.into()));
     assert!(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_none()), "no warp opens over text that does not paint");
-    assert!(!app.ui.status.is_empty(), "the refusal is reported");
+    assert_eq!(app.ui.status, NO_VISIBLE_TYPE);
+}
+
+#[test]
+fn warp_command_reports_an_error_on_an_overset_paragraph() {
+    let (mut app, _) = overset_paragraph();
+    let reply = call(&mut app, "ui.menu.invoke", json!({"id": "edit.transform.warp"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], NO_VISIBLE_TYPE);
+    assert_eq!(app.ui.status, NO_VISIBLE_TYPE);
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_none()));
 }
 
 #[test]

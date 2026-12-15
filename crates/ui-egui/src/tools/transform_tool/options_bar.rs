@@ -65,8 +65,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let now = ui.input(|i| i.time);
     for edit in out.edits {
         let request = app.ui.transform.as_mut().and_then(|open| open.session.apply(edit, now));
-        if let Some(TransformRequest::NeedWarp { .. }) = request {
-            enter_warp(app, &ctx);
+        if let Some(TransformRequest::NeedWarp { .. }) = request
+            && let Err(error) = enter_warp(app, &ctx)
+        {
+            app.ui.status = error;
         }
     }
     for edit in warp_out.edits {
