@@ -556,6 +556,9 @@ impl PhotocraftApp {
             && self.session.active_index() != Some(shown)
         {
             self.session.set_active(shown);
+            // A Free Transform open in the document just left is applied there, with a file placed in it; `commit`
+            // below would take it for another document's box and cancel it, taking the placed layer back.
+            crate::transform_tool::end_if_left(self);
             to = self.drop_to(ctx, at);
         }
         let canvas = matches!(to, DropTo::Canvas { .. });

@@ -62,3 +62,32 @@ fn a_web_drop_on_the_main_canvas_while_a_floating_document_is_active_activates_t
     assert_eq!(drop_at(&mut h, at), [true], "a canvas drop places the image");
     assert_eq!(h.state().session.active_index(), Some(0), "the drop activates the document the canvas shows");
 }
+
+/// A drop on another pane applies the Free Transform still open in the document it leaves, and the file placed there
+/// stays: the box is not taken for another document's and cancelled.
+#[test]
+fn a_web_drop_on_another_pane_keeps_the_file_placed_in_the_open_transform_of_the_active_one() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.tile", json!({})).unwrap();
+    h.run_steps(4);
+    let png = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 4, "height": 4, "background": "white"})).unwrap();
+        photocraft_io::export(&s.active().unwrap().doc, "p.png", &Default::default()).unwrap().bytes
+    };
+    let app = h.state_mut();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    let doc = app.session.active().unwrap().doc.id;
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("first.png".into(), png)));
+    app.place_next_dropped(&ctx);
+    assert!(app.ui.transform.is_some(), "the placed file is in Free Transform");
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1);
+    let cells = crate::canvas::arranged_cells(app, app.last_canvas_rect).expect("two documents are tiled");
+    let first = cells.iter().find(|(d, _)| *d == 0).expect("the first document has a pane").1;
+    assert_eq!(drop_at(&mut h, first.center()), [true]);
+    let app = h.state();
+    assert_eq!(app.session.active_index(), Some(0));
+    assert_eq!(app.session.documents()[1].doc.layers.len(), layers + 1, "the file placed in the other pane stays");
+    assert!(app.ui.transform.is_none(), "the open box was applied where it was made");
+}
