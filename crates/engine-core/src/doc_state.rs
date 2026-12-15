@@ -49,6 +49,9 @@ pub struct DocState {
     damage_log: std::collections::VecDeque<(u64, u64, Option<photocraft_geom::Rect>)>,
     /// Coalescing key of the latest history step (see [`Session::execute`]'s `coalesce` param).
     pub coalesce: Option<String>,
+    /// The open type editing session's changes inside its one history state, for Undo and Redo
+    /// while it is open (`type.editStep`, #16374). Not history.
+    pub type_steps: crate::type_edit_steps::TypeSteps,
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
@@ -73,7 +76,8 @@ pub struct DocState {
     /// history; Last Used Symmetry shows the axis again.
     pub symmetry_hidden: bool,
     /// Layers panel: layers whose effects list is collapsed under their row (the fx triangle;
-    /// view state, not history). Effects lists start open.
+    /// view state, not history). A file opens with every list collapsed; new effects follow the
+    /// Expand New Effects panel option.
     pub fx_collapsed: Vec<LayerId>,
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
@@ -125,6 +129,15 @@ pub struct DocState {
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
     pub(crate) typed_names: std::collections::HashMap<LayerId, String>,
+    /// Type layers that still carry the Type tool's provisional "Layer N" name (`type.create`'s
+    /// `provisionalName`): text edits leave it alone, even when the text happens to read the same,
+    /// until a `type.edit` with `name` (the first commit) replaces it (#12047). Kept for the session only.
+    pub(crate) provisional_names: std::collections::HashSet<LayerId>,
+    /// The provisional "Layer N" name each such layer was given, kept after the first commit has
+    /// named it: Undo can bring the name back (the commit's rename can be a state of its own), and
+    /// a layer that reads it again follows its text at the next edit like an automatic name
+    /// (#12047). Kept for the session only.
+    pub(crate) provisional_given: std::collections::HashMap<LayerId, String>,
     /// The id the Background had when Layer > New > Layer from Background turned it into a layer with a new id
     /// (#12621). The next Layer > New > Background from Layer gives the new Background that id, so a History Brush
     /// source from before both steps finds the Background again (#17804). Kept for the session only.
@@ -173,17 +186,46 @@ impl DocState {
         self.former_background.filter(|old| self.layer_from_background == Some(id) && self.doc.layer(*old).is_none())
     }
 
+    /// The mode or selected-channel text a document tab shows, with the sample depth when applicable.
+    /// The desktop supplies its own text for temporary views such as Quick Mask or a crop preview.
+    pub fn tab_mode_and_depth(&self) -> String {
+        use crate::channel_cmds::ChannelTarget;
+        use photocraft_doc::ColorMode;
+
+        let mode = self.doc.mode;
+        match mode {
+            ColorMode::Indexed => return "Index".into(),
+            ColorMode::Bitmap => return "Bitmap".into(),
+            _ => {}
+        }
+        let multichannel = mode == ColorMode::Multichannel;
+        let named_layer = self.active_layer.and_then(|id| self.doc.layer(id)).is_some_and(|layer| !self.doc.is_background(layer.id));
+        // A composite Multichannel title names the first ink. Outside Multichannel, a Background
+        // title names the document mode, as does a selection of more than one colour component.
+        let channel = match self.channel_view.target {
+            ChannelTarget::Composite if multichannel => self.doc.channels.iter().find(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str()),
+            _ if !named_layer && !multichannel => None,
+            ChannelTarget::Alpha(index) => self.doc.channels.get(index).map(|channel| channel.name.as_str()),
+            ChannelTarget::Color(index) if self.channel_view.selected_colors.iter().all(|&color| color == index) => {
+                channel_cmds::color_names(mode).get(index).copied()
+            }
+            _ => None,
+        };
+        format!("{}/{}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
+    }
+
     /// Trim the history to its budget, counting the tiles only History panel snapshots hold
     /// against it too (#4530). Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {
-        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).collect();
+        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents()).collect();
         self.history.trim_with(&self.inputs.doc, &snaps)
     }
 
     /// Pixel bytes of the document, the tiles only its history holds and the tiles only its
-    /// History panel snapshots hold; embedded smart object contents count too.
+    /// History panel snapshots and open type edit's steps hold; embedded smart object contents
+    /// count too.
     pub fn memory_bytes(&self) -> usize {
-        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).collect();
+        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents()).collect();
         self.history.pixel_bytes(&self.inputs.doc).saturating_add(self.history.extra_bytes(&self.inputs.doc, &snaps))
     }
 
@@ -220,6 +262,7 @@ impl DocState {
             damage_span: None,
             damage_log: Default::default(),
             coalesce: None,
+            type_steps: Default::default(),
             channel_view,
             undo_channel_views: Vec::new(),
             state_symmetry: Vec::new(),
@@ -245,6 +288,8 @@ impl DocState {
             // `add_document` clears it when Automatically Create First Snapshot is off.
             open_snapshot: Some(0),
             typed_names: Default::default(),
+            provisional_names: Default::default(),
+            provisional_given: Default::default(),
             former_background: None,
             layer_from_background: None,
             pixel_revision: 0,
@@ -282,11 +327,13 @@ impl DocState {
     pub fn active_layer(&self) -> Option<LayerId> {
         self.inputs.active_layer
     }
-    /// Set the active layer and invalidate the held ordered selection.
+    /// Set the active layer and invalidate the held ordered selection. Another layer starts on its mask, not on an
+    /// adjustment layer's icon (#18822).
     pub fn set_active_layer(&mut self, active: Option<LayerId>) {
         if self.inputs.active_layer != active {
             self.selected_cache.0.take();
             self.inputs.active_layer = active;
+            self.channel_view.adjustment_icon = None;
         }
     }
     /// The raw selection in selection order.
@@ -736,6 +783,9 @@ pub struct CopiedStyle {
     /// The colour mode it was copied in: Blend If's channel ranges and the channel restrictions
     /// only carry over to a document in the same mode.
     pub mode: photocraft_color::ColorMode,
+    /// The patterns its effects use (texture, pattern overlay, pattern stroke): Paste Layer Style
+    /// adds the ones the target document lacks, so the effects there still find them.
+    pub patterns: Vec<photocraft_doc::Pattern>,
 }
 
 /// Copy Shape Attributes (#18487): a shape layer's fill and stroke, each `None` when it had none (pasting that

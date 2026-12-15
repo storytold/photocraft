@@ -36,7 +36,27 @@ fn photoshop_step(item: &AtnItem, label: String) -> (String, Value) {
         AtnEvent::Code(_) => "code",
         AtnEvent::Name(_) => "name",
     };
-    (PHOTOSHOP_STEP.into(), json!({"event": item.event.id(), "eventKind": event_kind, "name": label, "descriptor": descriptor}))
+    let mut params = json!({"event": item.event.id(), "eventKind": event_kind, "name": label, "descriptor": descriptor});
+    // The panel name is kept as text in `name`, so a legacy code page's bytes would be written
+    // back as UTF-8. Keep the stored bytes, tied to the label they read as, when they differ.
+    if item.dictionary != label.as_bytes() {
+        params["nameBytes"] = json!(photocraft_paint::tile::b64_encode(&item.dictionary));
+        params["nameBytesLabel"] = json!(label);
+    }
+    (PHOTOSHOP_STEP.into(), params)
+}
+
+/// The panel name bytes a retained step is saved with: the ones it was imported with while its
+/// `name` is still the label they read as, else the UTF-8 of the (renamed) `name`.
+fn dictionary_bytes(params: &Value) -> Vec<u8> {
+    let name = jstr(params, "name").unwrap_or("");
+    if let (Some(bytes), Some(label)) = (jstr(params, "nameBytes"), jstr(params, "nameBytesLabel"))
+        && label == name
+        && let Some(bytes) = photocraft_paint::tile::b64_decode(bytes)
+    {
+        return bytes;
+    }
+    name.as_bytes().to_vec()
 }
 
 /// Integral floats become integers (`2.0` → `2`), as the commands' own docs and recordings
@@ -257,7 +277,7 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
             Some(b64) => Some(Descriptor::from_bytes(&photocraft_paint::tile::b64_decode(b64)?).ok()?),
             None => None,
         };
-        return Some(AtnItem { event, dictionary: jstr(params, "name").unwrap_or("").as_bytes().to_vec(), descriptor, ..Default::default() });
+        return Some(AtnItem { event, dictionary: dictionary_bytes(params), descriptor, ..Default::default() });
     }
     let mut params = params.clone();
     if (id == "actions.play" || id == "actions.conditional") && params.get("set").is_none_or(Value::is_null) {
@@ -284,14 +304,22 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
 /// params before the step maps, so the keyed check that refuses the keys the `.atn` adapters
 /// cannot write (#7196) sees a mapped one. A step unable to represent the whole list exactly
 /// (an id beyond `Idnt`'s u32; a rename of several layers, which PhotoCraft itself refuses)
-/// comes back as `None`, to refuse or skip the source step.
+/// comes back as `None`, to refuse or skip the source step. `"selectedNonBackground"` (the
+/// opacity keys with several layers selected) writes the Set of the target layers, the step
+/// Photoshop records for that keystroke and applies to every selected layer.
 fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
     if id == "layer.setProps" {
-        if let Some(Value::Array(ids)) = params.get("layers") {
-            return layer_set_items(ids, params, set);
-        }
-        if params.get("layers").map(|v| !v.is_null()) == Some(true) {
-            return None;
+        match params.get("layers") {
+            Some(Value::Array(ids)) => return layer_set_items(ids, params, set),
+            Some(Value::String(target)) if target == "selectedNonBackground" && params.get("name").is_none_or(Value::is_null) => {
+                let mut p = params.clone();
+                let obj = p.as_object_mut()?;
+                obj.remove("layers");
+                obj.remove("layer");
+                return item_property_split(export_item(id, &p, set)?);
+            }
+            Some(v) if !v.is_null() => return None,
+            _ => {}
         }
     }
     let item = export_item(id, params, set)?;

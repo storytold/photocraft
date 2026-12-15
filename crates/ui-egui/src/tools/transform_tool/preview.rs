@@ -147,15 +147,30 @@ pub(super) fn open_preview(
     doc: Arc<Document>,
     prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult + Send + 'static,
 ) -> Result<(), String> {
+    if entry == Entry::Controls {
+        return open_pending_preview(app, ctx, transform, doc, prepare);
+    }
     let revision = app.session.active().ok_or("no document")?.revision;
     let selected = if transform.target.is_none() || crate::frame_tool::frame_transform(&transform) { selected_now(app) } else { None };
     let session = transform.id;
-    if entry != Entry::Controls {
-        let prepared = prepare(&|| false)?;
-        app.ui.transform = Some(transform);
-        prepared.install(app, session, revision, selected);
-        return Ok(());
-    }
+    let prepared = prepare(&|| false)?;
+    app.ui.transform = Some(transform);
+    prepared.install(app, session, revision, selected);
+    Ok(())
+}
+
+/// Open the box while its preview is prepared in the background. The Frame tool uses this only
+/// for large or uncertain press-started transforms, so geometry and drag can respond before compositing.
+pub(super) fn open_pending_preview(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    transform: FreeTransform,
+    doc: Arc<Document>,
+    prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult + Send + 'static,
+) -> Result<(), String> {
+    let revision = app.session.active().ok_or("no document")?.revision;
+    let selected = if transform.target.is_none() || crate::frame_tool::frame_transform(&transform) { selected_now(app) } else { None };
+    let session = transform.id;
     let pending = PendingPreview::new(app, ctx, revision, prepare);
     let textures = PreviewTextures::new(
         &mut app.texture_serials,
@@ -260,7 +275,7 @@ pub(super) fn prepare_layer(
     check_cancel(canceled)?;
     // A paragraph's frame is its text box, but its letters can draw outside it (descenders,
     // accents): the image covers both, and the frame's transform carries that area (`texture_quad`).
-    let texture = if matches!(layer.content, LayerContent::Text(_)) { b.union(&photocraft_engine::transform_cmds::transform_frame(doc, layer)) } else { b };
+    let texture = if matches!(layer.content, LayerContent::Text(_)) { b.union(&photocraft_engine::transform_cmds::content_frame(doc, layer)) } else { b };
     let ((image, uv), bounds) = moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, styled, matches!(mode, LayerPreview::Unfiltered));
     if bounds.is_empty() {
         return Err("Could not transform: the layer is empty".into());
@@ -635,6 +650,14 @@ fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, image: egui::
         return image;
     }
     egui::ColorImage::new([tw, th], px)
+}
+
+/// Whether [`adjusted`] changes the moving texels of layer `id`: an adjustment over it in an RGB
+/// document.
+pub(super) fn adjusts(doc: &Document, id: LayerId) -> bool {
+    let mut adjustments = Vec::new();
+    adjustments_over(&doc.layers, id, doc.mode, &mut adjustments);
+    !adjustments.is_empty() && doc.mode == photocraft_color::ColorMode::Rgb
 }
 
 /// Layer `l` (an adjustment, or a Pass Through group of them) and its children unclipped, with
@@ -1060,6 +1083,6 @@ pub(crate) fn solo_layer(layers: &mut [photocraft_doc::Layer], id: LayerId) {
     }
 }
 
-fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
+pub(super) fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
     l.id == id || matches!(&l.content, LayerContent::Group(g) if g.children.iter().any(|c| contains(c, id)))
 }
