@@ -335,5 +335,6 @@ mod new_layer_opacity_field_tests;
 #[path = "new_layer_opacity_step_keys_tests.rs"]
 mod new_layer_opacity_step_keys_tests;
 
+#[cfg(test)]
 #[path = "new_layer_opacity_tooltip_tests.rs"]
 mod new_layer_opacity_tooltip_tests;
