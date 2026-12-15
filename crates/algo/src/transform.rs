@@ -381,7 +381,7 @@ pub fn quad_to_rect(q: &[[f64; 2]; 4], w: f64, h: f64) -> Option<Homography> {
 /// infinity (the result is then empty). Use [`warp_output_size`] to price the full result before
 /// admitting a transform: clipping these bounds must not hide an excessive scale.
 pub fn warp_output_bounds(src_rect: Rect, h: &Homography) -> Option<Rect> {
-    corner_bounds(&warp_corners(src_rect, h)?)
+    corner_bounds(&warp_corners(src_rect, h)?, 1)
 }
 
 /// Unclipped output dimensions, including the same filter support as [`warp_output_bounds`].
@@ -426,17 +426,17 @@ fn warp_corners(src_rect: Rect, h: &Homography) -> Option<[(f64, f64); 4]> {
     )
 }
 
-/// The pixel rectangle over the warped `corners` plus a pixel for filter support, each side
+/// The pixel rectangle over the warped corners, with the requested filter support, each side
 /// clamped to [`WARP_REACH`]; `None` when a corner is not finite.
-fn corner_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
+fn corner_bounds(corners: &[(f64, f64); 4], support: i32) -> Option<Rect> {
     if !corners.iter().all(|c| c.0.is_finite() && c.1.is_finite()) {
         return None;
     }
     let lim = f64::from(WARP_REACH);
-    let bx0 = corners.iter().map(|c| c.0).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - 1;
-    let by0 = corners.iter().map(|c| c.1).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - 1;
-    let bx1 = corners.iter().map(|c| c.0).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + 1;
-    let by1 = corners.iter().map(|c| c.1).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + 1;
+    let bx0 = corners.iter().map(|c| c.0).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - support;
+    let by0 = corners.iter().map(|c| c.1).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - support;
+    let bx1 = corners.iter().map(|c| c.0).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + support;
+    let by1 = corners.iter().map(|c| c.1).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + support;
     Some(Rect::new(bx0, by0, bx1, by1))
 }
 
@@ -830,7 +830,21 @@ fn warp(
     let clip_side = clip_w.and_then(|cw| [1.0, -1.0].into_iter().find(|&s| cw.iter().all(|&w| s * w > 0.0)));
     let front =
         side.is_none().then(|| clip_side.unwrap_or_else(|| h.front_side([src_rect.x0 as f64, src_rect.y0 as f64, src_rect.x1 as f64, src_rect.y1 as f64])));
-    let bounds = corner_bounds(&corners);
+    // An ordinary axis-aligned enlargement antialiases only destination cells that intersect
+    // the scaled rectangle. Evaluating the zero-coverage boundary in inverse coordinates can
+    // round it slightly above zero, leaving colour after the stored alpha rounds back to zero.
+    let exact_scale_support = clip.is_none()
+        && canvas.is_none()
+        && crop_method.is_none()
+        && interp != Interp::Nearest
+        && h.0[1] == 0.0
+        && h.0[3] == 0.0
+        && h.0[6] == 0.0
+        && h.0[7] == 0.0
+        && h.0[0] / h.0[8] >= 1.0
+        && h.0[4] / h.0[8] >= 1.0
+        && (sx > 1.0 || sy > 1.0);
+    let bounds = corner_bounds(&corners, i32::from(!exact_scale_support));
     let dst = match (clip, bounds) {
         // The warped corners only bound the result while the whole source is in front of the horizon.
         (Some(c), Some(b)) if side.is_some() => b.intersect(&c),
@@ -1086,3 +1100,7 @@ mod perspective_free_size_scale_tests;
 
 #[cfg(test)]
 mod perspective_crop_deep_keys_tests;
+
+#[cfg(test)]
+#[path = "transform_bounds_tests.rs"]
+mod transform_bounds_tests;

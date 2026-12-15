@@ -1558,6 +1558,52 @@ fn embed_color_profile_tags_an_untagged_document_srgb() {
     }
 }
 
+#[test]
+fn refused_oversized_html_export_leaves_the_document_and_floating_selection_alone() {
+    let mut s = session(8);
+    // A regular grid of more than 1,024 slices (as Divide Slice makes) still has few table cells
+    // and exports cleanly.
+    let grid = (0..48i32)
+        .flat_map(|y| {
+            (0..32i32).map(move |x| photocraft_doc::Slice {
+                id: (y * 32 + x) as u32 + 1,
+                rect: Rect::new(x * 2, y, x * 2 + 2, y + 1),
+                kind: SliceKind::NoImage,
+                ..Default::default()
+            })
+        })
+        .collect();
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).slices.list = grid;
+    let ok_dir = tmp("grid-html");
+    let res = s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "dir": ok_dir, "html": true})).unwrap();
+    assert_eq!(res["slices"].as_u64(), Some(1536));
+
+    // 1,001 staggered 1×1 slices on a 2002×2002 canvas create 2,003 distinct x and y edges
+    // (2,002 × 2,002 = 4,008,004 table cells > MAX_HTML_TABLE_CELLS) and are refused before the
+    // floating move is committed.
+    let dir = tmp("oversized-html");
+    {
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.size = photocraft_geom::Size::new(2002, 2002);
+        doc.slices.list = (0..1001i32)
+            .map(|i| photocraft_doc::Slice { id: i as u32 + 1, rect: Rect::new(2 * i, 2 * i, 2 * i + 1, 2 * i + 1), ..Default::default() })
+            .collect();
+    }
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 32})).unwrap();
+    let (doc, label, revision) = {
+        let d = s.active().unwrap();
+        (d.doc.clone(), d.history.undo_label().map(str::to_string), d.revision)
+    };
+    let err = s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "dir": dir, "html": true})).unwrap_err();
+    assert!(err.to_string().contains("exceeds the"), "{err}");
+    let d = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&doc, &d.doc), "the floating move was never committed");
+    assert_eq!(d.history.undo_label().map(str::to_string), label);
+    assert_eq!(d.revision, revision);
+    assert!(crate::float_cmds::floating(d).is_some(), "the piece is still floating");
+}
+
 /// Quick Export as WebP goes through the regular exporter, which embeds a document's XMP and
 /// EXIF whole: the export preferences' metadata choice must still apply to it.
 #[test]
