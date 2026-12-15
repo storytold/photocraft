@@ -802,6 +802,7 @@ layer.layerStyle.globalLight
 layer.layerStyle.createLayer
 layer.layerStyle.scaleEffects
 layer.layerStyle.transferEffects
+layer.blendIntoScene
 layer.layerContentOptions
 layer.quickExportAsPng
 layer.exportAs
