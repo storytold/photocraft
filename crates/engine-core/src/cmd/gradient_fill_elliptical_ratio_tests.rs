@@ -131,3 +131,66 @@ fn native_cmyk_uses_the_same_perpendicular_geometry() {
         }
     }
 }
+
+#[test]
+fn create_sets_a_vertical_ellipse_in_one_step_and_refuses_invalid_ratios() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":800,"height":600,"depth":8,"background":"white"})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    let mut params = json!({
+        "from":[400,300], "to":[400,500], "style":"radial", "dither":false,
+        "stops":[[0,"#000000"],[1,"#ffffff"]]
+    });
+    for ratio in [json!(0), json!(f64::from_bits(20.0f64.to_bits() + 1)), json!("2"), json!(null)] {
+        params["aspectRatio"] = ratio;
+        let error = s.execute(CREATE, params.clone()).unwrap_err().to_string();
+        assert!(error.contains(CREATE) && error.contains("aspectRatio"), "{error}");
+        assert_eq!(s.active().unwrap().doc.as_ref(), before.as_ref());
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+    params["aspectRatio"] = json!(2);
+    let created = s.execute(CREATE, params).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+    assert_eq!(s.execute(GET, json!({"layer":created["layer"]})).unwrap()["aspectRatio"], 2.0);
+
+    // The handles lie on the vertical axis. It reaches white at 200px, whereas the horizontal
+    // radius reaches white at 100px. This absolute check does not compare implementations.
+    let f = fill(&s);
+    let frame = s.active().unwrap().doc.bounds();
+    let sample = |x, y| gradient_fill::render(&f, Rect::new(x, y, x + 1, y + 1), frame)[0][0];
+    assert!(sample(500, 300) > 0.98, "short horizontal radius reaches the end");
+    assert!(sample(400, 400) < 0.8, "the same distance on the long axis remains inside the ramp");
+    assert!(sample(400, 500) > 0.98, "long vertical radius reaches the end");
+}
+
+#[test]
+fn shape_gradient_presets_preserve_ratio_through_direct_apply_and_32_bit_selection() {
+    for (depth, command) in [(8, "gradient.presets.apply"), (32, "gradient.presets.select")] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width":64,"height":48,"depth":depth})).unwrap();
+        let id = s
+            .execute(
+                "shape.create",
+                json!({
+                    "rect":[8,8,40,30], "fill":{"gradient":{
+                        "stops":[[0,"#cc3311"],[1,"#4422bb"]], "style":"radial", "aspectRatio":2
+                    }}
+                }),
+            )
+            .unwrap()["layer"]
+            .as_u64()
+            .unwrap();
+        let info = |s: &mut crate::Session| s.execute("shape.info", json!({"layer":id})).unwrap();
+        let before = info(&mut s);
+        assert_eq!(before["fill"]["gradient"]["aspectRatio"], 2.0);
+        let history = s.active().unwrap().history.past_len();
+        let params = if depth == 32 { json!({"preset":"Green_01"}) } else { json!({"preset":"Black, White","layer":id}) };
+        s.execute(command, params).unwrap();
+        let after = info(&mut s);
+        assert_eq!(after["fill"]["gradient"]["aspectRatio"], 2.0);
+        assert_eq!(after["fill"]["gradient"]["style"], "radial");
+        assert_ne!(after["fill"]["gradient"]["stops"], before["fill"]["gradient"]["stops"]);
+        assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+    }
+}

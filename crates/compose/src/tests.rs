@@ -1738,6 +1738,26 @@ fn frame_stroke_bounds_hold_its_mitered_corners() {
     }
 }
 
+/// A group whose layer mask reveals everything and holds no pixels lays its effects out over the
+/// document, as Photoshop does; without a mask (or with a hide-all or disabled one) its effects
+/// keep its children's bounds, and a pixel layer keeps its own bounds whatever its mask.
+#[test]
+fn a_reveal_all_group_mask_lays_effects_out_over_the_document() {
+    let canvas = Rect::new(0, 0, 40, 40);
+    let child = solid_layer("sq", Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
+    let mut grp = Layer::group("g", vec![child.clone()]);
+    assert_eq!(effects_frame(&grp, canvas), Rect::new(10, 10, 30, 30));
+    grp.mask = Some(LayerMask::reveal_all());
+    assert_eq!(effects_frame(&grp, canvas), canvas);
+    grp.mask = Some(LayerMask { enabled: false, ..LayerMask::reveal_all() });
+    assert_eq!(effects_frame(&grp, canvas), Rect::new(10, 10, 30, 30));
+    grp.mask = Some(LayerMask::hide_all());
+    assert_eq!(effects_frame(&grp, canvas), Rect::new(10, 10, 30, 30));
+    let mut pixels = child;
+    pixels.mask = Some(LayerMask::reveal_all());
+    assert_eq!(effects_frame(&pixels, canvas), Rect::new(10, 10, 30, 30));
+}
+
 #[test]
 fn an_empty_frames_effects_follow_its_stroke() {
     // No children: the frame's drop shadow is shaped by its stroke alone.
@@ -1766,6 +1786,22 @@ fn drop_shadow_uses_global_light_and_knockout() {
         s.knocks_out = false;
     }
     assert!(close4(px(&d, 20, 28), [0.0, 0.0, 0.0, 1.0]));
+}
+
+/// Layer Knocks Out Drop Shadow below 100 % fill: Photoshop keeps the shadow out from under the
+/// whole shape, not in proportion to the see-through fill, so the inside of a 50 % fill layer is
+/// exactly as bright as with no shadow. At 100 % fill the layer covers it anyway.
+#[test]
+fn partial_fill_knocks_the_drop_shadow_out_wholly() {
+    let mut d = fx_doc(vec![Effect::DropShadow(shadow(5.0, 90.0))]);
+    d.layers[1].fill_opacity = 0.5;
+    let mut bare = d.clone();
+    bare.layers[1].effects.items.clear();
+    assert!(close4(px(&bare, 20, 28), [1.0, 0.5, 0.5, 1.0]), "{:?}", px(&bare, 20, 28));
+    assert!(close4(px(&d, 20, 28), px(&bare, 20, 28)), "no shadow under the layer: {:?}", px(&d, 20, 28));
+    assert!(close4(px(&d, 20, 32), [0.0, 0.0, 0.0, 1.0]), "the shadow outside the shape: {:?}", px(&d, 20, 32));
+    d.layers[1].fill_opacity = 1.0;
+    assert!(close4(px(&d, 20, 28), [1.0, 0.0, 0.0, 1.0]), "{:?}", px(&d, 20, 28));
 }
 
 #[test]

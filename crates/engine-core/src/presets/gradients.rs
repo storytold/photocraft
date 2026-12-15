@@ -72,14 +72,15 @@ fn sample<V: Copy>(stops: &[(f32, V)], t: f32, mix: impl Fn(V, V, f32) -> V) -> 
     if t <= first.0 {
         return Some(first.1);
     }
-    for w in stops.windows(2) {
-        let ((t0, a), (t1, b)) = (w[0], w[1]);
-        if t <= t1 {
-            let u = if t1 > t0 { (t - t0) / (t1 - t0) } else { 1.0 };
-            return Some(mix(a, b, u));
-        }
+    // Sorted stops: bisect rather than rescan them for every generated position.
+    let j = stops.partition_point(|s| s.0 < t);
+    // j == 0 for a NaN position (no stop compares below it): the last stop, as a scan gave.
+    if j >= stops.len() || j == 0 {
+        return stops.last().map(|s| s.1);
     }
-    stops.last().map(|s| s.1)
+    let ((t0, a), (t1, b)) = (stops[j - 1], stops[j]);
+    let u = if t1 > t0 { (t - t0) / (t1 - t0) } else { 1.0 };
+    Some(mix(a, b, u))
 }
 
 impl GradientPreset {
@@ -631,19 +632,7 @@ fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool) -> Result<
     let mut out = json!({"current": g.to_json()});
     // A gradient fill keeps its angle, style, scale and reverse (#5568).
     if let Some(id) = shape {
-        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
-        crate::vector_cmds::with_shape(s, id, "Edit Shape", |sh, _| {
-            let (angle, scale, style, reverse) = match &sh.fill {
-                Some(Fill::Gradient { angle, scale, style, reverse, .. }) => (*angle, *scale, *style, *reverse),
-                _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false),
-            };
-            let mut fill = Fill::gradient(stops_new, angle, scale, style, reverse);
-            if let Fill::Gradient { opacity_stops, .. } = &mut fill {
-                *opacity_stops = opacity_new;
-            }
-            sh.fill = Some(fill);
-            Ok(())
-        })?;
+        apply_shape_preset(s, id, &g, "Edit Shape")?;
         out["layer"] = json!(id.0);
         return Ok(out);
     }
@@ -732,13 +721,14 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 fn apply_shape_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, history: &str) -> Result<()> {
     let (stops, opacity) = preset.fill_stops(s.tools.foreground, s.tools.background);
     crate::vector_cmds::with_shape(s, id, history, |shape, _| {
-        let (angle, scale, style, reverse) = match &shape.fill {
-            Some(Fill::Gradient { angle, scale, style, reverse, .. }) => (*angle, *scale, *style, *reverse),
-            _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false),
+        let (angle, scale, style, reverse, ratio) = match &shape.fill {
+            Some(Fill::Gradient { angle, scale, style, reverse, aspect_ratio, .. }) => (*angle, *scale, *style, *reverse, *aspect_ratio),
+            _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false, 1.0),
         };
         let mut fill = Fill::gradient(stops, angle, scale, style, reverse);
-        if let Fill::Gradient { opacity_stops, .. } = &mut fill {
+        if let Fill::Gradient { opacity_stops, aspect_ratio, .. } = &mut fill {
             *opacity_stops = opacity;
+            *aspect_ratio = ratio;
         }
         shape.fill = Some(fill);
         Ok(())

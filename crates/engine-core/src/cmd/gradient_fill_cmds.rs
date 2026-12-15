@@ -210,12 +210,8 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
     };
     let old_frame = frame_with_align(layer, f, canvas);
     let old_handles = gf::handles(*style, *angle, *scale, *offset, old_frame);
-    if let Some(value) = p.get("aspectRatio") {
-        *aspect_ratio = value
-            .as_f64()
-            .filter(|v| v.is_finite() && (1.0..=20.0).contains(v))
-            .map(|v| v as f32)
-            .ok_or_else(|| bad(CMD, "`aspectRatio` is a finite number from 1 to 20"))?;
+    if let Some(value) = aspect_ratio_param(CMD, p)? {
+        *aspect_ratio = value;
     }
     if let Some(v) = p.get("align") {
         *align = v.as_bool().ok_or_else(|| bad(CMD, "`align` is a boolean"))?;
@@ -324,6 +320,18 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
     Ok(source::rebake(out, &view, f))
 }
 
+fn aspect_ratio_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
+    p.get("aspectRatio")
+        .map(|value| {
+            value
+                .as_f64()
+                .filter(|v| v.is_finite() && (1.0..=20.0).contains(v))
+                .map(|v| v as f32)
+                .ok_or_else(|| bad(cmd, "`aspectRatio` is a finite number from 1 to 20"))
+        })
+        .transpose()
+}
+
 /// The Gradient Fill layer `gradient.fill.create` adds to `doc` for `p` (also the canvas's live
 /// preview of a Gradient tool drag): laid out on the canvas, so the handles land exactly where
 /// the drag was. The selection becomes its mask (`create` then drops it, #12196); without a
@@ -348,7 +356,7 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     }
     let (angle, scale, offset) = gf::from_handles(style, from, to, canvas, 0.0);
     let fill = Fill::Gradient {
-        aspect_ratio: 1.0,
+        aspect_ratio: aspect_ratio_param(CMD, p)?.unwrap_or(1.0),
         stops,
         angle,
         scale: clamp_scale(scale),
@@ -401,9 +409,13 @@ fn with_default_method(f: Fill) -> Fill {
     source::rebake(edited, &f, &f)
 }
 
-/// A refused tool draw leaves a pending floating selection and its History untouched.
-pub(crate) fn admit_target_locks(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if id != CREATE || p.get("respectTargetLocks").and_then(Value::as_bool) != Some(true) {
+/// Invalid ratios and refused tool draws leave a pending floating selection and its History untouched.
+pub(crate) fn admit_create(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != CREATE {
+        return Ok(());
+    }
+    aspect_ratio_param(CREATE, p)?;
+    if p.get("respectTargetLocks").and_then(Value::as_bool) != Some(true) {
         return Ok(());
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -415,6 +427,57 @@ pub(crate) fn admit_target_locks(s: &Session, id: &str, p: &Value) -> Result<()>
     Ok(())
 }
 
+/// The empty pixel layer a live gradient turns into the Gradient fill layer: Photoshop converts
+/// the active layer in place (name and place kept) instead of adding one above it when it is a
+/// visible, unlocked pixel layer with no pixels and no mask (neither the layer nor a group around
+/// it hidden or locked). Any other layer, and the cases not measured (hidden, locked, masked), get
+/// a new layer above as before.
+pub fn convert_target(doc: &Document, active: Option<LayerId>) -> Option<LayerId> {
+    let l = doc.layer(active?)?;
+    let LayerContent::Raster(pixels) = &l.content else { return None };
+    // A lock or a hidden state on a group around the layer counts as the layer's own.
+    let free = doc.effective_locks(l.id) == photocraft_doc::Locks::default() && doc.path_of(l.id).is_some_and(|p| doc.shown_at(&p));
+    let plain = free && l.mask.is_none() && l.vector_mask.is_none();
+    // A video layer's current frame can be empty while its other frames hold pixels.
+    (plain && l.frame.is_none() && l.video.is_none() && pixels.content_bounds().is_empty()).then_some(l.id)
+}
+
+/// `new` takes the place of the empty pixel layer `old`: the id, name, label, clipping, link,
+/// effects, blending options, PSD layer id, XMP packet and the PSD blocks that don't describe a
+/// content kind stay (the mode and opacity are the Gradient tool's), and the layer is revealed by
+/// a white mask unless the selection already masks it.
+pub fn convert_in_place(doc: &mut Document, old: LayerId, mut new: Layer) -> Result<LayerId> {
+    let depth = doc.depth;
+    let mask = match new.mask.take() {
+        Some(m) => m,
+        None => crate::commands::mask_at_depth(photocraft_doc::LayerMask::reveal_all(), depth)?,
+    };
+    let slot = doc.layer_mut(old).ok_or(EngineError::NoLayer(old))?;
+    new.id = old;
+    new.name = slot.name.clone();
+    new.label = slot.label;
+    new.clipped = slot.clipped;
+    new.link_group = slot.link_group;
+    new.effects = slot.effects.clone();
+    new.fill_opacity = slot.fill_opacity;
+    new.excluded_channels = slot.excluded_channels;
+    new.blend_if = slot.blend_if.clone();
+    new.advanced = slot.advanced;
+    new.psd_id = slot.psd_id;
+    new.xmp = slot.xmp.clone();
+    new.psd_blocks = slot.psd_blocks.iter().filter(|(k, _)| !content_block(k)).cloned().collect();
+    new.mask = Some(mask);
+    *slot = new;
+    Ok(old)
+}
+
+/// PSD blocks that describe what a layer *is* (a fill or adjustment, a shape or vector mask, type,
+/// a smart object, a frame): the converted layer is a new Gradient fill, so they would reopen it
+/// as the old kind. The others (layer version, blending extras, ...) stay with the layer.
+fn content_block(key: &[u8; 4]) -> bool {
+    crate::vector_cmds::SHAPE_BLOCKS.contains(&key) || matches!(key, b"TySh" | b"tySh" | b"lmfx" | b"SoLd" | b"PlLd" | b"SoLE" | b"pcFr")
+}
+
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -424,9 +487,16 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         new_layer(s, &d.doc, p)?
     };
     let top = s.active().and_then(create_anchor);
+    let several = s.active().is_some_and(|st| st.selected_layers().len() > 1);
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         doc.selection = None;
-        let id = crate::layer_place::insert_new(doc, top.or(*active), layer, crate::layer_place::Place::AutoEditable);
+        // Several selected layers keep the new layer above the topmost of them (#17516); only a
+        // lone empty active layer is converted in place.
+        let convert = convert_target(doc, *active).filter(|_| !several);
+        let id = match convert {
+            Some(old) => convert_in_place(doc, old, layer)?,
+            None => crate::layer_place::insert_new(doc, top.or(*active), layer, crate::layer_place::Place::AutoEditable),
+        };
         *active = Some(id);
         Ok(id)
     })?;
@@ -752,7 +822,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient (Live)",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient),"reverse":bool=false,"dither":bool=true,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","respectTargetLocks":bool=false (use the Gradient tool's Lock All refusal)} → {"layer":id}; a Gradient Fill layer above the active layer, masked by the selection"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","aspectRatio":1..20? (default 1),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient),"reverse":bool=false,"dither":bool=true,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","respectTargetLocks":bool=false (use the Gradient tool's Lock All refusal)} → {"layer":id}; a Gradient Fill layer above the active layer, masked by the selection"##,
             enabled: has_doc,
             run: create,
             journal: true,
