@@ -93,7 +93,8 @@ fn byte_opened_renamed_native_file_records_its_suggested_name_portably() {
     let native = bytes.borrow().clone();
 
     app.open_bytes("renamed-file.pcraft", &native).unwrap();
-    assert_eq!(app.session.active().unwrap().doc.name, "renamed-file.pcraft", "native byte opens use the selected filename as the document title");
+    assert_eq!(app.session.active().unwrap().doc.name, "stored-title.pcraft", "native files keep the title stored inside them");
+    assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("renamed-file.pcraft"));
     assert_eq!(app.save_as_record("copies/renamed-file.pcraft"), json!({"folder": "copies", "extension": "pcraft"}));
     assert_eq!(app.save_as_record("copies/custom-name.pcraft"), json!({"path": "copies/custom-name.pcraft"}));
 }
@@ -143,7 +144,7 @@ fn adopted_save_replaces_byte_source_name_before_later_detachment() {
     let ctx = app.ctx().clone();
     menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
     let request = files.requests().pop().expect("Save As picker request");
-    assert_eq!(request.file_name.as_deref(), Some("B.pcraft"));
+    assert_eq!(request.file_name.as_deref(), Some("B.psd"), "a detached document with a dotted name defaults to PSD");
     files.answer(craft::host::Picked::Cancelled).unwrap();
     app.poll_file_dialog();
 }
