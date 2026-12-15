@@ -144,16 +144,17 @@ fn type_timing(h: &mut PrefsHarness, text: &str, key: Key) {
 
 #[test]
 fn timing_appears_only_when_the_draft_allows_spring_loaded_shortcuts() {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
 
     let mut h = preferences();
     assert!(timing_field(&h).is_some());
-    h.get_by_label("Spring-loaded Tool Shortcuts").click();
+    h.get_by_role_and_label(Role::CheckBox, "Spring-loaded Tool Shortcuts").click();
     h.run_steps(4);
     assert!(timing_field(&h).is_none());
     assert!(h.state().session.prefs().tools.spring_loaded_tool_shortcuts, "an unconfirmed checkbox does not change shortcuts");
 
-    h.get_by_label("Spring-loaded Tool Shortcuts").click();
+    h.get_by_role_and_label(Role::CheckBox, "Spring-loaded Tool Shortcuts").click();
     h.run_steps(4);
     assert!(timing_field(&h).is_some());
     type_timing(&mut h, "1500", Key::Tab);
