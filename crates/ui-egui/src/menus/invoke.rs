@@ -1322,3 +1322,6 @@ mod view_show_grid_extras_off_tests;
 #[cfg(test)]
 #[path = "invoke/frame_convert_dialog_tests.rs"]
 mod frame_convert_dialog_tests;
+#[cfg(test)]
+#[path = "type_edit_paste_automation_tests.rs"]
+mod type_edit_paste_automation_tests;
