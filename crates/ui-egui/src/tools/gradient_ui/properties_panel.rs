@@ -112,13 +112,15 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let mut pick = None;
     #[cfg(test)]
     let mut stop_editor_events = Vec::new();
+    #[cfg(test)]
+    let mut stop_editor_pass = 0;
     let mut selection = held_selection(ui.ctx(), document, layer.id, &value.stops, revision);
     #[cfg(test)]
-    let selection_before = selection.clone();
+    let selection_before = selection;
     let properties_salt = egui::Id::unique(("gradient-properties", document, layer.id.0));
     with_env(
         ui,
-        |set| set.id_salt = Some(properties_salt.clone()),
+        |set| set.id_salt = Some(properties_salt),
         |ui| {
             // The body can run twice in a pass; only the run that read the input has events, and they are kept.
             let _ = Section::new(tl!("Gradient").to_string()).show(ui, |ui, _| {
@@ -130,18 +132,27 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
                 }
                 let stops_out = editor.show(ui);
                 #[cfg(test)]
-                stop_editor_events = stops_out
-                    .edit
-                    .events
-                    .iter()
-                    .map(|event| match event {
-                        EditEvent::Set { after, .. } => format!("Set(stops={})", after.color.len()),
-                        EditEvent::Update { value, .. } => format!("Update(stops={})", value.color.len()),
-                        EditEvent::Commit { after, .. } => format!("Commit(stops={})", after.color.len()),
-                        EditEvent::Cancel { .. } => "Cancel".to_owned(),
-                        _ => "Other".to_owned(),
-                    })
-                    .collect();
+                {
+                    if TEST_GESTURE_TRACE_ENABLED.with(std::cell::Cell::get) {
+                        stop_editor_pass += 1;
+                        let pass_events: Vec<String> = stops_out
+                            .edit
+                            .events
+                            .iter()
+                            .map(|event| match event {
+                                EditEvent::Begin { .. } => "Begin".to_owned(),
+                                EditEvent::Set { after, .. } => format!("Set(stops={})", after.color.len()),
+                                EditEvent::Update { value, .. } => format!("Update(stops={})", value.color.len()),
+                                EditEvent::Commit { after, .. } => format!("Commit(stops={})", after.color.len()),
+                                EditEvent::Cancel { .. } => "Cancel".to_owned(),
+                                _ => "Other".to_owned(),
+                            })
+                            .collect();
+                        if !pass_events.is_empty() {
+                            stop_editor_events.push(format!("section_pass_{stop_editor_pass}:{pass_events:?}"));
+                        }
+                    }
+                }
                 absorb(&mut pass, lift(stops_out.edit.events, &now, |fill, stops| fill.stops = stops));
                 if stops_out.color_requested.is_some() {
                     requested = stops_out.color_requested;
@@ -240,21 +251,23 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
 
     #[cfg(test)]
     {
-        let (pointer, primary_down, modifiers) =
-            ui.ctx().input(|input| (input.pointer.interact_pos(), input.pointer.button_down(egui::PointerButton::Primary), input.modifiers));
-        let preview_stops = app
-            .gradient
-            .panel
-            .as_ref()
-            .filter(|(id, _)| *id == layer.id)
-            .and_then(|(_, params)| params.get("stops"))
-            .and_then(serde_json::Value::as_array)
-            .map(Vec::len);
-        let input_preview_stops = preview.as_ref().and_then(|(_, params)| params.get("stops")).and_then(serde_json::Value::as_array).map(Vec::len);
-        record_test_gesture_frame(format!(
-            "pointer={pointer:?} primary_down={primary_down} modifiers={modifiers:?} properties_salt={properties_salt:?} target=document:{document:?}/layer:{} origin=GradientEditor events={stop_editor_events:?} color_request={color_requested} selection_before={selection_before:?} selection_after={selection:?} input_preview_stop_count={input_preview_stops:?} output_preview_stop_count={preview_stops:?}",
-            layer.id.0,
-        ));
+        if TEST_GESTURE_TRACE_ENABLED.with(std::cell::Cell::get) {
+            let (pointer, primary_down, modifiers) =
+                ui.ctx().input(|input| (input.pointer.interact_pos(), input.pointer.button_down(egui::PointerButton::Primary), input.modifiers));
+            let preview_stops = app
+                .gradient
+                .panel
+                .as_ref()
+                .filter(|(id, _)| *id == layer.id)
+                .and_then(|(_, params)| params.get("stops"))
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len);
+            let input_preview_stops = preview.as_ref().and_then(|(_, params)| params.get("stops")).and_then(serde_json::Value::as_array).map(Vec::len);
+            record_test_gesture_frame(format!(
+                "pointer={pointer:?} primary_down={primary_down} modifiers={modifiers:?} properties_salt={properties_salt:?} target=document:{document:?}/layer:{} origin=GradientEditor events={stop_editor_events:?} color_request={color_requested} selection_before={selection_before:?} selection_after={selection:?} input_preview_stop_count={input_preview_stops:?} output_preview_stop_count={preview_stops:?}",
+                layer.id.0,
+            ));
+        }
     }
 
     let current_stops = displayed_stops(app, layer, &value.stops);
