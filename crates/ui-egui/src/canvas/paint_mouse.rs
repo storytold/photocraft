@@ -107,11 +107,13 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen) { false } else { current.pressure_size };
             // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
             // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
-            let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
-                BrushSettings::default().shape_dynamics
-            } else {
-                current.shape_dynamics.clone()
+            // The Healing Brush's Pen Pressure size is likewise its own (#23765).
+            let untouched_preset = match outgoing_tool {
+                Tool::Brush => current.shape_dynamics == brush_preset_dynamics(),
+                Tool::Healing => current.shape_dynamics == healing_preset_dynamics(),
+                _ => false,
             };
+            let shape_dynamics = if untouched_preset { BrushSettings::default().shape_dynamics } else { current.shape_dynamics.clone() };
             let mut b = BrushSettings {
                 smoothing: first_smoothing(),
                 mode: photocraft_color::BlendMode::Normal,
@@ -204,6 +206,13 @@ fn brush_pressure_defaults(brush: &mut BrushSettings) {
 fn brush_preset_dynamics() -> photocraft_engine::paint::ShapeDynamics {
     let mut brush = BrushSettings::default();
     brush_pressure_defaults(&mut brush);
+    brush.shape_dynamics
+}
+
+/// The Shape Dynamics the Healing Brush starts with (#23765), to tell an untouched one.
+fn healing_preset_dynamics() -> photocraft_engine::paint::ShapeDynamics {
+    let mut brush = BrushSettings::default();
+    crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
     brush.shape_dynamics
 }
 
