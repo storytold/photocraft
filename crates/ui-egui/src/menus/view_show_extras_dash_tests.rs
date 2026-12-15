@@ -88,3 +88,15 @@ fn the_menu_draws_the_dash_for_an_on_item_extras_hides() {
     assert_eq!(drawn_mark(true, true), Some(Toggled::True), "extras on, item on: a check");
     assert_ne!(drawn_mark(false, false), Some(Toggled::Mixed), "extras off, item off: no dash");
 }
+
+/// #18536: Guides, which Show Extras Options does not list, keeps its check with Extras off,
+/// while Canvas Guides, which it lists, draws the dash.
+#[test]
+fn guides_keeps_its_check_while_canvas_guides_draws_the_dash() {
+    let mut app = app_with(false, false);
+    app.set_show_guide_kinds(true, false);
+    let rows = menu_rows(&app);
+    let kind_of = |id: &str| row(&rows, id).map(|r| r.kind);
+    assert_eq!(kind_of("view.show.guides"), Some(ItemKind::Check(true)), "Guides: its check");
+    assert_eq!(kind_of("view.show.canvasGuides"), Some(ItemKind::Mixed), "Canvas Guides: the dash");
+}

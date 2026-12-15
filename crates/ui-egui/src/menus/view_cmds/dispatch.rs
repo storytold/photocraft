@@ -341,9 +341,11 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
-/// Extras being off hides it.
+/// Extras being off hides it. Guides and Pattern Preview Tile Bounds, which Show Extras Options
+/// does not list, keep their check: the reference keeps Tile Bounds' check with Extras off, and
+/// Guides is not measured.
 pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
-    id.starts_with("view.show.") && !app.ui.view.extras && checked(app, id) == Some(true)
+    id.starts_with("view.show.") && !matches!(id, "view.show.guides" | TILE_BOUNDS) && !app.ui.view.extras && checked(app, id) == Some(true)
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
