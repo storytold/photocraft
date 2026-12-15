@@ -261,16 +261,21 @@ fn planned_output(input: &BatchInput, output: &str, format: &str, suffix: &str) 
 /// [`same_destination`](super::paths::same_destination) as well. The inputs' identities are read
 /// once, and only when some output exists.
 fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str, suffix: &str) -> Result<()> {
+    use std::collections::HashMap;
     let name = |path: &str| file_name(path).to_lowercase();
-    let names: Vec<String> = inputs.iter().map(|input| name(&input.path)).collect();
-    let mut identities: Option<std::collections::HashMap<FileIdentity, Vec<usize>>> = None;
+    // The inputs by file name (any case), so each existing output looks up its namesakes only.
+    let mut by_names: HashMap<String, Vec<usize>> = HashMap::new();
+    for (j, input) in inputs.iter().enumerate() {
+        by_names.entry(name(&input.path)).or_default().push(j);
+    }
+    let mut identities: Option<HashMap<FileIdentity, Vec<usize>>> = None;
     for (i, input) in inputs.iter().enumerate() {
         let out = planned_output(input, output, format, suffix);
         if !std::path::Path::new(&out).exists() {
             continue;
         }
         let identities = identities.get_or_insert_with(|| {
-            let mut map: std::collections::HashMap<FileIdentity, Vec<usize>> = std::collections::HashMap::new();
+            let mut map: HashMap<FileIdentity, Vec<usize>> = HashMap::new();
             for (j, input) in inputs.iter().enumerate() {
                 if let Some(id) = file_identity(&input.path) {
                     map.entry(id).or_default().push(j);
@@ -281,11 +286,8 @@ fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str,
         let by_identity = file_identity(&out).and_then(|id| identities.get(&id)).and_then(|js| js.iter().copied().find(|j| *j != i));
         let out_name = name(&out);
         let by_name = || {
-            names
-                .iter()
-                .zip(inputs)
-                .enumerate()
-                .find_map(|(j, (other_name, other))| (j != i && *other_name == out_name && super::paths::same_destination(&other.path, &out)).then_some(j))
+            let namesakes = by_names.get(&out_name).map_or(&[][..], Vec::as_slice);
+            namesakes.iter().copied().find(|&j| j != i && inputs.get(j).is_some_and(|other| super::paths::same_destination(&other.path, &out)))
         };
         if let Some(other) = by_identity.or_else(by_name).and_then(|j| inputs.get(j)) {
             return Err(EngineError::Other(format!(
