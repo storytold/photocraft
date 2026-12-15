@@ -275,7 +275,8 @@ fn content(app: &crate::PhotocraftApp, id: LayerId) -> String {
     format!("{:?}", app.session.active().unwrap().doc.layer(id).unwrap().content)
 }
 
-/// A rectangle, then a line drawn after it (so the line is on top), as two shape layers.
+/// A rectangle (x 100..300, y 100..250), then a line drawn after it (so the line is on top), as
+/// two shape layers.
 fn rect_and_line(app: &mut crate::PhotocraftApp) -> (LayerId, LayerId) {
     app.run("shape.create", json!({"kind": "rect", "rect": [100, 100, 200, 150], "fill": "#3366cc"})).unwrap();
     let rect = app.session.active().unwrap().active_layer.unwrap();
@@ -339,7 +340,12 @@ fn the_flip_buttons_take_a_linked_layer_along() {
     click_button(&mut h, "Flip Horizontal");
     let rect_after = content(h.state(), rect);
     assert_ne!(rect_after, rect_before, "the linked rectangle flips too");
-    assert_eq!(rect_after, expected, "about the line's box");
+    assert_eq!(rect_after, expected, "as the flip command with the line named");
+    // The mirror axis is the line's centre, x = 500, not the box around both layers: the
+    // rectangle at x 100..300 goes to 700..900.
+    let LayerContent::Shape(sh) = &h.state().session.active().unwrap().doc.layer(rect).unwrap().content else { panic!("a shape") };
+    let (x0, _, x1, _) = sh.path.control_bounds().unwrap();
+    assert!(near(x0, 700.0, 1.0) && near(x1, 900.0, 1.0), "mirrored about the line's box: x {x0}..{x1}");
 }
 
 #[test]
