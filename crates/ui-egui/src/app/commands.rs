@@ -101,6 +101,11 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Gradient Map"));
         }
+        if id == "layer.smartObjects.embedAllLinked"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
+        }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
         {
@@ -180,6 +185,10 @@ impl PhotocraftApp {
         // An empty Type Mask ends before another command records its step, so its hidden working
         // layer doesn't stay behind (#12089).
         crate::type_tool::end_empty_mask_before(self, id, &params);
+        // A copy of a layer still being edited would keep its provisional "Layer N" name (#12047).
+        if id == "layer.duplicate" {
+            crate::type_tool::commit_before_reading(self);
+        }
         // A new layer while Free Transform is open applies the transform first, as Photoshop does
         // (#5667): History reads the transform (or Place Embedded), then New Layer. Only for a
         // command that can run; a transform refused or still being applied keeps the box open and
@@ -201,7 +210,7 @@ impl PhotocraftApp {
                 // needs its answer now, and a click in another tab wasn't meant for this one.
                 let committing_here = self.transform_preview.as_ref().is_some_and(|pv| self.session.active().is_some_and(|st| st.doc.id == pv.doc.id));
                 let click = !self.automation_input && self.session.authorize.is_none() && self.run_depth == 1;
-                if !click || !committing_here || self.after_transform_commit.is_some() {
+                if !click || !committing_here || self.after_transform_commit.is_some() || crate::discard_ui::waiting_for_transform(self) {
                     return Err(EngineError::Other(tl!("Free Transform is still being applied; try again when it has finished.").into()));
                 }
                 self.after_transform_commit = Some((id.to_string(), params));
@@ -230,6 +239,10 @@ impl PhotocraftApp {
             return r.map_err(EngineError::Other);
         }
         if let Some(r) = crate::crop_ui::intercept(self, id) {
+            return r.map_err(EngineError::Other);
+        }
+        // An open type edit takes back its own last change first (#16374).
+        if let Some(r) = crate::type_tool::edit_steps::intercept(self, id) {
             return r.map_err(EngineError::Other);
         }
         if id == "edit.undo" && actions::library::edit_undo_label(self).is_some() {
@@ -334,6 +347,8 @@ impl PhotocraftApp {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
             actions::runner::run_view(self, id, params).map_err(EngineError::Other)
+        } else if id == "tool.presets.select" {
+            crate::preset_panels::tool_presets::run_selection(self, params)
         } else {
             jobs_ui::run_typed(self, id, params)
         };
@@ -560,7 +575,11 @@ impl PhotocraftApp {
         }
     }
 
-    /// Reconciles canvas view state with open documents in the session.
+    /// Bring the shell's per-document state back in line with the engine's open documents, after
+    /// a command may have opened, closed or reordered them: tool work in progress that belongs to
+    /// another document or tool is cancelled, each view and window follows its document to its new
+    /// index (an untracked view keeps its own), and, with Open Documents as Tabs off, a document
+    /// that has just appeared gets a floating window of its own.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
@@ -610,6 +629,9 @@ impl PhotocraftApp {
         // Object Selection's analysis put aside by an Adjustment Brush hover goes with its document (#17619).
         crate::object_finder::drop_stale_kept(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        // Tracked sources identify open instances even when close/reopen preserves the document ID.
+        let documents = self.session.documents();
+        self.ui.type_size_overrides.retain(|source, _| documents.iter().any(|document| document.source() == *source));
         crate::menus::retain_transform_modes(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
@@ -631,6 +653,10 @@ impl PhotocraftApp {
             canvas::document_windows::join_active_window(self, previous, &new_docs);
         }
         if !self.session.prefs().workspace.open_documents_as_tabs {
+            // Each new document floats in a window of its own, as Photoshop opens them with
+            // Open Documents as Tabs off: floating, so it isn't a tab as well (#9728). The
+            // preference decides where a document opens; the ones already open stay where they
+            // are, and Window › Arrange › Consolidate All to Tabs docks them.
             let new_docs: Vec<DocId> = ids.iter().filter(|id| !self.view_docs.contains(id)).copied().collect();
             let ctx = self.ctx().clone();
             for id in new_docs {

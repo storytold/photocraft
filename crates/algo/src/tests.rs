@@ -28,9 +28,10 @@ fn shape_blur_admission_counts_prefix_sums_and_the_retained_kernel() {
     let threads = rayon::current_num_threads().max(1) as u64;
     let tile = auto_tile(&plain, area) as u64;
     let window = tile + 2 * reach as u64;
-    // The float windows every radius filter admits (4 channels of f32), then the f64 prefix sums.
-    let windows = (area.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (window * window + tile * tile * 3) * 16 * threads;
-    let prefix = (window + 1) * (window + 1) * 4 * 8 * threads;
+    // The source window and output tile each worker holds (4 channels of f32), then its f64
+    // prefix sums and row accumulator.
+    let windows = (area.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (window * window + tile * tile) * 16 * threads;
+    let prefix = ((window + 1) * (window + 1) + tile) * 4 * 8 * threads;
     assert_eq!(working_bytes(&plain, area, area, 4), windows + prefix);
 
     let size = (2 * shape_blur::radius(radius).ceil() as usize + 1) as i32;
@@ -53,8 +54,8 @@ fn radius_filter_admission_counts_no_more_workers_than_tiles() {
     let tiles = 6000u64.div_ceil(tile) * 4000u64.div_ceil(tile);
     let workers = (rayon::current_num_threads().max(1) as u64).min(tiles);
     let window = tile + 2 * reach as u64;
-    let windows = (area.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (window * window + tile * tile * 3) * 16 * workers;
-    let prefix = (window + 1) * (window + 1) * 4 * 8 * workers;
+    let windows = (area.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (window * window + tile * tile) * 16 * workers;
+    let prefix = ((window + 1) * (window + 1) + tile) * 4 * 8 * workers;
     assert_eq!(working_bytes(&plain, area, area, 4), windows + prefix);
     // One tile: one worker, whatever the thread count.
     let small = Rect::new(0, 0, 200, 200);
@@ -62,8 +63,140 @@ fn radius_filter_admission_counts_no_more_workers_than_tiles() {
     let Halo::Radius(r) = one.halo_for(small) else { panic!("Shape Blur has a radius halo") };
     let t = auto_tile(&one, small) as u64;
     let w = t + 2 * r as u64;
-    let single = (small.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (w * w + t * t * 3) * 16 + (w + 1) * (w + 1) * 4 * 8;
+    let single = (small.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (w * w + t * t) * 16 + ((w + 1) * (w + 1) + t) * 4 * 8;
     assert_eq!(working_bytes(&one, small, small, 4), single);
+}
+
+/// Every radius filter but Shape Blur keeps three tile-sized float buffers per worker beside its
+/// source window (output plus intermediate passes), and no Shape Blur terms (#11493).
+#[test]
+fn radius_filter_admission_counts_three_tile_buffers() {
+    let area = Rect::new(0, 0, 6000, 4000);
+    let blur = FilterParams::GaussianBlur { radius: 10.0 };
+    let Halo::Radius(reach) = blur.halo_for(area) else { panic!("Gaussian Blur has a radius halo") };
+    let tile = auto_tile(&blur, area) as u64;
+    let tiles = 6000u64.div_ceil(tile) * 4000u64.div_ceil(tile);
+    let workers = (rayon::current_num_threads().max(1) as u64).min(tiles);
+    let window = tile + 2 * reach as u64;
+    let windows = (area.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (window * window + 3 * tile * tile) * 16 * workers;
+    assert_eq!(working_bytes(&blur, area, area, 4), windows);
+}
+
+/// Issue #11493: Shape Blur radius 500 on 6000 x 4000 peaked at 5.37 GB on a 32-thread machine
+/// (24 workers, one per tile). Each worker holds its f32 source window, its f32 output tile and
+/// its f64 prefix sums (plus one f64 row): the admission counts exactly that, so the estimate
+/// stays above the measured peak and fits the default 8 GiB ceiling, while a run that really
+/// needs more than the ceiling is still refused.
+#[test]
+fn shape_blur_admission_counts_what_each_worker_holds() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(32).build().expect("thread pool");
+    let area = Rect::new(0, 0, 6000, 4000);
+    let plain = FilterParams::ShapeBlur { radius: 500.0, shape: BlurShape::Heart };
+    let Halo::Radius(reach) = plain.halo_for(area) else { panic!("Shape Blur has a radius halo") };
+    let tile = auto_tile(&plain, area) as u64;
+    assert_eq!(tile, 1024);
+    let window = tile + 2 * reach as u64;
+    let source = window * window * 4 * 4;
+    let output = tile * tile * 4 * 4;
+    let prefix = (window + 1) * (window + 1) * 4 * 8;
+    let row = tile * 4 * 8;
+    let per_worker = source + output + prefix + row;
+    let results = (RESULT_BUDGET as u64) * 3;
+    let estimate = pool.install(|| working_bytes(&plain, area, area, 4));
+    assert_eq!(estimate, results + per_worker * 24);
+    assert!(estimate >= 5_370_000_000, "{estimate}");
+    // Room under 8 GiB for the process itself (document, undo, the noise pass before it).
+    assert!(estimate < 7 << 30, "{estimate}");
+    // 20000 x 20000 at radius 1000 keeps 32 workers on 2048 px tiles busy: far over the ceiling.
+    let big = Rect::new(0, 0, 20_000, 20_000);
+    let wide = FilterParams::ShapeBlur { radius: 1000.0, shape: BlurShape::Circle };
+    assert!(pool.install(|| working_bytes(&wide, big, big, 4)) > 8 << 30);
+}
+
+/// Issue #11493 on a many-core host: the engine admits the halo-inflated output area (7002 x 5002
+/// for radius 500 on 6000 x 4000, 35 tiles), but the run clips it to the canvas first and only
+/// processes 24 tiles. With 64 threads the admission must count those 24 workers, so the
+/// repro's estimate fits the default 8 GiB ceiling with the CLI's ~416 MB resident set taken off,
+/// whatever the CI host's core count. Runs that really are too big are still refused.
+#[test]
+fn shape_blur_admission_counts_the_tiles_the_run_processes() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(64).build().expect("thread pool");
+    let canvas = Rect::new(0, 0, 6000, 4000);
+    let plain = FilterParams::ShapeBlur { radius: 500.0, shape: BlurShape::Heart };
+    let area = output_area(&plain, canvas, canvas, None);
+    assert_eq!((area.width(), area.height()), (7002, 5002));
+    let Halo::Radius(reach) = plain.halo_for(canvas) else { panic!("Shape Blur has a radius halo") };
+    let tile = auto_tile(&plain, canvas) as u64;
+    let window = tile + 2 * reach as u64;
+    let per_worker = (window * window + tile * tile) * 16 + ((window + 1) * (window + 1) + tile) * 4 * 8;
+    let results = (RESULT_BUDGET as u64) * 3;
+    let estimate = pool.install(|| working_bytes_in(&plain, area, canvas, 4, canvas));
+    assert_eq!(estimate, results + per_worker * 24);
+    assert!(estimate < (8u64 << 30) - 416_000_000, "{estimate}");
+    // Unclipped, the same run would be charged 35 workers and refused.
+    assert_eq!(pool.install(|| working_bytes(&plain, area, canvas, 4)), results + per_worker * 35);
+    // Radius 1000 at 8 channels is still far over a 1 GiB policy.
+    let wide = FilterParams::ShapeBlur { radius: 1000.0, shape: BlurShape::Circle };
+    let wide_area = output_area(&wide, canvas, canvas, None);
+    assert!(pool.install(|| working_bytes_in(&wide, wide_area, canvas, 8, canvas)) > 1 << 30);
+}
+
+/// The clipped admission is exactly the admission of the area the run processes, for radius and
+/// whole-bounds filters alike: nothing when the area misses the extent, the area itself when the
+/// extent holds it, and the overlap otherwise.
+#[test]
+fn clipped_admission_counts_the_area_inside_the_extent() {
+    let canvas = Rect::new(0, 0, 3000, 2000);
+    let size = (2 * shape_blur::radius(60.0).ceil() as usize + 1) as i32;
+    let mask = Image { rect: Rect::new(0, 0, size, size), ch: 1, data: vec![1.0; (size * size) as usize] };
+    let bounds_filter = FilterParams::PolarCoordinates { mode: PolarMode::RectangularToPolar };
+    assert_eq!(bounds_filter.halo_for(canvas), Halo::Bounds);
+    let filters = [
+        FilterParams::GaussianBlur { radius: 40.0 },
+        FilterParams::ShapeBlur { radius: 60.0, shape: BlurShape::Circle },
+        FilterParams::CustomShapeBlur { radius: 60.0, kernel: Some(std::sync::Arc::new(mask)) },
+        bounds_filter,
+    ];
+    let inside = Rect::new(500, 400, 1500, 1200);
+    let straddling = Rect::new(-200, -100, 1000, 900);
+    let overlap = Rect::new(0, 0, 1000, 900);
+    for p in &filters {
+        // Disjoint or empty: the run processes nothing, so admits nothing.
+        assert_eq!(working_bytes_in(p, Rect::new(4000, 0, 4500, 500), canvas, 4, canvas), 0, "{p:?}");
+        assert_eq!(working_bytes_in(p, Rect::EMPTY, canvas, 4, canvas), 0, "{p:?}");
+        assert_eq!(working_bytes_in(p, inside, canvas, 4, Rect::EMPTY), 0, "{p:?}");
+        // Inside the extent, or an extent larger than the area: unchanged.
+        assert_eq!(working_bytes_in(p, inside, canvas, 4, canvas), working_bytes(p, inside, canvas, 4), "{p:?}");
+        assert_eq!(working_bytes_in(p, canvas, canvas, 4, canvas.inflate(5000)), working_bytes(p, canvas, canvas, 4), "{p:?}");
+        // Straddling: the overlap.
+        assert_eq!(working_bytes_in(p, straddling, canvas, 4, canvas), working_bytes(p, overlap, canvas, 4), "{p:?}");
+        assert!(working_bytes_in(p, straddling, canvas, 4, canvas) > 0, "{p:?}");
+    }
+}
+
+/// A custom shape holds the same single output tile as a built-in one through the clipped path
+/// (plus its kernel), and the row accumulator is one tile row of f64 at the largest tile
+/// [`auto_tile`] makes (2048 px; `shape_blur::Prepared::checked_run` allocates `tile × channels`).
+#[test]
+fn custom_shape_blur_admission_counts_one_tile_buffer_at_the_largest_tile() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().expect("thread pool");
+    let canvas = Rect::new(0, 0, 9000, 9000);
+    let radius = 1000.0f32;
+    let plain = FilterParams::ShapeBlur { radius, shape: BlurShape::Circle };
+    let tile = auto_tile(&plain, canvas) as u64;
+    assert_eq!(tile, 2048);
+    let Halo::Radius(reach) = plain.halo_for(canvas) else { panic!("Shape Blur has a radius halo") };
+    let window = tile + 2 * reach as u64;
+    let per_worker = (window * window + tile * tile) * 16 + ((window + 1) * (window + 1) + tile) * 4 * 8;
+    let results = (RESULT_BUDGET as u64) * 3;
+    let area = output_area(&plain, canvas, canvas, None);
+    assert_eq!(pool.install(|| working_bytes_in(&plain, area, canvas, 4, canvas)), results + per_worker * 4);
+
+    let size = (2 * shape_blur::radius(radius).ceil() as usize + 1) as i32;
+    let mask = Image { rect: Rect::new(0, 0, size, size), ch: 1, data: vec![1.0; (size * size) as usize] };
+    let custom = FilterParams::CustomShapeBlur { radius, kernel: Some(std::sync::Arc::new(mask)) };
+    let kernel = (size * size) as u64 * 4 + shape_blur::max_spans(size as usize) as u64 * 20;
+    assert_eq!(pool.install(|| working_bytes_in(&custom, area, canvas, 4, canvas)), results + per_worker * 4 + kernel);
 }
 
 fn fmt(s: SampleType) -> PixelFormat {
@@ -295,6 +428,62 @@ fn high_pass_of_flat_is_mid_gray() {
 
 /// Both noise distributions preserve alpha and share a seeded value across color channels.
 #[test]
+fn wide_high_pass_stays_close_to_the_gaussian_residual_at_an_edge() {
+    let area = Rect::new(-128, 0, 128, 1);
+    let mut src = flat(SampleType::F32, area, [0.25, 0.25, 0.25, 1.0]);
+    src.fill_rect(Rect::new(0, 0, 128, 1), &[0.75, 0.75, 0.75, 1.0]);
+    let radius = 64.0;
+    let high = apply_in(&src, &FilterParams::HighPass { radius }, area, area, None, area);
+    // A vertical step repeated at the layer edges reduces exact Gaussian convolution to one axis.
+    let k = blur::gaussian_kernel(radius);
+    for x in area.x0..area.x1 {
+        let blurred: f32 = k.iter().enumerate().map(|(i, w)| w * if x + i as i32 >= (k.len() / 2) as i32 { 0.75 } else { 0.25 }).sum();
+        assert!((high.pixel(x, 0)[0] - (0.5 + src.pixel(x, 0)[0] - blurred)).abs() < 0.01, "x={x}");
+    }
+}
+
+#[test]
+fn wide_high_pass_discards_the_last_band_on_cancel() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let src = flat(SampleType::F32, R, [0.9, 0.1, 0.4, 1.0]);
+    let cancelled = AtomicBool::new(false);
+    let cancel = || cancelled.load(Ordering::Relaxed);
+    // This small image fits in one band. Cancel when its writeback reports progress.
+    let progress = |fraction| {
+        if fraction > 0.0 && fraction < 1.0 {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    };
+    let ctl = photocraft_raster::Interrupt::new(&cancel, &progress);
+    assert!(apply_tiled_with(&src, &FilterParams::HighPass { radius: 64.0 }, R, R, None, 64, Some(R), &ctl).is_none());
+}
+
+#[test]
+fn maximum_high_pass_radius_preserves_alpha_and_mixes_the_residual() {
+    let area = Rect::new(7, 9, 10, 10);
+    let params = FilterParams::HighPass { radius: 1000.0 };
+    // Even this three-pixel layer used to request over a GiB before running the filter.
+    assert!(working_bytes(&params, area, area, 4) < 256 << 20);
+    let mut src = Surface::new(PixelFormat::RGBA32F);
+    src.write_region(area, &[0.2, 0.4, 0.6, 0.5, 0.8, 0.6, 0.4, 1.0, 0.9, 0.8, 0.7, 0.0]);
+    let half = Surface::with_default(PixelFormat::new(photocraft_color::ColorMode::Grayscale, SampleType::F32, false), &[0.5]);
+    let low = apply_in(&src, &FilterParams::GaussianBlur { radius: 1000.0 }, area, area, None, area);
+    let high = apply_in(&src, &params, area, area, Some(&half), area);
+    for x in area.x0..area.x1 {
+        let (o, b, h) = (src.pixel(x, 9), low.pixel(x, 9), high.pixel(x, 9));
+        assert_eq!(h[3], o[3]);
+        if o[3] == 0.0 {
+            assert_eq!(h, o);
+            continue;
+        }
+        for c in 0..3 {
+            assert!((h[c] - (o[c] + 0.5 + o[c] - b[c]) * 0.5).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
 fn noise_is_deterministic_monochrome_and_centred() {
     for distribution in [Distribution::Uniform, Distribution::Gaussian] {
         let s = flat(SampleType::F32, R, [0.5, 0.5, 0.5, 1.0]);
@@ -396,23 +585,34 @@ fn maximum_roundness_grows_a_point_into_a_disc() {
         for radius in [1.0f32, 2.0, 3.5, 6.0] {
             let round = run(&s, &FilterParams::Maximum { radius, preserve: Preserve::Roundness });
             let square = run(&s, &FilterParams::Maximum { radius, preserve: Preserve::Squareness });
-            let rs = radius.round() as i32;
+            let (rs, ri) = (radius.round() as i32, radius.floor() as i32);
             for y in R.y0..R.y1 {
                 for x in R.x0..R.x1 {
                     let (dx, dy) = (x - 20, y - 15);
-                    let in_disc = (dx * dx + dy * dy) as f32 <= radius * radius;
+                    let in_disc = dx * dx + dy * dy <= ri * ri + ri;
                     assert_eq!(round.pixel(x, y)[0] > 0.5, in_disc, "{depth:?} r {radius} at {dx},{dy}");
                     assert_eq!(square.pixel(x, y)[0] > 0.5, dx.abs() <= rs && dy.abs() <= rs, "{depth:?} r {radius} at {dx},{dy}");
                 }
             }
         }
     }
-    // Radius 1: the four neighbours, not the diagonals (a 3×3 square would take them).
-    let mut s = flat(SampleType::U8, R, [0.0, 0.0, 0.0, 1.0]);
-    s.write_pixel(20, 15, &[1.0, 1.0, 1.0, 1.0]);
-    let r1 = run(&s, &FilterParams::Maximum { radius: 1.0, preserve: Preserve::Roundness });
-    assert_eq!(r1.pixel(21, 15)[0], 1.0);
-    assert_eq!(r1.pixel(21, 16)[0], 0.0);
+}
+
+/// The reference application's Roundness disc has radius `r + 0.5` (#15156): Minimum on one black
+/// pixel, measured half-width per row `dy = 0, 1, …`, nothing beyond row `r`.
+#[test]
+fn minimum_roundness_disc_rows_match_reference() {
+    let mut s = flat(SampleType::U8, R, [1.0, 1.0, 1.0, 1.0]);
+    s.write_pixel(20, 15, &[0.0, 0.0, 0.0, 1.0]);
+    for (radius, rows) in [(1.0f32, &[1, 1][..]), (2.0, &[2, 2, 1]), (3.0, &[3, 3, 2, 1]), (5.0, &[5, 5, 5, 4, 3, 2]), (5.9, &[5, 5, 5, 4, 3, 2])] {
+        let got = run(&s, &FilterParams::Minimum { radius, preserve: Preserve::Roundness });
+        let half_width = |dy: i32| (0..20).take_while(|dx| got.pixel(20 + dx, 15 + dy)[0] < 0.5).last();
+        for dy in 0..=rows.len() as i32 {
+            let want = rows.get(dy as usize).copied();
+            assert_eq!(half_width(dy), want, "r {radius} row {dy}");
+            assert_eq!(half_width(-dy), want, "r {radius} row -{dy}");
+        }
+    }
 }
 
 #[test]
@@ -436,7 +636,7 @@ fn minimum_maximum_roundness_match_brute_force() {
                         let mut want = if max { f32::MIN } else { f32::MAX };
                         for dy in -ri..=ri {
                             for dx in -ri..=ri {
-                                if (dx * dx + dy * dy) as f32 <= radius * radius
+                                if dx * dx + dy * dy <= ri * ri + ri
                                     && let Some(v) = at(x + dx, y + dy, c)
                                 {
                                     want = if max { want.max(v) } else { want.min(v) };
