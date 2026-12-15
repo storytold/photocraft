@@ -12,7 +12,7 @@ pub use photocraft_geom::Interpolation as Interp;
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
-use crate::resample::{CropKeys, Resample, resize_surface};
+use crate::resample::{CropKeys, Resample, prefilter_transform};
 
 /// 3×3 projective matrix, row-major: `[x', y', w'] = H · [x, y, 1]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -547,6 +547,39 @@ impl CropBilinearPlan {
     }
 }
 
+/// How much of a destination pixel centred at `p` the source edges cover, per axis, from the
+/// fractional geometric edges `[left, top, right, bottom]` of the (prefiltered) source; `foot` is
+/// the pixel's extent in source pixels and `max` bounds each axis's overlap. Fully covered when
+/// `measured` is false.
+fn edge_coverage(p: [f64; 2], edges: [f64; 4], foot: [f64; 2], max: [f64; 2], measured: bool) -> f64 {
+    let [left, top, right, bottom] = edges;
+    let cu = ((p[0] - left).min(right - p[0]) / foot[0] + 0.5).clamp(0.0, max[0]);
+    let cv = ((p[1] - top).min(bottom - p[1]) / foot[1] + 0.5).clamp(0.0, max[1]);
+    if measured { cu * cv } else { 1.0 }
+}
+
+/// The most of a destination pixel `foot` source pixels wide a source `span` wide can cover: all
+/// of it, unless the source was prefiltered down to less than a pixel.
+fn max_overlap(span: f64, foot: f64, prefiltered: bool) -> f64 {
+    if prefiltered { (span / foot).min(1.0) } else { 1.0 }
+}
+
+/// A sample position moved within `[u0, v0, u1, v1]` when `repeat` is set.
+fn repeat_edge(p: [f64; 2], frame: [f64; 4], repeat: bool) -> (f64, f64) {
+    if repeat { (p[0].clamp(frame[0], frame[2]), p[1].clamp(frame[1], frame[3])) } else { (p[0], p[1]) }
+}
+
+/// Counts `samples` against the per-tile bound that keeps hostile near-horizon footprints from
+/// iterating source pixels without limit. The bound is independent of the source rectangle's size
+/// or sparsity.
+fn add_crop_samples(total: &mut usize, samples: usize) -> Result<(), photocraft_raster::AllocationError> {
+    *total = total.checked_add(samples).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+    if *total > 1 << 26 {
+        return Err(photocraft_raster::AllocationError::SizeOverflow);
+    }
+    Ok(())
+}
+
 fn crop_bilinear_plan(inv: &Homography, x: i32, y: i32, src: Rect) -> Result<Option<CropBilinearPlan>, photocraft_raster::AllocationError> {
     let (x, y) = (f64::from(x), f64::from(y));
     let corners = [(x, y), (x + 1.0, y), (x + 1.0, y + 1.0), (x, y + 1.0)];
@@ -784,6 +817,9 @@ fn warp(
     }
     let mut h = *h;
     let mut src_rect = src_rect;
+    let corners = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
+        .map(|(x, y)| h.apply(x as f64, y as f64));
+    let mut edges = [src_rect.x0, src_rect.y0, src_rect.x1, src_rect.y1].map(f64::from);
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
     // that matters is the one at the source point landing in the clip's centre.
     let (cx, cy) = match clip.and_then(|c| Some((c, h.inverse()?))) {
@@ -797,23 +833,23 @@ fn warp(
     // 4×4 kernel at 50 % aliased (Photoshop 27.11 Free Transform, 50 % of an impulse image).
     // Free Transform's Bilinear samples directly (exact at 50 % without a prefilter).
     // Perspective Crop's Bilinear reduction is averaged per output pixel below.
-    if crop_keys.is_none() && interp == Interp::Bicubic && scale < 0.999 && scale > 0.0 {
+    let prefiltered = crop_keys.is_none() && interp == Interp::Bicubic && scale < 0.999 && scale > 0.0;
+    if prefiltered {
         let f = scale.max(1.0 / 64.0);
         // With the document's canvas, the pre-reduction repeats its edge instead of mixing in the
         // default pixel, so a quad that touches the canvas keeps its edge colour and opacity (#18072);
-        // without one (a layer on its own) the outside stays transparent as before.
+        // without one (a layer on its own) the source rectangle's edge samples repeat, and the
+        // transparency outside the quad belongs to the final coverage calculation.
         reduced = match canvas {
             Some(c) => crate::resample::resize_surface_in_canvas(src, f, f, Resample::Bicubic, c),
-            None => resize_surface(src, f, f, Resample::Bicubic),
+            None => prefilter_transform(src, f, src_rect, ctl),
         };
         src = &reduced;
         h = h.mul(&Homography([1.0 / f, 0.0, 0.0, 0.0, 1.0 / f, 0.0, 0.0, 0.0, 1.0]));
         src_rect = crate::resample::scaled_rect(src_rect, f, f);
+        edges = edges.map(|edge| edge * f);
     }
     let Some(inv) = h.inverse() else { return Ok(out) };
-    // Destination bounds: the warped corners (plus a pixel for filter support).
-    let corners = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
-        .map(|(x, y)| h.apply(x as f64, y as f64));
     // A sampled pixel's inverse w is 1 / (forward w at its source point). While the forward w keeps one sign over the source
     // (plus the margin the sampler reads), every sampled pixel lies at least `w_lo` from the inverse horizon, so clipping a tile
     // there keeps its footprint exact and bounded even when a steep Distort brings that horizon into the tile (#2271).
@@ -867,7 +903,8 @@ fn warp(
     let finished = std::sync::atomic::AtomicUsize::new(0);
     let total = tiles.len().max(1);
     let keys_rect = canvas.map_or(src_rect, |c| c.union(&src_rect));
-    let edge = if crop_keys.is_some() { keys_rect } else { src_rect };
+    // Coverage is measured against the geometric edges of the source (the canvas-aware extent for Keys).
+    let [left, top, right, bottom] = if crop_keys.is_some() { [keys_rect.x0, keys_rect.y0, keys_rect.x1, keys_rect.y1].map(f64::from) } else { edges };
     let work = |t: &Rect| -> Result<Option<(Rect, Vec<f32>)>, photocraft_raster::AllocationError> {
         if ctl.cancelled() {
             return Ok(None);
@@ -956,6 +993,10 @@ fn warp(
         let extent = |e: f64| if e.is_finite() && e > 1e-12 { e } else { 1.0 };
         let foot_u = extent((dx.0 - o.0).abs() + (dy.0 - o.0).abs());
         let foot_v = extent((dx.1 - o.1).abs() + (dy.1 - o.1).abs());
+        // When the reduced object is narrower than a pixel, its whole span bounds the overlap.
+        let (max_u, max_v) = (max_overlap(right - left, foot_u, prefiltered), max_overlap(bottom - top, foot_v, prefiltered));
+        let (u0, v0) = (f64::from(src_rect.x0) - 1.0, f64::from(src_rect.y0) - 1.0);
+        let (u1, v1) = (f64::from(src_rect.x1), f64::from(src_rect.y1));
         let w = t.width() as usize;
         let len = w.checked_mul(t.height() as usize).and_then(|v| v.checked_mul(n)).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
         let bytes = len.checked_mul(std::mem::size_of::<f32>()).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
@@ -971,24 +1012,34 @@ fn warp(
                 if front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0) {
                     continue;
                 }
-                let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
-                let (u, v) = (u - 0.5, v - 0.5);
+                let (uc, vc) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
+                if !uc.is_finite() || !vc.is_finite() {
+                    continue;
+                }
+                let (u, v) = (uc - 0.5, vc - 0.5);
+                let outside = u < u0 || v < v0 || u > u1 || v > v1;
                 let crop = if crop_bilinear { crop_bilinear_plan(&inv, x, y, src_rect)? } else { None };
                 let overlaps = match crop_keys {
                     Some(keys) => crop_keys_overlap(keys, [u, v], [sx, sy], src_rect),
-                    None => !(u < src_rect.x0 as f64 - 1.0 || v < src_rect.y0 as f64 - 1.0 || u > src_rect.x1 as f64 || v > src_rect.y1 as f64),
+                    None => !outside || prefiltered,
                 };
                 if crop.is_none() && !overlaps {
                     continue;
                 }
                 if let Some(plan) = crop {
-                    // Bound hostile near-horizon footprints before any source-pixel iteration. The bound
-                    // is per destination tile, independent of the source rectangle's size or sparsity.
-                    crop_samples = crop_samples.checked_add(plan.samples).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
-                    if crop_samples > 1 << 26 {
-                        return Err(photocraft_raster::AllocationError::SizeOverflow);
-                    }
+                    add_crop_samples(&mut crop_samples, plan.samples)?;
                 }
+                // Planned crop reductions already include coverage in their intersection weights.
+                // Canvas-aware Keys weights include interior transparency, so their coverage uses
+                // only the outer edge. Other direct samplers retain their content-edge coverage.
+                let opacity =
+                    edge_coverage([uc, vc], [left, top, right, bottom], [foot_u, foot_v], [max_u, max_v], interp != Interp::Nearest && crop.is_none());
+                if opacity <= 0.0 {
+                    continue;
+                }
+                // A subpixel placement can cover part of a pixel whose centre is far past the frame.
+                // Repeat the source edge within the covered part.
+                let (u, v) = repeat_edge([u, v], [u0, v0, u1, v1], outside && prefiltered);
                 acc[..n].fill(0.0);
                 match interp {
                     Interp::Nearest => {
@@ -1022,25 +1073,15 @@ fn warp(
                                 for (i, wxi) in wx.iter().enumerate() {
                                     let k = wxi * wyj;
                                     for (c, s) in acc.iter_mut().enumerate().take(n) {
-                                        *s += clamped(ix - 1 + i as i32, iy - 1 + j as i32, c) * k;
+                                        *s += clamped(ix.saturating_add(i as i32 - 1), iy.saturating_add(j as i32 - 1), c) * k;
                                     }
                                 }
                             }
                         }
                     }
                 }
-                if interp != Interp::Nearest && crop.is_none() {
-                    // Planned crop reductions already include coverage in their intersection weights.
-                    // Canvas-aware Keys weights include interior transparency, so their coverage uses
-                    // only the outer edge. Other direct samplers retain their content-edge coverage.
-                    let (uc, vc) = (u + 0.5, v + 0.5);
-                    let cu = ((uc - edge.x0 as f64).min(edge.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0);
-                    let cv = ((vc - edge.y0 as f64).min(edge.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0);
-                    for s in acc.iter_mut().take(n) {
-                        *s *= cu * cv;
-                    }
-                }
-                let al = acc[a].clamp(0.0, 1.0);
+                // Bicubic ringing can overshoot opaque, but cannot increase geometric coverage.
+                let al = acc[a].clamp(0.0, 1.0) * opacity;
                 if al <= 0.0 {
                     continue;
                 }
