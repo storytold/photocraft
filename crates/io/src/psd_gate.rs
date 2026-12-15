@@ -99,7 +99,11 @@ pub(crate) fn is_holding_admission() -> bool {
 /// thread, so that it shares that attempt's allowance and skips its own memory check.
 ///
 /// A thread admitted alongside the holder is not one: it decodes one import, and any other
-/// import it picks up from the pool meanwhile is independent of it.
+/// import it picks up from the pool meanwhile is independent of it. The thread cannot tell such
+/// an import from one that a cancel or progress callback of its own import starts, so that one
+/// is independent too: it runs its own memory checks instead of spending the first import's
+/// allowance. Treating both as nested would refuse independent imports for a budget that is not
+/// theirs.
 pub(crate) fn in_enclosing_attempt() -> bool {
     is_holding_admission() && !ALONGSIDE.with(|a| a.get())
 }
