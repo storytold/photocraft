@@ -6,6 +6,7 @@
 
 use craft::imaging::ui::warp::WarpGridChoice;
 use craft::ui::dialog::{DialogId, HostedAlert, StackDialog};
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -58,8 +59,7 @@ fn pick_custom(h: &mut H) -> DialogId {
 }
 
 fn field(h: &H, id: DialogId, key: &str) -> Option<f64> {
-    let open = h.state().framework.dialogs.open_dialogs();
-    open.into_iter().find(|d| d.id == id)?.fields?.get(key)?.as_f64()
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id)?.fields().number(key)
 }
 
 fn set(h: &mut H, id: DialogId, key: &str, value: Value) {
@@ -133,7 +133,7 @@ fn cancel_changes_nothing() {
 
 #[test]
 fn a_value_past_the_range_takes_the_closest_end_with_the_alert() {
-    for (label, key, typed, kept) in [("Columns", "columns", "0", 1.0), ("Rows", "rows", "99", 50.0)] {
+    for (label, key, typed, kept, built) in [("Columns", "columns", "0", 1.0, (1, 3)), ("Rows", "rows", "99", 50.0, (3, 50))] {
         let mut h = warping();
         let id = pick_custom(&mut h);
         type_in(&mut h, label, typed);
@@ -142,5 +142,12 @@ fn a_value_past_the_range_takes_the_closest_end_with_the_alert() {
         assert!(alert.accesskit_node().label().is_some_and(|l| l.contains("Custom Grid Size")), "{label} {typed}: the alert carries the dialog's name");
         assert_eq!(field(&h, id, key), Some(kept), "{label} {typed} takes the closest end");
         assert_eq!(grid(&h), (1, 1), "{label} {typed}: the warp waits for OK");
+        alert.get_by_label("OK").click();
+        h.run_steps(4);
+        assert!(alerts(&h).is_empty(), "{label} {typed}: OK closes the alert");
+        let ctx = h.ctx.clone();
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(4);
+        assert_eq!(grid(&h), built, "{label} {typed}: OK builds the grid with the inserted value");
     }
 }
