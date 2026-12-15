@@ -466,10 +466,6 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
             }
-            // This dialog mirrors the native Name field's UTF-16 budget; scripted commands remain unlimited (#18231).
-            if command == "edit.defineBrushPreset" && p.key == "name" {
-                p = p.max_utf16_units(240);
-            }
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -1116,6 +1112,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     Ok(id)
 }
 
+/// The Define Brush Preset Name field's length limit, in UTF-16 code units (#18231).
+const BRUSH_NAME_MAX_UTF16_UNITS: usize = 240;
+
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
 /// at once (#14278), as Define Pattern's does.
 fn brush_name_row(fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
@@ -1126,8 +1125,14 @@ fn brush_name_row(fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
         craft::ui::layout_components::Row::new()
             .show(ui, |ui, _| {
                 craft::ui::form::Field::new(tl!("Name:")).show(ui, |ui, _| {
-                    let shown =
-                        craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone())).width_chars(24).default_stop().select_on_focus().show(ui);
+                    // The field takes at most 240 UTF-16 units, as the reference application's does; the command
+                    // itself stays unlimited for scripts (#18231).
+                    let shown = craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone()))
+                        .width_chars(24)
+                        .max_utf16_units(BRUSH_NAME_MAX_UTF16_UNITS)
+                        .default_stop()
+                        .select_on_focus()
+                        .show(ui);
                     if let Some(value) = shown.value() {
                         fields.set("name", FieldValue::Text(value.clone()));
                     }

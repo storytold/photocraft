@@ -28,7 +28,7 @@ fn typing_and_paste_keep_the_first_240_utf16_units_and_ok_stores_exactly_them() 
             PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
             let id = super::open(h.state_mut(), "edit.defineBrushPreset").unwrap();
             h.run_steps(3);
-            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").click();
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name:").click();
             h.run_steps(2);
             h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
             h.run_steps(2);
@@ -61,7 +61,7 @@ fn one_remaining_unit_cannot_accept_half_a_surrogate_pair() {
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     let id = super::open(h.state_mut(), "edit.defineBrushPreset").unwrap();
     h.run_steps(3);
-    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").click();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name:").click();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_steps(2);
