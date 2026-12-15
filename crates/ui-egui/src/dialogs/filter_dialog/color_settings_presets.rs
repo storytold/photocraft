@@ -114,8 +114,9 @@ pub(crate) fn text_gamma_rows(list: &mut Vec<Param>) {
     list.splice(at..=at, [on, field]);
 }
 
-/// Where the gamma field leaves its range alert for [`reconcile`], which can open it.
-fn gamma_alert_id() -> egui::Id {
+/// Where the gamma field (and Desaturate Monitor Colors By's, #14244) leaves its range alert for [`reconcile`],
+/// which can open it.
+pub(crate) fn gamma_alert_id() -> egui::Id {
     egui::Id::unique("pc-color-settings-gamma-alert")
 }
 
