@@ -3,7 +3,8 @@ use super::{
     AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ControlColor, ExportLocation,
     ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor,
     PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen,
-    RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
+    RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value,
+    WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -148,6 +149,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "cursors.other" => OtherCursor::NAMES,
         "tools.rightClickWithPaintingTools" => RightClickPaint::NAMES,
         "tools.tabletInput" => TabletInput::NAMES,
+        "tools.showTransformationValues" => TransformationValues::NAMES,
         "transparencyAndGamut.gridSize" => CheckerSize::NAMES,
         "transparencyAndGamut.gridColors" => CheckerColors::NAMES,
         "unitsAndRulers.rulers" | "guidesGridAndSlices.gridUnit" => Unit::NAMES,
@@ -333,6 +335,9 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
             .and_then(RawColorSpace::parse)
             .map(|_| ())
             .ok_or_else(|| format!("`{path}` must be a built-in space ({}) or installed:<profile path>", RawColorSpace::NAMES.join("|")));
+    }
+    if path == "tools.showTransformationValues" && v.is_boolean() {
+        return Ok(()); // The on/off of clients written before the corners: on reads as Top Right, off as Never.
     }
     if let Some(c) = choices(path) {
         let s = v.as_str().ok_or_else(|| format!("`{path}` must be one of {}", c.join("|")))?;

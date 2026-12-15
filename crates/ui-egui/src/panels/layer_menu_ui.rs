@@ -254,12 +254,23 @@ fn mask_all_objects(v: &mut Vec<Entry>, offered: bool) {
     }
 }
 
+/// Whether a layer menu lists AI Blend into Scene (#19634) for `l`: the reference's panel and row menus list its
+/// Harmonize for one pixel layer or smart object, not for type, shape, adjustment or group layers or several layers.
+pub(crate) fn offers_blend_into_scene(l: &Layer, multi: bool) -> bool {
+    !multi && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_))
+}
+
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
 pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     // #18483: single rows (except frames, artboards and video) gain New Layer/Group, Collapse All
     // Groups, New Artboard, Lock/Hide and (on some kinds) Mask All Objects.
     let common = !multi && !keeps_today_common_menu(l);
     let mut v: Vec<Entry> = vec![Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions"))];
+    // Right after Blending Options…, as the reference application's Harmonize (#19634): offered on a single pixel
+    // layer or smart object only; type, shape and adjustment rows and a selection of several layers leave it out.
+    if offers_blend_into_scene(l, multi) {
+        v.push(Some((tl!("AI Blend into Scene"), photocraft_engine::layer_menu_cmds::blend_into_scene::ID)));
+    }
     v.push(None);
     if common {
         v.push(Some((tl!("New Layer…"), "layer.new.layer")));
