@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-10 · **Change:** minor (G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-10 · **Change:** minor (G4: stable Control rows and inactive Fade fields, #3825 partial; G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -268,6 +268,9 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   layer-kind reasons. Evidence in `input/shortcut_dispatch/tests.rs::content_aware_scale_*`.
 
 ### G4. Brush feel
+- **Progress (2026-10-13, #3825 partial):** dynamic Control rows are right-aligned and keep
+  a blank, disabled Fade field for other controllers; switching back to Fade restores the
+  saved count. Other layout, tablet-warning and brush-feel gaps remain open.
 - **Progress (2026-10-24, stale entries corrected):** an image file can be imported as a brush
   tip (TOOL-213-12, #3279), and each brush dynamic has its own pressure curve (TOOL-213-11,
   #3294). The other brush-feel gaps remain open.
@@ -555,6 +558,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-10-23 | minor | Average preserves transparency; synthetic Photoshop 26.6.1 RGB8 observations and 8/16/32-bit engine regressions in [average-filter.md](average-filter.md). Broader colour-model and feathering parity remains unmeasured; percentages and corpus floors unchanged. |
 | 2026-10-22 | minor | G17: Help › Check for Updates and an opt-out check once per launch (#5485), DIST-220-1 partial; estimate unchanged |
 | 2026-10-19 | minor | G5: Free Transform of several selected layers (#6501): one box moves them all; no estimate changed |
+| 2026-10-13 | minor | G4: stable dynamic Control rows and inactive Fade fields (#3825, partial); no readiness percentage or estimate changed |
 | 2026-10-22 | minor | G1: 32-bit Hue/Saturation unclipped with Photoshop's saturation factor, bright colours keep their hue, Colorize's saturation scaled by 1 − \|Lightness\|; photoshop rgb32 hue-saturation and hue-saturation-colorize pass; Photoshop-oracle floor 188 → 190 of 258 (#5781) |
 | 2026-10-21 | minor | G9: adjustment clipping remains visible in compact Properties (#5231); no readiness percentage or estimate changed |
 | 2026-10-21 | minor | #8304: compound layer properties export as separate Set events, rename last; independent Photoshop replay pending; percentages and estimates unchanged |
