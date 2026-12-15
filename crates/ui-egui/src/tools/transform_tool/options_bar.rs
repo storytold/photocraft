@@ -225,15 +225,16 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
     (text(dw), text(dh))
 }
 
-/// The Warp menu's styles in Photoshop's order: None, Custom and the presets, then Cylinder
-/// (#4112). Over type, None and Cylinder are not offered and Custom is listed greyed (#3004: Warp
+/// The Warp menu's styles in Photoshop's order: Custom and the presets, then Cylinder (#4112).
+/// The list has no None (#12500: the reference starts it at Custom; a None warp reads as Custom,
+/// [`warp_values`]). Over type, Cylinder is not offered and Custom is listed greyed (#3004: Warp
 /// Text has neither Custom nor Cylinder; #12499: the reference lists Custom greyed and no None),
 /// and a cylinder has no splits or grid (its handles are its own).
 pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
     let entry = |s: WarpStyle| WarpStyleEntry::new(s.id(), s.label()).preset(s.is_preset());
     WarpStyle::all()
+        .filter(|s| *s != WarpStyle::None)
         .map(|s| match s {
-            WarpStyle::None => entry(s).over_type(false),
             WarpStyle::Custom => entry(s).greyed_over_type(true),
             _ => entry(s),
         })
@@ -241,9 +242,11 @@ pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
         .collect()
 }
 
-/// What the warp group shows for the session's warp.
+/// What the warp group shows for the session's warp. Off type a None warp (a saved file, a
+/// command) shows as Custom, the untouched grid it is: the menu has no None (#12500).
 pub(super) fn warp_values(w: &SessionWarp) -> WarpFieldValues {
-    let mut values = WarpFieldValues::new(w.warp.style.id());
+    let style = if !w.on_type && w.warp.style == WarpStyle::None { WarpStyle::Custom } else { w.warp.style };
+    let mut values = WarpFieldValues::new(style.id());
     values.vertical = w.warp.vertical;
     values.bend = w.warp.bend;
     values.horizontal = w.warp.h_distort;
@@ -319,3 +322,7 @@ pub fn reset_warp(app: &mut PhotocraftApp) {
 #[cfg(test)]
 #[path = "place_options_bar_tests.rs"]
 mod place_options_bar_tests;
+
+#[cfg(test)]
+#[path = "warp_style_menu_tests.rs"]
+mod warp_style_menu_tests;
