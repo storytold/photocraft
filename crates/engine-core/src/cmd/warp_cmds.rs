@@ -816,9 +816,9 @@ fn resize_warp(w: &Warp, columns: usize, rows: usize) -> Warp {
 
 fn grid(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "edit.transform.warpGrid";
-    let n = grid_size(CMD, p)?;
+    let (columns, rows) = grid_counts(CMD, p)?;
     if let Some(w) = inline_warp(CMD, p)? {
-        return Ok(json!({"warp": resize_warp(&w, n)}));
+        return Ok(json!({"warp": resize_warp(&w, columns, rows)}));
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = st.active_layer.ok_or(EngineError::Other("no active layer".into()))?;
@@ -838,7 +838,7 @@ fn grid(s: &mut Session, p: &Value) -> Result<Value> {
         };
         Warp::none(c.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]))
     });
-    let out = resize_warp(&w, n);
+    let out = resize_warp(&w, columns, rows);
     s.edit("Warp Grid", |doc, _| {
         if let Some(Layer { content: LayerContent::Smart(sm), .. }) = doc.layer_mut(id) {
             sm.warp = Some(out.clone());
@@ -947,6 +947,10 @@ mod warp_remove_split_default_grid_tests;
 #[cfg(test)]
 #[path = "warp_pref_hard_edge_tests.rs"]
 mod warp_pref_hard_edge_tests;
+
+#[cfg(test)]
+#[path = "warp_custom_grid_tests.rs"]
+mod warp_custom_grid_tests;
 
 #[cfg(test)]
 #[path = "warp_several_targets_refused_tests.rs"]
