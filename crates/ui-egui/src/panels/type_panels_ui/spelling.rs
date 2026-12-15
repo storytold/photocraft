@@ -77,7 +77,13 @@ fn to_items(app: &PhotocraftApp, raw: &[Value]) -> Vec<SpellingItem> {
             let end = i["end"].as_u64().unwrap_or(0) as usize;
             let suggestions = i["suggestions"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect();
             let range = byte_range(&text_of(app, layer), start..end);
-            SpellingItem::new(layer, range, i["word"].as_str().unwrap_or(""), suggestions)
+            let item = SpellingItem::new(layer, range, i["word"].as_str().unwrap_or(""), suggestions);
+            if let Some(language) = i["languageName"].as_str() {
+                let name = crate::i18n::t(language);
+                item.language_label(crate::i18n::fmt(tl!("Language: {name}"), &[("name", name)]))
+            } else {
+                item
+            }
         })
         .collect()
 }
@@ -238,6 +244,32 @@ mod tests {
     fn layer_text(app: &PhotocraftApp, id: LayerId) -> String {
         let photocraft_doc::LayerContent::Text(text) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("not text") };
         text.text.clone()
+    }
+
+    #[test]
+    fn opening_and_relisting_german_spelling_preserves_suggestions() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
+        app.run("type.create", json!({"x": 10, "y": 40, "text": "Hallo Welt", "language": "de"})).unwrap();
+        let correct = app.session.active().unwrap().active_layer.unwrap();
+        app.run("type.create", json!({"x": 10, "y": 80, "text": "Hallo zxqv Weltt", "language": "de"})).unwrap();
+        let with_typos = app.session.active().unwrap().active_layer.unwrap();
+
+        app.session.select_layer(correct).unwrap();
+        assert_eq!(open_spelling(&mut app, false).unwrap()["misspellings"], json!([]));
+        assert!(relist(&mut app).is_empty());
+
+        app.session.select_layer(with_typos).unwrap();
+        let opened = open_spelling(&mut app, false).unwrap();
+        let misspellings = opened["misspellings"].as_array().unwrap();
+        assert_eq!(misspellings.iter().map(|row| row["word"].as_str().unwrap()).collect::<Vec<_>>(), ["zxqv", "Weltt"]);
+        assert!(misspellings.iter().all(|row| row["language"] == "de" && row["layer"] == with_typos.0));
+        assert_eq!(misspellings[1]["suggestions"][0], "Welt");
+        let original_items = items(&app);
+        for _ in 0..2 {
+            assert_eq!(relist(&mut app), original_items);
+            assert_eq!(open_spelling(&mut app, false).unwrap(), opened);
+        }
     }
 
     #[test]
