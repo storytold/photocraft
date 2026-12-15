@@ -22,7 +22,7 @@ mod targets;
 pub(crate) mod thumbs;
 mod view;
 
-pub(crate) use targets::adjustment_layer_active;
+pub(crate) use targets::{adjustment_layer_active, mixer_refuses_adjustment_content};
 pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
 
 impl PhotocraftApp {
@@ -92,6 +92,7 @@ impl PhotocraftApp {
             data_set_preview: Default::default(),
             held_erase: false,
             standard_maximized: false,
+            last_pencil_auto_erase: None,
             last_stroke_end: None,
             pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
@@ -133,6 +134,8 @@ impl PhotocraftApp {
             dialog_dropper_tool: None,
             layer_style_child: None,
             color_targets: HashMap::new(),
+            tool_picker_converters: HashMap::new(),
+            tool_ink_converters: Vec::new(),
             color_answers: Vec::new(),
             system_picks: Default::default(),
             screen_pick: Default::default(),
@@ -140,7 +143,9 @@ impl PhotocraftApp {
             liquify: None,
             gallery: None,
             vanishing: None,
+            vanishing_committing: Vec::new(),
             layer_style_target: None,
+            layer_style_loaded: Vec::new(),
             select_mask_target: None,
             guide_layout_doc: None,
             export_open: None,
@@ -338,7 +343,8 @@ impl eframe::App for PhotocraftApp {
         native_menu::poll(self, ctx);
         // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
-        shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
+        let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
+        shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
         // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).
