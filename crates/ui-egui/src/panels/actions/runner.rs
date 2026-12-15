@@ -587,8 +587,8 @@ impl ActionRunner for ShellRunner<'_> {
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
             // A desktop tool-preset step owns the shell's tool switch and typed destination brush.
             // Headless action playback retains the engine's session-only semantics.
-            "tool.presets.select" if p.get("deferBrush") == Some(&Value::Bool(true)) => {
-                let defer_brush = matching_next_tool_preset_brush_step(app, action, i, &p);
+            "tool.presets.select" => {
+                let defer_brush = p.get("deferBrush") == Some(&Value::Bool(true)) && matching_next_tool_preset_brush_step(app, action, i, &p);
                 crate::preset_panels::tool_presets::select_for_action(app, p.clone(), defer_brush)
             }
             // The same successful-command rule as `run_command`, which these steps bypass.
