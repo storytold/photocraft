@@ -200,10 +200,13 @@ fn brush_pose_rotation_still_drives_wetness_and_mix_for_a_mouse() {
     let mut b = brush(Control::Rotation);
     b.pose.enabled = true;
     b.pose.rotation = 90.0;
-    let mouse = StrokePoint::without_pressure(20.0, 32.0);
+    // The canvas and the stroke commands mark a mouse point as having no rotation reading.
+    let mouse = StrokePoint { rotation_present: Some(false), ..StrokePoint::without_pressure(20.0, 32.0) };
     let posed = dabs(&stroke(b.clone(), mouse));
     assert!(!posed.is_empty());
     assert!(posed.iter().all(|d| d.wet == 0.25 && d.mix == 0.25), "the pose's 90° gives a quarter of Wetness and Mix");
     b.pose.enabled = false;
-    assert!(dabs(&stroke(b, mouse)).iter().all(|d| d.wet == 1.0 && d.mix == 1.0), "without the pose the mouse keeps the full values");
+    let unposed = dabs(&stroke(b, mouse));
+    assert!(!unposed.is_empty());
+    assert!(unposed.iter().all(|d| d.wet == 1.0 && d.mix == 1.0), "without the pose the mouse keeps the full values");
 }
