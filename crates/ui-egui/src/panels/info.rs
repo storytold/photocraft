@@ -323,7 +323,14 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         _ => ruler.map(|r| r.measure),
     };
     let extent_labels = wh.map(|s| wh_readout(&units, dpi, extent, s).map(Label::from));
-    InfoReadings::new().color(color).position(position).extent(extent_labels).measure(measure).document(Some([size.width, size.height])).samplers(samplers).index(index)
+    InfoReadings::new()
+        .color(color)
+        .position(position)
+        .extent(extent_labels)
+        .measure(measure)
+        .document(Some([size.width, size.height]))
+        .samplers(samplers)
+        .index(index)
 }
 
 /// The first `N` entries of the JSON array `v` as bytes; `None` when one is missing or not a byte.
