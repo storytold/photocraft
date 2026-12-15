@@ -284,7 +284,7 @@ pub fn raw_params(cmd: &str, p: &Value) -> Result<CameraRaw> {
 pub const MAX_RAW_PIXELS: u64 = 400_000_000;
 
 /// The number of pixels in `area` if Camera Raw can develop it in one pass.
-fn raw_pixels(area: Rect) -> Option<usize> {
+pub(crate) fn raw_pixels(area: Rect) -> Option<usize> {
     let n = u64::from(area.width()) * u64::from(area.height());
     (n <= MAX_RAW_PIXELS).then(|| usize::try_from(n).ok()).flatten()
 }
@@ -570,7 +570,7 @@ fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
 /// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
 /// from the target and the milliseconds the filter itself took (on the worker for a job).
 #[allow(clippy::too_many_arguments)]
-fn run_filter(
+pub(crate) fn run_filter(
     s: &mut Session,
     cmd: &str,
     label: &str,
