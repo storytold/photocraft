@@ -257,8 +257,8 @@ fn planned_output(input: &BatchInput, output: &str, format: &str, suffix: &str) 
 /// at a time, so writing it would replace a source before it is read (or one already read with a
 /// different image). An output that is its own input is the in-place case and stays allowed. Only
 /// an output that exists can be an input. It is compared with every input by file identity (a link
-/// or another name for the same file counts), and with inputs of its file name (any case) by
-/// [`same_destination`](super::paths::same_destination) as well. The inputs' identities are read
+/// or another name for the same file counts; a hard link does not), and with inputs of its file
+/// name (any case) by [`same_resolved_destination`](super::paths::same_resolved_destination) as well. The inputs' identities are read
 /// once, and only when some output exists.
 fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str, suffix: &str) -> Result<()> {
     use std::collections::HashMap;
@@ -287,7 +287,7 @@ fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str,
         let out_name = name(&out);
         let by_name = || {
             let namesakes = by_names.get(&out_name).map_or(&[][..], Vec::as_slice);
-            namesakes.iter().copied().find(|&j| j != i && inputs.get(j).is_some_and(|other| super::paths::same_destination(&other.path, &out)))
+            namesakes.iter().copied().find(|&j| j != i && inputs.get(j).is_some_and(|other| super::paths::same_resolved_destination(&other.path, &out)))
         };
         if let Some(other) = by_identity.or_else(by_name).and_then(|j| inputs.get(j)) {
             return Err(EngineError::Other(format!(
@@ -300,28 +300,14 @@ fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str,
 }
 
 /// What names one existing file whatever path reaches it ([`file_identity`]).
-#[cfg(unix)]
-type FileIdentity = (u64, u64);
-#[cfg(not(unix))]
 type FileIdentity = String;
 
-/// The file `path` names after links are followed: its device and inode on unix (a hard link is
-/// the same file too), its resolved path elsewhere (any case on Windows, whose volumes mostly
-/// ignore it). `None` when the file can't be read.
+/// The path `path` resolves to once links are followed (any case on Windows, whose volumes mostly
+/// ignore it). Two hard links of one file differ: a save replaces the output's name and leaves the
+/// other link as it was, so no source is lost. `None` when the file can't be resolved.
 fn file_identity(path: &str) -> Option<FileIdentity> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
-    }
-    #[cfg(windows)]
-    {
-        std::fs::canonicalize(path).ok().map(|p| p.to_string_lossy().to_lowercase())
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        std::fs::canonicalize(path).ok().map(|p| p.to_string_lossy().into_owned())
-    }
+    let resolved = std::fs::canonicalize(path).ok()?.to_string_lossy().into_owned();
+    Some(if cfg!(windows) { resolved.to_lowercase() } else { resolved })
 }
 
 pub(super) enum TreeNaming<'a> {

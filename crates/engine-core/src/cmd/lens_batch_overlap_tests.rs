@@ -94,3 +94,18 @@ fn an_output_that_is_a_link_to_another_source_is_refused_before_writing() {
     assert_eq!(listing(std::path::Path::new(&results)), ["a.psd", "b.psd"], "nothing was written");
     drop(dir);
 }
+
+/// Two listed names that are hard links of one file are not one source to protect: the save puts a new file in place of
+/// the output name and the other name keeps its content, so a run correcting both in place is not refused.
+#[test]
+fn hard_linked_sources_corrected_in_place_are_not_refused() {
+    let (dir, a, _psd, _results) = fixture().unwrap();
+    let b = dir.path().join("b.png").to_string_lossy().into_owned();
+    std::fs::hard_link(&a, &b).unwrap();
+    let mut s = crate::session();
+
+    let r = s.execute(LENS_BATCH, json!({"input": [a, b], "output": dir.path().to_string_lossy(), "format": "same"})).unwrap();
+
+    assert_eq!(r["errors"], json!([]), "{r}");
+    drop(dir);
+}

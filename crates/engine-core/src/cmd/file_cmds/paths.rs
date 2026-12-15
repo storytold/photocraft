@@ -293,7 +293,15 @@ fn identical_resolved_paths_conflict_on_a_case_sensitive_volume() {
 /// when a batch error log must not be allowed to replace a result that will be written later.
 pub fn same_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
     let (a, b) = (a.as_ref(), b.as_ref());
-    if same_file(a, b) {
+    same_file(a, b) || same_resolved_destination(a, b)
+}
+
+/// [`same_destination`] without the file identity: two paths that resolve (symlinks followed) to
+/// one path name the same destination, but a hard link under another name does not, as an atomic
+/// write replaces the name and leaves the other link as it was.
+pub fn same_resolved_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+    let (a, b) = (a.as_ref(), b.as_ref());
+    if a == b {
         return true;
     }
     #[cfg(not(target_arch = "wasm32"))]
