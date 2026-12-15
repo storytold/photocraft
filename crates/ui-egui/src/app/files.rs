@@ -533,6 +533,7 @@ impl PhotocraftApp {
         if id == "file.saveACopy" {
             let path = params.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("Save a Copy needs a `path`")?;
             // A copy: the document keeps its own file and unsaved state, as when recorded (#4373).
+            crate::type_tool::commit_before_reading(self);
             let doc = self.session.active().ok_or("no document")?.doc.clone();
             return crate::view_cmds::write_copy(self, &doc, path, choices);
         }
@@ -602,6 +603,9 @@ impl PhotocraftApp {
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
     pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+        // The file holds the committed text and its name, not the layer's provisional "Layer N"
+        // (#12047).
+        crate::type_tool::commit_before_reading(self);
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
@@ -773,6 +777,12 @@ impl PhotocraftApp {
         };
     }
 
+    /// The recorded size of the document's local file after its last open or save.
+    pub(crate) fn document_file_size(&self, document: &photocraft_engine::DocState) -> Option<u64> {
+        let (path, stamp) = self.disk_stamps.get(&document.doc.id)?;
+        (document.path.as_deref() == Some(path.as_str())).then_some(stamp.len)
+    }
+
     /// Another app changed `doc`'s own file at `path` since the document was opened from it or
     /// last saved to it. A file that is gone, or one never stamped, counts as unchanged.
     pub(crate) fn changed_on_disk(&self, doc: photocraft_doc::DocId, path: &str) -> bool {
@@ -847,6 +857,8 @@ impl PhotocraftApp {
         use photocraft_engine::error::AutomationErrorCode;
 
         let no_document = || EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() };
+        // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
+        crate::type_tool::commit_before_reading(self);
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).

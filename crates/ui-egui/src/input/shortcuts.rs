@@ -385,10 +385,12 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
 /// screen color picker is open.
 pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let fired = std::mem::take(&mut app.framework.fired);
+    let declined = std::mem::take(&mut app.framework.declined);
     if crate::screen_picker::busy(app) {
         return;
     }
     crate::shortcut_dispatch::run_fired(app, ctx, &fired);
+    crate::shortcut_dispatch::report_declined(app, ctx, &declined);
     // A held tool letter released: a temporary tool gives the previous one back (#2672).
     crate::spring_tools::tick(app, ctx);
     // However the tool was picked (toolbar, flyout, shortcut, automation), its group's key and its

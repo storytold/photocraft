@@ -34,6 +34,7 @@ pub mod pattern;
 pub mod proxy;
 pub mod psblend;
 pub mod scripted_pattern;
+pub mod shape_paint;
 pub mod shape_split;
 pub mod smart_mix;
 mod uniform;

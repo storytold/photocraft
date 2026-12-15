@@ -159,6 +159,9 @@ fn enter_commits_an_active_points_transform_instead_of_deselecting_the_path() {
     assert_eq!(steps(&app), n + 1);
     assert_eq!(app.ui.selected_path.as_deref(), Some("Outline"));
     assert_eq!(path(&app), path(&direct), "native Enter commits the same selected points as the existing direct confirmation");
+    // Both routes must settle the canvas-derived shown selection before comparison.
+    testing::frame(&mut direct);
+    testing::frame(&mut app);
     let components = |app: &PhotocraftApp| {
         let selected = &app.ui.direct_selection;
         (selected.target, selected.anchors.clone(), selected.segment, selected.shown.clone())

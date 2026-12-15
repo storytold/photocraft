@@ -1244,7 +1244,11 @@ fn make_default(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(CMD, "`params` must be an object")),
     };
     crate::commands::check_f32_values(CMD, &params)?;
-    s.presets_mut().layer_defaults.insert(kind.to_string(), params);
+    let presets = s.presets_mut();
+    presets.layer_defaults.insert(kind.to_string(), params);
+    if kind == "satin" {
+        presets.last_satin = None;
+    }
     presets_changed(s);
     Ok(json!({"kind": kind}))
 }
