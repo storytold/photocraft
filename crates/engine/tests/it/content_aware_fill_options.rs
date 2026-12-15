@@ -1,9 +1,9 @@
 //! Content-Aware Fill exposes native scale and mirror adaptation without changing defaults.
 
-use photocraft_algo::content_aware::{FillOptions, color_level, fill};
+use photocraft_algo::content_aware::{FillOptions, color_level, fill_pieces};
 use photocraft_doc::{LayerId, Rect};
 use photocraft_engine::Session;
-use photocraft_raster::Surface;
+use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
 
 const WIDTH: usize = 64;
@@ -60,7 +60,7 @@ fn oracle(s: &Session, id: LayerId, color: bool, scale: bool, mirror: bool) -> V
     }
     let source: Vec<_> = hole.iter().map(|v| !v).collect();
     let options = FillOptions { color_adaptation: color_level(if color { "default" } else { "none" }), scale, mirror, seed: 7, ..Default::default() };
-    let filled = fill(WIDTH, HEIGHT, input.channels(), &pixels(s, id), &hole, &source, &options);
+    let filled = fill_pieces(WIDTH, HEIGHT, input.channels(), pixels(s, id), &hole, &source, &options, &Interrupt::NONE).unwrap();
     // Match the destination's sample encoding at 8/16-bit depth.
     let mut expected = input.clone();
     expected.write_region(s.active().unwrap().doc.bounds(), &filled);

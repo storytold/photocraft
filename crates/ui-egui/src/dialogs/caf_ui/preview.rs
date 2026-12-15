@@ -145,8 +145,8 @@ pub(super) fn compute_preview(
     }
     let (w, h) = (plan.rect.width() as usize, plan.rect.height() as usize);
     let n = plan.fmt.channels();
-    let filled =
-        photocraft_algo::content_aware::fill_with(w, h, n, &plan.img, &plan.hole, &plan.source, &plan.opts, ctl).map_err(|_| super::CANCELLED.to_string())?;
+    let filled = photocraft_algo::content_aware::fill_pieces(w, h, n, plan.img.clone(), &plan.hole, &plan.source, &plan.opts, ctl)
+        .map_err(|_| super::CANCELLED.to_string())?;
     let own = plan.layer_pixels();
     // Pixel `i`: the fill over the fill area (a partly selected pixel by its coverage), the
     // layer's own pixels elsewhere.
