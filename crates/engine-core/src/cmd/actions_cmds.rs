@@ -716,6 +716,9 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("actions.record", "already recording; stop first"));
     }
     let idx = if p.get("action").is_some() {
+        if ["name", "set"].iter().any(|key| p.get(*key).is_some_and(|value| !value.is_null())) {
+            return Err(bad("actions.record", "non-null `name` and `set` are only allowed when creating a new action"));
+        }
         resolve(s.actions().list.actions(), p, "actions.record")?
     } else {
         let name = match p.get("name") {
@@ -738,6 +741,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.recording.target = Some((s.journal.len(), idx));
     s.recording.script_files.clear();
+    crate::type_edit_steps::forget(s);
     note_automation_edit(s, idx);
     s.recording.take = s.recording.take.wrapping_add(1);
     let name = s.actions().list.action(idx).map(|a| a.name.clone()).unwrap_or_default();
@@ -780,6 +784,7 @@ pub(crate) fn flush_recording(s: &mut Session) -> Result<()> {
     }
     let steps = fold_recorded_nudges(pending_steps(s, idx).cloned());
     s.recording.target = Some((s.journal.len(), idx));
+    crate::type_edit_steps::forget(s);
     if !steps.is_empty() {
         let first = s.actions().list.step_count(idx);
         let with_dialog: Vec<usize> =
@@ -1595,7 +1600,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Record Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str? (new action, default "Action N"),"set":name? (the set it goes in, as New Action records into the selected set)} or {"action":name|index} (append) → {action, index}"##,
+            params: r##"{"name":str|null? (new action, default "Action N"),"set":name|null? (set for a new action),"action":name|index? (append by name or zero-based index with no non-null creation options)} → {action, index}"##,
             enabled: always,
             run: record,
             journal: false,
@@ -1615,7 +1620,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Play Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "set":name?, "from":step?} → {action, ran, failed?:{step, id, error}}. step and from are 0-based; steps switched off with actions.toggle are skipped. A "set" qualifies the name: the call plays that action set's child and fails when the set holds no action of that name, rather than reaching the action of that name in another set; a "set" that is not a name, or an empty one, is refused instead of ignored; a numeric "action" names a row of the list outright. Legacy saved steps may carry a note beside the action selector; playback discards it before dispatch. Stops at the first error (the command still returns ok, with failed set) and groups document edits in one Action: <name> history entry by default; actions.setHistory can retain per-step history. Nested calls are supported up to 16 levels; cycles are rejected. Recording stores a named call rather than its expanded commands. Each step is checked with Session::authorize when one is installed."##,
+            params: r##"{"action":name|index, "set":name?, "from":step?, "actionDeleted":bool?} → {action, ran, failed?:{step, id, error}}. step and from are 0-based; steps switched off with actions.toggle are skipped. A "set" qualifies the name: the call plays that action set's child and fails when the set holds no action of that name, rather than reaching the action of that name in another set; a "set" that is not a name, or an empty one, is refused instead of ignored; a numeric "action" names a row of the list outright. Legacy saved steps may carry a note beside the action selector; playback discards it before dispatch. Stops at the first error (the command still returns ok, with failed set) and groups document edits in one Action: <name> history entry by default; actions.setHistory can retain per-step history. Nested calls are supported up to 16 levels; cycles are rejected. Recording stores a named call rather than its expanded commands. Each step is checked with Session::authorize when one is installed."##,
             enabled: always,
             run: play,
             journal: false,

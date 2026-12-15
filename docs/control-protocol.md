@@ -429,8 +429,9 @@ guides and their intersections, using the actual corner even when its handle is 
 Guide targets are excluded when Guides, Canvas Guides or Extras is hidden, for all snapping gestures.
 Ctrl/Cmd corner distortion in Free Transform does the same with its enabled snap targets. Holding
 Ctrl disables snapping for other gestures; Ctrl used for an allowed corner distortion keeps snapping.
-When dragging a new Horizontal Type paragraph box, only the moving corner snaps. The tool reads Ctrl
-at the initial press and uses the raw drag distance to distinguish paragraph boxes from point text.
+When dragging a new Horizontal Type paragraph box, only the moving corner snaps, using the raw drag
+distance to distinguish paragraph boxes from point text; holding Ctrl during the drag suspends
+snapping, while Cmd/Ctrl at the initial press invokes the Move stand-in once no text session is open.
 With View › Show › Smart Guides on, the Move tool also snaps to other layers and draws
 magenta alignment lines. `ui.pointer` drives the same code, so agents get identical results.
 
@@ -473,6 +474,13 @@ How each MCP tool maps onto control methods in bridge mode:
 | `ui_menu_invoke {id}` | `ui.menu.invoke` |
 | `ui_set {fields}` | `ui.set` |
 | `control_call {method, params}` | any method, passed through unchanged |
+
+The `photocraft://document` resource reads the active document. Discover `photocraft://document/{index}`
+through `resources/templates/list` to read any open document as the same JSON without activating it.
+Use the zero-based `index` from `session_list`. Indices follow the current tab order, so refresh the
+list after tabs are reordered or closed. Resource reads are live. PhotoCraft does not advertise
+resource subscriptions because tab indices can be reused and the desktop bridge does not provide
+document-change notifications. Read the resource again for an updated snapshot.
 
 Bridge previews capture the app window. Passing `index` is an error. Headless `render_preview`
 supports `index` without changing the active document. MCP lists only `render_preview`, and
