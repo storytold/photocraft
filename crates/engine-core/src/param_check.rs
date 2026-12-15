@@ -82,6 +82,8 @@ fn implied(id: &str, key: &str) -> bool {
         || (id == "image.adjustments.replaceColor" && matches!(key, "sampleTool" | "resultPicked"))
         // Older Color Lookup dialogs could put these UI-only values in Actions and saved filters.
         || (id == "image.adjustments.colorLookup" && matches!(key, "lutCube" | "lutSize" | "lutPicked" | "lutError"))
+        // Desktop preflight supplies this typed brush transiently; it is stripped from the action journal.
+        || (id == "tool.presets.select" && key == "brushBase")
         || key.starts_with('_')
 }
 
