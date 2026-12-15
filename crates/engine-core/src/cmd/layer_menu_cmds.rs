@@ -1037,7 +1037,7 @@ pub fn is_empty_layer(e: &EngineError) -> bool {
 
 /// Whether `l` draws nothing at all: no opacity, or, without effects, no fill opacity or a fill of a colour with none.
 /// Fill opacity counts only where it fades everything the layer draws: a shape's vector stroke and a frame's stroke stay
-/// at zero Fill, and a group's Fill doesn't fade its layers.
+/// at zero Fill, and a group's Fill doesn't fade its layers. Opacity does not fade an artboard's background.
 fn draws_nothing(l: &Layer) -> bool {
     let no_effects = !l.effects.enabled || l.effects.items.is_empty();
     let fill_is_all = l.frame.is_none()
@@ -1046,9 +1046,51 @@ fn draws_nothing(l: &Layer) -> bool {
             LayerContent::Shape(s) => s.stroke.is_none(),
             _ => false,
         };
-    l.opacity <= 0.0
+    // An artboard's background is painted at full strength whatever the group's opacity.
+    let board_paints = l.artboard().is_some_and(|a| a.background.rgba().is_some());
+    (l.opacity <= 0.0 && !board_paints)
         || (no_effects
             && ((fill_is_all && l.fill_opacity <= 0.0) || matches!(&l.content, LayerContent::Fill(photocraft_doc::Fill::Solid(c)) if c.alpha <= 0.0)))
+}
+
+/// Where `l` can draw within `canvas`: [`photocraft_compose::composite_bounds`], which counts a fill layer as the whole
+/// canvas, cut down by what limits a fill there. A layer without effects whose enabled mask hides everywhere but its own
+/// pixels draws only inside them, and a plain group draws only where its children do, of which a layer clipped to a base
+/// below it draws only inside that base. Anything else keeps `composite_bounds`.
+fn export_bounds(l: &Layer, canvas: Rect) -> Option<Rect> {
+    let mut b = photocraft_compose::composite_bounds(l, canvas)?;
+    if b.is_empty() || photocraft_compose::effects::has_effects(l) {
+        return Some(b);
+    }
+    if let Some(m) = l.mask.as_ref().filter(|m| m.enabled)
+        && !photocraft_compose::masks::has_feather(l)
+        && m.density >= 1.0
+        && m.surface.default_pixel().first().is_some_and(|v| *v <= 0.0)
+    {
+        b = b.intersect(&photocraft_compose::bounds::content_bounds(&m.surface));
+    }
+    if let LayerContent::Group(g) = &l.content
+        && g.artboard.is_none()
+        && g.frame_stroke.is_none()
+        && l.frame.is_none()
+        && !photocraft_compose::advanced::shapeless(l)
+    {
+        let mut drawn = Rect::EMPTY;
+        for (i, c) in g.children.iter().enumerate().filter(|(_, c)| c.visible) {
+            // A layer clipped to a base is drawn inside it, unless the base is an adjustment (they are drawn atop its
+            // result, everywhere).
+            let base = if c.clipped { g.children[..i].iter().rev().find(|s| !s.clipped) } else { None };
+            if base.is_some_and(|s| !matches!(s.content, LayerContent::Adjustment(_))) {
+                continue;
+            }
+            let Some(cb) = export_bounds(c, canvas) else { return Some(b) };
+            if !cb.is_empty() {
+                drawn = if drawn.is_empty() { cb } else { drawn.union(&cb) };
+            }
+        }
+        b = b.intersect(&drawn);
+    }
+    Some(b)
 }
 
 pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
@@ -1064,11 +1106,7 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     // reported empty.
     // A Multichannel document's picture is its channels, printed as the backdrop under every layer
     // across the canvas (its Background row is left transparent): all of it is there.
-    let area = if doc.mode == ColorMode::Multichannel {
-        canvas
-    } else {
-        photocraft_compose::composite_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas)
-    };
+    let area = if doc.mode == ColorMode::Multichannel { canvas } else { export_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas) };
     // A layer that can't draw anything is empty whatever its bounds (a Solid Color fill with no opacity covers the
     // canvas): said so before the size check, so Export As of several layers skips it, as it did. In a clipping group
     // the clipped layers can still draw inside a base that doesn't (Blend Clipped Layers as Group off), so the group

@@ -1155,6 +1155,73 @@ fn a_clipped_layer_over_a_base_with_no_fill_opacity_is_exported() {
     assert_eq!((one.size.width, one.size.height), (20, 20));
 }
 
+/// An artboard's background is painted whatever the group's opacity: Export As writes the board.
+#[test]
+fn an_artboard_with_no_opacity_is_exported() {
+    let mut d = Document::new("board", photocraft_doc::Size::new(64, 64), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let board = photocraft_doc::Group {
+        children: Vec::new(),
+        expanded: true,
+        artboard: Some(photocraft_doc::Artboard::new(Rect::new(8, 8, 40, 40))),
+        frame_stroke: None,
+    };
+    let mut layer = Layer::new("Board", LayerContent::Group(board));
+    layer.opacity = 0.0;
+    let id = d.insert_above(None, layer);
+    let one = layer_document(&d, id).expect("the board is drawn");
+    assert_eq!((one.size.width, one.size.height), (32, 32));
+}
+
+/// An adjustment layer with a layer style in a group still adjusts the layers beneath it when the export renders only
+/// where they are, away from the canvas origin.
+#[test]
+fn an_adjustment_with_a_layer_style_in_an_exported_group_adjusts() {
+    let mut d = Document::new("adj", photocraft_doc::Size::new(1000, 1000), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let fmt = d.pixel_format();
+    let mut square = Layer::raster("Square", fmt);
+    square.surface_mut().unwrap().fill_rect(Rect::new(700, 700, 740, 740), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+    let mut invert = Layer::new("Invert", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert));
+    invert.effects.enabled = true;
+    invert.effects.items.push(photocraft_doc::Effect::default_drop_shadow());
+    let group = photocraft_doc::Group { children: vec![square, invert], expanded: true, artboard: None, frame_stroke: None };
+    let id = d.insert_above(None, Layer::new("Group", LayerContent::Group(group)));
+    let one = layer_document(&d, id).unwrap();
+    let px = one.layers[0].surface().unwrap().rgba(20, 20);
+    assert!(px[0] < 0.1 && px[1] > 0.9 && px[2] > 0.9, "the square is inverted to cyan: {px:?}");
+}
+
+/// A fill layer limited to a few pixels by its mask, or clipped to a layer that is, covers the canvas by its bounds but
+/// draws only there: on a canvas over one render it exports, alone or in a group, and a mask that hides it all is empty.
+#[test]
+fn a_masked_or_clipped_fill_on_a_canvas_over_one_render_exports_from_where_it_draws() {
+    let mut d = Document::new("big", photocraft_doc::Size::new(40_000, 30_000), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let fmt = d.pixel_format();
+    let red = || Layer::new("Fill", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0))));
+    let mut masked = red();
+    let mut mask = photocraft_doc::LayerMask::hide_all();
+    mask.surface.fill_rect(Rect::new(30_000, 20_000, 30_100, 20_050), &[1.0]);
+    masked.mask = Some(mask);
+    let mut hidden = red();
+    hidden.mask = Some(photocraft_doc::LayerMask::hide_all());
+    let mut square = Layer::raster("Square", fmt);
+    square.surface_mut().unwrap().fill_rect(Rect::new(30_000, 20_000, 30_100, 20_050), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
+    let mut clipped = red();
+    clipped.clipped = true;
+    let group = |children| Layer::new("Group", LayerContent::Group(photocraft_doc::Group { children, expanded: true, artboard: None, frame_stroke: None }));
+
+    let masked_id = d.insert_above(None, masked.clone());
+    let one = layer_document(&d, masked_id).expect("the masked fill draws 100 × 50 px");
+    assert_eq!((one.size.width, one.size.height), (100, 50));
+    let hidden_id = d.insert_above(None, hidden);
+    assert!(is_empty_layer(&layer_document(&d, hidden_id).unwrap_err()));
+    let masked_group = d.insert_above(None, group(vec![square.clone(), masked]));
+    let one = layer_document(&d, masked_group).expect("a group of a layer and a masked fill");
+    assert_eq!((one.size.width, one.size.height), (100, 50));
+    let clipped_group = d.insert_above(None, group(vec![square, clipped]));
+    let one = layer_document(&d, clipped_group).expect("a group of a layer and a fill clipped to it");
+    assert_eq!((one.size.width, one.size.height), (100, 50));
+}
+
 /// A shape at zero Fill still draws its vector stroke: Export As writes the stroke, not "the layer is empty".
 #[test]
 fn a_shapes_stroke_at_zero_fill_is_exported() {
