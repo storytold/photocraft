@@ -9,7 +9,7 @@ use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Outbox};
 use serde_json::json;
 
 use super::PhotocraftApp;
-use crate::color_picker_ui::{PickTarget, converter};
+use crate::color_picker_ui::{PickTarget, converter, inks_of, remember_converter, same_inks};
 
 /// The Color tab: the panel in the view its panel menu picked (#6000).
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -105,19 +105,36 @@ fn set_color(app: &mut PhotocraftApp, target: PanelTarget, event: &EditEvent<Pic
         PanelTarget::Background => app.session.tools.background,
         _ => app.session.tools.foreground,
     };
-    if [c.r, c.g, c.b, c.a] == now {
+    // The inks typed in the panel stay the colour's inks, as in the Color Picker, so a CMYK document is filled with them.
+    let inks = inks_of(picked);
+    let role = usize::from(target == PanelTarget::Background);
+    let same_inks_as_now = match (inks, app.session.tools.picked_role_cmyk(role)) {
+        (Some(new), Some(old)) => same_inks(new, old),
+        (None, _) => true,
+        (Some(_), None) => false,
+    };
+    if [c.r, c.g, c.b, c.a] == now && same_inks_as_now {
         return;
     }
+    // The inks were edited through the profile the panel showed them in.
+    let entered_through = inks.map(|_| panel_converter_of(app, target));
     let key = crate::history_keys::coalesce("color-panel", event);
     let mut params = json!({});
     if let Some(key) = &key {
         params["coalesce"] = json!(key);
     }
     params[target_name(target)] = json!([c.r, c.g, c.b, c.a]);
+    if let Some(inks) = inks {
+        params[format!("{}Cmyk", target_name(target))] = json!(inks);
+    }
     if let Err(e) = app.run("tools.setColors", params) {
         app.ui.status = e;
         app.ui.status_error = true;
         return;
+    }
+    if let (Some(converter), Some(inks)) = (entered_through, inks) {
+        let [r, g, b, _] = if target == PanelTarget::Background { app.session.tools.background } else { app.session.tools.foreground };
+        remember_converter(app, [r, g, b], inks, converter);
     }
     if target == PanelTarget::Foreground {
         crate::apply_color::foreground_changed(app, key);
@@ -135,6 +152,12 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> u128 {
 
 fn panel_converter(app: &PhotocraftApp, state: ColorPanelState) -> CmykConverter {
     let target = if state.background { PickTarget::Background } else { PickTarget::Foreground };
+    converter(app, &target)
+}
+
+/// The converter the panel shows the inks of `target` through.
+fn panel_converter_of(app: &PhotocraftApp, target: PanelTarget) -> CmykConverter {
+    let target = if target == PanelTarget::Background { PickTarget::Background } else { PickTarget::Foreground };
     converter(app, &target)
 }
 
