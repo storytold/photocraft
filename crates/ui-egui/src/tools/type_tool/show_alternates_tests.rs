@@ -193,10 +193,13 @@ fn choosing_it_shows_the_alternates_under_the_text_and_a_pick_sets_that_glyph() 
     let (mut h, id) = editing();
     // "1 " with its space: the popup is for the "1", as the reference showed the alternates of "o" for "Hello ".
     drag_over(&mut h, id, 3, 4);
+    eprintln!("P after drag {}", super::PROBE.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(selection(&h), (3, 5));
     h.run_steps(120);
+    eprintln!("P after 120 {}", super::PROBE.load(std::sync::atomic::Ordering::Relaxed));
     assert!(!popup(&h), "with the preference off the drag shows no flyout");
     choose_row(&mut h);
+    eprintln!("P after choose {}", super::PROBE.load(std::sync::atomic::Ordering::Relaxed));
     h.run_steps(60);
     let dump: Vec<String> = format!("{:#?}", h.root()).lines().filter(|l| l.contains("lyph") || l.contains("lternate") || l.contains("opover")).map(str::to_owned).collect();
     assert!(popup(&h), "the popup shows at once, preference off; probe={} flyout={:?} tree={dump:?}", super::PROBE.load(std::sync::atomic::Ordering::Relaxed), h.state().canvas_tools.type_tool.glyph_flyout);
