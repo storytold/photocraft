@@ -159,6 +159,9 @@ fn a_disabled_ok_keeps_the_last_enabled_preserve_choice() {
 
     // Cancel on a target where the checkbox is disabled must leave both saved choices alone.
     run(&mut app, "layer.select", json!({"name": "Background"}));
+    let background_is_active =
+        app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.background().is_some_and(|background| background.id == id)));
+    assert!(background_is_active, "the name-based selection targets the Background layer");
     let d = open(&mut app);
     let f = shown(&app, d);
     assert_eq!(f["preserveTransparency"], json!(false), "a disabled target opens unchecked");
@@ -173,10 +176,15 @@ fn a_disabled_ok_keeps_the_last_enabled_preserve_choice() {
 
     // OK still sends the disabled value for this operation, while retaining the earlier enabled preference.
     run(&mut app, "layer.select", json!({"name": "Background"}));
+    let background_is_active =
+        app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.background().is_some_and(|background| background.id == id)));
+    assert!(background_is_active, "the name-based selection targets the Background layer");
     let d = open(&mut app);
     assert_eq!(shown(&app, d)["preserveTransparency"], json!(false), "the disabled command value stays off");
     set(&mut app, d, json!({"opacity": 30}));
+    let before_confirm = app.session.active().unwrap().revision;
     ok(&mut app, d);
+    assert!(app.session.active().unwrap().revision > before_confirm, "confirm runs the Apply Image edit on the Background target");
 
     run(&mut app, "layer.select", json!({"name": "Top"}));
     let d = open(&mut app);

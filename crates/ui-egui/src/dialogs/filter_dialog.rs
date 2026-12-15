@@ -832,6 +832,19 @@ fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+/// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
+fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
+    if command == "image.applyImage" {
+        // A disabled Preserve Transparency row sends false, while its preference belongs to the next enabled open.
+        crate::dialogs::blend_options::remember_blending(ctx, result);
+    } else {
+        result.remember(ctx);
+    }
+    if command == super::fade_modes::COMMAND {
+        remember_fade_opacity(ctx, &result.fields);
+    }
+}
+
 /// What Fade's Reset remembers between the dialog's builds.
 #[derive(Default)]
 struct FadeResetState {
@@ -1906,15 +1919,7 @@ pub(super) fn finish(
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
-        if cmd == "image.applyImage" {
-            // A disabled Preserve Transparency row sends false, while its preference belongs to the next enabled open.
-            crate::dialogs::blend_options::remember_blending(ctx, result);
-        } else {
-            result.remember(ctx);
-        }
-        if cmd == super::fade_modes::COMMAND {
-            remember_fade_opacity(ctx, &result.fields);
-        }
+        remember_successful_dialog_options(ctx, &cmd, result);
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;
