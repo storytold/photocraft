@@ -472,6 +472,10 @@ fn run_processor_formats_with(
                 fit_image(scratch, fit)?;
             }
             if format.srgb {
+                // Convert to Profile refuses a Bitmap document (#15924), so it goes to RGB first.
+                if scratch.active().is_some_and(|d| d.doc.mode == ColorMode::Bitmap) {
+                    scratch.execute("image.mode.rgb", json!({}))?;
+                }
                 scratch.execute("edit.convertToProfile", json!({"profile": "srgb", "flatten": true}))?;
             }
             Ok(false)
