@@ -104,7 +104,6 @@ use filter_preview::filter_preview_display_doc;
 pub(crate) use filter_preview::filter_preview_factor;
 pub(crate) use navigator::NavigatorCache;
 pub use navigator::{NAVIGATOR_SIDE, navigator_gpu_view, navigator_texture, navigator_waits_for_gpu};
-#[cfg(test)]
 pub(crate) use raster_source::CompositePrep;
 pub(crate) use raster_source::SourceLogs;
 pub(crate) use sampling::composite_color;
