@@ -49,7 +49,7 @@ pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_e
 pub(crate) use draw::styled_composite;
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
-pub(crate) use options_bar::{bar_key, bar_layout_key};
+pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::solo_layer;
 use preview::{Above, composite_image, show_only};
