@@ -31,6 +31,17 @@ pub(super) fn primitives(marks: Marks, (x, y, w, h): (f64, f64, f64, f64)) -> Ve
     out
 }
 
+/// The Border frame: four black strokes `border` points wide, centred on the image edge and
+/// reaching half a width past each corner so the corners fill. None without a border.
+pub(super) fn border_primitives(border: f64, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Primitive> {
+    if border <= 0.0 {
+        return Vec::new();
+    }
+    let e = border / 2.0;
+    let side = |from, to| Primitive { shape: Shape::Line { from, to }, width: border, color: [0; 3] };
+    vec![side((x - e, y), (x + w + e, y)), side((x - e, y + h), (x + w + e, y + h)), side((x, y - e), (x, y + h + e)), side((x + w, y - e), (x + w, y + h + e))]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
