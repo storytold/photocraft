@@ -21,7 +21,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .orientation(values::orientation(app))
         .anti_alias_methods(&methods)
         .can_warp(crate::menus::is_enabled(app, "type.warpText"));
-    bar = bar.font_picker(font_state.source());
+    bar = bar.font_picker(font_state.source()).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
     // A mixed selection leaves the anti-aliasing menu without a shown method.
     if let Some(method) = values::anti_alias(app) {
         bar = bar.anti_alias(method);
@@ -37,6 +37,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(request) = out.requests.take_color() {
         // The "?" well still opens the Color Picker (Text Color); its OK changes nothing (`open_color_picker`, #12081).
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
+    }
+    if let Some(entry) = out.size_invalid_entry.take() {
+        // The size typed with the other decimal mark (#19767): the field kept the number in front of it.
+        crate::tools::option_cells::invalid_entry_alert(app, ui, &entry);
     }
     let ctx = ui.ctx().clone();
     for (pressed, command) in [(out.warp, "type.warpText"), (out.panels, "window.panel.character")] {

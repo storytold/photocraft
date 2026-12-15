@@ -240,6 +240,9 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             }
         }));
     }
+    if id == crate::type_tool::insertion_style::PASTE_PLAIN && params.as_object().is_none_or(|object| object.is_empty()) {
+        return Some(crate::type_tool::insertion_style::plain_paste(app));
+    }
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::begin(app).map(|_| Value::Null));
     }
@@ -377,6 +380,10 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
         "layer.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) => crate::duplicate_layer_ui::open(app).map(dialog_reply),
+        // Type › Manage Missing Fonts asks in a dialog; with no missing font it does nothing (#18322).
+        "type.resolveMissingFonts" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            Ok(crate::dialogs::manage_missing_fonts::open(app).map_or_else(|| json!({"missing": []}), dialog_reply))
+        }
         "file.new" if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::new_doc_ui::open(app))),
         "file.open" => {
             if let Some(path) = params.get("path").and_then(Value::as_str) {
@@ -649,10 +656,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
         }
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
-        // so Cancel leaves neither an orphan layer nor an undo/redo history entry.
-        // Explicit parameters continue straight to the engine.
-        "layer.newFillLayer.solidColor" if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::solid_fill_ui::open_new(app).ok_or_else(|| no_document("no document is open"))?;
+        // so Cancel leaves neither an orphan layer nor an undo/redo history entry. Fill Behind (the cut-out bar's
+        // bucket, #19674) works the same way. Explicit parameters continue straight to the engine.
+        "layer.newFillLayer.solidColor" | photocraft_engine::solid_fill_cmds::FILL_BEHIND if params.as_object().is_none_or(|o| o.is_empty()) => {
+            let dialog = crate::solid_fill_ui::open_interactive(app, id).ok_or_else(|| no_document("no document is open"))?;
             Ok(dialog_reply(dialog))
         }
         // Solid Color fills and solid-colour shapes use the Color Picker, Pattern fills the Pattern
@@ -993,6 +1000,8 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.run(id, params.clone())
         })()),
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
+        // Type › Match Font… without params: its window (with params: the engine searches or applies).
+        crate::dialogs::match_font_ui::COMMAND if params.as_object().is_none_or(|object| object.is_empty()) => Some(crate::dialogs::match_font_ui::open(app)),
         command if steps_type_size(command) && params.as_object().is_none_or(|object| object.is_empty()) => Some((|| {
             if crate::type_tool::step_bare_caret_size(app, id) {
                 return Ok(Value::Null);
@@ -1032,11 +1041,13 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
-        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path.
+        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path. The clipboard text reaches the
+        // editor once the window answers its paste request, a frame later, so the reply says a text paste is under way
+        // rather than what was pasted (#18254).
         "edit.paste" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) && params.as_object().is_none_or(|object| object.is_empty()) => {
             use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
             fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
-            Some(Ok(Value::Null))
+            Some(Ok(json!({"text": true, "pending": true})))
         }
         _ => None,
     }
@@ -1322,3 +1333,6 @@ mod view_show_grid_extras_off_tests;
 #[cfg(test)]
 #[path = "invoke/frame_convert_dialog_tests.rs"]
 mod frame_convert_dialog_tests;
+#[cfg(test)]
+#[path = "type_edit_paste_automation_tests.rs"]
+mod type_edit_paste_automation_tests;

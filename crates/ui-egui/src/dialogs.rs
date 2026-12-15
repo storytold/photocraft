@@ -149,12 +149,21 @@ pub(crate) mod params {
         ParamFamily::new(crate::tools::symmetry_ui::owns_segments, crate::tools::symmetry_ui::run_segments),
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
+        ParamFamily {
+            document: Some(super::manage_missing_fonts::document),
+            ..ParamFamily::new(super::manage_missing_fonts::owns, super::manage_missing_fonts::run)
+        },
         ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run),
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
+        ParamFamily {
+            footer: Some(crate::dialogs::convert_tool_presets_dialog::footer),
+            ..ParamFamily::new(crate::dialogs::convert_tool_presets_dialog::owns, crate::dialogs::convert_tool_presets_dialog::run_ok)
+        },
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
+        ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid),
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
         ParamFamily { check: Some(merge_channels_ui::check), ..ParamFamily::new(merge_channels_ui::owns, merge_channels_ui::run) },
         ParamFamily {
@@ -591,6 +600,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     live_shape_prompt::answer,
     full_screen_notice::answer,
     video_transform_prompt::answer,
+    crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
     move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
@@ -602,10 +612,12 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
+    crate::panels::preset_browser::answer_append_default_gradients,
     crate::panels::preset_panels::new_tool_preset::answer,
     crate::panels::preset_panels::tool_preset_sets::answer,
     crate::prefs_ui::shortcuts::answer,
     crate::panels::preset_browser::answer_tool_preset_name_alert,
+    convert_tool_presets_dialog::answer,
     open_prompt::answer_prompt,
     crate::type_panels_ui::spelling::answer,
     alerts::answer,
@@ -719,6 +731,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
     find_replace_ui::show(app, ui.ctx());
+    match_font_ui::show(app, ui.ctx());
     app.framework.dialogs.run(ui);
     take_results(app, &ui.ctx().clone());
 }
@@ -1001,9 +1014,13 @@ pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
 pub mod convert_layers_prompt;
+pub(crate) mod convert_tool_presets_dialog;
+#[cfg(test)]
+mod convert_tool_presets_dialog_tests;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
+mod define_brush_dialog;
 #[cfg(test)]
 mod define_brush_name_dialog_tests;
 mod define_name;
@@ -1056,7 +1073,9 @@ pub mod layer_style;
 pub(crate) mod lens_batch_ui;
 pub mod liquify_ui;
 pub mod live_shape_prompt;
+pub(crate) mod manage_missing_fonts;
 pub mod mask_trash_prompt;
+pub(crate) mod match_font_ui;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
 pub(crate) mod move_background_prompt;

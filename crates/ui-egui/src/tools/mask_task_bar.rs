@@ -39,7 +39,7 @@ use crate::state::{TaskBarContext, Tool};
 
 /// How the mask shows: the Mask view menu's entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum View {
+pub(crate) enum View {
     /// The composite, the mask applied (no mask view).
     OnLayers,
     /// The mask alone, in grey.
@@ -96,13 +96,18 @@ fn target(app: &PhotocraftApp) -> Option<Target> {
         return None;
     }
     let mask = layer.mask.as_ref()?;
-    let view = match mask_view_cmds::current(st) {
+    let view = view_of(st)?;
+    Some(Target { doc: st.doc.id.0, layer: *id, enabled: mask.enabled, density: mask.density, feather: mask.feather, view })
+}
+
+/// How the layer mask shows now; `None` while a filter mask is shown instead.
+pub(crate) fn view_of(st: &photocraft_engine::DocState) -> Option<View> {
+    Some(match mask_view_cmds::current(st) {
         Some(v) if v.filter => return None,
         Some(v) if v.mode == MaskViewMode::Gray => View::BlackAndWhite,
         Some(_) => View::Overlay,
         None => View::OnLayers,
-    };
-    Some(Target { doc: st.doc.id.0, layer: *id, enabled: mask.enabled, density: mask.density, feather: mask.feather, view })
+    })
 }
 
 /// Whether the bar can show now.
@@ -196,36 +201,41 @@ fn properties(ui: &mut egui::Ui, t: &Target, changes: &mut Vec<Change>) {
         open = !open;
     }
     let _ = Popover::new(name, Bind::bound(&mut open)).opened_by(&button).show(ui, |ui, _| {
-        FieldGroup::new(name).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            // Feather's track is curved as in the Properties panel, so a few px can be dragged to (#6545).
-            let rows = [
-                ("density", tl!("Density"), f64::from(t.density) * 100.0, 100.0, 100.0, UnitKind::Percent, SliderScale::Linear),
-                ("feather", tl!("Feather"), f64::from(t.feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
-            ];
-            for (field, label, value, max, reset, unit, scale) in rows {
-                // A typed value past the range is clamped into it, as the reference does.
-                let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max)
-                    .scale(scale)
-                    .unit_kind(unit)
-                    .id_salt(("mask-task-bar", t.doc, t.layer.0, field))
-                    .show(ui);
-                for event in &out.edit.events {
-                    // A cancel lands on the value from before the drag, written into the same undo step.
-                    let Some(value) = event.landed().copied().filter(|v| v.is_finite()) else { continue };
-                    let mut params = json!({"layer": t.layer.0, "document": t.doc});
-                    // One step per gesture: its id keys the coalescing, so two drags are two steps.
-                    if let Some(gesture) = event.id() {
-                        params["coalesce"] = json!(format!("mask-task-bar:{}:{}:{field}:{}", t.doc, t.layer.0, gesture.0));
-                    }
-                    params[field] = json!(value.clamp(0.0, max));
-                    changes.push(Change::Property(params));
-                }
-            }
-        });
+        changes.extend(density_feather(ui, name, "mask-task-bar", t.doc, t.layer, t.density, t.feather).into_iter().map(Change::Property));
         Divider::horizontal().show(ui);
         Button::command(CommandRef::new("select.selectAndMask")).show(ui);
     });
     ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+}
+
+/// The mask's Density (%) and Feather (px) sliders in a group named `name`, keyed by `salt`: the
+/// `layer.layerMask.edit` params of each value landed in this pass.
+pub(crate) fn density_feather(ui: &mut egui::Ui, name: &'static str, salt: &'static str, doc: u64, layer: LayerId, density: f32, feather: f32) -> Vec<Value> {
+    let mut changes = Vec::new();
+    FieldGroup::new(name).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        // Feather's track is curved as in the Properties panel, so a few px can be dragged to (#6545).
+        let rows = [
+            ("density", tl!("Density"), f64::from(density) * 100.0, 100.0, 100.0, UnitKind::Percent, SliderScale::Linear),
+            ("feather", tl!("Feather"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
+        ];
+        for (field, label, value, max, reset, unit, scale) in rows {
+            // A typed value past the range is clamped into it, as the reference does.
+            let out =
+                SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).id_salt((salt, doc, layer.0, field)).show(ui);
+            for event in &out.edit.events {
+                // A cancel lands on the value from before the drag, written into the same undo step.
+                let Some(value) = event.landed().copied().filter(|v| v.is_finite()) else { continue };
+                let mut params = json!({"layer": layer.0, "document": doc});
+                // One step per gesture: its id keys the coalescing, so two drags are two steps.
+                if let Some(gesture) = event.id() {
+                    params["coalesce"] = json!(format!("{salt}:{doc}:{}:{field}:{}", layer.0, gesture.0));
+                }
+                params[field] = json!(value.clamp(0.0, max));
+                changes.push(params);
+            }
+        }
+    });
+    changes
 }
 
 /// Runs each change the bar asked for on the target layer.
@@ -236,7 +246,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, changes: Vec<
                 .and_then(|_| app.run("tools.setColors", json!({"foreground": foreground, "background": background}))),
             Change::Property(params) => app.run(photocraft_engine::layer_mask_props_cmds::EDIT, params),
             Change::Enabled(enabled) => app.run("layer.layerMask.enabled", json!({"layer": t.layer.0, "enabled": enabled})),
-            Change::View(view) => set_view(app, t, view),
+            Change::View(view) => set_view(app, t.layer, t.view, view),
         };
         if let Err(e) = result {
             crate::notices::error(app, e);
@@ -244,16 +254,17 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, changes: Vec<
     }
 }
 
-/// Shows the mask as `view` picked: the existing View Layer Mask and overlay commands, no history step.
-fn set_view(app: &mut PhotocraftApp, t: &Target, view: View) -> Result<Value, String> {
-    let layer = t.layer.0;
+/// Shows `layer`'s mask as `view` picked, from `current`: the existing View Layer Mask and overlay commands, no
+/// history step.
+pub(crate) fn set_view(app: &mut PhotocraftApp, layer: LayerId, current: View, view: View) -> Result<Value, String> {
+    let layer = layer.0;
     match view {
         View::OnLayers => app.run(mask_view_cmds::ID, json!({"layer": layer, "mode": "off"})),
         View::BlackAndWhite => app.run(mask_view_cmds::ID, json!({"layer": layer, "mode": "gray"})),
-        View::Overlay if t.view == View::Overlay => Ok(Value::Null),
+        View::Overlay if current == View::Overlay => Ok(Value::Null),
         View::Overlay => {
             // The overlay key's cycle goes from the black and white view back to the composite first.
-            if t.view == View::BlackAndWhite {
+            if current == View::BlackAndWhite {
                 app.run(mask_view_cmds::ID, json!({"layer": layer, "mode": "off"}))?;
             }
             app.run(mask_view_cmds::OVERLAY_ID, json!({"layer": layer}))

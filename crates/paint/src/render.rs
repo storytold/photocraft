@@ -391,6 +391,33 @@ impl BrushContext {
     fn uses_pixel_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> bool {
         // Only binary, untransformed native/enlarged primary tips were measured. Keep grey,
         // transformed, jittered, dual and reduced-size mip sampling on their existing mapping.
+        self.measured_sampled_dab(m, d, dual) && m.levels.first().is_some_and(|(w, h, _)| 2.0 * d.radius >= *w.max(h) as f32)
+    }
+
+    /// A binary tip drawn at exactly half its size, under the same conditions as the pixel
+    /// hotspot: the reference's half-size filter (#18235, [`Mips::half`]). Other reduced sizes
+    /// were not measured and keep the mip pyramid.
+    fn uses_half_tip(&self, m: &Mips, d: &Dab, dual: bool) -> bool {
+        m.half.is_some() && self.measured_sampled_dab(m, d, dual) && m.levels.first().is_some_and(|(w, h, _)| (4.0 * d.radius - *w.max(h) as f32).abs() < 1e-3)
+    }
+
+    /// The tip-to-texel mapping of a sampled dab: `(half, tw, th, inv_scale, hot_x, hot_y)`, the
+    /// texel grid's size, texels per document pixel and the hotspot in texels. With `half` the
+    /// grid is [`Mips::half`], with the source's pixel hotspot `floor(w / 2) + 0.5` mapped onto it
+    /// (half-grid texel `j` is centred on source pixel `2j`).
+    fn sampled_mapping(&self, m: &Mips, d: &Dab, dual: bool) -> (bool, f32, f32, f32, f32, f32) {
+        let (w0, h0, _) = &m.levels[0];
+        let (tw, th) = (*w0 as f32, *h0 as f32);
+        let inv_scale = tw.max(th) / (2.0 * d.radius);
+        if let Some((hw, hh, _)) = m.half.as_ref().filter(|_| self.uses_half_tip(m, d, dual)) {
+            let hot = |s: f32| ((s / 2.0).floor() + 0.5) * 0.5 + 0.25;
+            return (true, *hw as f32, *hh as f32, inv_scale * 0.5, hot(tw), hot(th));
+        }
+        let (hot_x, hot_y) = self.sampled_hotspot(m, d, dual);
+        (false, tw, th, inv_scale, hot_x, hot_y)
+    }
+
+    fn measured_sampled_dab(&self, m: &Mips, d: &Dab, dual: bool) -> bool {
         let b = &self.brush;
         let sd = &b.shape_dynamics;
         self.pixel_hotspot
@@ -416,7 +443,6 @@ impl BrushContext {
                     && !sd.flip_x_jitter
                     && !sd.flip_y_jitter
                     && !sd.brush_projection))
-            && m.levels.first().is_some_and(|(w, h, _)| 2.0 * d.radius >= *w.max(h) as f32)
     }
 
     fn sampled_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> (f32, f32) {
@@ -491,7 +517,11 @@ impl BrushContext {
             crate::tip_reach(d.radius, hardness).max(d.radius)
         };
         let mips = if dual { self.dual_tip.as_deref() } else { self.tip.as_deref() };
-        let reach = if let Some(m) = mips.filter(|m| self.uses_pixel_hotspot(m, d, dual)) {
+        let reach = if let Some(m) = mips.filter(|m| self.uses_half_tip(m, d, dual)) {
+            // The half grid's bilinear support reaches half a texel past it on each side.
+            let (_, tw, th, inv_scale, hx, hy) = self.sampled_mapping(m, d, dual);
+            reach.max((hx.max(tw - hx).max(hy.max(th - hy)) + 0.5) / inv_scale)
+        } else if let Some(m) = mips.filter(|m| self.uses_pixel_hotspot(m, d, dual)) {
             // Bilinear sampling reaches half a source texel beyond the tile. With an enlarged
             // small source, that fringe plus the pixel hotspot can exceed the centered square.
             // This path is axis-aligned and unprojected; all other tips keep their old bound.
@@ -530,13 +560,10 @@ impl BrushContext {
         if !dual && d.proj_scale < 0.999 {
             return None;
         }
-        let (w0, h0, _) = &m.levels[0];
-        let (tw, th) = (*w0 as f32, *h0 as f32);
         let r = d.radius;
         let ro = d.roundness.max(0.5 / r).min(1.0);
-        let inv_scale = tw.max(th) / (2.0 * r);
         // |u| and |v| in the dab's pixels (`px`, `py` of `rasterize_into` within [-1, size + 1]).
-        let (hx, hy) = self.sampled_hotspot(m, d, dual);
+        let (_, tw, th, inv_scale, hx, hy) = self.sampled_mapping(m, d, dual);
         let (u, v) = ((hx.max(tw - hx) + 1.0) / inv_scale, (hy.max(th - hy) + 1.0) * ro / inv_scale);
         let (sn, cs) = d.angle.sin_cos();
         let (rx, ry) = (u * cs.abs() + v * sn.abs(), u * sn.abs() + v * cs.abs());
@@ -594,19 +621,20 @@ impl BrushContext {
         let reach = if aliased || mips.is_some() { rm } else { profile.reach().max(rm) };
         let reach2 = (reach + 0.5) * (reach + 0.5);
         // Sampled-tip mapping.
-        let (level, inv_scale, tw, th) = match mips {
+        let (level, half, inv_scale, tw, th, hot_x, hot_y) = match mips {
             Some(m) => {
-                let (w0, h0, _) = &m.levels[0];
-                let big = *w0.max(h0) as f32;
-                (m.level_for(2.0 * r * ro.max(0.25)), big / (2.0 * r), *w0 as f32, *h0 as f32)
+                let (half, tw, th, inv_scale, hot_x, hot_y) = self.sampled_mapping(m, d, dual);
+                (m.level_for(2.0 * r * ro.max(0.25)), half, inv_scale, tw, th, hot_x, hot_y)
             }
-            None => (0, 1.0, 1.0, 1.0),
+            None => (0, false, 1.0, 1.0, 1.0, 0.5, 0.5),
         };
-        let (hot_x, hot_y) = mips.map_or((tw / 2.0, th / 2.0), |m| self.sampled_hotspot(m, d, dual));
         // A tip a few pixels across takes each pixel's covered area (a 4×4 grid inside it):
         // sampling only the pixel centre made a tiny dab's total coverage swing with its sub-pixel
         // position, and thin lines beaded.
         let small = mips.is_none() && !aliased && rm < SMALL_TIP_RADIUS;
+        // Only ordinary hard ellipses use the geometric edge. Small tips retain their measured
+        // supersampling, and sampled, aliased, projected and dual tips keep their own coverage.
+        let hard_ellipse = !dual && hardness >= 1.0 && ro < 1.0 && mips.is_none() && !aliased && !small && proj.is_none();
         let small_reach2 = (reach + 0.75) * (reach + 0.75);
         // Keep ordinary computed tips separate from the feature loop, so their dense rows
         // can be vectorised without the per-pixel sampled-mask and stroke-depth branches.
@@ -625,7 +653,7 @@ impl BrushContext {
             && d.alpha.is_finite()
             && w > 0
         {
-            rasterize_round(d, rect, out, profile, aliased, rm, (cx, cy));
+            rasterize_round(d.alpha, rect, out, profile, (ro, rm), (cx, cy), (aliased, hard_ellipse));
             return;
         }
         if w == 0 {
@@ -639,6 +667,7 @@ impl BrushContext {
             y0: rect.y0,
             aliased,
             small,
+            hard_ellipse,
             noise,
             tex_tip,
             wet,
@@ -655,6 +684,7 @@ impl BrushContext {
             reach2,
             small_reach2,
             level,
+            half,
             inv_scale,
             tw,
             th,
@@ -1874,15 +1904,15 @@ fn dab_axes(d: &Dab, aliased: bool, sampled: bool) -> (f32, f32) {
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
-fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32, center: (f32, f32)) {
+fn rasterize_round(alpha: f32, rect: Rect, out: &mut [f32], profile: TipProfile, axes: (f32, f32), center: (f32, f32), (aliased, hard_ellipse): (bool, bool)) {
     let (cx, cy) = center;
-    let (ro, _) = dab_axes(d, aliased, false);
+    let (ro, rm) = axes;
     let w = rect.width() as usize;
     if w == 0 {
         return;
     }
     let reach = if aliased { rm } else { profile.reach().max(rm) };
-    let tip = RoundTip { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha: d.alpha, aliased, x0: rect.x0, y0: rect.y0 };
+    let tip = RoundTip { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha, aliased, hard_ellipse, x0: rect.x0, y0: rect.y0 };
     // Rows are independent: a large tip's rows run in parallel, to the same values. The serial
     // path stays a plain loop over an inlined row: the same code as before the threads (a closure
     // passed to a helper cost a small tip half its rasterization time).
@@ -1908,6 +1938,7 @@ struct RoundTip {
     profile: TipProfile,
     alpha: f32,
     aliased: bool,
+    hard_ellipse: bool,
     x0: i32,
     y0: i32,
 }
@@ -1927,7 +1958,13 @@ impl RoundTip {
             for (xx, dst) in row.iter_mut().enumerate() {
                 let dx = (self.x0 + xx as i32) as f32 + 0.5 - self.cx;
                 let d2 = (dx * self.ro).powi(2) + dy * dy;
-                let val = if d2 >= self.reach2 { 0.0 } else { self.profile.falloff(d2.sqrt()) };
+                let val = if d2 >= self.reach2 {
+                    0.0
+                } else if self.hard_ellipse {
+                    hard_ellipse_coverage(dx, dy, self.ro, self.rm, d2.sqrt())
+                } else {
+                    self.profile.falloff(d2.sqrt())
+                };
                 *dst = if val <= 0.0 { 0.0 } else { val * self.alpha };
             }
         }
@@ -1955,6 +1992,7 @@ struct GeneralTip<'a> {
     y0: i32,
     aliased: bool,
     small: bool,
+    hard_ellipse: bool,
     noise: bool,
     tex_tip: bool,
     wet: bool,
@@ -1971,6 +2009,8 @@ struct GeneralTip<'a> {
     reach2: f32,
     small_reach2: f32,
     level: usize,
+    /// Sample [`Mips::half`] in its texels instead of `level` (see `BrushContext::sampled_mapping`).
+    half: bool,
     inv_scale: f32,
     tw: f32,
     th: f32,
@@ -2057,6 +2097,7 @@ impl GeneralTip<'_> {
             y0,
             aliased,
             small,
+            hard_ellipse,
             noise,
             tex_tip,
             wet,
@@ -2068,6 +2109,7 @@ impl GeneralTip<'_> {
             reach2,
             small_reach2,
             level,
+            half,
             inv_scale,
             tw,
             th,
@@ -2130,7 +2172,13 @@ impl GeneralTip<'_> {
                         continue;
                     }
                     let dd = d2.sqrt();
-                    let val = if aliased { if dd <= rm { 1.0 } else { 0.0 } } else { profile.coverage(dd) };
+                    let val = if aliased {
+                        if dd <= rm { 1.0 } else { 0.0 }
+                    } else if hard_ellipse {
+                        hard_ellipse_coverage(u, v, ro, rm, dd)
+                    } else {
+                        profile.coverage(dd)
+                    };
                     // A 32-bit aliased tip can have radius 0 (one pixel or none).
                     (val, dd / rm.max(0.5))
                 }
@@ -2139,7 +2187,7 @@ impl GeneralTip<'_> {
                     if px < -1.0 || py < -1.0 || px > tw + 1.0 || py > th + 1.0 {
                         continue;
                     }
-                    let s = m.sample_clamped(level, px / tw, py / th);
+                    let s = if half { m.sample_half(px, py) } else { m.sample_clamped(level, px / tw, py / th) };
                     let val = if aliased { if s >= 0.5 { 1.0 } else { 0.0 } } else { s };
                     (val, 1.0 - s)
                 }
@@ -2167,6 +2215,29 @@ impl GeneralTip<'_> {
     }
 }
 
+/// First-order signed distance to the ellipse, in document pixels. Using the compressed radial
+/// distance as the edge width stretches a 1 px shoulder along the long axis (#18101).
+#[inline]
+fn hard_ellipse_coverage(u: f32, v: f32, roundness: f32, minor_radius: f32, distance: f32) -> f32 {
+    // A non-finite transform must not take the finite centre's zero-gradient fallback.
+    if !distance.is_finite() {
+        return 0.0;
+    }
+    // Only the narrow edge needs a normal; the compressed distance bounds the physical one.
+    if distance < minor_radius - 1.0 {
+        return 1.0;
+    }
+    if distance > minor_radius + 1.0 {
+        return 0.0;
+    }
+    let gradient = (u * roundness * roundness).hypot(v);
+    if gradient > 0.0 { (0.5 + (minor_radius - distance) * distance / gradient).clamp(0.0, 1.0) } else { 1.0 }
+}
+
+#[cfg(test)]
+#[path = "elliptic_tip_hard_edge_tests.rs"]
+mod elliptic_tip_hard_edge_tests;
+
 #[cfg(test)]
 mod reference;
 
@@ -2183,6 +2254,10 @@ mod mip_cache_tests;
 #[cfg(test)]
 #[path = "sampled_tip_hot_spot_tests.rs"]
 mod sampled_tip_hot_spot_tests;
+
+#[cfg(test)]
+#[path = "sampled_tip_downscale_tests.rs"]
+mod sampled_tip_downscale_tests;
 
 #[cfg(test)]
 #[path = "pencil_32bit_tip_tests.rs"]

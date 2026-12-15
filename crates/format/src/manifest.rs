@@ -304,6 +304,9 @@ pub enum ContentM {
         antialias: text::AntiAlias,
         #[serde(default)]
         warp: Option<text::TextWarp>,
+        /// Dynamic Text layout from a PSD; written only when set, so older files and builds agree.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dynamic: Option<text::DynamicText>,
     },
     Shape {
         fill: Option<Fill>,
@@ -339,6 +342,8 @@ pub enum ContentM {
         #[serde(default)]
         contents_id: Option<u64>,
         source: SmartSourceM,
+        #[serde(default, deserialize_with = "read_source_size", skip_serializing_if = "Option::is_none")]
+        source_size: Option<Size>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_preview: Option<VectorPreviewM>,
         transform: Affine,
@@ -366,6 +371,12 @@ pub enum ContentM {
 pub struct VectorPreviewM {
     pub source_hash: [u8; 32],
     pub svg: Hash,
+}
+
+// A stale size hint can be dropped without losing the source or the saved pixels.
+fn read_source_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Size>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 fn full_density() -> f32 {

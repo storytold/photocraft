@@ -29,6 +29,9 @@ use photocraft_geom::Rect as DRect;
 #[path = "checkerboard_screen_pixels_tests.rs"]
 mod checkerboard_screen_pixels_tests;
 #[cfg(test)]
+#[path = "ctrl_shift_wheel_page_tests.rs"]
+mod ctrl_shift_wheel_page_tests;
+#[cfg(test)]
 #[path = "image_scroll_bounds_tests.rs"]
 mod image_scroll_bounds_tests;
 #[cfg(test)]
@@ -179,6 +182,8 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     let p = app.session.prefs();
     let mut options = NavigationOptions::default();
     options.wheel = if p.general.zoom_with_scroll_wheel { WheelScheme::Zoom } else { WheelScheme::Scroll };
+    // The framework limits this opt-in to discrete vertical Ctrl+Shift wheels on Windows/Linux.
+    options.ctrl_shift_wheel_pages = true;
     options.animated_zoom = p.general.animated_zoom;
     options.zoom_clicked_point_to_center = p.tools.zoom_clicked_point_to_center;
     options.flick_panning = p.tools.enable_flick_panning;
@@ -187,6 +192,7 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     options.pinch_zooms = p.enhanced_controls.zoom_with_trackpad_pinch;
     options.trackpad_rotate = p.enhanced_controls.rotate_view_with_trackpad;
     options.touch_gestures = p.enhanced_controls.touch_gestures;
+    options.rotate_all_windows = app.ui.tool_options.rotate_all_windows;
     options
 }
 
@@ -778,7 +784,7 @@ fn canvas_controls(
     crate::artboard_tool::show_overlay(app, ui, rect);
     crate::frame_tool::show(app, ui, rect);
     crate::shape_controls::show(app, ui);
-    let live = crate::gradient_ui::live_overlay::show(app, ui, rect);
+    let live = crate::gradient_ui::live_overlay::show(app, ui, rect, host);
     crate::slice_ui::canvas_controls(ui, app, rect, host.idx);
     crate::symmetry_ui::canvas_controls(ui, app, rect);
     if primary && app.session.active_index() == Some(host.idx) {
@@ -823,8 +829,9 @@ fn canvas_controls(
             drawn |= crate::tools::gradient_task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
-            // A targeted layer mask's bar takes the image bar's place (#16753).
-            drawn |= crate::tools::mask_task_bar::show(app, ui, bar_area);
+            // The bar after Remove Background takes the mask bar's place (#19674), which takes the image bar's (#16753).
+            let cutout = crate::tools::cutout_task_bar::show(app, ui, bar_area);
+            drawn |= cutout || crate::tools::mask_task_bar::show(app, ui, bar_area);
         }
         drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
         drawn |= crate::tools::selection_task_bar::show(app, ui, bar_area);

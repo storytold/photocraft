@@ -26,7 +26,7 @@ pub(crate) use arrange::{document_area_laid_out, document_is_floating};
 pub(crate) use dialogs::{nest_artboard_export_options, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
-pub use dispatch::{active_path_targeted, handles, leave_full_screen_without_document, needs_document};
+pub use dispatch::{active_path_targeted, handles, leave_full_screen_without_document, needs_document, show_dashed};
 pub(crate) use options::{DocumentShow, PerDocShow};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
@@ -344,6 +344,10 @@ mod save_a_copy_name_tests;
 mod arrange_enabled_tests;
 
 #[cfg(test)]
+#[path = "view_cmds/arrange_match_rotation_enabled_tests.rs"]
+mod arrange_match_rotation_enabled_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/arrange_n_up_placement_tests.rs"]
 mod arrange_n_up_placement_tests;
 
@@ -378,3 +382,11 @@ mod view_show_submenu_entries_tests;
 #[cfg(test)]
 #[path = "view_snap_to_per_document_tests.rs"]
 mod view_snap_to_per_document_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_n_up_window_count_tests.rs"]
+mod arrange_n_up_window_count_tests;
+
+#[cfg(test)]
+#[path = "view_show_none_tests.rs"]
+mod view_show_none_tests;

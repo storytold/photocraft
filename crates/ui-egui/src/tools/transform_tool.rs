@@ -43,13 +43,13 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, committing};
+pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, committing};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
-pub(crate) use options_bar::{bar_key, bar_layout_key};
+pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::solo_layer;
 use preview::{Above, composite_image, show_only};

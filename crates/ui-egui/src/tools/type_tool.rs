@@ -21,10 +21,10 @@ mod editing;
 mod fonts;
 mod glyph_alternates;
 mod host;
-mod insertion_style;
+pub(crate) mod insertion_style;
 mod layout;
+pub(crate) mod missing_font_alert;
 mod options_bar;
-#[cfg(test)]
 pub(crate) use defaults::apply_defaults;
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
@@ -55,6 +55,7 @@ pub(crate) use fonts::families_key;
 use fonts::preview_text;
 pub use fonts::{families, style_label, styles, warm_fonts};
 pub(crate) use fonts::{finish_font_state, font_state, selected_style};
+pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
 pub use layout::layout;
 pub(crate) use layout::{hit_layer, offset_at, shows_own_layout};
@@ -135,6 +136,12 @@ mod saved_path_tests;
 #[cfg(test)]
 mod font_commit_tests;
 #[cfg(test)]
+mod font_field_escape_tests;
+#[cfg(test)]
+mod font_picker_first_style_tests;
+#[cfg(test)]
+mod font_picker_recent_tests;
+#[cfg(test)]
 mod font_picker_tests;
 #[cfg(test)]
 mod panels_toggle_tests;
@@ -173,6 +180,9 @@ mod shift_click_while_editing_tests;
 
 #[cfg(test)]
 mod special_modes_overlay_tests;
+
+#[cfg(test)]
+mod mixed_colour_swatch_tests;
 
 /// Enter Type mode with the byte range returned by the engine selected. A search is a view
 /// operation, so opening the selection does not re-render an imported type layer or add history.

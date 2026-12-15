@@ -84,7 +84,9 @@ fn range_param(text: &str, p: &Value) -> (usize, usize) {
 /// Photoshop's manual kerning range (1/1000 em).
 pub const KERN_MIN: f64 = -1000.0;
 pub const KERN_MAX: f64 = 10_000.0;
+/// Minimum for the legacy size-step path and Reset Character.
 pub const TYPE_SIZE_MIN_PT: f64 = 0.1;
+const TYPE_STYLE_SIZE_MIN_PT: f32 = 0.01;
 pub const TYPE_SIZE_MAX_PT: f64 = 1296.0;
 pub const TRACKING_MIN: f64 = -1000.0;
 pub const TRACKING_MAX: f64 = 10_000.0;
@@ -111,8 +113,8 @@ pub fn check_kerning(p: &Value) -> std::result::Result<(), String> {
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
     if let Some(v) = p.get("size") {
         match v.as_f64() {
-            Some(size) if size.is_finite() && (TYPE_SIZE_MIN_PT..=TYPE_SIZE_MAX_PT).contains(&size) => {}
-            _ => return Err(format!("size must be between {TYPE_SIZE_MIN_PT} and {TYPE_SIZE_MAX_PT} pt")),
+            Some(size) if (f64::from(TYPE_STYLE_SIZE_MIN_PT)..=TYPE_SIZE_MAX_PT).contains(&size) => {}
+            _ => return Err(format!("size must be between {TYPE_STYLE_SIZE_MIN_PT} and {TYPE_SIZE_MAX_PT} pt")),
         }
     }
     if let Some(v) = p.get("tracking") {
@@ -364,7 +366,7 @@ fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
     let mut any = false;
     let mut hit = |b: bool| any |= b;
     if let Some(v) = f32p(p, "size") {
-        s.size_pt = v.max(0.01);
+        s.size_pt = v.max(TYPE_STYLE_SIZE_MIN_PT);
         hit(true);
     }
     if let Some(c) = p.get("color").and_then(color) {
@@ -1128,7 +1130,8 @@ pub const NEW_TYPE_LAYER_LABEL: &str = "New Type Layer";
 
 /// Whether committing Type-tool text `t` in colour mode `mode` leaves no type layer, but a
 /// selection in the shape of its glyphs, as Photoshop does in its Indexed Color and Bitmap
-/// documents (#12041).
+/// documents (#12041), with the glyphs also painted into the image layer (#17918: the tool runs
+/// `type.createSelection` with `fillGlyphs`).
 ///
 /// Both halves of the answer come from the issue:
 /// - the modes: Indexed Color and Bitmap are the two documents that keep no type layer;
@@ -1178,7 +1181,7 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
-const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.1..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam""##;
+const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
 pub fn specs() -> Vec<CommandSpec> {
@@ -1230,6 +1233,61 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 Ok(out)
+            },
+        },
+        CommandSpec {
+            id: "edit.pasteSpecial.pasteWithoutFormatting",
+            label: "Paste without Formatting",
+            menu: &["Edit", "Paste Special"],
+            shortcut: None,
+            params: r#"{"layer":id?,"start":char,"end":char,"text":str,"coalesce":str? (active text-edit session),"runs":[{"start":char,"end":char,…character keys}]? (pending caret style, restricted to inserted text)}"#,
+            enabled: has_doc,
+            journal: true,
+            run: |s, p| {
+                let command = "edit.pasteSpecial.pasteWithoutFormatting";
+                let text = p.get("text").and_then(Value::as_str).ok_or_else(|| bad(command, "text is required"))?;
+                if text.is_empty() { return Err(bad(command, "text is empty")); }
+                let offset = |key| p.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(command, "start and end must be character offsets"));
+                let (start, end) = (offset("start")?, offset("end")?);
+                if start > end {
+                    return Err(bad(command, "end is before start"));
+                }
+                let runs = match p.get("runs") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(value.as_array().ok_or_else(|| bad(command, "runs must be an array"))?),
+                };
+                let label = if p.get("coalesce").and_then(Value::as_str).is_some() { "Edit Type Layer" } else { "Paste Text with no Formatting" };
+                let caret = with_text_layer(s, p, label, |t, _, _| {
+                    if end > t.text.chars().count() {
+                        return Err(bad(command, "the selection is outside the text"));
+                    }
+                    let caret = start.saturating_add(norm_text(text).chars().count());
+                    let mut styled_runs = Vec::new();
+                    if let Some(runs) = runs {
+                        styled_runs.try_reserve_exact(runs.len()).map_err(|_| bad(command, "style runs do not fit in memory"))?;
+                        for run in runs {
+                            let at = |key| run.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok())
+                                .ok_or_else(|| bad(command, "run start and end must be character offsets"));
+                            let (a, b) = (at("start")?, at("end")?);
+                            // A pending caret style must never restyle characters outside this paste.
+                            if a < start || a >= b || b > caret {
+                                return Err(bad(command, "run is outside the inserted text"));
+                            }
+                            check_kerning(run).map_err(|msg| bad(command, msg))?;
+                            check_size_tracking(run).map_err(|msg| bad(command, msg))?;
+                            crate::commands::check_f32_values(command, run)?;
+                            styled_runs.push((a, b, run));
+                        }
+                    }
+                    let (a, b) = (byte_at(&t.text, start), byte_at(&t.text, end));
+                    replace_text(t, a, b, text);
+                    for (a, b, run) in styled_runs {
+                        let (a, b) = (byte_at(&t.text, a), byte_at(&t.text, b));
+                        style_range(t, a, b, &|style| { apply_char_props(style, run); });
+                    }
+                    Ok(caret)
+                })?;
+                Ok(json!({"caret": caret}))
             },
         },
         CommandSpec {
@@ -1528,11 +1586,36 @@ fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Val
     };
     let by = explicit.unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
     let (min, max) = (TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32);
+    // An entirely sub-floor selection cannot shrink under the existing step
+    // limit. Do not start an edit (which would still create a history step).
+    if !up
+        && let Some(doc) = s.active().map(|state| &state.doc)
+        && let Some(layer) = doc.layer(id)
+        && let LayerContent::Text(text) = &layer.content
+    {
+        let (start, end) = range_param(&text.text, p);
+        let mut from = 0;
+        let mut touched = text.text.is_empty();
+        let all_below = text.char_runs().iter().all(|run| {
+            let to = from + run.len;
+            let selected = text.text.is_empty() || (start < end && from < end && start < to);
+            from = to;
+            touched |= selected;
+            !selected || run.style.size_pt < min
+        });
+        if all_below && touched {
+            check_text_unlocked(doc, id)?;
+            return info(s, &json!({ "layer": id.0 }));
+        }
+    }
     with_text_layer(s, p, "Change Type Size", |t, _, _| {
         let k = t.shown_scale();
         let signed = if up { by } else { -by };
         let (a, b) = range_param(&t.text, p);
         style_range(t, a, b, &|st| {
+            if !up && st.size_pt < min {
+                return;
+            }
             // The keys' own limits apply to the size the field shows (stored size times the
             // layer's scale), so a scaled layer stops at a shown 1 and 1296 pt.
             let shown = st.size_pt * k;

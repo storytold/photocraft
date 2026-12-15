@@ -57,6 +57,8 @@ pub mod patch_preview;
 pub mod quick_pick;
 mod raster_source;
 pub(crate) mod rectangle_classifier;
+#[cfg(test)]
+mod rotate_all_windows_tests;
 pub mod rulers;
 #[cfg(test)]
 mod rulers_guide_outside_canvas_tests;
@@ -296,6 +298,10 @@ mod layer_edges_tests;
 #[cfg(test)]
 #[path = "canvas/move_readout_arrows_tests.rs"]
 mod move_readout_arrows_tests;
+
+#[cfg(test)]
+#[path = "canvas/transformation_values_position_tests.rs"]
+mod transformation_values_position_tests;
 
 #[cfg(test)]
 #[path = "canvas/move_autonest_option_tests.rs"]

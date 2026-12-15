@@ -1,6 +1,6 @@
 use craft::behavior::geometry::{BoxAllow, BoxState};
 use craft::behavior::kurbo::Rect;
-use craft::draw::ui::transform::{TransformEdit, TransformSession};
+use craft::draw::ui::transform::{Interpolation, TransformEdit, TransformSession};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 
 use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
@@ -32,9 +32,31 @@ fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: b
     configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok)
 }
 
-/// `session` with what [`open_session`] gives every session.
+/// The Interpolation entries the active document's depth lists greyed (#17881): Bicubic on a 32-bit RGB document, as
+/// the reference does there. Type, shape and smart object layers, and other colour modes at 32 bit, keep every entry
+/// (not measured).
+pub(crate) fn depth_unavailable_interpolations(app: &PhotocraftApp) -> &'static [Interpolation] {
+    let limited = app.session.active().is_some_and(|st| {
+        st.doc.mode == photocraft_color::ColorMode::Rgb
+            && st.doc.depth == photocraft_color::SampleType::F32
+            && st
+                .active_layer
+                .and_then(|id| st.doc.layer(id))
+                .is_none_or(|l| !matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_)))
+    });
+    if limited { &[Interpolation::Bicubic] } else { &[] }
+}
+
+/// `session` with what [`open_session`] gives every session. A stored interpolation the document's depth cannot use
+/// opens as Bilinear for this session only; the stored choice stays for the next document (#17881).
 fn configured(app: &PhotocraftApp, session: TransformSession<SessionWarp>, allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
-    session.allow(allow.with_warp(warp_ok)).settings(&settings(app), default_interpolation(app)).nudge_pause(crate::nudge_bundle::pause(app))
+    let mut stored = settings(app);
+    let default = default_interpolation(app);
+    if depth_unavailable_interpolations(app).contains(&stored.interpolation.unwrap_or(default)) {
+        stored.interpolation = Some(Interpolation::Bilinear);
+    }
+    // Two same-way quarter turns read W and H -100 % at 0° instead of 180°, as the reference does (#19623).
+    session.allow(allow.with_warp(warp_ok)).settings(&stored, default).nudge_pause(crate::nudge_bundle::pause(app)).paired_quarter_turn_readout()
 }
 
 /// A warped Smart Object has no placed quad. When filtering empties its cache,
@@ -508,7 +530,7 @@ pub const WARP_ONE_LAYER: &str = "Warp works on one layer at a time: select a si
 pub const WARP_GROUP: &str = "Warp doesn't work on a group";
 
 /// Why the open box can't warp: several layers (#6501) or a group (#16731).
-fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
+pub(super) fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     let t = app.ui.transform.as_ref()?;
     if !t.layers.is_empty() { Some(WARP_ONE_LAYER) } else { moves_group(app, t).then_some(WARP_GROUP) }
 }

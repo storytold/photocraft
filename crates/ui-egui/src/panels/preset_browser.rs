@@ -35,8 +35,8 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use super::preset_panels::{
-    PresetUi, ToolPresetsListStyle, current_tool_only, remember_current_tool_only, remember_tool_presets_list_style, run, tool_preset_sets, tool_presets,
-    tool_presets_list_style,
+    PickerView, PresetUi, ToolPresetsListStyle, current_tool_only, remember_current_tool_only, remember_tool_presets_list_style, run, tool_preset_sets,
+    tool_presets, tool_presets_list_style,
 };
 use crate::PhotocraftApp;
 use crate::state::Tool;
@@ -288,6 +288,8 @@ struct Look<'a> {
     flat: bool,
     /// How the list view shows its rows, when the panel sets it instead of the thumbnail size slider.
     list_style: Option<PresetListStyle>,
+    /// The cell width and gap of the columns the list view's rows flow into once the list is as wide as two cells.
+    list_columns: Option<(f32, f32)>,
     /// The panel's own rows of a row's right-click menu, after Rename and Delete; they report `PresetEvent::Menu`.
     row_items: Option<RowItems<'a>>,
     /// A number that changes whenever `row_items` would answer differently.
@@ -332,6 +334,9 @@ fn show(
     }
     if let Some(style) = look.list_style {
         browser = browser.list_style(style);
+    }
+    if let Some((cell, gap)) = look.list_columns {
+        browser = browser.list_columns(cell, gap);
     }
     if let Some(text) = look.empty {
         browser = browser.empty(text.to_owned());
@@ -1060,6 +1065,34 @@ fn tool_preset_row_items(presets: &[(String, String)], key: &PresetKey) -> Vec<E
     }
 }
 
+/// The row menu of the options bar's tool preset picker (#19787): New Tool Preset…, Rename Tool Preset… and Delete Tool
+/// Preset, a divider, then the Tool Presets panel's own Convert to Brush Preset, greyed as there. `presets` are the
+/// listed presets as (name, tool name); a key that names none of them has no menu.
+pub(crate) fn tool_preset_picker_row_items(presets: &[(String, String)], key: &PresetKey) -> Vec<Entry<String>> {
+    let convert = tool_preset_row_items(presets, key);
+    if convert.is_empty() {
+        return Vec::new();
+    }
+    let row = |command: ToolPresetsCommand| Entry::new(CommandRef::from(command).id.to_string(), tool_presets_title(command).to_owned());
+    let mut entries = vec![row(ToolPresetsCommand::New), row(ToolPresetsCommand::Rename), row(ToolPresetsCommand::Delete), Entry::separator()];
+    entries.extend(convert);
+    entries
+}
+
+/// Runs the row `command` of the tool preset picker's row menu for the preset `name` (#19787). The right-click applied
+/// and selected that preset, so New, Rename and Delete take the Tool Presets panel menu's paths (its dialogs and
+/// confirmation), and Convert to Brush Preset the panel row menu's.
+pub(crate) fn tool_preset_picker_row_run(app: &mut PhotocraftApp, ctx: &egui::Context, name: &str, command: &str) {
+    let panel_command =
+        [ToolPresetsCommand::New, ToolPresetsCommand::Rename, ToolPresetsCommand::Delete].into_iter().find(|known| CommandRef::from(*known).id == command);
+    if let Some(command) = panel_command {
+        let _ = tool_presets_run(app, ctx, &CommandRef::from(command));
+    } else if command == CONVERT_TO_BRUSH_PRESET && run(app, "tool.presets.convert", json!({"preset": name})).is_some() {
+        // As the panel's row menu does: the new brush preset shows in the Brushes panel.
+        let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+    }
+}
+
 /// Window › Tool Presets: a click applies the preset's tool and options. Current Tool Only lists the current tool's
 /// presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -1074,7 +1107,8 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         flag.set(on);
     };
     let zone = canvas_zone(app);
-    let list_style = tool_presets_rows_style(tool_presets_list_style(app), &Env::of(ui));
+    let style = tool_presets_list_style(app);
+    let list_style = tool_presets_rows_style(style, &Env::of(ui));
     let mut version = DefaultHasher::new();
     presets.hash(&mut version);
     let look = Look {
@@ -1083,6 +1117,7 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         empty: Some(if only { tl!("No tool presets are defined for the current tool.") } else { tl!("No tool presets.") }),
         leading: Some(Box::new(leading)),
         list_style: Some(list_style),
+        list_columns: Some(tool_presets_columns(style)),
         row_items: Some(Box::new(|key: &PresetKey| tool_preset_row_items(&presets, key))),
         host_version: Some(version.finish()),
         // A right-click below the rows opens nothing, as in the reference application (#19815).
@@ -1148,6 +1183,17 @@ pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Co
     true
 }
 
+/// The cell width and the gap between columns of the Tool Presets list under `style`, as the reference application
+/// measures them (#19844). Once the list is as wide as two cells and the gap, its rows keep the cell width and fill a
+/// column as tall as the list shows before the next one to the right; a narrower list keeps one column across its width.
+fn tool_presets_columns(style: ToolPresetsListStyle) -> (f32, f32) {
+    match style {
+        ToolPresetsListStyle::TextOnly => (175.0, 1.0),
+        ToolPresetsListStyle::SmallList => (191.0, 1.0),
+        ToolPresetsListStyle::LargeList => (245.0, 2.0),
+    }
+}
+
 /// How the Tool Presets list shows its rows under `style`: names alone, or the tool icon in rows a picked row's height
 /// (Small List) or a small fitted thumbnail with a tight gap above and below (Large List) high, from the theme's sizes.
 fn tool_presets_rows_style(style: ToolPresetsListStyle, env: &Env) -> PresetListStyle {
@@ -1209,6 +1255,9 @@ pub(crate) enum ToolPresetsCommand {
     /// Ask to save the list, then put a chosen file's tool presets in its place.
     #[command(label = "Replace Tool Presets…")]
     ReplacePresets,
+    /// Ask, then make brush presets of the tool presets that can become one (#19840); enabled even when none can.
+    #[command(label = "Convert All to Brush Presets…")]
+    ConvertAll,
     /// Ask to replace the list with the bundled print-size set, or append it.
     #[command(label = "Print Size Presets")]
     PrintSizeSet,
@@ -1231,7 +1280,7 @@ fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
 /// under its file name.
 pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     use ToolPresetsCommand as C;
-    let groups: [&[ToolPresetsCommand]; 8] = [
+    let groups: [&[ToolPresetsCommand]; 9] = [
         &[C::New],
         &[C::Rename, C::Delete],
         &[C::ShowAll, C::ShowCurrent],
@@ -1239,6 +1288,7 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         &[C::ResetTool, C::ResetAllTools],
         &[C::PresetManager],
         &[C::ResetPresets, C::LoadPresets, C::SavePresets, C::ReplacePresets],
+        &[C::ConvertAll],
         &[C::PrintSizeSet, C::TypeSet],
     ];
     let mut rows = Vec::new();
@@ -1378,6 +1428,7 @@ fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
         C::LoadPresets => tl!("Load Tool Presets…"),
         C::SavePresets => tl!("Save Tool Presets…"),
         C::ReplacePresets => tl!("Replace Tool Presets…"),
+        C::ConvertAll => tl!("Convert All to Brush Presets…"),
         C::PrintSizeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::PRINT_SIZE_SET),
         C::TypeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::TYPE_SET),
         C::SavedSet => tl!("Saved Tool Preset Set"),
@@ -1419,6 +1470,9 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         ToolPresetsCommand::LoadPresets => tool_preset_sets::load(app, "append"),
         ToolPresetsCommand::SavePresets => tool_preset_sets::save(app, None),
         ToolPresetsCommand::ReplacePresets => tool_preset_sets::ask_save(app, tool_preset_sets::Then::LoadInstead),
+        ToolPresetsCommand::ConvertAll => {
+            crate::dialogs::convert_tool_presets_dialog::open(app);
+        }
         ToolPresetsCommand::PrintSizeSet => {
             tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::PRINT_SIZE_SET));
         }
@@ -1881,29 +1935,104 @@ enum GradientGear {
     New,
     Rename,
     Delete,
-    View(PresetView),
-    Load,
+    View(PickerView),
+    AppendDefaults,
+    Import,
+    Export,
 }
 
-/// The gradient picker's toolbar: the gear menu, then the New button. `selected`: a gradient is selected, which
-/// Rename and Delete act on.
-fn gradient_gear(ui: &mut egui::Ui, view: PresetView, selected: bool) -> Option<GradientGear> {
+/// The gradient picker's toolbar: the gear menu, then the New button (#18646). `selected`: a gradient is selected,
+/// which Rename, Delete and Export Selected Gradients act on.
+fn gradient_gear(ui: &mut egui::Ui, view: PickerView, selected: bool) -> Option<GradientGear> {
     let label = tl!("Gradient Options").to_string();
     let gear = IconButton::new(IconId::new("settings")).label(label.clone()).tooltip(label.clone()).popup(PopupKind::Menu).show(ui);
-    let new = tl!("New Gradient…").to_string();
-    let entries = [
+    let new = tl!("New Gradient Preset…").to_string();
+    let mut entries = vec![
         Entry::new(GradientGear::New, new.clone()),
-        Entry::new(GradientGear::Rename, tl!("Rename…").to_string()).enabled(selected),
-        Entry::new(GradientGear::Delete, tl!("Delete").to_string()).enabled(selected),
         Entry::separator(),
-        Entry::new(GradientGear::View(PresetView::Grid), tl!("Grid View").to_string()).checked(view == PresetView::Grid),
-        Entry::new(GradientGear::View(PresetView::List), tl!("List View").to_string()).checked(view == PresetView::List),
+        Entry::new(GradientGear::Rename, tl!("Rename Gradient…").to_string()).enabled(selected),
+        Entry::new(GradientGear::Delete, tl!("Delete Gradient…").to_string()).enabled(selected),
         Entry::separator(),
-        Entry::new(GradientGear::Load, tl!("Load Gradients…").to_string()),
     ];
+    entries.extend(PickerView::ALL.map(|each| Entry::new(GradientGear::View(each), tl!(each.label()).to_string()).checked(each == view)));
+    entries.extend([
+        Entry::separator(),
+        Entry::new(GradientGear::AppendDefaults, tl!("Append Default Gradients…").to_string()),
+        Entry::new(GradientGear::Import, tl!("Import Gradients…").to_string()),
+        Entry::new(GradientGear::Export, tl!("Export Selected Gradients…").to_string()).enabled(selected),
+    ]);
     let picked = Menu::new(label).opened_by(&gear, Trigger::Press).pick(ui, &entries).picked;
     let add = IconButton::new(IconId::new("plus")).label(new.clone()).tooltip(new).show(ui).clicked();
     picked.or(add.then_some(GradientGear::New))
+}
+
+/// How a gradient picker in `view` shows its presets: the browser's view, its thumbnail zoom and its list rows. Small
+/// Thumbnail is the browser's default zoom and Large Thumbnail twice it, as the reference's thumbnails are; the lists
+/// take the Tool Presets list's rows, from the theme's sizes.
+fn picker_look(view: PickerView, env: &Env) -> (PresetView, f64, PresetListStyle) {
+    let small = THUMB_RANGE.default_value();
+    let large = (2.0 * small).min(*THUMB_RANGE.range().end());
+    match view {
+        PickerView::TextOnly => (PresetView::List, small, PresetListStyle::TextOnly),
+        PickerView::SmallThumbnail => (PresetView::Grid, small, PresetListStyle::Zoom),
+        PickerView::LargeThumbnail => (PresetView::Grid, large, PresetListStyle::Zoom),
+        PickerView::SmallList => (PresetView::List, small, tool_presets_rows_style(ToolPresetsListStyle::SmallList, env)),
+        PickerView::LargeList => (PresetView::List, small, tool_presets_rows_style(ToolPresetsListStyle::LargeList, env)),
+    }
+}
+
+/// The prompt tag of Append Default Gradients….
+struct PendingAppendDefaultGradients;
+
+/// Append Default Gradients…: asks first, then appends the default library (`gradient.presets.reset {"append":true}`).
+fn ask_append_default_gradients(app: &mut PhotocraftApp) {
+    let prompt = StandardPrompt::custom(tl!("Add the default gradients to the end of the gradient presets?").to_owned())
+        .title(tl!("Append Default Gradients").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(PendingAppendDefaultGradients);
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then append the default gradients again."));
+    }
+}
+
+/// Handles the Append Default Gradients… prompt: OK appends, Cancel changes nothing.
+pub(crate) fn answer_append_default_gradients(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(PendingAppendDefaultGradients) = answer.take_tag::<PendingAppendDefaultGradients>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        let _ = run(app, "gradient.presets.reset", json!({"append": true}));
+    }
+    true
+}
+
+/// Export Selected Gradients…: `name`'s preset as a `.grd` (`gradient.presets.exportGrd`), written where the save
+/// dialog says, suggested under the preset's name.
+fn export_selected_gradient(app: &mut PhotocraftApp, name: &str) {
+    let Some(reply) = run(app, "gradient.presets.exportGrd", json!({"presets": [name]})) else { return };
+    let Some(bytes) = reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode) else {
+        crate::dialogs::alerts::report_error(app, tl!("The gradients could not be exported."));
+        return;
+    };
+    let count = reply["count"].as_u64().unwrap_or(1);
+    let stem: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let stem = if stem.trim().is_empty() { "Gradients" } else { stem.trim() };
+    let picked = app.pick_save(&format!("{stem}.grd"), move |app, path| {
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(
+            &crate::i18n::trn(crate::i18n::current(), count, "Exported {n} gradient to {file}", "Exported {n} gradients to {file}"),
+            &[("file", &crate::file_open::display_name(&path))],
+        );
+        Ok(json!({"path": path}))
+    });
+    if let Err(error) = picked
+        && error != "cancelled"
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
 }
 
 /// The gradient preset picker, open at screen point `at` while `open` holds; every close writes `false`. It shows the
@@ -1944,16 +2073,21 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         state.zoom = THUMB_RANGE.default_value();
         state
     });
-    let view = state.view;
+    // The gear menu's view sets the browser's view and zoom (#18646).
+    let picker_view = app.ui.presets_ui.picker_views.get(key).copied().unwrap_or_default();
+    let (view, zoom, list_style) = picker_look(picker_view, &Env::of(ui));
+    state.view = view;
+    state.zoom = zoom;
     let mut gear = None;
     let out = PresetPicker::new(tl!("Gradients"), Bind::bound(&mut value), &source, Bind::bound(&mut state))
         .cell_shape(CellShape::ratio(32, 18))
         .view(view)
+        .list_style(list_style)
         .default_open(DefaultOpen::First)
         .thumb_range(THUMB_RANGE)
         .toolbar(true)
         .search(false)
-        .tools(|ui: &mut egui::Ui| gear = gradient_gear(ui, view, selected.is_some()).or(gear))
+        .tools(|ui: &mut egui::Ui| gear = gradient_gear(ui, picker_view, selected.is_some()).or(gear))
         .browser_id(browser)
         .keep_open()
         .open_at(at, Bind::bound(open))
@@ -2025,8 +2159,24 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
             (Some(_), _) => {}
             (None, _) => apply(app, &ctx, GRADIENTS, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]),
         },
-        Some(GradientGear::View(view)) => app.ui.presets_ui.browsers.entry(key.to_string()).or_default().view = view,
-        Some(GradientGear::Load) => {
+        Some(GradientGear::View(view)) => {
+            let (shown, zoom, _) = picker_look(view, &Env::of(ui));
+            let state = app.ui.presets_ui.browsers.entry(key.to_string()).or_default();
+            state.view = shown;
+            state.zoom = zoom;
+            if view == PickerView::default() {
+                app.ui.presets_ui.picker_views.remove(key);
+            } else {
+                app.ui.presets_ui.picker_views.insert(key.to_string(), view);
+            }
+        }
+        Some(GradientGear::AppendDefaults) => ask_append_default_gradients(app),
+        Some(GradientGear::Export) => {
+            if let Some(PresetKey::Item(name)) = selected {
+                export_selected_gradient(app, &name);
+            }
+        }
+        Some(GradientGear::Import) => {
             let loaded = app.pick_file_bytes_filtered(&["grd"], |app, name, bytes| match crate::preset_files_ui::open(app, &name, &bytes) {
                 Some(result) => result.map(|()| Value::Null),
                 None => Err(crate::i18n::fmt(tl!("{file} is not a gradient library (.grd)"), &[("file", &crate::file_open::display_name(&name))])),
@@ -2063,12 +2213,20 @@ mod tool_presets_row_tooltip_tests;
 mod tool_presets_row_icon_tests;
 
 #[cfg(test)]
+#[path = "tool_presets_columns_tests.rs"]
+mod tool_presets_columns_tests;
+
+#[cfg(test)]
 #[path = "preset_panels/tool_presets_highlight_tests.rs"]
 mod tool_presets_highlight_tests;
 
 #[cfg(test)]
 #[path = "preset_panels/tool_presets_new_dialog_tests.rs"]
 mod tool_presets_new_dialog_tests;
+
+#[cfg(test)]
+#[path = "preset_panels/tool_presets_prompt_yes_tests.rs"]
+mod tool_presets_prompt_yes_tests;
 
 #[cfg(test)]
 #[path = "preset_panels/tool_preset_sets_tests.rs"]

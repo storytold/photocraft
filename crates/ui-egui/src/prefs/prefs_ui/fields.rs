@@ -18,7 +18,7 @@ pub(super) struct PrefPages {
     interface: prefs::Interface,
     workspace: prefs::Workspace,
     notifications: NotificationsPage,
-    tools: prefs::Tools,
+    tools: ToolsPage,
     history_log: prefs::HistoryLog,
     file_handling: prefs::FileHandling,
     export: prefs::Export,
@@ -45,21 +45,103 @@ struct GeneralPage {
     reset_warning_dialogs: bool,
 }
 
-/// The Notifications page (#17388), in its order: the intro line, the System alerts info row, and the
-/// one Tooltips switch. The two text values are placeholders the window draws as its own rows and
-/// never writes back; only `showTooltips` is a preference, and it carries the merged value of the two
-/// older "Show tooltips" keys, which the page no longer shows.
+/// The Tools page (#18997): Enable Gestures first, then the engine's Tools settings in their field order, with Use
+/// WinTab after Use Paintbrush Tip to Erase. Enable Gestures shows `enhancedControls.touchGestures`, the one value: its
+/// edit goes there, and the Enhanced Controls page no longer lists it. Use WinTab shows `tools.tabletInput` as a check
+/// box (on: WinTab, off: Windows Ink); its edit goes there.
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct ToolsPage {
+    enable_gestures: bool,
+    use_win_tab: bool,
+    #[serde(flatten)]
+    settings: prefs::Tools,
+}
+
+impl Default for ToolsPage {
+    fn default() -> Self {
+        Self::of(&prefs::EnhancedControls::default(), &prefs::Tools::default())
+    }
+}
+
+impl ToolsPage {
+    fn of(enhanced: &prefs::EnhancedControls, tools: &prefs::Tools) -> Self {
+        Self { enable_gestures: enhanced.touch_gestures, use_win_tab: tools.tablet_input == prefs::TabletInput::WinTab, settings: tools.clone() }
+    }
+}
+
+/// The window takes the rows' order from the keys' order: Enable Gestures, the Tools settings in their field order, and
+/// Use WinTab placed after the stylus eraser row, where the reference application has it.
+impl Serialize for ToolsPage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error as _, SerializeMap as _};
+        let Value::Object(fields) = serde_json::to_value(&self.settings).map_err(S::Error::custom)? else {
+            return Err(S::Error::custom("the Tools settings are not a table"));
+        };
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("enableGestures", &self.enable_gestures)?;
+        for key in TOOLS_KEY_ORDER {
+            if let Some(value) = fields.get(*key) {
+                map.serialize_entry(key, value)?;
+            }
+            if *key == "eraseWithBrushTipOnStylusEraser" {
+                map.serialize_entry("useWinTab", &self.use_win_tab)?;
+            }
+        }
+        for (key, value) in fields.iter().filter(|(key, _)| !TOOLS_KEY_ORDER.contains(&key.as_str())) {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+/// The keys of `prefs::Tools` in its field order (serde_json's map sorts them).
+const TOOLS_KEY_ORDER: &[&str] = &[
+    "useShiftKeyForToolSwitch",
+    "overscroll",
+    "enableFlickPanning",
+    "doubleClickLayerMaskLaunchesSelectAndMask",
+    "varyRoundBrushHardnessOnHud",
+    "disableBrushOpacityOnHud",
+    "arrowKeysRotateBrushTip",
+    "eraseWithBrushTipOnStylusEraser",
+    "tabletInput",
+    "snapVectorToolsAndTransformsToPixelGrid",
+    "showReferencePoint",
+    "springLoadedToolShortcuts",
+    "springLoadedTimingMs",
+    "zoomClickedPointToCenter",
+    "showTransformationValues",
+    "showTooltips",
+    "showHighlightOnRollover",
+    "layerMaskDoubleClickAnswered",
+    "rightClickWithPaintingTools",
+    "useTabletPressure",
+    "pressureCurve",
+    "bundleNudges",
+    "nudgeBundlePauseMs",
+];
+
+/// The Notifications page (#17388), in its order: the intro line, the System alerts info row, the
+/// one Tooltips switch, then Enable quiet mode with Rich Tooltips under it (#17389, #17390). The two
+/// text values are placeholders the window draws as its own rows and never writes back;
+/// `showTooltips` carries the merged value of the two older "Show tooltips" keys, which the page no
+/// longer shows. The draft keeps Rich Tooltips' own value while quiet mode is on, so turning quiet
+/// mode off brings it back.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 struct NotificationsPage {
     intro: String,
     system_alerts: String,
     show_tooltips: bool,
+    quiet_mode: bool,
+    rich_tooltips: bool,
 }
 
 impl Default for NotificationsPage {
     fn default() -> Self {
-        Self { intro: String::new(), system_alerts: String::new(), show_tooltips: true }
+        let engine = prefs::Notifications::default();
+        Self { intro: String::new(), system_alerts: String::new(), show_tooltips: true, quiet_mode: engine.quiet_mode, rich_tooltips: engine.rich_tooltips }
     }
 }
 
@@ -72,6 +154,20 @@ pub(super) const NOTIFICATIONS_TOOLTIPS: &str = "notifications.showTooltips";
 pub(super) const NOTIFICATIONS_SYSTEM_ALERTS: &str = "notifications.systemAlerts";
 /// The page's intro line; no setting behind it.
 pub(super) const NOTIFICATIONS_INTRO: &str = "notifications.intro";
+/// Enable quiet mode (#17390).
+pub(super) const QUIET_MODE: &str = "notifications.quietMode";
+/// Rich Tooltips (#17389), drawn indented under [`QUIET_MODE`], which turns it off.
+pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
+/// Tools › Enable Gestures (#18997), which edits [`TOUCH_GESTURES`].
+pub(super) const ENABLE_GESTURES: &str = "tools.enableGestures";
+/// The setting Enable Gestures shows.
+pub(super) const TOUCH_GESTURES: &str = "enhancedControls.touchGestures";
+/// Tools › Use WinTab (#18997), a check box over [`TABLET_INPUT`]; Windows only.
+pub(super) const USE_WIN_TAB: &str = "tools.useWinTab";
+/// The setting Use WinTab shows.
+pub(super) const TABLET_INPUT: &str = "tools.tabletInput";
+/// Tools › Show Transformation Values (#18999), the dropdown below the Options box.
+pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
@@ -83,8 +179,13 @@ impl PrefPages {
             general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
             interface: prefs.interface.clone(),
             workspace: prefs.workspace.clone(),
-            notifications: NotificationsPage { show_tooltips: prefs.tooltips_on(), ..Default::default() },
-            tools: prefs.tools.clone(),
+            notifications: NotificationsPage {
+                show_tooltips: prefs.tooltips_on(),
+                quiet_mode: prefs.notifications.quiet_mode,
+                rich_tooltips: prefs.notifications.rich_tooltips,
+                ..Default::default()
+            },
+            tools: ToolsPage::of(&prefs.enhanced_controls, &prefs.tools),
             history_log: prefs.history_log.clone(),
             file_handling: prefs.file_handling.clone(),
             export: prefs.export.clone(),
@@ -111,6 +212,19 @@ impl PrefPages {
             // The General button and the two Notifications lines live only in the window's draft; the engine has no
             // setting behind them, so they must not reach `prefs.set` / `prefs.reset` (#17388).
             if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS) {
+                continue;
+            }
+            // Tools › Enable Gestures edits the Enhanced Controls setting it shows, and Use WinTab the tablet input
+            // (#18997).
+            let key = if key == ENABLE_GESTURES { TOUCH_GESTURES.to_string() } else { key };
+            if key == USE_WIN_TAB {
+                match value.and_then(|value| serde_json::to_value(&value).ok()) {
+                    Some(on) => {
+                        let input = if on.as_bool() == Some(true) { prefs::TabletInput::WinTab } else { prefs::TabletInput::WindowsInk };
+                        values.insert(TABLET_INPUT.to_string(), Value::from(input.name()));
+                    }
+                    None => resets.push(TABLET_INPUT.to_string()),
+                }
                 continue;
             }
             match value {
@@ -244,19 +358,23 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
     });
-    tweak(&mut rules, "type.enableGlyphAlternates", |r| {
-        r.label("Enable Type layer glyph alternates").help("Determines whether to show Type layer glyph alternates flyout")
-    });
+    tools_page(&mut rules);
+    // Preferences › Type (#17392): the reference application's labels in its order (the field order of
+    // `prefs::TypePrefs`) inside Type Options, each with its hover text; PhotoCraft's own font menu rows after them,
+    // and the display-only text engine note last.
+    for (key, label, text) in TYPE_OPTIONS {
+        tweak(&mut rules, &format!("type.{key}"), |r| r.label(label).help(text).group(TYPE_OPTIONS_GROUP));
+    }
+    // The field draws its own hover text: a rule's help would be a line under a row the app draws.
+    tweak(&mut rules, RECENT_FONTS, |r| r.label("Number of Recent Fonts to Display").group(TYPE_OPTIONS_GROUP));
+    for key in ["type.fontPreview", "type.favoriteFonts"] {
+        tweak(&mut rules, key, |r| r.group("Font Menu"));
+    }
+    tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     // The window shows a rule's help as the control's hover text (`setting.<path>.help`), hidden while tooltips are
-    // off. The rows the app draws itself (Tablet Input, Pressure Curve) put their tips on their own controls.
+    // off. The rows the app draws itself (Pressure Curve) put their tips on their own controls.
     for (key, text) in TOOLS_HELP {
         tweak(&mut rules, &format!("tools.{key}"), |r| r.help(text));
-    }
-    // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
-    if cfg!(target_os = "windows") {
-        tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
-    } else {
-        tweak(&mut rules, "tools.tabletInput", |r| r.hidden());
     }
 
     // Rows the app draws itself (`PrefsCustom`).
@@ -289,8 +407,6 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
-    // The Type checkbox has a hover tooltip, drawn by its own standard checkbox row.
-    tweak(&mut rules, "type.setDefaultFontSizeAutomatically", |r| r.label("Set default font size automatically").custom_rows());
     // The web build picks its backends from the page's query string and never reads the backend preference, so it has no
     // Graphics block to show.
     if cfg!(target_arch = "wasm32") {
@@ -343,7 +459,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
-    // description and no control; quiet mode and its children come with their own items.
+    // description and no control.
     tweak(&mut rules, NOTIFICATIONS_INTRO, |r| r.label("Set your notification preferences.").group("Notifications").custom_rows());
     tweak(&mut rules, NOTIFICATIONS_SYSTEM_ALERTS, |r| {
         r.label("System alerts (always active)")
@@ -352,11 +468,87 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             .custom()
     });
     tweak(&mut rules, NOTIFICATIONS_TOOLTIPS, |r| r.label("Tooltips").help("Text-only tool labels on hover.").group("Notifications"));
+    // Enable quiet mode and, indented under it, Rich Tooltips (#17389, #17390): the window draws both, so Rich
+    // Tooltips can read off and greyed while quiet mode is on. Their labels stay the rows' search text.
+    tweak(&mut rules, QUIET_MODE, |r| r.label("Enable quiet mode").group("Notifications").custom_rows());
+    tweak(&mut rules, RICH_TOOLTIPS, |r| r.label("Rich Tooltips").group("Notifications").custom_rows());
     rules.into_values().collect()
 }
 
+/// Preferences › Tools' rows (#18997, #18999): labels, groups, columns and the Use WinTab stand-in.
+fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
+    // Preferences › Tools (#18997): the reference application's Options box with its labels, the rows in the field
+    // order of `prefs::Tools` down the left column and Zoom Clicked Point to Center in the right one; the Zoom with
+    // Scroll Wheel, Animated Zoom and Zoom Resizes Windows rows stay on General. Show Transformation Values stands below
+    // the box, and PhotoCraft's own rows follow in a group of their own.
+    for (key, label) in TOOLS_OPTIONS {
+        tweak(rules, &format!("tools.{key}"), |r| r.label(label).group(TOOLS_OPTIONS_GROUP));
+    }
+    tweak(rules, "tools.zoomClickedPointToCenter", |r| r.second_column());
+    tweak(rules, TRANSFORMATION_VALUES, |r| r.label("Show Transformation Values").choices(&TRANSFORMATION_CHOICES).untitled_group("transformation values"));
+    for key in TOOLS_OWN {
+        tweak(rules, &format!("tools.{key}"), |r| r.group(TOOLS_OWN_GROUP));
+    }
+    // Enable Gestures on Tools is the one place of the touch gestures setting.
+    tweak(rules, TOUCH_GESTURES, |r| r.hidden());
+    // WinTab is a Windows-only opt-in, read when the app starts. Its check box stands in for the stored choice.
+    tweak(rules, TABLET_INPUT, |r| r.hidden());
+    if cfg!(target_os = "windows") {
+        tweak(rules, USE_WIN_TAB, |r| r.restart());
+    } else {
+        tweak(rules, USE_WIN_TAB, |r| r.hidden());
+    }
+}
+
+/// The group of the Tools page's reference rows (#18997).
+const TOOLS_OPTIONS_GROUP: &str = "Options";
+
+/// The group of PhotoCraft's own Tools rows, under the reference rows (#18997).
+const TOOLS_OWN_GROUP: &str = "More Options";
+
+/// The Tools page's Options box (#18997): key and the reference application's label, in the field order the rows show
+/// in. Enable Gestures is the page's own placeholder of `enhancedControls.touchGestures`.
+const TOOLS_OPTIONS: [(&str, &str); 15] = [
+    ("enableGestures", "Enable Gestures"),
+    ("useShiftKeyForToolSwitch", "Use Shift Key for Tool Switch"),
+    ("overscroll", "Overscroll"),
+    ("enableFlickPanning", "Enable Flick Panning"),
+    ("doubleClickLayerMaskLaunchesSelectAndMask", "Double Click Layer Mask Launches Select and Mask Workspace"),
+    ("varyRoundBrushHardnessOnHud", "Vary Round Brush Hardness based on HUD vertical movement"),
+    ("disableBrushOpacityOnHud", "Disable brush opacity based on HUD vertical movement"),
+    ("arrowKeysRotateBrushTip", "Arrow Keys Rotate Brush Tip"),
+    ("eraseWithBrushTipOnStylusEraser", "Use Paintbrush Tip to Erase While Using a Stylus Eraser"),
+    ("useWinTab", "Use WinTab"),
+    ("snapVectorToolsAndTransformsToPixelGrid", "Snap Vector Tools and Transforms to Pixel Grid"),
+    ("showReferencePoint", "Show Reference Point when using Transform"),
+    ("springLoadedToolShortcuts", "Spring-loaded Tool Shortcuts"),
+    ("springLoadedTimingMs", "Timing Sensitivity"),
+    ("zoomClickedPointToCenter", "Zoom Clicked Point to Center"),
+];
+
+/// PhotoCraft's own Tools rows (#18997), in the group under the reference rows.
+const TOOLS_OWN: [&str; 8] = [
+    "showTooltips",
+    "showHighlightOnRollover",
+    "layerMaskDoubleClickAnswered",
+    "rightClickWithPaintingTools",
+    "useTabletPressure",
+    "pressureCurve",
+    "bundleNudges",
+    "nudgeBundlePauseMs",
+];
+
+/// Show Transformation Values' menu (#18999): Never, a separator (the empty id), then the four corners.
+const TRANSFORMATION_CHOICES: [(&str, &str); 6] =
+    [("never", "Never"), ("", ""), ("topLeft", "Top Left"), ("topRight", "Top Right"), ("bottomLeft", "Bottom Left"), ("bottomRight", "Bottom Right")];
+
 /// The English hover text of the Tools rows the window draws, by key.
-const TOOLS_HELP: [(&str, &str); 16] = [
+const TOOLS_HELP: [(&str, &str); 18] = [
+    ("enableGestures", "Lets touch gestures on a touch screen or trackpad pan and zoom the document."),
+    (
+        "useWinTab",
+        "Reads the pen through the tablet driver's WinTab instead of Windows Ink; turn off Windows Ink in the tablet's utility first. Takes effect after PhotoCraft restarts.",
+    ),
     ("showTooltips", "Shows a short explanation when the pointer rests on a control."),
     ("useShiftKeyForToolSwitch", "Pressing a tool's shortcut again moves to the next tool of its group only while Shift is held."),
     ("zoomClickedPointToCenter", "A click with the Zoom tool also moves the clicked point to the middle of the view."),
@@ -364,7 +556,10 @@ const TOOLS_HELP: [(&str, &str); 16] = [
     ("varyRoundBrushHardnessOnHud", "Dragging up or down while resizing a round brush on the canvas changes its hardness; off, it changes opacity."),
     ("disableBrushOpacityOnHud", "Dragging up or down while resizing a brush on the canvas leaves its opacity as it is."),
     ("snapVectorToolsAndTransformsToPixelGrid", "Points placed by vector tools and transforms land on whole pixels."),
-    ("showTransformationValues", "Shows the size and angle beside the pointer while you draw, resize or turn a marquee or crop frame."),
+    (
+        "showTransformationValues",
+        "Whether, and at which corner of the pointer, the size, angle or offset of a drag shows while you draw, move, resize or turn.",
+    ),
     ("showReferencePoint", "Shows the point a transform turns and scales around."),
     ("showHighlightOnRollover", "With the Move tool's Auto-Select on, outlines the layer a click would pick."),
     ("overscroll", "Lets the document scroll past the edges of the window."),
@@ -373,6 +568,24 @@ const TOOLS_HELP: [(&str, &str); 16] = [
     ("useTabletPressure", "A pen's pressure, tilt and rotation shape the stroke; off, a pen paints like a mouse."),
     ("bundleNudges", "Arrow-key nudges made in quick succession become one History step."),
     ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
+];
+
+/// The group of the Type page's reference rows (#17392).
+const TYPE_OPTIONS_GROUP: &str = "Type Options";
+
+/// The Type page's note about the text engine: a display-only row outside the settings struct, so nothing is saved
+/// for it.
+pub(super) const TYPE_ENGINE_NOTE: &str = "type.textEngineNote";
+
+/// The Type page's check boxes (#17392): key, the reference application's label, and our own hover text.
+const TYPE_OPTIONS: [(&str, &str, &str); 7] = [
+    ("smartQuotes", "Use Smart Quotes", "Typed straight quotation marks become curly opening and closing marks."),
+    ("missingGlyphProtection", "Enable Missing Glyph Protection", "Characters the chosen font has no shape for are drawn with a font that has them."),
+    ("showFontNamesInEnglish", "Show Font Names in English", "Fonts made for other scripts are listed by their English name instead of their own."),
+    ("useEscToCommit", "Use ESC key to commit text", "On, Esc keeps the text you typed; off, Esc throws the changes away."),
+    ("setDefaultFontSizeAutomatically", "Set default font size automatically", "New type starts at a size that suits the document's resolution and the zoom."),
+    ("enableGlyphAlternates", "Enable Type layer glyph alternates", "Selecting one character of a type layer offers its other forms in a flyout."),
+    ("fillNewTypeLayersWithPlaceholder", "Fill new type layers with placeholder text", "A new type layer starts with sample words you can type over."),
 ];
 
 /// The Interface group of `key`: Appearance (the mode, its themes and the canvas), Presentation (language, font size,
@@ -543,6 +756,10 @@ mod language_label_tests {
 #[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
+
+#[cfg(test)]
+#[path = "tools_page_layout_tests.rs"]
+mod tools_page_layout_tests;
 
 #[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]

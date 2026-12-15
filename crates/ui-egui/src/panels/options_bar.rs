@@ -32,6 +32,7 @@ mod navigate;
 mod paint;
 pub(crate) mod selection;
 mod tool_preset_picker;
+pub(crate) use tool_preset_picker::raw_keys as tool_preset_picker_keys;
 
 /// The right-click menu of the tool icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -328,20 +329,43 @@ const ART_HISTORY_GRAYSCALE_AS_NORMAL: [BlendMode; 4] = [BlendMode::Hue, BlendMo
 /// The modes the Art History Brush's Mode list greys in a Lab document (#18329, measured).
 const ART_HISTORY_LAB_GREYED: [BlendMode; 2] = [BlendMode::Darken, BlendMode::Lighten];
 
-/// The rows the Art History Brush's Mode list greys for the active document, or `None` when the bar
-/// has no Mode list at all. Only the measured documents have one (#18329): RGB, Grayscale, CMYK and
-/// Lab at 8 bits. Indexed and Bitmap documents and the other depths keep today's bar, which has no
-/// Mode list; the tool refuses their strokes before a mode could paint.
-fn art_history_greyed(app: &PhotocraftApp) -> Option<&'static [BlendMode]> {
+/// The modes the Art History Brush's Mode list keeps enabled in a Bitmap document (#18509, measured).
+const ART_HISTORY_BITMAP_ENABLED: [BlendMode; 3] = [BlendMode::Normal, BlendMode::Darken, BlendMode::Lighten];
+
+/// How the Art History Brush's Mode list looks for one colour mode.
+#[derive(Clone, Copy)]
+enum ArtHistoryList {
+    /// "Normal" first; these rows greyed.
+    Greys(&'static [BlendMode]),
+    /// "Threshold" in Normal's place; only these rows enabled (Indexed Color and Bitmap, #18509).
+    ThresholdKeeps(&'static [BlendMode]),
+}
+
+impl ArtHistoryList {
+    fn greys(self, mode: BlendMode) -> bool {
+        match self {
+            Self::Greys(greyed) => greyed.contains(&mode),
+            Self::ThresholdKeeps(enabled) => !enabled.contains(&mode),
+        }
+    }
+}
+
+/// The Art History Brush's Mode list for the active document, or `None` when the bar has no Mode
+/// list at all. Only the measured documents have one: RGB, Grayscale, CMYK and Lab at 8 bits
+/// (#18329), Indexed Color and Bitmap (#18509, both 8-bit here). The other depths keep today's bar,
+/// which has no Mode list.
+fn art_history_list(app: &PhotocraftApp) -> Option<ArtHistoryList> {
     use photocraft_doc::{ColorMode, SampleType};
     let st = app.session.active()?;
     if st.doc.depth != SampleType::U8 {
         return None;
     }
     match st.doc.mode {
-        ColorMode::Rgb | ColorMode::Cmyk => Some(&[]),
-        ColorMode::Grayscale => Some(&ART_HISTORY_GRAYSCALE_AS_NORMAL),
-        ColorMode::Lab => Some(&ART_HISTORY_LAB_GREYED),
+        ColorMode::Rgb | ColorMode::Cmyk => Some(ArtHistoryList::Greys(&[])),
+        ColorMode::Grayscale => Some(ArtHistoryList::Greys(&ART_HISTORY_GRAYSCALE_AS_NORMAL)),
+        ColorMode::Lab => Some(ArtHistoryList::Greys(&ART_HISTORY_LAB_GREYED)),
+        ColorMode::Indexed => Some(ArtHistoryList::ThresholdKeeps(&[BlendMode::Normal])),
+        ColorMode::Bitmap => Some(ArtHistoryList::ThresholdKeeps(&ART_HISTORY_BITMAP_ENABLED)),
         _ => None,
     }
 }
@@ -349,22 +373,23 @@ fn art_history_greyed(app: &PhotocraftApp) -> Option<&'static [BlendMode]> {
 /// The Art History Brush's Mode list: the rows the other retouch tools list, with the measured
 /// colour-mode rule applied here, at this tool's own caller, so no other tool's list changes.
 fn art_history_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> {
-    let Some(greyed) = art_history_greyed(app) else { return Vec::new() };
-    fill::mode_entries(Tool::ArtHistoryBrush, false, false)
+    let Some(list) = art_history_list(app) else { return Vec::new() };
+    let threshold = matches!(list, ArtHistoryList::ThresholdKeeps(_));
+    fill::mode_entries(Tool::ArtHistoryBrush, false, threshold)
         .into_iter()
         .map(|entry| match entry.value() {
-            Some(PaintMode::Blend(blend)) if greyed.contains(blend) => entry.enabled(false),
+            Some(PaintMode::Blend(blend)) if list.greys(*blend) => entry.enabled(false),
             _ => entry,
         })
         .collect()
 }
 
 /// The mode the Art History Brush's Mode list shows: while a row the list greys is stored, the bar
-/// reads Normal, the mode the stroke actually paints with (#18329, measured). The stored mode stays
-/// as it is.
+/// reads Normal (Threshold in Indexed Color and Bitmap), the mode the stroke actually paints with
+/// (#18329, measured). The stored mode stays as it is.
 fn art_history_shown_mode(app: &PhotocraftApp, mode: BlendMode) -> BlendMode {
-    match art_history_greyed(app) {
-        Some(greyed) if greyed.contains(&mode) => BlendMode::Normal,
+    match art_history_list(app) {
+        Some(list) if list.greys(mode) => BlendMode::Normal,
         _ => mode,
     }
 }
@@ -649,6 +674,10 @@ mod clone_stamp_fields_tests;
 #[cfg(test)]
 #[path = "art_history_bar_controls_tests.rs"]
 mod art_history_bar_controls_tests;
+
+#[cfg(test)]
+#[path = "art_history_mode_threshold_tests.rs"]
+mod art_history_mode_threshold_tests;
 
 #[cfg(test)]
 #[path = "../healing_mode_menu_tests.rs"]

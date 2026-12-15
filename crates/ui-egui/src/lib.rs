@@ -709,6 +709,8 @@ pub struct PhotocraftApp {
     pub(crate) type_box_preview: Option<type_box_preview::TypeBoxPreview>,
     /// A font hovered in the Type tool's font picker, shown live (`type_font_preview`).
     pub(crate) type_font_preview: Option<type_font_preview::TypeFontPreview>,
+    /// Type › Match Font…: its window, box and search (`dialogs::match_font_ui`).
+    pub(crate) match_font: dialogs::match_font_ui::MatchFontUi,
     /// The colour under a text or gradient stop Color Picker, shown live before OK (`color_picker_preview`).
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,
     /// The brush tip last drawn for the cursor, with the key it was built for (`brush_cursor`).
@@ -858,11 +860,15 @@ mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
 #[cfg(test)]
+mod layer_harmonize_enable_tests;
+#[cfg(test)]
 mod layer_style_submenu_separator_tests;
 #[cfg(test)]
 mod magic_eraser_options_fields_tests;
 #[cfg(test)]
 mod menu_automate_groups_tests;
+#[cfg(test)]
+mod menu_new_adjustment_layer_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
@@ -993,6 +999,11 @@ mod profile_open_tests;
 
 #[cfg(test)]
 mod type_missing_font_brackets_tests;
+#[cfg(test)]
+mod type_missing_font_edit_alert_tests;
+
+#[cfg(test)]
+mod type_manage_missing_fonts_dialog_tests;
 
 #[cfg(test)]
 mod input_tests;
@@ -1074,6 +1085,8 @@ mod free_transform_fill_layer_alert_tests;
 #[cfg(test)]
 mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
+mod free_transform_rotate_cursor_zone_tests;
+#[cfg(test)]
 mod free_transform_smart_filter_warning_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
@@ -1083,6 +1096,8 @@ mod free_transform_video_layer_tests;
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_text_tests;
+#[cfg(test)]
+mod transform_reference_checkbox_tests;
 #[cfg(test)]
 mod transform_reference_pointer_lost_tests;
 #[cfg(test)]
@@ -1175,6 +1190,9 @@ mod smart_filter_rows_tests;
 mod blur_pins_tests;
 
 #[cfg(test)]
+mod transform_interpolation_depth_tests;
+
+#[cfg(test)]
 mod blur_pins_click_tests;
 
 #[cfg(test)]
@@ -1222,6 +1240,14 @@ mod warp_text_dialog_tests;
 mod options_bar_brush_size_tests;
 #[cfg(test)]
 mod options_bar_field_wheel_focus_tests;
+#[cfg(test)]
+mod options_bar_field_wheel_modifiers_tests;
+#[cfg(test)]
+mod options_bar_scrub_modifier_mid_drag_tests;
+#[cfg(test)]
+mod options_bar_strict_field_invalid_entry_tests;
+#[cfg(test)]
+mod options_fields_apply_on_commit_tests;
 
 #[cfg(test)]
 mod options_bar_lead_centred_tests;
@@ -1238,6 +1264,15 @@ mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
 mod type_options_style_wheel_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_resize_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_row_menu_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_keyboard_tests;
 
 #[cfg(test)]
 mod gradient_behind_mode_bar_tests;
@@ -1264,6 +1299,8 @@ mod brush_shift_drag_axis_tests;
 
 #[cfg(test)]
 mod marquee_draw_snap_tests;
+#[cfg(test)]
+mod mixer_brush_settings_greyed_tests;
 
 #[cfg(test)]
 mod marquee_tests;

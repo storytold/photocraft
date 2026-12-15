@@ -43,16 +43,52 @@ pub(crate) fn opacity_param() -> Param {
 }
 
 /// New Layer's opacity row (#17373): a whole-percent field whose arrow opens a 0-100 % slider, as in the reference
-/// application. The arrow is no Tab stop.
+/// application. The arrow is no Tab stop. Its keys step as the reference application's do (#19639): Shift+arrow adds
+/// or takes ten from the value as it is, Alt+arrow steps by one (Alt+Down opens no slider), Page Up and Page Down do
+/// nothing, in the field and in its slider. Up and Down over typed text step the typed number and select the whole
+/// text (#19641). The slider opens as a strip with its knob under the arrow at the field's value (#19642).
+/// Hovering the field or the slider's knob shows the range (#19643). Enter in the open slider only closes it,
+/// keeping its value, and gives the field back its focus with the text selected (#19644); Escape there closes it and
+/// undoes only its last drag or arrow step (#19645).
 pub(crate) fn layer_opacity_param() -> Param {
-    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider()
+    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider_under_thumb()
+        .popup_slider_close_on_enter()
+        .popup_slider_escape_undoes_step()
+        .dialog_step_keys()
+        .step_from_typed()
+        .tooltip(tl!("Minimum: 0%, Maximum: 100%"))
 }
 
 /// New Layer's Opacity field reads typed text as the field does by default (the region's decimal mark, "50%"), and a
-/// cleared field as 0 %, as the reference application does (#17372).
+/// cleared field as 0 %, as the reference application does (#17372). Text the region's number format does not read
+/// is read as [`unread_opacity`] does (#19646).
 fn new_layer_opacity_param(ctx: &egui::Context) -> Param {
     let reader = craft::ui::runtime::env::Env::of_root(ctx).units().reader(Some(UnitKind::Percent));
-    layer_opacity_param().codec(craft::behavior::NumberCodec::new(reader, 0).empty_as(0.0))
+    let decimal = reader.decimal_separator();
+    layer_opacity_param().codec(craft::behavior::NumberCodec::new(reader, 0).empty_as(0.0).or_parse(move |text| unread_opacity(text, decimal)))
+}
+
+/// What New Layer's Opacity field makes of typed text the region's number format does not read, as the reference
+/// application does (#19646): a number in exponent form ("1e2") is that number, other text with a digit ("33.6" where
+/// the decimal mark is a comma, "1,2,3") is 0 %, and text without a digit is no number, so the field keeps its value.
+fn unread_opacity(text: &str, decimal: char) -> Option<f64> {
+    exponent_form(text, decimal).or_else(|| text.chars().any(|c| c.is_ascii_digit()).then_some(0.0))
+}
+
+/// `text` as a number in exponent form, its mantissa written with the region's `decimal` mark: "1e2", "-2,5E1".
+fn exponent_form(text: &str, decimal: char) -> Option<f64> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let (mantissa, exponent) = text.trim().split_once(['e', 'E'])?;
+    let (sign, unsigned) = mantissa.strip_prefix('-').map_or(("", mantissa.strip_prefix('+').unwrap_or(mantissa)), |rest| ("-", rest));
+    let (whole, fraction) = unsigned.split_once(decimal).unwrap_or((unsigned, "0"));
+    let power = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
+    if !(digits(whole) && digits(fraction) && digits(power)) {
+        return None;
+    }
+    format!("{sign}{whole}.{fraction}e{exponent}").parse::<f64>().ok().filter(|number| number.is_finite())
 }
 
 pub(crate) fn layer_mode_param(doc: &Document) -> Param {
@@ -322,3 +358,31 @@ mod new_layer_opacity_slider_tests;
 #[cfg(test)]
 #[path = "new_layer_opacity_field_tests.rs"]
 mod new_layer_opacity_field_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_step_keys_tests.rs"]
+mod new_layer_opacity_step_keys_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_typed_step_tests.rs"]
+mod new_layer_opacity_typed_step_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_popup_placement_tests.rs"]
+mod new_layer_opacity_popup_placement_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_popup_enter_tests.rs"]
+mod new_layer_opacity_popup_enter_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_popup_escape_tests.rs"]
+mod new_layer_opacity_popup_escape_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_invalid_text_tests.rs"]
+mod new_layer_opacity_invalid_text_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_tooltip_tests.rs"]
+mod new_layer_opacity_tooltip_tests;

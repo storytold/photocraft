@@ -403,7 +403,10 @@ impl LayerTree for PhotoLayers {
         let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
         info.italic = doc.is_background(l.id);
         info.visible = l.visible;
-        info.label = ui_label(l.label);
+        // Drawing only: an untagged row takes its nearest tagged ancestor group's colour (#18280).
+        // `document.inspect` and the colour filter still read the layer's own tag.
+        info.label = ui_label(l.label)
+            .or_else(|| std::iter::successors(index.parent(*id), |p| index.parent(*p)).find_map(|p| self.layer(&p).and_then(|g| ui_label(g.label))));
         let mut locks = LayerLocks::default();
         locks.transparency = l.locks.transparency;
         locks.pixels = l.locks.pixels;
@@ -443,6 +446,11 @@ impl LayerTree for PhotoLayers {
             Some(_) => l.children().and_then(<[Layer]>::first).and_then(thumb_badge),
             None => thumb_badge(l),
         };
+        // A type layer set in a font that is not installed: a warning triangle on its T thumbnail, which the row's
+        // description names as well (#18326).
+        if info.thumb_badge.is_none() && self.missing_fonts.contains(id) {
+            info.thumb_badge = Some(ThumbBadge::MissingFont);
+        }
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
             info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
@@ -487,6 +495,8 @@ impl LayerTree for PhotoLayers {
                 _ => false,
             },
             FilterBy::Selected => crate::layer_filter_ui::selected::lists(&self.filter, &self.isolated_layers, &self.selected, id),
+            // The colour filter reads the layer's own tag, not the colour an untagged row is drawn in (#18280).
+            FilterBy::Color => ui_label(l.label) == filter.color,
             _ => filter.lists(self, id),
         }
     }
@@ -895,6 +905,8 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
         if path != ["Layer", "New Adjustment Layer"] {
             return None;
         }
+        // Kinds the menu shows greyed for lack of a command (Clarity and dehaze, Grain) can't be a replacement.
+        photocraft_engine::commands::find(id)?;
         let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
         let caption = tl!(label).trim_end_matches('…').to_string();
         Some(Entry::new(format!("{REPLACE_ADJUSTMENT}{kind}"), caption).enabled(enabled && kind != current).into())
@@ -1574,6 +1586,9 @@ mod layers_clipping_base_underline_tests;
 #[path = "layers_group_arrow_menu_tests.rs"]
 mod layers_group_arrow_menu_tests;
 
+#[cfg(test)]
+#[path = "layers_inherited_tag_colour_tests.rs"]
+mod layers_inherited_tag_colour_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_adjustment_entries_tests.rs"]
 mod layers_row_menu_adjustment_entries_tests;

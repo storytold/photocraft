@@ -112,7 +112,7 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
     !(is_live(&command.id) || recent) || gate.allows_under(rules, command)
 }
 
-pub(crate) use state::{forget_clipboard_kinds, forget_clipboard_kinds_after_copy, zoom_out_at_minimum};
+pub(crate) use state::{clipboard_kinds, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, zoom_out_at_minimum};
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
@@ -158,6 +158,12 @@ mod quick_mask_check_tests;
 
 #[cfg(test)]
 mod export_submenu_separator_tests;
+
+#[cfg(test)]
+mod smart_objects_separator_tests;
+
+#[cfg(test)]
+mod view_show_extras_dash_tests;
 
 #[cfg(test)]
 mod arrange_menu_order_tests;
