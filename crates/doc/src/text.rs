@@ -321,6 +321,32 @@ pub struct TextWarp {
     pub horizontal: bool,
 }
 
+/// Dynamic Text: the reference application's auto-fit layout of a type layer, as its PSD type
+/// descriptor stores it (`textDynamic*` keys, #17426). Kept as read so a PSD keeps it through an
+/// open and a save; PhotoCraft does not draw the fit yet, the layer renders its plain text.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum DynamicText {
+    /// Dynamic fit turned off on a layer that had it (`textDynamicMagicPath = false` only).
+    Off,
+    /// Every line scaled to the same width and stacked. Spacings are fractions as stored
+    /// (1 = 100 %): word spacing 0..=3, line spacing 0..=2.
+    Block { word_gap: f64, line_gap: f64 },
+    /// Text on a full circle.
+    Circle { position: DynamicTextPosition, reverse: bool },
+    /// Text on the upper half circle.
+    Arch { position: DynamicTextPosition, reverse: bool },
+    /// Text on the lower half circle.
+    Bow { position: DynamicTextPosition, reverse: bool },
+}
+
+/// Where Circle, Arch and Bow text sits against its path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum DynamicTextPosition {
+    Above,
+    Centered,
+    Below,
+}
+
 #[cfg(test)]
 mod tests {
     /// Ensures `TextShape::Path` serializes backward-compatibly without an `"end"` field when `end` is `None`.

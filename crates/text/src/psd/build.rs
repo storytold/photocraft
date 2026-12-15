@@ -2,10 +2,14 @@ use super::edit::{
     TEMPLATE_NODES, all_copies_fit, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object,
     with_modes,
 };
-use super::import::{OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real};
+use super::import::{
+    DYN_ALIGN_TO, DYN_ALIGNMENT, DYN_ARCH, DYN_BLOCK, DYN_BOW, DYN_CIRCLE, DYN_CONVERT, DYN_DIRECTION, DYN_END, DYN_LINE_GAP, DYN_MAGIC_PATH, DYN_MAX_LINE_GAP,
+    DYN_MAX_WORD_GAP, DYN_PREFIX, DYN_START, DYN_WORD_GAP, DynamicKeys, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, kern_units, manual, object_frame,
+    pair_runs, parse_txt2, postscript_for, read_dynamic, real,
+};
 use super::{
-    AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
-    TySh, UnicodeString, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
+    AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, DynamicText, DynamicTextPosition, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle,
+    TextAlign, TextLayer, TextShape, TySh, UnicodeString, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
 
 /// A fill colour as EngineData and `Txt2` store it: the colour type (0 gray, 1 RGB, 2 CMYK) and
@@ -1346,6 +1350,56 @@ pub(super) fn engine_antialias(n: f64) -> Option<AntiAlias> {
 /// `ink` is the layer's rendered bounds in text space (for `bounds`/`boundingBox`). `None` when
 /// the block can't be written (see [`super::write_tysh`]): the layer then has no `TySh`, as for an
 /// unreadable one, and PSD export writes it as pixels with a warning.
+/// Writes `layer`'s Dynamic Text layout into the type descriptor `text` (#17426). `None` keeps
+/// whatever `textDynamic*` keys the file had (also ones PhotoCraft can't read); a layout equal to the
+/// one the keys hold keeps them byte for byte, so the path offsets it has no control for survive.
+/// Otherwise every `textDynamic*` key is replaced by the reference application's set for the
+/// layout: a Circle, Arch or Bow that stays the same kind keeps its offsets, a new one gets the
+/// reference defaults (start 0, end 3.94 on a circle, 2 on a half circle).
+fn write_dynamic(text: &mut Descriptor, dynamic: Option<DynamicText>) {
+    let Some(dynamic) = dynamic else { return };
+    let old = match read_dynamic(text) {
+        DynamicKeys::Read(old) if old == dynamic => return,
+        DynamicKeys::Read(old) => Some(old),
+        DynamicKeys::Absent | DynamicKeys::Malformed => None,
+    };
+    let same_kind = old.is_some_and(|o| std::mem::discriminant(&o) == std::mem::discriminant(&dynamic));
+    let kept = |key: &str| text.get(key).filter(|_| same_kind).cloned();
+    let (start, end) = (kept(DYN_START), kept(DYN_END));
+    text.items.retain(|(k, _)| !k.as_bytes().starts_with(DYN_PREFIX));
+    let enumerated = |key: &str, value: &str| D::Enumerated { type_id: Id::new(key), value: Id::new(value) };
+    let gap = |v: f64, max: f64, default: f64| D::Double(if v.is_finite() { v.clamp(0.0, max) } else { default });
+    let (convert, path, end_default) = match dynamic {
+        DynamicText::Off => {
+            text.items.push((Id::new(DYN_MAGIC_PATH), D::Boolean(false)));
+            return;
+        }
+        DynamicText::Block { word_gap, line_gap } => {
+            text.items.push((Id::new(DYN_CONVERT), enumerated(DYN_CONVERT, DYN_BLOCK)));
+            text.items.push((Id::new(DYN_LINE_GAP), gap(line_gap, DYN_MAX_LINE_GAP, 0.25)));
+            text.items.push((Id::new(DYN_WORD_GAP), gap(word_gap, DYN_MAX_WORD_GAP, 1.0)));
+            text.items.push((Id::new(DYN_MAGIC_PATH), D::Boolean(true)));
+            return;
+        }
+        DynamicText::Circle { position, reverse } => (DYN_CIRCLE, (position, reverse), 3.94),
+        DynamicText::Arch { position, reverse } => (DYN_ARCH, (position, reverse), 2.0),
+        DynamicText::Bow { position, reverse } => (DYN_BOW, (position, reverse), 2.0),
+    };
+    let (position, reverse) = path;
+    let (alignment, align_to) = match position {
+        DynamicTextPosition::Above => ("HorizontalOrCenter", "Top"),
+        DynamicTextPosition::Centered => ("EmboxCenter", "Center"),
+        DynamicTextPosition::Below => ("CapHeight", "Bottom"),
+    };
+    text.items.push((Id::new(DYN_CONVERT), enumerated(DYN_CONVERT, convert)));
+    text.items.push((Id::new(DYN_ALIGNMENT), enumerated(DYN_ALIGNMENT, &format!("{DYN_ALIGNMENT}{alignment}"))));
+    text.items.push((Id::new(DYN_DIRECTION), enumerated(DYN_DIRECTION, if reverse { "CounterClockwise" } else { "Clockwise" })));
+    text.items.push((Id::new(DYN_ALIGN_TO), enumerated(DYN_ALIGN_TO, align_to)));
+    text.items.push((Id::new(DYN_START), start.unwrap_or(D::Double(0.0))));
+    text.items.push((Id::new(DYN_END), end.unwrap_or(D::Double(end_default))));
+    text.items.push((Id::new(DYN_MAGIC_PATH), D::Boolean(true)));
+}
+
 pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<Vec<u8>> {
     let old = layer.psd_raw.as_deref().and_then(|d| parse_tysh(d));
     let template = old.as_ref().and_then(|t| engine_data(&t.text));
@@ -1398,6 +1452,7 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     set(&mut text, "bounds", rect("bounds"));
     set(&mut text, "boundingBox", rect("boundingBox"));
     set(&mut text, "EngineData", D::RawData(ed::write(&e)));
+    write_dynamic(&mut text, layer.dynamic);
     let warp = match (&layer.warp, old.as_ref().and_then(|o| o.warp.clone())) {
         (Some(w), _) => Some(
             Descriptor::new("warp")
