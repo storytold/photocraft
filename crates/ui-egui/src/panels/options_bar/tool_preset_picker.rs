@@ -44,6 +44,9 @@ use crate::panels::preset_browser::{
 };
 use crate::panels::preset_panels::{current_tool_only, remember_current_tool_only, tool_presets};
 
+/// The rows the list shows before the user first resizes the picker, and keeps room for at the least (#19788).
+const ROWS: u16 = 6;
+
 /// The picker's size until the user resizes it, and the least it may be resized to, in points: the reference
 /// application's measured default (#19786). A list whose least rows need more room makes it that much larger.
 // design: allow[literal-size/vec2](the tool preset picker's measured default and least size in points)
@@ -240,10 +243,12 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         let reveal = kept.reveal.take();
         // The popover's layer, for its size: the size `ui.inspect` reports.
         let layer = std::cell::Cell::new(None);
-        // The room the popover's frame takes round its body, measured in the last pass.
-        let inset_id = keys_id().with("inset");
-        let inset: egui::Vec2 = ui.ctx().data(|d| d.get_temp(inset_id)).unwrap_or_default();
-        let body_rect = std::cell::Cell::new(None);
+        // Whether the user has resized the picker with its grip in this session: until then the list keeps to six
+        // rows, so a tool with many presets opens no taller than a few, and the list scrolls (#19786). After it, the
+        // list fills the size the user gave the picker.
+        let resized_id = keys_id().with("resized");
+        let resized: bool = ui.ctx().data(|d| d.get_temp(resized_id)).unwrap_or(false);
+        let last_size: Option<egui::Vec2> = ui.ctx().data(|d| d.get_temp(keys_id().with("size")));
         let (bounds, side, most) = room(ui.ctx(), opener.rect);
         let mut controls = Vec::new();
         // The popover's layer as the overlay stack names it, read inside its body.
@@ -268,17 +273,6 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
             })
             .show(ui, |ui, body| {
                 layer.set(Some(ui.layer_id()));
-                // Until the user resizes it, the framework sizes the popover from its content, holding the default
-                // size as its least: its body then has the whole room below the icon. The body takes the default size
-                // less the popover's own frame (as the last pass measured it), so the picker opens at its default size
-                // and a long list scrolls instead of growing it (#19786). Once resized, the popover has that size and
-                // the body fills it.
-                let content_sized = !ui.max_rect().is_finite() || ui.max_rect().height() >= most.y - inset.y - 1.0;
-                if content_sized {
-                    let body = (DEFAULT_SIZE - inset).max(egui::Vec2::ZERO);
-                    ui.set_min_size(body);
-                    ui.set_max_size(body);
-                }
                 popover_layer.set(craft::ui::runtime::overlay::drawing_parent(ui.ctx()));
                 let mut command = None;
                 let mut gear_ids = Vec::new();
@@ -308,17 +302,21 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                     .host_version(version)
                                     // A right-click below the rows opens nothing (#19787).
                                     .row_menu_needs_row(true)
+                                    // Room for six rows at the least, so a tool with fewer presets leaves empty room
+                                    // below its rows to click (#19788).
+                                    .min_rows(ROWS)
                                     .empty(if props.only { tl!("No Tool Presets Defined for Current Tool.") } else { tl!("No tool presets.") }.to_owned());
                                 if let Some(name) = &props.selected {
                                     browser = browser.selection(Bind::given(Selection::single(PresetKey::Item(name.clone()))));
                                 }
+                                if !resized {
+                                    browser = browser.max_rows(ROWS);
+                                }
                                 if let Some(name) = &reveal {
                                     browser = browser.reveal(PresetKey::Item(name.clone()));
                                 }
-                                // The browser's room: its rows and the empty part below them that the list fills.
-                                let cell = ui.max_rect();
                                 let out = browser.show(ui);
-                                let empty_click = empty_click(ui, opener, props, &out, cell);
+                                let empty_click = empty_click(ui, opener, props, &out);
                                 // A body may run more than once in a pass; only a run that read input reports anything.
                                 if listed.is_none() || !out.events.is_empty() || empty_click {
                                     listed = Some((out.events, empty_click));
@@ -358,17 +356,21 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                         _ => {}
                     }
                 }
-                body_rect.set(Some(ui.min_rect()));
                 (applied, deselect, command, row_menu)
             });
         ui.ctx().data_mut(|d| d.insert_temp(key, state));
         kept.popover = popover_layer.get();
         kept.controls = controls;
         let area = layer.get().and_then(|layer| ui.ctx().memory(|m| m.area_rect(layer.id)));
-        if let (Some(area), Some(body)) = (area, body_rect.get()) {
-            ui.ctx().data_mut(|d| d.insert_temp(inset_id, (area.size() - body.size()).max(egui::Vec2::ZERO)));
-        }
         let size = area.map(|rect| rect.size());
+        if let Some(size) = size {
+            // A size that changes while the primary button is held is the user's drag of the grip.
+            let dragging = ui.ctx().input(|i| i.pointer.primary_down());
+            if dragging && last_size.is_some_and(|last| (last - size).length() > 0.5) {
+                ui.ctx().data_mut(|d| d.insert_temp(resized_id, true));
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(keys_id().with("size"), size));
+        }
         if let Some(size) = size.filter(|_| shown.output.open)
             && props.size != Some(size)
         {
@@ -424,10 +426,8 @@ fn room(ctx: &egui::Context, icon: egui::Rect) -> (egui::Rect, ResizeEdges, egui
 /// its response never reports a click (only its rows sense clicks). So the empty press is read from the pointer: a
 /// primary press inside the browser and a release there, barely moved, that picked no row. egui clears press_origin on
 /// the release pass, so the press point is kept across passes.
-fn empty_click(ui: &egui::Ui, opener: &egui::Response, props: &PickerProps, out: &PresetOutput<PresetKey>, cell: egui::Rect) -> bool {
-    // The room below the rows, less a margin above Current Tool Only, so a press meant for the check box is not one.
-    let room = cell.with_max_y(cell.max.y - ui.spacing().interact_size.y / 2.0);
-    let rect = if room.is_positive() && room.is_finite() { out.response.rect.union(room) } else { out.response.rect };
+fn empty_click(ui: &egui::Ui, opener: &egui::Response, props: &PickerProps, out: &PresetOutput<PresetKey>) -> bool {
+    let rect = out.response.rect;
     let press_key = opener.id.with("tool-preset-picker-empty-press");
     let mut press_at: Option<egui::Pos2> = ui.ctx().data(|d| d.get_temp(press_key));
     let released = ui.ctx().input(|i| {
