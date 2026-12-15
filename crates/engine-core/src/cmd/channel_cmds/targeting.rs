@@ -337,8 +337,9 @@ pub(crate) fn routed(id: &str) -> bool {
 /// Fill in `"target"` from the targeted channel (or Quick Mask mode) when the caller gave none.
 pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     // Every ink targeted: the canvas and the Fill dialog send the first ink's target, as for the brushes
-    // (`ink_fan_out`). Fill writes every ink through the composite, so that target is the composite for it.
-    if id == "edit.fill" && names_first_ink_while_all_are_targeted(s, &params) {
+    // (`ink_fan_out`). Fill writes every ink through the composite, so that target is the composite for it;
+    // so does the Eraser, which writes the background's grey into every ink itself (#17684).
+    if (id == "edit.fill" || erases_every_ink(id, &params)) && names_first_ink_while_all_are_targeted(s, &params) {
         if let Value::Object(m) = &mut params {
             m.remove("target");
         }
@@ -354,7 +355,7 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     }
     let Some(st) = s.active() else { return params };
     // Every ink targeted: the commands that don't fan out over the plates see the composite, as they did before.
-    if st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && !fans_out_over_inks(id) {
+    if st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && !fans_out_over_inks(id, &params) {
         return params;
     }
     let t = match st.channel_view.target {
@@ -399,9 +400,16 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
 /// every ink itself (#17479, and refuses 16- and 32-bit), and the filters, adjustments and Clear
 /// stay refused on the empty Background row until a channel is picked
 /// (`pixel_edits_of_the_background_are_refused_and_the_inks_stay`).
-fn fans_out_over_inks(id: &str) -> bool {
+fn fans_out_over_inks(id: &str, params: &Value) -> bool {
     // The Art History Brush paints only into one channel or all default channels and answers with its own alert while every ink is targeted (#18510).
-    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush"
+    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params)
+}
+
+/// An Eraser stroke (`paint.stroke` or `paint.pencil` with `"erase": true`): with every ink targeted it
+/// takes the composite target, where it writes the background colour's grey into each ink and refuses
+/// Symmetry, Build-up, `fill` and 16-bit (#17684), instead of erasing each plate as a single channel.
+fn erases_every_ink(id: &str, params: &Value) -> bool {
+    matches!(id, "paint.stroke" | "paint.pencil") && params.get("erase").and_then(Value::as_bool) == Some(true)
 }
 
 /// Whether `params` name the first ink as their target while every ink of a Multichannel document is targeted: the
@@ -421,7 +429,7 @@ fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
 /// [`fans_out_over_inks`]).
 pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
     let st = s.active()?;
-    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(id) {
+    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(id, params) {
         return None;
     }
     if params.get("list").and_then(Value::as_bool) == Some(true) {
