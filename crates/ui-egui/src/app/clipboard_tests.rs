@@ -104,6 +104,34 @@ fn os_clipboard_selection_frame_respects_preference_and_internal_paste_stays_tig
     assert_eq!((w, h), (2, 2), "no selection still exports tight bounds");
 }
 
+#[test]
+fn oversized_selection_frame_keeps_the_internal_clip() {
+    let os: OsClip = Arc::default();
+    let a = os.clone();
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *a.lock().unwrap() = Some((w, h, px.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("file.new", serde_json::json!({"width": 32, "height": 32, "background": "transparent"})).unwrap();
+    app.run("select.rect", serde_json::json!({"x": 6, "y": 4, "width": 2, "height": 2})).unwrap();
+    app.run("edit.fill", serde_json::json!({"color": "#ff0000"})).unwrap();
+    app.sync_views();
+    app.run("edit.copy", serde_json::json!({})).unwrap();
+    let before = os.lock().unwrap().clone().unwrap();
+    let clip = app.session.clipboard.as_mut().unwrap();
+    let tight = clip.bounds;
+    clip.selection_frame = Some(photocraft_geom::Rect::from_xywh(0, 0, 100_000, 100_000));
+    app.session.execute("prefs.set", serde_json::json!({"values": {"general.exportClipboardSelectionFrame": true}})).unwrap();
+    app.export_os_clipboard();
+    assert_eq!(*os.lock().unwrap(), Some(before));
+    assert_eq!(app.session.clipboard.as_ref().unwrap().bounds, tight);
+    assert!(app.ui.status_error);
+}
+
 type OsClip = Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>;
 
 const CLIP_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><path d="M1 1 C2 0 6 0 7 1 L7 5 L1 5 Z" fill="#e03020"/></svg>"##;
