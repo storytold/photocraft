@@ -91,18 +91,15 @@ fn four_and_five_documents_keep_four_up_and_six_up_enabled() {
     }
 }
 
-/// One document in one tab bar: Consolidate All to Tabs and Match Zoom, Location and All are enabled, Cascade is
-/// greyed. Match Rotation was not measured and keeps its rule of two documents.
+/// One document in one tab bar: Consolidate All to Tabs and every Match entry are enabled (Match Rotation then changes
+/// nothing, #19791), Cascade is greyed.
 #[test]
-fn one_tabbed_document_greys_only_cascade_and_match_rotation() {
+fn one_tabbed_document_greys_only_cascade() {
     let (mut app, ctx) = documents(1);
     let rows = menu_rows(&mut app, &ctx);
     enabled(&rows, &["window.arrange.consolidateAllToTabs"], "one tabbed document");
     enabled(&rows, &MATCH_ONE_ENOUGH, "one tabbed document");
     greyed(&rows, &["window.arrange.cascade"], "one tabbed document");
-    greyed(&rows, &["window.arrange.matchRotation"], "one tabbed document (not measured, kept as today)");
-    let (mut two, two_ctx) = documents(2);
-    enabled(&menu_rows(&mut two, &two_ctx), &["window.arrange.matchRotation"], "two documents (not measured, kept as today)");
 }
 
 /// Cascade goes grey while every document is tabbed, comes up as soon as one document floats, and goes grey again
