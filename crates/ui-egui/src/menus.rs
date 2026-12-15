@@ -32,10 +32,10 @@ pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
 pub(crate) use invoke::{invoke_typed, invoke_unguarded, panel_alias};
-pub(crate) use items::{holdings, menu_tint};
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
+pub(crate) use items::{holdings, menu_tint};
 #[cfg(test)]
 use state::translated_menu_label;
 pub use state::{fade_label, is_enabled};
