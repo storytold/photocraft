@@ -397,7 +397,52 @@ fn type_menu_checkmarks_follow_the_layer() {
     menu(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
     assert_eq!(checked(&app, "type.openType.fractions"), Some(true));
     assert_eq!(checked(&app, "type.openType.standardLigatures"), Some(true));
+    // Justification Alternates stays greyed and unchecked, as measured in the reference, also
+    // after a headless call turns `jalt` on (#18313).
+    let jalt = "type.openType.justificationAlternates";
+    let jalt_row = |app: &PhotocraftApp| row(&menu_rows(app), jalt).map(|r| (r.enabled, r.kind.checked()));
+    assert_eq!(jalt_row(&app), Some((false, Some(false))));
+    app.run(jalt, json!({})).unwrap();
+    let on = crate::type_tool::target_text(&app).is_some_and(|t| photocraft_engine::type_extra_cmds::feature_on_at(t, 0, "jalt"));
+    assert!(on, "the engine command still turns jalt on");
+    assert_eq!(jalt_row(&app), Some((false, Some(false))));
     assert_eq!(checked(&app, "type.orientation.horizontal"), Some(true));
+}
+
+/// Type › OpenType follows the features the run's font has for the run's script and language (#18314). The test
+/// face is the bundled JetBrains Mono under a family name of its own (an installed copy can't stand in for it): its
+/// default Latin language system has Fractions, Ordinals and Set 1 but no Swash, and its Dutch one nothing a row sets.
+#[test]
+fn opentype_rows_follow_the_runs_language() {
+    const FAMILY: &str = "OpenType Language Rows Mono";
+    let (mut app, _ctx) = app_with(1);
+    // The rows read the shared font engine; build it here (the font scan included) so they never find it busy.
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    let enabled = |app: &PhotocraftApp, id: &str| crate::menus::is_enabled(app, id);
+    let rows =
+        ["type.openType.fractions", "type.openType.ordinals", "type.openType.swash", "type.openType.numerals.default", "type.openType.stylisticSets.set1"];
+    // No language: the rows stay as they were, Swash included.
+    for id in rows {
+        assert!(enabled(&app, id), "{id} without a language");
+    }
+    // English has no entry of its own in the face: its default language system decides.
+    app.run("type.setStyle", json!({"layer": layer, "language": "en"})).unwrap();
+    for id in ["type.openType.fractions", "type.openType.ordinals", "type.openType.numerals.default", "type.openType.stylisticSets.set1"] {
+        assert!(enabled(&app, id), "{id} in English");
+    }
+    assert!(!enabled(&app, "type.openType.swash"), "the face has no Swash for English");
+    assert!(!enabled(&app, "type.openType.numerals.tabular"), "the face has no tabular figures for English");
+    // Dutch: nothing a row sets, so every row of the submenu is greyed, and with them the submenu.
+    app.run("type.setStyle", json!({"layer": layer, "language": "nl"})).unwrap();
+    let opentype: Vec<_> = menu_rows(&app).into_iter().filter(|r| r.command.id.starts_with("type.openType.") && r.label != "---").collect();
+    assert!(opentype.len() >= rows.len(), "the submenu's rows are listed");
+    for row in &opentype {
+        assert!(!row.enabled, "{} in Dutch", row.command.id);
+    }
+    // Back to no language: today's rows again.
+    app.run("type.setStyle", json!({"layer": layer, "language": null})).unwrap();
+    assert!(enabled(&app, "type.openType.swash"));
 }
 
 #[test]
