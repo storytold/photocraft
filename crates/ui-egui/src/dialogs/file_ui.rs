@@ -279,6 +279,22 @@ mod web_playback_tests {
     }
 
     #[test]
+    fn preview_view_is_remembered_after_cancel_and_restored_on_reopen() {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let first = open_web(&mut app).expect("an open document");
+        set_option(&mut app, first, "view", json!(WebView::FourUp));
+        pass(&mut app);
+        crate::dialogs::take(&mut app, &ctx);
+        assert_eq!(app.session.prefs().dialogs["ui.saveForWebPreview"]["view"], json!(WebView::FourUp));
+
+        crate::dialogs::cancel(&mut app, &ctx, first).expect("the dialog cancels");
+        let reopened = open_web(&mut app).expect("the dialog reopens");
+        let fields = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedSaveForWeb>(reopened).unwrap().json_fields().unwrap();
+        assert_eq!(fields["view"], json!(WebView::FourUp));
+    }
+
+    #[test]
     fn optimized_gif_preview_matches_each_frame_at_every_depth() {
         let settings = WebSettings::from_params(&json!({"format":"gif","colors":16}), "preview").unwrap();
         for depth in [8, 16, 32] {

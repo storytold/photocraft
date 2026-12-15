@@ -46,6 +46,7 @@ const RESAMPLES: [(Resample, &str); 5] = [
 ];
 
 pub(super) const WEB_COMMAND: &str = "file.export.saveForWebLegacy";
+const PREVIEW_VIEW_PREF: &str = "ui.saveForWebPreview";
 
 fn name_of<T: Copy + PartialEq>(table: &[(T, &'static str)], value: T) -> &'static str {
     table.iter().find(|(v, _)| *v == value).map_or(table[0].1, |(_, n)| n)
@@ -334,6 +335,9 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
         dialog = dialog.animation(Animation::new(t.duration as u32, t.fps));
     }
     let id = app.framework.dialogs.open(dialog);
+    if let Some(view) = app.session.prefs().dialogs.get(PREVIEW_VIEW_PREF).and_then(|saved| saved.get("view")).cloned() {
+        let _ = app.framework.dialogs.set_json_field(&ctx, id, "view", view);
+    }
     app.ui.web_table = WebTable { dialog: Some(id), shifted: Vec::new() };
     Some(id)
 }
@@ -430,6 +434,7 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             dialog.set_marks(marks);
         }
     }
+    remember_preview_view(app, id);
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
     let wanted = dialog.wanted_variants();
     let (color, path, frame) = (dialog.take_color_request(), dialog.pick_path(), dialog.frame());
@@ -521,6 +526,25 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: SaveForWebResult
         Ok(_) => result.remember(ctx),
         Err(error) => report(app, error),
     }
+}
+
+/// Persist the current preview layout separately from export settings and recorded engine parameters.
+fn remember_preview_view(app: &mut PhotocraftApp, id: DialogId) {
+    let Some(view) = app
+        .framework
+        .dialogs
+        .get_by_id::<HostedSaveForWeb>(id)
+        .and_then(StackDialog::json_fields)
+        .and_then(|fields| fields.get("view").cloned())
+    else {
+        return;
+    };
+    if app.session.prefs().dialogs.get(PREVIEW_VIEW_PREF).and_then(|saved| saved.get("view")) == Some(&view) {
+        return;
+    }
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(PREVIEW_VIEW_PREF.into(), json!({"view": view}));
+    });
 }
 
 /// Whether the export policy lets `p` through. Checked while the control/input policy is still installed,
