@@ -33,19 +33,13 @@ fn load_command(operation: &str) -> CommandRef {
     CommandRef::new(format!("{}{operation}", layers_tree::LOAD_MASK))
 }
 
-fn mask_load_label(language: crate::i18n::Lang, operation: &str) -> &'static str {
-    let (english, catalog_key) = match operation {
-        "add" => ("Add Mask To Selection", "Add Mask to Selection"),
-        "subtract" => ("Subtract Mask From Selection", "Subtract Mask from Selection"),
-        "intersect" => ("Intersect Mask With Selection", "Intersect Mask with Selection"),
-        _ => return "",
-    };
-    let title_case_translation = crate::i18n::tr(language, english);
-    if title_case_translation != english {
-        title_case_translation
+fn mask_load_label(language: crate::i18n::Lang, title_case: &'static str, sentence_case: &'static str) -> &'static str {
+    if crate::i18n::has(language, title_case) {
+        crate::i18n::tr(language, title_case)
+    } else if crate::i18n::has(language, sentence_case) {
+        crate::i18n::tr(language, sentence_case)
     } else {
-        let translated = crate::i18n::tr(language, catalog_key);
-        if translated == catalog_key { english } else { translated }
+        title_case
     }
 }
 
@@ -55,9 +49,9 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     derived_states(app, name, &facts, || {
         [
             (CommandRef::new(layers_tree::MASK_OPTIONS), tl!("Mask Options…")),
-            (load_command("add"), mask_load_label(crate::i18n::current(), "add")),
-            (load_command("subtract"), mask_load_label(crate::i18n::current(), "subtract")),
-            (load_command("intersect"), mask_load_label(crate::i18n::current(), "intersect")),
+            (load_command("add"), mask_load_label(crate::i18n::current(), "Add Mask To Selection", "Add Mask to Selection")),
+            (load_command("subtract"), mask_load_label(crate::i18n::current(), "Subtract Mask From Selection", "Subtract Mask from Selection")),
+            (load_command("intersect"), mask_load_label(crate::i18n::current(), "Intersect Mask With Selection", "Intersect Mask with Selection")),
         ]
         .map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label)))
         .into()

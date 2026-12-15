@@ -68,11 +68,22 @@ fn properties_mask_labels_reuse_catalog_translations_and_keep_title_case_fallbac
         "de",
         "\tAdd Mask To Selection\tTitle-case catalog\n\tAdd Mask to Selection\tSentence-case catalog\n",
     );
-    assert_eq!(super::mask_load_label(german, "add"), "Title-case catalog");
+    assert_eq!(super::mask_load_label(german, "Add Mask To Selection", "Add Mask to Selection"), "Title-case catalog");
     let german = crate::i18n::fixture_lang("de", "\tAdd Mask to Selection\tMaske zur Auswahl hinzufügen\n");
-    assert_eq!(super::mask_load_label(german, "add"), "Maske zur Auswahl hinzufügen");
-    assert_eq!(super::mask_load_label(german, "subtract"), "Subtract Mask From Selection");
-    assert_eq!(super::mask_load_label(crate::i18n::Lang::EN, "add"), "Add Mask To Selection");
+    assert_eq!(super::mask_load_label(german, "Add Mask To Selection", "Add Mask to Selection"), "Maske zur Auswahl hinzufügen");
+    assert_eq!(super::mask_load_label(german, "Subtract Mask From Selection", "Subtract Mask from Selection"), "Subtract Mask From Selection");
+    assert_eq!(super::mask_load_label(crate::i18n::Lang::EN, "Add Mask To Selection", "Add Mask to Selection"), "Add Mask To Selection");
+}
+
+#[test]
+fn properties_command_states_use_translated_mask_labels_for_the_active_locale() {
+    let german = crate::i18n::fixture_lang("de", "\tAdd Mask to Selection\tMaske zur Auswahl hinzufügen\n");
+    crate::i18n::with_language(german, || {
+        let app = with_mask();
+        let panel = registry::entry("properties").unwrap();
+        let states = (panel.states)(&app, panel.id);
+        assert_eq!(states[1].1, CommandState::new().title("Maske zur Auswahl hinzufügen"));
+    });
 }
 
 #[test]
