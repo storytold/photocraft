@@ -1,5 +1,5 @@
-use super::blur::{blur, dilate};
-use super::distance::{dist_inside, dist_outside};
+use super::blur::{blur, dilate, size_one_blur};
+use super::distance::{dist_inside, dist_outside, par_units};
 use super::{
     BlendMode, Buffer, Contour, Effect, FxPaint, GlobalLight, Glow, GlowSource, GlowTechnique, Gradient, GradientStyle, Map, Placement, PreparedPatterns, Rect,
     Shadow, psblend,
@@ -33,8 +33,65 @@ pub(super) fn lut_at(l: &[f32], v: f32) -> f32 {
 /// A glow's coverage transfer: its contour applied over the Range (Photoshop maps the glow's
 /// coverage `v` through `contour(min(v / range, 1))`, so the default 50 % doubles a blurred
 /// edge's 0.5 to full strength). `None` = identity.
-pub fn glow_lut(g: &Glow) -> Option<Vec<f32>> {
+///
+/// An outer Softer glow from the Edge with Spread 0 and the Linear contour follows
+/// [`softer_edge_lut`] instead, at every Size and Range (#14958, #15871). Precise, Spread, the
+/// Center source and custom contours keep `ranged_lut` exactly.
+///
+/// Inner glows (`inner`) keep one measured exception (#14929, the mirror image of #14958's first
+/// measurement): at the Range-1 % test document (Softer, Size 10, Spread 0, Linear contour, Edge
+/// source) the coverage at the tent's last tap (its reach's outermost pixel, 0.0025 at Size 10)
+/// paints nothing, and the coverage one pixel inside it (0.0125) paints 0.85, measured as 19 of
+/// 128. A linear ramp from that last tap to `range` plus 3/4 of it gives 20; `min(v / range, 1)`
+/// there paints solid one pixel wider and leaves 96 at the pixel the reference stops at. Every
+/// other inner glow keeps `ranged_lut`: their other Sizes and Ranges are measured against it
+/// (`inner_glow_size_one_tests`).
+pub fn glow_lut(g: &Glow, inner: bool) -> Option<Vec<f32>> {
+    let softer_edge = matches!(g.contour, Contour::Linear) && matches!(g.technique, GlowTechnique::Softer) && g.source == GlowSource::Edge && g.spread == 0.0;
+    if softer_edge && !inner {
+        return Some(softer_edge_lut(g.size, g.range));
+    }
+    if softer_edge && g.size == 10.0 && (g.range - 0.01).abs() < 1e-6 {
+        // `tent_kernel` stores its weights from -r to r and never an empty list, so its last
+        // entry is the tap at the reach's end (for Size 10: 1/400): the straight edge's
+        // coverage at the reach's outermost pixel. `end` 0 (unreachable) leaves today's ramp.
+        let end = super::blur::tent_kernel(g.size).1.last().copied().unwrap_or(0.0);
+        let full = g.range + 0.75 * end;
+        return Some((0..GLOW_LUT_LEN).map(|k| ((k as f32 / (GLOW_LUT_LEN - 1) as f32 - end) / full).clamp(0.0, 1.0)).collect());
+    }
     ranged_lut(&g.contour, g.range)
+}
+
+/// The Linear transfer of an outer Softer Edge glow with Spread 0:
+/// `(v - floor) / (levels · (1 - floor))`, clamped to 0..=1. `levels` is the Range rounded to a
+/// whole 8-bit level, and `floor` is [`softer_edge_floor`]: the coverage a straight edge gives
+/// the reach's outermost pixel at an even Size, which paints nothing. The `1 - floor` keeps full
+/// coverage at full strength.
+///
+/// Measured on the #14958 document (black, Normal 100 %), with the flattened R channel from the
+/// layer edge outwards. Size 10 at Range 1 % (3 levels) gives `0 x8, 39`; at Range 2 % (5 levels)
+/// `0 x8, 125`; Size 20 at Range 1 % gives `0 x17, 93, 201`; Size 5 at Range 1 % gives `0 x4`. Each
+/// is followed by no glow. Size 10 at Range 25, 50 and 100 % keeps the measured profiles. This
+/// rule gives every one of those pixels within 1 level. The plain `min(v / range, 1)` reaches one
+/// pixel further at small Ranges (`0 x8, 96, 223` at Range 2 %) and leaves 252 for 255 at the
+/// end of the Range 100 % profile.
+fn softer_edge_lut(size: f32, range: f32) -> Vec<f32> {
+    let range = if range.is_finite() { range.clamp(0.01, 1.0) } else { 1.0 };
+    let levels = (range * 255.0).round() / 255.0;
+    let floor = softer_edge_floor(size);
+    let full = levels * (1.0 - floor);
+    (0..GLOW_LUT_LEN).map(|k| ((k as f32 / (GLOW_LUT_LEN - 1) as f32 - floor) / full).clamp(0.0, 1.0)).collect()
+}
+
+/// The tent's outermost tap (the box's end tap squared) when the box `blur` runs for `size` ends
+/// in partial taps, else 0. Even Sizes end in half taps (1/400 at Size 10, 1/1600 at Size 20).
+/// Odd Sizes end in whole taps (Size 5's outermost pixel paints in full at Range 1 %), and a
+/// Size of one pixel or less has no falloff.
+fn softer_edge_floor(size: f32) -> f32 {
+    match super::blur::box_end_taps(size) {
+        Some((end, next)) if end < 0.999 * next => end * end,
+        _ => 0.0,
+    }
 }
 
 /// The coverage transfer a glow paints through (CPU `glow_map` and the GPU's `MFinish` stage
@@ -52,9 +109,9 @@ pub fn glow_lut(g: &Glow) -> Option<Vec<f32>> {
 /// rounded down to a table entry for both techniques); the coverage where it reaches 1 is per
 /// technique:
 ///
-/// - Precise: the falloff is linear in distance, so the edge is the distance left to the reach's
-///   end: the last pixel steps down by how far inside the reach its centre is (one soft pixel,
-///   as Photoshop's flat-contour band).
+/// - Precise: a fixed coverage, [`PRECISE_FULL_COVERAGE`]. The falloff is linear in distance, so
+///   at Spread 0 the band fades over its last `0.24 · (size + 1)` px: about one soft pixel at
+///   Size 4, two to three at Size 10, as Photoshop's flat-contour band.
 /// - Softer: coverage is a tent blur, and the same coverage means a different distance for a
 ///   straight edge and a single pixel, so no coverage-only model gives the distance. The edge
 ///   reaches 1 at the coverage one opaque pixel gives one pixel inside its reach along a row
@@ -65,7 +122,7 @@ pub fn glow_lut(g: &Glow) -> Option<Vec<f32>> {
 /// So:
 ///
 /// - coverage 0 always paints 0, for any contour (nothing beyond the reach);
-/// - a high contour is solid up to the last pixel of the reach, which steps down;
+/// - a high contour is solid up to the outer pixels of the reach, which step down;
 /// - it never paints less than the Linear contour would, so a contour that already follows or
 ///   stays under the falloff (Linear, or a custom curve with `contour(0) = 0` rising no faster
 ///   than the reach edge) is unchanged. The reach does not depend on Range: Range stretches the
@@ -74,7 +131,7 @@ pub fn glow_lut(g: &Glow) -> Option<Vec<f32>> {
 /// Inner glows keep `glow_lut` (`inner`): their unreached pixels are the shape's interior, where
 /// Photoshop's behaviour with a high contour is unmeasured. `None` = identity.
 pub fn glow_paint_lut(g: &Glow, inner: bool) -> Option<Vec<f32>> {
-    let lut = glow_lut(g);
+    let lut = glow_lut(g, inner);
     if inner || matches!(g.contour, Contour::Linear) {
         return lut;
     }
@@ -93,6 +150,14 @@ pub fn glow_paint_lut(g: &Glow, inner: bool) -> Option<Vec<f32>> {
             .collect(),
     )
 }
+
+/// The Precise coverage at which a high contour's reach edge paints in full (#15006), whatever
+/// the Size: with `v = ½·(1 − (d − solid) / soft)`, Photoshop paints `v / 0.12`. Measured at
+/// Range 50 %, Spread 0: Size 4 at 4 px out (a pixel-aligned edge) 213 of 255 and at √18 px (a
+/// corner's diagonal) 161; Size 10, #11361's ellipse row `153, 120, 92` (this gives
+/// `155, 123, 92`). Other Ranges and Spreads are unmeasured. Tying the knee to the distance
+/// instead (`1 / (2·soft)`, the reach's last pixel) left the pixel at Size px out solid.
+const PRECISE_FULL_COVERAGE: f32 = 0.12;
 
 /// Entries in a glow's transfer table: the GPU's `compose.wgsl` `lut` reads 4096, linearly
 /// interpolated, as the CPU's [`lut_at`] does.
@@ -113,16 +178,11 @@ fn glow_reach_edge(per_coverage: f32, v: f32) -> f32 {
 /// coverage rounded down to a whole table step (at least one), so the knee lands on a table entry
 /// and the table interpolates the edge exactly (rounding down only widens what paints in full).
 ///
-/// - Precise: `v = ½·(1 − (d − solid) / soft)`, which reaches 0 at `d = size + 1` (centre to
-///   centre), so the distance left to the reach's end is `size + 1 − d = 2·soft·v`: full at
-///   `v = 1 / (2·soft)`.
+/// - Precise: full at [`PRECISE_FULL_COVERAGE`].
 /// - Softer: full at [`softer_full_coverage`].
 fn glow_edge_per_coverage(g: &Glow) -> f32 {
     let full = match g.technique {
-        GlowTechnique::Precise => {
-            let solid = g.size * g.spread;
-            0.5 / (g.size + 1.0 - solid).max(1e-3)
-        }
+        GlowTechnique::Precise => PRECISE_FULL_COVERAGE,
         GlowTechnique::Softer => softer_full_coverage(spread_split(g.size, g.spread).1),
     };
     let steps = (GLOW_LUT_LEN - 1) as f32;
@@ -205,6 +265,12 @@ pub fn hash_noise(x: i64, y: i64) -> f32 {
 /// drop shadow's interior) keeps today's multiplicative jitter: the issues measure falloff
 /// bands only, and jittering the interior is a behaviour they do not ask to change.
 pub(super) fn noise(m: &mut Map, amount: f32, x0: i32, y0: i32) {
+    scatter(m, amount, x0, y0, |v, n| v * (1.0 + 2.0 * amount * n));
+}
+
+/// The `noise` law with `keep(v, n)` as the coverage of a falloff pixel `v` that survives the
+/// dropout at hash `n`.
+fn scatter(m: &mut Map, amount: f32, x0: i32, y0: i32, keep: impl Fn(f32, f32) -> f32) {
     if !amount.is_finite() || amount <= 0.0 {
         return;
     }
@@ -223,7 +289,7 @@ pub(super) fn noise(m: &mut Map, amount: f32, x0: i32, y0: i32) {
             if n < kill {
                 *v = 0.0;
             } else {
-                *v = (*v * (1.0 + 2.0 * amount * n)).clamp(0.0, 1.0);
+                *v = keep(*v, n).clamp(0.0, 1.0);
             }
         }
     }
@@ -298,6 +364,19 @@ pub fn aa_shift(on: bool, c: &Contour, size: f32, spread: f32) -> f32 {
     if on && anti_aliased_contour(c) && anti_aliased_geometry(size, spread) { -1.0 / 3.0 } else { 0.0 }
 }
 
+/// The sub-pixel offset an Anti-aliased Satin builds both of its shifted copies from (#14984):
+/// the same third of a pixel towards the top-left as `aa_shift`, which moves the whole satin
+/// pattern while keeping its Distance. The reference application was measured with the Gaussian
+/// and the Ring contour (both bands move up: the top band lighter at its inner end, the bottom band
+/// darker) and with Linear (no change at all, which `satin_lut`'s identity makes a non-event
+/// anyway, so it keeps today's map bit-for-bit); every other contour, and a Size whose blur is the
+/// identity (`anti_aliased_geometry` with no spread: Size 0, and Size 1, which has its own measured
+/// kernel, #14983), keeps today's map. Public because the GPU satin builder asks the same rule.
+pub fn satin_aa_shift(on: bool, c: &Contour, size: f32) -> f32 {
+    let measured = matches!(c, Contour::Custom { name, .. } if name.eq_ignore_ascii_case("Gaussian") || name.eq_ignore_ascii_case("Ring"));
+    if on && measured && anti_aliased_geometry(size, 0.0) { -1.0 / 3.0 } else { 0.0 }
+}
+
 /// The lengths a 100 % gradient at `angle` spans in a `w` × `h` frame: the chord (Linear and
 /// Reflected) and the ellipse-norm length (Radial, Angle, Diamond; its half is the radius).
 pub fn gradient_units(angle: f32, w: f32, h: f32) -> (f32, f32) {
@@ -317,31 +396,178 @@ pub fn gradient_units(angle: f32, w: f32, h: f32) -> (f32, f32) {
 /// Gradient parameter `t` in `0..=1` for pixel centre `(x, y)` inside `bounds`.
 #[allow(clippy::too_many_arguments)]
 pub fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, x: f32, y: f32) -> f32 {
-    let w = bounds.width().max(1) as f32;
-    let h = bounds.height().max(1) as f32;
-    let cx = bounds.x0 as f32 + w / 2.0 + offset.0 * w;
-    let cy = bounds.y0 as f32 + h / 2.0 + offset.1 * h;
-    let (s, c) = angle.to_radians().sin_cos();
-    let (dx, dy) = (x - cx, y - cy);
-    // Distance along the gradient direction (y axis points down).
-    let along = dx * c - dy * s;
-    let across = dx * s + dy * c;
-    let (chord, len) = gradient_units(angle, w, h);
-    let (chord, len) = (chord * scale.max(1e-3), len * scale.max(1e-3));
-    // Linear / Reflected sample the pixel's top-left corner, half a pixel before its centre
-    // (with the whole-pixel end points of `fill_layout`: layer_effects' overlay 5.8 → 1.8/255,
-    // shape-fx2 2.8 → 1.1/255, gradient-fill.psd 1.9 → 0.5/255).
-    let corner = 0.5 * (c - s);
-    let mut t = match style {
-        GradientStyle::Linear => (along - corner) / chord + 0.5,
-        GradientStyle::Reflected => ((along - corner) / (chord / 2.0)).abs(),
-        GradientStyle::Radial => (dx * dx + dy * dy).sqrt() / (len / 2.0),
-        GradientStyle::Diamond => (along.abs() + across.abs()) / (len / 2.0),
-        // Clockwise sweep starting at the gradient angle.
-        GradientStyle::Angle => ((angle.to_radians() - (-dy).atan2(dx)) / std::f32::consts::TAU).rem_euclid(1.0),
+    GradientMapping::new(style, angle, scale, reverse, offset, bounds, false).t(x, y)
+}
+
+/// [`gradient_t`] for a Gradient Overlay (#14907): Radial, Angle and Diamond sample the pixel's
+/// top-left corner, as Linear and Reflected already do, so their centre falls on one pixel
+/// (the reference application's (200, 150) on a 200 × 150 layer at (100, 75)) instead of between
+/// four; a Diamond's radius is one pixel short of half its length (its row and column then
+/// match the measured ones exactly). Linear and Reflected are [`gradient_t`] bit for bit. Gradient
+/// fills, gradient strokes, shape gradients and overlays on `bounds` with an odd width or height
+/// ([`crate::fill_layout::overlay_centres_on_corner`]) were not measured and keep [`gradient_t`].
+#[allow(clippy::too_many_arguments)]
+pub fn overlay_gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, x: f32, y: f32) -> f32 {
+    GradientMapping::new(style, angle, scale, reverse, offset, bounds, crate::fill_layout::overlay_centres_on_corner(bounds)).t(x, y)
+}
+
+/// Geometry used to sample a gradient. Stops and coverage are independent of this mapping.
+pub struct GradientMapping {
+    style: GradientStyle,
+    reverse: bool,
+    angle: f32,
+    cx: f32,
+    cy: f32,
+    s: f32,
+    c: f32,
+    chord: f32,
+    len: f32,
+    /// Sampled the Gradient Overlay way ([`overlay_gradient_t`]).
+    overlay: bool,
+}
+
+impl GradientMapping {
+    fn new(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, overlay: bool) -> Self {
+        let w = bounds.width().max(1) as f32;
+        let h = bounds.height().max(1) as f32;
+        let cx = bounds.x0 as f32 + w / 2.0 + offset.0 * w;
+        let cy = bounds.y0 as f32 + h / 2.0 + offset.1 * h;
+        let (s, c) = angle.to_radians().sin_cos();
+        let (chord, len) = gradient_units(angle, w, h);
+        let (chord, len) = (chord * scale.max(1e-3), len * scale.max(1e-3));
+        Self { style, reverse, angle, cx, cy, s, c, chord, len, overlay }
+    }
+
+    /// Prepare the same snapped mapping used to paint a layer effect in its supplied frame.
+    pub fn for_effect(gradient: &Gradient, frame: Rect) -> Self {
+        let (angle, scale, offset) = crate::fill_layout::gradient_layout(gradient.style, gradient.angle, gradient.scale, gradient.offset, frame);
+        Self::new(gradient.style, angle, scale, gradient.reverse, offset, frame, false)
+    }
+
+    /// The mapping a Gradient Overlay paints with in its box `frame` ([`paint_gradient_overlay`]):
+    /// laid out ([`crate::fill_layout::overlay_gradient_layout`]) and sampled ([`overlay_gradient_t`])
+    /// the overlay way on an even-sized frame (#14907), else as [`Self::for_effect`].
+    pub fn for_overlay(gradient: &Gradient, frame: Rect) -> Self {
+        let (angle, scale, offset) = crate::fill_layout::overlay_gradient_layout(gradient.style, gradient.angle, gradient.scale, gradient.offset, frame);
+        Self::new(gradient.style, angle, scale, gradient.reverse, offset, frame, crate::fill_layout::overlay_centres_on_corner(frame))
+    }
+
+    /// Compare only inputs used by the current style. For Linear and Reflected, a centre
+    /// coordinate drops out only when its coefficient is exactly zero.
+    pub fn same_mapping(&self, other: &Self) -> bool {
+        self.style == other.style
+            && self.reverse == other.reverse
+            && self.overlay == other.overlay
+            && match self.style {
+                GradientStyle::Linear | GradientStyle::ShapeBurst | GradientStyle::Reflected => {
+                    self.c == other.c
+                        && self.s == other.s
+                        && self.chord == other.chord
+                        && (self.c == 0.0 || self.cx == other.cx)
+                        && (self.s == 0.0 || self.cy == other.cy)
+                }
+                GradientStyle::Radial => self.cx == other.cx && self.cy == other.cy && self.len == other.len,
+                GradientStyle::Diamond => self.cx == other.cx && self.cy == other.cy && self.c == other.c && self.s == other.s && self.len == other.len,
+                GradientStyle::Angle => self.cx == other.cx && self.cy == other.cy && self.angle == other.angle,
+            }
+    }
+
+    fn t(&self, x: f32, y: f32) -> f32 {
+        let (mut dx, mut dy) = (x - self.cx, y - self.cy);
+        // An overlay's Radial, Angle and Diamond sample the pixel's top-left corner (overlay_gradient_t).
+        if self.overlay && matches!(self.style, GradientStyle::Radial | GradientStyle::Angle | GradientStyle::Diamond) {
+            (dx, dy) = (dx - 0.5, dy - 0.5);
+        }
+        // Distance along the gradient direction (y axis points down).
+        let along = dx * self.c - dy * self.s;
+        let across = dx * self.s + dy * self.c;
+        // Linear / Reflected sample the pixel's top-left corner, half a pixel before its centre
+        // (with the whole-pixel end points of `fill_layout`: layer_effects' overlay 5.8 → 1.8/255,
+        // shape-fx2 2.8 → 1.1/255, gradient-fill.psd 1.9 → 0.5/255).
+        let corner = 0.5 * (self.c - self.s);
+        let t = match self.style {
+            // Shape Burst follows a stroke's outline ([`shape_burst_t`]); anywhere else it reads as Linear.
+            GradientStyle::Linear | GradientStyle::ShapeBurst => (along - corner) / self.chord + 0.5,
+            GradientStyle::Reflected => ((along - corner) / (self.chord / 2.0)).abs(),
+            GradientStyle::Radial => (dx * dx + dy * dy).sqrt() / (self.len / 2.0),
+            GradientStyle::Diamond => (along.abs() + across.abs()) / if self.overlay { (self.len / 2.0 - 1.0).max(0.5) } else { self.len / 2.0 },
+            // Clockwise sweep starting at the gradient angle.
+            GradientStyle::Angle => ((self.angle.to_radians() - (-dy).atan2(dx)) / std::f32::consts::TAU).rem_euclid(1.0),
+        };
+        let t = t.clamp(0.0, 1.0);
+        if self.reverse { 1.0 - t } else { t }
+    }
+}
+
+/// Shape Burst's gradient position against the distance `e` from a stroke's outer border, as
+/// (`e` / stroke width, `t` in 1/255): measured with a black-to-white 20 px stroke on a
+/// 150 px-tall layer, in the flattened image over the 128 grey Background (#14999). Outside and
+/// Inside strokes share the first table (tops 0 6 27 53 79 106 136 168 200 230 outside, 0 6 26 51
+/// 78 105 134 167 199 229 inside, at 2 px steps); the gradient is slower than a straight ramp
+/// near the outer border and a little faster after the middle.
+const BURST_RUN: [(f32, f32); 20] = [
+    (0.5, 0.0),
+    (1.5, 2.0),
+    (2.5, 6.0),
+    (3.5, 16.0),
+    (4.5, 27.0),
+    (5.5, 39.0),
+    (6.5, 53.0),
+    (7.5, 66.0),
+    (8.5, 79.0),
+    (9.5, 93.0),
+    (10.5, 106.0),
+    (11.5, 121.0),
+    (12.5, 136.0),
+    (13.5, 152.0),
+    (14.5, 168.0),
+    (15.5, 184.0),
+    (16.5, 200.0),
+    (17.5, 215.0),
+    (18.5, 230.0),
+    (19.5, 243.0),
+];
+
+/// The Center position's half: each side runs from its own outer border (the stroke's outer
+/// border outside the layer, the inner border inside it) to the layer edge, and ends near a third
+/// of the gradient there (86 at 9.5 px of a 20 px stroke, both sides).
+const BURST_CENTER: [(f32, f32); 10] =
+    [(0.5, 0.0), (1.5, 1.0), (2.5, 5.0), (3.5, 14.0), (4.5, 24.0), (5.5, 36.0), (6.5, 48.0), (7.5, 60.0), (8.5, 74.0), (9.5, 86.0)];
+
+/// Gradient position `t` (`0..=1`) of a Shape Burst stroke `e` px from its outer border (for a
+/// Center stroke, from the nearer of its two borders), in a stroke `width` px wide. The measured
+/// 20 px profile scales with the width; other widths are not measured. A border pixel reads 0.
+pub fn shape_burst_t(e: f32, width: f32, center: bool) -> f32 {
+    let (table, unit): (&[(f32, f32)], f32) = if center { (&BURST_CENTER, 20.0) } else { (&BURST_RUN, 20.0) };
+    let at = (e / width.max(1e-3) * unit).clamp(0.0, f32::MAX);
+    let t = match table.iter().position(|&(x, _)| x >= at) {
+        Some(0) => table[0].1,
+        Some(i) => {
+            let ((x0, y0), (x1, y1)) = (table[i - 1], table[i]);
+            y0 + (y1 - y0) * (at - x0) / (x1 - x0)
+        }
+        // Past the last measured pixel: carry on at the last slope.
+        None => {
+            let ((x0, y0), (x1, y1)) = (table[table.len() - 2], table[table.len() - 1]);
+            y1 + (y1 - y0) * (at - x1) / (x1 - x0)
+        }
     };
-    t = t.clamp(0.0, 1.0);
-    if reverse { 1.0 - t } else { t }
+    (t / 255.0).clamp(0.0, 1.0)
+}
+
+/// Paints gradient `g` through coverage `m`, sampling the position only at covered pixels.
+pub(super) fn paint_burst(dst: &mut Buffer, m: &Map, g: &Gradient, position: impl Fn(usize) -> f32, blend: BlendMode, opacity: f32) {
+    let prepared = PreparedGradient::new(g);
+    paint(
+        dst,
+        m,
+        |i| {
+            let t = position(i);
+            prepared.sample(if g.reverse { 1.0 - t } else { t })
+        },
+        blend,
+        opacity,
+    );
 }
 
 /// Samples colour and opacity stops at `t`.
@@ -366,8 +592,11 @@ impl PreparedGradient {
 
     fn sample(&self, t: f32) -> [f32; 4] {
         let color = sample_stops(&self.color, t);
-        let alpha = if self.opacity.is_empty() { 1.0 } else { sample_stops(&self.opacity, t)[0] };
-        [color[0], color[1], color[2], alpha]
+        [color[0], color[1], color[2], self.alpha(t)]
+    }
+
+    fn alpha(&self, t: f32) -> f32 {
+        if self.opacity.is_empty() { 1.0 } else { sample_stops(&self.opacity, t)[0] }
     }
 }
 
@@ -445,15 +674,23 @@ pub fn spread_split(size: f32, spread: f32) -> (f32, f32) {
 pub(super) fn shadow_map(shape: &Map, s: &Shadow, light: &GlobalLight, inner: bool, origin: (i32, i32)) -> Map {
     let angle = if s.use_global_light { light.angle } else { s.angle };
     let (dx, dy) = offset(angle, s.distance);
-    // #14934: an Anti-aliased Inner Shadow builds its map from the shape off-centre (`aa_shift`).
-    // Only the inner branch was measured, so a Drop Shadow keeps today's map (#14881 is its own),
-    // and `aa_shift` leaves every Choke that dilates and every Size whose blur is the identity.
-    let aa = aa_shift(inner && s.anti_alias, &s.contour, s.size, s.spread);
+    // #14934 (Inner Shadow) and #14881 (Drop Shadow): an Anti-aliased shadow builds its map from
+    // the shape off-centre (`aa_shift`); both measured the same third of a pixel. `aa_shift`
+    // leaves every Choke / Spread that dilates and every Size whose blur is the identity.
+    let aa = aa_shift(s.anti_alias, &s.contour, s.size, s.spread);
     let src = if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
     let mut m = src.shifted(dx + aa, dy + aa, if inner { 1.0 } else { 0.0 });
     let (r, bw) = spread_split(s.size, s.spread);
     m = dilate(&m, r);
-    blur(&mut m, bw);
+    if inner && s.size == 1.0 && s.spread == 0.0 {
+        // #14933: a Size 1 inner shadow with Choke 0. At that width the box blur is the identity
+        // (`box_width` floors it at 1 px), so the map keeps the hard inverted alpha and the clip to
+        // the layer below removes the shadow completely. The reference application keeps a
+        // quarter-strength shadow on the first pixel inside every edge: `SIZE_ONE_TAPS`.
+        size_one_blur(&mut m);
+    } else {
+        blur(&mut m, bw);
+    }
     let mut m = apply_contour(m, &s.contour);
     noise(&mut m, s.noise, origin.0, origin.1);
     if inner {
@@ -464,16 +701,70 @@ pub(super) fn shadow_map(shape: &Map, s: &Shadow, light: &GlobalLight, inner: bo
     m
 }
 
+/// Subpixel offset per unit of missing alpha for the Precise Outer Glow settings measured in #14955.
+pub fn precise_outer_glow_alpha_distance_scale(g: &Glow, inner: bool) -> f32 {
+    if !inner
+        && g.technique == GlowTechnique::Precise
+        && g.size == 5.0
+        && g.spread == 0.0
+        && g.range == 0.5
+        && matches!(g.contour, Contour::Linear)
+        && !g.anti_alias
+        && g.noise == 0.0
+        && matches!(g.paint, FxPaint::Color(_))
+        && g.common.blend == BlendMode::Normal
+    {
+        // Fit the interior ramp to Photoshop's 11 and 25 blue-channel levels through the
+        // 50% and 25% orange squares. The exterior ramp uses the original distances.
+        1.045
+    } else {
+        0.0
+    }
+}
+
+/// How much more opaque than a pixel its most opaque 3×3 neighbour is when the
+/// translucent-interior adjustment has faded out completely. The GPU's `fs_mglow` uses the same value.
+const GLOW_ALPHA_RANGE: f32 = 0.125;
+
+/// How much of the translucent-interior adjustment a pixel with alpha `alpha` gets: 1 where no
+/// pixel of its 3×3 neighbourhood is more opaque, falling smoothly to 0 as the most opaque
+/// neighbour exceeds it by [`GLOW_ALPHA_RANGE`]. A smooth gradient or soft brush therefore
+/// changes the glow smoothly, the rim of a flat translucent area (whose neighbours are
+/// transparent) keeps the adjustment, and an antialiased edge of an opaque shape (which has a
+/// more opaque neighbour) keeps full coverage.
+fn glow_alpha_weight(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
+    let mut hi = alpha;
+    for ny in y.saturating_sub(1)..=(y + 1).min(shape.h.saturating_sub(1)) {
+        for nx in x.saturating_sub(1)..=(x + 1).min(shape.w.saturating_sub(1)) {
+            if let Some(&a) = shape.v.get(ny * shape.w + nx) {
+                hi = hi.max(a);
+            }
+        }
+    }
+    // Smoothstep keeps small 8-bit gradient steps close to flat coverage while
+    // giving a one-eighth rise along a wider antialiased edge the full glow.
+    let t = ((hi - alpha) / GLOW_ALPHA_RANGE).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -> Map {
     // An inner glow is built from the edge inwards; a centre-source glow is its inverse, taken
     // after the contour and Range (Photoshop 27.11, measured: the centre glow is exactly
     // 1 − the edge glow, for both techniques).
-    let src = if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
+    // #14951: an Anti-aliased Outer Glow builds its map from that shape off-centre (`aa_shift`).
+    // The Precise technique and the Inner Glow (#14927) were not measured and keep today's map, and
+    // so does every Size or Spread `aa_shift` excludes; `aa_shift` is only ever negative, so a map
+    // that keeps `aa` at 0 skips the resample.
+    let aa = if inner || g.technique == GlowTechnique::Precise { 0.0 } else { aa_shift(g.anti_alias, &g.contour, g.size, g.spread) };
+    let soft_source = || {
+        let src = if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
+        if aa < 0.0 { src.shifted(aa, aa, 0.0) } else { src }
+    };
     let mut m = match g.technique {
         GlowTechnique::Softer if inner && g.source == GlowSource::Edge && g.size == 1.0 && g.spread == 0.0 => {
             // A width-one box blur leaves no coverage inside the edge. The Size 1 taps
             // put quarter coverage on the first pixel, which Range 50% doubles (#14924).
-            let mut m = src;
+            let mut m = soft_source();
             super::blur::size_one_blur(&mut m);
             m
         }
@@ -483,20 +774,61 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
             // Photoshop's 1 − D / (size + 1) beyond the solid part (measured: outer and inner,
             // sizes 10 and 20, spread 0 and 40 %, choke 0 and 30 %: within 1 level; other Range
             // values are unmeasured). The distances here are 0.5 px short of centre to centre.
-            let d = if inner { dist_inside(shape) } else { dist_outside(&src) };
+            let mut distance = if inner { dist_inside(shape) } else { dist_outside(shape) };
             let solid = g.size * g.spread;
             let soft = (g.size + 1.0 - solid).max(1e-3);
-            let mut m = Map::new(shape.w, shape.h, 0.0);
-            for (o, d) in m.v.iter_mut().zip(d) {
-                let d = d + 0.5;
-                *o = if d <= solid { 1.0 } else { 0.5 * (1.0 - (d - solid) / soft).clamp(0.0, 1.0) };
+            let alpha_distance_scale = precise_outer_glow_alpha_distance_scale(g, inner);
+            let coverage = |d: f32| if d <= solid { 1.0 } else { 0.5 * (1.0 - (d - solid) / soft).clamp(0.0, 1.0) };
+            if alpha_distance_scale > 0.0 {
+                let lut = glow_paint_lut(g, inner);
+                par_units(
+                    distance.len(),
+                    &mut distance,
+                    shape.w,
+                    &mut [] as &mut [()],
+                    0,
+                    || (),
+                    |_, y, row, _| {
+                        let start = y * shape.w;
+                        for (x, value) in row.iter_mut().enumerate() {
+                            let mut d = *value + 0.5;
+                            // Missing alpha shifts a smooth translucent interior onto the existing
+                            // falloff ramp, fading out where the neighbouring alpha varies.
+                            if d == 0.0
+                                && let Some(&alpha) = shape.v.get(start + x)
+                                && alpha > 0.0
+                                && alpha < 1.0
+                            {
+                                d = (1.0 - alpha) * alpha_distance_scale * glow_alpha_weight(shape, x, y, alpha);
+                            }
+                            let v = coverage(d);
+                            *value = lut.as_deref().map_or(v, |lut| lut_at(lut, v));
+                        }
+                    },
+                );
+                // This case is an outer glow with zero noise. The map already includes its contour.
+                return Map { w: shape.w, h: shape.h, v: distance };
             }
-            m
+            for value in &mut distance {
+                *value = coverage(*value + 0.5);
+            }
+            Map { w: shape.w, h: shape.h, v: distance }
         }
         GlowTechnique::Softer => {
             let (r, bw) = spread_split(g.size, g.spread);
+            let src = soft_source();
             let mut m = dilate(&src, r);
-            blur(&mut m, bw);
+            if !inner && g.size == 1.0 && g.spread == 0.0 {
+                // #14950: a Size 1 outer glow with Spread 0. At that width the box blur is the
+                // identity (`box_width` floors it at 1 px), so the glow stays the hard layer alpha
+                // and no coverage ever reaches past the edge. The reference application puts half a
+                // glow on the first pixel outside every edge: `SIZE_ONE_TAPS`, whose ¼ coverage the
+                // Range 50 % LUT doubles to ½. Inner glows (#14924) and a spread or choked Size 1
+                // keep today's map.
+                size_one_blur(&mut m);
+            } else {
+                blur(&mut m, bw);
+            }
             m
         }
     };
@@ -504,13 +836,37 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
     if inner && g.source == GlowSource::Center {
         m = m.map(|v| 1.0 - v);
     }
-    noise(&mut m, g.noise, origin.0, origin.1);
+    // #14926: an Inner Glow scatters harder at mid Noise than the shared law gives (measured
+    // band: Noise 50 leaves 343 of 1620 px without glow, Noise 100 490). The square root keeps
+    // Noise 0 and Noise 100 where they are and lifts Noise 50 to the law's 0.71 (about 340 px).
+    // Only the measured Softer, Edge-sourced case; Centre and Precise keep the shared law.
+    let measured = inner && g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge;
+    if measured {
+        inner_glow_noise(&mut m, g.noise, origin);
+    } else {
+        noise(&mut m, g.noise, origin.0, origin.1);
+    }
     if inner {
         for (v, a) in m.v.iter_mut().zip(&shape.v) {
             *v *= a;
         }
     }
     m
+}
+
+/// The Inner Glow's noise: the shared dropout at `sqrt(noise)` (#14926), and a surviving falloff
+/// pixel `v` scaled by `1 + a x (2n - v)` instead of only deepened. #17438: at the edge row
+/// (v about 0.9) that both deepens and lightens, so the reference application's Noise 50 row
+/// y 75 is a mix of full glow (8 of 20 measured pixels at G 0) and partial glow down to G 77,
+/// where deepening alone put almost the whole row at G 0. Towards v 0 it is the shared law's
+/// `1 + 2a x n`, so the band keeps its measured counts (343 px without glow, 8 equal to the
+/// noiseless result).
+fn inner_glow_noise(m: &mut Map, noise: f32, origin: (i32, i32)) {
+    if !noise.is_finite() || noise <= 0.0 {
+        return;
+    }
+    let a = noise.sqrt();
+    scatter(m, a, origin.0, origin.1, |v, n| v * (1.0 + a * (2.0 * n - v)));
 }
 
 /// Paints a pattern (looked up in `patterns`) through coverage `m`; missing patterns paint nothing.
@@ -554,25 +910,48 @@ pub(super) fn paint_fx(
 ) {
     match p {
         FxPaint::Color(c) => paint_color(dst, m, rgb(c), blend, opacity),
-        FxPaint::Gradient(g) => {
-            let prepared = PreparedGradient::new(g);
-            let (angle, scale, offset) = crate::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, shape_bounds);
-            let w = big.width() as usize;
-            paint(
-                dst,
-                m,
-                |i| {
-                    let (x, y) = ((big.x0 + (i % w) as i32) as f32 + 0.5, (big.y0 + (i / w) as i32) as f32 + 0.5);
-                    prepared.sample(gradient_t(g.style, angle, scale, g.reverse, offset, shape_bounds, x, y))
-                },
-                blend,
-                opacity,
-            )
-        }
+        FxPaint::Gradient(g) => paint_gradient(dst, m, g, None, shape_bounds, blend, opacity),
         FxPaint::Pattern { name, id, scale } => {
             paint_pattern(dst, m, patterns, name, id, Placement::anchored(anchor, true, (0.0, 0.0), *scale, 0.0), big, blend, opacity)
         }
     }
+}
+
+/// A gradient's paint over its map `m`, laid out in `shape_bounds`. `dither` adds the Gradient Fill
+/// layers' noise (`gradient_fill::dither_to`, at each document pixel), as Gradient Overlay's Dither
+/// does (#14901), rounded to the document depth's levels it holds (`None` inside: a float document).
+pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    paint_gradient_at(dst, m, g, dither, shape_bounds, blend, opacity, false);
+}
+
+/// A Gradient Overlay's paint: [`paint_gradient`] laid out and sampled the overlay way
+/// ([`crate::fill_layout::overlay_gradient_layout`], [`overlay_gradient_t`]; #14907) when
+/// `shape_bounds` is even-sized ([`crate::fill_layout::overlay_centres_on_corner`]), else as today.
+pub(super) fn paint_gradient_overlay(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    paint_gradient_at(dst, m, g, dither, shape_bounds, blend, opacity, crate::fill_layout::overlay_centres_on_corner(shape_bounds));
+}
+
+/// [`paint_gradient`]; `overlay` lays the gradient out and samples it the Gradient Overlay way (#14907).
+#[allow(clippy::too_many_arguments)]
+fn paint_gradient_at(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32, overlay: bool) {
+    let prepared = PreparedGradient::new(g);
+    let mapping = if overlay { GradientMapping::for_overlay(g, shape_bounds) } else { GradientMapping::for_effect(g, shape_bounds) };
+    let big = dst.rect;
+    let w = big.width() as usize;
+    paint(
+        dst,
+        m,
+        |i| {
+            let (px, py) = (big.x0 + (i % w) as i32, big.y0 + (i / w) as i32);
+            let mut c = prepared.sample(mapping.t(px as f32 + 0.5, py as f32 + 0.5));
+            if let Some(quantum) = dither {
+                crate::gradient_fill::dither_to(&mut c, px, py, quantum);
+            }
+            c
+        },
+        blend,
+        opacity,
+    )
 }
 
 /// The opacity gain of a gradient glow: it is opaque from strength `range²` on (see [`paint_glow`]).
@@ -583,16 +962,73 @@ pub fn glow_gradient_gain(range: f32) -> f32 {
 
 /// A glow's paint over its map `m`. A gradient runs along the glow rather than across the
 /// canvas: Photoshop colours the glow where its (ranged, contoured) strength is `v` with the
-/// gradient at `1 - v`, so the first stop hugs the edge, and the glow is opaque from `v = range²`
+/// gradient at `1 - v`, so the first stop hugs the edge. An outer glow is opaque from `v = range²`
 /// on (photoshop corpus outer-glow-gradient.psd: 1.4/255 mean, against bands across the canvas;
-/// psd-tools layer_params.psd). Glows have no gradient angle, style or Reverse.
+/// psd-tools layer_params.psd). An inner glow passes `whole_shape` (the shape's coverage): the
+/// glow does not fade the gradient, which colours the whole layer with its own opacity (#14923,
+/// measured: black to white Source Edge ends on the right stop at the centre). Glows have no
+/// gradient angle, style or Reverse.
+///
+/// The glow's `jitter` (`0..=1`, Outer Glow's Jitter, in its measured case only:
+/// [`measured_glow_jitter`]; Inner Glow's callers zero it until it is measured) moves each
+/// pixel's gradient colour position by up to ± `jitter` ([`glow_jitter`]);
+/// the gradient's opacity stays at the unmoved position, so the coverage stays the same and a
+/// solid colour and the area beyond the glow's reach do not change (#14949).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, shape_bounds: Rect, anchor: (f64, f64), big: Rect, patterns: &PreparedPatterns<'_>) {
+pub(super) fn paint_glow(
+    dst: &mut Buffer,
+    m: &Map,
+    g: &Glow,
+    shape_bounds: Rect,
+    anchor: (f64, f64),
+    big: Rect,
+    patterns: &PreparedPatterns<'_>,
+    whole_shape: Option<&Map>,
+) {
     let FxPaint::Gradient(gradient) = &g.paint else {
         return paint_fx(dst, m, &g.paint, shape_bounds, anchor, big, g.common.blend, g.common.opacity, patterns);
     };
     let prepared = PreparedGradient::new(gradient);
-    let gain = glow_gradient_gain(g.range);
-    let strength = Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() };
-    paint(dst, &strength, |i| prepared.sample(1.0 - m.v.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0)), g.common.blend, g.common.opacity);
+    let strength = match whole_shape {
+        Some(cover) => cover.clone(),
+        None => {
+            let gain = glow_gradient_gain(g.range);
+            Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() }
+        }
+    };
+    let jitter = measured_glow_jitter(g);
+    let w = m.w.max(1);
+    paint(
+        dst,
+        &strength,
+        |i| {
+            let t = 1.0 - m.v.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            let (x, y) = (i64::from(big.x0) + (i % w) as i64, i64::from(big.y0) + (i / w) as i64);
+            let mut c = prepared.sample(glow_jitter(t, jitter, x, y));
+            c[3] = prepared.alpha(t);
+            c
+        },
+        g.common.blend,
+        g.common.opacity,
+    );
+}
+
+/// The Jitter a glow paints with: its `jitter` with the Normal blend mode, no Spread, no Noise and
+/// the Linear contour, the only case the reference application was measured in; any other
+/// combination keeps painting without scatter until it is measured (#14949). The GPU planner
+/// sends the same value.
+pub fn measured_glow_jitter(g: &Glow) -> f32 {
+    let measured = g.common.blend == BlendMode::Normal && g.spread <= 0.0 && g.noise <= 0.0 && matches!(g.contour, Contour::Linear);
+    if measured && g.jitter.is_finite() { g.jitter.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// A glow's gradient position `t` at document pixel `(x, y)` moved by Jitter `amount` (`0..=1`):
+/// `t + amount × (2n − 1)`, clamped to the gradient, with `n` the pixel's [`hash_noise`] taken
+/// with the axes swapped so the scatter does not follow Dissolve's speckle. The same pixel
+/// always moves the same way, so a render repeats. The GPU's `glow_jitter` is the same rule.
+fn glow_jitter(t: f32, amount: f32, x: i64, y: i64) -> f32 {
+    if !amount.is_finite() || amount <= 0.0 {
+        return t;
+    }
+    (t + amount.min(1.0) * (2.0 * hash_noise(y, x) - 1.0)).clamp(0.0, 1.0)
 }

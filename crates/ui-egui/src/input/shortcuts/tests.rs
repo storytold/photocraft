@@ -27,6 +27,7 @@ fn pen_knots(app: &PhotocraftApp) -> usize {
 fn pen_app(points: &[[f64; 2]]) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    app.sync_views();
     app.ui.tool = Tool::Pen;
     for at in points {
         testing::click(&mut app, *at, Modifiers::NONE);
@@ -38,6 +39,8 @@ fn pen_app(points: &[[f64; 2]]) -> Box<PhotocraftApp> {
 fn pen_command_z_and_backspace_retract_points_before_document_undo() {
     let mut app = pen_app(&[]);
     app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#ff0000"})).unwrap();
+    // The rectangle's contextual task bar (#16755) would sit over the clicks below.
+    app.ui.panels.context_task_bar = false;
     let history = app.session.active().unwrap().history.past_len();
     // Away from the rectangle's anchors, which the Pen would edit.
     for at in [[100.0, 100.0], [150.0, 100.0], [150.0, 150.0]] {
@@ -45,22 +48,38 @@ fn pen_command_z_and_backspace_retract_points_before_document_undo() {
     }
     assert_eq!(pen_knots(&app), 3);
 
+    // #12890: the clicks are History steps of their own, so ⌘Z takes back exactly one of them and stops there: the
+    // rectangle's step, made before the path was started, is untouched.
     testing::key(&mut app, Key::Z, Modifiers::COMMAND);
     assert_eq!(pen_knots(&app), 2);
-    assert_eq!(app.session.active().unwrap().history.past_len(), history);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history + 2);
+    // Backspace takes the last anchor out of the Work Path as a step of its own ("Delete Anchor Point"), so the path
+    // and the draft stay the same; Delete on the only anchor left ends the drawing and adds none.
     testing::key(&mut app, Key::Backspace, Modifiers::NONE);
     assert_eq!(pen_knots(&app), 1);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history + 3, "Backspace is one step");
     testing::key(&mut app, Key::Delete, Modifiers::NONE);
     assert_eq!(pen_knots(&app), 0);
-    assert_eq!(app.session.active().unwrap().history.past_len(), history);
-    // No unfinished Pen points remain, so regular Undo can now affect the document.
+    assert_eq!(app.session.active().unwrap().history.past_len(), history + 3, "removing the last anchor adds none");
+    // The Work Path's steps go one at a time, and only then does regular Undo reach the rectangle.
+    for want in [history + 2, history + 1, history] {
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().history.past_len(), want);
+    }
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(app.session.active().unwrap().history.past_len(), history - 1);
+    assert!(app.session.active().unwrap().doc.work_path.is_none(), "the Work Path went with its own steps");
 }
 
 #[test]
 fn pen_custom_undo_binding_and_menu_retract_pending_points() {
-    let mut app = pen_app(&[[10.0, 10.0], [50.0, 10.0]]);
+    let mut app = pen_app(&[]);
+    // A path operation, not the plain New Layer a click makes (#12890): with one, the anchors stay pending in the
+    // draft until the finish, which is what this routing test is about.
+    app.ui.tool_options.pen_path_op = "subtract".into();
+    for at in [[10.0, 10.0], [50.0, 10.0]] {
+        testing::click(&mut app, at, Modifiers::NONE);
+    }
     // A library change older than the Pen points: Undo retracts the points first, then reaches the library.
     app.run("actions.reset", json!({"confirm": true, "mode": "append"})).unwrap();
     app.session.prefs.edit(|p| p.shortcuts.insert("edit.undo".into(), "Cmd+Shift+Y".into()));
@@ -120,20 +139,20 @@ fn clipboard_events_become_pixel_shortcuts_outside_text() {
     };
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     let mut r = raw(vec![egui::Event::Copy, egui::Event::Cut], cmd_shift);
-    clipboard_keys(&ctx, false, &mut r);
-    assert_eq!(keys(&r), vec![(Key::C, true, true), (Key::X, true, true)]);
-    // A text paste becomes ⌘V; its key release then adds nothing.
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
+    assert_eq!(keys(&r), vec![(Key::C, true, true), (Key::C, false, true), (Key::X, true, true), (Key::X, false, true)]);
+    // A text paste becomes ⌘V; its key release then adds no second press.
     let up = egui::Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND };
     let mut r = raw(vec![egui::Event::Paste("x".into()), up.clone()], Modifiers::COMMAND);
-    clipboard_keys(&ctx, false, &mut r);
-    assert_eq!(keys(&r), vec![(Key::V, true, false), (Key::V, false, false)]);
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
+    assert_eq!(keys(&r), vec![(Key::V, true, false), (Key::V, false, false), (Key::V, false, false)]);
     // An image on the clipboard: egui-winit sends only the release. It still pastes.
     let mut r = raw(vec![up.clone()], Modifiers::COMMAND);
-    clipboard_keys(&ctx, false, &mut r);
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
     assert_eq!(keys(&r), vec![(Key::V, true, false), (Key::V, false, false)]);
     // In a text field the events stay text clipboard events.
     let mut r = raw(vec![egui::Event::Paste("x".into())], Modifiers::COMMAND);
-    clipboard_keys(&ctx, true, &mut r);
+    clipboard_keys(&ctx, true, &mut r, &mut || None);
     assert!(matches!(r.events.as_slice(), [_, egui::Event::Paste(_)]));
 }
 
@@ -143,10 +162,29 @@ fn web_paste_key_and_paste_event_are_one_press() {
     let ctx = egui::Context::default();
     let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::COMMAND };
     let mut r = egui::RawInput { events: vec![key(Key::V, true), egui::Event::Paste("x".into()), key(Key::X, true), egui::Event::Cut], ..Default::default() };
-    clipboard_keys(&ctx, false, &mut r);
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
     let presses = |k| r.events.iter().filter(|e| matches!(e, egui::Event::Key { key, pressed: true, .. } if *key == k)).count();
     assert_eq!((presses(Key::V), presses(Key::X)), (1, 1));
     let mut r = egui::RawInput { events: vec![key(Key::V, false)], ..Default::default() };
-    clipboard_keys(&ctx, false, &mut r);
+    clipboard_keys(&ctx, false, &mut r, &mut || None);
     assert!(!r.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })), "its release doesn't paste again");
+}
+
+/// egui-winit turns ⌘C / ⌘X / ⌘V into clipboard events and swallows the key's release, so the
+/// press `clipboard_keys` makes of one needs its release too: without it the runtime holds the
+/// letter down until the window loses focus, reads its next press as a repeat and runs no
+/// shortcut for it (C picks no Crop tool after a copy, V no Move tool after a paste).
+#[test]
+fn a_clipboard_shortcut_leaves_its_letter_free() {
+    let mut h = app_harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
+    for (event, key, tool) in [(egui::Event::Copy, Key::C, Tool::Crop), (egui::Event::Paste("x".into()), Key::V, Tool::Move)] {
+        h.state_mut().ui.tool = Tool::Brush;
+        h.run_steps(2);
+        h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+        h.event(event);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(3);
+        tap(&mut h, key, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, tool, "{key:?} after its clipboard shortcut");
+    }
 }

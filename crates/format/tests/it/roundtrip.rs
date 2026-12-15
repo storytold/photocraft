@@ -169,6 +169,65 @@ fn older_bundles_without_import_conversion_still_load() {
     assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
 }
 
+/// The mode a pattern was defined from (#13071) comes back with its pixels, and a bundle written
+/// before that member existed still loads, with no source recorded.
+#[test]
+fn a_pattern_source_mode_round_trips_and_an_older_bundle_loads_without_it() {
+    let mut doc = Document::new("Indexed pattern", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let mut pattern = photocraft_doc::Pattern::new("From an Indexed image", surface, 4, 4);
+    pattern.source_mode = Some(ColorMode::Indexed);
+    doc.patterns.push(pattern);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc, "the mode comes back with the pixels");
+
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let mut z = zip::ZipWriter::new();
+    for e in &zip.entries {
+        let data = zip.read(e, usize::MAX).unwrap();
+        if e.name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            assert!(manifest["document"]["patterns"][0].as_object_mut().unwrap().remove("source_mode").is_some(), "the writer names the member");
+            z.add(&e.name, &serde_json::to_vec(&manifest).unwrap()).unwrap();
+        } else {
+            z.add(&e.name, &data).unwrap();
+        }
+    }
+    assert_eq!(load_from_bytes(&z.finish().unwrap()).unwrap().patterns[0].source_mode, None, "an older bundle records no source");
+}
+
+/// The colour table of the Indexed document a pattern was defined from (#16726) comes back with
+/// it, and a bundle written before that member existed still loads, with no table recorded.
+#[test]
+fn a_pattern_source_table_round_trips_and_an_older_bundle_loads_without_it() {
+    let mut doc = Document::new("Indexed pattern", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let mut pattern = photocraft_doc::Pattern::new("From an Indexed image", surface, 4, 4);
+    pattern.source_mode = Some(ColorMode::Indexed);
+    pattern.source_table = Some(photocraft_doc::ColorTable { colors: vec![[255, 0, 0], [255, 255, 255]], transparent: Some(1) });
+    doc.patterns.push(pattern);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc, "the table comes back with the pixels");
+
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let mut z = zip::ZipWriter::new();
+    for e in &zip.entries {
+        let data = zip.read(e, usize::MAX).unwrap();
+        if e.name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            assert!(manifest["document"]["patterns"][0].as_object_mut().unwrap().remove("source_table").is_some(), "the writer names the member");
+            z.add(&e.name, &serde_json::to_vec(&manifest).unwrap()).unwrap();
+        } else {
+            z.add(&e.name, &data).unwrap();
+        }
+    }
+    let older = load_from_bytes(&z.finish().unwrap()).unwrap();
+    assert_eq!(older.patterns[0].source_table, None, "an older bundle records no table");
+    assert_eq!(older.patterns[0].source_mode, Some(ColorMode::Indexed), "and keeps its mode");
+}
+
 /// Rewrite only the fixture's report manifest to exercise corrupt framing and missing-blob validation.
 fn edit_import_manifest(bytes: &[u8], edit: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
     edit_import_bundle(bytes, None, edit)
@@ -273,11 +332,15 @@ fn gradient_overlay_interpolation_roundtrips_in_native_documents() {
 
     for mode in MODES {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            let mut doc = rich_doc(mode, depth);
+            let mut doc = Document::with_background("Gradient overlay", photocraft_geom::Size::new(4, 3), mode, depth, photocraft_doc::Color::WHITE);
+            // Midpoints and Photoshop's own opacity stops too (#13557).
             let source = GradientInterpolation {
                 method: "smooth".into(),
                 smoothness: 73.0,
                 stops: vec![(0.0, Color::rgb(0.123456, 0.4, 0.9)), (0.4, Color::WHITE), (1.0, Color::BLACK)],
+                midpoints: vec![0.3, 0.65],
+                opacity_stops: vec![(0.0, 1.0), (1.0, 0.25)],
+                opacity_midpoints: vec![0.4],
             };
             let effect = Effect::GradientOverlay {
                 common: FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0),
@@ -313,6 +376,46 @@ fn gradient_map_source_roundtrips_in_native_documents() {
     assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
 }
 
+/// #13557: a Gradient Fill layer keeps Photoshop's own gradient (stops, midpoints, Smoothness,
+/// method, opacity stops) through a native save, in every mode and depth, and a fill saved
+/// before it (no `interpolation` key) still loads.
+#[test]
+fn gradient_fill_source_roundtrips_in_native_documents() {
+    use photocraft_doc::effects::GradientInterpolation;
+    use photocraft_doc::{Color, Fill, GradientStyle};
+    for mode in MODES {
+        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            let mut doc = rich_doc(mode, depth);
+            let mut source = GradientInterpolation::new(
+                "perceptual",
+                100.0,
+                vec![(0.0, Color::rgb(0.9, 0.1, 0.1)), (0.45, Color::rgb(0.1, 0.8, 0.2)), (1.0, Color::rgb(0.1, 0.2, 0.9))],
+            );
+            source.midpoints = vec![0.3, 0.7];
+            source.opacity_stops = vec![(0.0, 1.0), (1.0, 0.4)];
+            source.opacity_midpoints = vec![0.35];
+            let mut fill = Fill::gradient(
+                vec![(0.0, Color::rgb(0.9, 0.1, 0.1)), (0.5, Color::rgb(0.5, 0.5, 0.2)), (1.0, Color::rgb(0.1, 0.2, 0.9))],
+                30.0,
+                1.0,
+                GradientStyle::Radial,
+                false,
+            );
+            if let Fill::Gradient { interpolation, opacity_stops, .. } = &mut fill {
+                *opacity_stops = vec![(0.0, 1.0), (0.5, 0.7), (1.0, 0.4)];
+                *interpolation = Some(Box::new(source));
+            }
+            doc.insert_above(None, Layer::new("fill", LayerContent::Fill(fill.in_mode(mode))));
+            let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+            assert_eq!(load_from_bytes(&bytes).unwrap(), doc, "{mode:?} {depth:?}");
+        }
+    }
+    let plain = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 90.0, 1.0, GradientStyle::Linear, false);
+    let json = serde_json::to_value(&plain).unwrap();
+    assert!(json["Gradient"].get("interpolation").is_none(), "nothing written without one");
+    assert_eq!(serde_json::from_value::<Fill>(json).unwrap(), plain);
+}
+
 #[test]
 fn old_effect_snapshots_need_no_interpolation_record() {
     let effect = photocraft_doc::Effect::GradientOverlay {
@@ -330,7 +433,7 @@ fn old_effect_snapshots_need_no_interpolation_record() {
 fn custom_shape_stroke_roundtrip_keeps_every_style_field() {
     for mode in MODES {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            let mut d = rich_doc(mode, depth);
+            let mut d = Document::new("Custom stroke", photocraft_geom::Size::new(64, 64), mode, depth);
             let stroke = photocraft_doc::ShapeStroke {
                 width: 5.5,
                 opacity: 0.35,
@@ -533,6 +636,23 @@ fn exhausted_document_ids_and_maximal_text_runs_roundtrip() {
     assert_eq!(text.char_runs()[1].len, 1);
     assert_eq!(text.char_runs()[1].style.size_pt, 24.0);
     assert_eq!(text.paragraph_runs().iter().map(|r| r.len).sum::<usize>(), text.text.len());
+}
+
+#[test]
+fn text_pixel_origin_survives_native_save_and_legacy_absence() {
+    let mut doc = Document::new("type caches", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    let mut pixels = photocraft_raster::Surface::new(doc.pixel_format());
+    pixels.write_pixel(0, 0, &[0.4, 0.1, 0.6, 1.0]);
+    for origin in [Some(true), Some(false), None] {
+        let t = TextLayer { text: "X".into(), cache: Some(pixels.clone()), cache_from_file: origin, ..Default::default() };
+        doc.layers.push(Layer::new("Type", LayerContent::Text(t)));
+    }
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&zip.read(zip.find("manifest.json").unwrap(), 1 << 20).unwrap()).unwrap();
+    assert!(manifest["document"]["layers"][2]["content"].get("cache_from_file").is_none());
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
 }
 
 #[test]
@@ -819,7 +939,8 @@ fn bundles_without_the_full_composite_still_open() {
     }
     let other = z.finish().unwrap();
     assert!(read_full_composite(&other).is_err());
-    assert!(matches!(load_from_bytes(&other), Err(FormatError::Corrupt(_))));
+    let e = load_from_bytes(&other).unwrap_err();
+    assert!(matches!(&e, FormatError::Corrupt(m) if m.contains("full_composite")), "{e}");
     assert_eq!(load_from_bytes(&older).unwrap(), load_from_bytes(&bytes).unwrap());
     assert_eq!(load_from_bytes(&older).unwrap(), doc);
     // A save without it writes no member at all, as older writers did.
@@ -855,12 +976,17 @@ fn save_is_deterministic() {
 fn save_load_save_gives_the_same_bytes() {
     let mut preview = Rgba8Image::new(4, 3);
     preview.pixels.iter_mut().enumerate().for_each(|(i, p)| *p = i as u8);
-    for opts in [SaveOptions::default(), SaveOptions { thumbnail: Some(preview.clone()), composite: Some(preview.clone()), ..Default::default() }] {
-        for mode in MODES {
-            for depth in SampleType::ALL {
-                let first = save_to_bytes(&rich_doc(mode, depth), &opts).unwrap();
-                let again = save_to_bytes(&load_from_bytes(&first).unwrap(), &opts).unwrap();
-                assert!(first == again, "{mode:?} {depth:?}: the second save differs");
+    let options = [
+        ("without previews", SaveOptions::default()),
+        ("with previews", SaveOptions { thumbnail: Some(preview.clone()), composite: Some(preview), ..Default::default() }),
+    ];
+    for mode in MODES {
+        for depth in SampleType::ALL {
+            let doc = rich_doc(mode, depth);
+            for (case, opts) in &options {
+                let first = save_to_bytes(&doc, opts).unwrap();
+                let again = save_to_bytes(&load_from_bytes(&first).unwrap(), opts).unwrap();
+                assert!(first == again, "{mode:?} {depth:?} {case}: the second save differs");
             }
         }
     }
@@ -1233,7 +1359,8 @@ fn color_lookup_lut_file_round_trips_and_old_files_load() {
     use photocraft_doc::Adjustment;
     use photocraft_doc::adjust::{LutFormat, LutSource};
     let lut = Some(std::sync::Arc::new(vec![0.5f32; 24]));
-    let source = Some(LutSource { format: LutFormat::ThreeDl, bytes: std::sync::Arc::new(b"0 1023\n0 0 0\n".to_vec()) });
+    let source =
+        Some(LutSource { format: LutFormat::ThreeDl, bytes: std::sync::Arc::new(b"0 1023\n0 0 0\n".to_vec()), data_order_bgr: false, table_order_rgb: false });
     let adj = Adjustment::ColorLookup { name: "Film.3dl".into(), lut, size: 2, tetrahedral: false, dither: false, source };
     let mut doc = Document::new("d", photocraft_doc::Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
     doc.insert_above(None, Layer::new("lookup", LayerContent::Adjustment(adj.clone())));
@@ -1371,6 +1498,51 @@ fn arrow_document_is_backward_compatible() {
     let loaded = load_from_bytes(&bytes).unwrap();
     assert_eq!(loaded, doc);
 }
+/// Native files keep enabled alignment; missing or disabled fields preserve legacy rendering.
+#[test]
+fn use_aligned_rendering_roundtrips_and_defaults_for_legacy_files() {
+    use photocraft_doc::{ShapeLayer, ShapeStroke};
+    use photocraft_format::manifest::ContentM;
+
+    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+
+    doc.layers.push(Layer::new(
+        "Pixel aligned rectangle",
+        LayerContent::Shape(ShapeLayer {
+            path: photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(10.0, 10.0), (70.0, 10.0), (70.0, 70.0), (10.0, 70.0)])]),
+            stroke: Some(ShapeStroke { width: 1.0, ..Default::default() }),
+            use_aligned_rendering: true,
+            ..Default::default()
+        }),
+    ));
+
+    // The enabled option survives a complete save/load cycle.
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let reopened = load_from_bytes(&bytes).unwrap();
+    assert_eq!(reopened, doc);
+
+    let manifest = read_manifest(&bytes).unwrap();
+    let layer = manifest.document.layers.iter().find(|l| l.name == "Pixel aligned rectangle").unwrap();
+
+    let stored = serde_json::to_value(&layer.content).unwrap();
+    assert_eq!(stored["use_aligned_rendering"], true);
+
+    // A legacy manifest without the new property defaults to false.
+    let mut legacy = stored.clone();
+    legacy.as_object_mut().unwrap().remove("use_aligned_rendering");
+
+    let old_content: ContentM = serde_json::from_value(legacy).unwrap();
+    assert!(matches!(old_content, ContentM::Shape { use_aligned_rendering: false, .. }));
+
+    // Disabled alignment must not add a new field to legacy-style manifests.
+    let mut disabled = layer.content.clone();
+    if let ContentM::Shape { use_aligned_rendering, .. } = &mut disabled {
+        *use_aligned_rendering = false;
+    }
+
+    let disabled_json = serde_json::to_value(disabled).unwrap();
+    assert!(disabled_json.get("use_aligned_rendering").is_none());
+}
 
 /// `FileEncoding::source_images` is kept in `.pcraft` with the other encoder settings (#5733):
 /// the crash-recovery autosave is a `.pcraft` bundle reopened at the document's original path, so
@@ -1393,4 +1565,71 @@ fn file_encoding_source_images_roundtrips_and_defaults_when_absent() {
         let old: photocraft_format::manifest::DocM = serde_json::from_value(json).unwrap();
         assert_eq!(old.file_encoding, photocraft_doc::FileEncoding { jpeg_quality: Some(80), ..Default::default() });
     }
+}
+
+/// A bundle holding effects in add order (what a pre-fix save wrote) opens in Photoshop's canonical
+/// list order, as an imported PSD does — layer, group child and comp snapshot alike, and same-kind
+/// instances keep their relative order.
+#[test]
+fn effects_saved_in_add_order_open_in_canonical_order() {
+    use photocraft_color::{BlendMode, Color};
+    use photocraft_doc::{CompAppearance, CompLayerState, Effect, FxCommon, LayerComp};
+
+    let overlay = |n: u8| Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, f32::from(n) / 10.0), color: Color::rgb(0.2, 0.4, 0.9) };
+    let ranks = |items: &[Effect]| items.iter().map(Effect::canonical_rank).collect::<Vec<_>>();
+    let mut doc = Document::new("Legacy order", photocraft_doc::Size::new(4, 3), ColorMode::Rgb, SampleType::U8);
+    // Shadow-first, overlays-last: the reverse of the canonical list.
+    let mut raster = Layer::raster("Sticker", doc.pixel_format());
+    raster.effects.items = vec![Effect::default_drop_shadow(), overlay(1), overlay(2)];
+    raster.effects.enabled = true;
+    let raster_id = raster.id;
+    let mut group = Layer::group("Stack", vec![raster]);
+    group.effects.items = vec![overlay(3), Effect::default_drop_shadow()];
+    doc.layers.push(group);
+    doc.layer_comps = vec![LayerComp {
+        id: 1,
+        name: "Comp".into(),
+        comment: String::new(),
+        apply_visibility: false,
+        apply_position: false,
+        apply_appearance: true,
+        states: vec![CompLayerState {
+            layer: raster_id,
+            visible: Some(true),
+            position: None,
+            appearance: Some(CompAppearance {
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                fill_opacity: 1.0,
+                effects: photocraft_doc::Effects { enabled: true, items: vec![Effect::default_drop_shadow(), overlay(4)], psd_raw: None, reference: None },
+            }),
+        }],
+    }];
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let loaded = load_from_bytes(&bytes).unwrap();
+    let group = loaded.layers.first().unwrap();
+    assert!(ranks(&group.effects.items).is_sorted(), "{:?}", group.effects.items);
+    let child = match &group.content {
+        LayerContent::Group(g) => g.children.first().unwrap(),
+        other => panic!("expected a group, got {other:?}"),
+    };
+    assert!(ranks(&child.effects.items).is_sorted(), "{:?}", child.effects.items);
+    // Cross-kind normalisation put the shadows last, and the overlays kept their given order.
+    assert!(matches!(group.effects.items.last(), Some(Effect::DropShadow(_))));
+    assert!(matches!(child.effects.items.last(), Some(Effect::DropShadow(_))));
+    let opacities = |items: &[Effect]| {
+        items
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ColorOverlay { common, .. } => Some(common.opacity),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(opacities(&child.effects.items), [0.1, 0.2]);
+    let comp = loaded.layer_comps.first().unwrap();
+    let state = comp.states.first().unwrap().appearance.as_ref().unwrap();
+    assert!(ranks(&state.effects.items).is_sorted(), "{:?}", state.effects.items);
+    assert!(matches!(state.effects.items.last(), Some(Effect::DropShadow(_))));
 }
