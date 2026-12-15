@@ -153,8 +153,13 @@ pub(crate) mod params {
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run),
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
+        ParamFamily {
+            footer: Some(crate::dialogs::convert_tool_presets_dialog::footer),
+            ..ParamFamily::new(crate::dialogs::convert_tool_presets_dialog::owns, crate::dialogs::convert_tool_presets_dialog::run_ok)
+        },
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
+        ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid),
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
         ParamFamily { check: Some(merge_channels_ui::check), ..ParamFamily::new(merge_channels_ui::owns, merge_channels_ui::run) },
         ParamFamily {
@@ -606,6 +611,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::panels::preset_panels::tool_preset_sets::answer,
     crate::prefs_ui::shortcuts::answer,
     crate::panels::preset_browser::answer_tool_preset_name_alert,
+    convert_tool_presets_dialog::answer,
     open_prompt::answer_prompt,
     crate::type_panels_ui::spelling::answer,
     alerts::answer,
@@ -1001,6 +1007,9 @@ pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
 pub mod convert_layers_prompt;
+pub(crate) mod convert_tool_presets_dialog;
+#[cfg(test)]
+mod convert_tool_presets_dialog_tests;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
