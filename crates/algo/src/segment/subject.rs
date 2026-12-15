@@ -31,7 +31,10 @@
 //!    the cut; otherwise they would teach it the shirt's colour and be fixed as background.
 //! 6. Holes are filled only when their colour fits the foreground model better than the
 //!    background's, so a patch of backdrop enclosed by the subject (between an arm and the
-//!    torso) stays open; specks still fill. Then the mask is re-cut at full resolution.
+//!    torso) stays open; specks still fill.
+//! 7. The outline is checked against the edges of the picture ([`super::outline`]). One that runs
+//!    across open sky, or through the glow of a backdrop, gives way to one that follows them. Then
+//!    the mask is re-cut at full resolution.
 //!
 //! Works well for a distinct object on a comparatively plain background; it is not a semantic
 //! segmenter. Nearby clutter and detached subject parts with the same geometry cannot be
@@ -97,7 +100,12 @@ pub fn select_subject_with(sampler: &dyn Sampler, canvas: Rect, ctl: &Interrupt)
     }
     let (low, fg, bg) = backdrop_pass(&img, &low, ctl)?.unwrap_or((low, fg, bg));
     ctl.check()?;
-    let low = super::fill_holes_by_model(&low, &img, &fg, &bg, 0.002, 0.05);
+    let mut low = super::fill_holes_by_model(&low, &img, &fg, &bg, 0.002, 0.05);
+    let (mut fg, mut bg) = (fg, bg);
+    if let Some((mask, f, b)) = super::outline::better(&img, &low, ctl)? {
+        low = super::fill_holes_by_model(&mask, &img, &f, &b, 0.002, 0.05);
+        (fg, bg) = (f, b);
+    }
     super::finish_region_with(sampler, canvas, step, &low, w, h, Some((&fg, &bg)), ctl)
 }
 
@@ -701,7 +709,7 @@ fn blend_sharpness(out: &mut [f32], img: &super::RgbImage, labels: &[u32], wbg: 
     }
 }
 
-fn blur_lab(img: &super::RgbImage) -> super::RgbImage {
+pub(super) fn blur_lab(img: &super::RgbImage) -> super::RgbImage {
     let (w, h) = (img.w, img.h);
     let mut cur = img.clone();
     for _ in 0..2 {
@@ -723,7 +731,7 @@ fn blur_lab(img: &super::RgbImage) -> super::RgbImage {
 }
 
 #[derive(PartialEq)]
-struct Item(f32, usize);
+pub(super) struct Item(pub(super) f32, pub(super) usize);
 impl Eq for Item {}
 impl Ord for Item {
     fn cmp(&self, o: &Self) -> Ordering {
