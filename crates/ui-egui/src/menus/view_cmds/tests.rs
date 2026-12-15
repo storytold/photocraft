@@ -401,6 +401,134 @@ fn type_menu_checkmarks_follow_the_layer() {
     assert_eq!(checked(&app, "type.orientation.horizontal"), Some(true));
 }
 
+/// Type › OpenType follows the features the run's font has for the run's script and language (#18314). The test
+/// face is the bundled JetBrains Mono under a family name of its own (an installed copy can't stand in for it): its
+/// default Latin language system has Fractions, Ordinals and Set 1 but no Swash, and its Dutch one nothing a row sets.
+#[test]
+fn opentype_rows_follow_the_runs_language() {
+    const FAMILY: &str = "OpenType Language Rows Mono";
+    let (mut app, _ctx) = app_with(1);
+    // The rows read the shared font engine; build it here (the font scan included) so they never find it busy.
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    let enabled = |app: &PhotocraftApp, id: &str| crate::menus::is_enabled(app, id);
+    let rows =
+        ["type.openType.fractions", "type.openType.ordinals", "type.openType.swash", "type.openType.numerals.default", "type.openType.stylisticSets.set1"];
+    // No language: the rows stay as they were, Swash included.
+    for id in rows {
+        assert!(enabled(&app, id), "{id} without a language");
+    }
+    // English has no entry of its own in the face: its default language system decides.
+    app.run("type.setStyle", json!({"layer": layer, "language": "en"})).unwrap();
+    for id in ["type.openType.fractions", "type.openType.ordinals", "type.openType.numerals.default", "type.openType.stylisticSets.set1"] {
+        assert!(enabled(&app, id), "{id} in English");
+    }
+    assert!(!enabled(&app, "type.openType.swash"), "the face has no Swash for English");
+    assert!(!enabled(&app, "type.openType.numerals.tabular"), "the face has no tabular figures for English");
+    assert_eq!(opentype_submenu_enabled(&app), Some(true), "rows are left in English");
+    // Dutch: nothing a row sets, so every row of the submenu is greyed, and with them the submenu.
+    app.run("type.setStyle", json!({"layer": layer, "language": "nl"})).unwrap();
+    let opentype: Vec<_> = menu_rows(&app).into_iter().filter(|r| r.command.id.starts_with("type.openType.") && r.label != "---").collect();
+    assert!(opentype.len() >= rows.len(), "the submenu's rows are listed");
+    for row in &opentype {
+        assert!(!row.enabled, "{} in Dutch", row.command.id);
+    }
+    // The native menu reads only the submenu's own state, so the submenu itself must be greyed too.
+    assert_eq!(opentype_submenu_enabled(&app), Some(false), "the OpenType submenu in Dutch");
+    // Back to no language: today's rows again.
+    app.run("type.setStyle", json!({"layer": layer, "language": null})).unwrap();
+    assert!(enabled(&app, "type.openType.swash"));
+    assert_eq!(opentype_submenu_enabled(&app), Some(true));
+}
+
+/// The held menu model follows the font engine: a run whose face is not registered yet leaves the rows to the
+/// engine, and once the face is registered the model is built again with the face's language system, without any
+/// other change to the document or the shell (#18314).
+#[test]
+fn the_held_menu_follows_fonts_registered_after_it_was_built() {
+    const FAMILY: &str = "OpenType Late Registered Mono";
+    let (mut app, ctx) = app_with(1);
+    let _ = photocraft_text::shared();
+    let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": layer, "font": FAMILY, "language": "nl"})).unwrap();
+    let held = |app: &mut PhotocraftApp| submenu_enabled_in(&crate::menus::model(app, &ctx).bar);
+    assert_eq!(held(&mut app), Some(true), "a face that is not registered leaves the rows to the engine");
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    assert_eq!(opentype_submenu_enabled(&app), Some(false), "a fresh build reads the face's Dutch entry");
+    assert_eq!(held(&mut app), Some(false), "the held model is built again once the face is registered");
+}
+
+/// A control-channel menu click on a Type › OpenType row the menu greys for the run's language is refused and leaves
+/// the text as it was, as a click on the greyed row does; the same row applies once the language offers its feature,
+/// and `engine.execute` still runs the command directly (#18314).
+#[test]
+fn a_menu_click_over_the_control_channel_respects_the_language_greying() {
+    const FAMILY: &str = "OpenType Control Click Mono";
+    let (mut app, ctx) = app_with(1);
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    let call = |app: &mut PhotocraftApp, method: &str| {
+        let (request, _response) = crate::control::ControlRequest::new(method, json!({"id": "type.openType.fractions", "params": {}}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("{method} replies immediately") };
+        reply
+    };
+    app.run("type.setStyle", json!({"layer": layer, "language": "nl"})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, "type.openType.fractions"), "the face has no Fractions for Dutch");
+    let refused = call(&mut app, "ui.menu.invoke");
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(checked(&app, "type.openType.fractions"), Some(false), "the refused click leaves Fractions off");
+    app.run("type.setStyle", json!({"layer": layer, "language": "en"})).unwrap();
+    let applied = call(&mut app, "ui.menu.invoke");
+    assert_ne!(applied["ok"], false, "{applied}");
+    assert_eq!(checked(&app, "type.openType.fractions"), Some(true), "English offers Fractions");
+    app.run("type.setStyle", json!({"layer": layer, "language": "nl"})).unwrap();
+    let direct = call(&mut app, "engine.execute");
+    assert_ne!(direct["ok"], false, "{direct}");
+    assert_eq!(checked(&app, "type.openType.fractions"), Some(false), "engine.execute toggles Fractions back off");
+}
+
+#[test]
+fn a_menu_click_that_names_its_layer_is_checked_against_that_layer_not_the_selection() {
+    const FAMILY: &str = "OpenType Targeted Click Mono";
+    let (mut app, ctx) = app_with(1);
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let english = app.run("type.create", json!({"x": 10, "y": 50, "text": "Fraction 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": english, "language": "en"})).unwrap();
+    // The Dutch layer is created last, so it is the active one the menu describes.
+    let dutch = app.run("type.create", json!({"x": 10, "y": 150, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": dutch, "language": "nl"})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, "type.openType.fractions"), "the active Dutch run greys Fractions");
+    let invoke = |app: &mut PhotocraftApp, id: &str, params: Value| {
+        let (request, _response) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": id, "params": params}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("ui.menu.invoke replies immediately") };
+        reply
+    };
+    let applied = invoke(&mut app, "type.openType.fractions", json!({"layer": english}));
+    assert_ne!(applied["ok"], false, "a click that names the English layer is not refused for the Dutch selection: {applied}");
+    let english_text = match &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(english)).unwrap().content {
+        photocraft_doc::LayerContent::Text(t) => t.clone(),
+        _ => panic!("a type layer"),
+    };
+    assert!(photocraft_engine::type_extra_cmds::feature_on_at(&english_text, 0, "frac"), "Fractions is on in the English layer");
+    // A misspelled row is an unknown command, not a greyed one.
+    let typo = invoke(&mut app, "type.openType.notARealRow", json!({}));
+    assert_eq!(typo["ok"], false, "{typo}");
+    assert_ne!(typo["errorCode"], "command_disabled", "{typo}");
+}
+
+/// Whether the Type › OpenType submenu itself is enabled in the bar both menu renderers lay out.
+fn opentype_submenu_enabled(app: &PhotocraftApp) -> Option<bool> {
+    submenu_enabled_in(&crate::menus::fresh_bar(app))
+}
+
+/// Whether the Type › OpenType submenu is enabled in `bar`.
+fn submenu_enabled_in(bar: &craft::menu::MenuBar) -> Option<bool> {
+    bar.menus.iter().find(|menu| menu.title == "Type")?.children.iter().find_map(|node| match node {
+        craft::menu::Node::Submenu { label, english, enabled, .. } if english.as_deref().unwrap_or(label) == "OpenType" => Some(*enabled),
+        _ => None,
+    })
+}
+
 #[test]
 fn numerals_checkmark_follows_the_selection() {
     let (mut app, ctx) = app_with(1);

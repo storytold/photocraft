@@ -511,6 +511,28 @@ fn set_scale_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// Type › OpenType is available while one of its rows is (#18314). The in-window bar greys a submenu whose rows are
+/// all greyed by itself, but the native menu reads only the submenu's own state: it would keep the submenu open with
+/// every row greyed inside, for a font that offers none of its features to the text's language.
+fn opentype_submenu_availability(bar: &mut MenuBar) {
+    fn any_enabled(node: &Node) -> bool {
+        match node {
+            Node::Item(item) => item.enabled,
+            Node::Submenu { children, enabled, .. } => *enabled && children.iter().any(any_enabled),
+            _ => false,
+        }
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type") else { return };
+    for node in &mut menu.children {
+        if let Node::Submenu { label, children, enabled, .. } = node
+            && label == "OpenType"
+        {
+            *enabled = children.iter().any(any_enabled);
+            break;
+        }
+    }
+}
+
 /// What decides which commands each menu holds beyond the preferences (Edit › Menus' hidden rows, the favourite
 /// themes) and the active document: the state on which [`base_rows`] and [`menu_rows`] add, drop or swap a row. The
 /// menu bar registers every title's commands for the command palette's callout (`commands::holds`) in each pass, open
@@ -555,6 +577,7 @@ fn build(app: &PhotocraftApp) -> Built {
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
     set_scale_submenu_availability(&mut bar);
+    opentype_submenu_availability(&mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
         && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")

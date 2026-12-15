@@ -90,6 +90,9 @@ struct SessionFacts {
     undo_label: Option<&'static str>,
     /// The installed plug-ins' revision: a plug-in's menu item needs it installed.
     plugins: u64,
+    /// The shared font engine once its scan is done, by its generation: Type › OpenType rows read the features of the
+    /// run's face, which are unknown before the scan ends and change when fonts are registered (#18314).
+    fonts: Option<u64>,
 }
 
 /// The preferences the rows show.
@@ -255,6 +258,7 @@ impl<'a> RuleFacts<'a> {
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
                 undo_label: super::state::undo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
+                fonts: photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()),
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
