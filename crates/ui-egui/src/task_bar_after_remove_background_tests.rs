@@ -312,7 +312,8 @@ fn settings_overlay_choices_switch_the_mask_view_without_a_step() {
 fn more_menu_lists_the_mask_rows_before_the_bar_rows() {
     let (mut h, _) = harness();
     open_more(&mut h);
-    let order = ["Reset layer mask", "Invert Mask", "Load as selection", "Disable Mask", "More Properties", "Hide bar", "Reset bar position", "Pin bar position"];
+    let order =
+        ["Reset layer mask", "Invert Mask", "Load as selection", "Disable Mask", "More Properties", "Hide bar", "Reset bar position", "Pin bar position"];
     let ys: Vec<f32> = order.iter().map(|label| top(&h, label)).collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "top to bottom {order:?}: {ys:?}");
 }
