@@ -54,7 +54,7 @@ impl Default for Prefix {
 }
 
 /// The whole grid chunk a rectangle falls into (chunk-aligned origin, full chunk size).
-fn cell_of(rect: Rect, step: i32) -> Rect {
+pub(crate) fn cell_of(rect: Rect, step: i32) -> Rect {
     let x0 = rect.x0.div_euclid(step) * step;
     let y0 = rect.y0.div_euclid(step) * step;
     Rect::new(x0, y0, x0.saturating_add(step), y0.saturating_add(step))
@@ -114,7 +114,7 @@ impl Prefix {
         // Keeping every non-layer field makes new document inputs invalidate automatically.
         // Tile data is Arc-shared; shared Tile equality does not scan its pixel bytes.
         let mut context = doc.clone();
-        let layers = std::mem::take(&mut context.layers);
+        let layers = std::mem::take(&mut *context.layers);
         let same_context = self.context.as_ref() == Some(&context);
         // The lowest root layer this render changes since the last one (a layer added or removed
         // at the top changes from there on).
@@ -189,8 +189,17 @@ impl Prefix {
     /// Merges the rendered `rect` (document coordinates) into its whole grid chunk, admitting
     /// the chunk while space remains. Replacing entries on every miss would make a full
     /// refresh larger than the cache evict its own next hits.
-    /// A chunk holding another (lower) checkpoint starts over with this capture.
-    pub(crate) fn capture(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, rect: Rect, src: &wgpu::Texture, checkpoint: Checkpoint) {
+    /// A chunk holding another (lower) checkpoint starts over with this capture. `reserved` is
+    /// what the stack-above cache (`suffix`) already holds of the same allowance.
+    pub(crate) fn capture(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        rect: Rect,
+        src: &wgpu::Texture,
+        checkpoint: Checkpoint,
+        reserved: u64,
+    ) {
         if rect.is_empty() {
             return;
         }
@@ -198,7 +207,7 @@ impl Prefix {
         let bpp = if src.format() == wgpu::TextureFormat::Rgba32Float { 16 } else { 8 };
         let cell_bytes = u64::from(cell.width()).saturating_mul(u64::from(cell.height())).saturating_mul(bpp);
         if !self.chunks.contains_key(&cell) {
-            if cell_bytes == 0 || cell_bytes > self.budget.saturating_sub(self.bytes) {
+            if cell_bytes == 0 || cell_bytes > self.budget.saturating_sub(self.bytes).saturating_sub(reserved) {
                 return;
             }
             let tex = device.create_texture(&wgpu::TextureDescriptor {

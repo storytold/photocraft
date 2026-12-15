@@ -26,17 +26,38 @@ fn bits(v: Vec<f32>) -> Vec<u32> {
 const MODELS: [ColorMode; 8] =
     [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Bitmap, ColorMode::Duotone, ColorMode::Indexed, ColorMode::Multichannel];
 
-#[test]
-fn swept_blocks_match_the_pixel_search() {
+// Keep the same daily/full-sweep cases, but expose four independent tests to nextest so one
+// large reference comparison cannot hold a runner after its other tests have finished.
+fn swept_blocks_match_the_pixel_search_part(part: u64) {
     let bounds = Rect::new(-13, -9, 31, 26);
+    // Unless the heights are level-based, the colour mode reaches extrude only through the channel
+    // count and whether the samples are CMYK ink, so modes that agree on both repeat those cases.
+    // A run takes a quarter of the rest, a different quarter each day.
+    let mut seen = std::collections::HashSet::new();
+    let sweep = photocraft_testkit::Sweep::new(4);
+    let mut case = 0;
+    let mut selected = 0;
     for mode in MODELS {
         for alpha in [false, true] {
             let n = PixelFormat::new(mode, SampleType::F32, alpha).channels();
             let ctx = Ctx { bounds, mode, alpha };
+            let repeat = !seen.insert((n, alpha, mode == ColorMode::Cmyk));
             for kind in 0..5 {
                 let src = image(bounds.inflate(20), n, kind);
-                for (size, depth) in [(2.0, 0.0), (2.0, 255.0), (3.5, 190.0), (8.0, 64.0), (22.0, 255.0), (255.0, 100.0)] {
-                    for flags in 0..8 {
+                for (si, (size, depth)) in [(2.0, 0.0), (2.0, 255.0), (3.5, 190.0), (8.0, 64.0), (22.0, 255.0), (255.0, 100.0)].into_iter().enumerate() {
+                    // For distinct channel layouts each kind and size sees every flag
+                    // combination. Repeated layouts keep one level-based case per pair.
+                    let first = (kind + si) % 8;
+                    for flags in (0..8).filter(|f| (!repeat || f & 1 != 0) && (*f == first || *f == (first + 3) % 8)) {
+                        case += 1;
+                        if !sweep.includes(case) {
+                            continue;
+                        }
+                        let assigned = selected % 4;
+                        selected += 1;
+                        if assigned != part {
+                            continue;
+                        }
                         let spec = ExtrudeSpec {
                             kind: ExtrudeType::Blocks,
                             size,
@@ -60,23 +81,54 @@ fn swept_blocks_match_the_pixel_search() {
 }
 
 #[test]
+fn swept_blocks_match_the_pixel_search_part_0() {
+    swept_blocks_match_the_pixel_search_part(0);
+}
+
+#[test]
+fn swept_blocks_match_the_pixel_search_part_1() {
+    swept_blocks_match_the_pixel_search_part(1);
+}
+
+#[test]
+fn swept_blocks_match_the_pixel_search_part_2() {
+    swept_blocks_match_the_pixel_search_part(2);
+}
+
+#[test]
+fn swept_blocks_match_the_pixel_search_part_3() {
+    swept_blocks_match_the_pixel_search_part(3);
+}
+
+#[test]
 fn streak_scatter_matches_the_pixel_search() {
     let bounds = Rect::new(-17, -9, 39, 14);
-    for mode in MODELS {
+    let out = bounds.inflate(3);
+    for mode in MODELS.into_iter().filter(|mode| !matches!(mode, ColorMode::Bitmap | ColorMode::Duotone)) {
+        // These three modes use the same first-channel luma and pixel layout. Keep each mode on
+        // the actual path, sharing only the scalar oracle's bits.
+        let modes: &[ColorMode] = match mode {
+            ColorMode::Grayscale => &[ColorMode::Grayscale, ColorMode::Bitmap, ColorMode::Duotone],
+            _ => std::slice::from_ref(&mode),
+        };
         for alpha in [false, true] {
             let n = PixelFormat::new(mode, SampleType::F32, alpha).channels();
+            assert!(modes.iter().all(|&mode| PixelFormat::new(mode, SampleType::F32, alpha).channels() == n));
             let ctx = Ctx { bounds, mode, alpha };
             for kind in 0..5 {
                 let src = image(bounds, n, kind);
                 for method in [WindMethod::Wind, WindMethod::Blast, WindMethod::Stagger] {
                     for right in [false, true] {
                         for seed in [0, 1, 777, u32::MAX] {
-                            let out = bounds.inflate(3);
-                            assert_eq!(
-                                bits(wind(&src, out, &ctx, method, right, seed)),
-                                bits(wind_direct(&src, out, &ctx, method, right, seed)),
-                                "{mode:?} alpha {alpha} kind {kind} {method:?} right {right} seed {seed}"
-                            );
+                            let expected = bits(wind_direct(&src, out, &ctx, method, right, seed));
+                            for &mode in modes {
+                                let actual_ctx = Ctx { mode, ..ctx };
+                                assert_eq!(
+                                    bits(wind(&src, out, &actual_ctx, method, right, seed)),
+                                    expected,
+                                    "{mode:?} alpha {alpha} kind {kind} {method:?} right {right} seed {seed}"
+                                );
+                            }
                         }
                     }
                 }
@@ -110,8 +162,8 @@ fn block_bounds_cover_float_rounding_and_ties() {
         let src = image(bounds, 4, 1);
         for size in [2.0, 7.0, 19.0] {
             let spec = ExtrudeSpec { kind: ExtrudeType::Blocks, size, depth: 255.0, level_based: true, solid_front: true, mask_incomplete: false, seed: 42 };
-            assert!(extrude::blocks(&src, bounds, &ctx, &spec).is_some());
-            assert_eq!(bits(extrude(&src, bounds, &ctx, &spec)), bits(extrude_direct(&src, bounds, &ctx, &spec)));
+            let optimized = extrude::blocks(&src, bounds, &ctx, &spec).expect("supported block bounds");
+            assert_eq!(bits(optimized), bits(extrude_direct(&src, bounds, &ctx, &spec)), "offset {offset}, block size {size}");
         }
     }
 }

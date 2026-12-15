@@ -4,7 +4,8 @@
 //! - `perf/budgets.toml` + `perf/baseline.json`: the performance table (the baseline's full-run
 //!   numbers against the budgets). A fresh `cargo xtask perf` result in `target/` is not used:
 //!   publish it with `cargo xtask perf --update-baseline`.
-//! - `crates/io/tests/corpus.rs`: the corpus floors (`Source { .. }` constants).
+//! - `crates/io/tests/it/corpus.rs`: the corpus floors (`Source { .. }` constants).
+//! - `xtask/*-corpus.sha256`: file counts for the pinned corpora.
 //! - `scorecard/*.toml`: per-area checklists (id, target, status, issue, note).
 //! - the prefs audit: `Preferences` fields that no code outside `prefs.rs` / `prefs_ui.rs` reads.
 //! - counted from the tree: never-crash attribute coverage, `docs/parity-checklist.md`'s live count.
@@ -16,13 +17,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::perf;
 
 pub const OUT: &str = "docs/scorecard.md";
-const CORPUS_RS: &str = "crates/io/tests/corpus.rs";
-const PREFS_RS: &str = "crates/engine/src/prefs.rs";
+const CORPUS_RS: &str = "crates/io/tests/it/corpus.rs";
+const PREFS_RS: &str = "crates/engine-core/src/prefs.rs";
 
 // ---- checklists ------------------------------------------------------------------------------
 
@@ -106,6 +107,7 @@ fn load_checklists(root: &Path) -> Result<Vec<Checklist>, String> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Corpus {
     pub label: String,
+    /// Directory under `corpus/`, as the corpus tests and `corpus_pins` name it.
     pub dir: String,
     pub files: Option<u32>,
     pub pass_floor: Option<u32>,
@@ -285,26 +287,34 @@ fn ident_char(c: u8) -> bool {
 }
 
 /// Field accesses in one source file: every `.ident` and every `a.b` pair.
-#[derive(Default)]
-pub struct Accesses {
-    singles: BTreeSet<String>,
-    pairs: BTreeSet<String>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Accesses<'a> {
+    singles: BTreeSet<&'a str>,
+    pairs: BTreeSet<&'a str>,
     mentions_prefs: bool,
 }
 
-pub fn accesses(src: &str) -> Accesses {
+impl<'a> Accesses<'a> {
+    fn merge(&mut self, other: &Self) {
+        self.singles.extend(other.singles.iter().copied());
+        self.pairs.extend(other.pairs.iter().copied());
+        self.mentions_prefs |= other.mentions_prefs;
+    }
+}
+
+pub fn accesses(src: &str) -> Accesses<'_> {
     let b = src.as_bytes();
     let mut a = Accesses { mentions_prefs: src.contains("prefs"), ..Default::default() };
     for (i, &c) in b.iter().enumerate() {
         if c != b'.' {
             continue;
         }
-        let end = b.iter().skip(i + 1).take_while(|&&x| ident_char(x)).count();
+        let end = b[i + 1..].iter().take_while(|&&x| ident_char(x)).count();
         let Some(name) = src.get(i + 1..i + 1 + end).filter(|n| n.bytes().next().is_some_and(|x| x.is_ascii_alphabetic() || x == b'_')) else { continue };
-        a.singles.insert(name.to_string());
-        let start = b.iter().take(i).rev().take_while(|&&x| ident_char(x)).count();
-        if let Some(prev) = src.get(i - start..i).filter(|p| !p.is_empty()) {
-            a.pairs.insert(format!("{prev}.{name}"));
+        a.singles.insert(name);
+        let start = b[..i].iter().rev().take_while(|&&x| ident_char(x)).count();
+        if start != 0 {
+            a.pairs.insert(&src[i - start..i + 1 + end]);
         }
     }
     a
@@ -314,11 +324,14 @@ pub fn accesses(src: &str) -> Accesses {
 /// in the same file (a section bound to a variable first). Top-level fields: `.field` in a file
 /// that mentions `prefs`. Generic names (`enabled`) can be counted as read by accident, never
 /// the other way round, so the count is a lower bound.
-pub fn is_read(f: &PrefField, files: &[Accesses]) -> bool {
-    let reads = |a: &Accesses, s: &str, name: &str| a.pairs.contains(&format!("{s}.{name}")) || (a.singles.contains(s) && a.singles.contains(name));
-    files.iter().any(|a| match &f.section {
-        Some(s) => reads(a, s, &f.field) || f.helpers.iter().any(|m| reads(a, s, m)),
-        None => a.mentions_prefs && a.singles.contains(&f.field),
+pub fn is_read(f: &PrefField, files: &[Accesses<'_>]) -> bool {
+    let Some(section) = f.section.as_deref() else {
+        return files.iter().any(|a| a.mentions_prefs && a.singles.contains(f.field.as_str()));
+    };
+    let names: Vec<_> = std::iter::once(&f.field).chain(f.helpers.iter()).map(|name| (name.as_str(), format!("{section}.{name}"))).collect();
+    files.iter().any(|a| {
+        let section_accessed = a.singles.contains(section);
+        names.iter().any(|(name, pair)| a.pairs.contains(pair.as_str()) || (section_accessed && a.singles.contains(*name)))
     })
 }
 
@@ -375,13 +388,35 @@ fn audit_sources(root: &Path) -> Vec<(PathBuf, String)> {
     walk(&root.join("apps"), &mut files);
     files.sort();
     let model = root.join(PREFS_RS);
-    let prefs_dir = root.join("crates/engine/src/prefs");
+    let prefs_dir = root.join("crates/engine-core/src/prefs");
     files
         .into_iter()
         .filter(|p| *p != model && !p.starts_with(&prefs_dir))
         .filter_map(|p| {
             let s = std::fs::read_to_string(&p).ok()?;
             Some((p, strip_tests(&s.replace("\r\n", "\n"))))
+        })
+        .collect()
+}
+
+/// Combine accesses from each `foo.rs` and the files under its `foo/` directory, so a section
+/// in one file and a field in another count as a read. A newline between files cannot form a
+/// field access, so combining scanned sets gives the same result as scanning joined source.
+fn split_module_accesses<'a>(files: &[(&Path, Accesses<'a>)]) -> Vec<Accesses<'a>> {
+    files
+        .iter()
+        .filter_map(|(path, parent)| {
+            let dir = path.with_extension("");
+            // The source paths are sorted by component, so descendants occupy one range.
+            let first = files.partition_point(|(path, _)| *path < dir.as_path());
+            let mut children = files[first..].iter().take_while(|(path, _)| path.starts_with(&dir));
+            let (_, first_child) = children.next()?;
+            let mut module = parent.clone();
+            module.merge(first_child);
+            for (_, child) in children {
+                module.merge(child);
+            }
+            Some(module)
         })
         .collect()
 }
@@ -393,8 +428,11 @@ pub fn prefs_audit(root: &Path) -> Result<(usize, Vec<String>), String> {
     if fields.is_empty() {
         return Err(format!("{PREFS_RS}: no `pub struct Preferences` fields found (did the struct move?)"));
     }
-    let mut files: Vec<Accesses> = audit_sources(root).iter().map(|(_, s)| accesses(s)).collect();
-    files.push(accesses(&session_code(&strip_tests(&src))));
+    let sources = audit_sources(root);
+    let scanned: Vec<_> = sources.iter().map(|(p, s)| (p.as_path(), accesses(s))).collect();
+    let modules = split_module_accesses(&scanned);
+    let session = session_code(&strip_tests(&src));
+    let files: Vec<_> = scanned.into_iter().map(|(_, a)| a).chain(modules).chain([accesses(&session)]).collect();
     let unread: Vec<String> = fields.iter().filter(|f| !is_read(f, &files)).map(PrefField::path).collect();
     Ok((fields.len(), unread))
 }
@@ -468,13 +506,28 @@ pub struct Inputs {
     pub panic_hunt: bool,
 }
 
+/// A pinned corpus counts the files its sha256 manifest lists (one per non-blank line), not
+/// the number its doc comment in `corpus.rs` gives; other corpora keep the doc comment's count.
+fn pinned_file_counts(corpora: &mut [Corpus], root: &Path) -> Result<(), String> {
+    for corpus in corpora {
+        let Some(pinned) = crate::corpus_pins::ALL.iter().find(|p| corpus.dir == p.dest) else { continue };
+        let manifest = std::fs::read_to_string(root.join(pinned.manifest)).map_err(|e| format!("read {}: {e}", pinned.manifest))?;
+        corpus.files = Some(
+            u32::try_from(manifest.lines().filter(|line| !line.trim().is_empty()).count())
+                .map_err(|_| format!("{}: corpus file count exceeds u32", pinned.manifest))?,
+        );
+    }
+    Ok(())
+}
+
 pub fn gather(root: &Path) -> Result<Inputs, String> {
     let budgets = perf::parse_budgets(&std::fs::read_to_string(root.join(perf::BUDGETS)).map_err(|e| format!("read {}: {e}", perf::BUDGETS))?)?;
     let baseline = match std::fs::read_to_string(root.join(perf::BASELINE)) {
         Ok(t) => Some(serde_json::from_str(&t).map_err(|e| format!("{}: {e}", perf::BASELINE))?),
         Err(_) => None,
     };
-    let corpora = parse_corpus(&std::fs::read_to_string(root.join(CORPUS_RS)).map_err(|e| format!("read {CORPUS_RS}: {e}"))?);
+    let mut corpora = parse_corpus(&std::fs::read_to_string(root.join(CORPUS_RS)).map_err(|e| format!("read {CORPUS_RS}: {e}"))?);
+    pinned_file_counts(&mut corpora, root)?;
     Ok(Inputs {
         budgets,
         baseline,
@@ -522,7 +575,7 @@ pub fn render(inp: &Inputs) -> String {
 
     let mut s = String::from(
         "# PhotoCraft scorecard\n\nGenerated by `cargo xtask scorecard` from `perf/budgets.toml`, `perf/baseline.json`, \
-`crates/io/tests/corpus.rs`, `scorecard/*.toml` and the source tree. Do not edit by hand: change the sources and \
+`crates/io/tests/it/corpus.rs`, `xtask/*-corpus.sha256`, `scorecard/*.toml` and the source tree. Do not edit by hand: change the sources and \
 regenerate (CI runs `cargo xtask scorecard --check`). Checklist statuses are verified against the code; numbers \
 here supersede estimates elsewhere.\n\n## Summary\n\n| Area | Done | Partial | Missing | Key numbers |\n|---|---:|---:|---:|---|\n",
     );
@@ -560,12 +613,14 @@ here supersede estimates elsewhere.\n\n## Summary\n\n| Area | Done | Partial | M
 
     // Performance.
     s.push_str("\n## Performance\n\n");
+    let class = inp.baseline.as_ref().and_then(|b| b.get("machine_class")).and_then(Value::as_str).unwrap_or("none");
     s.push_str(&format!(
         "Budgets: `perf/budgets.toml` (targets from #209, #210, #211). Numbers: the committed baseline \
 (`perf/baseline.json`, full run), updated only by `cargo xtask perf --update-baseline`. The nightly \
 `perf-nightly` workflow runs `cargo xtask perf` on a fixed macOS runner and fails on a broken enforced \
-budget or a p50 regression over {:.0} % against a baseline from the same machine class. \"Over budget\" \
-rows are targets the code doesn't meet yet: they are reported, and only their regressions fail.\n\n",
+budget. Its p50 regression check (over {:.0} %, against the baseline's highest p50 when it was built from \
+several runs) runs only on machine class `{class}`, the baseline's. \"Over budget\" rows are targets the \
+code doesn't meet yet: they are reported, and only their regressions fail.\n\n",
         inp.budgets.settings.regression_pct
     ));
     match (&base_date, full) {
@@ -573,12 +628,22 @@ rows are targets the code doesn't meet yet: they are reported, and only their re
             let load = perf::fmt_load(f.get("load_avg_start"));
             let commit = f.get("commit").and_then(Value::as_str).map_or_else(|| "unknown".into(), |c| c.get(..10).unwrap_or(c).to_string());
             let ram = machine.and_then(|m| m.get("ram_bytes")).and_then(Value::as_u64).map_or_else(|| "?".into(), |b| format!("{} GB", b >> 30));
+            let runs = f.get("runs").and_then(Value::as_u64).unwrap_or(1);
+            let runs = if runs == 1 { "1 run".to_string() } else { format!("{runs} runs (median p50; the latest run's date and commit)") };
             s.push_str(&format!(
-                "Baseline: {d}, commit `{commit}`, {} ({ram}), GPU {}, {}; load average {load} (1/5/15 min) at the start of the run.\n\n",
+                "Baseline: {d}, {runs}, commit `{commit}`, {} ({ram}), GPU {}, {}; load average {load} (1/5/15 min) at the start of the run.\n\n",
                 ms("cpu"),
                 ms("gpu_adapter"),
                 ms("os_version")
             ));
+            let cores = f.get("cores").or_else(|| machine.and_then(|m| m.get("cores")));
+            let contended = f.get("contended").and_then(Value::as_bool) == Some(true)
+                || perf::run_contended(f.get("load_avg_start"), Some(&json!({"cores": cores})), inp.budgets.settings.max_load_per_core);
+            if contended {
+                let one = f.get("load_avg_start").and_then(|l| l.get(0)).and_then(Value::as_f64).map_or_else(|| "?".into(), |x| format!("{x:.2}"));
+                let n = cores.and_then(Value::as_u64).map_or_else(|| "?".into(), |c| c.to_string());
+                s.push_str(&format!("**contended baseline** (load {one} on {n} cores): these numbers measure machine load, not the code.\n\n"));
+            }
         }
         _ => s.push_str("Baseline: **not run** (no `perf/baseline.json` full run yet).\n\n"),
     }
@@ -589,10 +654,10 @@ rows are targets the code doesn't meet yet: they are reported, and only their re
         s.push_str(&format!("\n## {}\n\n", c.title));
         match c.area.as_str() {
             "file" => {
-                s.push_str("Corpus floors (`crates/io/tests/corpus.rs`): the enforced minimums; the corpus tests (cargo feature `corpus`, `cargo xtask test-corpus`, always run in CI) fail below them.\n\n| Corpus | Directory | Files | Oracle pass floor | Round-trip floor |\n|---|---|---:|---:|---:|\n");
+                s.push_str("Corpus floors (`crates/io/tests/it/corpus.rs`): the enforced minimums; the corpus tests (cargo feature `corpus`, `cargo xtask test-corpus`, always run in CI) fail below them.\n\n| Corpus | Directory | Files | Oracle pass floor | Round-trip floor |\n|---|---|---:|---:|---:|\n");
                 for k in &inp.corpora {
                     let n = |v: Option<u32>| v.map_or_else(|| "–".into(), |x| x.to_string());
-                    s.push_str(&format!("| {} | `{}` | {} | {} | {} |\n", k.label, k.dir, n(k.files), n(k.pass_floor), n(k.roundtrip_floor)));
+                    s.push_str(&format!("| {} | `corpus/{}` | {} | {} | {} |\n", k.label, k.dir, n(k.files), n(k.pass_floor), n(k.roundtrip_floor)));
                 }
                 s.push('\n');
             }
@@ -737,8 +802,9 @@ pub struct Preferences {
     #[test]
     fn prefs_audit_rules() {
         let fields = pref_fields(PREFS);
+        let session = session_code(PREFS);
         let files = [
-            accesses(&session_code(PREFS)),
+            accesses(&session),
             // Reads through a section helper.
             accesses("let [a, b] = app.session.prefs().interface.colors();"),
             // Section bound first, field read later in the same file.
@@ -770,25 +836,77 @@ pub struct Preferences {
     fn corpus_floors_parse() {
         let src = r#"
 /// Hand-picked mix in `corpus/psd` (170 files: 121 vs the merged image + 12 vs the thumbnail).
-const MIXED: Source = Source { label: "io corpus", env: "PHOTOCRAFT_CORPUS", default_dir: "corpus/psd", pass_floor: 133, roundtrip_floor: 169 };
+const MIXED: Source = Source { label: "io corpus", env: "PHOTOCRAFT_CORPUS", default_dir: "psd", pass_floor: 133, roundtrip_floor: 169 };
 
 /// The full psd-tools test set (309 files at the pinned commit):
 /// 202 vs the merged image.
 const PSD_TOOLS: Source =
-    Source { label: "psd-tools corpus", env: "X", default_dir: "corpus/psd-tools", pass_floor: 212, roundtrip_floor: 307, extra: 5 };
+    Source { label: "psd-tools corpus", env: "X", default_dir: "psd-tools", pass_floor: 212, roundtrip_floor: 307, extra: 5 };
 
 /// Ours (256 files; https://github.com/storytold/photocraft-corpus), grouped by feature.
-const PHOTOSHOP: Source = Source { label: "photoshop oracles", dir: "corpus/photoshop", group_depth: 2, pass_floor: 74, roundtrip_floor: 256 };
+const PHOTOSHOP: Source = Source { label: "photoshop oracles", dir: "photoshop", group_depth: 2, pass_floor: 74, roundtrip_floor: 256 };
 "#;
         let c = parse_corpus(src);
         assert_eq!(c.len(), 3);
         assert_eq!(
             (c[0].label.as_str(), c[0].dir.as_str(), c[0].files, c[0].pass_floor, c[0].roundtrip_floor),
-            ("io corpus", "corpus/psd", Some(170), Some(133), Some(169))
+            ("io corpus", "psd", Some(170), Some(133), Some(169))
         );
         assert_eq!((c[1].files, c[1].pass_floor, c[1].roundtrip_floor), (Some(309), Some(212), Some(307)));
-        assert_eq!((c[2].dir.as_str(), c[2].files, c[2].pass_floor, c[2].roundtrip_floor), ("corpus/photoshop", Some(256), Some(74), Some(256)));
+        assert_eq!((c[2].dir.as_str(), c[2].files, c[2].pass_floor, c[2].roundtrip_floor), ("photoshop", Some(256), Some(74), Some(256)));
         assert!(parse_corpus("const X: u32 = 1;").is_empty());
+    }
+
+    /// The manifest decides, even when the doc comment says otherwise (on the tree they agree,
+    /// so only a synthetic root tells the two apart).
+    #[test]
+    fn pinned_corpus_counts_come_from_the_manifest_not_the_doc_comment() {
+        let pin = &crate::corpus_pins::ALL[0];
+        let root = std::env::temp_dir().join(format!("scorecard-pinned-counts-{}", std::process::id()));
+        let manifest = root.join(pin.manifest);
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(
+            &manifest,
+            "aa  a.psd
+
+bb  b.psd
+cc  c.psd
+",
+        )
+        .unwrap();
+        let mut corpora = vec![
+            Corpus { label: "pinned".into(), dir: pin.dest.to_string(), files: Some(999), ..Default::default() },
+            Corpus { label: "other".into(), dir: "not-pinned".into(), files: Some(7), ..Default::default() },
+        ];
+        let r = pinned_file_counts(&mut corpora, &root);
+        let _ = std::fs::remove_dir_all(&root);
+        r.unwrap();
+        assert_eq!(corpora[0].files, Some(3), "three manifest lines, not the doc comment's 999");
+        assert_eq!(corpora[1].files, Some(7), "a corpus without a pin keeps its doc comment count");
+    }
+
+    #[test]
+    fn scorecard_uses_pinned_corpus_file_counts() {
+        let root = crate::root();
+        let inp = gather(&root).unwrap();
+        let rendered = render(&inp);
+        for corpus in &inp.corpora {
+            let pinned = crate::corpus_pins::ALL.iter().find(|p| corpus.dir == p.dest).unwrap();
+            let manifest = std::fs::read_to_string(root.join(pinned.manifest)).unwrap();
+            let files = manifest.lines().filter(|line| !line.trim().is_empty()).count();
+            assert!(
+                rendered.contains(&format!(
+                    "{}: oracle ≥ {}/{files}, round trip ≥ {}/{files}",
+                    corpus.label,
+                    corpus.pass_floor.unwrap(),
+                    corpus.roundtrip_floor.unwrap()
+                )),
+                "{} must use the {files} files in {} instead of a count from a doc comment",
+                corpus.label,
+                pinned.manifest
+            );
+            assert!(rendered.contains(&format!("| {} | `corpus/{}` | {files} |", corpus.label, corpus.dir)));
+        }
     }
 
     #[test]
@@ -806,6 +924,50 @@ const PHOTOSHOP: Source = Source { label: "photoshop oracles", dir: "corpus/phot
     fn anchors() {
         assert_eq!(anchor("Workspace and UI"), "workspace-and-ui");
         assert_eq!(anchor("File compatibility"), "file-compatibility");
+    }
+
+    #[test]
+    fn scorecard_labels_a_contended_baseline() {
+        let mut inp = gather(&crate::root()).unwrap_or_else(|e| panic!("{e}"));
+        let base = |load: f64, extra: Value| {
+            let mut full = json!({"date": "2026-10-05T00:00:00Z", "commit": "f5d2bcb54abd", "load_avg_start": [load, 1.0, 1.0], "scenarios": {}});
+            if let (Some(f), Some(x)) = (full.as_object_mut(), extra.as_object()) {
+                f.extend(x.clone());
+            }
+            json!({"machine_class": "mac-m4", "machine": {"cores": 14, "cpu": "Apple M4 Pro"}, "modes": {"full": full}})
+        };
+        inp.baseline = Some(base(224.9, json!({})));
+        let a = render(&inp);
+        assert!(a.contains("**contended baseline** (load 224.90 on 14 cores)"), "labelled from the load the baseline already has");
+        assert!(a.contains("runs only on machine class `mac-m4`"));
+        assert!(a.contains("2026-10-05, 1 run,"));
+        inp.baseline = Some(base(2.0, json!({"runs": 5})));
+        let a = render(&inp);
+        assert!(!a.contains("contended baseline"));
+        assert!(a.contains("5 runs (median p50"));
+        inp.baseline = Some(base(2.0, json!({"contended": true, "cores": 3})));
+        assert!(render(&inp).contains("(load 2.00 on 3 cores)"), "a baseline recorded with --allow-contended");
+    }
+
+    #[test]
+    fn split_module_accesses_match_the_joined_sources() {
+        let parent = "s.prefs.type_; dangling.";
+        let child = "separate; t.font_preview; t.font_options()";
+        let nested = "prefs.other; t.preview_size";
+        let sibling = "t.unrelated";
+        let sources =
+            [("a/prefs_view/panel/options.rs", nested), ("a/prefs_view/panel.rs", child), ("a/prefs_view.rs", parent), ("a/prefs_view_sibling.rs", sibling)];
+        let mut scanned: Vec<_> = sources.into_iter().map(|(path, src)| (Path::new(path), accesses(src))).collect();
+        scanned.sort_by_key(|(p, _)| *p);
+
+        let modules = split_module_accesses(&scanned);
+        let expected_panel = format!("{child}\n{nested}");
+        let expected_parent = format!("{parent}\n{nested}\n{child}");
+        assert_eq!(modules, [accesses(&expected_panel), accesses(&expected_parent)]);
+        let field = PrefField { section: Some("type_".into()), field: "font_preview".into(), helpers: BTreeSet::new() };
+        assert!(is_read(&field, &modules));
+        let unrelated = PrefField { field: "unrelated".into(), ..field };
+        assert!(!is_read(&unrelated, &modules));
     }
 
     #[test]

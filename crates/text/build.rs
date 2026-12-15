@@ -1,5 +1,5 @@
 //! Optional craft-fonts build input (https://github.com/storytold/craft-fonts, recipe from its
-//! `docs/integration.md`; rules in `craftrules/standards/fonts.md`).
+//! `docs/integration.md`).
 //!
 //! With `CRAFT_FONTS_DIR=<craft-fonts checkout>`, every font in its `fonts/manifest.txt` is
 //! embedded and exposed as `photocraft_text::CRAFT_FONTS`; unset, `CRAFT_FONTS` is empty and the
@@ -44,7 +44,8 @@ fn main() {
 /// Deflate the bundled fonts into `OUT_DIR/fonts/` (`fonts::BUNDLED` includes them).
 fn deflate_bundled_fonts() {
     use std::io::Write as _;
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+    // Cargo runs build scripts from the package directory. Relative watches survive a checkout move.
+    let src = std::path::Path::new("../../assets/fonts");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("fonts");
     let result = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(&out)?;
@@ -73,7 +74,9 @@ fn craft_fonts(dir: &std::path::Path) -> Result<String, String> {
         let [family, style, file, scripts, ..] = f.as_slice() else {
             return Err(format!("malformed manifest line: {line}"));
         };
-        let path = dir.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
+        // Keep a checkout alias in both the Cargo watch and the generated include.
+        let path = std::path::absolute(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
+        path.metadata().map_err(|e| format!("{file}: {e}"))?;
         println!("cargo::rerun-if-changed={}", path.display());
         let scripts: Vec<String> = scripts.split(',').map(|s| format!("{:?}", s.trim())).collect();
         let _ = writeln!(
