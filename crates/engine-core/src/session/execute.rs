@@ -197,10 +197,19 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
+<<<<<<< HEAD
         // Scale Effects naming its layer (a script or agent) is not refused for a
         // multi-selection; only the menu entry and a call without `layer` are (#14993).
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::layer_menu_cmds::has_effects(self);
+=======
+        // Align To = Canvas (#10337 / PR #10358): an explicit `to: "canvas"` aligns one layer to the
+        // canvas, so it needs only a document and one selected layer; the menu (no `to`) keeps the
+        // two-layer rule.
+        if spec.id.starts_with("layer.align.") && params.get("to").and_then(Value::as_str) == Some("canvas") {
+            let d = self.active().ok_or_else(|| "no document open".to_string())?;
+            return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
+>>>>>>> refs/sm/18751
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
