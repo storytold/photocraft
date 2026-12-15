@@ -2,6 +2,7 @@
 //! opens the units menu; the pointer over both rulers and the corner is the plain arrow. A double-click on the corner
 //! still puts the zero point back at the document's origin.
 
+use craft::behavior::{Cursor, CursorIcon};
 use egui::{Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable as _;
 use serde_json::json;
@@ -118,4 +119,68 @@ fn a_double_click_on_the_corner_still_resets_the_zero_point() {
     }
     h.run_steps(2);
     assert_eq!(h.state().session.active().unwrap().doc.ruler_origin, [0.0, 0.0], "the double-click resets the zero point");
+}
+
+/// Presses at `spot` and drags to the middle of the canvas, with `modifiers` held, and holds there for a few passes.
+fn drag_out(h: &mut AppHarness, spot: Spot, modifiers: Modifiers) {
+    let start = at(h, spot);
+    let end = testing::view(h.state()).expect("the canvas showed").rect.center();
+    h.hover_at(start);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers });
+    h.run_steps(1);
+    for step in 1..=4 {
+        h.event(egui::Event::PointerMoved(start + (end - start) * (step as f32 / 4.0)));
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+fn release(h: &mut AppHarness, modifiers: Modifiers) {
+    let end = testing::view(h.state()).expect("the canvas showed").rect.center();
+    h.event(egui::Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers });
+    h.run_steps(3);
+}
+
+fn pointer(h: &AppHarness) -> egui::CursorIcon {
+    h.output().platform_output.cursor_icon
+}
+
+#[test]
+fn a_guide_dragged_out_of_a_ruler_shows_the_double_arrow_across_it_under_every_tool() {
+    for tool in [Tool::Move, Tool::Brush, Tool::RectMarquee, Tool::Type, Tool::Hand] {
+        for (spot, across) in [(Spot::Top, egui::CursorIcon::ResizeVertical), (Spot::Left, egui::CursorIcon::ResizeHorizontal)] {
+            let mut h = harness();
+            h.state_mut().ui.tool = tool;
+            h.run_steps(2);
+            drag_out(&mut h, spot, Modifiers::NONE);
+            assert_eq!(pointer(&h), across, "{tool:?}: a guide dragged from the {spot:?} ruler");
+            release(&mut h, Modifiers::NONE);
+        }
+    }
+}
+
+#[test]
+fn alt_turns_the_pointer_of_a_guide_dragged_out_of_a_ruler() {
+    let mut h = harness();
+    drag_out(&mut h, Spot::Top, Modifiers::ALT);
+    assert_eq!(pointer(&h), egui::CursorIcon::ResizeHorizontal, "Alt turns the horizontal guide, and its pointer");
+}
+
+#[test]
+fn the_zero_point_dragged_out_of_the_corner_shows_the_crosshair_until_it_is_dropped() {
+    let crosshair = Some(Cursor::System(CursorIcon::Crosshair));
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::Hand;
+    h.run_steps(2);
+    let centre = testing::view(h.state()).expect("the canvas showed").rect.center();
+    h.event(egui::Event::PointerMoved(centre));
+    h.run_steps(2);
+    let over_canvas = craft::ui::runtime::cursor::current(&h.ctx);
+    assert_ne!(over_canvas, crosshair, "the Hand tool has its own pointer over the canvas");
+    drag_out(&mut h, Spot::Corner, Modifiers::NONE);
+    assert_eq!(craft::ui::runtime::cursor::current(&h.ctx), crosshair, "the zero point drag");
+    release(&mut h, Modifiers::NONE);
+    h.run_steps(2);
+    assert_eq!(craft::ui::runtime::cursor::current(&h.ctx), over_canvas, "dropped, the pointer is the canvas's again");
 }
