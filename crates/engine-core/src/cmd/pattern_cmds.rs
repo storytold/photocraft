@@ -175,23 +175,28 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
 /// stay a few tens of MB however large the pattern.
 const BAND_PIXELS: u32 = 1 << 20;
 
-/// The visible composite over `r` as a surface in the document's pixel format (with alpha), and
-/// whether every pixel of it is opaque.
-fn composite_surface(doc: &Document, r: Rect) -> (Surface, bool) {
-    composite_surface_in_bands(doc, r, (BAND_PIXELS / r.width().max(1)).max(1))
+/// Error returned when `edit.definePattern` is invoked on a fully transparent area.
+pub const EMPTY_AREA_ERROR: &str = "Could not complete the Define Pattern command because the selected area is empty.";
+
+/// The visible composite over `r` as a surface in the document's pixel format (with alpha),
+/// whether every pixel of it is opaque, and whether any pixel has alpha above zero.
+fn composite_surface(doc: &Document, r: Rect) -> (Surface, bool, bool) {
+    composite_surface_visibility_in_bands(doc, r, (BAND_PIXELS / r.width().max(1)).max(1))
 }
 
 /// [`composite_surface`], `band_rows` rows at a time. Rendering and converting one band at a
-/// time, and noting opacity as it goes, keeps an 8000 × 8000 pattern (64 MP, about 1 GB per full
-/// `f32` copy) from holding several full-size copies at once. Opacity is judged on the stored
-/// samples, as the surface quantizes them: an alpha of 0.999 in an 8-bit document is stored as 255.
-fn composite_surface_in_bands(doc: &Document, r: Rect, band_rows: u32) -> (Surface, bool) {
+/// time, and noting opacity and visibility as it goes, keeps an 8000 × 8000 pattern (64 MP, about
+/// 1 GB per full `f32` copy) from holding several full-size copies at once. Opacity is judged on
+/// the stored samples, as the surface quantizes them: an alpha of 0.999 in an 8-bit document is
+/// stored as 255.
+fn composite_surface_visibility_in_bands(doc: &Document, r: Rect, band_rows: u32) -> (Surface, bool, bool) {
     let df = doc.pixel_format();
     let fmt = PixelFormat::new(df.mode, df.sample, true);
     let n = fmt.channels();
     let (width, height) = (r.width(), r.height());
     let mut s = Surface::new(fmt);
     let mut opaque = true;
+    let mut visible = false;
     let mut px = Vec::new();
     let mut top = 0;
     while top < height {
@@ -204,12 +209,20 @@ fn composite_surface_in_bands(doc: &Document, r: Rect, band_rows: u32) -> (Surfa
         }
         let band = Rect::new(0, top as i32, width as i32, (top + rows) as i32);
         s.write_region(band, &px);
-        if opaque {
-            opaque = s.read_region(band).chunks_exact(n).all(|q| q[n - 1] >= 1.0);
+        if opaque || !visible {
+            for q in s.read_region(band).chunks_exact(n) {
+                let a = q[n - 1];
+                if a < 1.0 {
+                    opaque = false;
+                }
+                if a > 0.0 {
+                    visible = true;
+                }
+            }
         }
         top += rows;
     }
-    (s, opaque)
+    (s, opaque, visible)
 }
 
 /// The name Define Pattern gives a pattern without one: the active document's name without its
@@ -241,7 +254,10 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
     let r = capture_bounds(doc, p, max_px)?;
-    let (mut surf, opaque) = composite_surface(doc, r);
+    let (mut surf, opaque, visible) = composite_surface(doc, r);
+    if !visible {
+        return Err(bad("edit.definePattern", EMPTY_AREA_ERROR));
+    }
     // Opaque patterns drop their alpha channel (as Photoshop does).
     if opaque {
         let fmt = surf.format();
@@ -560,9 +576,9 @@ fn for_each_band(p: &Pattern, w: u32, h: u32, mut f: impl FnMut(&[[f32; 4]])) {
 }
 
 /// A layer mask is the edit target: the active pixel layer's or group's mask is targeted, the active layer is an
-/// adjustment layer with a mask, which is what it edits, or every colour channel is hidden with no alpha channel shown, so
-/// the mask is the picture (as the desktop's target rule reads it). A shown filter mask is not the layer mask. Define
-/// Pattern and Define Brush Preset are greyed then (#18232).
+/// adjustment layer with a mask, which is what it edits, unless its own icon is the target (#18822), or every colour
+/// channel is hidden with no alpha channel shown, so the mask is the picture (as the desktop's target rule reads it). A
+/// shown filter mask is not the layer mask. Define Pattern and Define Brush Preset are greyed then (#18232).
 pub fn layer_mask_targeted(s: &Session) -> bool {
     let Some(st) = s.active() else { return false };
     let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| l.mask.is_some()) else { return false };
@@ -575,7 +591,9 @@ pub fn layer_mask_targeted(s: &Session) -> bool {
             let view = &st.channel_view;
             let colors_off = view.visible_colors(crate::channel_cmds::color_count(&st.doc)) == 0;
             let alpha_on = (0..st.doc.channels.len()).any(|i| view.alpha_shown(i));
-            matches!(layer.content, LayerContent::Adjustment(_)) || (colors_off && !alpha_on)
+            // An adjustment layer edits its mask unless its own icon is the target (#18822).
+            let icon = view.adjustment_icon == st.active_layer && crate::mask_view_cmds::current(st).is_none();
+            (matches!(layer.content, LayerContent::Adjustment(_)) && !icon) || (colors_off && !alpha_on)
         }
         _ => false,
     }
@@ -727,9 +745,9 @@ mod tests {
                 let doc = &s.active().unwrap().doc;
                 let area = Rect::new(2, 1, 38, 29);
                 let all = Rect::new(0, 0, 36, 28);
-                let (whole, whole_opaque) = composite_surface_in_bands(doc, area, 28);
+                let (whole, whole_opaque, _) = composite_surface_visibility_in_bands(doc, area, 28);
                 for band_rows in [1, 5, 27] {
-                    let (banded, opaque) = composite_surface_in_bands(doc, area, band_rows);
+                    let (banded, opaque, _) = composite_surface_visibility_in_bands(doc, area, band_rows);
                     assert_eq!(opaque, whole_opaque, "depth {depth}, transparent {transparent}, bands of {band_rows}");
                     assert_eq!(banded.read_region(all), whole.read_region(all), "depth {depth}, transparent {transparent}, bands of {band_rows}");
                 }
@@ -747,7 +765,7 @@ mod tests {
             s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "background": "transparent"})).unwrap();
             crate::tests::fill_active(&mut s, None, "#336699");
             s.execute("layer.setProps", json!({"opacity": 0.999})).unwrap();
-            let (_, all_opaque) = composite_surface_in_bands(&s.active().unwrap().doc, Rect::new(0, 0, 8, 8), 3);
+            let (_, all_opaque, _) = composite_surface_visibility_in_bands(&s.active().unwrap().doc, Rect::new(0, 0, 8, 8), 3);
             assert_eq!(all_opaque, opaque, "depth {depth}");
         }
     }
@@ -828,3 +846,7 @@ mod tests {
         assert!(e.to_string().contains("would paint nothing") && e.to_string().contains("65536 × 65536"), "{e}");
     }
 }
+
+#[cfg(test)]
+#[path = "../../../engine/src/cmd/pattern_cmds/define_empty_area_tests.rs"]
+mod define_empty_area_tests;

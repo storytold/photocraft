@@ -108,7 +108,7 @@ pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(V
                 Some(s) => s,
                 None => {
                     if let LayerContent::Shape(shape) = &l.content {
-                        return Ok((photocraft_vector::render_shape(shape, fmt, r).read_region(r), n));
+                        return Ok((photocraft_compose::shape_paint::render_shape(doc, shape, fmt, r).read_region(r), n));
                     }
                     return Err(EngineError::Other(format!("layer \"{}\" has no pixels", l.name)));
                 }

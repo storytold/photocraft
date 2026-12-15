@@ -75,14 +75,20 @@ pub mod fx_view_cmds;
 pub mod fx_visibility_cmds;
 pub mod gallery_cmds;
 pub mod gradient_fill_cmds;
+#[cfg(test)]
+mod gradient_fill_convert_empty_tests;
 pub mod group_view_cmds;
 #[cfg(test)]
 mod history_brush_default_source_tests;
+#[cfg(test)]
+mod history_brush_future_source_tests;
 pub mod history_cmds;
 pub mod history_menu_cmds;
 pub mod history_options_cmds;
 pub mod history_select_cmds;
 pub mod history_source_cmds;
+#[cfg(test)]
+mod hue_saturation_enabled_tests;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
@@ -169,6 +175,7 @@ mod transform_preset_history_name_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
+pub mod type_edit_steps;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;
@@ -207,7 +214,7 @@ pub use layer_params::selection_mask;
 pub(crate) use layer_params::{NEW_LAYER_PATH, layer_listing, layer_panel_option, mask_new_layer};
 pub(crate) use layer_references::{recorded_drop, recorded_layer};
 pub use ops::translate_layer;
-use ops::{arrange, merge_group, move_mask, set_mask, set_mask_and_deselect};
+use ops::{arrange, merge_down, merge_group, move_mask, set_mask, set_mask_and_deselect};
 pub(crate) use ops::{layer_copy, translate_layer_wrapped};
 pub use params::cmyk_param;
 pub use params::color_param;
@@ -262,3 +269,6 @@ mod parse_hex_tests {
         assert_eq!(parse_hex("#0f0f0fff"), Some([g, g, g, 1.0]));
     }
 }
+
+#[cfg(test)]
+mod color_balance_identity_tests;

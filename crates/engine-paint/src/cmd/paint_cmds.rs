@@ -303,16 +303,37 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         _ => GradientShape::Linear,
     };
     let (fg, bg) = (s.tools.foreground, s.tools.background);
+    let target = crate::channel_cmds::target_of(p);
+    let mode = fill_mode(p, "paint.gradient", true)?;
+    // Classic tool (true/omitted) on a Normal 32-bit RGB mask: colour stops become grey working-
+    // space levels before the method bake. Gradient mode and non-Normal blends keep today's path
+    // except Gradient-mode greys, which use the same CMS grey (#18671).
+    let rgb32_mask = target == crate::channel_cmds::Target::Mask
+        && matches!(mode, FillMode::Blend(photocraft_color::BlendMode::Normal))
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32);
+    let classic_tool = p.get("classic") != Some(&Value::Bool(false));
+    // The mask's levels are converted on the colour stops alone, before the opacity stops join
+    // them: the conversion is not linear, so converting the in-between stops would bend the ramp.
+    let convert = |cs: gradients::Stops| if rgb32_mask { rgb32_mask_convert_stops(s, cs, classic_tool) } else { cs };
     // A preset (`gradient`), explicit `stops`, or the current gradient (Gradients panel); the
     // legacy `colors` list spaces its colours evenly. Explicit `transparency` applies to all.
-    let stops: Vec<(f32, [f32; 4])> = match gradients::tool_stops(s, p)? {
-        Some(st) => st,
+    let stops: Vec<(f32, [f32; 4])> = match gradients::tool_fill_stops(s, p)? {
+        Some((colors, opacity)) => {
+            let cs = colors
+                .into_iter()
+                .map(|(t, c)| {
+                    let [r, g, b] = c.to_rgb();
+                    (t, [r, g, b, 1.0])
+                })
+                .collect();
+            gradients::apply_opacity(convert(cs), &opacity)
+        }
         None => {
             let colors: Vec<[f32; 4]> =
                 p.get("colors").and_then(Value::as_array).map(|a| a.iter().map(|v| color(Some(v), fg)).collect()).unwrap_or_else(|| vec![fg, bg]);
             let n = colors.len();
             let cs = colors.into_iter().enumerate().map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, c)).collect();
-            gradients::apply_opacity(cs, &gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default())
+            gradients::apply_opacity(convert(cs), &gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default())
         }
     };
     // Transparency off (`useTransparency: false`, the options bar's checkbox, #12009): the gradient's
@@ -324,16 +345,6 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // where straight stops give 0.0625.
     let method_param = p.get("method");
     let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
-    let target = crate::channel_cmds::target_of(p);
-    let mode = fill_mode(p, "paint.gradient", true)?;
-    // Classic tool (true/omitted) on a Normal 32-bit RGB mask: colour stops become grey working-
-    // space levels before the method bake. Gradient mode and non-Normal blends keep today's path
-    // except Gradient-mode greys, which use the same CMS grey (#18671).
-    let rgb32_mask = target == crate::channel_cmds::Target::Mask
-        && matches!(mode, FillMode::Blend(photocraft_color::BlendMode::Normal))
-        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32);
-    let classic_tool = p.get("classic") != Some(&Value::Bool(false));
-    let stops = if rgb32_mask { rgb32_mask_convert_stops(s, stops, classic_tool) } else { stops };
     // An 8- or 16-bit layer mask of an RGB document takes its colours as working-gray levels (#17547, #17548).
     let mask_grey = MaskGrey::new(s, target, method, classic_tool);
     let stops = MaskGrey::pre_stops(mask_grey.as_ref(), stops);
@@ -448,9 +459,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // Flat / straight stops only — Classic already matches RGB32 display-referred levels.
     let stops = if gray32_mask_linear && bake_method.is_none() { gray32_mask_flat_stops(s, p, fg, bg)? } else { stops };
     let stops = match (linear_light, method) {
-        // The Smooth table was measured at Smoothness 100 only; lower values keep the baked ramp.
+        // The Smooth table was measured at Smoothness 100 only; lower values convert the baked
+        // ramp, so Smoothness 99 and 100 stay close (#23963).
         (true, Some(photocraft_io::GradientMethod::Smooth)) if f(p, "smoothness", 100.0) >= 100.0 => smooth_black_to_white_in_linear_light(),
-        (true, Some(photocraft_io::GradientMethod::Perceptual)) => in_linear_light(&stops),
+        (true, Some(photocraft_io::GradientMethod::Smooth | photocraft_io::GradientMethod::Perceptual)) => in_linear_light(&stops),
         // Classic is its curve in linear light already; Linear was baked as Classic.
         _ => stops,
     };
@@ -460,11 +472,11 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     if mode == FillMode::Behind && target != crate::channel_cmds::Target::Pixels {
         return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
     }
-    check_gradient_mode(s, mode)?;
     // Clear on a mask or channel was not measured against the reference (#17532): refuse it.
-    if mode == FillMode::Clear && crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+    if mode == FillMode::Clear && target != crate::channel_cmds::Target::Pixels {
         return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `clear` erases only a layer's pixels, not a mask or channel".into() });
     }
+    check_gradient_mode(s, mode)?;
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.

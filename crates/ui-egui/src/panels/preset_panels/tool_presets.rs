@@ -69,7 +69,7 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
 
 /// Run the registered command against the destination tool's brush. Commit the tool switch and
 /// remember the outgoing brush only after the engine accepts the preset.
-pub(crate) fn run_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
+pub(crate) fn run_selection(app: &mut PhotocraftApp, params: Value) -> photocraft_engine::Result<Value> {
     let preset = params["preset"].as_str().and_then(|name| app.session.presets().tool_presets.iter().find(|preset| preset.name == name));
     let tool = preset.and_then(|preset| Tool::from_name(&preset.tool));
     let brush_has_no_owner =
@@ -82,10 +82,10 @@ pub(crate) fn run_selection(app: &mut PhotocraftApp, params: Value) -> Result<Va
         (std::mem::replace(&mut tools.brush, temporary), tools.brush_rev, tools.brush_gesture.take())
     });
     let outgoing = tool.and_then(|tool| {
-        let brush = crate::paint_mouse::brush_for_tool(app, tool)?;
-        Some((tool, std::mem::replace(&mut app.session.tools.brush, brush.into())))
+        let (brush, saved) = crate::paint_mouse::brush_for_tool(app, tool)?;
+        Some((tool, std::mem::replace(&mut app.session.tools.brush, brush.into()), saved))
     });
-    let result = crate::jobs_ui::run(app, "tool.presets.select", params);
+    let result = crate::jobs_ui::run_typed(app, "tool.presets.select", params);
     if let Some((brush, revision, gesture)) = previous {
         let tools = &mut app.session.tools;
         (tools.brush, tools.brush_rev, tools.brush_gesture) = (brush, revision, gesture);
@@ -93,14 +93,14 @@ pub(crate) fn run_selection(app: &mut PhotocraftApp, params: Value) -> Result<Va
     let reply = match result {
         Ok(reply) => reply,
         Err(error) => {
-            if let Some((_, outgoing)) = outgoing {
-                app.session.tools.brush = outgoing;
+            if let Some((_, live, _)) = outgoing {
+                app.session.tools.brush = live;
             }
             return Err(error);
         }
     };
-    if let Some((tool, outgoing)) = outgoing {
-        crate::paint_mouse::finish_brush_switch(app, tool, outgoing.into_inner());
+    if let Some((tool, _, saved)) = outgoing {
+        crate::paint_mouse::finish_brush_switch(app, tool, saved);
     }
     if let Some(tool) = tool {
         crate::tool_memory::select(app, tool);
@@ -115,28 +115,29 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     let crop_before = app.ui.tool_options.crop.clone();
     // A preset saved by an older build holds the old option keys: read them once, here.
     crate::tool_memory::upgrade(&mut stored);
-    // Resize Windows to Fit is the preference, not a ToolOptions field (#18192).
-    let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool);
+    let keys = tool.map(crate::tool_reset::option_keys);
+    // Resize Windows to Fit is the preference, not a ToolOptions field (#18192): only a Zoom preset sets it.
+    let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool).filter(|_| tool.is_none_or(|tool| tool == Tool::Zoom));
     let show_reference_point = stored
         .get_mut("transform")
         .and_then(Value::as_object_mut)
         .and_then(|transform| transform.remove("showReferencePoint"))
-        .and_then(|value| value.as_bool());
-    let has_type_size = tool == Some(Tool::Type) && stored.get("type_size").is_some();
+        .and_then(|value| value.as_bool())
+        .filter(|_| keys.is_none_or(|keys| keys.contains(&"transform")));
+    let sets_type_size = stored.get("type_size").is_some() && keys.is_none_or(|keys| keys.contains(&"type_size"));
     let auto_erase_before = app.ui.tool_options.pencil_auto_erase;
     let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
     if let (Some(c), Value::Object(o)) = (cur.as_object_mut(), stored) {
-        let keys = tool.map(crate::tool_reset::option_keys);
         let sample_all = tool.and_then(crate::tool_reset::sample_all_key);
         for (key, mut value) in o {
             let field = key.as_str();
+            if field == ZOOM_RESIZES_WINDOWS {
+                continue;
+            }
             if field == "sample_all" && tool.is_some() {
                 let (Some(sample_key), Some(map)) = (&sample_all, value.as_object_mut()) else { continue };
                 map.retain(|name, _| name == sample_key);
-            } else if NOT_IN_PRESETS.contains(&field)
-                || field == ZOOM_RESIZES_WINDOWS
-                || (keys.is_some_and(|keys| !keys.contains(&field)) && !(has_type_size && field == "type_size"))
-            {
+            } else if NOT_IN_PRESETS.contains(&field) || keys.is_some_and(|keys| !keys.contains(&field)) {
                 continue;
             }
             match (c.get_mut(&key), value) {
@@ -149,13 +150,13 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     }
     if let Ok(opts) = serde_json::from_value(cur) {
         *app.ui.tool_options = opts;
-        if has_type_size {
-            let size = app.ui.tool_options.type_size;
-            crate::type_tool::remember_size_choice(app, size);
-        }
         // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
         if app.ui.tool_options.pencil_auto_erase != auto_erase_before {
             app.last_pencil_auto_erase = None;
+        }
+        if sets_type_size {
+            let size = app.ui.tool_options.type_size;
+            crate::type_tool::remember_size_choice(app, size);
         }
         if let Some(show) = show_reference_point {
             crate::transform_tool::set_reference_point(app, show);

@@ -239,6 +239,9 @@ pub struct LayerM {
     /// (4-char key as hex, blob)
     pub psd_blocks: Vec<(String, Hash)>,
     pub psd_id: Option<u32>,
+    /// The PSD layer record's rect (missing in older files = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psd_rect: Option<photocraft_doc::Rect>,
     pub fill_cache: Option<FillCacheM>,
     /// Link Layers group (`None` = not linked).
     #[serde(default)]
@@ -346,6 +349,8 @@ pub enum ContentM {
         source_size: Option<Size>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_preview: Option<VectorPreviewM>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        svgz_as_vector: bool,
         transform: Affine,
         smart_filters: Vec<SmartFilter>,
         cache: Option<SurfaceM>,
@@ -381,6 +386,10 @@ fn read_source_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result
 
 fn full_density() -> f32 {
     1.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn yes() -> bool {

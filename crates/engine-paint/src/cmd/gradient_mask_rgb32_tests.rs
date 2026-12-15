@@ -93,6 +93,27 @@ fn smooth_ramps_keep_their_stop_levels() {
     }
 }
 
+/// An opacity stop cuts the ramp into extra stops; their levels stay on the line between the
+/// converted colour stops.
+#[test]
+fn a_transparency_ramp_does_not_bend_the_levels() {
+    let ramp = |end_opacity: u32, extra: Value| {
+        let mut s = mask_doc("rgb", 32);
+        let mut p = json!({"transparency": [[0, 100], [1, end_opacity]]});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        let p = paint(&mut s, p);
+        [175, 250, 325, 400, 475, 550, 625].map(|x| sample_x(&s, &p, x))
+    };
+    for colours in [json!({"colors": ["#000000", "#ffffff"]}), json!({"stops": [[0, "#000000"], [1, "#ffffff"]]})] {
+        // 99 % at one end moves a level by at most 0.01.
+        for (opaque, faded) in ramp(100, colours.clone()).into_iter().zip(ramp(99, colours.clone())) {
+            assert!((opaque - faded).abs() <= 0.01 + TOL, "{colours}: opaque {opaque}, faded {faded}");
+        }
+    }
+}
+
 #[test]
 fn eight_and_sixteen_bit_masks_keep_today() {
     for depth in [8u32, 16] {

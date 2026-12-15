@@ -1761,16 +1761,14 @@ impl DabGenerator {
             if !pen {
                 p = resolve_no_pen(&self.builder.brush, p);
             }
-            if self.stationary_airbrush.is_some() {
-                self.smooth_point(p, pen, &mut sm);
-                continue;
-            }
             let before = sm.len();
-            self.smooth(p, pen, &mut sm);
+            self.smooth_point(p, pen, &mut sm);
             // Smoothing that holds the brush still (a paused pointer without Stroke Catch-Up, a slack
             // string) gives the walker nothing, so Build-up would see no time pass. The brush stays where
-            // it is, and the time still elapses there.
-            if sm.len() == before
+            // it is, and the time still elapses there. The stationary airbrush clock (Erase to History)
+            // lays its own held dabs in `smooth_point`.
+            if self.stationary_airbrush.is_none()
+                && sm.len() == before
                 && self.walker.interval.is_some()
                 && p.time.is_finite()
                 && p.x.is_finite()

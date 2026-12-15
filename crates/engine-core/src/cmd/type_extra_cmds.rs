@@ -7,7 +7,7 @@
 //! so the PSD `TySh` data (and with it warp, anti-aliasing and the OpenType flags) is regenerated
 //! and the layer saves as editable text.
 
-use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, TextAlign, TextShape, TextWarp};
+use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer};
 use photocraft_geom::Point;
@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::type_cmds::{
-    check_text_unlocked, format_targets, has_format_target, is_auto_named, layer_name, refresh_at, replace_text, style_paragraphs, style_range, typed_name,
-    with_text_targets,
+    apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
+    style_paragraphs, style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -74,11 +74,6 @@ fn has_box_text(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn any_text(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    if d.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) { Ok(()) } else { Err("the document has no type layers".into()) }
-}
-
 // ---------- helpers ----------
 
 /// Edits a type layer as one history step and re-renders it. `f` gets the document's resolution
@@ -89,10 +84,11 @@ pub fn with_text<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut
     let typed = typed_name(s, id);
     // The Type tool's provisional "Layer N" stays until the commit names the layer (#12047).
     let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
+    let given = s.active().and_then(|d| d.provisional_given.get(&id)).cloned();
     s.edit(label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = !provisional && is_auto_named(l, typed.as_deref());
+        let auto_named = !provisional && (is_auto_named(l, typed.as_deref()) || is_restored_provisional(l, given.as_deref(), typed.as_deref()));
         let LayerContent::Text(t) = &mut l.content else {
             return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
         };
@@ -178,11 +174,43 @@ fn set_orientation(s: &mut Session, p: &Value, o: Orientation) -> Result<Value> 
 
 // ---------- point ⇄ paragraph ----------
 
+/// The widest full line advance plus the indents that the box layouter deducts from it.
+fn widest_indented_line(l: &photocraft_text::TextLayout, text: &str, paragraphs: &[ParagraphRun]) -> f32 {
+    let ranges = photocraft_text::layout::split_paragraphs(text);
+    let run_starts: Vec<_> = paragraphs
+        .iter()
+        .scan(0usize, |end, run| {
+            let start = *end;
+            *end = end.saturating_add(run.len);
+            Some(start)
+        })
+        .collect();
+    let k = l.px_per_pt;
+    // The layouter emits all runs of a line before advancing to the next line.
+    l.clusters
+        .chunk_by(|a, b| a.line == b.line)
+        .filter_map(|clusters| {
+            let index = clusters.first()?.line;
+            let line = l.lines.get(index)?;
+            // A style run can span more than one paragraph. Match the style by its byte offset.
+            let paragraph_start = ranges.get(line.paragraph)?.start;
+            let run = run_starts.partition_point(|&start| start <= paragraph_start).saturating_sub(1);
+            let style = &paragraphs.get(run)?.style;
+            let first = index.checked_sub(1).and_then(|prev| l.lines.get(prev)).is_none_or(|prev| prev.paragraph != line.paragraph);
+            let first_indent = if first { style.first_line_indent_pt * k } else { 0.0 };
+            let indents = (style.start_indent_pt * k + style.end_indent_pt * k + first_indent).max(0.0);
+            let advance = clusters.iter().map(|c| c.advance).sum::<f32>();
+            Some(advance + indents)
+        })
+        .fold(0.0, f32::max)
+}
+
 fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
     let r = with_text(s, p, "Convert to Paragraph Text", |t, dpi| {
         let l = layout_at(dpi, t);
         let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
-        let ps = t.paragraph_runs().first().map(|p| p.style.clone()).unwrap_or_default();
+        let paragraphs = t.paragraph_runs();
+        let ps = paragraphs.first().map(|p| p.style.clone()).unwrap_or_default();
         let indents = (ps.start_indent_pt + ps.end_indent_pt).max(0.0) * dpi / 72.0;
         if l.vertical {
             // Line space: u along the columns, v across them (first column centred on v = 0).
@@ -201,8 +229,15 @@ fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(json!([x, y, width, height]));
         }
         let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
-        // A little slack so no line re-wraps; the box keeps the text where it was.
-        let width = (x1 - x0).max(1.0) + indents + (size_px * 0.5).max(4.0);
+        // Alignment bounds trim trailing whitespace. Reserve its advance for later typing (#9945)
+        // where widening the shared frame leaves each paragraph at its original horizontal anchor.
+        let full_width = if matches!(ps.align, TextAlign::Left | TextAlign::Center | TextAlign::Right) && paragraphs.iter().all(|p| p.style.align == ps.align) {
+            widest_indented_line(&l, &t.text, &paragraphs)
+        } else {
+            0.0
+        };
+        // Keep the existing width floor and some slack for typing.
+        let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
         let text_height = (y1 - y0).max(1.0);
         let probe_height = text_height + size_px * 0.5;
         let x = match ps.align {
@@ -841,11 +876,12 @@ pub fn japanese_form_available(
 }
 
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
+/// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
-        _ => st.features.iter().any(|f| f.tag == tag && f.value > 0),
+        _ => st.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value == 1),
     }
 }
 
@@ -884,6 +920,13 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
         "liga" => st.ligatures = on,
         "dlig" => st.discretionary_ligatures = on,
         _ => {
+            // A character's own alternate from a PSD follows the flag (`feature_on`) as a later
+            // entry; Photoshop keeps it apart from the flag, so only the flag changes.
+            let first = st.features.iter().position(|f| f.tag == tag);
+            if let Some(i) = first.filter(|&i| st.features[i + 1..].iter().any(|f| f.tag == tag)) {
+                st.features[i].value = u16::from(on);
+                return;
+            }
             st.features.retain(|f| f.tag != tag);
             if on {
                 st.features.push(FontFeature { tag: tag.into(), value: 1 });
@@ -1387,6 +1430,9 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, faces: &
     }
     // The state is named after what ran: the fonts of a map, or all of them (#18324).
     let name = if all { "Replace All Missing Fonts" } else { "Replace Fonts" };
+    // Choosing a face clears the old weight axis. Clear the italic and slant axes too so
+    // they cannot override the replacement's upright face.
+    let regular = json!({"fontStyle": "Regular", "variations": {"ital": null, "slnt": null}});
     let mut n = 0;
     s.edit(name, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
@@ -1401,10 +1447,10 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, faces: &
                         style_font_missing(&mut engine.fonts, &r.style)
                     };
                     if missing_run && let Some(to) = pick_face(&r.style.font_family, &r.style.font_style) {
-                        style_range(t, at, at + r.len, &|st| {
-                            st.font_family = to.clone();
-                            st.postscript_name = None;
-                        });
+                        let mut style = r.style;
+                        style.font_family = to;
+                        apply_char_props(&mut style, &regular);
+                        style_range(t, at, at + r.len, &|st| st.clone_from(&style));
                         changed = true;
                     }
                     at += r.len;
@@ -1426,9 +1472,10 @@ fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
         Some(m) => replace_fonts(s, &m.clone(), &faces, false),
         None if p.get("faces").is_some() => replace_fonts(s, &serde_json::Map::new(), &faces, false),
         None => {
-            let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-            let faces: Vec<Value> = missing_faces(doc).into_iter().map(|(family, style)| json!({"family": family, "style": style})).collect();
-            Ok(json!({"missing": missing_fonts(doc), "faces": faces}))
+            let missing = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
+            // The query form never replaces, so the reply always carries `replaced: 0` and its shape
+            // does not depend on the document contents (#18323).
+            Ok(json!({"missing": missing, "replaced": 0}))
         }
     }
 }
@@ -1480,7 +1527,16 @@ fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad(format!("size must be between {} and {} pt", crate::type_cmds::TYPE_SIZE_MIN_PT, crate::type_cmds::TYPE_SIZE_MAX_PT))),
         },
     };
+    let as_shown = p.get("metricsAsShown").and_then(Value::as_bool) == Some(true);
     let ids = with_text_targets(s, p, "Set Type Style", |t, _| {
+        let size = if as_shown { size / t.shown_scale() } else { size };
+        if !(size.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT..=crate::type_cmds::TYPE_SIZE_MAX_PT).contains(&f64::from(size))) {
+            return Err(bad(format!(
+                "the shown size converts to {size} pt on a scaled layer, outside {} to {} pt",
+                crate::type_cmds::TYPE_SIZE_MIN_PT,
+                crate::type_cmds::TYPE_SIZE_MAX_PT
+            )));
+        }
         let n = t.text.len();
         style_range(t, 0, n, &|st| {
             *st = photocraft_doc::text::CharStyle { size_pt: size, language: st.language.clone(), ..Default::default() };
@@ -1640,7 +1696,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.detachFromPath", "Release Type from Path", &[], LP, is_path_text, detach_from_path),
         spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", has_doc, |s, _| update_all(s)),
         // Kept for automation and recorded actions; the Type menu reaches it through Manage Missing Fonts (#18322).
-        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &[], "{} (with the default family)", any_text, |s, _| replace_fonts(
+        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &[], "{} (with the default family)", has_doc, |s, _| replace_fonts(
             s,
             &serde_json::Map::new(),
             &[],
@@ -1650,8 +1706,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.resolveMissingFonts",
             "Manage Missing Fonts",
             &["Type"],
-            r##"{"map":{"Missing Family":"Installed Family"}?,"faces":[{"family":str,"style":str?,"to":str}…]? (a missing face, by family and style, to an installed family; wins over map)} (neither: list the missing families and faces)"##,
-            any_text,
+            r##"{"map":{"Missing Family":"Installed Family"}?,"faces":[{"family":str,"style":str?,"to":str}…]? (a missing face, by family and style, to an installed family; wins over map)} (neither: list the missing families)"##,
+            has_doc,
             resolve_missing
         ),
         spec!(
@@ -1675,7 +1731,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.resetCharacter",
             "Reset Character",
             &[],
-            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.1..=1296, the Type tool's size option; default 12)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.1..=1296, the Type tool's size option; default 12),"metricsAsShown":bool=false (size is as shown, after each layer's transform scale)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
             has_format_target,
             reset_character
         ),
@@ -1725,6 +1781,10 @@ mod anti_alias_history_tests;
 mod missing_fonts_history_tests;
 
 #[cfg(test)]
+#[path = "type_missing_fonts_style_tests.rs"]
+mod missing_fonts_style_tests;
+
+#[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]
 mod type_paste_lorem_selection_tests;
 
@@ -1739,3 +1799,7 @@ mod type_opentype_japanese_forms_tests;
 #[cfg(test)]
 #[path = "type_default_styles_enabled_tests.rs"]
 mod default_styles_enabled_tests;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_enabled_tests.rs"]
+mod missing_fonts_enabled_tests;

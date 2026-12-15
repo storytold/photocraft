@@ -12,19 +12,41 @@ use std::sync::{Mutex, Weak};
 /// Layer › Smart Objects › Stack Mode: the source's layers (or, when it holds a single group, the
 /// group's layers) combined per pixel with `mode`. Cached like [`super::source_image`], keyed by mode.
 pub fn stack_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode) -> Result<SourceImage> {
-    stack_image_classified(file_name, bytes, fmt, mode, None)
+    stack_image_classified(file_name, bytes, fmt, stack_depth(fmt), mode, None)
 }
 
-fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode, svg: Option<bool>) -> Result<SourceImage> {
+/// The statistics a document of pixel format `fmt` is stacked with.
+fn stack_depth(fmt: PixelFormat) -> photocraft_algo::stack::Depth {
+    if fmt.sample == photocraft_color::SampleType::F32 { photocraft_algo::stack::Depth::Float } else { photocraft_algo::stack::Depth::Integer }
+}
+
+/// Stacks the source rendered in `fmt` with the statistics of `depth`, the document's depth (an
+/// SVG renders in float whatever the document's depth is).
+fn stack_image_classified(
+    file_name: &str,
+    bytes: &[u8],
+    fmt: PixelFormat,
+    depth: photocraft_algo::stack::Depth,
+    mode: photocraft_doc::StackMode,
+    svg: Option<bool>,
+) -> Result<SourceImage> {
     use photocraft_algo::stack::Stat;
+    let svg = svg.unwrap_or_else(|| photocraft_io::svg::is_svg(bytes));
     let mut key = cache_key(bytes, fmt);
-    // Keep the filename in the key because fallback import uses it to choose a format.
-    // Use a separate domain from entries that predate plain SVG completeness checks.
-    key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v3:", blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes()].concat()).as_bytes();
+    // Keep the filename in the key because fallback import uses it to choose a format, and the
+    // depth because the same render stacks differently at 8/16 bits and at 32, and decode path
+    // because the same SVGZ bytes decode either way (`SmartObject::svgz_as_vector`).
+    // Use a separate domain from entries that predate the depth and path in the key.
+    let depth_tag: &[u8] = match depth {
+        photocraft_algo::stack::Depth::Integer => b"integer:",
+        photocraft_algo::stack::Depth::Float => b"float:",
+    };
+    let path: &[u8] = if svg { b"svg" } else { b"import" };
+    key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v5:", depth_tag, blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes(), path].concat())
+        .as_bytes();
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
-    let svg = svg.unwrap_or_else(|| photocraft_io::svg::is_svg(bytes));
     let doc = super::decode_source_classified(file_name, bytes, svg)?;
     let layers: &[Layer] = match doc.layers.as_slice() {
         [only] if only.is_group() => only.children().unwrap_or_default(),
@@ -66,7 +88,7 @@ fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode:
         photocraft_doc::StackMode::Summation => Stat::Summation,
         photocraft_doc::StackMode::Variance => Stat::Variance,
     };
-    let buf = photocraft_compose::Buffer { rect: bounds, px: photocraft_algo::stack::combine(&frames, stat) };
+    let buf = photocraft_compose::Buffer { rect: bounds, px: photocraft_algo::stack::combine(&frames, stat, depth) };
     let img = SourceImage { surface: Arc::new(source_surface_from_buffer(&doc, &buf, fmt)?), bounds };
     cache_put(key, img.clone());
     Ok(img)
@@ -235,17 +257,21 @@ fn apply_smart_filter(f: &SmartFilter, sm: &SmartObject, cur: &Surface, canvas: 
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
 }
 
+fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
+    photocraft_io::svg::is_svg(bytes) || (sm.svgz_as_vector && bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(name, bytes))
+}
+
 /// The source placed in document pixels, before any smart filter (uncached test oracle).
 #[cfg(test)]
 pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) -> Result<Surface> {
-    place_with_svg(name, bytes, doc, sm, photocraft_io::svg::is_svg(bytes), None, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
+    place_with_svg(name, bytes, doc, sm, is_vector_svg(sm, name, bytes), None, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
 }
 
 fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_svg: bool) -> Result<SourceImage> {
     let fmt = doc.pixel_format();
     match sm.stack_mode {
-        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, mode, Some(true))?, doc),
-        Some(mode) => stack_image_classified(name, bytes, fmt, mode, Some(false)),
+        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, stack_depth(fmt), mode, Some(true))?, doc),
+        Some(mode) => stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(false)),
         None => super::source::source_image_classified(name, bytes, fmt, false),
     }
 }
@@ -416,11 +442,27 @@ pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     let bytes = display_source(sm, &bytes);
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
-        None if photocraft_io::svg::is_svg(&bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
-        Some(mode) => stack_image(&name, &bytes, fmt, mode).ok()?.bounds,
+        None if is_vector_svg(sm, &name, &bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
+        Some(mode) => stack_image_classified(&name, &bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, &name, &bytes))).ok()?.bounds,
         None => super::source::source_image_classified(&name, &bytes, fmt, false).ok()?.bounds,
     };
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
+}
+
+/// The exact source-pixel box of a native AI/PDF/EPS source's vector preview, without Stack Mode:
+/// the frame PhotoCraft writes as the placed size, which can be fractional where
+/// [`source_box`]'s display canvas is rounded to whole pixels. `None` without a valid preview.
+pub(crate) fn preview_frame_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    let preview = sm.vector_preview.as_ref()?;
+    if sm.stack_mode.is_some() {
+        return None;
+    }
+    let (_, bytes) = source_bytes(&doc.metadata, &sm.source)?;
+    if bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(&bytes) {
+        return None;
+    }
+    let (w, h) = photocraft_io::vector_preview::frame_metadata(preview, native_digest(&bytes))?;
+    Some([0.0, 0.0, w, h])
 }
 
 /// Renders a smart object from its source. `Ok(None)` when the source is unavailable (a missing
@@ -543,7 +585,7 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
         return render(doc, sm).map(|surface| (surface, Vec::new()));
     }
     let Some((name, bytes)) = source_bytes(&doc.metadata, &sm.source) else { return Ok((None, Vec::new())) };
-    if !photocraft_io::svg::is_svg(&bytes) {
+    if !is_vector_svg(sm, &name, &bytes) {
         // Keep the same source snapshot for fallback, including authorized linked reads.
         return render_in_with_source(doc, sm, &JobCtx::new(), Some((name, bytes))).map(|surface| (surface, Vec::new()));
     }
@@ -571,7 +613,7 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
     authorize_filters(sm)?;
     let Some((name, original)) = snapshot.or_else(|| source_bytes(&doc.metadata, &sm.source)) else { return Ok(None) };
     let bytes = display_source(sm, &original);
-    render_source(doc, sm, ctx, &name, &bytes, photocraft_io::svg::is_svg(&bytes), None).map(Some)
+    render_source(doc, sm, ctx, &name, &bytes, is_vector_svg(sm, &name, &bytes), None).map(Some)
 }
 
 fn authorize_filters(sm: &SmartObject) -> Result<()> {
@@ -584,12 +626,13 @@ fn authorize_filters(sm: &SmartObject) -> Result<()> {
 
 fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, bytes: &[u8], is_svg: bool, prepared: Option<&SourceImage>) -> Result<Surface> {
     let (fmt, canvas) = (doc.pixel_format(), doc.bounds());
-    // Plain SVG uses the original strict vector path. Gzip sources use ordinary
-    // file import and native-size pixels, as existing saved objects expect.
+    // Plain SVG and a compressed SVG placed as a vector use the strict vector path; older compressed
+    // SVGs keep their native-size raster placement.
     let mut h = blake3::Hasher::new();
     h.update(b"smart-placement-v3:");
     h.update(&stack_cache::placed_key(bytes, fmt, sm, canvas));
     h.update(blake3::hash(name.as_bytes()).as_bytes());
+    h.update(&[u8::from(is_svg)]);
     if is_svg {
         h.update(&crate::color_cmds::document_profile(doc).to_bytes());
     }
@@ -679,6 +722,10 @@ pub fn refresh_layer(doc: &Document, l: &mut Layer) -> Result<bool> {
     refresh_layer_in(doc, l, &JobCtx::new())
 }
 
+pub(super) fn unapplied_filter_warning(name: &str) -> String {
+    format!("the {name} smart filter is not supported, so it was not applied")
+}
+
 pub(super) fn unapplied_filters(sm: &SmartObject) -> Vec<String> {
     sm.smart_filters
         .iter()
@@ -741,7 +788,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool>
     authorize_filters(&sm)?;
     let Some((name, original)) = source_bytes(&doc.metadata, &sm.source) else { return Ok(false) };
     let bytes = display_source(&sm, &original);
-    let is_svg = photocraft_io::svg::is_svg(&bytes);
+    let is_svg = is_vector_svg(&sm, &name, &bytes);
     let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(&name, &bytes, doc, &sm, is_svg)).transpose()?;
     let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok());
     let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));

@@ -243,12 +243,14 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
             let s = app.ui.view.snap_to;
             s.guides || s.grid || s.layers || s.slices || s.document_bounds
         }
+        // The entries count views, not documents: one document in two views (New Window, #16893) has two windows to
+        // lay out, match or float.
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
             // Every docked tab and every floating window's tab is a document window, a second window of a
             // document included: 4-up and 6-up count these (#19909).
-            let views = windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).map(|group| group.documents.len()).sum();
-            command.arrangement().enabled_with_windows(app.session.documents().len(), views, windows.docked.len(), windows.floating.len())
+            let floating: usize = windows.floating.iter().map(|(group, _)| group.documents.len()).sum();
+            command.arrangement().enabled(crate::canvas::tabs::view_count(app), windows.docked.len(), floating)
         }),
         // Embedded placement reads the picker's bytes on every platform. Linked placement keeps
         // the engine's native filesystem guard because its source must remain reachable.
@@ -258,6 +260,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "file.automate.batch" => crate::actions::selected_action(app).is_some() && engine_enabled(),
         #[cfg(target_arch = "wasm32")]
         "file.export.dataSetsAsFiles" => false,
+        i if i.starts_with("type.fontPreviewSize.") => app.ui.text_edit.is_none(),
         i if wraps(i) => engine_enabled(),
         _ => true,
     })
@@ -300,10 +303,11 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(!app.session.prefs().artboard_names_hidden);
     }
     let o = &app.ui.view;
-    // Guides is checked when any guide kind's Show flag is on (#18533).
+    // A dormant Artboard Guides flag does not tick Guides in a document with guides: they are drawn by Canvas Guides
+    // alone, so with it off none shows (#18903).
     if id == "view.show.guides" {
         let show = app.active_show();
-        return Some(show.canvas_guides || show.artboard_guides);
+        return Some(show.canvas_guides || (show.artboard_guides && !super::document_has_guides(app)));
     }
     if id == TILE_BOUNDS {
         return Some(app.session.active().is_some_and(|d| !o.tile_bounds_hidden.contains(&d.doc.id)));
@@ -795,20 +799,6 @@ fn rotate_command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     Ok(json!({"rotation": v.rotation}))
 }
 
-/// `a` in degrees wrapped to (-180, 180]; a number that is not finite is 0.
-fn wrap_deg(a: f32) -> f32 {
-    if !a.is_finite() {
-        return 0.0;
-    }
-    let mut x = f64::from(a) % 360.0;
-    if x > 180.0 {
-        x -= 360.0;
-    } else if x <= -180.0 {
-        x += 360.0;
-    }
-    x as f32
-}
-
 fn finite_number(p: &Value, key: &str) -> Result<Option<f32>, String> {
     match p.get(key) {
         None => Ok(None),
@@ -820,8 +810,9 @@ fn finite_number(p: &Value, key: &str) -> Result<Option<f32>, String> {
     }
 }
 
-/// Apply `view.rotateView` params to `current`. Empty params, a non-object, or a missing
-/// `angle`/`delta`/`reset` are errors (never a silent no-op).
+/// Apply `view.rotateView` params to `current`. An angle in -180..=180 is kept as it is (-180 stays -180); one
+/// outside wraps into (-180, 180]. Empty params, a non-object, or a missing `angle`/`delta`/`reset` are errors (never
+/// a silent no-op).
 fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
     let obj = p.as_object().ok_or("params must be an object")?;
     for k in obj.keys() {
@@ -848,7 +839,7 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
             return Err("delta overflowed the angle".into());
         }
     }
-    Ok(wrap_deg(r))
+    Ok(crate::canvas::document_display::kept_angle(f64::from(r)) as f32)
 }
 
 #[cfg(test)]

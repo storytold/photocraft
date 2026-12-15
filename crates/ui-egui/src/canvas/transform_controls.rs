@@ -110,6 +110,8 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     {
         return None;
     }
+    // The box Free Transform opens on them: a lone point type layer's text box, else the
+    // content's frames joined (#20036).
     let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
     let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
     if b.is_empty() {

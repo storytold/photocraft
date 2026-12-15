@@ -179,6 +179,27 @@ fn doc_point(cx: &ToolContext<'_>, pos: egui::Pos2) -> Option<[f64; 2]> {
     Some([p.x, p.y])
 }
 
+/// Native mouse positions name a physical pixel's corner. Brush dabs use its centre, before
+/// mapping through the view, so zoom, scrolling and interface scale all share the same placement.
+fn brush_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPointer, tool: Tool, pen_stroke: bool) -> Option<[f64; 2]> {
+    let mut pos = pointer.pos;
+    let ctx = app.ctx();
+    if tool == Tool::Brush
+        && pointer.button == PointerButton::Primary
+        && pointer.kind == craft::behavior::PointerKind::Mouse
+        // Proximity exit can clear the current pen feed before its final pointer event.
+        && !pen_stroke
+        // Injected document coordinates already name their exact dab position.
+        && !craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass()
+    {
+        let scale = cx.space()?.pixels_per_point;
+        if scale.is_finite() && scale > 0.0 {
+            pos += egui::Vec2::splat(0.5 / scale);
+        }
+    }
+    doc_point(cx, pos)
+}
+
 /// Ends the running stroke without a commit.
 fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     state.stroke = None;
@@ -378,7 +399,8 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         let (id, p) = if app.session.tools.brush.mixer.solid_colors_only {
             ("paint.mixerLoad", json!({"x": at[0], "y": at[1]}))
         } else {
-            ("brush.mixer.sample", json!({"points": [[at[0], at[1], pressure, pen.tilt_x, pen.tilt_y, pen.rotation]], "target": paint_target(app)}))
+            let target = super::strokes::mixer_alt_load_target(app);
+            ("brush.mixer.sample", json!({"points": [[at[0], at[1], pressure, pen.tilt_x, pen.tilt_y, pen.rotation]], "target": target}))
         };
         if let Err(e) = app.run(id, p) {
             app.ui.status = e;
@@ -394,6 +416,16 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     }
     // The Magic Eraser acts on the press: no stroke, no drag.
     if button == PointerButton::Primary && click_tool(app, tool, at) {
+        return ToolAction::Done;
+    }
+    // A background job on the document (a filter, say) refuses the stroke's commit: refuse the
+    // press and say why, rather than drawing a live stroke the release then drops (#17591). Every
+    // stroke command is a journaled document edit, so `paint.stroke` stands in for them all.
+    // A Remove stroke that only adds to the pending brushed area edits nothing and stays allowed.
+    let pending_only = tool == Tool::Remove && crate::retouch_ui::remove_stays_pending(&app.ui.tool_options, mods);
+    if let Some(reason) = app.session.job_conflict_reason("paint.stroke").filter(|_| !pending_only) {
+        app.ui.status = reason;
+        app.ui.status_error = true;
         return ToolAction::Done;
     }
     sync_tool_brush(app);
@@ -516,9 +548,12 @@ impl CanvasTool for PaintTool<'_> {
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
-        let Some(at) = doc_point(cx, pointer.pos) else { return ToolAction::Ignored };
         let Self { scope, state } = self;
-        scope.with_app(|app| begin(app, state, pointer, at, cx))
+        scope.with_app(|app| {
+            let at = if alt_samples(app.ui.tool, pointer.mods) { doc_point(cx, pointer.pos) } else { brush_doc_point(app, cx, pointer, app.ui.tool, false) };
+            let Some(at) = at else { return ToolAction::Ignored };
+            begin(app, state, pointer, at, cx)
+        })
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -534,8 +569,8 @@ impl CanvasTool for PaintTool<'_> {
                 return;
             }
             state.discard_background_connection_on_drag(pointer.pos, cx.slop);
-            let Some(at) = doc_point(cx, pointer.pos) else { return };
             let Some(stroke) = state.stroke.as_mut() else { return };
+            let Some(at) = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen) else { return };
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
@@ -577,7 +612,6 @@ impl CanvasTool for PaintTool<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let at = doc_point(cx, pointer.pos);
         let Self { scope, state } = self;
         scope.with_app(|app| {
             if with_resize(app, |r, app| {
@@ -600,6 +634,7 @@ impl CanvasTool for PaintTool<'_> {
                 crate::color_hud::release(&mut app.ui);
                 return;
             };
+            let at = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen);
             app.stylus.record_pointer(pointer.time * 1000.0, Some(pointer.sample));
             stroke.track(pointer.mods);
             // A pen tap paints at its peak pressure; a mouse is unchanged.
@@ -800,6 +835,14 @@ mod pencil_auto_erase_chain_tests;
 #[cfg(test)]
 #[path = "paint_bucket_release_tests.rs"]
 mod paint_bucket_release_tests;
+
+#[cfg(test)]
+#[path = "paint_job_conflict_tests.rs"]
+mod paint_job_conflict_tests;
+
+#[cfg(test)]
+#[path = "paint_click_pixel_centre_tests.rs"]
+mod paint_click_pixel_centre_tests;
 
 #[cfg(test)]
 #[path = "paint_tool_shift_drag_no_connect_tests.rs"]

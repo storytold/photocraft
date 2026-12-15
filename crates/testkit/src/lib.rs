@@ -3,6 +3,7 @@
 
 pub mod corpus;
 pub mod fonts;
+pub mod gles;
 pub mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod perf;

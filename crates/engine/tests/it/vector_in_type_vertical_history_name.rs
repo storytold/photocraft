@@ -17,7 +17,7 @@ fn entries(s: &Session) -> Vec<String> {
 /// The Type Mask tools' commands: a hidden working layer from `type.create`, then
 /// `type.createSelection` removing it, all coalesced into the session's one step.
 #[test]
-fn a_type_mask_session_is_still_one_type_mask_state() {
+fn a_type_mask_session_is_still_one_type_mask_tool_state() {
     for orientation in ["horizontal", "vertical"] {
         let mut s = session();
         let before = entries(&s).len();

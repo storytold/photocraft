@@ -534,6 +534,54 @@ fn appearance_size_row_keeps_comfortable_and_shares_it_with_the_suite() {
 
 // --- the settings store -------------------------------------------------------------------------------------------
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn oversized_settings_warn_at_startup_and_preserve_the_file() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use std::io::Read as _;
+
+    let folder = tempfile::tempdir().unwrap();
+    let settings_dir = folder.path().to_path_buf();
+    let path = settings_dir.join("config.toml");
+    let length = craft::settings::store::MAX_CONFIG_BYTES + 1;
+    std::fs::write(&path, b"original").unwrap();
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(length).unwrap();
+
+    // Sample startup at frame spacing so the transient live announcement is still present.
+    let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let options = OpenOptions::new(Location::Dir(settings_dir));
+        let services = crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() };
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services)
+    });
+    harness.run_steps(4);
+    let alert = harness
+        .query_all_by_role(egui::accesskit::Role::Status)
+        .find(|node| node.accesskit_node().label().is_some_and(|label| label.contains("Preferences file is too large")))
+        .expect("the read-only settings warning is announced at launch");
+    assert_eq!(alert.accesskit_node().live(), egui::accesskit::Live::Assertive);
+    assert!(alert.accesskit_node().label().unwrap().contains("Changes to preferences and presets stored in config.toml will not be saved"));
+
+    // The announcement is transient, but the warning card must outlast the normal toast timeout.
+    let timeout = harness.state().session.prefs().interface.notification_duration_seconds;
+    let after_timeout = harness.ctx.input(|input| input.time) + f64::from(timeout) + 1.0;
+    harness.input_mut().time = Some(after_timeout);
+    harness.run_steps(2);
+    let cards = craft::ui::runtime::toast::cards(&harness.ctx, &craft::ui::runtime::env::WindowKey::main());
+    assert!(
+        cards
+            .iter()
+            .any(|card| { card.toast.title.as_ref().is_some_and(|title| title.as_str() == "Preferences file is too large") && card.toast.timeout.is_none() }),
+        "the read-only settings warning stays visible until dismissed"
+    );
+
+    let mut file = std::fs::File::open(path).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), length);
+    let mut prefix = [0; 8];
+    file.read_exact(&mut prefix).unwrap();
+    assert_eq!(&prefix, b"original");
+}
+
 #[test]
 fn a_wrongly_typed_value_resets_only_itself_and_is_repaired_on_disk() {
     // #6611: one bad value used to reset every preference, on every launch.
@@ -1757,6 +1805,51 @@ fn tool_colors_preserve_finite_hdr_components() {
 }
 
 #[test]
+fn tool_colors_keep_the_background_profile_across_history_churn_and_restart() {
+    use crate::color_picker_ui::{self, inks_of, same_inks};
+    use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
+    use photocraft_engine::color_cmds::ColorExt;
+
+    let (mut app, store) = app_with_store();
+    app.run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk"})).unwrap();
+    app.run("file.new", json!({"width":8, "height":8, "mode":"cmyk"})).unwrap();
+    app.run("edit.assignProfile", json!({"profile":"coated-fogra39"})).unwrap();
+    let converter = craft::cms::convert::CmykConverter::new(app.session.color().document_profile(&app.session.active().unwrap().doc)).unwrap();
+    let typed = [1.0, 0.6, 0.1, 0.35];
+    let mut enter = |target: &str, inks: [f32; 4]| {
+        let color = craft::theme::Srgba::from_rgb_array(converter.to_srgb(inks).map(|v| v.clamp(0.0, 1.0)));
+        let id = color_picker_ui::open(&mut app, target);
+        app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).unwrap().set_color(PickedColor::cmyk(color, inks.map(|v| v * 100.)));
+        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    };
+    enter("background", typed);
+    for i in 0..photocraft_engine::ToolState::CMYK_PICKS {
+        enter("foreground", [0.5, i as f32 / photocraft_engine::ToolState::CMYK_PICKS as f32, 0.1, 0.2]);
+    }
+    let check = |app: Box<PhotocraftApp>| {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+        h.state_mut().run("file.new", json!({"width":8, "height":8, "mode":"rgb"})).unwrap();
+        let id = color_picker_ui::open(h.state_mut(), "background");
+        h.run_steps(6);
+        let picked = color_picker_ui::testing::current(h.state(), id).unwrap();
+        assert!(same_inks(inks_of(&picked).expect("background inks should be visible"), typed));
+        // The model can keep the inks even when the displayed fields have re-separated them.
+        let shown = ["Cyan", "Magenta", "Yellow", "Black"].map(|name| {
+            h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().value().unwrap().trim().trim_end_matches('%').trim().parse::<u8>().unwrap()
+        });
+        assert_eq!(shown, typed.map(|v| (v * 100.0).round() as u8));
+        crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
+        h
+    };
+    let mut h = check(app);
+    crate::tool_memory::save_on_exit(h.state_mut()).unwrap();
+    drop(h);
+    check(app_on(&store));
+}
+
+#[test]
 fn tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask() {
     let (mut app, store) = app_with_store();
     let cyan = [1.0, 0.0, 0.0, 0.0];
@@ -1918,6 +2011,21 @@ fn artboard_guide_controls_gate_inactive_edits_and_keep_choices_on_reopen() {
     assert!(prefs.show_inactive_artboard_guides);
     assert_eq!(prefs.inactive_artboard_guide_color, "#4aff4a");
     assert_eq!(prefs.inactive_artboard_guide_style, prefs::GuideLineStyle::Dashed);
+}
+
+/// #19807: the Canvas guide rows and the artboard rows stay at the top of the page, above the smart guide, grid and
+/// slice rows.
+#[test]
+fn guide_and_artboard_rows_come_before_smart_guide_grid_and_slice_rows() {
+    use egui_kittest::kittest::Queryable;
+    let (_, store) = app_with_store();
+    let h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 1400.0), |_| {});
+    let top = |label: &str| h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label}")).rect().top();
+    let guides = ["Guide color", "Guide style", "Artboard guide color", "Show Inactive Artboard Guides", "Inactive artboard guide color"];
+    let lowest_guide = guides.iter().map(|label| top(label)).fold(f32::MIN, f32::max);
+    for label in ["Smart guide color", "Grid color", "Slice color"] {
+        assert!(top(label) > lowest_guide, "{label} is drawn above a guide row");
+    }
 }
 
 /// #13588: a scratch disk's Browse… asks for a folder and fills that disk's path in the window's draft only; a

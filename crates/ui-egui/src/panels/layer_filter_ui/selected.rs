@@ -44,10 +44,10 @@ pub(crate) fn follow(app: &mut PhotocraftApp, reply: &Value) {
         (false, true) => filter.by = FilterBy::Kind,
         _ => return,
     }
-    let before = std::mem::replace(&mut app.ui.layer_filter, filter);
+    app.ui.layer_filter = filter;
     // Selected lists the selection it just took, so only Kind can hide a selected layer; a refused deselection keeps
     // the filter as the command left it and says why in the status bar.
-    if let Err(error) = super::deselect_hidden(app, &before) {
+    if let Err(error) = super::deselect_hidden(app) {
         app.ui.status = error;
         app.ui.status_error = true;
     }

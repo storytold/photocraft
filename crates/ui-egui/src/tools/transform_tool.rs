@@ -31,6 +31,7 @@ mod commit;
 mod draw;
 mod options_bar;
 mod preview;
+mod sharp_type;
 mod warp;
 
 pub(crate) use begin::moving_layers;
@@ -43,7 +44,7 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, committing};
+pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, unsaved_transform};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
@@ -56,6 +57,7 @@ use preview::{Above, composite_image, show_only};
 #[cfg(test)]
 use preview::{covering, preview_image};
 pub(crate) use preview::{poll_preview, read_surface};
+pub(crate) use sharp_type::sharpen_type;
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
@@ -163,7 +165,8 @@ pub struct OpenPreview {
     /// The moving layer's clipping group (#6700), composited through `styled`.
     clip: Option<clip::ClipPreview>,
     /// The document area `textures` cover when it is more than the box's frame: a paragraph's
-    /// letters that draw outside its text box. They are mapped through the frame's transform.
+    /// letters that draw outside its text box, or point type's ink past its text box (faux italic,
+    /// baseline shift, overhanging glyphs, #20036). They are mapped through the frame's transform.
     texture_rect: Option<photocraft_geom::Rect>,
 }
 
@@ -482,6 +485,9 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sharp_type_tests;
 
 #[cfg(test)]
 mod reference_point_pref_tests;

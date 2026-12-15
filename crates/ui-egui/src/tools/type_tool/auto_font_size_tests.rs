@@ -461,11 +461,12 @@ fn new_window_creation_uses_its_device_pixel_zoom_and_keeps_explicit_choices() {
     let mut app = app(1.0, 72.0);
     app.ui.tool_options.type_size = 77.0;
     let document = app.session.active().unwrap().doc.id;
-    let window = app.ui.document_windows.new_window_for(&document, egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(500.0, 400.0)));
+    let key = app.ui.extra_views.mint(document);
+    app.ui.document_windows.new_window_for(&key, egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(500.0, 400.0)));
     let mut view = app.ui.views[0].clone();
     view.zoom = 2.0;
-    app.ui.window_views.insert(window, view);
-    let zoom = app.ui.window_views[&window].zoom;
+    app.ui.extra_views.insert(key, view);
+    let zoom = app.ui.extra_views.get(key).unwrap().zoom;
     assert_eq!(super::new_type_size(&app), Some(50.0), "the main view is unchanged");
     assert_eq!(type_tool::TypeSnapshot::at_zoom(&app, zoom).options.type_size, 25.0);
     type_tool::defaults::apply_defaults(&mut app, &json!({"size": 30.0}));
@@ -483,12 +484,13 @@ fn a_real_new_window_canvas_creates_type_at_its_own_zoom() {
     app.ui.views[0].pending.clear();
     let document = app.session.active().unwrap().doc.id;
     let rect = egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(500.0, 400.0));
-    let window = app.ui.document_windows.new_window_for(&document, rect);
+    let key = app.ui.extra_views.mint(document);
+    let window = app.ui.document_windows.new_window_for(&key, rect);
     let mut view = app.ui.views[0].clone();
     view.zoom = 2.0;
     view.center = [400.0, 300.0];
     view.pending.clear();
-    app.ui.window_views.insert(window, view);
+    app.ui.extra_views.insert(key, view);
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
         |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
             if *ready {
@@ -503,7 +505,7 @@ fn a_real_new_window_canvas_creates_type_at_its_own_zoom() {
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h.state_mut().1 = true;
     h.run_steps(8);
-    let host = crate::canvas::CanvasHost { idx: 0, window: Some(window) };
+    let host = crate::canvas::CanvasHost { idx: 0, window: Some(window), view: key.view };
     let shown = craft::ui::canvas::ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the secondary canvas is shown");
     let start = shown.view.rect.center();
     let end = start + egui::vec2(60.0, 40.0);
@@ -522,7 +524,10 @@ fn a_real_new_window_canvas_creates_type_at_its_own_zoom() {
     let edit = h.state().0.ui.text_edit.as_ref().expect("the window gesture created an editable text layer");
     let text = text_layer(&state.doc, LayerId(edit.layer)).unwrap();
     assert_eq!(text.char_runs()[0].style.size_pt, 25.0);
-    assert_eq!(h.state().0.ui.views[0].zoom, 1.0, "creation did not borrow or rewrite the main view");
+    // Working in the window made its view the document's front one, so `views[0]` holds that view now; the main view
+    // is kept under its own key.
+    let main = crate::canvas::document_windows::view_of(&h.state().0, crate::state::ViewKey::first(document)).expect("the main view");
+    assert_eq!(main.zoom, 1.0, "creation did not borrow or rewrite the main view");
 }
 
 #[test]

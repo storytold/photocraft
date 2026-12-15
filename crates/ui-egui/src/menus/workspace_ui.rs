@@ -8,6 +8,7 @@
 use craft::behavior::IconId;
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft::keymap::{CommandRef, Mods};
+use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
 use craft::ui::contract::{Bind, CommandSet as _, Entry};
 use craft::ui::dialog::{DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
@@ -87,8 +88,10 @@ const RESET_PAR: &str = "view.pixelAspectRatio.reset";
 const IDS: [&str; 9] =
     ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, DELETE_PAR, RESET_PAR, EXTRAS_OPTIONS, PREVIEW32, FLOAT_OPTIONS_BAR, DOCK_OPTIONS_BAR];
 
-/// The menu id of a saved pixel aspect ratio is this prefix and its name.
-const SAVED_PAR: &str = "view.pixelAspectRatio.saved.";
+/// View › Pixel Aspect Ratio items of saved custom ratios: `view.pixelAspectRatio.saved.<name>`.
+/// Names are unique, and naming the item keeps its id (and any shortcut or colour given to it)
+/// with its ratio when another one is deleted.
+pub const SAVED_PAR: &str = "view.pixelAspectRatio.saved.";
 
 /// Menu ids handled here (live menu items).
 pub fn handles(id: &str) -> bool {
@@ -574,7 +577,15 @@ fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &'static str, fi
 
 /// The stacked form [`open_form`] shows for `key`.
 fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
-    move |fields| ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked)
+    // A dialog is at least as wide as its content needs, but the layer is placed within 0.8 of the window's width: on a
+    // narrow window it was placed by that cap, not by its width, and ran past the window's edge, taking OK and Cancel
+    // along (#9950). Let it take the window's width, as it does its height.
+    move |fields| {
+        ParamDialog::new(key, tl!(title), params.clone())
+            .values(Bind::bound(fields))
+            .layout(ParamLayout::Stacked)
+            .shaped(|dialog| dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9)))))
+    }
 }
 
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
@@ -1138,5 +1149,82 @@ mod tests {
         app.framework.dialogs.set_json_field(&ctx, id, "method", json!("highlightCompression")).unwrap();
         assert!(app.framework.dialogs.set_json_field(&ctx, id, "exposure", json!(2.0)).is_err());
         assert!(app.framework.dialogs.set_json_field(&ctx, id, "gamma", json!(2.0)).is_err());
+    }
+
+    /// #9950: the Factor slider filled the auto-sized window, which then grew every frame until
+    /// it was wider than the screen, pushing OK and Cancel off it.
+    #[test]
+    fn custom_pixel_aspect_ratio_window_fits_and_stops_growing() {
+        use egui::accesskit::Role;
+        use egui::vec2;
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        for (size, scale) in [(vec2(760.0, 480.0), 1.0), (vec2(1600.0, 900.0), 1.0), (vec2(420.0, 360.0), 2.0)] {
+            for theme in crate::theme::AppTheme::all() {
+                let id = theme.id().as_str().to_owned();
+                let mut h = Harness::builder().with_size(size).with_pixels_per_point(scale).with_max_steps(64).build_eframe(move |cc| {
+                    PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+                    let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+                    app.background_jobs = false;
+                    app.run("file.new", json!({"width": 20, "height": 20})).unwrap();
+                    app
+                });
+                h.run_steps(3);
+                let ctx = h.ctx.clone();
+                crate::menus::invoke(h.state_mut(), &ctx, "view.pixelAspectRatio.custom", json!({})).unwrap();
+                h.run_steps(4);
+                let window = |h: &Harness<'static, Box<PhotocraftApp>>| {
+                    let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
+                    h.ctx.layer_id_at(ok.center()).and_then(|layer| h.ctx.memory(|m| m.area_rect(layer.id))).expect("the dialog's window")
+                };
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let first = window(&h);
+                h.run_steps(20);
+                let last = window(&h);
+                assert!(screen.contains_rect(last), "{id} at {size:?}: dialog {last:?} must fit");
+                assert!((last.width() - first.width()).abs() < 1.0, "{id}: width grew from {first:?} to {last:?}");
+                for label in ["Name", "Factor", "OK", "Cancel"] {
+                    let node = h.query_all_by_label_contains(label).next().unwrap_or_else(|| panic!("{label} in the dialog"));
+                    let rect = node.rect();
+                    assert!(last.contains_rect(rect) && screen.contains_rect(rect), "{label} must remain visible: {rect:?}");
+                }
+            }
+        }
+    }
+
+    /// #9950: a saved custom ratio was never offered again. View › Pixel Aspect Ratio lists the
+    /// saved ratios after the presets, checks the one in use and selects one when chosen.
+    #[test]
+    fn saved_pixel_aspect_ratios_are_listed_checked_and_selectable() {
+        let (mut app, ctx) = app();
+        app.run("file.new", json!({"width": 20, "height": 20})).unwrap();
+        let par_items = |app: &PhotocraftApp| {
+            crate::menus::menu_rows(app)
+                .into_iter()
+                .filter(|i| i.path == ["View", "Pixel Aspect Ratio"] && i.command.id.starts_with("view.pixelAspectRatio."))
+                .collect::<Vec<_>>()
+        };
+        assert!(!par_items(&app).iter().any(|i| i.command.id.starts_with(SAVED_PAR)));
+        crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Cinema", "ratio": 1.25})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Scope", "ratio": 2.4})).unwrap();
+        let items = par_items(&app);
+        let last_preset = items.iter().position(|i| i.command.id == "view.pixelAspectRatio.anamorphic2To1").unwrap();
+        let saved: Vec<(&str, Option<bool>, bool)> = items[last_preset + 1..].iter().map(|i| (i.label.as_str(), i.kind.checked(), i.enabled)).collect();
+        assert_eq!(saved, [("Cinema (1.25)", Some(false), true), ("Scope (2.4)", Some(true), true)]);
+        assert!(crate::menus::is_live(&format!("{SAVED_PAR}Cinema")));
+        crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.square", json!({})).unwrap();
+        let cinema = par_items(&app).into_iter().find(|i| i.label == "Cinema (1.25)").unwrap();
+        crate::menus::invoke(&mut app, &ctx, &cinema.command.id, json!({})).unwrap();
+        assert_eq!(crate::view_cmds::pixel_aspect_ratio(&app.ui.view.pixel_aspect), 1.25);
+        assert_eq!(checked(&app, &cinema.command.id), Some(true));
+        assert_eq!(crate::menus::state::checked(&app, "view.pixelAspectRatio.square"), Some(false));
+        // Deleting a ratio leaves the others' items with their own ratios; a deleted one's item
+        // is an error, not another ratio.
+        let scope = par_items(&app).into_iter().find(|i| i.label == "Scope (2.4)").unwrap();
+        crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"delete": "Cinema"})).unwrap();
+        assert!(crate::menus::invoke(&mut app, &ctx, &cinema.command.id, json!({})).is_err());
+        assert_eq!(par_items(&app).into_iter().find(|i| i.label == "Scope (2.4)").map(|i| i.command.id), Some(scope.command.id.clone()));
+        crate::menus::invoke(&mut app, &ctx, &scope.command.id, json!({})).unwrap();
+        assert_eq!(crate::view_cmds::pixel_aspect_ratio(&app.ui.view.pixel_aspect), 2.4);
     }
 }

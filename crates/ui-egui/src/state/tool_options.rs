@@ -4,7 +4,6 @@ use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
 use craft::imaging::ui::select::MagneticSettings;
-use craft::ui::canvas_controls::brush::TrailTone;
 use craft::ui::runtime::env::UnitKind;
 
 use craft::ui::contract::PlainData;
@@ -315,6 +314,12 @@ impl Default for WarpGuideOptions {
         WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always }
     }
 }
+/// The Remove tool's overlay colour on a fresh start, whatever the theme: pink, #EC5AAA (measured, #17078).
+pub const REMOVE_OVERLAY_COLOR: [f32; 3] = [236.0 / 255.0, 90.0 / 255.0, 170.0 / 255.0];
+
+/// The Remove tool's overlay opacity on a fresh start, in percent (measured, #17078).
+pub const REMOVE_OVERLAY_OPACITY: f32 = 50.0;
+
 /// Options-bar state for tools (Photoshop keeps these per tool).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
 #[serde(default)]
@@ -355,11 +360,11 @@ pub struct ToolOptions {
     /// Remove tool: each stroke is filled when released (Photoshop's default). Off, the strokes
     /// collect as a tint on the canvas and ↩ applies them together (Esc drops them).
     pub remove_after_each_stroke: bool,
-    /// Remove tool › Overlay options: the colour of the overlay over the brushed area, channels 0..=1,
-    /// as the person set it in the gear popup. `None` shows it in the theme's own overlay colour (#12549).
+    /// Remove tool › Overlay options: the colour of the overlay over the brushed area, channels 0..=1.
+    /// A fresh start holds [`REMOVE_OVERLAY_COLOR`] in every theme (#17078); `None` shows the theme's
+    /// own overlay colour (#12549).
     pub remove_overlay_color: Option<[f32; 3]>,
-    /// Remove tool › Overlay options: the overlay's opacity in percent, 1..=100. Its default is the
-    /// share the tool's own trail tone shows, so a fresh start looks as the tool always did (#12549).
+    /// Remove tool › Overlay options: the overlay's opacity in percent, 1..=100; 50 on a fresh start (#17078).
     pub remove_overlay_opacity: f32,
     /// Remove tool (#12543): the options bar's Subtract from brushed area is picked instead of Add to
     /// brushed area. Off (the default, and what Reset Tool restores) a waiting stroke adds its
@@ -451,6 +456,9 @@ pub struct ToolOptions {
     pub pattern_stamp_scale: f32,
     /// Pattern Stamp rotation in degrees (counter-clockwise).
     pub pattern_stamp_angle: f32,
+    /// Pattern Stamp's own pattern, separate from the shared selection Fill and the Paint Bucket
+    /// read (#12868). `None` follows the shared selection until the tool chooses or resets one.
+    pub pattern_stamp_pattern: Option<String>,
     /// current | currentAndBelow | all
     pub clone_sample: String,
     /// Healing Brush › Mode: Replace, which copies the source without healing (#12101). Like the
@@ -979,9 +987,8 @@ impl Default for ToolOptions {
             object_show_all_objects: false,
             remove_new_layer: false,
             remove_after_each_stroke: true,
-            remove_overlay_color: None,
-            // The opacity Remove's overlay shows untouched: the share its own trail tone paints (#12549).
-            remove_overlay_opacity: TrailTone::Danger.share() * 100.0,
+            remove_overlay_color: Some(REMOVE_OVERLAY_COLOR),
+            remove_overlay_opacity: REMOVE_OVERLAY_OPACITY,
             remove_subtract: false,
             remove_generative: RemoveGenerative::default(),
             selection_brush_subtract: false,
@@ -1018,6 +1025,7 @@ impl Default for ToolOptions {
             pattern_stamp_impressionist: false,
             pattern_stamp_scale: 100.0,
             pattern_stamp_angle: 0.0,
+            pattern_stamp_pattern: None,
             clone_sample: "current".into(),
             healing_replace: false,
             spot_type: "contentAware".into(),

@@ -66,6 +66,7 @@ const TABLES: &[Table] = &[
     ("type_extra_cmds", crate::type_extra_cmds::specs),
     ("type_spell_cmds", crate::type_spell_cmds::specs),
     ("type_match_font_cmds", crate::type_match_font_cmds::specs),
+    ("type_edit_steps", crate::type_edit_steps::specs),
     ("smart_cmds", crate::smart_cmds::specs),
     ("layer_multi_cmds", crate::layer_multi_cmds::specs),
     ("layer_copy_cmds", crate::layer_copy_cmds::specs),

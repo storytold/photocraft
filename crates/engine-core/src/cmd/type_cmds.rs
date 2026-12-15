@@ -498,6 +498,29 @@ fn apply_char_features(s: &mut CharStyle, p: &Value) -> bool {
     any
 }
 
+/// Character fields that a copied run replaces exactly instead of merging with the caret's style.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PastedCharStyle {
+    font_style: String,
+    postscript_name: Option<String>,
+    features: Vec<FontFeature>,
+    variations: Vec<FontVariation>,
+    rotate_roman: bool,
+    style_sheet: Option<photocraft_doc::text_styles::CharacterStyleDef>,
+}
+
+impl PastedCharStyle {
+    fn apply(&self, style: &mut CharStyle, destination_sheet: Option<u32>) {
+        style.font_style.clone_from(&self.font_style);
+        style.postscript_name.clone_from(&self.postscript_name);
+        style.features.clone_from(&self.features);
+        style.variations.clone_from(&self.variations);
+        style.rotate_roman = self.rotate_roman;
+        style.style_sheet = destination_sheet;
+    }
+}
+
 const DIGIT_NAMES: &str = "asTyped, western, contextual, devanagari, bengali, gurmukhi, gujarati, odia, tamil, telugu, kannada, malayalam";
 
 /// The digit style named `v` (the `digits` key of the type commands).
@@ -816,11 +839,12 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
     // The Type tool's provisional "Layer N" stays until the commit names the layer, even when the
     // text reads "Layer 1" for a moment (#12047).
     let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
+    let given = s.active().and_then(|d| d.provisional_given.get(&id)).cloned();
     let mut named = None;
     let (r, damage) = s.edit(label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = !provisional && is_auto_named(l, typed.as_deref());
+        let auto_named = !provisional && (is_auto_named(l, typed.as_deref()) || is_restored_provisional(l, given.as_deref(), typed.as_deref()));
         let LayerContent::Text(t) = &mut l.content else {
             return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
         };
@@ -957,6 +981,13 @@ pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     // name the previous rule gave counts too (#12047).
     let is_copy_of = |root: &str| copy_root(&l.name).is_some_and(|r| r == copy_root(root).unwrap_or(root));
     l.name == auto || l.name == previous || (typed != Some(l.name.as_str()) && (is_copy_of(&auto) || is_copy_of(&previous)))
+}
+
+/// Whether a type layer reads the provisional "Layer N" name the Type tool gave it (`given`) again,
+/// as Undo can leave it after the first commit named it. It has no text-derived name then, so it
+/// follows its text like an automatic name, unless the user typed that name (`typed`, #12047).
+pub(crate) fn is_restored_provisional(l: &Layer, given: Option<&str>, typed: Option<&str>) -> bool {
+    matches!(l.content, LayerContent::Text(_)) && given == Some(l.name.as_str()) && typed != Some(l.name.as_str())
 }
 
 /// The name the user last gave layer `id` in the active document, if any (see
@@ -1167,7 +1198,7 @@ pub fn commits_as_ink_fill(st: &crate::DocState, layer: LayerId) -> bool {
 
 /// Name the step the Type tool's commit made in such a document (#12041). The commit runs the Type
 /// Mask tools' `type.createSelection` with `removeLayer` - the same conversion, coalesced into the
-/// one step of the typing session - and that command names the step "Type Mask", while Photoshop's
+/// one step of the typing session - and that command names the step "Type Mask Tool", while Photoshop's
 /// history state here is the type layer's own name.
 ///
 /// An edit that does not carry the session's `coalesce` key (the Alt+arrow kerning step, which is
@@ -1216,6 +1247,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     if p.get("provisionalName").and_then(Value::as_bool) == Some(true) {
                         if let Some(d) = s.active_mut() {
                             d.provisional_names.insert(id);
+                            d.provisional_given.insert(id, given);
                         }
                     } else {
                         note_typed_name(s, id, &given);
@@ -1295,7 +1327,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}?,"runs":[{"start":char,"end":char,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}?,"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1303,7 +1335,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = p.get("name").and_then(Value::as_str).map(str::to_string);
                 check_kerning(p).map_err(|m| bad("type.edit", m))?;
                 check_size_tracking(p).map_err(|m| bad("type.edit", m))?;
+                let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
+                    let styles = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles.character;
                     for (i, r) in runs.iter().enumerate() {
                         check_kerning(r).map_err(|m| bad("type.edit", m))?;
                         // Checked before anything changes, so a bad run leaves the layer untouched (#714).
@@ -1314,6 +1348,19 @@ pub fn specs() -> Vec<CommandSpec> {
                             return Err(bad("type.edit", format!("runs[{i}]: `end` ({end}) is before `start` ({start})")));
                         }
                         check_size_tracking(r).map_err(|m| bad("type.edit", m))?;
+                        let pasted: Option<PastedCharStyle> = r
+                            .get("pastedStyle")
+                            .map(|value| serde_json::from_value(value.clone()))
+                            .transpose()
+                            .map_err(|error| bad("type.edit", format!("runs[{i}].pastedStyle: {error}")))?;
+                        if pasted.as_ref().is_some_and(|style| style.variations.iter().any(|axis| !axis.value.is_finite())) {
+                            return Err(bad("type.edit", format!("runs[{i}].pastedStyle: variation values must be finite")));
+                        }
+                        let sheet = pasted.as_ref().and_then(|style| style.style_sheet.as_ref()).and_then(|source| {
+                            // The source id belongs to a different document when a run is pasted or an action is replayed.
+                            styles.iter().find(|dest| dest.name == source.name && dest.attrs == source.attrs).map(|dest| dest.id)
+                        });
+                        pasted_styles.push((pasted, sheet));
                     }
                 }
                 let kern_pair = match p.get("kernPair") {
@@ -1370,11 +1417,14 @@ pub fn specs() -> Vec<CommandSpec> {
                         replace_text(t, a, b.max(a), new);
                     }
                     if let Some(Value::Array(runs)) = p.get("runs") {
-                        for r in runs {
+                        for (r, (pasted, sheet)) in runs.iter().zip(&pasted_styles) {
                             let a = byte_at(&t.text, r.get("start").and_then(Value::as_u64).unwrap_or(0) as usize);
                             let b = byte_at(&t.text, r.get("end").and_then(Value::as_u64).map_or(usize::MAX, |x| x as usize));
                             style_range(t, a, b, &|st| {
                                 apply_char_props(st, r);
+                                if let Some(pasted) = pasted {
+                                    pasted.apply(st, *sheet);
+                                }
                             });
                         }
                     }

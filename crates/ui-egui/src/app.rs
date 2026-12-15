@@ -134,6 +134,8 @@ impl PhotocraftApp {
             dialog_dropper_tool: None,
             layer_style_child: None,
             color_targets: HashMap::new(),
+            tool_picker_converters: HashMap::new(),
+            tool_ink_converters: Vec::new(),
             color_answers: Vec::new(),
             system_picks: Default::default(),
             screen_pick: Default::default(),
@@ -141,7 +143,10 @@ impl PhotocraftApp {
             liquify: None,
             gallery: None,
             vanishing: None,
+            opened_on_satin: false,
+            vanishing_committing: Vec::new(),
             layer_style_target: None,
+            layer_style_loaded: Vec::new(),
             select_mask_target: None,
             guide_layout_doc: None,
             export_open: None,
@@ -348,7 +353,8 @@ impl eframe::App for PhotocraftApp {
             crate::menus::forget_clipboard_kinds(ctx);
         }
         ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
-        shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
+        let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
+        shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
         // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).

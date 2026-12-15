@@ -1434,10 +1434,11 @@ fn mixer_load(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(serde_json::to_value(&s.tools.mixer).unwrap_or_default())
 }
 
-/// `brush.mixer.clean`: Clean Brush empties the Mixer Brush. The next stroke starts empty unless
-/// a different color is chosen first. Returns the paint the brush now carries.
+/// `brush.mixer.clean`: Clean Brush empties the Mixer Brush. The next strokes start empty, also
+/// with Load the brush after each stroke on (#15327), until a different color is chosen, Load
+/// Brush runs or the canvas is sampled. Returns the paint the brush now carries.
 fn mixer_clean(s: &mut Session, _: &Value) -> Result<Value> {
-    s.tools.mixer.clean();
+    s.tools.mixer.clean_brush();
     s.tools.mixer.color = Some(s.tools.foreground);
     Ok(serde_json::to_value(&s.tools.mixer).unwrap_or_default())
 }
@@ -1547,7 +1548,12 @@ fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSet
         background: s.tools.background,
     };
     let id = layer_id(s, p)?;
-    Ok((Stroke { brush, points: pts }, rs, id))
+    let stroke = Stroke { brush, points: pts };
+    // The working copy is dense over the stroke's bounds (#8666).
+    crate::retouch_cmds::reject_huge_stroke(cmd, &stroke)?;
+    // `apply_dab_stroke` reads the full rendered dab rectangle, which the point estimate undercounts.
+    crate::retouch_cmds::reject_huge_extent(cmd, &stroke, 0, crate::retouch_cmds::MAX_STROKE_PIXELS)?;
+    Ok((stroke, rs, id))
 }
 
 /// The History state (and recorded step) name of a Color Replacement edit.
@@ -1741,6 +1747,8 @@ fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+mod native_gradient_projection;
+
 /// Where Define Brush Preset reads the tip from (#18233): the merged colour image, one colour channel of it, or a
 /// grey plane (an alpha or spot channel, or the Quick Mask).
 enum TipSource<'a> {
@@ -1779,12 +1787,13 @@ pub fn brush_source_is_empty(s: &Session) -> Result<bool> {
     if area.is_empty() {
         return Ok(true);
     }
-    brush_source_len(d, area)?;
+    brush_source_len(d, area, false, 0)?;
     let mut has_paint = false;
     read_brush_densities(
         s,
         area,
         None,
+        false,
         |_, density| {
             if sampled_paint(density) {
                 has_paint = true;
@@ -1807,22 +1816,76 @@ type BrushBandResult = std::result::Result<(), BrushSampleStop>;
 type BrushRenderResult = std::result::Result<(), RenderBandsError<BrushSampleStop>>;
 
 fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    define_from_selection_with_renderer(s, p, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink))
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let native = if matches!(tip_source(d), TipSource::Composite) {
+        let doc = &d.doc;
+        let area = doc.selection.as_ref().map_or_else(|| doc.bounds(), |sel| sel.content_bounds().intersect(&doc.bounds()));
+        let remaining = crate::allocation::MAX_DENSE_BYTES.saturating_sub(brush_capture_working_bytes(doc, area, true));
+        let remaining = usize::try_from(remaining).map_err(|_| crate::allocation::error("defining a brush from the selection", "working budget overflowed"))?;
+        native_gradient_projection::prepare(s, remaining)?
+    } else {
+        None
+    };
+    let native_gray = native.is_some();
+    let preparation_bytes = native.as_ref().map_or(0, |prepared| prepared.preparation_bytes as u64);
+    define_from_selection_with_renderer_budget(s, p, native_gray, preparation_bytes, |doc, area, sink| {
+        if let Some(prepared) = &native {
+            photocraft_compose::gray_bands::render_with_gradients(doc, area, 0, &prepared.transform, &prepared.gradients, sink).map_err(|e| match e {
+                photocraft_compose::gray_bands::Error::Allocation(e) => RenderBandsError::Allocation(e),
+                photocraft_compose::gray_bands::Error::Sink(e) => RenderBandsError::Sink(e),
+                photocraft_compose::gray_bands::Error::Source(e) => RenderBandsError::Sink(BrushSampleStop::Error(bad("brush.defineFromSelection", e))),
+            })
+        } else {
+            photocraft_compose::try_render_bands(doc, area, 0, sink)
+        }
+    })
+}
+
+fn brush_capture_working_bytes(doc: &photocraft_doc::Document, area: Rect, native_gray: bool) -> u64 {
+    let len = u64::from(area.width()).saturating_mul(u64::from(area.height()));
+    let mask_bytes = doc.selection.as_ref().map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
+    let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
+    let band_pixel_bytes = if native_gray {
+        let rgba = std::mem::size_of::<[f32; 4]>() as u64;
+        let cmyka = std::mem::size_of::<[f32; 5]>() as u64;
+        let coverage = std::mem::size_of::<f32>() as u64;
+        let tile = photocraft_compose::RENDER_TILE as u32;
+        // The tile backdrop stays live while native samples and their projected RGBA are read.
+        // A tiled band also retains the separate output that receives the finished tiles.
+        let separate_band = if area.width() > tile || band_rows > tile { rgba } else { 0 };
+        2 * rgba + cmyka + coverage + separate_band
+    } else {
+        16
+    };
+    let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(band_pixel_bytes);
+    len.saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes)
 }
 
 /// Reads the trimmed tip Define Brush Preset would store.
 pub fn sample_selection_brush(s: &Session) -> Result<BrushSettings> {
     has_selection_and_pixels(s).map_err(|msg| bad("brush.defineFromSelection", msg))?;
-    sample_selection_brush_with_renderer(s, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink)).map(|(brush, _, _)| brush)
+    sample_selection_brush_with_renderer(s, false, 0, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink)).map(|(brush, _, _)| brush)
 }
 
+#[cfg(test)]
 fn define_from_selection_with_renderer(
     s: &mut Session,
     p: &Value,
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
+    let native_gray = s.active().is_some_and(|d| matches!(tip_source(d), TipSource::Composite) && photocraft_compose::gray_bands::supports(&d.doc));
+    define_from_selection_with_renderer_budget(s, p, native_gray, 0, render)
+}
+
+fn define_from_selection_with_renderer_budget(
+    s: &mut Session,
+    p: &Value,
+    native_gray: bool,
+    preparation_bytes: u64,
+    render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
+) -> Result<Value> {
     let name = name_param(p, "brush.defineFromSelection")?;
-    let (brush, tw, th) = sample_selection_brush_with_renderer(s, render)?;
+    let (mut brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
     // Defining a tip adds a preset, even when its name already exists.
     s.tools.pending_preset_entry = None;
     s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
@@ -1835,14 +1898,21 @@ fn define_from_selection_with_renderer(
         captures: PresetCaptures { tool_settings: false, ..Default::default() },
     });
     s.brush_presets_changed();
+    // The new tip becomes the current brush, but the options bar keeps its Mode, Opacity, Flow and
+    // pressure toggles, as picking the preset later does (#23118).
+    brush.keep_tool_settings(&s.tools.brush);
     *s.tools.brush = brush;
     s.tools.current_preset = Some(name.clone());
     s.tools.brush_changed();
     Ok(json!({ "name": name, "width": tw, "height": th }))
 }
 
+/// The tip sampled from the selection. `native_gray`: `render` gives the composite's grey values
+/// directly (native CMYK/Lab), so no working-grey conversion follows.
 fn sample_selection_brush_with_renderer(
     s: &Session,
+    native_gray: bool,
+    preparation_bytes: u64,
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<(BrushSettings, u32, u32)> {
     let cmd = "brush.defineFromSelection";
@@ -1851,7 +1921,7 @@ fn sample_selection_brush_with_renderer(
     if area.is_empty() {
         return Err(bad(cmd, "the selection is empty"));
     }
-    let len = brush_source_len(d, area)?;
+    let len = brush_source_len(d, area, native_gray, preparation_bytes)?;
     let mut v = crate::allocation::filled(len, 0.0, "defining a brush from the selection")?;
     // A selection mask, when present, is a second buffer of the same size; it must fail gracefully too
     // (review of #5469), so read it through the fallible allocator.
@@ -1860,6 +1930,7 @@ fn sample_selection_brush_with_renderer(
         s,
         area,
         selection.as_deref(),
+        native_gray,
         |i, density| {
             v[i] = density;
             ControlFlow::Continue(())
@@ -1877,20 +1948,23 @@ fn sample_selection_brush_with_renderer(
     Ok((brush, tw, th))
 }
 
-fn brush_source_len(d: &DocState, area: Rect) -> Result<usize> {
-    // A sampled tip is one f32 buffer over the source area. Reject overflow before allocating.
+fn brush_source_len(d: &DocState, area: Rect, native_gray: bool, preparation_bytes: u64) -> Result<usize> {
+    // The sampled tip is one f32 buffer over the source area; a large area must fail
+    // gracefully instead of aborting the process on allocation, so reserve it fallibly. The
+    // multiply is checked too: on a 32-bit target (wasm32) it can overflow where the rest of
+    // this command is already fallible.
     let len = (area.width() as usize)
         .checked_mul(area.height() as usize)
         .ok_or_else(|| crate::allocation::error("defining a brush from the selection", "requested size overflowed"))?;
-    // Account for the density, selection, a channel plane and the largest compositor band in the full capture.
-    let mask_bytes = d.doc.selection.as_ref().map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
-    let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
-    let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(16);
+    // Sparse canvases can span huge areas. Density and selection remain live while the
+    // compositor holds one band, not a full-canvas RGBA plane; account for that actual
+    // maximum band and a channel plane before allocating any sampling buffers.
     let plane_bytes = match tip_source(d) {
         TipSource::Plane(ch) => (ch.surface.channels() as u64).saturating_mul(4),
         _ => 0,
     };
-    let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes).saturating_add(plane_bytes)).saturating_add(band_bytes);
+    let dense_bytes =
+        brush_capture_working_bytes(&d.doc, area, native_gray).saturating_add((len as u64).saturating_mul(plane_bytes)).saturating_add(preparation_bytes);
     if dense_bytes > crate::allocation::MAX_DENSE_BYTES {
         return Err(EngineError::Other(format!(
             "defining a brush from the selection would need {} MB of working memory for a {} x {} px area (limit {} MB); the document was not changed",
@@ -1926,6 +2000,7 @@ fn read_brush_densities(
     s: &Session,
     area: Rect,
     dense_selection: Option<&[f32]>,
+    native_gray: bool,
     mut visit: impl FnMut(usize, f32) -> ControlFlow<()>,
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<()> {
@@ -1959,19 +2034,26 @@ fn read_brush_densities(
         TipSource::Color(k) => Some(k),
         _ => None,
     };
-    // The compositor keeps RGB document encoding; other document models produce
-    // the existing RGB numeric view (including the document-profile CMYK conversion).
-    let source =
-        if d.doc.mode == ColorMode::Rgb { s.color().document_profile(&d.doc) } else { crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb) };
-    // RGB captures use Image > Mode > Grayscale's working space and conversion settings.
-    // Other colour models still arrive in the compositor's existing RGB view.
-    let (destination, intent, bpc) = if d.doc.mode == ColorMode::Rgb {
-        (s.color().working(ColorMode::Grayscale), s.color().settings.intent(), s.color().settings.bpc)
-    } else {
-        (std::sync::Arc::new(craft_cms::Builtin::SGray.profile().clone()), craft_cms::Intent::RelativeColorimetric, true)
+    let make_gray = || {
+        // The compositor keeps RGB document encoding; other document models produce
+        // the existing RGB numeric view (including the document-profile CMYK conversion).
+        let source = if d.doc.mode == ColorMode::Rgb {
+            s.color().document_profile(&d.doc)
+        } else {
+            crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb)
+        };
+        // RGB captures use Image > Mode > Grayscale's working space and conversion settings.
+        // Other colour models still arrive in the compositor's existing RGB view.
+        let (destination, intent, bpc) = if d.doc.mode == ColorMode::Rgb {
+            (s.color().working(ColorMode::Grayscale), s.color().settings.intent(), s.color().settings.bpc)
+        } else {
+            (std::sync::Arc::new(craft_cms::Builtin::SGray.profile().clone()), craft_cms::Intent::RelativeColorimetric, true)
+        };
+        let options = craft_cms::TransformOptions { intent, bpc, ..Default::default() };
+        craft_cms::cached(&source, &destination, options).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))
     };
-    let options = craft_cms::TransformOptions { intent, bpc, ..Default::default() };
-    let gray = craft_cms::cached(&source, &destination, options).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
+    let gray_document = d.doc.mode == ColorMode::Grayscale;
+    let mut gray = if matches!(source_tip, TipSource::Composite) && !native_gray && !gray_document { Some(make_gray()?) } else { None };
     let mut converted = [0.0f32; 16];
     // Keep the allocation boundary fallible before entering compositor-owned scratch storage.
     crate::allocation::checkpoint("defining a brush from the selection")?;
@@ -2024,12 +2106,26 @@ fn read_brush_densities(
                         // Composite over white before the nonlinear gray conversion. The
                         // selection scales the resulting density once; alpha is already in it.
                         let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
-                        gray.eval(&over_white, &mut converted)
-                            .map_err(|e| BrushSampleStop::Error(bad(cmd, format!("cannot convert brush source to gray: {e}"))))?;
-                        if !converted[0].is_finite() {
+                        // Native CMYK/Lab was converted before blending. Ordinary Gray pixels are
+                        // numeric too, but RGB metadata (such as a coloured artboard) can still
+                        // contribute chromatic pixels to a Grayscale document's composite.
+                        let numeric_gray = native_gray || (gray_document && c[0] == c[1] && c[1] == c[2]);
+                        let value = if numeric_gray {
+                            over_white[0]
+                        } else {
+                            let transform = match &gray {
+                                Some(transform) => transform,
+                                None => gray.insert(make_gray().map_err(BrushSampleStop::Error)?),
+                            };
+                            transform
+                                .eval(&over_white, &mut converted)
+                                .map_err(|e| BrushSampleStop::Error(bad(cmd, format!("cannot convert brush source to gray: {e}"))))?;
+                            converted[0]
+                        };
+                        if !value.is_finite() {
                             return Err(BrushSampleStop::Error(bad(cmd, "brush source converted to a non-finite gray value")));
                         }
-                        ((1.0 - converted[0]) * selected).clamp(0.0, 1.0)
+                        ((1.0 - value) * selected).clamp(0.0, 1.0)
                     };
                     if visit(start + x, density).is_break() {
                         return Err(BrushSampleStop::Done);
@@ -2675,6 +2771,21 @@ mod define_brush_mask_target_tests;
 mod eraser_color_channel_tests;
 
 #[cfg(test)]
+mod define_brush_adjustment_icon_tests;
+
+#[cfg(test)]
+mod define_brush_native_gray_tests;
+
+#[cfg(test)]
+mod define_brush_native_gray_fallback_tests;
+
+#[cfg(test)]
+mod define_brush_native_style_gray_tests;
+
+#[cfg(test)]
+mod define_brush_native_gradient_gray_tests;
+
+#[cfg(test)]
 #[path = "brush_indexed_threshold_opacity_tests.rs"]
 mod brush_indexed_threshold_opacity_tests;
 
@@ -2716,6 +2827,31 @@ mod preset_tool_options_tests {
         let b = &s.tools.brush;
         assert_eq!((b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity), (photocraft_color::BlendMode::Multiply, 0.5, 0.6, true, false));
         assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+
+    #[test]
+    fn defining_a_brush_keeps_tool_options_at_once() {
+        // photocraft#23118: the defined tip becomes the current brush the moment it is made, and the
+        // options bar keeps its Mode, Opacity, Flow and pressure toggles then too.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+        s.edit("setup", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 8, 8), &[0.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+        let toggled = !s.tools.brush.pressure_size;
+        s.execute("tools.setBrush", json!({"mode": "Multiply", "opacity": 0.5, "flow": 0.6, "pressureSize": toggled})).unwrap();
+        let before = s.tools.brush.clone();
+        s.execute("brush.defineFromSelection", json!({"name": "Defined"})).unwrap();
+        let b = &s.tools.brush;
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the defined tip is the current brush");
+        assert_eq!(
+            (b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity),
+            (before.mode, before.opacity, before.flow, before.pressure_size, before.pressure_opacity),
+            "the options bar keeps its tool settings"
+        );
     }
 
     #[test]

@@ -520,6 +520,7 @@ fn byte_template_memory_approval_decode_failures_name_the_source_and_keep_raw_re
                 hard_limit: 2000,
                 available_ram: Some(4000),
                 confirm_damage: true,
+                smart_object: false,
             })
             .unwrap();
         crate::open_prompt::arrive_memory(&mut direct, id, "Untitled-1".into(), None, Some("card.psdt".into()), None, None, 1000, Some(4000), false, false);
@@ -543,6 +544,7 @@ fn byte_template_memory_approval_decode_failures_name_the_source_and_keep_raw_re
                 hard_limit: 2000,
                 available_ram: Some(4000),
                 confirm_damage: true,
+                smart_object: false,
             })
             .unwrap();
         crate::open_prompt::arrive_memory(&mut app, preflight, "Untitled-1".into(), None, Some("card.psdt".into()), None, None, 1000, Some(4000), false, false);

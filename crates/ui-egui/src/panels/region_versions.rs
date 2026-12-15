@@ -104,7 +104,13 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
     // The grip at its left end: Lock Workspace disables it on a docked bar, and floating the bar enables it again.
     let right_end = (right_end, super::options_bar::grip_enabled(app));
-    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar()))
+    // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
+    // one, or the Satin one. A page change runs no command, so each hint is in the version.
+    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
+    version(
+        app,
+        (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint),
+    )
 }
 
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
@@ -117,7 +123,8 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     let zoom = crate::canvas::active_view(app).map(|view| view.zoom.to_bits());
     let message = (&app.ui.status, app.ui.status_error);
     let progress = MemoKey::of(&(crate::background_redraw::progress(app), crate::jobs_ui::status_job(app).map(|(_, progress)| progress)));
-    settings(app, (values, item, zoom, message, super::chrome_ui::render_path_label(app), progress))
+    let file_size = app.session.active().and_then(|st| app.document_file_size(st));
+    settings(app, (values, item, zoom, message, super::chrome_ui::render_path_label(app), progress, file_size))
 }
 
 /// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
@@ -474,8 +481,8 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let ui = &app.ui;
     let documents: Vec<(u64, u64, bool)> = app.session.documents().iter().map(|st| (st.doc.id.0, st.revision, st.is_dirty())).collect();
-    let views: Vec<_> = ui.views.iter().chain(ui.window_views.values()).map(view_key).collect();
-    let windows = serialized(&(&ui.view, &ui.panels, &ui.windows, &ui.document_windows, &ui.split_at));
+    let views: Vec<_> = ui.views.iter().chain(ui.extra_views.iter().map(|(_, v)| v)).map(view_key).collect();
+    let windows = serialized(&(&ui.view, &ui.panels, &ui.windows, &ui.document_windows, &ui.split_at, &ui.extra_views));
     let tools = serialized(&(
         &ui.brush_tool,
         &ui.cam_transform,
@@ -601,7 +608,16 @@ mod tests {
         let sample = moved(&mut app, &|app| app.ui.tool_options.eyedropper.size = craft::color_ui::ui::SampleSize::Avg5);
         assert_eq!(sample, ["info", "optionsBar"], "the Sample Size the canvas menu picks");
         app.ui.tool = Tool::Type;
-        let edit = |caret| crate::state::TextEdit { layer: 1, document: None, caret, anchor: 0, session: String::new(), created: false, mask: false };
+        let edit = |caret| crate::state::TextEdit {
+            layer: 1,
+            document: None,
+            caret,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        };
         app.ui.text_edit = Some(edit(0));
         let caret = moved(&mut app, &|app| app.ui.text_edit = Some(edit(2)));
         assert_eq!(caret, ["properties", "character", "paragraph", "glyphs", "optionsBar"], "the caret moved in the type being edited");

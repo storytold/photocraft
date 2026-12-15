@@ -227,6 +227,7 @@ layer.fill.solidColor.set
 layer.fill.pattern.set
 type.create
 type.edit
+type.editStep
 type.setStyle
 type.pasteTextAttributes
 type.rasterize

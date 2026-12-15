@@ -13,12 +13,12 @@ use photocraft_algo::segment::{Sampler, SurfaceSampler};
 use photocraft_algo::selection::{SelectionMode, combine_region};
 use photocraft_algo::transform::{Homography, Interp};
 use photocraft_algo::warp::warp_mesh_gray;
-use photocraft_doc::Document;
+use photocraft_doc::{Document, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
@@ -82,6 +82,31 @@ fn isolate_layers(s: &mut Session, p: &Value) -> Result<Value> {
     // A filter of the Layers panel's rows, but turning it on or off marks the document modified.
     st.bump_view_revision(false);
     Ok(json!({ "isolated": !st.isolated_layers.is_empty(), "layers": st.isolated_layers.iter().map(|l| l.0).collect::<Vec<_>>() }))
+}
+
+/// Whether a Layers panel row for `id` is listed under isolation (ancestors of an isolated layer
+/// stay visible so it can be shown in place).
+pub fn isolation_shows(doc: &Document, isolated: &[LayerId], id: LayerId) -> bool {
+    if isolated.is_empty() || isolated.contains(&id) {
+        return true;
+    }
+    // `id` is an ancestor of an isolated layer: walk each one's parents in the layer index.
+    let index = doc.layers.index();
+    isolated.iter().any(|&iso| std::iter::successors(index.parent(iso), |&p| index.parent(p)).any(|p| p == id))
+}
+
+/// Drop the ids of layers the document no longer holds from the isolation list (#23516): removing
+/// an isolated layer drops it from the isolation, and the isolation ends when its last one went,
+/// so the Layers panel never filters to rows that are gone. Isolation is view state keyed on layer
+/// ids, like the Layers panel's selection, which [`crate::fix_selection`] keeps valid; it runs
+/// there after the document or a history state replaced it.
+pub(crate) fn prune_isolation(st: &mut DocState) {
+    if st.isolated_layers.is_empty() {
+        return;
+    }
+    // The Arc clone keeps the borrow of the document apart from the list's mutable one.
+    let doc = st.doc.clone();
+    st.isolated_layers.retain(|id| doc.layer(*id).is_some());
 }
 
 // ---------------------------------------------------------------- Transform Selection
@@ -350,6 +375,57 @@ mod tests {
         let r = s.execute("select.isolateLayers", json!({})).unwrap();
         assert_eq!(r["isolated"], json!(false));
         assert!(s.active().unwrap().isolated_layers.is_empty());
+    }
+
+    /// #23516: removing an isolated layer drops it from the isolation, and the isolation ends when
+    /// its last layer went, so the Layers panel lists the remaining rows again.
+    #[test]
+    fn deleting_an_isolated_layer_drops_it_from_the_isolation() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let isolated = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        s.execute("layer.delete", json!({"layer": isolated.0})).unwrap();
+        let d = s.active().unwrap();
+        assert!(d.doc.layer(isolated).is_none(), "the layer is gone");
+        assert!(d.isolated_layers.is_empty(), "isolation ends with its last isolated layer removed");
+        assert_eq!(crate::inspect::document(d)["isolatedLayers"], json!([]));
+        let bg = d.doc.layers[0].id;
+        assert!(isolation_shows(&d.doc, &d.isolated_layers, bg), "the panel lists the remaining rows again");
+    }
+
+    /// #23516: undoing past the step that made an isolated layer takes it out of the document, and
+    /// the isolation drops it as a delete does.
+    #[test]
+    fn undoing_past_an_isolated_layer_s_creation_drops_it_from_the_isolation() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let isolated = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        assert!(s.undo(), "the New Layer step undoes");
+        let d = s.active().unwrap();
+        assert!(d.doc.layer(isolated).is_none(), "the undo took the layer back out");
+        assert!(d.isolated_layers.is_empty(), "isolation ends when the undo removed its last layer");
+    }
+
+    /// #23516: removing one of several isolated layers keeps the isolation for the ones that stay.
+    #[test]
+    fn deleting_one_of_several_isolated_layers_keeps_the_rest_isolated() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let first = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let second = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.select", json!({"layers": [first.0, second.0]})).unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().isolated_layers, vec![first, second]);
+        s.execute("layer.delete", json!({"layer": first.0})).unwrap();
+        let d = s.active().unwrap();
+        assert_eq!(d.isolated_layers, vec![second], "the surviving isolated layer stays isolated");
+        assert!(isolation_shows(&d.doc, &d.isolated_layers, second));
     }
 
     /// #10882: the set is a snapshot of the selection taken each time Isolate Layers (the Layers panel's Selected

@@ -170,16 +170,18 @@ pub(crate) fn mouse_stroke(stylus: &crate::stylus::Stylus, pen: bool) -> bool {
 /// The tool a drag with `tool` runs as: the History Brush for an Eraser that erases to history. ⌥
 /// at the press reverses the option for that stroke, as in Photoshop.
 pub fn drag_tool(app: &mut PhotocraftApp, tool: Tool, alt: bool, connecting_line: bool) -> Option<Tool> {
+    let planned = planned_drag_tool(app, tool, alt, connecting_line);
+    if planned.is_none() {
+        refuse(app, history_unavailable(app).unwrap_or(HISTORY_CANVAS_MISMATCH));
+    }
+    planned
+}
+
+/// [`drag_tool`] without the refusal: `None` is a stroke that is refused. The pointer's cursor reads it too.
+pub(crate) fn planned_drag_tool(app: &PhotocraftApp, tool: Tool, alt: bool, connecting_line: bool) -> Option<Tool> {
     // A first Shift press has no line to preserve. Only a connection to an earlier point keeps the old route.
-    if tool == Tool::Eraser
-        && !connecting_line
-        && let Some(why) = history_unavailable(app)
-    {
-        if alt {
-            refuse(app, why);
-            return None;
-        }
-        return Some(Tool::Eraser);
+    if tool == Tool::Eraser && !connecting_line && !history_available(app) {
+        return if alt { None } else { Some(Tool::Eraser) };
     }
     Some(if tool == Tool::Eraser && app.ui.tool_options.erase_to_history != alt { Tool::HistoryBrush } else { tool })
 }

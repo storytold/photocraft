@@ -106,6 +106,7 @@ fn export_refuses_invalid_paths_with_a_valid_preset_selected() {
     null_path["path"] = serde_json::Value::Null;
     let null_result = session.execute(EXPORT_GRD, null_path).unwrap();
     assert_eq!(null_result["count"], valid["count"]);
+    assert!(null_result["data"].as_str().is_some_and(|data| !data.is_empty()));
     assert!(null_result.get("path").is_none());
 
     for path in [json!(false), json!(""), json!(" ".repeat(1024))] {
@@ -138,6 +139,7 @@ fn native_export_writes_the_selection_without_a_history_state_or_damaging_an_exi
     let blocked = path.join("export.grd");
     assert!(session.execute(EXPORT_GRD, json!({"path": blocked, "presets": [name]})).is_err());
     assert!(!blocked.exists());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 
 #[test]
@@ -399,6 +401,7 @@ fn editor_set_keeps_midpoints_for_each_unchanged_sorted_stop_layout() {
             .unwrap();
         assert_eq!(result["current"]["stops"][1], json!([0.5, "#6699cc"]));
         assert_eq!(result["current"]["stops"][2], json!([color_location, "#cc8844"]));
+        assert_eq!(result["current"]["transparency"][1][1], 50.0);
         let edited = &session.presets().gradient;
         assert_eq!(edited.color_midpoints.as_slice(), if keep_color { imported.color_midpoints.as_slice() } else { &[] });
         assert_eq!(edited.opacity_midpoints.as_slice(), if keep_opacity { imported.opacity_midpoints.as_slice() } else { &[] });

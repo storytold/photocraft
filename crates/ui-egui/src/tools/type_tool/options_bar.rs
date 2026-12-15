@@ -20,6 +20,13 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .unit(values::doc_unit(app))
         .orientation(values::orientation(app))
         .anti_alias_methods(&methods)
+        // The toggle converts the text layer in hand, so it is offered only when one is: the edit's layer, or a
+        // selected type layer (`defaults::target`). A locked text layer keeps it clickable, as the command itself
+        // answers a locked target.
+        .can_orient(target(app).is_some())
+        // The vertical target gets PhotoCraft's own glyph, so the button shows which way the text runs; a
+        // horizontal target keeps the suite's caret.
+        .vertical_orientation_icon(IconId::new(crate::icons::TYPE_ORIENTATION_VERTICAL))
         .can_warp(crate::menus::is_enabled(app, "type.warpText"));
     bar = bar.font_picker(font_state.source()).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
     // A mixed selection leaves the anti-aliasing menu without a shown method.
@@ -221,6 +228,10 @@ pub(super) fn kerning_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::K
 #[cfg(test)]
 #[path = "mask_color_swatch_tests.rs"]
 mod mask_color_swatch_tests;
+
+#[cfg(test)]
+#[path = "orientation_toggle_state_tests.rs"]
+mod orientation_toggle_state_tests;
 
 #[cfg(test)]
 #[path = "vertical_mask_align_buttons_tests.rs"]
