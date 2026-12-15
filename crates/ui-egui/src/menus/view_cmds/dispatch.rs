@@ -381,8 +381,14 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     // Kana and Roman Italics write only Japanese runs, and the command's direction reads the first
     // Japanese run of the range it writes. The row reads that same run, so a mixed-language
     // selection, or a bare caret on a layer whose first run is English, can't show a state the
-    // click then contradicts (#18312 review).
+    // click then contradicts (#18312 review). Outside an inline edit the click writes every selected
+    // type layer, so the row asks the engine with the params the click sends: the first Japanese run
+    // in target order, not only the active layer's.
     if matches!(id, "type.openType.kana" | "type.openType.romanItalics") {
+        if app.ui.text_edit.is_none() {
+            let params = crate::type_tool::formatting_params(app)?;
+            return Some(photocraft_engine::type_extra_cmds::japanese_feature_current(&app.session, &params, tag).ok().flatten().unwrap_or(false));
+        }
         let [a, b] = crate::type_tool::target(app).and_then(|(_, range)| range).unwrap_or([0, t.text.chars().count()]);
         return Some(photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag).unwrap_or(false));
     }
