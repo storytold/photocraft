@@ -91,7 +91,13 @@ pub(super) fn write(f: &Map<String, Value>, stamp: &Stamp) -> String {
     let mode = text(f, "mode", "");
     let depth = f.get("depth").and_then(Value::as_f64).map_or(0, |d| d as u64);
     let (units, width, height) = size_in_entry_units(f);
-    let spacing = format!("{:.3} in", 1.0 / SPACING_PPI);
+    // The spacing in the command's shape (Units at the sheet's resolution), written in whole pixels counted at 72 px/in.
+    let units_now = text(f, "units", "inches");
+    let ppi = number(f, "resolution", 300.0);
+    let spacing = |key: &str| {
+        let px = f.get(key).and_then(Value::as_f64).map_or(1.0, |v| unit_of(&units_now).to_px(v, ppi, 0.0, 72.0).round().clamp(0.0, 29_000.0));
+        format!("{:.3} in", px / SPACING_PPI)
+    };
     let source = [
         ("imageSource", "Folder".into()),
         ("path", text(f, "input", "")),
@@ -115,8 +121,8 @@ pub(super) fn write(f: &Map<String, Value>, stamp: &Stamp) -> String {
         ("rows", num(number(f, "rows", 0.0))),
         ("bestFit", flag(f, "rotateForBestFit", false).to_string()),
         ("useAutospacing", flag(f, "autoSpacing", true).to_string()),
-        ("horz", spacing.clone()),
-        ("vert", spacing),
+        ("horz", spacing("horizontal")),
+        ("vert", spacing("vertical")),
     ];
     let style = f.get("fontStyle").and_then(Value::as_str);
     let font = [("name", postscript_name(&text(f, "font", ""), style)), ("size", num(number(f, "fontSize", 0.0)))];
@@ -158,6 +164,14 @@ pub(super) fn read(xml: &str, current: &Map<String, Value>) -> Result<Map<String
     let element = |name: &str| root.children().find(|n| n.has_tag_name(name));
     let attr = |name: &str, key: &str| element(name).and_then(|n| n.attribute(key));
     let font = element("caption").and_then(|c| c.children().find(|n| n.has_tag_name("font")));
+    // The spacing the dialog has now, in pixels: the units and resolution it is counted in may change below, and a
+    // spacing the file leaves out keeps its pixels (#13689).
+    let kept_px = |key: &str| {
+        let ppi = current.get("resolution").and_then(Value::as_f64).filter(|r| (RES_MIN..=RES_MAX).contains(r))?;
+        let v = current.get(key).and_then(Value::as_f64).filter(|v| v.is_finite())?;
+        Some(unit_of(&text(current, "units", "")).to_px(v, ppi, 0.0, SPACING_PPI))
+    };
+    let kept = [kept_px("horizontal"), kept_px("vertical")];
     let mut f = current.clone();
     // The Files list is not stored, and the dialog has only the folder (#13686).
     if attr("source", "imageSource") == Some("Folder") {
@@ -192,13 +206,20 @@ pub(super) fn read(xml: &str, current: &Map<String, Value>) -> Result<Map<String
     put(&mut f, "font", face.as_ref().map(|(family, _)| json!(family)));
     put(&mut f, "fontStyle", face.and_then(|(_, style)| style).map(|style| json!(style)));
     put(&mut f, "fontSize", font.and_then(|n| n.attribute("size")).and_then(parse).and_then(finite));
-    // The spacing in the sheet's units, the engine's `horizontal` and `vertical`. The dialog has
-    // no control for them yet (#13689), so the dialog leaves them out. Only at a resolution the
-    // dialog takes: a broken one would give a broken spacing.
+    // The spacing in the sheet's units, the engine's `horizontal` and `vertical`, which Load…
+    // shows in the Vertical and Horizontal rows (#13689). Only at a resolution the dialog takes:
+    // a broken one would give a broken spacing.
     let units = unit_of(&text(&f, "units", ""));
-    if let Some(ppi) = f.get("resolution").and_then(Value::as_f64).filter(|r| (RES_MIN..=RES_MAX).contains(r)) {
-        for (key, at) in [("horizontal", "horz"), ("vertical", "vert")] {
-            put(&mut f, key, attr("thumbnail", at).and_then(spacing_px).and_then(|px| finite(units.from_px(px, ppi, 0.0, SPACING_PPI))));
+    let accepted = |m: &Map<String, Value>| m.get("resolution").and_then(Value::as_f64).filter(|r| (RES_MIN..=RES_MAX).contains(r));
+    if let Some(ppi) = accepted(&f) {
+        for ((key, at), kept) in [("horizontal", "horz"), ("vertical", "vert")].into_iter().zip(kept) {
+            let px = attr("thumbnail", at).and_then(spacing_px).or(kept);
+            put(&mut f, key, px.and_then(|px| finite(units.from_px(px, ppi, 0.0, SPACING_PPI))));
+        }
+    } else if let Some(ppi) = accepted(current) {
+        // The dialog refuses that resolution and keeps its own: the kept spacing goes into the file's Units at it.
+        for (key, kept) in ["horizontal", "vertical"].into_iter().zip(kept) {
+            put(&mut f, key, kept.and_then(|px| finite(units.from_px(px, ppi, 0.0, SPACING_PPI))));
         }
     }
     Ok(f)
