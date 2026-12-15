@@ -102,6 +102,14 @@ enum Hit {
     Near(f64),
 }
 
+/// Whether `t`'s visible pixels can sit off our text engine's laid-out lines: text set on a path or
+/// warped, or imported type that still shows pixels read from its file (#24476). There the pixels
+/// its glyphs cover (`photocraft_text::warp::covers`) stand for its lines, and the empty rest of
+/// its bounds is a `Bounds` hit.
+fn hits_by_pixels(t: &TextLayer) -> bool {
+    photocraft_text::warp::deforms(t) || (t.cache_from_file != Some(false) && t.cache.as_ref().is_some_and(|c| !c.content_bounds().is_empty()))
+}
+
 /// How document point (`x`, `y`) lands on layer `id`, `None` further than `slop` from it.
 fn hit_of(
     app: &mut PhotocraftApp,
@@ -118,11 +126,9 @@ fn hit_of(
     // In reach within the slop around each area, square at its corners: the areas `hit_quads` draws.
     let s = f64::from(slop);
     let mut reached = shown_area.is_some_and(|r| x >= r.x0 - s && x <= r.x1 + s && y >= r.y0 - s && y <= r.y1 + s);
-    // Text on a path or warped is drawn off its laid-out lines: there the pixels its glyphs cover stand for them,
-    // and the empty rest of their bounds is a `Bounds` hit.
-    let (deformed, covered) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false), |t| {
-        let deformed = photocraft_text::warp::deforms(t);
-        (deformed, deformed && photocraft_text::warp::covers(t, x, y))
+    let (by_pixels, covered) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false), |t| {
+        let by_pixels = hits_by_pixels(t);
+        (by_pixels, by_pixels && photocraft_text::warp::covers(t, x, y))
     });
     if covered {
         return Some(Hit::Line);
@@ -130,7 +136,7 @@ fn hit_of(
     let mut laid = None;
     if let Some((l, aff)) = lay(app, id) {
         let (tx, ty) = to_text(&aff, x, y);
-        if !deformed && photocraft_text::text_point_on_line(&l, tx, ty) {
+        if !by_pixels && photocraft_text::text_point_on_line(&l, tx, ty) {
             return Some(Hit::Line);
         }
         // A corrupt size lays out non-finite lines, which `max` would read as a hit.
@@ -226,9 +232,9 @@ fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Poi
 }
 
 /// The laid-out line boxes of layer `id` through its transform, as document quads: where [`hit_layer`] finds a
-/// [`Hit::Line`]. None for text drawn deformed, whose glyphs leave its lines.
+/// [`Hit::Line`]. None for text whose glyphs are hit by pixels ([`hits_by_pixels`]).
 fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
-    if app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none_or(photocraft_text::warp::deforms) {
+    if app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none_or(hits_by_pixels) {
         return Vec::new();
     }
     let Some((l, aff, _)) = layout(app, id) else { return Vec::new() };
@@ -353,11 +359,11 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     // The edited text's areas, bare and grown by the slop, and its lines; a hidden one has none.
     let (edited, edited_grown, edited_lines) =
         if edited_at.is_some() { (hit_quads(app, id, 0.0), hit_quads(app, id, slop), line_quads(app, id)) } else { Default::default() };
-    let edited_deformed = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(photocraft_text::warp::deforms);
-    // What `hit_layer` finds the edited text on: its lines, or for deformed text the pixels its glyphs cover (kept to the
-    // frame's reach, which is all the areas are kept to). Only a layer above it is cut by them.
+    let edited_by_pixels = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(hits_by_pixels);
+    // What `hit_layer` finds the edited text on: its lines, or for pixel-hit text the pixels its glyphs cover (kept to
+    // the frame's reach, which is all the areas are kept to). Only a layer above it is cut by them.
     let mut edited_cover = edited_lines.clone();
-    if edited_deformed && edited_at.is_some_and(|at| at > 0) {
+    if edited_by_pixels && edited_at.is_some_and(|at| at > 0) {
         let xs = edited_frame.map(|p| p.x);
         let ys = edited_frame.map(|p| p.y);
         let fold = |v: [f64; 4], f: fn(f64, f64) -> f64, init: f64| v.into_iter().fold(init, f);
@@ -406,11 +412,11 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
         for area in &bounds {
             pieces.extend(over.iter().fold(vec![area.to_vec()], |kept, cut| kept.iter().flat_map(|piece| minus(piece, cut)).collect()));
         }
-        // Its own lines it keeps, off the lines of edited text above it. Deformed edited glyphs leave their lines, so
-        // below such text nothing is kept.
+        // Its own lines it keeps, off the lines of edited text above it. Pixel-hit edited glyphs can sit off their
+        // laid-out lines, so below such text nothing is kept.
         if !below_edited {
             pieces.extend(other_lines.iter().map(|line| line.to_vec()));
-        } else if !edited_deformed {
+        } else if !edited_by_pixels {
             for line in &other_lines {
                 pieces.extend(edited_lines.iter().fold(vec![line.to_vec()], |kept, cut| kept.iter().flat_map(|piece| minus(piece, cut)).collect()));
             }
