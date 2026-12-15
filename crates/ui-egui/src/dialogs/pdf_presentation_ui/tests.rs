@@ -44,8 +44,7 @@ fn fields<'a>(h: &'a Harness<'_, Box<PhotocraftApp>>, id: DialogId) -> &'a Dialo
 /// Puts `files` in the Files row and lets the dialog redraw.
 fn source(h: &mut Harness<'_, Box<PhotocraftApp>>, id: DialogId, files: &[String]) {
     let ctx = h.ctx.clone();
-    let value = json!({"files": files, "folder": "", "useFolder": false});
-    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "files", value).unwrap();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "files", json!(files)).unwrap();
     h.run_steps(3);
 }
 
@@ -127,4 +126,50 @@ fn without_the_dialog_a_drop_is_not_taken() {
     x.path = Some("/tmp/x.png".into());
     let drop = vec![x];
     assert!(!feed_dropped(h.state_mut(), &ctx, &drop));
+}
+
+/// Add Open Files adds every open document as a document row — saved or not, since the merge
+/// flattens the live state rather than reading a file back.
+#[test]
+fn add_open_files_lists_unsaved_documents_as_document_rows() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 8, "height": 6, "name": "unsaved-work"})).unwrap();
+    // An edit the disk has never seen: the document is dirty and has no path at all.
+    session.execute("layer.new.layer", json!({})).unwrap();
+    let files: Arc<dyn craft::host::Files> = Arc::new(ScriptedFiles::answering(vec![]));
+    let mut app = PhotocraftApp::new(session, crate::Services { files: Some(files), ..Default::default() });
+    let id = open(&mut app);
+    let ctx = app.ctx().clone();
+    footer(&mut app, &ctx, id, ADD_OPEN);
+    let rows = entries(fields_of(&app, id));
+    assert_eq!(rows.len(), 1, "the one open document joins the list");
+    let Source::Document(_, name) = &rows[0] else { panic!("a document row, not a path: {:?}", rows[0]) };
+    assert!(name.contains("unsaved-work"), "the row names the document, got {name}");
+    // And the command input for it is the document reference the engine flattens live.
+    let input = inputs(fields_of(&app, id)).expect("a row makes an input");
+    let array = input.as_array().expect("an array");
+    assert!(array.iter().any(|v| v.get("document").and_then(Value::as_u64).is_some()), "the input carries a document reference, got {array:?}");
+}
+
+fn fields_of(app: &PhotocraftApp, id: DialogId) -> &DialogFields {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the dialog is open").fields()
+}
+
+/// The input array keeps paths and document rows in row order: a document between two files
+/// merges between them.
+#[test]
+fn the_input_mixes_paths_and_documents_in_row_order() {
+    let mut h = harness();
+    let id = open(h.state_mut());
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let value = json!(["/tmp/one.png", {"document": 7, "name": "seven"}, "/tmp/two.png"]);
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "files", value).unwrap();
+    h.run_steps(3);
+    let input = inputs(fields(&h, id)).expect("rows make an input");
+    let array = input.as_array().expect("an array");
+    assert_eq!(array.len(), 3, "every row is an input");
+    assert_eq!(array[0], json!("/tmp/one.png"), "a path row stays a path string");
+    assert_eq!(array[1], json!({"document": 7}), "the document row is the bare reference: the display name is the dialog's own");
+    assert_eq!(array[2], json!("/tmp/two.png"), "row order is page order");
 }

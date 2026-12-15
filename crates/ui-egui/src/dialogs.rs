@@ -173,7 +173,7 @@ pub(crate) mod params {
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
         ParamFamily { footer: Some(super::hdr_sources_dialog::footer), ..ParamFamily::new(super::hdr_sources_dialog::owns, super::hdr_sources_dialog::run) },
         ParamFamily::new(super::hdr_manual_ev::owns, super::hdr_manual_ev::run),
-        ParamFamily::new(|key| key == pdf_presentation_ui::COMMAND, pdf_presentation_ui::run),
+        ParamFamily { footer: Some(pdf_presentation_ui::footer), ..ParamFamily::new(|key| key == pdf_presentation_ui::COMMAND, pdf_presentation_ui::run) },
         ParamFamily {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
             ..ParamFamily::new(crate::canvas_tool_menu::pen_dialogs::owns, crate::canvas_tool_menu::pen_dialogs::run)
