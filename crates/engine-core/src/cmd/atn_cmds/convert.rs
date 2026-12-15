@@ -75,6 +75,25 @@ fn portable_native(id: &str) -> bool {
             || matches!(id, super::STOP_MESSAGE | PHOTOSHOP_STEP | "actions.conditional"))
 }
 
+/// The command IDs a portable ATN library may preserve, given the step's parameters: the ones
+/// [`portable_native`] allows and a recorded script file run through Browse…, which `replayable`
+/// leaves out but the recorder stores as a step.
+fn portable_command(id: &str, params: Option<&Value>) -> bool {
+    portable_native(id) || params.is_some_and(|params| crate::actions_cmds::browse_file_step(id, params).is_some())
+}
+
+/// Deepest nesting of a PhotoCraft command event's parameters. The library file adds levels of
+/// its own around a step and cannot be read back past a fixed depth, so a file may not fill it.
+pub(super) const MAX_NATIVE_PARAMS_DEPTH: usize = 32;
+
+fn within_depth(value: &Value, remaining: usize) -> bool {
+    match value {
+        Value::Array(items) => remaining > 0 && items.iter().all(|item| within_depth(item, remaining - 1)),
+        Value::Object(fields) => remaining > 0 && fields.values().all(|item| within_depth(item, remaining - 1)),
+        _ => true,
+    }
+}
+
 fn portable_step(step: &Value) -> Option<(&str, Option<&Value>)> {
     match step {
         Value::Array(parts) => Some((parts.first()?.as_str()?, parts.get(1))),
@@ -87,7 +106,7 @@ fn portable_step(step: &Value) -> Option<(&str, Option<&Value>)> {
 /// A portable Batch cannot smuggle a forbidden command into a nested Batch's parameters.
 fn portable_batch_step(step: &Value, depth: u8) -> bool {
     let Some((id, params)) = portable_step(step) else { return false };
-    if !portable_native(id) {
+    if !portable_command(id, params) {
         return false;
     }
     if id != "file.automate.batch" {
@@ -154,14 +173,18 @@ fn read_native(item: &AtnItem) -> std::result::Result<Option<(String, Value)>, S
         command.flatten().filter(|command| !command.is_empty() && !command.contains('\0')).ok_or_else(|| "invalid PhotoCraft command ID".to_string())?;
     let params_text = params_text.flatten().ok_or_else(|| "invalid PhotoCraft command parameters text".to_string())?;
     let params: Value = serde_json::from_str(&params_text).map_err(|_| "invalid PhotoCraft command parameters JSON".to_string())?;
-    if !params.is_object() || !portable_native(&command) || !portable_native_contents(&command, &params) {
+    if !params.is_object()
+        || !within_depth(&params, MAX_NATIVE_PARAMS_DEPTH)
+        || !portable_command(&command, Some(&params))
+        || !portable_native_contents(&command, &params)
+    {
         return Err("PhotoCraft command event is not permitted in a portable Actions file".into());
     }
     Ok(Some((command, params)))
 }
 
 fn native_item(id: &str, params: &Value) -> Option<AtnItem> {
-    if id.is_empty() || id.contains('\0') || !params.is_object() {
+    if id.is_empty() || id.contains('\0') || !params.is_object() || !within_depth(params, MAX_NATIVE_PARAMS_DEPTH) {
         return None;
     }
     let params = serde_json::to_string(params).ok()?;
@@ -625,8 +648,10 @@ pub fn export(
                             a.name
                         ));
                     }
-                    if !portable_native(id) {
-                        return Err(format!("native action command `{id}` is not permitted in a portable Actions file"));
+                    if !portable_command(id, Some(params)) {
+                        return Err(format!(
+                            "native action command `{id}` is not permitted in a portable Actions file; pass \"skipUnsupported\": true to leave it out"
+                        ));
                     }
                     vec![native_item(id, params).ok_or_else(|| format!("step {} of `{}` cannot be stored as a PhotoCraft library event", i + 1, a.name))?]
                 }

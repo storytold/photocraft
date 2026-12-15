@@ -133,6 +133,80 @@ fn malformed_photocraft_event_stays_a_verbatim_photoshop_step() {
     assert_eq!(step.params["descriptor"], b64(&descriptor.to_bytes()));
 }
 
+fn nested_params(levels: usize) -> Value {
+    let mut value = json!({});
+    for _ in 1..levels {
+        value = json!({"n": value});
+    }
+    value
+}
+
+fn library_event_file(params: &Value) -> Vec<u8> {
+    let descriptor = desc("null").with("command", text("future.command")).with("params", text(&serde_json::to_string(params).unwrap()));
+    let file = AtnFile {
+        name: UnicodeString::new_nul("S"),
+        actions: vec![AtnAction {
+            name: UnicodeString::new_nul("Deep"),
+            items: vec![item("photocraftCommand", "PhotoCraft Command", Some(descriptor))],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    atn::write(&file).unwrap()
+}
+
+#[test]
+fn deeply_nested_library_event_parameters_stay_a_kept_step_and_the_library_stays_readable() {
+    let at_limit = nested_params(super::convert::MAX_NATIVE_PARAMS_DEPTH);
+    let imported = import(&library_event_file(&at_limit)).unwrap();
+    assert_eq!(imported.actions[0].steps[0].command, "future.command");
+    assert!(imported.unsupported.is_empty());
+
+    for levels in [super::convert::MAX_NATIVE_PARAMS_DEPTH + 1, 122, 123, 127] {
+        let imported = import(&library_event_file(&nested_params(levels))).unwrap();
+        assert_eq!(imported.actions[0].steps[0].command, PHOTOSHOP_STEP, "{levels} levels");
+        assert_eq!(imported.unsupported.len(), 1, "{levels} levels");
+    }
+
+    let too_deep = Action::new("A", vec![ActionStep::new("future.command", nested_params(super::convert::MAX_NATIVE_PARAMS_DEPTH + 1))]);
+    assert!(export("S", &[&too_deep], &[], false).is_err());
+    let at_limit = Action::new("A", vec![ActionStep::new("future.command", nested_params(super::convert::MAX_NATIVE_PARAMS_DEPTH))]);
+    assert!(export("S", &[&at_limit], &[], false).is_ok());
+
+    use crate::preset_store::PresetStoreExt;
+    let store = crate::preset_store::MemBackend::default();
+    let mut s = crate::session();
+    s.attach_preset_store(crate::preset_store::open(Box::new(store.clone())));
+    s.actions_mut().list.push(Action::new("Before", vec![ActionStep::new("select.inverse", json!({}))])).unwrap();
+    s.execute("actions.load", json!({"data": b64(&library_event_file(&nested_params(123)))})).unwrap();
+    s.sync_preset_store();
+    let mut reopened = crate::session();
+    reopened.attach_preset_store(crate::preset_store::open(Box::new(store)));
+    assert!(!reopened.preset_store().unwrap().actions_load_failed());
+    let names: Vec<&str> = reopened.actions().list.actions().iter().map(|a| a.name.as_str()).collect();
+    assert!(names.contains(&"Before") && names.contains(&"Deep"), "{names:?}");
+}
+
+#[test]
+fn a_recorded_script_file_step_is_kept_in_strict_mode_and_nested_batches() {
+    let action = Action::new("A", vec![ActionStep::new("file.scripts.browse", json!({"path": "/scripts/tidy.pcs"}))]);
+    let (bytes, skipped) = export("S", &[&action], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    assert!(atn::parse(&bytes).unwrap().actions[0].items[0].event.is("photocraftCommand"));
+    let imported = import(&bytes).unwrap();
+    assert_eq!(imported.actions[0].steps[0].command, "file.scripts.browse");
+    assert_eq!(imported.actions[0].steps[0].params, json!({"path": "/scripts/tidy.pcs"}));
+
+    let batch = json!({"steps": [["file.scripts.browse", {"path": "/scripts/tidy.pcs"}]]});
+    assert!(super::convert::portable_native_contents("file.automate.batch", &batch));
+    let inline = json!({"steps": [["file.scripts.browse", {"script": "select.all {}"}]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &inline));
+
+    let inline = Action::new("A", vec![ActionStep::new("file.scripts.browse", json!({"script": "select.all {}"}))]);
+    let error = export("S", &[&inline], &[], false).unwrap_err();
+    assert!(error.contains("file.scripts.browse") && error.contains("skipUnsupported"), "{error}");
+}
+
 #[test]
 fn portable_library_events_reject_non_replayable_nested_batch_steps() {
     let batch = json!({"steps": [["file.open", {"path": "untrusted.psd"}]]});
