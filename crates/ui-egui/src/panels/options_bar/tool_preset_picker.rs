@@ -44,10 +44,6 @@ use crate::panels::preset_browser::{
 };
 use crate::panels::preset_panels::{current_tool_only, remember_current_tool_only, tool_presets};
 
-/// The rows the list keeps room for at the least, so a tool with fewer presets leaves empty room below its rows to
-/// click (#19788).
-const ROWS: u16 = 6;
-
 /// The picker's size until the user resizes it, and the least it may be resized to, in points: the reference
 /// application's measured default (#19786). A list whose least rows need more room makes it that much larger.
 // design: allow[literal-size/vec2](the tool preset picker's measured default and least size in points)
@@ -227,6 +223,8 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         let layer = std::cell::Cell::new(None);
         let (bounds, side, most) = room(ui.ctx(), opener.rect);
         let mut controls = Vec::new();
+        // The popover's layer as the overlay stack names it, read inside its body.
+        let popover_layer = std::cell::Cell::new(None);
         let shown = Popover::new(tl!("Tool Preset Picker").to_owned(), Bind::bound(&mut open))
             .opened_by(opener)
             .collection_body()
@@ -247,6 +245,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
             })
             .show(ui, |ui, body| {
                 layer.set(Some(ui.layer_id()));
+                popover_layer.set(craft::ui::runtime::overlay::drawing_parent(ui.ctx()));
                 let mut command = None;
                 let mut gear_ids = Vec::new();
                 // Current Tool Only stays at the bottom left; the list fills the room above it, with the gear and New
@@ -267,11 +266,6 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                             })
                             .footer_beside()
                             .show(ui, |ui, _| {
-                                if props.presets.is_empty() {
-                                    // The browser draws a notice instead of the list when nothing is listed, and the
-                                    // notice ignores `min_rows`: keep the six-row room below it to click.
-                                    ui.set_min_height(f32::from(ROWS) * ui.spacing().interact_size.y);
-                                }
                                 let presets = props.presets.as_slice();
                                 let mut browser = PresetBrowser::new(tl!("Tool Presets").to_owned(), Bind::bound(&mut state), &source)
                                     .view_lock(PresetView::List)
@@ -280,7 +274,6 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                     .host_version(version)
                                     // A right-click below the rows opens nothing (#19787).
                                     .row_menu_needs_row(true)
-                                    .min_rows(ROWS)
                                     .empty(if props.only { tl!("No Tool Presets Defined for Current Tool.") } else { tl!("No tool presets.") }.to_owned());
                                 if let Some(name) = &props.selected {
                                     browser = browser.selection(Bind::given(Selection::single(PresetKey::Item(name.clone()))));
@@ -332,7 +325,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                 (applied, deselect, command, row_menu)
             });
         ui.ctx().data_mut(|d| d.insert_temp(key, state));
-        kept.popover = Some(shown.output.response.id);
+        kept.popover = popover_layer.get();
         kept.controls = controls;
         if !keys.passed.is_empty() {
             ui.ctx().input_mut(|i| i.events.extend(keys.passed));
