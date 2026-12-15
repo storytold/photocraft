@@ -144,7 +144,7 @@ fn no_menu_bar_title_is_cut_while_the_access_keys_show() {
         let lang = crate::i18n::Lang::from_pref(language);
         for menu in crate::menus::TOP_MENUS {
             let shown = crate::i18n::tr(lang, menu);
-            let (_, cut) = painted(&h, &shown).unwrap_or_else(|| panic!("the title {shown:?} is painted whole ({language})"));
+            let (_, cut) = painted(&h, shown).unwrap_or_else(|| panic!("the title {shown:?} is painted whole ({language})"));
             assert!(!cut, "the menu title {shown:?} is whole ({language})");
         }
     }
