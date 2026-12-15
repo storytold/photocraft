@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use photocraft_doc::{Document, LayerContent, LayerId, ShapeLayer};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, ShapeLayer};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -40,8 +40,11 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
     let rows = doc.walk();
     let mut out = Vec::new();
     for (path, _, l) in rows.iter().rev() {
-        // The layer and every enclosing group must be visible.
-        if !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) {
+        // A hidden or clipped-away parent also hides all of its children.
+        if !(1..=path.len()).all(|n| {
+            let ancestor = &path[..n];
+            doc.layer_at(ancestor).is_some_and(|a| a.visible && (!a.clipped || clip_base_shows(doc, ancestor, x, y, off_canvas)))
+        }) {
             continue;
         }
         // An artboard clips its layers to the board (#1531): pixels past its edge aren't shown,
@@ -59,39 +62,61 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
         if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
             continue;
         }
-        let alpha = match &l.content {
-            // Fill layers cover the canvas (their mask limits them).
-            LayerContent::Fill(_) if off_canvas => 0.0,
-            LayerContent::Fill(_) => 1.0,
-            // A shape's rendered pixels stop at the canvas edge: off it, render its part there at the point in the
-            // document's format, its gradients laid out in the document's frame as the cache does and a feather
-            // blurred over its reach around the point.
-            LayerContent::Shape(sh) if off_canvas => off_canvas_part(sh).map_or(0.0, |sh| {
-                let r = Rect::from_xywh(x, y, 1, 1);
-                let reach = photocraft_vector::feather::grow(r, photocraft_vector::feather::feather_sigma(sh.feather));
-                let shape = photocraft_vector::CompiledShape::with_frames(&sh, photocraft_vector::DEFAULT_TOLERANCE, reach, doc.bounds());
-                let mut px = [[0.0f32; 4]; 1];
-                shape.render(doc.pixel_format(), r).read_rgba_into(r, &mut px);
-                px[0][3]
-            }),
-            // Reuse the compositor's tile-identity cache for text bounds: pointer movement must not rescan unchanged glyph pixels.
-            LayerContent::Text(t) if type_bounds && t.cache.as_ref().is_some_and(|c| photocraft_compose::bounds::content_bounds(c).contains(x, y)) => 1.0,
-            _ => match l.surface() {
-                Some(s) => {
-                    let mut px = [[0.0f32; 4]; 1];
-                    s.read_rgba_into(Rect::from_xywh(x, y, 1, 1), &mut px);
-                    px[0][3]
-                }
-                None => 0.0,
-            },
-        };
-        // As the compositor sees it: density applied, all ones when the mask is disabled.
-        let mask = l.mask.as_ref().map_or(1.0, |m| m.value(x, y));
-        if alpha * mask > 0.0 {
+        if coverage(doc, l, x, y, type_bounds, off_canvas) > 0.0 {
             out.push(l.id);
         }
     }
     out
+}
+
+/// How much of `l` shows at (x, y) as the compositor sees it: content alpha times the pixel mask
+/// and the vector mask.
+fn coverage(doc: &Document, l: &Layer, x: i32, y: i32, type_bounds: bool, off_canvas: bool) -> f32 {
+    let alpha = match &l.content {
+        // Fill layers cover the canvas (their mask limits them).
+        LayerContent::Fill(_) if off_canvas => 0.0,
+        LayerContent::Fill(_) => 1.0,
+        // A shape's rendered pixels stop at the canvas edge: off it, render its part there at the point in the
+        // document's format, its gradients laid out in the document's frame as the cache does and a feather
+        // blurred over its reach around the point.
+        LayerContent::Shape(sh) if off_canvas => off_canvas_part(sh).map_or(0.0, |sh| {
+            let r = Rect::from_xywh(x, y, 1, 1);
+            let reach = photocraft_vector::feather::grow(r, photocraft_vector::feather::feather_sigma(sh.feather));
+            let shape = photocraft_vector::CompiledShape::with_frames(&sh, photocraft_vector::DEFAULT_TOLERANCE, reach, doc.bounds());
+            let mut px = [[0.0f32; 4]; 1];
+            shape.render(doc.pixel_format(), r).read_rgba_into(r, &mut px);
+            px[0][3]
+        }),
+        // Reuse the compositor's tile-identity cache for text bounds: pointer movement must not rescan unchanged glyph pixels.
+        LayerContent::Text(t) if type_bounds && t.cache.as_ref().is_some_and(|c| photocraft_compose::bounds::content_bounds(c).contains(x, y)) => 1.0,
+        _ => match l.surface() {
+            Some(s) => {
+                let mut px = [[0.0f32; 4]; 1];
+                s.read_rgba_into(Rect::from_xywh(x, y, 1, 1), &mut px);
+                px[0][3]
+            }
+            None => 0.0,
+        },
+    };
+    // Density applied, all ones when the mask is disabled.
+    let pixel_mask = l.mask.as_ref().map_or(1.0, |m| m.value(x, y));
+    // The rasterized vector mask (density applied, all ones when disabled).
+    let vector_mask =
+        l.vector_mask.as_ref().map_or(1.0, |vm| photocraft_vector::vector_mask_values(vm, Rect::from_xywh(x, y, 1, 1)).first().copied().unwrap_or(1.0));
+    alpha * pixel_mask * vector_mask
+}
+
+/// Whether the clip base of the layer at `path` lets it show at (x, y). A clipped layer is drawn
+/// only where its base (the nearest unclipped layer below it in the same list) has pixels, and
+/// not at all when the base is hidden, so a click there must reach the layer below (#15263).
+/// Group and adjustment bases keep the plain visibility check.
+fn clip_base_shows(doc: &Document, path: &[usize], x: i32, y: i32, off_canvas: bool) -> bool {
+    let Some((&k, parent)) = path.split_last() else { return true };
+    let siblings = if parent.is_empty() { Some(&doc.layers[..]) } else { doc.layer_at(parent).and_then(Layer::children) };
+    let Some(siblings) = siblings else { return true };
+    // A clipped run at the bottom of its list has no base: the compositor draws it unclipped.
+    let Some(base) = siblings.get(..k).and_then(|below| below.iter().rev().find(|l| !l.clipped)) else { return true };
+    base.visible && (matches!(base.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) || coverage(doc, base, x, y, false, off_canvas) > 0.0)
 }
 
 /// The outermost group containing `id` (the layer itself when it isn't in a group). An artboard
@@ -428,6 +453,81 @@ mod tests {
         }
         s.execute("select.deselect", json!({})).unwrap();
         (s, ids[0], ids[1])
+    }
+
+    #[test]
+    fn a_clipped_layer_is_hit_only_where_its_base_shows_it() {
+        // #15263: a large layer clipped to A's small square was picked over B, where the
+        // clipping mask cuts it away and B is what shows.
+        let (mut s, a, b) = two_squares();
+        s.execute("layer.arrange.bringToFront", json!({"layer": a.0})).unwrap();
+        s.execute("layer.select", json!({"layer": a.0})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Clipped"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        let c = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.setProps", json!({"layer": c.0, "clipped": true})).unwrap();
+        let pick = |s: &mut Session, x: i32, y: i32| s.execute("layer.pickAt", json!({"x": x, "y": y, "select": false})).unwrap()["layer"].clone();
+        let bg = s.active().unwrap().doc.layers[0].id;
+        assert_eq!(pick(&mut s, 5, 5), c.0, "the clipped layer shows over its base");
+        assert_eq!(pick(&mut s, 25, 25), b.0, "B shows where the base is empty");
+        assert_eq!(pick(&mut s, 35, 5), bg.0);
+        let list = s.execute("layer.pickAt", json!({"x": 25, "y": 25, "list": true})).unwrap();
+        assert_eq!(list["layers"].as_array().unwrap().len(), 2, "B and the Background only");
+        assert_eq!(move_auto_select_target(&s.active().unwrap().doc, 25, 25, false), Some(b));
+        // A hidden base hides the whole clipping group.
+        s.execute("layer.setProps", json!({"layer": a.0, "visible": false})).unwrap();
+        assert_eq!(pick(&mut s, 5, 5), bg.0);
+    }
+
+    #[test]
+    fn a_clipped_layer_is_not_hit_where_its_base_vector_mask_hides_it() {
+        let (mut s, a, b) = two_squares();
+        s.execute("layer.arrange.bringToFront", json!({"layer": a.0})).unwrap();
+        s.execute("layer.select", json!({"layer": a.0})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Clipped"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        let c = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.setProps", json!({"layer": c.0, "clipped": true})).unwrap();
+        // A's vector mask keeps only its left half (x 0..5).
+        s.edit("vector mask on the base", |doc, _| {
+            doc.layer_mut(a).unwrap().vector_mask = Some(photocraft_doc::VectorMask::new(photocraft_vector::shapes::rect(0.0, 0.0, 5.0, 10.0)));
+            Ok(())
+        })
+        .unwrap();
+        let pick = |s: &mut Session, x: i32, y: i32| s.execute("layer.pickAt", json!({"x": x, "y": y, "select": false})).unwrap()["layer"].clone();
+        let bg = s.active().unwrap().doc.layers[0].id;
+        assert_eq!(pick(&mut s, 2, 5), c.0, "the clipped layer shows where the vector mask lets the base through");
+        assert_eq!(pick(&mut s, 7, 5), bg.0, "the base and the clipped layer are both hidden there");
+        assert_eq!(pick(&mut s, 25, 25), b.0);
+        assert_eq!(pick(&mut s, 35, 5), bg.0);
+    }
+
+    #[test]
+    fn a_child_in_a_clipped_group_is_hit_only_where_the_group_shows() {
+        let (mut s, base, child) = two_squares();
+        s.execute("layer.select", json!({"layer": child.0})).unwrap();
+        let group = s.execute("layer.new.groupFromLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("layer.setProps", json!({"layer": group, "clipped": true})).unwrap();
+
+        let doc = &s.active().unwrap().doc;
+        assert!(!layers_at(doc, 25, 25).contains(&child));
+        assert_ne!(move_auto_select_target(doc, 25, 25, false), Some(child));
+
+        s.edit("fill the base", |doc, _| {
+            doc.layer_mut(base).unwrap().surface_mut().unwrap().fill_rect(Rect::new(20, 20, 30, 30), &[1.0; 4]);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(move_auto_select_target(&s.active().unwrap().doc, 25, 25, false), Some(child));
+
+        s.execute("layer.setProps", json!({"layer": base.0, "visible": false})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert!(!layers_at(doc, 25, 25).contains(&child));
+        assert_ne!(move_auto_select_target(doc, 25, 25, false), Some(child));
     }
 
     #[test]
