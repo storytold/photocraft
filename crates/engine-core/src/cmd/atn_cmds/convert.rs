@@ -65,10 +65,12 @@ fn strict_text(text: &UnicodeString) -> Option<String> {
 
 /// The command IDs a portable ATN library may preserve without making a new executable surface.
 fn portable_native(id: &str) -> bool {
-    // `file.open` is a shell job, not an engine command. Exclude it before the unknown-future-ID
-    // allowance so nested batch payloads cannot smuggle a shell-only open through as opaque data.
+    // Shell commands (`file.open`, `file.exit`, ...) are not in the engine registry. Exclude them
+    // before the unknown-future-ID allowance, so nested batch payloads cannot smuggle a shell-only
+    // command through as opaque data; only the ones `replayable` allows (save and view) stay.
+    let shell_only = id == crate::jobs::OPEN_JOB || crate::shell_commands::SHELL_COMMANDS.iter().any(|row| row.0 == id);
     id != crate::jobs::OPEN_JOB
-        && (crate::commands::find(id).is_none()
+        && ((crate::commands::find(id).is_none() && !shell_only)
             || crate::actions_cmds::replayable(id)
             || matches!(id, super::STOP_MESSAGE | PHOTOSHOP_STEP | "actions.conditional"))
 }
