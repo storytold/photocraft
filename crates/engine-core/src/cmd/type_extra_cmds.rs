@@ -1014,6 +1014,24 @@ pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
     out
 }
 
+/// The runs of `t` whose font the font database cannot supply, as `(start, end)` character offsets (the unit
+/// `type.edit`'s `runs` take), in text order.
+pub fn missing_font_ranges(t: &TextLayer) -> Vec<(usize, usize)> {
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    // A run's `len` counts bytes: its character offset follows from the characters of the runs before it.
+    let (mut byte, mut chars) = (0usize, 0usize);
+    for r in t.char_runs() {
+        let count = t.text.get(byte..byte + r.len).map_or(0, |run| run.chars().count());
+        if count > 0 && style_font_missing(&mut engine.fonts, &r.style) {
+            out.push((chars, chars + count));
+        }
+        byte += r.len;
+        chars += count;
+    }
+    out
+}
+
 /// The type layers of `doc`, inside groups too, that use a font family the font database cannot
 /// supply; `None` while the installed-font scan still runs. Unlike [`missing_fonts`] it never waits
 /// for that scan, so the UI can ask on its own thread (#18326).
