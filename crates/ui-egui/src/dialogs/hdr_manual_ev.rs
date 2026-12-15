@@ -173,7 +173,7 @@ fn keep_current(fields: &mut DialogFields, count: usize) {
 }
 
 /// Shows position `to`: keeps the values of the image left, marks `to` seen and shows its own values when it was
-/// set before (otherwise the fields keep what they hold).
+/// set before, its left-out values as their defaults (otherwise the fields keep what they hold).
 pub fn go(fields: &mut DialogFields, to: usize, count: usize) {
     if to >= count {
         return;
@@ -189,8 +189,15 @@ pub fn go(fields: &mut DialogFields, to: usize, count: usize) {
     }
     fields.set(SEEN, FieldValue::Json(Value::Array(seen)));
     if let Some(values) = json_list(fields, SET).get(to).filter(|v| !v.is_null()).cloned() {
-        load_values(fields, &values);
+        load_entry(fields, &values);
     }
+}
+
+/// Shows a stored entry: the values it leaves out are their defaults, as OK reads the entry on its own
+/// ([`evs_by_position`]), not what the fields held before.
+fn load_entry(fields: &mut DialogFields, values: &Value) {
+    load_values(fields, &json!({BY: CAMERA, TIME: DEFAULT_TIME, F_STOP: DEFAULT_F_STOP, ISO: DEFAULT_ISO, EV: 0.0}));
+    load_values(fields, values);
 }
 
 /// The EVs of the run in brightest-first position order, `None` while one does not parse or an image was never set.
@@ -293,9 +300,7 @@ fn set_image(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), S
             let shown = (key == SET).then(|| list.get(at(fields)).filter(|v| !v.is_null()).cloned()).flatten();
             fields.set(key, FieldValue::Json(Value::Array(list)));
             if let Some(values) = shown {
-                // An entry's missing values are the defaults, as OK reads it, not what the fields held.
-                load_values(fields, &json!({BY: CAMERA, TIME: DEFAULT_TIME, F_STOP: DEFAULT_F_STOP, ISO: DEFAULT_ISO, EV: 0.0}));
-                load_values(fields, &values);
+                load_entry(fields, &values);
             }
             Ok(())
         }

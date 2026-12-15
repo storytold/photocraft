@@ -414,3 +414,20 @@ fn a_set_entry_without_some_values_shows_their_defaults() {
     let evs = evs_by_position(&fields, 2).unwrap();
     assert_eq!(evs.first(), evs.get(1), "the shown image and the other read the same entry the same way");
 }
+
+/// CodeRabbit on #22989: stepping to an image whose stored entry leaves out some values shows their defaults, as OK
+/// reads that entry, not what the image left showed.
+#[test]
+fn stepping_to_an_entry_without_some_values_shows_their_defaults() {
+    let mut fields = DialogFields::new();
+    fields.set(AT, FieldValue::Int(0));
+    fields.set(SEEN, FieldValue::Json(json!([true, false])));
+    fields.set(SET, FieldValue::Json(json!([Value::Null, Value::Null])));
+    let list = json!([{BY: CAMERA, TIME: "1/60", F_STOP: "8.0", ISO: "100"}, {BY: CAMERA, TIME: "1/60"}]);
+    set_image(&mut fields, SET, list).unwrap();
+    assert_eq!(fields.text(F_STOP), Some("8.0"), "image 1's entry is shown");
+    let before = evs_by_position(&fields, 2).unwrap();
+    go(&mut fields, 1, 2);
+    assert_eq!((fields.text(TIME), fields.text(F_STOP), fields.text(ISO)), (Some("1/60"), Some(DEFAULT_F_STOP), Some(DEFAULT_ISO)));
+    assert_eq!(evs_by_position(&fields, 2), Some(before), "the step does not change what OK merges");
+}
