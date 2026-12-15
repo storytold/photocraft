@@ -169,8 +169,9 @@ fn point_controls(app: &PhotocraftApp, layer: &photocraft_doc::Layer) -> Option<
     let Some(bounds) = photocraft_engine::transform_cmds::try_point_type_frame(&st.doc, layer, protection) else {
         // The font scan ends on its own thread and wakes nobody; poll it as the Layers panel does rather
         // than redrawing at full rate. A busy render is short, so retry on the next frame.
-        let wait = if photocraft_text::try_shared().is_none() { 500 } else { 16 };
-        app.ctx().request_repaint_after(std::time::Duration::from_millis(wait));
+        // The framework call records the wake the memoized canvas view needs to run again.
+        let wait = if photocraft_text::try_shared().is_none() { 0.5 } else { 0.016 };
+        craft::ui::runtime::frame::request_repaint_after(app.ctx(), wait);
         return None;
     };
     app.point_box_memo.set(Some(PointBoxMemo { key, bounds }));
