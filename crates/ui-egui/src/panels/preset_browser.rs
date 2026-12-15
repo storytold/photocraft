@@ -1398,9 +1398,10 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         }
         PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => {
             // A subgroup preset's key starts with its folder's qualified path: a rename rewrites that prefix
-            // (a top group's presets key by bare name, so they are not affected).
+            // (a top group's presets key by bare name, so they are not affected). The selection holds item keys
+            // only, so a preset whose bare name equals the renamed group is not inside it (#23542 review).
             if let Some(selected) = ui.selected.get(panel.id).cloned()
-                && (selected == group.as_str() || selected.starts_with(&format!("{group}{SUBGROUP_SEP}")))
+                && selected.starts_with(&format!("{group}{SUBGROUP_SEP}"))
             {
                 let renamed_group = match group.rfind(SUBGROUP_SEP) {
                     Some(at) => format!("{}{SUBGROUP_SEP}{}", &group[..at], text),

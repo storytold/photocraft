@@ -121,6 +121,13 @@ fn after_a_subgroup_rename_the_selection_follows() {
     app2.ui.presets_ui.selected.insert(panel.id.into(), "Spectrum".into());
     after(&mut app2, &ctx, panel, &PresetEvent::rename(group(&subgroup), "Shiny Metals"), &json!({}), &[]);
     assert_eq!(app2.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("Spectrum"));
+
+    // A selected preset whose bare name equals the renamed top-level group's name is not inside it: its
+    // selection must stay on the preset, not follow the group to the new name (#23542 review).
+    let mut app3 = app();
+    app3.ui.presets_ui.selected.insert(panel.id.into(), "Metals".into());
+    after(&mut app3, &ctx, panel, &PresetEvent::rename(group("Metals"), "Shiny Metals"), &json!({}), &[]);
+    assert_eq!(app3.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("Metals"));
 }
 
 fn app() -> Box<PhotocraftApp> {
