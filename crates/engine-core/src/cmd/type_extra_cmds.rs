@@ -910,7 +910,7 @@ fn set_numerals(s: &mut Session, p: &Value, style: NumeralsStyle) -> Result<Valu
 
 /// The type layer and character a toggle's default direction reads: the active layer among the
 /// targets (else the first one) at the range start on a single layer, else at the first character.
-fn representative_start(s: &Session, p: &Value) -> Result<(Option<&TextLayer>, usize)> {
+fn representative_start<'s>(s: &'s Session, p: &Value) -> Result<(Option<&'s TextLayer>, usize)> {
     let ids = format_targets(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let representative = st.active_layer.filter(|id| ids.contains(id)).or_else(|| ids.first().copied());
