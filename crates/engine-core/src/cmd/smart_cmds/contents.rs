@@ -1,6 +1,6 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
-use super::rendering::{refresh, refresh_link_or_fail, refresh_modified, refresh_or_fail, source_box, unapplied_filters};
+use super::rendering::{refresh_link_or_fail, refresh_modified, refresh_or_fail, source_box, unapplied_filters};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
     Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
