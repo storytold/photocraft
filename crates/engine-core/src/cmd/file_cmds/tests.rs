@@ -3140,26 +3140,16 @@ fn batch_save_points_answer_to_the_authorization_gate() {
 fn batch_recorded_pdf_save_as_writes_valid_pdf_and_keeps_explicit_format_override() {
     let dir = tmp("batch-recorded-pdf-save-as");
     let input = join(&dir, "in");
-    let manual = join(&dir, "manual");
     std::fs::create_dir_all(&input).unwrap();
-    std::fs::create_dir_all(&manual).unwrap();
     let source = join(&input, "source.psd");
-    let recorded = join(&manual, "recorded.pdf");
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
     s.execute("channel.newSpot", json!({"name": "Underbase", "color": "#ffffff"})).unwrap();
-    s.execute("file.saveAs", json!({"path": source})).unwrap();
+    s.execute("file.saveACopy", json!({"path": source})).unwrap();
     s.actions_mut()
         .list
-        .push(crate::actions_cmds::Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": recorded, "pdfSpotPlates": false}))]))
+        .push(crate::actions_cmds::Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
         .unwrap();
-
-    // Manual playback executes the recorded path and PDF settings.
-    s.execute("actions.play", json!({"action": "Export PDF"})).unwrap();
-    let manual_bytes = std::fs::read(&recorded).unwrap();
-    assert!(manual_bytes.starts_with(b"%PDF-"));
-    let manual_doc = photocraft_io::import("recorded.pdf", &manual_bytes).unwrap().document;
-    assert_eq!((manual_doc.size.width, manual_doc.size.height), (8, 6));
 
     // This is the parameter set submitted by a fresh Batch form with its untouched Action-derived PDF default.
     let output = join(&dir, "batch-pdf");

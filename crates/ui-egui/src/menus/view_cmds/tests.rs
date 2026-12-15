@@ -524,16 +524,26 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     std::fs::create_dir(&source).unwrap();
     app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
     app.run("channel.newSpot", json!({"name": "Underbase", "color": "#ffffff"})).unwrap();
-    app.run("file.saveAs", json!({"path": source.join("source.psd").to_string_lossy()})).unwrap();
+    app.run("file.saveACopy", json!({"path": source.join("source.psd").to_string_lossy()})).unwrap();
+    let manual_pdf = dir.path().join("manual.pdf");
     app.session
         .actions_mut()
         .list
-        .push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
+        .push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": manual_pdf.to_string_lossy(), "pdfSpotPlates": false}))]))
         .unwrap();
     app.session.actions_mut().list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
 
     let first_output = dir.path().join("pdf-output");
+    // Shell Action playback dispatches a recorded Save As through the UI save path.
+    let manual = app.run("actions.play", json!({"action": "Export PDF"})).unwrap();
+    assert!(manual.get("failed").is_none(), "{manual}");
+    let manual_bytes = std::fs::read(&manual_pdf).unwrap();
+    assert!(manual_bytes.starts_with(b"%PDF-"));
+    assert!(!manual_bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "manual playback keeps recorded PDF options");
+    let manual_doc = photocraft_io::import("manual.pdf", &manual_bytes).unwrap().document;
+    assert_eq!((manual_doc.size.width, manual_doc.size.height), (8, 6));
+
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "pdf", "the only Save As is an explicit PDF destination");
     set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
