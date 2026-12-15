@@ -1453,6 +1453,22 @@ fn photoshop_era_mismatch_that_cannot_be_written_back_keeps_the_numbered_objects
     assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Metrics), "{:?}", reopened_kerning(&t, &out));
 }
 
+/// CodeRabbit on #23727: an older entry whose runs stop short of the text reopens the rest as
+/// EngineData says (Metrics), so an Optical layer it doesn't cover to the end keeps the numbered
+/// object; one whose runs cover the whole text still comes back byte for byte.
+#[test]
+fn photoshop_era_runs_short_of_the_text_keep_optical_in_a_numbered_object() {
+    use photocraft_doc::text::Kerning;
+    let t = styled("AVA", CharStyle { kerning: Kerning::Optical, ..Default::default() });
+    let short = photoshop_era_txt2_with_runs("AVA", &[(1, Some(vec![("AutoKern", 2)]))]);
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&short));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "the numbered object carries the mode:\n{}", String::from_utf8_lossy(&out));
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Optical), "{:?}", reopened_kerning(&t, &out));
+    // "AVA\r" is four UTF-16 units: runs covering all of them say everything.
+    let full = photoshop_era_txt2_with_runs("AVA", &[(1, Some(vec![("AutoKern", 2)])), (3, Some(vec![("AutoKern", 2)]))]);
+    assert!(crate::psd::build_txt2(&[(0, &t)], Some(&full)) == full, "a fully covered entry is written back unchanged");
+}
+
 /// When both lists hold the layer's text, the block is written back byte for byte — #2374 holds
 /// for the older objects too: re-encoding them would only risk Photoshop refusing the file.
 #[test]
