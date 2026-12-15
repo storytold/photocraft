@@ -1,12 +1,14 @@
 use photocraft_paint::StrokeRenderer;
 
 use super::clone::{apply_clone_coverage, blend_param, clamp_samples, clone_mapping, clone_result, clone_sample};
+use photocraft_doc::ColorIndices;
+
 use super::periodic;
 use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_layers};
 use super::{
     BlendMode, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface, Value,
     apply_coverage, bad, coverage, damage_json, flag, history_eraser_takes_time, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage,
-    run_stroke, string,
+    run_stroke, run_stroke_then, string,
 };
 
 /// Grow a stroke's coverage map by `m` pixels of zero coverage (a Dirichlet boundary for the solve).
@@ -188,12 +190,100 @@ pub fn history_brush_refusal(s: &Session, p: &Value) -> Option<String> {
 /// or bit depth (Image › Mode › Indexed Color flattens into a new layer), wasn't measured and is
 /// refused as before.
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
-    history_source_indexed(s, id, p, cmd, None).map(|(surface, _)| surface)
+    history_source_indexed(s, id, p, cmd, None).map(|source| source.surface)
 }
 
-/// [`history_source`], and whether an Indexed source was repainted with an index past the end of
-/// the current colour table (#17840).
-fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str, within: Option<Rect>) -> Result<(Surface, bool)> {
+/// What a History Brush stroke paints from.
+struct HistorySource {
+    surface: Surface,
+    /// An Indexed source was repainted with an index past the end of the current colour table (#17840).
+    past_end: bool,
+    /// The palette index of each pixel of such a repainted source (#22247).
+    indices: Option<Surface>,
+}
+
+impl HistorySource {
+    fn plain(surface: Surface) -> Self {
+        HistorySource { surface, past_end: false, indices: None }
+    }
+}
+
+/// Record the palette indices of an Indexed layer after a History Brush stroke from a repainted
+/// source (#22247). A pixel the stroke set to the source's colour takes the source's index; any
+/// other keeps its index while that was known, else takes the current table's nearest entry, as
+/// Color Table itself would. `coverage`: the stroke's coverage, its opacity and the least
+/// coverage times opacity that paints a pixel, which says a pixel was painted even when its colour
+/// did not change.
+fn record_painted_indices(
+    pre: &Document,
+    doc: &mut Document,
+    id: LayerId,
+    source: &Surface,
+    source_indices: &Surface,
+    coverage: Option<(Rect, Vec<f32>, f32, f32)>,
+    damage: Rect,
+) {
+    let (Some(before), Some(after), Some(table)) = (pre.layer(id).and_then(|l| l.surface()), doc.layer(id).and_then(|l| l.surface()), &doc.color_table) else {
+        return;
+    };
+    let fmt = after.format();
+    let n = fmt.channels();
+    let r = after.content_bounds();
+    if r.is_empty() || n < 3 || before.format() != fmt || source.format() != fmt {
+        return;
+    }
+    let known = pre.color_indices.as_ref().and_then(|c| c.known(id, before, r));
+    let (old, new, from) = (before.read_region(r), after.read_region(r), source.read_region(r));
+    let from_indices = source_indices.to_interleaved(r);
+    let selected = pre.selection.as_ref().map(|s| {
+        let mut row = vec![0.0f32; r.width() as usize];
+        let mut all = Vec::new();
+        for y in r.y0..r.y1 {
+            s.sample_row_strided(y, r.x0, 1, 0, &mut row);
+            all.extend_from_slice(&row);
+        }
+        all
+    });
+    let rgb8 = |q: &[f32]| {
+        let c = photocraft_raster::to_rgba(&fmt, q);
+        [c[0], c[1], c[2]].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+    };
+    let width = r.width() as usize;
+    let mut cache = std::collections::HashMap::<[u8; 3], u8>::new();
+    let indices: Vec<u8> = old
+        .chunks_exact(n)
+        .zip(new.chunks_exact(n))
+        .zip(from.chunks_exact(n))
+        .enumerate()
+        .map(|(i, ((old, new), from))| {
+            let (x, y) = (r.x0 + (i % width) as i32, r.y0 + (i / width) as i32);
+            let covered = coverage.as_ref().is_some_and(|(bounds, cov, opacity, least)| {
+                let inside = x >= bounds.x0 && x < bounds.x1 && y >= bounds.y0 && y < bounds.y1;
+                inside
+                    && cov
+                        .get((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize)
+                        .is_some_and(|c| c * opacity * selected.as_ref().and_then(|s| s.get(i)).copied().unwrap_or(1.0) >= *least)
+            });
+            let in_damage = x >= damage.x0 && x < damage.x1 && y >= damage.y0 && y < damage.y1;
+            let color = rgb8(new);
+            if in_damage
+                && (covered || old != new)
+                && color == rgb8(from)
+                && let Some(&k) = from_indices.get(i)
+            {
+                return k;
+            }
+            if old == new
+                && let Some(&k) = known.as_ref().and_then(|v| v.get(i))
+            {
+                return k;
+            }
+            *cache.entry(color).or_insert_with(|| u8::try_from(table.nearest(color.map(|v| f32::from(v) / 255.0))).unwrap_or(0))
+        })
+        .collect();
+    doc.color_indices = ColorIndices::new(id, after, r, &indices);
+}
+fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str, within: Option<Rect>) -> Result<HistorySource> {
     use crate::channel_cmds::{Target, target_of};
     use crate::history_source::{SourceRefusal, checked_source};
 
@@ -230,7 +320,7 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
         )
     };
     match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
-        Ok(surf) => Ok((surf.clone(), false)),
+        Ok(surf) => Ok(HistorySource::plain(surf.clone())),
         // Image › Mode › Indexed Color again replaces the layers with a new Background: the
         // Background is the same layer for the source, and its pixels keep their palette indices
         // in the current table (#17840). A Color Table edit keeps the layer, so it isn't here.
@@ -245,7 +335,8 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
                 && source_doc.color_table.is_some() =>
         {
             let (layer, to) = source_doc.background().zip(st.doc.color_table.as_ref()).ok_or_else(missing)?;
-            crate::history_source::indexed_with_current_table(&source_doc, layer, to, within).ok_or_else(missing)
+            let (surface, past_end, indices) = crate::history_source::indexed_with_current_table(&source_doc, layer, to, within).ok_or_else(missing)?;
+            Ok(HistorySource { surface, past_end, indices: Some(indices) })
         }
         Err(_)
             if cmd == "paint.historyBrush"
@@ -279,10 +370,10 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
                 if fmt.alpha {
                     pixel.push(c.alpha);
                 }
-                return Ok((Surface::with_default(fmt, &pixel), false));
+                return Ok(HistorySource::plain(Surface::with_default(fmt, &pixel)));
             }
             let only = only.surface().ok_or_else(missing)?;
-            Ok((if only.format() == fmt { only.clone() } else { only.convert(fmt) }, false))
+            Ok(HistorySource::plain(if only.format() == fmt { only.clone() } else { only.convert(fmt) }))
         }
         Err(_) if cmd == "paint.historyBrush" && !erase => {
             let message = match target {
@@ -436,10 +527,12 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
         .then(|| photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS).map(|(bounds, _)| bounds.inflate(2)))
         .flatten();
-    let (src_surface, past_end) = history_source_indexed(s, id, p, CMD, within)?;
+    let HistorySource { surface: src_surface, past_end, indices: source_indices } = history_source_indexed(s, id, p, CMD, within)?;
     refuse_history_brush_layer(s, id, p)?;
     let label = if erase { "History Eraser" } else { "History Brush" };
-    let dmg = run_stroke(s, label, id, p, |pre, surf, sel, lock| {
+    // What the painted pixels' indices are read from.
+    let repainted = source_indices.map(|indices| (src_surface.clone(), indices));
+    let paint_stroke = |pre: &Document, surf: &mut Surface, sel: Option<&Surface>, lock: bool| {
         if let Some(l) = live {
             *surf = l.surface;
             return Ok(l.bounds);
@@ -501,6 +594,16 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(photocraft_paint::retouch::restore_coverage_dissolve(surf, &mix, &paint, stroke.brush.seed))
         } else {
             Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
+        }
+    };
+    let dmg = run_stroke_then(s, label, id, p, paint_stroke, |pre, doc, damage| {
+        if let (Some(id), Some((source, indices))) = (id, &repainted) {
+            // A stroke paints where its coverage says, changed colour or not: from half for a
+            // Threshold stroke, anywhere above nothing for a blended or Dissolve one.
+            let least = if threshold { 0.5 } else { f32::MIN_POSITIVE };
+            let coverage = photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS)
+                .map(|(bounds, cov)| (bounds, cov, painted.brush.opacity, least));
+            record_painted_indices(pre, doc, id, source, indices, coverage, damage);
         }
     })?;
     let mut r = json!({ "damage": damage_json(dmg) });

@@ -1198,6 +1198,10 @@ pub struct PendingPsdPreflight {
     pub hard_limit: u64,
     pub available_ram: Option<u64>,
     pub confirm_damage: bool,
+    /// The file was asked for by File › Open as Smart Object (#12262): approving reruns that
+    /// command's job on the held source, so it still opens as a smart object, not as File › Open's
+    /// document.
+    pub smart_object: bool,
 }
 
 impl Session {
@@ -1539,6 +1543,7 @@ impl Session {
                         hard_limit,
                         available_ram,
                         confirm_damage,
+                        smart_object: false,
                     })?;
                     Ok(json!({
                         "pendingPreflight": id,
