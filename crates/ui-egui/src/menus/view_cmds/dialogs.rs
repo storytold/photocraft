@@ -1184,10 +1184,9 @@ const BATCH_FORMAT_EXPLICIT_MEMORY: SaveKey = SaveKey::new("photocraft.file.auto
 fn batch_action_pdf_save(action: &photocraft_engine::actions_cmds::Action) -> Option<&Value> {
     // A nested or conditional action can supply a second effective save point. The UI only
     // examines direct steps, so keep this inference conservative when composition is present.
-    if action
-        .enabled_steps()
-        .any(|(_, step)| matches!(step.command.as_str(), "actions.play" | "actions.conditional" | "file.automate.batch" | "file.automate.createDroplet"))
-    {
+    if action.enabled_steps().any(|(_, step)| {
+        matches!(step.command.as_str(), "actions.play" | "actions.conditional" | "file.automate.batch" | "file.automate.createDroplet" | "file.scripts.browse")
+    }) {
         return None;
     }
     let mut saves = action.enabled_steps().filter(|(_, step)| matches!(step.command.as_str(), "file.save" | "file.saveAs" | "file.saveACopy"));
@@ -1248,7 +1247,6 @@ fn batch_format_row(pdf_actions: HashMap<(String, String), Option<Value>>) -> Pa
         if let Some(value) = picked.value().cloned() {
             fields.set("format", FieldValue::Text(value));
             fields.set(BATCH_FORMAT_EXPLICIT, FieldValue::Bool(true));
-            set_saved_value(ui.ctx(), &BATCH_FORMAT_EXPLICIT_MEMORY, Some(true));
         }
         let response = picked.response().clone();
         if eligible && fields.text("format") == Some("pdf") {
