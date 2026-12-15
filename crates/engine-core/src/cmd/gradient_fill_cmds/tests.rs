@@ -19,6 +19,42 @@ fn layer_count(s: &Session) -> usize {
     s.active().unwrap().doc.layers.len()
 }
 
+#[test]
+fn gradient_set_rejects_the_stop_color_gesture() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0]})).unwrap();
+    let original = active_fill(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    let result = s.execute(SET, json!({"to": [40, 4], "gesture": "changeStopColor"}));
+    assert!(matches!(&result, Err(EngineError::BadParams { cmd, .. }) if cmd == SET), "{result:?}");
+    assert_eq!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    s.execute(SET, json!({"to": [40, 4], "gesture": "moveEndpoint"})).unwrap();
+    assert_ne!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
+fn gradient_stop_rejects_the_six_set_gestures() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0], "stops": [[0, "#000000"], [1, "#ffffff"]]})).unwrap();
+    let original = active_fill(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    for gesture in ["moveEndpoint", "moveGradient", "newColorStop", "moveColorStop", "deleteColorStop", "changeColorSpread"] {
+        let result = s.execute(STOP, json!({"action": "color", "index": 0, "color": "#ff0000", "gesture": gesture}));
+        assert!(matches!(&result, Err(EngineError::BadParams { cmd, .. }) if cmd == STOP), "{gesture}: {result:?}");
+        assert_eq!(active_fill(&s), original, "{gesture} changed the fill");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{gesture} added a History step");
+    }
+
+    s.execute(STOP, json!({"action": "color", "index": 0, "color": "#ff0000", "gesture": "changeStopColor"})).unwrap();
+    assert_ne!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
 const STYLES: [&str; 5] = ["linear", "radial", "angle", "reflected", "diamond"];
 
 #[test]
@@ -494,4 +530,34 @@ fn a_shape_burst_fill_is_reported_as_linear_and_can_be_edited() {
     assert_eq!(g["style"], "linear", "{g}");
     let style = g["style"].clone();
     s.execute(SET, json!({"style": style, "reverse": true})).expect("the reported style is accepted back");
+}
+
+#[test]
+fn new_gradient_fill_layer_defaults_to_foreground_to_transparent() {
+    // #8708: Photoshop's Layer > New Fill Layer > Gradient... starts from Foreground to
+    // Transparent: the foreground at both ends, its opacity 100% to 0%. A `to` colour keeps a
+    // two-colour gradient.
+    let mut s = session(8, "transparent");
+    s.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+    s.tools.background = [1.0, 1.0, 1.0, 1.0];
+    s.execute("layer.newFillLayer.gradient", json!({})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient") };
+    assert_eq!(stops[0].1, stops[1].1, "one colour at both ends");
+    assert_eq!(opacity_stops.first().map(|o| o.1), Some(1.0));
+    assert_eq!(opacity_stops.last().map(|o| o.1), Some(0.0));
+    s.execute("layer.newFillLayer.gradient", json!({"to": "#ff0000"})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient") };
+    assert_ne!(stops[0].1, stops[1].1);
+    assert!(opacity_stops.is_empty());
+}
+
+#[test]
+fn new_gradient_fill_layer_treats_null_extras_as_absent() {
+    // A recorded or generated call may spell "not set" as null; `stops: null` must not turn the
+    // default Foreground to Transparent into an error.
+    let mut s = session(8, "transparent");
+    s.execute("layer.newFillLayer.gradient", json!({"stops": null, "transparency": null, "midpoints": null})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient") };
+    assert_eq!(stops[0].1, stops[1].1, "one colour at both ends");
+    assert!(!opacity_stops.is_empty(), "it still fades out");
 }

@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 
+use craft::behavior::IconId;
 use craft::behavior::PointerButton;
 use craft::behavior::cursor::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::behavior::geometry::SelectionOperation;
@@ -75,7 +76,7 @@ impl RetouchTools {
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut RetouchTools, _host: CanvasHost) -> FamilyTool<'a> {
     let (tool, probe, bar, finder) = scope.with_app(|app| {
         let tool = app.ui.tool;
-        let bar = tool_feedback::selection_op(tool, app.ui.selection_mode, Mods::NONE, true);
+        let bar = tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true);
         // Indexed Color and Bitmap refuse Object Selection: the press must reach `finish_object_selection` for the
         // tool's alert (#12867), never deselect or move the outline.
         let refused = app.session.active().is_some_and(|st| photocraft_engine::smartselect_cmds::object_mode_refusal(st.doc.mode).is_some());
@@ -96,7 +97,7 @@ fn red_eye_click(app: &mut PhotocraftApp, at: [f64; 2]) {
             "x": at[0].floor(),
             "y": at[1].floor(),
             "pupilSize": o.red_eye_pupil_size.clamp(1.0, 100.0),
-            "darken": o.red_eye_darken.clamp(0.0, 100.0),
+            "darken": o.red_eye_darken.clamp(1.0, 100.0),
             "target": crate::canvas::strokes::paint_target(app),
         }),
     );
@@ -121,9 +122,16 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut RetouchTools, _response
         // deselect events do not arise here.
         let tool = app.ui.tool;
         // A click, or an outline of fewer than three points, reaches the app as the lasso's deselect: it selects no
-        // pixel, which the Content-Aware Move tool answers with its alert.
-        if matches!(event, SelectEvent::Deselect) && tool == Tool::ContentAwareMove {
-            retouch_ui::content_aware_move_no_pixels(app, &[]);
+        // pixel, which the Content-Aware Move tool answers with its alert. The Patch tool deselects, as the Lasso
+        // does (#21822).
+        if matches!(event, SelectEvent::Deselect) {
+            match tool {
+                Tool::ContentAwareMove => {
+                    retouch_ui::content_aware_move_no_pixels(app, &[]);
+                }
+                Tool::Patch => super::selection::deselect(app),
+                _ => {}
+            }
             continue;
         }
         let SelectEvent::Commit { shape, operation, .. } = event else { continue };
@@ -290,6 +298,19 @@ impl CanvasTool for RetouchTool<'_> {
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         if self.lassos() {
             self.state.borrow_mut().lasso.pass(&self.probe).paint(draw, cx);
+        } else if self.tool == Tool::ObjectSelection {
+            let state = self.state.borrow();
+            let Some(press) = state.press().filter(|press| press.tool == Tool::ObjectSelection) else { return };
+            let [x, y] = press.start;
+            let [last_x, last_y] = state.last_point();
+            let rect = craft::behavior::kurbo::Rect::from_points(Point::new(x, y), Point::new(last_x, last_y));
+            let minimum = retouch_ui::OBJECT_SELECTION_MIN_RECT_SIDE;
+            if rect.width() < minimum || rect.height() < minimum {
+                return;
+            }
+            let Some(space) = cx.space() else { return };
+            let points = [(rect.x0, rect.y0), (rect.x1, rect.y0), (rect.x1, rect.y1), (rect.x0, rect.y1)].map(|(x, y)| space.view.to_screen(Point::new(x, y)));
+            cx.marching_ants(&points, true);
         }
     }
 
@@ -308,12 +329,22 @@ impl CanvasTool for RetouchTool<'_> {
                 return state.drag.cursor(&self.probe, cx);
             }
         }
+        // Red Eye: a small crosshair with an eye to its lower right, hotspot on the cross, no
+        // pupil search circle (#12578). Precise Other Cursors and Caps Lock keep the crosshair.
+        if self.tool == Tool::RedEye {
+            if cx.precise() {
+                return Cursor::Painted(PaintedCursor::Crosshair);
+            }
+            return PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("eye")).into();
+        }
         let state = self.state.borrow();
         let press = state.press.as_ref().map(|p| (p.start, p.modifiers));
         let at = cx.pointer.as_ref().map(|pointer| doc_point(pointer, cx));
         if self.tool == Tool::ObjectSelection {
             // No + / − / × for ⇧, ⌥ or ⇧⌥ (#12865): only the options bar's own mode shows.
-            let bar = self.scope.with_app(|app| tool_feedback::selection_op(Tool::ObjectSelection, app.ui.selection_mode, Mods::NONE, true).badge());
+            let bar = self.scope.with_app(|app| {
+                tool_feedback::selection_op(Tool::ObjectSelection, app.ui.tool_options.selection_mode(Tool::ObjectSelection), Mods::NONE, true).badge()
+            });
             return crate::canvas::cursor_policy::object_selection_cursor(bar, cx.precise());
         }
         let (badge, own) = self.scope.with_app(|app| match self.tool {

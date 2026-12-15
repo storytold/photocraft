@@ -120,3 +120,19 @@ fn the_linked_button_and_ui_set_list_the_same_found_links() {
     assert_eq!(h.state().ui.layer_filter.smart, [SmartKind::Linked]);
     assert_eq!(listed_app(h.state()), ["Local"]);
 }
+
+/// The panel keeps its model across a filter change: a model built under the Kind filter still knows which linked
+/// files are missing, so switching to Smart Object > Missing lists the missing row right away, and Linked leaves it
+/// out.
+#[test]
+fn switching_from_kind_to_smart_object_missing_keeps_the_missing_rows() {
+    use craft::layers::ui::tree::LayerTree;
+    let fx = fixture();
+    let st = fx.app.session.active().unwrap();
+    let kind = filter(FilterBy::Kind, |_| {});
+    let tree = crate::panels::layers_tree::PhotoLayers::new(&fx.app, st, &kind, false, None);
+    let missing = filter(FilterBy::SmartObject, |f| f.smart = vec![SmartKind::Missing]);
+    let linked = filter(FilterBy::SmartObject, |f| f.smart = vec![SmartKind::Linked]);
+    assert!(tree.listed(&fx.missing_layer, &missing), "the missing row lists as missing after the switch");
+    assert!(!tree.listed(&fx.missing_layer, &linked), "the missing row is not listed as linked after the switch");
+}

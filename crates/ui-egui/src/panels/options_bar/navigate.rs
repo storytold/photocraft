@@ -56,7 +56,7 @@ fn view_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         && let Some(mut view) = crate::canvas::document_display::active_view(app)
     {
         if tool == Tool::Zoom {
-            let target = crate::canvas::view_target(app, index);
+            let target = crate::canvas::view_target(app, index, ui.ctx().pixels_per_point(), crate::canvas::scroll_bar_thickness(app, ui));
             // Zoom Out is the bar's `out`; the tool keeps the direction as `zoom_in`.
             let mut out = !app.ui.tool_options.zoom_in;
             // Zoom All Windows is PhotoCraft's own Zoom tool option, not a `NavigationOptions` field.
@@ -73,7 +73,12 @@ fn view_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             write_view(app, index, &view, !shown.view.is_empty());
         } else {
             let shown = NavigateBar::rotate_view(Bind::bound(&mut view)).show(ui);
-            write_view(app, index, &view, !shown.view.is_empty());
+            if !shown.view.is_empty()
+                && let Some(stored) = app.ui.views.get_mut(index)
+            {
+                // The bar only turns the view and already bounds the angle; normalizing would fold -180 to +180.
+                stored.rotation = view.rotation as f32;
+            }
         }
     }
     if options != before {

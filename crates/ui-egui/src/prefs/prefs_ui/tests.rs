@@ -96,22 +96,19 @@ fn app_with_json_at(saved: &Value, version: Option<u32>) -> (Box<PhotocraftApp>,
 /// file the settings store imports on its first run, before it has a `config.toml`. Only the import reads values one by
 /// one and migrates a file by its version; a `config.toml` section that does not fit resets as a whole.
 fn app_with_legacy_json(saved: &Value, version: Option<u32>) -> (Box<PhotocraftApp>, Arc<MemoryFiles>) {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let mut saved = saved.clone();
     if let (Some(map), Some(version)) = (saved.as_object_mut(), version) {
         map.insert("version".into(), json!(version));
     }
-    let dir = std::env::temp_dir().join(format!("photocraft-legacy-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("preferences.json");
-    std::fs::write(&path, saved.to_string()).unwrap();
+    let path = std::path::Path::new(DIR).join(prefs::LEGACY_PREFS_FILE);
     let files = Arc::new(MemoryFiles::new());
-    let legacy = vec![craft::settings::LegacyFile { paths: vec![path], parse: prefs::parse_legacy_slots }];
+    files.put_bytes(path.clone(), serde_json::to_vec(&saved).unwrap());
+    let legacy = vec![craft::settings::LegacyFile { paths: vec![path.clone()], parse: prefs::parse_legacy_slots }];
     let options = OpenOptions::new(Location::Dir(DIR.into())).debounce(Duration::ZERO).files(files.clone()).legacy(legacy);
-    let services = crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() };
-    let app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    std::fs::remove_dir_all(&dir).ok();
-    (app, files)
+    let settings = SettingsStore::<prefs::SavedPrefs>::open_with(options);
+    assert_eq!(settings.1.source, craft::settings::Source::Legacy(path));
+    let services = crate::Services { settings: Some(settings), ..Default::default() };
+    (PhotocraftApp::new(photocraft_engine::Session::new(), services), files)
 }
 
 /// Writes the settings file as TOML, which has no null: nulls are left out.
@@ -537,6 +534,54 @@ fn appearance_size_row_keeps_comfortable_and_shares_it_with_the_suite() {
 
 // --- the settings store -------------------------------------------------------------------------------------------
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn oversized_settings_warn_at_startup_and_preserve_the_file() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use std::io::Read as _;
+
+    let folder = tempfile::tempdir().unwrap();
+    let settings_dir = folder.path().to_path_buf();
+    let path = settings_dir.join("config.toml");
+    let length = craft::settings::store::MAX_CONFIG_BYTES + 1;
+    std::fs::write(&path, b"original").unwrap();
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(length).unwrap();
+
+    // Sample startup at frame spacing so the transient live announcement is still present.
+    let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let options = OpenOptions::new(Location::Dir(settings_dir));
+        let services = crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() };
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services)
+    });
+    harness.run_steps(4);
+    let alert = harness
+        .query_all_by_role(egui::accesskit::Role::Status)
+        .find(|node| node.accesskit_node().label().is_some_and(|label| label.contains("Preferences file is too large")))
+        .expect("the read-only settings warning is announced at launch");
+    assert_eq!(alert.accesskit_node().live(), egui::accesskit::Live::Assertive);
+    assert!(alert.accesskit_node().label().unwrap().contains("Changes to preferences and presets stored in config.toml will not be saved"));
+
+    // The announcement is transient, but the warning card must outlast the normal toast timeout.
+    let timeout = harness.state().session.prefs().interface.notification_duration_seconds;
+    let after_timeout = harness.ctx.input(|input| input.time) + f64::from(timeout) + 1.0;
+    harness.input_mut().time = Some(after_timeout);
+    harness.run_steps(2);
+    let cards = craft::ui::runtime::toast::cards(&harness.ctx, &craft::ui::runtime::env::WindowKey::main());
+    assert!(
+        cards
+            .iter()
+            .any(|card| { card.toast.title.as_ref().is_some_and(|title| title.as_str() == "Preferences file is too large") && card.toast.timeout.is_none() }),
+        "the read-only settings warning stays visible until dismissed"
+    );
+
+    let mut file = std::fs::File::open(path).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), length);
+    let mut prefix = [0; 8];
+    file.read_exact(&mut prefix).unwrap();
+    assert_eq!(&prefix, b"original");
+}
+
 #[test]
 fn a_wrongly_typed_value_resets_only_itself_and_is_repaired_on_disk() {
     // #6611: one bad value used to reset every preference, on every launch.
@@ -618,6 +663,56 @@ fn an_old_files_shift_tool_switch_migration_is_saved_with_the_new_version() {
 }
 
 #[test]
+fn legacy_floating_panel_ids_allow_preferences_and_workspaces_to_save() {
+    // 0.23.1 gave the floating Properties pane this ID, outside TOML's integer range.
+    const PROPERTIES_ID: u64 = (1 << 63) | 0x5052_4f50;
+    let layout = json!({"docking": {"version": 2, "layout": {"root": {"Tabs": {"panels": ["canvas"], "active": 0}}, "floating": [
+        {"id": 1, "panels": ["history"], "active": 0, "rect": [40.0, 50.0, 220.0, 350.0]},
+        {"id": PROPERTIES_ID, "panels": ["properties"], "active": 0, "rect": [240.0, 50.0, 420.0, 350.0]}
+    ]}}});
+    let mut named = layout.clone();
+    named["docking"]["saved"] = layout["docking"]["layout"].clone();
+    let saved = json!({"panelLayout": layout, "workspaces": {"Retouch": named}});
+
+    // Check stored identities before Workspace::replace can assign fresh runtime IDs.
+    let (parsed, errors) = prefs::parse_legacy_prefs(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    let parsed_workspace = &parsed.prefs.workspaces["Retouch"]["docking"];
+    let ids = |layout: &Value| {
+        let windows = layout["floating"].as_array().unwrap();
+        assert_eq!(windows.len(), 2);
+        [windows[0]["id"].as_u64().unwrap(), windows[1]["id"].as_u64().unwrap()]
+    };
+    let imported = ids(&parsed.prefs.panel_layout["docking"]["layout"]);
+    assert_eq!(imported[0], 1, "legacy parsing preserves a valid ID");
+    assert_ne!(imported[1], imported[0]);
+    assert!(i64::try_from(imported[1]).is_ok());
+    assert_eq!(ids(&parsed_workspace["layout"]), imported);
+    assert_eq!(ids(&parsed_workspace["saved"]), imported);
+
+    let (mut app, files) = app_with_legacy_json(&saved, Some(2));
+    assert!(app.workspaces.set.saved.iter().any(|workspace| workspace.name == "Retouch"), "the legacy workspace is available on first start");
+    let ctx = egui::Context::default();
+    app.run("prefs.set", json!({"values": {"performance.historyStates": 12}})).unwrap();
+    tick(&mut app, &ctx);
+    assert_eq!(stored(&files)["performance"]["historyStates"], 12, "the imported layout must allow other settings to save");
+
+    let reopened = app_on(&files);
+    assert_eq!(reopened.session.prefs().performance.history_states, 12);
+    let original = &reopened.ui.docking;
+    let retouch = reopened.workspaces.set.saved.iter().find(|workspace| workspace.name == "Retouch").expect("the migrated named workspace survives restart");
+    for layout in [original.layout(), retouch.layout.layout()] {
+        let find = |name: &str| layout.floating.iter().find(|window| window.contains(name)).unwrap();
+        let history = find("history");
+        let properties = find("properties");
+        assert_ne!(properties.id, history.id, "floating windows must keep distinct IDs");
+        assert!(i64::try_from(history.id).is_ok() && i64::try_from(properties.id).is_ok());
+        assert_eq!(history.rect, egui::Rect::from_min_size(egui::pos2(40.0, 50.0), egui::vec2(220.0, 350.0)));
+        assert_eq!(properties.rect, egui::Rect::from_min_size(egui::pos2(240.0, 50.0), egui::vec2(420.0, 350.0)));
+    }
+}
+
+#[test]
 fn failed_preference_saves_are_retried() {
     let (mut app, files) = app_with_store();
     let ctx = egui::Context::default();
@@ -659,6 +754,38 @@ fn preferences_persist_through_services_and_theme_follows() {
     tick(&mut app2, &ctx);
     assert_eq!(app2.session.prefs().interface.light_theme, "craft.classic");
     assert_eq!(stored(&store)["interface"]["lightTheme"], "craft.classic");
+}
+
+#[test]
+fn normal_exit_flushes_tablet_preference_and_document_preset_to_disk() {
+    let folder = tempfile::tempdir().unwrap();
+    let open_app = || {
+        let options = prefs::store_options(Some(folder.path()));
+        let services = crate::Services { settings: Some(SettingsStore::open_with(options)), ..Default::default() };
+        PhotocraftApp::new(photocraft_engine::Session::new(), services)
+    };
+
+    let mut app = open_app();
+    app.run("prefs.set", json!({"path": "tools.tabletInput", "value": "winTab"})).unwrap();
+    app.run(
+        "document.presets.save",
+        json!({
+            "name": "Test Canvas",
+            "settings": {"width": 1152, "height": 864, "resolution": 96}
+        }),
+    )
+    .unwrap();
+    // Quit before another frame can write the pending preference and preset.
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    drop(app);
+
+    assert!(folder.path().join("config.toml").is_file());
+    let mut reopened = open_app();
+    assert_eq!(reopened.run("prefs.get", json!({"path": "tools.tabletInput"})).unwrap(), "winTab");
+    let saved = reopened.run("document.presets.get", json!({"name": "Test Canvas"})).unwrap();
+    assert_eq!(saved["params"]["width"], 1152);
+    assert_eq!(saved["params"]["height"], 864);
+    assert_eq!(saved["params"]["resolution"].as_f64(), Some(96.0));
 }
 
 // --- scale and fonts -----------------------------------------------------------------------------------------------
@@ -992,7 +1119,8 @@ fn restart_cases() -> Vec<Case> {
             name: "View Show items",
             seed: None,
             set: Box::new(|app, ctx| {
-                // The menu commands, as a user toggles them (#3762: Pixel Grid off).
+                // The menu commands, as a user toggles them (#3762: Pixel Grid off). Extras needs an open document (#19551).
+                app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
                 for id in ["view.show.pixelGrid", "view.show.grid", "view.snapTo.layers", "view.extras"] {
                     crate::menus::invoke(app, ctx, id, json!({})).unwrap();
                 }
@@ -1124,7 +1252,8 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
             let d = d();
             assert_eq!((o.feather, o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
-            assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, 999.0));
+            let ratio_top = *craft::ui::bars::ConstraintFields::RATIO_RANGE.end() as f32;
+            assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
             assert_eq!(o.magic_wand_sample_size, d.magic_wand_sample_size, "a size the wand refuses takes the default");
             assert_eq!(o.shape_stroke, d.shape_stroke, "an invalid stroke style takes the default");
         },
@@ -1676,6 +1805,51 @@ fn tool_colors_preserve_finite_hdr_components() {
 }
 
 #[test]
+fn tool_colors_keep_the_background_profile_across_history_churn_and_restart() {
+    use crate::color_picker_ui::{self, inks_of, same_inks};
+    use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
+    use photocraft_engine::color_cmds::ColorExt;
+
+    let (mut app, store) = app_with_store();
+    app.run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk"})).unwrap();
+    app.run("file.new", json!({"width":8, "height":8, "mode":"cmyk"})).unwrap();
+    app.run("edit.assignProfile", json!({"profile":"coated-fogra39"})).unwrap();
+    let converter = craft::cms::convert::CmykConverter::new(app.session.color().document_profile(&app.session.active().unwrap().doc)).unwrap();
+    let typed = [1.0, 0.6, 0.1, 0.35];
+    let mut enter = |target: &str, inks: [f32; 4]| {
+        let color = craft::theme::Srgba::from_rgb_array(converter.to_srgb(inks).map(|v| v.clamp(0.0, 1.0)));
+        let id = color_picker_ui::open(&mut app, target);
+        app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).unwrap().set_color(PickedColor::cmyk(color, inks.map(|v| v * 100.)));
+        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    };
+    enter("background", typed);
+    for i in 0..photocraft_engine::ToolState::CMYK_PICKS {
+        enter("foreground", [0.5, i as f32 / photocraft_engine::ToolState::CMYK_PICKS as f32, 0.1, 0.2]);
+    }
+    let check = |app: Box<PhotocraftApp>| {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+        h.state_mut().run("file.new", json!({"width":8, "height":8, "mode":"rgb"})).unwrap();
+        let id = color_picker_ui::open(h.state_mut(), "background");
+        h.run_steps(6);
+        let picked = color_picker_ui::testing::current(h.state(), id).unwrap();
+        assert!(same_inks(inks_of(&picked).expect("background inks should be visible"), typed));
+        // The model can keep the inks even when the displayed fields have re-separated them.
+        let shown = ["Cyan", "Magenta", "Yellow", "Black"].map(|name| {
+            h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().value().unwrap().trim().trim_end_matches('%').trim().parse::<u8>().unwrap()
+        });
+        assert_eq!(shown, typed.map(|v| (v * 100.0).round() as u8));
+        crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
+        h
+    };
+    let mut h = check(app);
+    crate::tool_memory::save_on_exit(h.state_mut()).unwrap();
+    drop(h);
+    check(app_on(&store));
+}
+
+#[test]
 fn tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask() {
     let (mut app, store) = app_with_store();
     let cyan = [1.0, 0.0, 0.0, 0.0];
@@ -1839,6 +2013,21 @@ fn artboard_guide_controls_gate_inactive_edits_and_keep_choices_on_reopen() {
     assert_eq!(prefs.inactive_artboard_guide_style, prefs::GuideLineStyle::Dashed);
 }
 
+/// #19807: the Canvas guide rows and the artboard rows stay at the top of the page, above the smart guide, grid and
+/// slice rows.
+#[test]
+fn guide_and_artboard_rows_come_before_smart_guide_grid_and_slice_rows() {
+    use egui_kittest::kittest::Queryable;
+    let (_, store) = app_with_store();
+    let h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 1400.0), |_| {});
+    let top = |label: &str| h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label}")).rect().top();
+    let guides = ["Guide color", "Guide style", "Artboard guide color", "Show Inactive Artboard Guides", "Inactive artboard guide color"];
+    let lowest_guide = guides.iter().map(|label| top(label)).fold(f32::MIN, f32::max);
+    for label in ["Smart guide color", "Grid color", "Slice color"] {
+        assert!(top(label) > lowest_guide, "{label} is drawn above a guide row");
+    }
+}
+
 /// #13588: a scratch disk's Browse… asks for a folder and fills that disk's path in the window's draft only; a
 /// cancelled Browse keeps it, and the system's temporary folder has no Browse.
 #[test]
@@ -1869,6 +2058,23 @@ fn scratch_disk_browse_sets_only_its_draft_entry_and_cancel_keeps_it() {
     assert_eq!(paths, ["(system temp)", "/tmp/scratch"], "the pick lands in its own entry and a cancelled Browse keeps it");
     let asked = scripted.requests();
     assert_eq!(asked.iter().map(|r| r.kind).collect::<Vec<_>>(), [PickKind::Folder, PickKind::Folder]);
+}
+
+/// #17132: the system's temporary folder entry names the folder it resolves to, which on Linux is a disk-backed one
+/// in place of a /tmp kept in memory.
+#[test]
+fn scratch_disks_page_names_the_system_temp_folder() {
+    use egui_kittest::kittest::Queryable;
+    let store = Arc::new(MemoryFiles::new());
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services_on(&store));
+        open_prefs(&mut app, "scratchDisks");
+        app
+    });
+    h.run_steps(4);
+    let line = format!("System temp folder: {}", photocraft_engine::system_temp_dir().display());
+    assert!(h.query_by_label(&line).is_some(), "the page shows {line:?}");
 }
 
 /// The agent settings apply at once, so none of them says "Applies at next launch." (they did before the agent link
@@ -2017,6 +2223,31 @@ fn preferences_steps_pages_with_prev_and_next_and_has_no_apply() {
     assert_ne!(shown_page(h.state()), "general");
 }
 
+#[test]
+fn null_tool_options_still_restores_colors_and_per_tool_brushes() {
+    use crate::Tool;
+    let (mut app, store) = app_with_store();
+    app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+    app.session.tools.background = [0.9, 0.7, 0.3, 1.0];
+    app.ui.tool = Tool::Eraser;
+    app.session.tools.brush.size = 77.0;
+    app.ui.tool_brushes.push((Tool::Eraser, (*app.session.tools.brush).clone()));
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+
+    let saved = stored(&store);
+    assert!(saved["toolOptions"].is_null(), "toolOptions stays null: {saved}");
+
+    let restored = app_on(&store);
+    assert!(restored.session.prefs().tool_options.is_null());
+    assert_eq!(restored.session.tools.foreground, [0.2, 0.4, 0.6, 1.0]);
+    assert_eq!(restored.session.tools.background, [0.9, 0.7, 0.3, 1.0]);
+    assert!(
+        restored.ui.tool_brushes.iter().any(|(tool, brush)| *tool == Tool::Eraser && (brush.size - 77.0).abs() < f32::EPSILON),
+        "per-tool brush restores even when tool_options is null: {:?}",
+        restored.ui.tool_brushes
+    );
+}
+
 /// #18833: Memory Usage Percent keeps its label whole, on one line, after the Preferences window is made wider. The
 /// check box went into the control column of the label column without room for its label, which then broke one
 /// letter per line and was clipped to the row: only "M" showed.
@@ -2046,4 +2277,26 @@ fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
     let line = rect("History states").height();
     let label = rect("Memory Usage Percent");
     assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
+}
+
+/// #10585: the Actions panel's closed set folders come back after a restart, a folder opened again comes back open,
+/// and a change of the preference from outside the panel shows in it.
+#[test]
+fn collapsed_action_set_folders_survive_a_restart() {
+    let (mut app, files) = app_with_store();
+    let ctx = app.ctx().clone();
+    tick(&mut app, &ctx);
+    app.ui.actions.panel.settings.collapsed_sets = vec!["Retouch".into(), "Web.Export".into()];
+    tick(&mut app, &ctx);
+    let mut restarted = app_on(&files);
+    tick(&mut restarted, &ctx);
+    assert_eq!(restarted.ui.actions.panel.settings.collapsed_sets, ["Retouch", "Web.Export"]);
+    restarted.ui.actions.panel.settings.collapsed_sets.retain(|set| set != "Retouch");
+    tick(&mut restarted, &ctx);
+    let mut again = app_on(&files);
+    tick(&mut again, &ctx);
+    assert_eq!(again.ui.actions.panel.settings.collapsed_sets, ["Web.Export"]);
+    again.run("prefs.set", json!({"path": "collapsedActionSets", "value": {"Portrait": true}})).unwrap();
+    tick(&mut again, &ctx);
+    assert_eq!(again.ui.actions.panel.settings.collapsed_sets, ["Portrait"]);
 }

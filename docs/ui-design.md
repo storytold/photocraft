@@ -96,9 +96,10 @@ by itself yet; those rows are items of #20806.
 - **Dialogs:** labels in one right-aligned column (`LabelColumn` with a `Field` per row), the dialog pad
   around the body, the footer from `FooterBar` at the bottom right, or a button column on the right where the
   reference application has one; Preview sits under the buttons.
-- **A PR that changes a panel or dialog** shows in its description before and after screenshots and what the
-  accessibility tree of the changed part says (each control's role and name, and that the names start with
-  the visible labels), as a short list or the relevant part of the tree.
+- **A PR that changes a panel or dialog** includes before and after screenshots in its description, alongside a
+  short list or an excerpt from the accessibility tree. Show each changed control's role and name and how the
+  name follows the visible-label rule above. If the short-label exception applies, show the visible word in the
+  accessible name and identify the other control that already uses that word as its name.
 
 ## Adding icons
 
@@ -114,7 +115,7 @@ curl -sfL -o assets/icons/<name>.svg https://raw.githubusercontent.com/lucide-ic
 
 | Feature | Module | Behaviour |
 |---|---|---|
-| Type tool | `type_tool.rs` | Click: point text with the placeholder "Lorem Ipsum" selected. Drag: paragraph box. Inline caret and selection drawn from the text engine layout. ⌥/⌘ word and line navigation, ↩ newline, ⌘↩ or Esc commits, a click outside commits. One history step per session (`coalesce`). A new layer is named after its text; an empty one is deleted. |
+| Type tool | `type_tool.rs` | Click: point text with the placeholder "Lorem Ipsum" selected. Drag: paragraph box. Inline caret and selection drawn from the text engine layout. ⌥/⌘ word and line navigation, ↩ newline, ⌘↩ or Esc commits, a click outside commits. One history step per session (`coalesce`). A new layer reads "Layer N" (the next free N) while its text is still being edited and takes its name from every line of that text, run together and cut at 63 characters, at the first commit (#12047); an empty one is deleted. |
 | Free Transform | `transform_tool.rs` | ⌘T. Corners and edges scale proportionally (⇧ frees them: an edge then stretches one axis); ⌥ scales about the reference point; ⌘-corner distorts; dragging outside rotates (⇧ snaps to 15°); dragging inside moves. Preview = document without the moving pixels + a textured 24×24 mesh. ↩ or a double-click commits via `edit.transform {rect, quad}`. With several layers selected one box frames and moves them all (`layers`; the Background is left out, Warp is one layer at a time). |
 | Quick layer pick | `quick_pick.rs` | macOS: ⌘⌥⌃-click with any tool selects the topmost visible layer with pixels under the pointer (`layer.pickAt`) without switching tools; the drag and release are swallowed. Windows/Linux have no third modifier distinct from the ⌃⌥ brush resize, so the gesture is a no-op there (use the Move tool's Auto-Select). A failed pick is a status-bar error. |
 | Layers rows | `panels.rs` | Double-click: on the name renames in place; on the Background makes it a normal layer; on an adjustment or fill thumbnail opens its Properties; on a Smart Object thumbnail opens its contents (Edit Contents); anywhere else on the row opens Layer Style. |

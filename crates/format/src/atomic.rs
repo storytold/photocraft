@@ -18,12 +18,26 @@
 //!   needs the folder to be writable, so without this check Linux and macOS would silently replace
 //!   a `chmod 444` file while Windows refuses; now every platform refuses, as Photoshop does, and
 //!   the user saves a copy with Save As.
+//! - **Desktop portal (Flatpak):** a sandboxed app is handed save targets under the document
+//!   portal's mount (`/run/user/<uid>/doc/…`). The save is not refused up front — the portal
+//!   can serve a temporary file renamed over the document, and portal saves that work must
+//!   keep working. When a save there does fail, the temporary file is cleaned up and the
+//!   error names the portal and the remedy (grant direct access, or save to a local folder)
+//!   instead of a bare OS error (#11185).
 //! - **Network shares (macOS):** `sync_all` asks for a full flush to the disk's platters
 //!   (`F_FULLFSYNC`), which SMB shares and some virtual file systems refuse while a plain `fsync`
 //!   works. [`sync_file`] falls back to the plain one there (#1336).
 //! - **Hidden flags (network shares):** the temporary file's name never starts with a dot. An SMB
 //!   server that hides dot files marks one hidden when it is created, the mark survives the
 //!   rename, and the saved document then doesn't show in Finder (#11624). See [`temp_name`].
+//! - **Document portal (Flatpak, Linux):** a sandboxed app reaches a file outside its own folders
+//!   through the portal's mount (`/run/user/<uid>/doc/<id>/`). For a single-file grant (its Save
+//!   dialog) the portal writes through to the host only under the granted file name; a whole-folder
+//!   grant maps every name one to one and is unaffected. Any other name under a single-file
+//!   grant is kept on the host as a hidden `.xdp-…` staging file, and every step still succeeds,
+//!   so the saved file never appears under its name (#20872). After the rename the save asks the
+//!   portal where the file went; a staging file is removed and the save fails with an error that
+//!   says why.
 //!
 //! On the web there is no file system: writes go through the platform services (downloads), so
 //! this module is never reached there; on `wasm32` every call returns the `std` "unsupported"
@@ -38,8 +52,9 @@
 
 pub mod meta;
 
+use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The file-system steps [`atomic_write_with`] performs. [`RealFs`] is the real thing; tests
@@ -50,6 +65,12 @@ pub trait AtomicFs {
     fn is_readonly(&self, path: &Path) -> bool {
         let _ = path;
         false
+    }
+    /// Create `dir` and any missing parents: the target's folder, before the temporary
+    /// file is written into it. By default the real thing; a test file system whose
+    /// folders are not real directories overrides it.
+    fn create_dir(&self, dir: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(dir)
     }
     /// Create `tmp` (it must not exist), write all of `bytes` and flush it ([`sync_file`]).
     fn write_new(&self, tmp: &Path, bytes: &[u8]) -> io::Result<()>;
@@ -84,6 +105,14 @@ pub trait AtomicFs {
     fn replace_existing(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.rename(from, to)
     }
+    /// Where the document portal keeps `path` on the host, when `path` is a file in the portal's
+    /// mount (see the module docs); `None` for any other file, and also for a file in the mount
+    /// for which no host path was reported (the attribute is absent, empty or unreadable). By
+    /// default no file is in the portal.
+    fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        let _ = path;
+        None
+    }
 }
 
 /// A stream [`atomic_write_stream`]'s writer fills: the temporary file (or, in tests, memory).
@@ -100,29 +129,50 @@ pub struct RealFs;
 /// How much [`RealFs::write_new_progress`] writes between progress reports.
 const WRITE_CHUNK: usize = 8 << 20;
 
+fn open_staging_file(tmp: &Path, identify: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(identify).write(true).create_new(true);
+    #[cfg(windows)]
+    if identify {
+        use std::os::windows::fs::OpenOptionsExt;
+        let share = winsafe::co::FILE_SHARE::READ | winsafe::co::FILE_SHARE::DELETE;
+        options.share_mode(share.raw());
+    }
+    options.open(tmp)
+}
+
+fn write_bytes_to_new_file(tmp: &Path, bytes: &[u8], progress: &dyn Fn(f32), identify: bool) -> io::Result<File> {
+    let mut file = open_staging_file(tmp, identify)?;
+    let mut written = 0usize;
+    for chunk in bytes.chunks(WRITE_CHUNK) {
+        file.write_all(chunk)?;
+        written = written.saturating_add(chunk.len());
+        progress(written as f32 / bytes.len().max(1) as f32);
+    }
+    sync_file(&file)?;
+    Ok(file)
+}
+
+fn write_stream_to_new_file(tmp: &Path, write: &mut StreamWriter<'_>, identify: bool) -> io::Result<File> {
+    let file = open_staging_file(tmp, identify)?;
+    let mut out = io::BufWriter::new(file);
+    // Only an open failure can be a temporary-name collision. After creating the file,
+    // a serialization failure removes the staging file without trying the writer again.
+    write(&mut out).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { io::Error::other(e) } else { e })?;
+    let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
+    sync_file(&file)?;
+    Ok(file)
+}
+
 impl AtomicFs for RealFs {
     fn write_new(&self, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
         self.write_new_progress(tmp, bytes, &|_| {})
     }
     fn write_new_progress(&self, tmp: &Path, bytes: &[u8], progress: &dyn Fn(f32)) -> io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
-        let mut written = 0usize;
-        for chunk in bytes.chunks(WRITE_CHUNK) {
-            f.write_all(chunk)?;
-            written = written.saturating_add(chunk.len());
-            progress(written as f32 / bytes.len().max(1) as f32);
-        }
-        sync_file(&f)
+        write_bytes_to_new_file(tmp, bytes, progress, false).map(drop)
     }
     fn write_new_stream(&self, tmp: &Path, write: &mut StreamWriter<'_>) -> io::Result<()> {
-        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
-        let mut out = io::BufWriter::new(f);
-        // `AlreadyExists` means a temporary name collided, which makes the caller retry with
-        // another name and leave this one alone: from the writer, once the file is ours, it is
-        // a plain failure (the partial file is removed, the writer is not run again).
-        write(&mut out).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { io::Error::other(e) } else { e })?;
-        let f = out.into_inner().map_err(io::IntoInnerError::into_error)?;
-        sync_file(&f)
+        write_stream_to_new_file(tmp, write, false).map(drop)
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         std::fs::rename(from, to)
@@ -165,6 +215,68 @@ impl AtomicFs for RealFs {
     fn is_readonly(&self, path: &Path) -> bool {
         std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly())
     }
+    fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        portal_host_path(path)
+    }
+}
+
+/// Whether `path` is in the document portal's mount: `/run/user/<uid>/doc/…` on the host and in a
+/// Flatpak sandbox, or `/run/flatpak/doc/…` in the sandbox. Only Linux has the portal.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn in_document_portal(path: &Path) -> bool {
+    use std::path::Component;
+    // `..` would lead out of the mount while the path still starts in it.
+    if path.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
+    let mut parts = path.components();
+    if parts.next() != Some(Component::RootDir) {
+        return false;
+    }
+    let mut next = || match parts.next() {
+        Some(Component::Normal(name)) => name.to_str(),
+        _ => None,
+    };
+    match (next(), next()) {
+        (Some("run"), Some("flatpak")) => next() == Some("doc"),
+        (Some("run"), Some("user")) => next().is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit())) && next() == Some("doc"),
+        _ => false,
+    }
+}
+
+/// The extended attribute in which the document portal reports where it keeps a file on the host.
+/// The portal refuses to let the app set it.
+#[cfg(target_os = "linux")]
+const PORTAL_HOST_PATH: &str = "user.document-portal.host-path";
+
+/// Where the document portal keeps `path` on the host, read from [`PORTAL_HOST_PATH`]; `None`
+/// outside the portal's mount or when the portal does not say. Only the mount is asked: a file
+/// copied out of it with its attributes would carry a stale value. A portal that does not report
+/// the attribute leaves the save as it was: failing every save there would also refuse the
+/// granted names, which work.
+#[cfg(target_os = "linux")]
+fn portal_host_path(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // Checked where the folder really is: a relative path, `..` or a symlinked folder that leads
+    // into the mount counts, and one that only reads as if it started there does not.
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let path = std::fs::canonicalize(dir).ok()?.join(path.file_name()?);
+    if !in_document_portal(&path) {
+        return None;
+    }
+    let mut value = vec![0u8; 4096];
+    let len = rustix::fs::getxattr(&path, PORTAL_HOST_PATH, value.as_mut_slice()).ok()?;
+    value.truncate(len.min(value.len()));
+    while value.last() == Some(&0) {
+        value.pop();
+    }
+    (!value.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&value)))
+}
+
+/// The document portal is a Linux service: nothing elsewhere is in it.
+#[cfg(not(target_os = "linux"))]
+fn portal_host_path(_path: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// Flush `file` to stable storage (`sync_all`). On Apple platforms that is a full flush
@@ -229,6 +341,18 @@ pub fn atomic_write_progress(path: &Path, bytes: &[u8], progress: &dyn Fn(f32)) 
     atomic_write_with_progress(&RealFs, RenameRetry::platform(), path, bytes, progress)
 }
 
+/// Observe the actual Windows staging file before it is published, through the ordinary
+/// atomic replacement and durability path. The observer must not keep a data-access handle open
+/// across ReplaceFile, which opens its replacement without sharing.
+#[cfg(windows)]
+pub fn atomic_write_observed<T>(path: &Path, bytes: &[u8], progress: &dyn Fn(f32), observe: impl Fn(&Path, File) -> T) -> io::Result<T> {
+    let (observation, durability) = publish_with(&RealFs, RenameRetry::platform(), path, true, None, false, &mut |tmp| {
+        let writer = write_bytes_to_new_file(tmp, bytes, progress, false)?;
+        Ok(observe(tmp, writer))
+    })?;
+    durability.map(|()| observation)
+}
+
 /// [`atomic_write`] through an explicit file system and retry policy (the failure-injection seam).
 pub fn atomic_write_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_with_progress(fs, retry, path, bytes, &|_| {})
@@ -236,14 +360,43 @@ pub fn atomic_write_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, byt
 
 /// [`atomic_write_with`] reporting write progress (see [`atomic_write_progress`]).
 pub fn atomic_write_with_progress(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, bytes: &[u8], progress: &dyn Fn(f32)) -> io::Result<()> {
-    replace_with(fs, retry, path, true, &mut |tmp| fs.write_new_progress(tmp, bytes, progress))
+    replace_with(fs, retry, path, true, None, &mut |tmp| fs.write_new_progress(tmp, bytes, progress))
 }
 
 /// [`atomic_write`] that never follows a symlink at `path`: a link there is replaced by the new
 /// file (the rename swaps the directory entry), so a link planted between a caller's own check
 /// and this write cannot carry it outside the folder (a store managing its own entries).
 pub fn atomic_write_no_follow(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_with(&RealFs, RenameRetry::platform(), path, false, &mut |tmp| RealFs.write_new_progress(tmp, bytes, &|_| {}))
+    replace_with(&RealFs, RenameRetry::platform(), path, false, None, &mut |tmp| RealFs.write_new_progress(tmp, bytes, &|_| {}))
+}
+
+/// A guarded write that installed the staged file at the reserved name.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct GuardedPublication {
+    /// The same open file that received the bytes before publication.
+    pub file: File,
+    /// The final directory flush. Failure means the name was installed but its durability is uncertain.
+    pub durability: io::Result<()>,
+}
+
+/// Write to a caller-reserved unused path without resolving a final symbolic link.
+/// The caller pins the parent and validates the destination before writing and before
+/// each publication attempt. Publication also refuses any file already at that name.
+/// `require_directory_flush` keeps an unsupported directory flush a failure for callers
+/// that must prove durability before granting another editor the document.
+#[cfg(windows)]
+pub fn atomic_write_guarded(
+    path: &Path,
+    bytes: &[u8],
+    progress: &dyn Fn(f32),
+    validate: &dyn Fn() -> io::Result<()>,
+    require_directory_flush: bool,
+) -> io::Result<GuardedPublication> {
+    let (file, durability) = publish_with(&RealFs, RenameRetry::platform(), path, false, Some(validate), require_directory_flush, &mut |tmp| {
+        write_bytes_to_new_file(tmp, bytes, progress, true)
+    })?;
+    Ok(GuardedPublication { file, durability })
 }
 
 /// [`atomic_write`] for a file serialized as it is written (#6607): `write` fills the temporary
@@ -255,20 +408,60 @@ pub fn atomic_write_stream(path: &Path, write: &mut StreamWriter<'_>) -> io::Res
     atomic_write_stream_with(&RealFs, RenameRetry::platform(), path, write)
 }
 
+/// Streaming counterpart of [`atomic_write_no_follow`].
+pub fn atomic_write_stream_no_follow(path: &Path, write: &mut StreamWriter<'_>) -> io::Result<()> {
+    replace_with(&RealFs, RenameRetry::platform(), path, false, None, &mut |tmp| RealFs.write_new_stream(tmp, write))
+}
+
 /// [`atomic_write_stream`] reporting the fraction written to `progress` as it goes: the furthest
 /// position reached over `expected_len` (an estimate; capped below 1.0 until `write` is done).
 pub fn atomic_write_stream_progress(path: &Path, expected_len: u64, progress: &dyn Fn(f32), write: &mut StreamWriter<'_>) -> io::Result<()> {
-    atomic_write_stream_with(&RealFs, RenameRetry::platform(), path, &mut |w| {
-        let mut counted = Progress { w, pos: 0, reached: 0, reported: 0, expected: expected_len.max(1), progress };
-        write(&mut counted)?;
-        progress(1.0);
-        Ok(())
+    replace_with(&RealFs, RenameRetry::platform(), path, true, None, &mut |tmp| {
+        RealFs.write_new_stream(tmp, &mut |file| write_counted(file, expected_len, progress, write))
     })
+}
+
+/// Streaming counterpart of [`atomic_write_observed`].
+#[cfg(windows)]
+pub fn atomic_write_stream_observed<T>(
+    path: &Path,
+    expected_len: u64,
+    progress: &dyn Fn(f32),
+    write: &mut StreamWriter<'_>,
+    observe: impl Fn(&Path, File) -> T,
+) -> io::Result<T> {
+    let (observation, durability) = publish_with(&RealFs, RenameRetry::platform(), path, true, None, false, &mut |tmp| {
+        let writer = write_stream_to_new_file(tmp, &mut |file| write_counted(file, expected_len, progress, write), false)?;
+        Ok(observe(tmp, writer))
+    })?;
+    durability.map(|()| observation)
+}
+
+/// Streaming counterpart of [`atomic_write_guarded`].
+#[cfg(windows)]
+pub fn atomic_write_stream_guarded(
+    path: &Path,
+    expected_len: u64,
+    progress: &dyn Fn(f32),
+    write: &mut StreamWriter<'_>,
+    validate: &dyn Fn() -> io::Result<()>,
+) -> io::Result<GuardedPublication> {
+    let (file, durability) = publish_with(&RealFs, RenameRetry::platform(), path, false, Some(validate), false, &mut |tmp| {
+        write_stream_to_new_file(tmp, &mut |file| write_counted(file, expected_len, progress, write), true)
+    })?;
+    Ok(GuardedPublication { file, durability })
+}
+
+fn write_counted(file: &mut dyn WriteSeek, expected_len: u64, progress: &dyn Fn(f32), write: &mut StreamWriter<'_>) -> io::Result<()> {
+    let mut counted = Progress { w: file, pos: 0, reached: 0, reported: 0, expected: expected_len.max(1), progress };
+    write(&mut counted)?;
+    progress(1.0);
+    Ok(())
 }
 
 /// [`atomic_write_stream`] through an explicit file system and retry policy.
 pub fn atomic_write_stream_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, write: &mut StreamWriter<'_>) -> io::Result<()> {
-    replace_with(fs, retry, path, true, &mut |tmp| fs.write_new_stream(tmp, write))
+    replace_with(fs, retry, path, true, None, &mut |tmp| fs.write_new_stream(tmp, write))
 }
 
 /// A stream reporting how far it has got (see [`atomic_write_stream_progress`]), every
@@ -311,15 +504,44 @@ impl Seek for Progress<'_, '_> {
 
 /// The steps every atomic write shares: `write_tmp` fills a fresh temporary file beside the
 /// target, which is then renamed over it.
-fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool, write_tmp: &mut dyn FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
+fn replace_with(
+    fs: &dyn AtomicFs,
+    retry: RenameRetry,
+    path: &Path,
+    follow: bool,
+    validate: Option<&dyn Fn() -> io::Result<()>>,
+    write_tmp: &mut dyn FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    publish_with(fs, retry, path, follow, validate, false, write_tmp)?.1
+}
+
+fn publish_with<T>(
+    fs: &dyn AtomicFs,
+    retry: RenameRetry,
+    path: &Path,
+    follow: bool,
+    validate: Option<&dyn Fn() -> io::Result<()>>,
+    require_directory_flush: bool,
+    write_tmp: &mut dyn FnMut(&Path) -> io::Result<T>,
+) -> io::Result<(T, io::Result<()>)> {
+    let check = || validate.map_or(Ok(()), |validate| validate());
+    check()?;
     let target = if follow { resolve_symlink(path).map_err(|e| context(e, format!("cannot save {}", path.display())))? } else { path.to_path_buf() };
     let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", path.display())))?;
     let dir = match target.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    std::fs::create_dir_all(&dir).map_err(|e| context(e, format!("cannot create the folder {}", dir.display())))?;
-    if fs.is_readonly(&target) {
+    if validate.is_none() {
+        fs.create_dir(&dir).map_err(|e| context(e, format!("cannot create the folder {}{}", dir.display(), portal_clause(&target))))?;
+    } else {
+        match std::fs::symlink_metadata(&target) {
+            Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Choose an unused filename with Save As.")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if validate.is_none() && fs.is_readonly(&target) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("cannot save {}: the file is read-only; {UNCHANGED}", path.display())));
     }
 
@@ -329,49 +551,82 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
     for _ in 0..8 {
         let candidate = dir.join(temp_name(&name.to_string_lossy()));
         match write_tmp(&candidate) {
-            Ok(()) => {
-                tmp = Some(candidate);
+            Ok(written) => {
+                tmp = Some((candidate, written));
                 break;
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
                 // A partial temp file may exist; the destination was never touched.
                 let _ = fs.remove(&candidate);
-                return Err(write_error(e, path, &dir));
+                return Err(write_error(e, &target, &dir));
             }
         }
     }
-    let tmp = tmp.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))?;
+    let (tmp, written) = tmp.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))?;
+    if let Err(error) = check() {
+        let _ = fs.remove(&tmp);
+        return Err(error);
+    }
 
     // Keep what the file being replaced carried: its mode (e.g. 0600) instead of the process
     // default, its extended attributes, and its ACL. Best effort, and before the swap, so the
     // file the user ends up with never passes through a more permissive state.
-    let replacing = target.exists();
+    let replacing = validate.is_none() && target.exists();
     // A link that is replaced rather than followed has nothing to carry over: reading the target's
     // attributes would open whatever it points at (a FIFO with no writer blocks there).
-    let replaced_link = !follow && std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
-    if replacing && !replaced_link {
-        let _ = fs.copy_metadata(&target, &tmp);
+    if replacing {
+        let replaced_link = !follow && std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
+        if !replaced_link {
+            let _ = fs.copy_metadata(&target, &tmp);
+        }
     }
 
     // Replacing an existing file goes through `replace_existing`, which on Windows is the one
     // call that can keep the destination's DACL and named streams; creating a new one is a
     // plain rename, with nothing to preserve.
-    let swap = || if replacing { fs.replace_existing(&tmp, &target) } else { fs.rename(&tmp, &target) };
+    let swap = || {
+        check()?;
+        #[cfg(windows)]
+        if validate.is_some() {
+            // A new guarded name must stay empty until the move. This also
+            // rejects a file that appeared after the last ownership check.
+            let (Some(temp_name), Some(target_name)) = (tmp.to_str(), target.to_str()) else {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "save path is not Unicode"));
+            };
+            return winsafe::MoveFileEx(temp_name, Some(target_name), winsafe::co::MOVEFILE::default())
+                .map_err(|error| io::Error::from_raw_os_error(error.raw() as i32));
+        }
+        if replacing { fs.replace_existing(&tmp, &target) } else { fs.rename(&tmp, &target) }
+    };
     if let Err(e) = retry_rename(retry, swap) {
         let _ = fs.remove(&tmp);
-        return Err(rename_error(e, path));
+        return Err(rename_error(e, &target));
+    }
+    // In the document portal a name its Save dialog did not grant is only a hidden `.xdp-` staging
+    // file on the host, though the rename succeeded (#20872): remove it and say so, instead of
+    // reporting a save that left no file under its name. A granted name is the host file itself.
+    if let Some(host) = fs.portal_host_path(&target)
+        && host.file_name() != Some(name)
+    {
+        let leftover = match fs.remove(&target) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Some((target.as_path(), e)),
+            _ => None,
+        };
+        return Err(portal_name_error(path, leftover));
     }
     // The new bytes are in place, but until the directory is flushed the rename may not survive
     // a power loss (#4968). Windows fails the save on any failed flush (#7858). Elsewhere a file
     // system that can't flush directories at all counts as done; any other failure is reported,
     // so the caller keeps the document unsaved and its recovery data instead of discarding them
     // on a save that may not last.
+    let flush = fs.sync_dir(&dir);
+    let durability = if require_directory_flush { flush } else { dir_synced(flush) };
     #[cfg(windows)]
-    dir_synced(fs.sync_dir(&dir)).map_err(|e| publication_error(e, path))?;
+    let durability = durability.map_err(|e| publication_error(e, &target));
     #[cfg(not(windows))]
-    dir_synced(fs.sync_dir(&dir)).map_err(|e| unconfirmed_error(e, path))?;
-    Ok(())
+    let durability = durability.map_err(|e| unconfirmed_error(e, &target));
+    Ok((written, durability))
 }
 
 /// `dir` opened to flush it, or `None` when it can't be opened for that because it has no read
@@ -433,8 +688,9 @@ fn unconfirmed_error(e: io::Error, path: &Path) -> io::Error {
     context(
         e,
         format!(
-            "{} was written, but the folder could not be flushed to disk, so the save may not survive a power loss or crash; save again or to another folder",
-            path.display()
+            "{} was written, but the folder could not be flushed to disk, so the save may not survive a power loss or crash; save again or to another folder{}",
+            path.display(),
+            portal_clause(path)
         ),
     )
 }
@@ -462,6 +718,37 @@ fn sleep_ms(ms: u64) {
 }
 #[cfg(target_arch = "wasm32")]
 fn sleep_ms(_ms: u64) {}
+
+/// The clause a failed save to a document-portal folder adds to its error (#11185): the
+/// portal serves the file itself but may not serve the temporary file an atomic save
+/// creates beside it and renames over it, so the failure names its likely cause and its
+/// remedy instead of surfacing as a bare OS error. Empty for any other folder. The save
+/// itself is never refused up front: portal saves that work today keep working, and only
+/// an actual failure carries the clause.
+fn portal_clause(path: &Path) -> String {
+    if is_document_portal_path(path) {
+        "; the folder is served by the desktop document portal (Flatpak sandbox), which serves the file but may not serve \
+         the temporary file an atomic save creates beside it and renames over it — grant PhotoCraft direct access to the folder \
+         (for example in Flatseal) or save to a local folder instead"
+            .to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Whether `path` lies under the xdg document portal's mount, `$XDG_RUNTIME_DIR/doc`: the
+/// mount sits at the filesystem root, so the components must be `run`, `user`, any one name
+/// (the uid), `doc` from the root — the same names nested in a local folder are a local
+/// folder (#11185).
+fn is_document_portal_path(path: &Path) -> bool {
+    let is = |c: Option<Component<'_>>, name: &str| matches!(c, Some(Component::Normal(s)) if s == name);
+    let mut c = path.components();
+    matches!(c.next(), Some(Component::RootDir))
+        && is(c.next(), "run")
+        && is(c.next(), "user")
+        && matches!(c.next(), Some(Component::Normal(_)))
+        && is(c.next(), "doc")
+}
 
 /// How deep a symlink chain we follow before giving up, like the OS limit.
 const MAX_LINK_DEPTH: u32 = 40;
@@ -590,17 +877,44 @@ pub(crate) fn unresolved_recovery_error(dest: &Path, completion: &io::Error, res
 pub(crate) fn publication_error(error: io::Error, path: &Path) -> io::Error {
     io::Error::new(
         error.kind(),
-        format!("wrote {}, but could not confirm the save is durable; it may not survive a power loss or crash: {error}", path.display()),
+        format!(
+            "wrote {}, but could not confirm the save is durable; it may not survive a power loss or crash{}: {error}",
+            path.display(),
+            portal_clause(path)
+        ),
     )
+}
+
+/// What to try when Windows refuses a write in a folder the user can otherwise write to.
+/// Controlled folder access (Windows Security's ransomware protection) blocks apps it doesn't
+/// know from writing to Documents, Pictures, Desktop and other protected folders: the write fails
+/// with "Access is denied", and the Save As dialog, which test-creates the file first, reports
+/// "File not found" instead (#5750, #7600, #7999). Empty elsewhere.
+fn access_denied_hint(windows: bool) -> &'static str {
+    if windows {
+        ". If Controlled folder access is on in Windows Security, allow PhotoCraft under Ransomware protection › \
+         Allow an app through Controlled folder access, or save to a folder outside Documents, Pictures and Desktop"
+    } else {
+        ""
+    }
 }
 
 fn write_error(e: io::Error, path: &Path, dir: &Path) -> io::Error {
     let msg = match e.kind() {
-        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
-            format!("cannot save {}: the folder {} is not writable ({e}); {UNCHANGED}", path.display(), dir.display())
+        io::ErrorKind::PermissionDenied => {
+            format!(
+                "cannot save {}: the folder {} is not writable ({e}){}; {UNCHANGED}{}",
+                path.display(),
+                dir.display(),
+                portal_clause(path),
+                access_denied_hint(cfg!(windows))
+            )
         }
-        io::ErrorKind::StorageFull => format!("cannot save {}: the disk is full ({e}); {UNCHANGED}", path.display()),
-        _ => format!("cannot save {}: {e}; {UNCHANGED}", path.display()),
+        io::ErrorKind::ReadOnlyFilesystem => {
+            format!("cannot save {}: the folder {} is not writable ({e}){}; {UNCHANGED}", path.display(), dir.display(), portal_clause(path))
+        }
+        io::ErrorKind::StorageFull => format!("cannot save {}: the disk is full ({e}){}; {UNCHANGED}", path.display(), portal_clause(path)),
+        _ => format!("cannot save {}: {e}{}; {UNCHANGED}", path.display(), portal_clause(path)),
     };
     io::Error::new(e.kind(), msg)
 }
@@ -613,13 +927,27 @@ fn rename_error(e: io::Error, path: &Path) -> io::Error {
         return e;
     }
     let msg = if is_cross_device(&e) {
-        format!("cannot save {}: the temporary file is on a different volume than the destination ({e}); {UNCHANGED}", path.display())
+        format!("cannot save {}: the temporary file is on a different volume than the destination ({e}){}; {UNCHANGED}", path.display(), portal_clause(path))
     } else if e.kind() == io::ErrorKind::PermissionDenied {
-        format!("cannot save {}: the file is locked or read-only ({e}); {UNCHANGED}", path.display())
+        format!("cannot save {}: the file is locked or read-only ({e}){}; {UNCHANGED}", path.display(), portal_clause(path))
     } else {
-        format!("cannot save {}: {e}; {UNCHANGED}", path.display())
+        format!("cannot save {}: {e}{}; {UNCHANGED}", path.display(), portal_clause(path))
     };
     io::Error::new(e.kind(), msg)
+}
+
+/// The error for a save into the document portal under a name the portal did not grant (#20872).
+/// `leftover` is the staging file whose removal failed, with the error, so the message names it.
+fn portal_name_error(path: &Path, leftover: Option<(&Path, io::Error)>) -> io::Error {
+    let mut msg = format!(
+        "cannot save {}: the document portal lets the app write only the file name chosen in the save dialog, so no file was saved under this name; \
+         save again and choose this name in the dialog, or give the app access to the folder",
+        path.display()
+    );
+    if let Some((staging, cleanup)) = leftover {
+        msg.push_str(&format!("; the portal's staging file {} could not be removed and remains ({cleanup})", staging.display()));
+    }
+    io::Error::new(io::ErrorKind::PermissionDenied, msg)
 }
 
 fn is_cross_device(e: &io::Error) -> bool {

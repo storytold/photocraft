@@ -31,10 +31,13 @@ const COLOUR_MODES: [BlendMode; 6] =
 /// The modes the Classic gradient lists, with a rule above each group: `None` is Behind, third
 /// after Normal and Dissolve, and greyed where `behind_enabled` is false (the Background, as the
 /// Paint Bucket's). The list has no Clear (#12011). With `on_mask` (a layer mask targeted) the
-/// [`COLOUR_MODES`] are greyed too.
-fn blend_modes(behind_enabled: bool, on_mask: bool) -> Vec<Entry<Option<BlendMode>>> {
-    static CACHE: crate::i18n::LangCache<(bool, bool), Vec<Entry<Option<BlendMode>>>> = crate::i18n::LangCache::new();
-    CACHE.get_or_build((behind_enabled, on_mask), || {
+/// [`COLOUR_MODES`] are greyed too, and so are the `document` modes the active document can't use (#17543). In an
+/// Indexed Color document (#17537) Normal reads Threshold, and only Threshold and Dissolve stay enabled (Behind and
+/// the rest are greyed).
+fn blend_modes(behind_enabled: bool, on_mask: bool, indexed: bool, document: &'static [BlendMode]) -> Vec<Entry<Option<BlendMode>>> {
+    type Key = (bool, bool, bool, &'static [BlendMode]);
+    static CACHE: crate::i18n::LangCache<Key, Vec<Entry<Option<BlendMode>>>> = crate::i18n::LangCache::new();
+    CACHE.get_or_build((behind_enabled, on_mask, indexed, document), || {
         let mut keys: Vec<BlendKeyEntry<Option<BlendMode>>> = crate::blend_keys::tool_modes(Tool::Gradient)
             .unwrap_or_default()
             .into_iter()
@@ -43,23 +46,54 @@ fn blend_modes(behind_enabled: bool, on_mask: bool) -> Vec<Entry<Option<BlendMod
             .collect();
         let at = keys.iter().position(|k| k.key == Some(BlendMode::Dissolve)).map_or(keys.len(), |i| i + 1);
         keys.insert(at, BlendKeyEntry::behind(None));
-        blend_entries(&keys, |entry| Label::from(tl!(entry.key.map_or("Behind", BlendMode::label)).to_string()))
-            .into_iter()
-            .map(|entry| match entry.value().copied() {
-                Some(None) => entry.enabled(behind_enabled),
-                Some(Some(mode)) if on_mask && COLOUR_MODES.contains(&mode) => entry.enabled(false),
-                _ => entry,
-            })
-            .collect()
+        blend_entries(&keys, |entry| {
+            let label = match entry.key {
+                Some(BlendMode::Normal) if indexed => "Threshold",
+                Some(mode) => BlendMode::label(mode),
+                None => "Behind",
+            };
+            Label::from(tl!(label).to_string())
+        })
+        .into_iter()
+        .map(|entry| match entry.value().copied() {
+            Some(None) => entry.enabled(behind_enabled && !indexed),
+            Some(Some(mode)) if indexed => entry.enabled(matches!(mode, BlendMode::Normal | BlendMode::Dissolve)),
+            Some(Some(mode)) if (on_mask && COLOUR_MODES.contains(&mode)) || document.contains(&mode) => entry.enabled(false),
+            _ => entry,
+        })
+        .collect()
     })
+}
+
+/// Whether Behind can paint here: it paints under a layer's pixels, so it is greyed on a mask, channel, Quick Mask,
+/// Background, Lock All / locked transparent or image pixels, and a solid colour fill (#18633).
+fn behind_ok(app: &PhotocraftApp) -> bool {
+    crate::canvas::paint_target(app) == serde_json::json!("pixels")
+        && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind)
+        && crate::brush_mode_menu::gradient_behind_enabled(app)
 }
 
 /// The Classic gradient's Mode list for the current target.
 pub(crate) fn mode_entries(app: &PhotocraftApp) -> Vec<Entry<Option<BlendMode>>> {
-    // Behind paints under a layer's pixels: greyed on a mask, a channel or Quick Mask, as the engine refuses it there.
-    let target = crate::canvas::paint_target(app);
-    let pixels = target == serde_json::json!("pixels");
-    blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), target == serde_json::json!("mask"))
+    blend_modes(
+        behind_ok(app),
+        crate::canvas::paint_target(app) == serde_json::json!("mask"),
+        app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed),
+        document_greyed(app),
+    )
+}
+
+/// The modes the active document's colour mode and depth can't use: greyed in the Classic Mode list (#17543).
+fn document_greyed(app: &PhotocraftApp) -> &'static [BlendMode] {
+    app.session.active().map_or(&[], |st| photocraft_engine::new_layer::greyed_modes(&st.doc))
+}
+
+/// Making a document active whose Mode list greys the tool's mode sets the mode to Normal, and it stays Normal when a
+/// document that allows the old one is active again; a mode the document allows is kept (#17543).
+pub(crate) fn reset_greyed_mode(app: &mut PhotocraftApp) {
+    if document_greyed(app).contains(&app.ui.tool_options.gradient_blend_mode) {
+        app.ui.tool_options.gradient_blend_mode = BlendMode::Normal;
+    }
 }
 
 /// `add` captioned `label` as a field of the bar.
@@ -80,7 +114,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let styles: Vec<Entry<GradientStyle>> = GradientStyle::ALL.iter().map(|style| Entry::new(*style, style.label(&words)).icon(style.icon())).collect();
     let modes = [Entry::new(false, tl!("Gradient").to_owned()), Entry::new(true, tl!("Classic gradient").to_owned())];
     let target = crate::canvas::paint_target(app);
-    let pixels = target.as_str() == Some("pixels");
+    let behind_ok = behind_ok(app);
     // A hidden Gradient Fill still has a targetable mask, but keeps its Gradient-mode layout.
     let mask_controls = target.as_str() == Some("mask")
         && app.session.active().is_some_and(|st| {
@@ -114,34 +148,60 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if classic || mask_controls {
             let fill_opacity = app.ui.tool_options.fill_opacity;
             {
+                let bitmap = classic
+                    && crate::brush_refusal::pixels_target(&target)
+                    && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap);
                 let o = &app.ui.tool_options;
-                let shown = if o.gradient_behind && pixels { None } else { Some(o.gradient_blend_mode) };
+                // #17540: in a Bitmap document the Mode field reads Threshold without altering the stored mode or the
+                // list. Pass Through is never a gradient entry, so the field shows its unlisted label.
+                let shown = if bitmap {
+                    Some(BlendMode::PassThrough)
+                } else if o.gradient_behind && behind_ok {
+                    None
+                } else {
+                    Some(o.gradient_blend_mode)
+                };
                 let mut mode = shown;
                 labelled(ui, tl!("Mode"), |ui| {
-                    Select::new(tl!("Blend Mode").to_owned(), Bind::bound(&mut mode), &blends).show(ui);
+                    let select = Select::new(tl!("Blend Mode").to_owned(), Bind::bound(&mut mode), &blends);
+                    let select = if bitmap { select.unlisted_label(Label::from(tl!("Threshold").to_string())) } else { select };
+                    select.show(ui);
                 });
-                if mode != shown {
+                if !bitmap && mode != shown {
                     let o = &mut app.ui.tool_options;
                     o.gradient_behind = mode.is_none();
                     // Behind names no blend: the stored mode reads Normal while it is chosen, as the Paint Bucket's.
                     o.gradient_blend_mode = mode.unwrap_or(BlendMode::Normal);
                 }
             }
+            let mut out_of_range = None;
+            let mut blank = false;
             labelled(ui, tl!("Opacity"), |ui| {
                 let reader = Env::of(ui).units().reader(None);
-                let decimal = reader.decimal_separator();
                 // The codec displays existing fractional values; the field rounds typed commits.
-                let codec = NumberCodec::new(reader, 3).parse_with(move |text| opacity_typed(text, decimal));
+                let codec = NumberCodec::new(reader, 3).filtered_decimal();
                 let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
                     .range(1.0..=100.0)
                     .commit_decimals(0)
                     .unit("%")
                     .scrub_by_label()
                     .codec(codec);
-                if let Some(next) = field.show(ui).value().copied().flatten() {
-                    app.ui.tool_options.fill_opacity = next as f32;
+                let shown = field.show(ui);
+                match shown.value().copied() {
+                    Some(Some(next)) => app.ui.tool_options.fill_opacity = next as f32,
+                    // Empty text commits no number: the value stays, as the reference keeps it.
+                    Some(None) => blank = true,
+                    None => {}
                 }
+                // A value typed out of range is clamped, and the reference says so (#18640).
+                out_of_range = shown.out_of_range.clone();
             });
+            if let Some(out_of_range) = out_of_range {
+                crate::tools::option_cells::range_alert(app, ui, &out_of_range);
+            } else if blank {
+                // The reference reports the range for an empty field too (#18640).
+                crate::tools::option_cells::blank_range_alert(app, ui, 1.0..=100.0, "%");
+            }
         }
         if let Some(on) = Checkbox::new(Bind::given(app.ui.tool_options.gradient_reverse)).label(tl!("Reverse").to_owned()).show(ui).value().copied() {
             app.ui.tool_options.gradient_reverse = on;
@@ -166,6 +226,10 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "../../gradient_preview_swatch_opacity_tests.rs"]
 mod gradient_preview_swatch_opacity_tests;
+
+#[cfg(test)]
+#[path = "../../gradient_opacity_range_alert_tests.rs"]
+mod gradient_opacity_range_alert_tests;
 
 /// The gradient preset picker's open state between passes, kept in egui's memory: it is the bar's popup, not a setting.
 #[derive(Clone, Copy, Default)]
@@ -228,20 +292,92 @@ mod gradient_opacity_whole_numbers_tests;
 mod gradient_mask_target_greyed_modes_tests;
 
 #[cfg(test)]
+#[path = "greyed_mode_reset_tests.rs"]
+mod greyed_mode_reset_tests;
+
+#[cfg(test)]
 #[path = "../gradient_bar_mask_target_tests.rs"]
 mod gradient_bar_mask_target_tests;
+
+#[cfg(test)]
+#[path = "../../gradient_indexed_mode_list_tests.rs"]
+mod gradient_indexed_mode_list_tests;
 
 #[cfg(test)]
 #[path = "../../gradient_opacity_text_filter_tests.rs"]
 mod gradient_opacity_text_filter_tests;
 
-/// The Classic Opacity field's reading of typed text (#18642): every character but the ASCII digits, `-` and the
-/// locale's decimal separator `decimal` is dropped first, so "a7" is 7, "1e2" is 12 and, with a decimal comma, "33.6"
-/// is 336. `None` when no digit is typed or what is left is not one number.
-pub(crate) fn opacity_typed(text: &str, decimal: char) -> Option<f64> {
-    if !text.chars().any(|c| c.is_ascii_digit()) {
-        return None;
+#[cfg(test)]
+mod bitmap_threshold_label_tests {
+    use egui::accesskit::Role;
+    use egui::vec2;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use photocraft_doc::BlendMode;
+    use serde_json::json;
+
+    use crate::PhotocraftApp;
+    use crate::state::Tool;
+
+    #[test]
+    fn classic_mode_reads_threshold_in_bitmap_and_keeps_stored_mode() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 32, "mode": "bitmap", "background": "white"})).unwrap();
+        app.ui.tool = Tool::Gradient;
+        app.ui.tool_options.gradient_classic = true;
+        app.ui.tool_options.gradient_blend_mode = BlendMode::Multiply;
+        app.sync_views();
+        crate::theme::install_fonts(app.ctx());
+        crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
+        let ctx = app.ctx().clone();
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(2400.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            move |ui, app: &mut Box<PhotocraftApp>| {
+                crate::panels::options_bar(app, ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        let values: Vec<String> = h.query_all_by_role(Role::ComboBox).filter_map(|n| n.accesskit_node().value()).collect();
+        assert!(values.iter().any(|v| v == "Threshold"), "Bitmap Classic gradient Mode field reads Threshold: {values:?}");
+        assert_eq!(h.state().ui.tool_options.gradient_blend_mode, BlendMode::Multiply, "stored mode stays unchanged");
+        let entries = super::mode_entries(h.state());
+        assert!(entries.iter().any(|e| e.value() == Some(&Some(BlendMode::Normal))), "the list keeps its Normal entry");
+        assert!(!entries.iter().any(|e| e.label().as_str() == "Threshold"), "the list gains no Threshold entry");
     }
-    let kept: String = text.chars().filter(|&c| c.is_ascii_digit() || c == '-' || c == decimal).map(|c| if c == decimal { '.' } else { c }).collect();
-    kept.parse::<f64>().ok().filter(|v| v.is_finite())
+
+    /// The Threshold reading was measured on pixels: a targeted mask keeps its own Mode field and the user's choice.
+    #[test]
+    fn mode_field_on_a_targeted_mask_in_bitmap_keeps_the_stored_mode() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut doc = photocraft_doc::Document::with_background(
+            "bmp",
+            photocraft_geom::Size::new(64, 32),
+            photocraft_color::ColorMode::Bitmap,
+            photocraft_color::SampleType::U8,
+            photocraft_color::Color::WHITE,
+        );
+        // New Layer is refused in this mode, so the document carries a masked layer, as a file can.
+        let mut layer = photocraft_doc::Layer::new("masked", photocraft_doc::LayerContent::Raster(photocraft_doc::Surface::new(doc.pixel_format())));
+        layer.mask = Some(photocraft_doc::LayerMask::reveal_all());
+        doc.layers.push(layer);
+        app.session.add_document(doc, None);
+        app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
+        app.ui.tool = Tool::Gradient;
+        app.ui.tool_options.gradient_classic = true;
+        app.ui.tool_options.gradient_blend_mode = BlendMode::Multiply;
+        app.sync_views();
+        crate::theme::install_fonts(app.ctx());
+        crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
+        let ctx = app.ctx().clone();
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(2400.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            move |ui, app: &mut Box<PhotocraftApp>| {
+                crate::panels::options_bar(app, ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        let values: Vec<String> = h.query_all_by_role(Role::ComboBox).filter_map(|n| n.accesskit_node().value()).collect();
+        assert!(!values.iter().any(|v| v == "Threshold"), "a mask target's Mode field does not read Threshold: {values:?}");
+        assert_eq!(h.state().ui.tool_options.gradient_blend_mode, BlendMode::Multiply, "stored mode stays unchanged");
+    }
 }

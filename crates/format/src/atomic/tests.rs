@@ -1,5 +1,6 @@
 use super::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 
 struct TempDir(PathBuf);
 impl TempDir {
@@ -45,10 +46,32 @@ struct Faulty {
     /// with this raw OS error, or with this kind.
     fail_sync_dir: Option<Result<i32, io::ErrorKind>>,
     synced: Cell<u32>,
+    /// Keep the files in a map instead of on disk, for paths that must not exist on
+    /// disk at all (the document-portal test's synthetic `/run/user/1000/doc`).
+    in_memory: bool,
+    files: RefCell<BTreeMap<PathBuf, Vec<u8>>>,
 }
 
 impl AtomicFs for Faulty {
+    fn create_dir(&self, dir: &Path) -> io::Result<()> {
+        if self.in_memory {
+            return Ok(());
+        }
+        std::fs::create_dir_all(dir)
+    }
     fn write_new(&self, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.in_memory {
+            let mut files = self.files.borrow_mut();
+            if files.contains_key(tmp) {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "injected: the temporary file exists"));
+            }
+            if let Some(n) = self.fail_write_after {
+                files.insert(tmp.to_path_buf(), bytes[..n.min(bytes.len())].to_vec());
+                return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: no space left on device"));
+            }
+            files.insert(tmp.to_path_buf(), bytes.to_vec());
+            return Ok(());
+        }
         if let Some(n) = self.fail_write_after {
             let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
             f.write_all(&bytes[..n.min(bytes.len())])?;
@@ -65,9 +88,19 @@ impl AtomicFs for Faulty {
             self.locked_renames.set(self.locked_renames.get() - 1);
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: sharing violation"));
         }
+        if self.in_memory {
+            let mut files = self.files.borrow_mut();
+            let bytes = files.remove(from).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "injected: no such file"))?;
+            files.insert(to.to_path_buf(), bytes);
+            return Ok(());
+        }
         RealFs.rename(from, to)
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
+        if self.in_memory {
+            self.files.borrow_mut().remove(path);
+            return Ok(());
+        }
         RealFs.remove(path)
     }
     /// Count publication barriers and optionally fail before the real directory flush.
@@ -76,10 +109,14 @@ impl AtomicFs for Faulty {
         match self.fail_sync_dir {
             Some(Ok(code)) => Err(io::Error::from_raw_os_error(code)),
             Some(Err(kind)) => Err(io::Error::new(kind, "injected directory flush failure")),
+            None if self.in_memory => Ok(()),
             None => RealFs.sync_dir(dir),
         }
     }
     fn copy_metadata(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.in_memory {
+            return Ok(());
+        }
         RealFs.copy_metadata(from, to)
     }
 }
@@ -108,6 +145,66 @@ fn a_failed_publication_flush_is_reported_and_can_be_retried() {
     atomic_write(&p, b"retried document").unwrap();
     assert_eq!(std::fs::read(&p).unwrap(), b"retried document");
     assert_no_temp(&d.0);
+}
+
+#[cfg(windows)]
+#[test]
+fn guarded_write_requires_an_unused_filename() {
+    let d = TempDir::new("guarded-fresh-name");
+    let existing = d.0.join("existing.pcraft");
+    let fresh = d.0.join("fresh.psd");
+    std::fs::write(&existing, ORIGINAL).unwrap();
+
+    let error = atomic_write_guarded(&existing, b"updated document", &|_| panic!("must not write bytes"), &|| Ok(()), false).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&existing).unwrap(), ORIGINAL);
+
+    let publication = atomic_write_stream_guarded(&fresh, 3, &|_| {}, &mut |file| file.write_all(b"new"), &|| Ok(())).unwrap();
+    publication.durability.unwrap();
+    assert_eq!(publication.file.metadata().unwrap().len(), 3);
+    assert_eq!(std::fs::read(&fresh).unwrap(), b"new");
+    assert_no_temp(&d.0);
+}
+
+#[cfg(windows)]
+#[test]
+fn guarded_writer_preserves_a_file_at_publication() {
+    let d = TempDir::new("guarded-publication-collision");
+    let target = d.0.join("document.pcraft");
+    let checks = Cell::new(0);
+    let error = atomic_write_guarded(
+        &target,
+        b"updated document",
+        &|_| {},
+        &|| {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                std::fs::write(&target, ORIGINAL)?;
+            }
+            Ok(())
+        },
+        false,
+    )
+    .unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL);
+    assert_no_temp(&d.0);
+}
+
+#[cfg(windows)]
+#[test]
+fn guarded_publication_keeps_the_writer_when_the_directory_flush_fails() {
+    let directory = TempDir::new("guarded-publication-durability");
+    let target = directory.0.join("guarded.pcraft");
+    let fs = Faulty { fail_sync_dir: Some(Err(io::ErrorKind::Other)), ..Default::default() };
+    let (file, durability) =
+        publish_with(&fs, NO_RETRY, &target, false, Some(&|| Ok(())), true, &mut |temp| write_bytes_to_new_file(temp, ORIGINAL, &|_| {}, true)).unwrap();
+
+    assert!(durability.unwrap_err().to_string().contains("may not survive"));
+    assert_eq!(file.metadata().unwrap().len(), ORIGINAL.len() as u64);
+    assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL);
+    assert_no_temp(&directory.0);
 }
 
 /// A real Windows directory handle must flush successfully and preserve directory-open errors.
@@ -409,6 +506,68 @@ fn read_only_target_is_refused_before_anything_is_written() {
     assert_no_temp(&d.0);
 }
 
+/// The real file system as the document portal serves it: every step succeeds, and the portal
+/// reports the target's host file as itself (a granted name) or as a hidden staging file.
+struct Portal {
+    granted: bool,
+}
+
+impl AtomicFs for Portal {
+    fn write_new(&self, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+        RealFs.write_new(tmp, bytes)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn copy_metadata(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.copy_metadata(from, to)
+    }
+    fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        let name = path.file_name()?.to_string_lossy();
+        Some(if self.granted { path.to_path_buf() } else { path.with_file_name(format!(".xdp-{name}.1-0.pcsave.tmp-AbCdEf")) })
+    }
+}
+
+/// #20872: a save into the document portal under a name it did not grant fails and leaves no
+/// file, instead of succeeding into a staging file the user never sees; a granted name saves.
+#[test]
+fn a_portal_name_that_was_not_granted_fails_and_leaves_nothing() {
+    let d = TempDir::new("portal");
+    let p = d.0.join("Document Name.png");
+    let e = atomic_write_with(&Portal { granted: false }, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(e.to_string().contains("Document Name.png") && e.to_string().contains("document portal"), "{e}");
+    let left: Vec<_> = std::fs::read_dir(&d.0).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "nothing is left in the folder: {left:?}");
+
+    atomic_write_with(&Portal { granted: true }, NO_RETRY, &p, b"new").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_no_temp(&d.0);
+}
+
+#[test]
+fn document_portal_paths_are_recognised() {
+    for inside in ["/run/user/1000/doc/a1B2/Document Name.png", "/run/flatpak/doc/a1B2/x.psd", "/run/user/0/doc/by-app/app.id/a1B2/x.psd"] {
+        assert!(in_document_portal(Path::new(inside)), "{inside}");
+    }
+    for outside in [
+        "/home/me/Downloads/x.png",
+        "/run/user/1000/x.png",
+        "/run/user/me/doc/a1B2/x.png",
+        "run/user/1000/doc/a1B2/x.png",
+        "/var/run/user/1000/doc/x",
+        "/run/user/1000/doc/../../../../tmp/x.png",
+    ] {
+        assert!(!in_document_portal(Path::new(outside)), "{outside}");
+    }
+}
+
 /// #6600 on the real file system: a file marked read-only (`chmod 444`, or the Windows read-only
 /// attribute) keeps its bytes and the save says why; a writable one still saves.
 #[test]
@@ -436,6 +595,84 @@ fn read_only_file_on_disk_is_never_replaced() {
     atomic_write(&p, b"new").unwrap();
     assert_eq!(std::fs::read(&p).unwrap(), b"new");
     atomic_write(&d.0.join("fresh.psd"), b"x").unwrap();
+}
+
+/// #11185: the document portal's mount is `/run/user/<uid>/doc/…`, nowhere else.
+#[test]
+fn recognizes_document_portal_paths() {
+    assert!(is_document_portal_path(Path::new("/run/user/1000/doc/9f3abc/file.psd")));
+    assert!(!is_document_portal_path(Path::new("/home/user/Documents/file.psd")));
+    assert!(!is_document_portal_path(Path::new("/run/user/1000/other/file.psd")));
+    assert!(!is_document_portal_path(Path::new("/home/user/run/user/1000/doc/file.psd")));
+    assert!(!is_document_portal_path(Path::new("doc/file.psd")));
+}
+
+/// #11185: a failed save to a document-portal folder names the portal and the remedy in
+/// its error, at whichever step failed; a failure anywhere else does not.
+#[test]
+fn portal_failures_carry_the_portal_clause() {
+    let portal = Path::new("/run/user/1000/doc/9f3abc/file.psd");
+    let local = Path::new("/home/user/Documents/file.psd");
+    let e = rename_error(io::Error::new(io::ErrorKind::PermissionDenied, "injected"), portal);
+    assert!(e.to_string().contains("document portal") && e.to_string().contains("Flatseal"), "{e}");
+    let e = rename_error(io::Error::new(io::ErrorKind::PermissionDenied, "injected"), local);
+    assert!(!e.to_string().contains("document portal"), "{e}");
+    let e = write_error(io::Error::new(io::ErrorKind::PermissionDenied, "injected"), portal, portal.parent().unwrap());
+    assert!(e.to_string().contains("document portal"), "{e}");
+    let e = write_error(io::Error::new(io::ErrorKind::PermissionDenied, "injected"), local, local.parent().unwrap());
+    assert!(!e.to_string().contains("document portal"), "{e}");
+}
+
+/// #11185, driven through the in-memory `Faulty` file system at a synthetic portal
+/// path, `/run/user/1000/doc`: a portal save the file system allows is NOT refused —
+/// the bytes land and no temporary file remains — and one whose rename fails carries
+/// the portal clause, keeps the original, and still cleans its temporary file up.
+/// The path is synthetic, so the test never touches a real `$XDG_RUNTIME_DIR` (a live
+/// FUSE mount on a real desktop) and runs the same everywhere. (The clause itself is
+/// also covered by `portal_failures_carry_the_portal_clause`.)
+#[cfg(unix)]
+#[test]
+fn document_portal_saves_run_and_failed_ones_name_the_portal() {
+    let dir = PathBuf::from("/run/user/1000/doc").join(format!("pc-atomic-portal-{}", std::process::id()));
+    let p = dir.join("file.psd");
+    let fs = Faulty { in_memory: true, ..Default::default() };
+    atomic_write_with(&fs, NO_RETRY, &p, b"new").unwrap();
+    assert_eq!(fs.files.borrow().get(&p).map(Vec::as_slice), Some(b"new".as_slice()));
+    assert!(fs.files.borrow().len() == 1, "no temporary file remains: {:?}", fs.files.borrow().keys().collect::<Vec<_>>());
+
+    let fs = Faulty { in_memory: true, fail_rename: Some(io::ErrorKind::PermissionDenied), ..Default::default() };
+    fs.files.borrow_mut().insert(p.clone(), b"new".to_vec());
+    let e = atomic_write_with(&fs, NO_RETRY, &p, b"newer").unwrap_err();
+    assert!(e.to_string().contains("document portal"), "{e}");
+    assert_eq!(fs.files.borrow().get(&p).map(Vec::as_slice), Some(b"new".as_slice()));
+    assert!(fs.files.borrow().len() == 1, "the temporary file was cleaned up: {:?}", fs.files.borrow().keys().collect::<Vec<_>>());
+}
+
+/// Controlled folder access refuses the write with "Access is denied" in a folder the user can
+/// write to; on Windows the error names it and the way out (#5750), elsewhere nothing changes.
+#[test]
+fn access_denied_names_controlled_folder_access_on_windows() {
+    let hint = access_denied_hint(true);
+    assert!(hint.contains("Controlled folder access") && hint.contains("Allow an app through Controlled folder access"), "{hint}");
+    assert_eq!(access_denied_hint(false), "");
+
+    let denied = io::Error::new(io::ErrorKind::PermissionDenied, "Access is denied. (os error 5)");
+    let e = write_error(denied, Path::new("C:/Users/a/Pictures/art.png"), Path::new("C:/Users/a/Pictures"));
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    let msg = e.to_string();
+    assert!(msg.contains("not writable") && msg.contains(UNCHANGED), "{msg}");
+    assert_eq!(msg.contains("Controlled folder access"), cfg!(windows), "{msg}");
+
+    // Only an access-denied write gets the hint: a full disk or any other failure is not
+    // Controlled folder access, on any platform.
+    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::NotFound, io::ErrorKind::Other] {
+        let other = write_error(io::Error::new(kind, "failed"), Path::new("C:/Users/a/Pictures/art.png"), Path::new("C:/Users/a/Pictures"));
+        assert!(!other.to_string().contains("Controlled folder access"), "{kind:?}: {other}");
+    }
+
+    // A read-only volume is not Controlled folder access: no hint, on any platform.
+    let ro = write_error(io::Error::new(io::ErrorKind::ReadOnlyFilesystem, "read-only"), Path::new("/mnt/a.png"), Path::new("/mnt"));
+    assert!(!ro.to_string().contains("Controlled folder access"), "{ro}");
 }
 
 #[cfg(unix)]
