@@ -342,8 +342,24 @@ fn touches_region(x: usize, y: usize, w: usize, h: usize, selected: impl Fn(usiz
 pub fn rgba8_image(s: &Surface, area: Rect) -> Vec<[u8; 4]> {
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut img = vec![[0u8; 4]; w * h];
-    if w == 0 || h == 0 {
-        return img;
+    read_rgba8_image(s, area, &mut img);
+    img
+}
+
+/// Fallible RGBA8 conversion for callers that can recover from allocation failure.
+pub fn try_rgba8_image(s: &Surface, area: Rect) -> Option<Vec<[u8; 4]>> {
+    let len = (area.width() as usize).checked_mul(area.height() as usize)?;
+    let mut img = Vec::new();
+    img.try_reserve_exact(len).ok()?;
+    img.resize(len, [0u8; 4]);
+    read_rgba8_image(s, area, &mut img);
+    Some(img)
+}
+
+fn read_rgba8_image(s: &Surface, area: Rect, img: &mut [[u8; 4]]) {
+    let w = area.width() as usize;
+    if img.is_empty() {
+        return;
     }
     let band = 256usize;
     let read = |bi: usize, chunk: &mut [[u8; 4]]| {
@@ -357,7 +373,6 @@ pub fn rgba8_image(s: &Surface, area: Rect) -> Vec<[u8; 4]> {
     }
     #[cfg(target_arch = "wasm32")]
     img.chunks_mut(w * band).enumerate().for_each(|(bi, c)| read(bi, c));
-    img
 }
 
 /// One linear 32-bit RGB channel as the 2.2-gamma level the Magic Eraser compares (#18065):
