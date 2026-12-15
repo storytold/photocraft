@@ -72,7 +72,7 @@ fn duplicate_layer_opens_the_same_dialog_as_the_layer_menu() {
 #[test]
 fn several_selected_layers_read_duplicate_layers() {
     let mut app = doc_app();
-    assert_eq!(duplicate_state(&app), None, "one layer: the command's own label");
+    assert_eq!(duplicate_state(&app), Some(CommandState::new().enabled(true)), "one layer: the command's own label");
     let st = app.session.active().unwrap();
     let background = st.doc.walk().into_iter().map(|(_, _, l)| l.id.0).find(|id| Some(*id) != st.active_layer.map(|a| a.0)).unwrap();
     app.run("layer.select", json!({"layer": background, "mode": "add"})).unwrap();

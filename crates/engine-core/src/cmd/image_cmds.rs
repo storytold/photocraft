@@ -97,6 +97,12 @@ pub fn for_each_layer(layers: &mut [Layer], f: &mut dyn FnMut(&mut Layer)) {
     }
 }
 
+/// Forgets the PSD layer-record rects of a layer tree: a change that moves or rescales the pixels
+/// other than by a plain shift leaves them in a coordinate system the document no longer uses.
+pub(crate) fn clear_psd_rects(layers: &mut [Layer]) {
+    for_each_layer(layers, &mut |l| l.psd_rect = None);
+}
+
 /// Assign new layer ids to a copied document and update every saved layer reference.
 ///
 /// A document copy needs fresh identities, but its comps and variable definitions must
@@ -441,6 +447,7 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     });
     let k = ((sx + sy) / 2.0) as f32;
     for_each_layer(&mut doc.layers, &mut |l| {
+        l.psd_rect = None;
         if scale_styles {
             scale_effects(&mut l.effects, k);
         }
@@ -584,6 +591,8 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
         return Err(bad(cmd, format!("moving the document by ({dx}, {dy}) would push its pixels outside the 32-bit coordinate range")));
     }
     for_each_surface(&mut doc.layers, true, &mut |surf, _| *surf = translate_surface(surf, dx, dy));
+    // The stored PSD rects move with the pixels they were read around.
+    for_each_layer(&mut doc.layers, &mut |l| l.psd_rect = l.psd_rect.map(|r| r.translate(dx, dy)));
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = translate_surface(&ch.surface, dx, dy);
     }

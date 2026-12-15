@@ -64,7 +64,7 @@ pub(crate) fn placement_store(settings: Option<&std::path::Path>) -> Option<Arc<
 /// Installs the runtime on `ctx` with `fonts`, the root window's decided `frame` (`None` where
 /// the platform decides none) and the window placement store of the settings folder `settings`
 /// ([`placement_store`]), unless it is there already (`setup_window` again for the same context).
-/// Only `theme::install_runtime` calls it.
+/// Only a window (`frame` set) watches the desktop's appearance. Only `theme::install_runtime` calls it.
 pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>, settings: Option<&std::path::Path>) {
     // The wheel zooms with the canvas's own keys and scrolls sideways with Shift or Command, as
     // PhotoCraft's input always has.
@@ -150,6 +150,9 @@ pub struct Framework {
     files: Option<Arc<dyn Files>>,
     /// The commands the runtime's keys and surfaces fired since `shortcuts::handle` last ran.
     pub(crate) fired: Vec<Fired>,
+    /// The key presses the runtime did not run because the app's own state of the command disables it, since
+    /// `shortcuts::handle` last ran: it says why on the status bar.
+    pub(crate) declined: Vec<Fired>,
     /// Whether a component refused its input in the frames since the last alert: the frame plays
     /// its alert once.
     pub(crate) refused: bool,
@@ -374,6 +377,7 @@ impl Framework {
             held_states: HeldStates::default(),
             files,
             fired: Vec::new(),
+            declined: Vec::new(),
             refused: false,
             delivered: Vec::new(),
             brush_step_held: None,
@@ -812,6 +816,7 @@ impl PhotocraftApp {
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
+            self.framework.declined.extend(output.declined);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
             self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched, shortcuts_repeat)

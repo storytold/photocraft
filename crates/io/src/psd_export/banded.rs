@@ -26,6 +26,9 @@ use crate::pixels::{deinterleave, psd_depth};
 /// Dense bytes of one layer (as gathered) from which it is saved band by band. Below it a layer
 /// is gathered whole, which is faster: the peak is about twice this.
 pub(super) const BANDED_FROM: u64 = if cfg!(target_pointer_width = "64") { 1 << 30 } else { 256 << 20 };
+/// Dense bytes above which a layer's stored record rect is no longer reused (the content bounds
+/// are written instead), so a crafted rect can't make a save gather a huge empty area.
+pub(super) const MAX_LAYER_GATHER_BYTES: u64 = BANDED_FROM * 2;
 /// Interleaved bytes gathered per band. A band's planes and encoded parts are alive with it, so a
 /// banded layer's save holds about three times this.
 const BAND_BYTES: usize = 64 << 20;
