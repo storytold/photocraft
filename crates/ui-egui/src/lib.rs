@@ -1222,6 +1222,12 @@ mod warp_text_dialog_tests;
 mod options_bar_brush_size_tests;
 #[cfg(test)]
 mod options_bar_field_wheel_focus_tests;
+#[cfg(test)]
+mod options_bar_field_wheel_modifiers_tests;
+#[cfg(test)]
+mod options_bar_scrub_modifier_mid_drag_tests;
+#[cfg(test)]
+mod options_fields_apply_on_commit_tests;
 
 #[cfg(test)]
 mod options_bar_lead_centred_tests;

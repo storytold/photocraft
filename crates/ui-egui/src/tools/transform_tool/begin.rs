@@ -34,7 +34,12 @@ fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: b
 
 /// `session` with what [`open_session`] gives every session.
 fn configured(app: &PhotocraftApp, session: TransformSession<SessionWarp>, allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
-    session.allow(allow.with_warp(warp_ok)).settings(&settings(app), default_interpolation(app)).nudge_pause(crate::nudge_bundle::pause(app))
+    // Two same-way quarter turns read W and H -100 % at 0° instead of 180°, as the reference does (#19623).
+    session
+        .allow(allow.with_warp(warp_ok))
+        .settings(&settings(app), default_interpolation(app))
+        .nudge_pause(crate::nudge_bundle::pause(app))
+        .paired_quarter_turn_readout()
 }
 
 /// A warped Smart Object has no placed quad. When filtering empties its cache,

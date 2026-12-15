@@ -318,6 +318,8 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                     .step_keeps_decimals()
                     // Only the caption scrubs; a drag on the field selects its text (#16814).
                     .label_scrub_only()
+                    // Typing and Up/Down change only the text; the line changes when it commits (#19757).
+                    .applies_on_commit()
                     .show(ui);
                 (shown.edit.events, shown.out_of_range)
             })

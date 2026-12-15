@@ -452,6 +452,8 @@ pub enum Gesture {
     DeleteColorStop,
     ChangeColorSpread,
     ChangeStopColor,
+    /// A drag of the opacity slider of the task bar's stop circle (#19546).
+    ChangeOpacityStopOpacity,
     /// A drag on the canvas with the Gradient fill layer selected (#12014).
     Redraw,
 }
@@ -472,6 +474,7 @@ impl Gesture {
             Self::DeleteColorStop => ("deleteColorStop", "Delete color stop"),
             Self::ChangeColorSpread => ("changeColorSpread", "Change gradient color spread"),
             Self::ChangeStopColor => ("changeStopColor", "Change color stop color"),
+            Self::ChangeOpacityStopOpacity => ("changeOpacityStopOpacity", "Change opacity stop opacity"),
             Self::Redraw => ("redraw", "Redraw gradient"),
         }
     }
@@ -675,7 +678,7 @@ fn ramp_color_alpha(f: &Fill, t: f32) -> f32 {
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor])?;
+    let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor, Gesture::ChangeOpacityStopOpacity])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
     if new != fill {
@@ -754,7 +757,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Stop",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"action":"add|move|delete|color|opacity|midpoint","kind":"color|opacity"="color","index":stop (midpoint: segment) number,"location":0..1 (midpoint: of the segment),"color":"#rrggbb"|[r,g,b,a]|"foreground"|"background" (add: default the colour there),"opacity":0..100,"gesture":"changeStopColor"?} → the gradient; `gesture` names the canvas gesture and so its History state (the Color Picker of a stop on the canvas), as the reference names it; without it the state is Edit Gradient Fill"##,
+            params: r##"{"layer":id?,"action":"add|move|delete|color|opacity|midpoint","kind":"color|opacity"="color","index":stop (midpoint: segment) number,"location":0..1 (midpoint: of the segment),"color":"#rrggbb"|[r,g,b,a]|"foreground"|"background" (add: default the colour there),"opacity":0..100,"gesture":"changeStopColor|changeOpacityStopOpacity"?} → the gradient; `gesture` names the canvas gesture and so its History state (the Color Picker of a stop on the canvas, the opacity slider of the task bar's stop circle), as the reference names it; without it the state is Edit Gradient Fill"##,
             enabled: has_gradient_fill,
             run: stop,
             journal: true,
