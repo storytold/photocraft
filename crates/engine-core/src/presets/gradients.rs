@@ -526,13 +526,7 @@ pub const STOP: &str = "gradient.presets.stop";
 /// Gradient for the Gradient tool: `"gradient": preset name`, else explicit `"stops"`, else the
 /// current gradient (Gradients panel selection); explicit `"transparency"` stops replace its
 /// own. `None` when the caller gave `colors` (the legacy evenly spaced form `paint.gradient`
-/// handles itself).
-pub fn tool_stops(s: &Session, p: &Value) -> Result<Option<Stops>> {
-    Ok(tool_preset(s, p)?.map(|g| g.resolve(s.tools.foreground, s.tools.background)))
-}
-
-/// The same gradient as [`tool_stops`] with its colour and opacity stops kept apart, for the
-/// interpolation `method`, which treats the two differently.
+/// handles itself). Colour and opacity stops are kept apart: [`apply_opacity`] merges them.
 pub fn tool_fill_stops(s: &Session, p: &Value) -> Result<Option<FillStops>> {
     Ok(tool_preset(s, p)?.map(|g| g.fill_stops(s.tools.foreground, s.tools.background)))
 }
