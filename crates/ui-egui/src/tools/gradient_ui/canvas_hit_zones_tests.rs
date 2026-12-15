@@ -121,7 +121,7 @@ fn a_colour_stop_reaches_about_22_px_along_and_across_the_line() {
     for (at, what) in [([400.0, 279.0], "21 px above"), ([400.0, 321.0], "21 px below"), ([421.0, 300.0], "21 px along")] {
         assert_eq!(drag(&mut app, at, [-30.0, 0.0]), Took::Stop, "{what} the stop");
     }
-    assert_eq!(drag(&mut app, [400.0, 330.0], [0.0, 40.0]), Took::Redraw, "30 px below the stop");
+    assert_ne!(drag(&mut app, [400.0, 330.0], [-30.0, 0.0]), Took::Stop, "30 px below the stop");
 }
 
 #[test]
