@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use photocraft_automation::Headless;
 use photocraft_engine::actions_cmds::{Action, ActionList, ActionsFile};
-use photocraft_io::ExportOptions;
+use photocraft_io::{ExportOptions, ImportOptions};
 use serde_json::json;
 
 use crate::{
@@ -133,7 +133,9 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             // Steps that play another action find it in the set; the session's playback stack
             // stops an action that calls itself.
             h.session.actions_mut().list = ActionList::from_file(ActionsFile::new(set.clone(), Vec::new()));
-            let opened = h.open_with_approval(input, a.approve_high_memory)?;
+            let mut import_opts = ImportOptions::from(&a.import);
+            import_opts.psd_high_memory_approved = a.approve_high_memory;
+            let opened = h.open_with_options(input, &import_opts)?;
             import_warnings = serde_json::from_value(opened["warnings"].clone()).unwrap_or_default();
             for warning in &import_warnings {
                 let _ = writeln!(err, "warning: {}: {warning}", input.display());

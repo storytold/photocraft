@@ -666,6 +666,69 @@ pub fn import_preflight(name: &str, bytes: &[u8]) -> ImportPreflight {
     }
 }
 
+/// A DDS texture's import answers (File › Open's DDS prompt): where its alpha goes, whether
+/// each mip level opens as a layer, and whether the rows flip. App-side policy; the codec
+/// itself lives in `craft-raster-codecs` (`dds::decode_levels`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DdsImport {
+    /// Where the texture's alpha goes: the layer's transparency (the default), or an "Alpha 1"
+    /// document channel preserving it as editable data — game textures often carry data such
+    /// as specular maps in alpha rather than transparency (the NVIDIA/Intel plug-ins' "load
+    /// transparency as alpha channel").
+    pub alpha_as_channel: bool,
+    /// A layer per mip level (the Intel Texture Works plugin's choice), not the top level only.
+    pub mips_as_layers: bool,
+    /// Flip rows vertically on open (the GIMP plug-in's "load flipped" toggle for textures
+    /// written for the opposite GL/D3D origin convention).
+    pub flip: bool,
+}
+
+/// What [`dds_info`] reports about a DDS texture, from its header alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DdsInfo {
+    /// The top mip level's size.
+    pub width: u32,
+    pub height: u32,
+    /// The declared mip count (1 = the top level only).
+    pub levels: u32,
+    /// The encoding carries an alpha channel.
+    pub alpha: bool,
+    /// The compression a save could write back; `None` when the encoding has no writable
+    /// form.
+    pub compression: Option<DdsCompression>,
+}
+
+/// A `craft-raster-codecs` codec error as this crate's [`IoError`]. The DDS header probe and
+/// mip decode run through that crate (the codec moved to craft-libs).
+pub(crate) fn dds_codec_error(e: craft_raster_codecs::CodecError) -> IoError {
+    use craft_raster_codecs::CodecError as Rc;
+    let e = match e {
+        Rc::Unsupported { reason, .. } => CodecError::Unsupported { format: photocraft_codecs::Format::Dds, reason },
+        Rc::Malformed { message, .. } => CodecError::Malformed { format: photocraft_codecs::Format::Dds, message },
+        Rc::LimitExceeded(m) => CodecError::LimitExceeded(m),
+        Rc::Encode { message, .. } => CodecError::Encode { format: photocraft_codecs::Format::Dds, message },
+        Rc::InvalidImage(m) => CodecError::InvalidImage(m),
+    };
+    IoError::Codec(e)
+}
+
+/// The DDS header fields an import prompt needs before decode, without pixel data.
+pub fn dds_info(bytes: &[u8]) -> Result<DdsInfo, IoError> {
+    let i = craft_raster_codecs::dds::info(bytes).map_err(dds_codec_error)?;
+    Ok(DdsInfo {
+        width: i.width,
+        height: i.height,
+        levels: i.levels,
+        alpha: i.alpha,
+        compression: i.compression.map(|c| match c {
+            craft_raster_codecs::dds::DdsCompression::Bc1 => DdsCompression::Bc1,
+            craft_raster_codecs::dds::DdsCompression::Bc2 => DdsCompression::Bc2,
+            craft_raster_codecs::dds::DdsCompression::Bc3 => DdsCompression::Bc3,
+            craft_raster_codecs::dds::DdsCompression::None => DdsCompression::None,
+        }),
+    })
+}
+
 /// Imports a file. PSD/PSB, Affinity containers and camera raws are detected by magic; everything
 /// else is decoded with `photocraft-codecs`.
 pub fn import(name: &str, bytes: &[u8]) -> Result<ImportResult, IoError> {
@@ -729,6 +792,8 @@ pub struct ImportOptions {
     /// Optional estimate limit for high-memory approval. When set, approval only applies if
     /// the fresh preflight estimate does not exceed this amount.
     pub psd_approved_estimate: Option<u64>,
+    /// A DDS texture's alpha, mip chain and flip choices (File › Open's DDS prompt answers).
+    pub dds: DdsImport,
 }
 
 impl Default for ImportOptions {
@@ -744,6 +809,7 @@ impl Default for ImportOptions {
             pdf_editable: false,
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
+            dds: DdsImport::default(),
         }
     }
 }

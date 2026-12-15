@@ -246,6 +246,7 @@ impl PhotocraftApp {
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
+            dds_imports: Default::default(),
             held_opens: Default::default(),
             held_memory_prompts: Default::default(),
             prompt_order: Default::default(),

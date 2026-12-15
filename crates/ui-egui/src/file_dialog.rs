@@ -573,14 +573,20 @@ impl PhotocraftApp {
     /// File › Open: opens every chosen file in the order the dialog returns them, reporting each
     /// failure (see [`Self::open_paths_in_order`]).
     pub fn open_dialog_file(&mut self) -> Result<Value, String> {
+        self.open_dialog_file_opts(None)
+    }
+
+    /// [`Self::open_dialog_file`] opening each pick with the DDS import answers `file.open` was
+    /// scripted (`ddsAlphaChannel`/`ddsMipmaps`/`ddsFlip`); `None` is the ordinary prompt-asking open.
+    pub(crate) fn open_dialog_file_opts(&mut self, dds: Option<photocraft_io::DdsImport>) -> Result<Value, String> {
         let request = self.open_many_request();
-        self.ask_file(request, |app, picked| {
+        self.ask_file(request, move |app, picked| {
             match picked {
                 Picked::Paths(_) => {
                     // The order the dialog returns, not name order; the last is active.
-                    app.open_paths_in_order(&path_strings(&picked));
+                    app.open_paths_opts(&path_strings(&picked), dds);
                 }
-                Picked::Contents(files) => app.open_contents(files),
+                Picked::Contents(files) => app.open_contents_opts(files, dds),
                 Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),
             }
             Ok(Value::Null)
@@ -645,13 +651,25 @@ impl PhotocraftApp {
 
     /// Opens each picked file's contents as its own document, in name order (like
     /// [`Self::open_paths`]), reporting each failure.
-    fn open_contents(&mut self, mut files: Vec<(String, Vec<u8>)>) {
+    fn open_contents(&mut self, files: Vec<(String, Vec<u8>)>) {
+        self.open_contents_opts(files, None)
+    }
+
+    /// [`Self::open_contents`] with `dds` the import answers `file.open` was scripted.
+    fn open_contents_opts(&mut self, mut files: Vec<(String, Vec<u8>)>, dds: Option<photocraft_io::DdsImport>) {
         files.sort_by(|a, b| crate::file_open::natural_cmp(&a.0, &b.0));
-        for (name, bytes) in files {
-            if let Err(e) = self.open_bytes(&name, &bytes) {
-                self.open_failed(&name, &e);
+        let batch = crate::jobs_ui::begin_batch(self);
+        for (seq, (name, bytes)) in files.iter().enumerate() {
+            // The order travels with the open: a background tab, an inline document, a parked DDS
+            // Import prompt, or a memory prompt that is answered later all place the file at its
+            // place in the set.
+            let order = crate::jobs_ui::OpenOrder { batch, seq };
+            match self.open_bytes_placed(name, bytes, None, None, Some(order), dds) {
+                Ok(_) => {}
+                Err(e) => self.open_failed(name, &e),
             }
         }
+        crate::jobs_ui::end_batch(self);
     }
 
     /// Run `next` on the result of the open dialog's action once it is answered; its result

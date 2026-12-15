@@ -711,6 +711,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     crate::type_panels_ui::color_picker::check(app, ui.ctx());
     palette::show(app, ui);
+    crate::dds_import_ui::show(app, ui.ctx());
     crate::filter_dialog::reconcile_match_color(app);
     adjust_dialog::feed_gradient_map_reset(app);
     filter_preview_ui::feed(app, ui.ctx());
@@ -1000,6 +1001,7 @@ pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
 pub mod count_group_name_ui;
 pub mod credits;
+pub mod dds_import_ui;
 pub mod dds_options_ui;
 #[cfg(test)]
 mod define_brush_name_dialog_tests;

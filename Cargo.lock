@@ -2322,6 +2322,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-raster-codecs"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=a7dccb62a08887643d84b1e85b37834d6ffc2de0#a7dccb62a08887643d84b1e85b37834d6ffc2de0"
+dependencies = [
+ "base64 0.23.1",
+ "craft-dds",
+ "craft-image-codecs",
+ "image",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-raw"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=a7dccb62a08887643d84b1e85b37834d6ffc2de0#a7dccb62a08887643d84b1e85b37834d6ffc2de0"
@@ -7136,6 +7148,7 @@ dependencies = [
  "craft-pdn",
  "craft-ps",
  "craft-psd",
+ "craft-raster-codecs",
  "craft-svg",
  "craft-tiff",
  "craft-xcf",

@@ -287,6 +287,7 @@ impl PhotocraftApp {
         if home || !crate::blend_preview::layers_shown(self) {
             crate::blend_preview::clear(self);
         }
+
         // The Layers panel's rollover is set by its own run and kept by its replays; it ends when the panel can't show it.
         if home || self.session.active().is_none() || !crate::blend_preview::layers_shown(self) {
             self.hover_layer = None;
@@ -294,6 +295,7 @@ impl PhotocraftApp {
         // Over the window: the background job and update dialogs before the host runs, then every
         // hosted dialog, then the other OS windows' contents.
         jobs_ui::dialog(self, ui);
+
         updates_ui::show(self, &ctx);
         // The Keyboard Shortcuts dialog draws while its session is open.
         prefs_ui::show_shortcuts(self, ui);
