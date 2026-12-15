@@ -176,7 +176,13 @@ fn gesture(event: &EditEvent<LineGradient>, picked: Option<LinePart>, clicked: b
     if pairs.any(|(a, b)| a.midpoint != b.midpoint) {
         return Some(cmds::Gesture::ChangeColorSpread);
     }
-    picked.is_some_and(|part| matches!(part, LinePart::Midpoint(_))).then_some(cmds::Gesture::ChangeColorSpread)
+    // A drag that leaves the gradient as it was is still its part's gesture: a midpoint's, or a colour stop's dragged
+    // off the line short of its tear-off and dropped where it was (#17498).
+    match picked? {
+        LinePart::Midpoint(_) => Some(cmds::Gesture::ChangeColorSpread),
+        LinePart::Stop(_) => Some(cmds::Gesture::MoveColorStop),
+        _ => None,
+    }
 }
 
 /// How far, in screen points, a dragged colour stop goes off the line, or past an end, before it is torn off: the
