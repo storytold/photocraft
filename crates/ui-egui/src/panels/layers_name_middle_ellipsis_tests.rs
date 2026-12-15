@@ -73,5 +73,5 @@ fn the_inline_rename_field_holds_the_full_name() {
     h.state_mut().layers_rename = Some(id);
     h.run_steps(4);
     let values: Vec<String> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.accesskit_node().value().map(|v| v.to_string())).collect();
-    assert!(values.iter().any(|value| *value == name), "the rename field holds the full name, not the shortened one: {values:?}");
+    assert!(values.contains(&name), "the rename field holds the full name, not the shortened one: {values:?}");
 }
