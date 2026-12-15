@@ -78,7 +78,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     let pdf_resolution = result.fields.number("pdfResolution").unwrap_or(300.0);
     // The picker offers only PDF: the command writes PDF bytes whatever the name says. The
     // extension check stays because some pickers accept a typed extension outside their filters.
-    let outcome = app.pick_save_only("presentation.pdf", "PDF", &["pdf"], move |app, path| {
+    let outcome = app.pick_save_only("presentation.pdf", "pdf", move |app, path| {
         let is_pdf = std::path::Path::new(&path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
         if !is_pdf {
             return Err(tl!("PDF Presentation writes a PDF: choose a name ending in .pdf").to_string());
