@@ -50,7 +50,8 @@ fn rows(h: &H) -> Vec<Option<Rect>> {
 
 /// The list's view: the rect of the list node that holds the rows.
 fn view(h: &H) -> Rect {
-    let row = h.query_by_label_contains(&name(0)).expect("the first row is shown");
+    let first = name(0);
+    let row = h.query_by_label_contains(&first).expect("the first row is shown");
     let mut node = row.parent();
     while let Some(at) = node {
         if matches!(at.accesskit_node().role(), Role::ListBox | Role::List | Role::Tree) {
