@@ -144,7 +144,7 @@ fn the_rows_are_named_by_family_and_style_and_grey_while_the_box_is_ticked() {
     h.run_steps(4);
     assert!(h.query_all_by_label("Manage Missing Fonts").next().is_some(), "the dialog's title");
     for label in ["NoFontA:", "NoFontB:", "NoFontB Bold:"] {
-        assert!(!h.get_by_role_and_label(Role::ComboBox, label).is_disabled(), "{label}");
+        assert!(!h.get_by_role_and_label(Role::ComboBox, label).accesskit_node().is_disabled(), "{label}");
     }
     h.get_by_role_and_label(Role::CheckBox, "Replace all missing fonts with the default font");
     h.get_by_role_and_label(Role::Button, "OK");
@@ -152,10 +152,10 @@ fn the_rows_are_named_by_family_and_style_and_grey_while_the_box_is_ticked() {
     let ctx = h.ctx.clone();
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, ALL, json!(true)).unwrap();
     h.run_steps(4);
-    assert!(h.get_by_role_and_label(Role::ComboBox, "NoFontB Bold:").is_disabled(), "greyed while the box is ticked");
+    assert!(h.get_by_role_and_label(Role::ComboBox, "NoFontB Bold:").accesskit_node().is_disabled(), "greyed while the box is ticked");
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, ALL, json!(false)).unwrap();
     h.run_steps(4);
-    assert!(!h.get_by_role_and_label(Role::ComboBox, "NoFontB Bold:").is_disabled(), "enabled again once unticked");
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "NoFontB Bold:").accesskit_node().is_disabled(), "enabled again once unticked");
 }
 
 /// Each face has its own choice: Bold of a family can take another font than its Regular face.
