@@ -8,6 +8,9 @@
 //! Nested callers check cancellation and take the reentrant guard before calling
 //! `consume_attempt_allowance`, so a cancelled or refused nested import never spends its
 //! parent's remaining allowance; a failed charge deducts nothing.
+//!
+//! A thread of a rayon pool never waits for the gate: while another thread holds it, the
+//! worker decodes alongside the holder (see [`acquire_decode_admission`]).
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -38,6 +41,9 @@ thread_local! {
 /// RAII guard releasing decode admission when dropped.
 /// Non-Send and non-Sync to prevent cross-thread leakage or premature release.
 pub(crate) struct AdmissionGuard {
+    /// Whether this guard took the gate, so that dropping it frees the gate. Nested guards and
+    /// a pool worker admitted alongside the holder never take it.
+    owns_gate: bool,
     _marker: PhantomData<*const ()>,
 }
 
@@ -50,6 +56,9 @@ impl Drop for AdmissionGuard {
         });
         if depth == 0 {
             ATTEMPT_ALLOWANCE.with(|a| a.set(None));
+            if !self.owns_gate {
+                return;
+            }
             let (mutex, cvar) = get_gate();
             let mut state = mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             state.active = false;
@@ -103,15 +112,29 @@ pub(crate) fn active_attempt_remaining() -> Option<u64> {
 /// If the current thread already holds admission (a nested/reentrant decode), it is admitted
 /// immediately without reacquiring the mutex or waiting on the condvar. Otherwise, it polls
 /// `ctl.check()` every 50 ms while waiting so cancellation halts the wait immediately.
+///
+/// A thread of a rayon pool is never made to wait: while another thread holds the gate, it is
+/// admitted alongside the holder and leaves the gate to it. Work stealing can start this import
+/// on a worker in the middle of a job of the holder's own parallel decode (a worker waiting for
+/// a job it split off runs other queued jobs meanwhile, such as a caller's next `par_iter`
+/// item), and the holder can neither finish nor release the gate until that job returns. The
+/// caller's memory admission still runs before and after this call.
 pub(crate) fn acquire_decode_admission(ctl: &photocraft_raster::Interrupt) -> Result<AdmissionGuard, IoError> {
     let current_thread = std::thread::current().id();
     let (mutex, _cvar) = get_gate();
     let mut state = mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    if state.active && state.owner == Some(current_thread) {
+    // This thread holds the gate, or was admitted alongside its holder.
+    if is_holding_admission() {
         ctl.check().map_err(|_| IoError::Cancelled)?;
         NESTED_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
-        return Ok(AdmissionGuard { _marker: PhantomData });
+        return Ok(AdmissionGuard { owns_gate: false, _marker: PhantomData });
+    }
+
+    if state.active && rayon::current_thread_index().is_some() {
+        ctl.check().map_err(|_| IoError::Cancelled)?;
+        NESTED_DEPTH.with(|d| d.set(1));
+        return Ok(AdmissionGuard { owns_gate: false, _marker: PhantomData });
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -132,7 +155,7 @@ pub(crate) fn acquire_decode_admission(ctl: &photocraft_raster::Interrupt) -> Re
     state.owner = Some(current_thread);
     NESTED_DEPTH.with(|d| d.set(1));
 
-    Ok(AdmissionGuard { _marker: PhantomData })
+    Ok(AdmissionGuard { owns_gate: true, _marker: PhantomData })
 }
 
 #[cfg(test)]
@@ -278,5 +301,37 @@ mod tests {
         // Subsequent acquire succeeds cleanly
         let next_guard = acquire_decode_admission(&ctl);
         assert!(next_guard.is_ok(), "gate must remain functional after cancelled wait");
+    }
+
+    /// Work stealing can start an import on a pool worker in the middle of a job of the gate
+    /// holder's own parallel decode, and the holder cannot release the gate before that job
+    /// returns (#24782). Here the holder's job itself asks for admission: it must be admitted,
+    /// not left waiting, or neither thread moves again. The waiting side gives up after 10 s, so
+    /// a regression fails instead of hanging.
+    #[test]
+    fn a_pool_worker_running_the_holders_work_is_admitted_without_waiting() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let started = std::time::Instant::now();
+        let gave_up = || started.elapsed() > Duration::from_secs(10);
+        let admitted = pool.install(|| {
+            let _holder = acquire_decode_admission(&photocraft_raster::Interrupt::NONE).unwrap();
+            let taken = AtomicBool::new(false);
+            let ((), nested) = rayon::join(
+                // The holder stays in its own half until the other worker has taken the second
+                // half, then waits for that half as it waits for its parallel work.
+                || {
+                    while !taken.load(Ordering::SeqCst) && !gave_up() {
+                        std::thread::yield_now();
+                    }
+                },
+                || {
+                    taken.store(true, Ordering::SeqCst);
+                    let interrupt = photocraft_raster::Interrupt::cancel_only(&gave_up);
+                    acquire_decode_admission(&interrupt).map(|_guard| is_holding_admission())
+                },
+            );
+            nested
+        });
+        assert!(matches!(admitted, Ok(true)), "a worker running the holder's work waited at the gate: {admitted:?}");
     }
 }

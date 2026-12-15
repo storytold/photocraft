@@ -1022,6 +1022,11 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   destroyed composite or a malformed layer tag does not bypass the obvious bound: the
   codecs' per-buffer limit (`Limits::max_alloc`) and the flat band check still apply to a page
   opened without Photoshop layers.
+- A thread of a rayon pool never waits for the decode gate. While another import holds the
+  gate, an import on a pool worker decodes alongside it, after the same admission checks. Work
+  stealing can start that import on a worker in the middle of a job of the holder's own parallel
+  decode, and the holder cannot release the gate before that job returns, so waiting there
+  would stop both for good (#24782). Other threads still wait their turn.
 
 Headless RPC and MCP report approval-required memory errors with byte counts (`required`,
 `softLimit`, `hardLimit`, and `availableRam` when known); here `availableRam` means available
