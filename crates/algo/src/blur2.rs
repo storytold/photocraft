@@ -181,7 +181,6 @@ fn conv_spans(src: &Image, out: Rect, ctx: &Ctx, spans: &Spans) -> Vec<f32> {
 }
 
 #[cfg(test)]
-#[path = "shape_blur_tests.rs"]
 mod shape_tests;
 
 // ---------- smart blur ----------
@@ -233,11 +232,18 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
         (SmartBlurMode::Normal, 3, false) => smart_rows::<3, false>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 3, true) => smart_rows::<3, true>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 4, false) => smart_rows::<4, false>(src, out, inner, &lin, t, &mut res),
+        (SmartBlurMode::Normal, 4, true) if stride == 1 && lin.len() >= 64 && !inner.is_empty() && dense_rgba::eligible(src) => {
+            dense_rgba::blur(src, out, inner, &lin, t, &mut res);
+            inner
+        }
         (SmartBlurMode::Normal, 4, true) => smart_rows::<4, true>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 5, false) => smart_rows::<5, false>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 5, true) => smart_rows::<5, true>(src, out, inner, &lin, t, &mut res),
         _ => Rect::EMPTY,
     };
+    if rows == out {
+        return res;
+    }
     let mut acc = [0.0f32; MAXC];
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
@@ -361,8 +367,9 @@ fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect
     inner
 }
 
+mod dense_rgba;
+
 #[cfg(test)]
-#[path = "smart_blur_tests.rs"]
 mod smart_tests;
 
 // ---------- lens blur ----------
