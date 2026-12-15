@@ -75,6 +75,28 @@ fn focus_stack_that_does_not_fit_leaves_the_document_alone() {
 }
 
 #[test]
+fn focus_stack_depth_generation_must_fit_in_available_memory() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 8, "height": 8, "mode": "grayscale", "background": "transparent"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "white"})).unwrap();
+    s.execute("select.allLayers", json!({})).unwrap();
+
+    // Leave room for the plain blend (56 bytes/pixel), just short of depth (at least 60).
+    room.set(Some(headroom::RESERVE + 8 * 8 * (56 + 60) / 2));
+    let before = state(&s);
+    let mut params = json!({"method": "stack", "seamlessTones": false, "depthMap": true});
+    let err = s.execute("edit.autoBlendLayers", params.clone()).unwrap_err().to_string();
+    assert!(err.contains("Not enough memory to blend the selected layers"), "{err}");
+    assert_eq!(state(&s), before);
+
+    params["depthMap"] = json!(false);
+    s.execute("edit.autoBlendLayers", params).unwrap();
+}
+
+#[test]
 fn place_that_does_not_fit_fails_and_leaves_the_document_alone() {
     let room = Room::new(None);
     let dir = tempfile::tempdir().unwrap();

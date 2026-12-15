@@ -175,16 +175,25 @@ fn stack_blend_budget_limit(ram: Option<u64>) -> u64 {
     (ram.unwrap_or(0) / 2).max(DEFAULT_BLEND_BYTES).min(isize::MAX as u64)
 }
 
-/// Peak Auto-Blend working buffers per pixel. Selecting weights holds the images, luma, alpha,
+/// Peak working buffers per pixel before depth generation. Selecting weights holds the images, luma, alpha,
 /// scores and winner maps at once (stack only: a panorama blends with `seam_blend`, which
-/// allocates neither). Later blending holds one weight per layer, the merged picture
-/// and depth map. Seamless stacks also hold fusion pyramids: two channel-wide and roughly seven
+/// allocates neither). The blend estimate allows one weight per layer and two output images.
+/// Seamless stacks also hold fusion pyramids: two channel-wide and roughly seven
 /// single-channel pyramids, each estimated at 4/3 of its base level.
 fn blend_bytes_per_pixel(layers: u64, channels: u64, stack: bool, fuse: bool) -> u64 {
     let select_weights = if stack { layers.saturating_mul(channels.saturating_add(4)) } else { 0 };
     let blend = layers.saturating_mul(channels.saturating_add(3)).saturating_add(channels.saturating_mul(2));
     let pyramids = if fuse { channels.saturating_mul(2).saturating_add(7).saturating_mul(4).div_ceil(3) } else { 0 };
     blend.saturating_add(pyramids).max(select_weights).saturating_mul(4)
+}
+
+/// Full-resolution buffers while writing the depth layer. Each input keeps its pixels,
+/// luma, alpha and weight. The guide, depth and confidence coexist with the output
+/// and, for seamless stacks, the fused image.
+fn depth_bytes_per_pixel(layers: u64, channels: u64, fused: bool) -> u64 {
+    let retained = layers.saturating_mul(channels.saturating_add(3));
+    let outputs = if fused { channels.saturating_mul(2) } else { channels };
+    retained.saturating_add(3).saturating_add(outputs).saturating_mul(4)
 }
 
 /// Auto-Blend's buffers, for allocation errors.
@@ -241,7 +250,11 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     // whose buffers would exceed the budget, keep to the canvas.
     let canvas = doc.bounds();
     let channels = ids.iter().filter_map(|id| doc.layer(*id).and_then(|l| l.surface()).map(|s| s.channels() as u64)).max().unwrap_or(4);
-    let per_px = blend_bytes_per_pixel(ids.len() as u64, channels, method == "stack", method == "stack" && seamless);
+    let layers = ids.len() as u64;
+    let mut per_px = blend_bytes_per_pixel(layers, channels, method == "stack", method == "stack" && seamless);
+    if want_depth {
+        per_px = per_px.max(depth_bytes_per_pixel(layers, channels, seamless));
+    }
     let union_pixels = px_of(&union);
     let fits = union_pixels.saturating_mul(per_px) <= budget && union_pixels <= content_px.max(px_of(&canvas)).saturating_mul(2);
     let area = if fits { union } else { union.intersect(&canvas) };

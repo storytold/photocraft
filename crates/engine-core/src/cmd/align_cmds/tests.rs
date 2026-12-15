@@ -411,6 +411,28 @@ fn auto_blend_stack_rejects_a_budget_below_its_weight_peak() {
 }
 
 #[test]
+fn auto_blend_stack_budget_counts_depth_generation() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "mode": "grayscale", "background": "transparent"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "white"})).unwrap();
+    s.execute("select.allLayers", json!({})).unwrap();
+
+    // Two gray + alpha layers need 56 bytes/pixel to blend and at least 60 to produce depth.
+    let budget = 8 * 8 * (56 + 60) / 2;
+    let mut params = json!({"method": "stack", "seamlessTones": false, "depthMap": true, "memoryBudget": budget});
+    let before = s.active().unwrap().doc.clone();
+    let err = s.execute("edit.autoBlendLayers", params.clone()).unwrap_err().to_string();
+    assert!(err.contains("memoryBudget") && err.contains("8 x 8"), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+
+    params["depthMap"] = json!(false);
+    let result = s.execute("edit.autoBlendLayers", params).unwrap();
+    assert!(result["depth"].is_null());
+}
+
+#[test]
 fn auto_blend_budget_for_three_full_resolution_photos() {
     let pixels = 6_192 * 4_128;
     let two = pixels * blend_bytes_per_pixel(2, 4, true, true);
