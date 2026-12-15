@@ -163,6 +163,36 @@ fn undoing_replace_contents_restores_the_embedded_origin() {
     assert!(s.active().unwrap().link_base.is_some(), "the original contents are back, with their origin");
 }
 
+/// Undo of Update Smart Objects (Save Contents) puts the earlier embedded bytes back, and with them
+/// their origin; Redo does the same for the saved bytes (#12239).
+#[test]
+fn undoing_save_contents_keeps_the_embedded_origin() {
+    let d = dir("embedded-origin-save-undo");
+    png(&d.join("red.png"), |_| [255, 0, 0]);
+    let (mut inner, id) = document(&d, &d.join("red.png"));
+    relink(&mut inner, id, "red.png");
+    let inner_file = d.join("inner.pcraft");
+    inner.execute("file.saveACopy", json!({"path": inner_file.to_string_lossy()})).unwrap();
+
+    let other = dir("embedded-origin-save-undo-parent");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.active_mut().unwrap().path = Some(other.join("outer.pcraft").to_string_lossy().into_owned());
+    s.execute("file.placeEmbedded", json!({"path": inner_file.to_string_lossy(), "smartObject": true})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    s.execute("file.close", json!({"save": "discard"})).unwrap();
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    assert!(s.active().unwrap().link_base.is_some(), "the original contents are back, with their origin");
+    s.execute("file.close", json!({"save": "discard"})).unwrap();
+
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    assert!(s.active().unwrap().link_base.is_some(), "the saved contents have the origin too");
+}
+
 /// New Smart Object via Copy gives the copy independent contents from the same file: its Edit
 /// Contents resolves the relative links there as the original's does (#12239).
 #[test]

@@ -348,6 +348,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     let child = st.doc.clone();
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(false) };
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
+    let link_base = st.link_base.clone();
     let bytes = Arc::new(encode_source(&child)?);
     let prev = s.active;
     s.active = Some(parent);
@@ -373,9 +374,15 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     s.active = prev;
     s.note_active_change();
     r?;
-    // The saved contents are still the file's contents, edited: the origin follows them.
-    for entry in s.smart_origins.iter_mut().filter(|(doc, c, _, _)| (*doc, *c) == (link.parent, link.contents_id)) {
-        entry.3 = bytes.clone();
+    // The saved contents are still the file's contents, edited, so the origin applies to them too.
+    // The entry for the earlier bytes stays: Undo of the update puts those bytes back. Entries
+    // whose bytes nothing else holds any more can never match again and are dropped.
+    if let Some(origin) = link_base {
+        let key = (link.parent, link.contents_id);
+        s.smart_origins.retain(|(doc, c, _, b)| (*doc, *c) != key || Arc::strong_count(b) > 1);
+        if !s.smart_origins.iter().any(|(doc, c, _, b)| (*doc, *c) == key && Arc::ptr_eq(b, &bytes)) {
+            s.smart_origins.push((link.parent, link.contents_id, origin, bytes.clone()));
+        }
     }
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
