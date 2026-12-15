@@ -8,7 +8,7 @@ use photocraft_doc::{LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::canvas::testing::{move_to, press, release};
+use crate::canvas::testing::{clear_of_dialogs, move_to, press, release};
 
 /// A 1000×500 white document with "Handgloves" in `family` inside the default box; returns its layer.
 fn app_with(family: &str) -> (Box<PhotocraftApp>, LayerId) {
@@ -103,16 +103,18 @@ fn drags_on_the_canvas_move_and_resize_the_box_without_flipping_it() {
     assert!(sw > 0.0 && sw <= MIN_SIDE, "the box keeps a few pixels of width: {sw}");
     assert_eq!([sy, sh], [y, h], "a side drag moves only that side");
 
-    // A drag inside moves the whole box (a box wide enough that its middle is clear of the side handles).
-    set_field(&mut app, "box", json!([200, 100, 400, 200])).unwrap();
+    // A drag inside moves the whole box: a box wide enough that the press is clear of its side handles, and the
+    // press panned clear of the window, which opens over the middle of the canvas.
+    set_field(&mut app, "box", json!([100, 100, 400, 300])).unwrap();
     let before = shown_box(&app);
-    let inside = [before[0] + before[2] / 2.0, before[1] + before[3] / 2.0];
+    let inside = [before[0] + 60.0, before[1] + 150.0];
+    clear_of_dialogs(&mut app, inside);
     press(&mut app, inside, Modifiers::NONE);
-    move_to(&mut app, [inside[0] - 50.0, inside[1] - 20.0], Modifiers::NONE);
-    release(&mut app, [inside[0] - 50.0, inside[1] - 20.0], Modifiers::NONE);
+    move_to(&mut app, [inside[0] + 50.0, inside[1] + 20.0], Modifiers::NONE);
+    release(&mut app, [inside[0] + 50.0, inside[1] + 20.0], Modifiers::NONE);
     let moved = shown_box(&app);
     assert_eq!([moved[2], moved[3]], [before[2], before[3]], "a move keeps the size");
-    assert!(moved[0] < before[0] && moved[1] < before[1], "{moved:?} moved from {before:?}");
+    assert!(moved[0] > before[0] && moved[1] > before[1], "{moved:?} moved from {before:?}");
 }
 
 #[test]
