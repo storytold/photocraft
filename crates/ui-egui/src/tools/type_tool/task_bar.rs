@@ -249,7 +249,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     // Type mask text makes a selection, not pixels, so it has no colour: the swatch is greyed out.
     let mask = app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask);
     let swatch = Swatch::new(label(tl!("Set text color")), super::values::shown(color.map(Srgba::from)))
-        .mixed_mark(MixedMark::Question)
+        .mixed_mark(MixedMark::QuestionOnWhite)
         .tooltip(tl!("Set text color"))
         .enabled(!mask)
         .show(ui);
