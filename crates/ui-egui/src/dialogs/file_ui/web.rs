@@ -530,12 +530,7 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: SaveForWebResult
 
 /// Persist the current preview layout separately from export settings and recorded engine parameters.
 fn remember_preview_view(app: &mut PhotocraftApp, id: DialogId) {
-    let Some(view) = app
-        .framework
-        .dialogs
-        .get_by_id::<HostedSaveForWeb>(id)
-        .and_then(StackDialog::json_fields)
-        .and_then(|fields| fields.get("view").cloned())
+    let Some(view) = app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id).and_then(StackDialog::json_fields).and_then(|fields| fields.get("view").cloned())
     else {
         return;
     };

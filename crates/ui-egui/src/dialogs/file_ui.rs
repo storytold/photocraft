@@ -168,6 +168,8 @@ mod droplet_save_in_tests;
 mod web_playback_tests {
     use std::sync::Arc;
 
+    use craft::ui::dialog::StackDialog as _;
+
     use craft::ui::patterns::form_dialogs::{WebFormat, WebView};
     use photocraft_engine::web_cmds::{self, Optimized, WebSettings};
 
@@ -279,7 +281,7 @@ mod web_playback_tests {
     }
 
     #[test]
-    fn preview_view_is_remembered_after_cancel_and_restored_on_reopen() {
+    fn ui_dialog_set_preview_view_is_remembered_after_cancel_and_restored_on_reopen() {
         let mut app = app();
         let ctx = app.ctx().clone();
         let first = open_web(&mut app).expect("an open document");
@@ -292,6 +294,28 @@ mod web_playback_tests {
         let reopened = open_web(&mut app).expect("the dialog reopens");
         let fields = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedSaveForWeb>(reopened).unwrap().json_fields().unwrap();
         assert_eq!(fields["view"], json!(WebView::FourUp));
+    }
+
+    #[test]
+    fn preview_view_is_restored_from_saved_preferences_in_a_fresh_app() {
+        let mut app = app();
+        app.session.edit_prefs(|prefs| {
+            prefs.dialogs.insert("ui.saveForWebPreview".into(), json!({"view": WebView::FourUp}));
+        });
+        let id = open_web(&mut app).expect("an open document");
+        let fields = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedSaveForWeb>(id).unwrap().json_fields().unwrap();
+        assert_eq!(fields["view"], json!(WebView::FourUp));
+    }
+
+    #[test]
+    fn invalid_saved_preview_view_keeps_the_default() {
+        let mut app = app();
+        app.session.edit_prefs(|prefs| {
+            prefs.dialogs.insert("ui.saveForWebPreview".into(), json!({"view": "invalid"}));
+        });
+        let id = open_web(&mut app).expect("an open document");
+        let fields = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedSaveForWeb>(id).unwrap().json_fields().unwrap();
+        assert_eq!(fields["view"], json!(WebView::default()));
     }
 
     #[test]
