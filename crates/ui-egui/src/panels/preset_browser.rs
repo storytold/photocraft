@@ -71,11 +71,26 @@ pub(crate) const SHAPES: PresetPanel =
 pub(crate) const TOOL_PRESETS: PresetPanel =
     PresetPanel { id: "toolPresets", label: "Tool Presets", prefix: "tool.presets", new_params: || json!({}), rename_new: true };
 
-/// A folder of a panel: its name and its presets as (key, name).
+/// A folder of a panel: its name, the label it shows and its presets as (key, name). The name is what the panel's
+/// commands and folder order use; the label is only what is drawn, so a translation never reaches the stored name.
 #[derive(MemoProps)]
 pub(crate) struct Folder {
     pub(crate) name: String,
+    pub(crate) label: String,
     pub(crate) items: Vec<(String, String)>,
+}
+
+impl Folder {
+    /// A folder that shows its own name.
+    pub(crate) fn new(name: String, items: Vec<(String, String)>) -> Self {
+        Folder { label: name.clone(), name, items }
+    }
+
+    /// The same folder drawn as `label`.
+    pub(crate) fn labelled(mut self, label: String) -> Self {
+        self.label = label;
+        self
+    }
 }
 
 /// What a panel's presets are built from: its folders, their display order (library indices) and what its
@@ -99,7 +114,7 @@ impl<T: MemoProps> PanelInputs<T> {
 fn panel_rows<T>(inputs: &PanelInputs<T>, _: &Env) -> Vec<PresetRow<PresetKey>> {
     let mut rows = Vec::new();
     for folder in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
-        rows.push(PresetRow::group(PresetKey::Group(folder.name.clone()), folder.name.clone(), 0));
+        rows.push(PresetRow::group(PresetKey::Group(folder.name.clone()), folder.label.clone(), 0));
         rows.extend(folder.items.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), 1)));
     }
     rows
@@ -211,7 +226,11 @@ pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
     match panel {
         "patterns" => (patterns_stamp(&app.session.patterns), app.services.preset_store.is_some()).hash(&mut hasher),
         "styles" => patterns_stamp(&app.session.patterns).hash(&mut hasher),
-        "shapes" => photocraft_engine::presets::shapes::custom_shapes(&app.session).iter().for_each(|shape| shape_key(&shape.name, shape).hash(&mut hasher)),
+        "shapes" => {
+            let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+            let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
+            groups.iter().zip(&keys).flat_map(|(group, keys)| group.items.iter().zip(keys)).for_each(|(shape, key)| shape_key(key, shape).hash(&mut hasher));
+        }
         "toolPresets" => app.ui.tool.hash(&mut hasher),
         _ => {}
     }
@@ -286,6 +305,9 @@ fn show(
         footer = footer.leading(leading);
     }
     let mut browser = PresetBrowser::new(tl!(panel.label), Bind::bound(&mut state), source);
+    if panel.id == TOOL_PRESETS.id {
+        browser = browser.allow_empty_inline_rename(true);
+    }
     if let Some(key) = selected.clone() {
         browser = browser.selection(Bind::given(Selection::single(key)));
     }
@@ -359,7 +381,12 @@ pub(crate) fn pattern_texture_handle(ctx: &egui::Context, pattern: &photocraft_d
 
 /// The swatch of `pattern`, keyed by its id and named by its display name.
 fn pattern_swatch(pattern: &Arc<photocraft_doc::Pattern>) -> Swatch {
-    Swatch { key: pattern.id.clone(), name: pattern.display_name().to_string(), picture: pattern_key(pattern), art: Art::Pattern(Arc::clone(pattern)) }
+    Swatch {
+        key: pattern.id.clone(),
+        name: crate::pattern_names::pattern_label(pattern),
+        picture: pattern_key(pattern),
+        art: Art::Pattern(Arc::clone(pattern)),
+    }
 }
 
 /// Paints the whole of `texture` into `rect`.
@@ -468,7 +495,7 @@ fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<Resolve
     let groups = &app.session.presets().gradients;
     let folders: Vec<Folder> = groups
         .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|preset| (preset.name.clone(), preset.name.clone())).collect() })
+        .map(|group| Folder::new(group.name.clone(), group.items.iter().map(|preset| (preset.name.clone(), preset.name.clone())).collect()))
         .collect();
     let names = names_of(&folders);
     let stops: Vec<ResolvedGradient> = groups.iter().flat_map(|group| &group.items).map(|preset| (preset.name.clone(), preset.resolve(fg, bg))).collect();
@@ -511,14 +538,14 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .presets()
         .pattern_groups
         .iter()
-        .map(|group| Folder {
-            name: group.name.clone(),
-            items: group
+        .map(|group| {
+            let items = group
                 .items
                 .iter()
                 .filter_map(|id| library.iter().find(|pattern| &pattern.id == id))
-                .map(|pattern| (pattern.id.clone(), pattern.display_name().to_string()))
-                .collect(),
+                .map(|pattern| (pattern.id.clone(), crate::pattern_names::pattern_label(pattern)))
+                .collect();
+            Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name))
         })
         .collect();
     let names = names_of(&folders);
@@ -615,10 +642,7 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// The Styles folders: each style group with its styles, keyed and named by the style's name.
 fn style_folders(app: &PhotocraftApp) -> Vec<Folder> {
     let groups = &app.session.presets().styles;
-    groups
-        .iter()
-        .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect() })
-        .collect()
+    groups.iter().map(|group| Folder::new(group.name.clone(), group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect())).collect()
 }
 
 /// The pick purpose of the style library files, which keeps their last folder.
@@ -928,7 +952,7 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let folders: Vec<Folder> = groups
         .iter()
         .zip(&keys)
-        .map(|(group, keys)| Folder { name: group.name.clone(), items: keys.iter().cloned().zip(group.items.iter().map(|shape| shape.name.clone())).collect() })
+        .map(|(group, keys)| Folder::new(group.name.clone(), keys.iter().cloned().zip(group.items.iter().map(|shape| shape.name.clone())).collect()))
         .collect();
     let names = names_of(&folders);
     let swatches: Vec<Swatch> =
@@ -1234,8 +1258,8 @@ pub(super) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<Pr
     presets
         .iter()
         .map(|(name, tool)| {
-            let tool = Tool::from_name(tool);
-            let icon = tool.map_or_else(|| IconId::new("settings"), crate::icons::tool_icon);
+            let kind = Tool::from_name(tool);
+            let icon = kind.map_or_else(|| IconId::new("settings"), crate::icons::tool_icon);
             let mut key = DefaultHasher::new();
             icon.hash(&mut key);
             let face = FacePaint::new(key.finish(), move |cx, rect| {
@@ -1243,8 +1267,13 @@ pub(super) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<Pr
             });
             // The preset browser draws list thumbnails from their preview face.
             let row = PresetRow::item(PresetKey::Item(name.clone()), name.clone(), 0).preview_face(ThumbAspect::SQUARE, face);
-            match tool {
-                Some(tool) => row.accessible_name(crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", name), ("tool", tl!(tool.label()))])),
+            match kind {
+                Some(tool) => row.accessible_name(if name.is_empty() {
+                    tl!(tool.label()).to_string()
+                } else {
+                    crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", name), ("tool", tl!(tool.label()))])
+                }),
+                None if name.is_empty() => row.accessible_name(tool.clone()),
                 None => row,
             }
             .tooltip(name.clone())
@@ -1318,7 +1347,13 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
         }
     };
     match event {
-        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } => run(merged(json!({"action": "rename", "name": text}), item_ref(panel, key, true))),
+        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } => {
+            let mut params = merged(json!({"action": "rename", "name": text}), item_ref(panel, key, true));
+            if panel.id == TOOL_PRESETS.id {
+                params["allowEmptyName"] = json!(true);
+            }
+            run(params)
+        }
         PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => run(json!({"action": "renameGroup", "group": group, "name": text})),
         PresetEvent::Delete(PresetKey::Item(key)) => delete(key),
         PresetEvent::Delete(PresetKey::Group(group)) => run(json!({"action": "deleteGroup", "group": group})),
@@ -1404,6 +1439,15 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
 /// rows the browser showed, which the events' positions count in.
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names: &[String], rows: &[PresetKey], events: Vec<PresetEvent<PresetKey>>) {
     for event in events {
+        // A second empty inline name used to close quietly. Check the full store, including rows hidden by Current Tool Only.
+        if panel.id == TOOL_PRESETS.id
+            && let PresetEvent::Rename { key: PresetKey::Item(key), text, .. } = &event
+            && text.is_empty()
+            && !key.is_empty()
+            && app.session.presets().tool_presets.iter().any(|preset| preset.name.is_empty())
+        {
+            continue;
+        }
         let selected = app.ui.presets_ui.selected.get(panel.id).cloned();
         let Some(act) = panel_act(app, panel, &event).or_else(|| act(panel, &event, rows, selected.as_deref())) else { continue };
         if let PresetEvent::Select { key: PresetKey::Item(key), .. }
@@ -1427,6 +1471,15 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             }
             Act::Run(command, params) => {
                 let chosen = shapes_before_edit(app, panel, &event, &params);
+                // Picking a pattern is an explicit choice for the active tool too: the Pattern
+                // Stamp keeps its own pattern now (#12868), so a panel pick that only changed the
+                // shared selection would leave the next stroke painting the old one.
+                if command == "pattern.presets.select"
+                    && app.ui.tool == Tool::PatternStamp
+                    && let Some(id) = params.get("pattern").and_then(Value::as_str)
+                {
+                    app.ui.tool_options.pattern_stamp_pattern = Some(id.to_string());
+                }
                 let Some(reply) = run(app, &command, params) else { continue };
                 after(app, ctx, panel, &event, &reply);
                 if let Some(chosen) = chosen {
@@ -1849,3 +1902,7 @@ mod gradients_panel_thumbnail_tests;
 #[cfg(test)]
 #[path = "gradients_panel_double_click_tests.rs"]
 mod gradients_panel_double_click_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_inline_rename_empty_tests.rs"]
+mod tool_presets_inline_rename_empty_tests;

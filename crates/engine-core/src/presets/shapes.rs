@@ -631,7 +631,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
             group.items.remove(i);
             json!({"deleted": 1})
         }
-        (_, _) if p.get("position").is_some() => return Err(bad(CMD, "`position` picks a shape to rename or delete")),
+        ("rename" | "delete", _) if p.get("position").is_some() => return Err(bad(CMD, "`position` picks a shape to rename or delete")),
         (a, _) => edit_groups(&mut s.presets_mut().shapes, a, p, CMD)?,
     };
     presets_changed(s);

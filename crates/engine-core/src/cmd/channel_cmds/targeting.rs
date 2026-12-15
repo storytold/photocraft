@@ -138,13 +138,13 @@ pub const FILL_KEY_IDS: [&str; 5] =
     ["edit.fillForeground", "edit.fillBackground", "edit.fillForegroundPreserve", "edit.fillBackgroundPreserve", "edit.fillHistory"];
 
 /// Commands that edit a targeted layer mask in place of the layer: the Image › Adjustments table,
-/// the filters, the fills (Edit › Fill and its keys) and Edit › Stroke. A mask target enables them
-/// on any layer with a mask, so ⌘I inverts an adjustment layer's mask (#780), Fill fills it (#2456)
+/// Apply Image, the filters, Edit › Fill and its keys, and Edit › Stroke. A mask target enables them on any layer
+/// with a mask, so ⌘I inverts an adjustment layer's mask (#780), Fill fills it (#2456)
 /// and Stroke strokes it (#20560) as in Photoshop.
 fn edits_mask(id: &str) -> bool {
     id.strip_prefix("image.adjustments.").is_some_and(|kind| crate::adjust_params::default_for(kind, ColorMode::Rgb).is_ok())
         || crate::filters::params_for(id, &Value::Null).is_some()
-        || matches!(id, "edit.fill" | "edit.stroke")
+        || matches!(id, "edit.fill" | "edit.stroke" | "image.applyImage")
         // Copying a targeted mask (#2928).
         || matches!(id, "edit.copy" | "edit.cut" | "edit.clear")
         || FILL_KEY_IDS.contains(&id)
@@ -169,9 +169,15 @@ fn refuses_masks(id: &str) -> bool {
 /// edits a targeted layer mask (`"target":"mask"`) needs the layer to have a mask, whatever its
 /// content, plus an RGB or Grayscale document for the Camera Raw Filter; and Liquify and Camera
 /// Raw on an alpha channel or the Quick Mask need that channel, not a pixel layer. None when the
-/// command's own precondition applies. Channel Mixer checks every target but the filter mask
-/// itself, a layer mask included (#14406).
+/// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
+/// filter mask itself, a layer mask included (#14406, #14749).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    // Hue/Saturation refuses a targeted layer mask (#14749).
+    if id == crate::adjust_cmds::HUE_SATURATION_ID
+        && let Some(r) = crate::adjust_cmds::hue_saturation_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Brightness/Contrast refuses a hidden pixel layer, judged on the call's own params so that a
     // channel target or a `"layer"` they name counts, not only the active layer (#14359).
     if id == crate::adjust_cmds::BRIGHTNESS_CONTRAST_ID
@@ -260,11 +266,13 @@ pub fn follows_filter_mask(id: &str) -> bool {
         )
 }
 
-/// Edit › Transform's Rotate/Flip presets can turn a targeted vector mask's path (#12283).
+/// Edit › Transform's Rotate/Flip presets can turn a targeted vector mask's path (#12283), and
+/// `layer.translate` moves an unlinked one alone (#1123).
 pub fn follows_vector_mask_target(id: &str) -> bool {
     matches!(
         id,
-        "edit.transform.rotate180"
+        "layer.translate"
+            | "edit.transform.rotate180"
             | "edit.transform.rotate90Cw"
             | "edit.transform.rotate90Ccw"
             | "edit.transform.flipHorizontal"
@@ -361,7 +369,6 @@ pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
             json!("filterMask")
         }
         ChannelTarget::Composite if crate::mask_view_cmds::current(st).is_some() => json!("mask"),
-        // Edit › Transform's Rotate/Flip presets turn the targeted vector mask's path (#12283).
         ChannelTarget::VectorMask if follows_vector_mask_target(id) => json!("vectorMask"),
         _ => return params,
     };
@@ -495,9 +502,11 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
     if let Some(st) = s.active_mut() {
         let colors = color_count(&st.doc);
         let n = st.doc.channels.len();
+        let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
         let v = &mut st.channel_view;
         v.target = t;
         v.selected_colors.clear();
+        v.adjustment_icon = icon;
         match t {
             // Like clicking RGB in Photoshop: the alpha overlays go away with their eyes.
             ChannelTarget::Composite => {
