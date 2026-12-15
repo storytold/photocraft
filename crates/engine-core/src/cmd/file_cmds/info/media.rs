@@ -334,7 +334,7 @@ pub(super) fn rewrite(packet: &str, edits: &[Edit]) -> Result<Option<String>> {
                 }
                 // A take number alone comes from the read-only fallback. Remove it
                 // only when explicitly clearing that fallback via the combined row.
-                let clear_take = edit.property == "shotName" && edit.value.is_empty();
+                let clear_take = !fallback.is_empty() && edit.value.is_empty();
                 for desc in descriptions(root) {
                     replacements.extend(properties(desc, DM, edit.property).map(|prop| (prop.range(), String::new())));
                     if clear_take {

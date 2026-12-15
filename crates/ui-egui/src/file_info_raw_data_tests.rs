@@ -567,3 +567,42 @@ fn invalid_media_shows_no_partial_raw_data_and_correction_previews_every_edit() 
     assert_eq!(raw_data_text(after.doc.metadata.xmp.as_deref().unwrap()), raw);
     assert_eq!(after.history.entries().len(), history.len() + 1);
 }
+
+#[test]
+fn clearing_shot_take_only_removes_the_value_the_media_row_displays() {
+    let take = "<dm:takeNumber>14</dm:takeNumber>";
+    let marker = "<!-- untouched media marker -->";
+    for (shot, has_take, displayed, after) in [
+        ("<dm:shotName>Close-up</dm:shotName>", true, "Close-up", "14"),
+        ("", true, "14", ""),
+        ("<dm:shotName></dm:shotName>", true, "14", ""),
+        ("<dm:shotName></dm:shotName>", false, "", ""),
+        ("", false, "", ""),
+    ] {
+        let take_property = if has_take { take } else { "" };
+        let packet = format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/">{shot}{take_property} {marker}</rdf:Description></rdf:RDF>"#
+        );
+        let mut h = harness(Some(&packet));
+        open(&mut h);
+        set(&mut h, "category", json!("videoData"));
+        assert_eq!(fields(&mut h)["shotTake"], displayed);
+        set(&mut h, "shotTake", json!(""));
+        show_raw_data(&mut h);
+        let raw = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+        assert!(raw.contains(marker));
+        assert_eq!(raw.contains(take), after == "14");
+        assert!(!raw.contains("Close-up"));
+        assert_eq!(h.state().session.active().unwrap().doc.metadata.xmp.as_deref(), Some(packet.as_str()));
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        let persisted = h.state().session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+        assert_eq!(raw_data_text(persisted), raw);
+        if displayed.is_empty() {
+            assert_eq!(persisted, packet);
+        }
+        open(&mut h);
+        set(&mut h, "category", json!("videoData"));
+        assert_eq!(fields(&mut h)["shotTake"], after);
+    }
+}
