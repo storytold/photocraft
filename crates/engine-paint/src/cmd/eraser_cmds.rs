@@ -177,7 +177,15 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         && mode == ColorMode::Lab
         && depth == SampleType::U8
         && s.active().and_then(|d| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.format().mode == ColorMode::Lab);
-    let region = if mode == ColorMode::Rgb && depth == SampleType::F32 {
+    // #20165: 32-bit Grayscale keeps its linear levels but no longer clamps values above 1.0. Sample
+    // All Layers there was not measured and keeps the 8-bit composite.
+    let gray32 = !sample_all && mode == ColorMode::Grayscale && depth == SampleType::F32;
+    let region = if gray32 {
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
+        let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+        sel::wand_region_levels_by(&sel::float_gray_levels_image(surf, area), area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+    } else if mode == ColorMode::Rgb && depth == SampleType::F32 {
         // #18065: 32-bit RGB compares 2.2-gamma levels without clamping values above 1.0.
         let (area, img) = if sample_all {
             let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -363,7 +371,12 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
     if d.doc.mode == ColorMode::Rgb && colors.is_some_and(|c| c.len() < d.doc.mode.color_channels()) {
         return Err(EngineError::Other(CHANNEL_TARGET_REFUSED.into()));
     }
-    Ok((Stroke { brush, points: pts }, bs, id, colors))
+    let stroke = Stroke { brush, points: pts };
+    // The working copy is dense over the stroke's bounds (#8666).
+    crate::retouch_cmds::reject_huge_stroke(CMD, &stroke)?;
+    // `apply_dab_stroke` reads the full rendered dab rectangle, which the point estimate undercounts.
+    crate::retouch_cmds::reject_huge_extent(CMD, &stroke, 0, crate::retouch_cmds::MAX_STROKE_PIXELS)?;
+    Ok((stroke, bs, id, colors))
 }
 
 /// `paint.backgroundEraser`: a stroke erasing colours similar to the sampled one.

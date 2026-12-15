@@ -128,6 +128,41 @@ fn note_tool_and_panel_state() {
     assert_eq!(app.session.active().unwrap().doc.notes[0].position, [60.0, 50.0]);
 }
 
+/// #13164: selecting a note loads its values even when no options bar will draw to restore the defaults.
+#[test]
+fn hidden_note_options_restore_defaults_after_delete_or_deselect() {
+    for delete in [true, false] {
+        let (mut app, ctx) = app();
+        app.ui.tool = Tool::Note;
+        crate::menus::invoke(&mut app, &ctx, "window.panel.options", json!({"show": false})).unwrap();
+        assert!(!app.ui.panels.options_bar);
+        let default_color = [0.25, 0.5, 1.0];
+        app.ui.analysis.note_default_author = "Editor".into();
+        app.ui.analysis.note_default_color = default_color;
+        app.run("notes.add", json!({"x": 20, "y": 20, "author": "Reviewer", "color": [1.0, 0.5, 0.75]})).unwrap();
+        down(&mut app, 22.0, 22.0, egui::Modifiers::NONE);
+        up(&mut app, 22.0, 22.0);
+        assert_eq!(app.ui.analysis.note_selected, Some(0));
+        if delete {
+            super::note_alerts::ask_delete_note(&mut app, 0);
+            let id = crate::dialogs::alerts::prompt_tagged::<super::note_alerts::NoteQuestion>(&app).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            assert!(app.session.active().unwrap().doc.notes.is_empty());
+        } else {
+            app.ui.analysis.note_selected = None;
+        }
+        for x in [90.0, 160.0] {
+            down(&mut app, x, 60.0, egui::Modifiers::NONE);
+            up(&mut app, x, 60.0);
+            let notes = &app.session.active().unwrap().doc.notes;
+            let added = notes.last().unwrap();
+            assert_eq!(added.position, [x, 60.0]);
+            assert_eq!(added.author, "Editor");
+            assert_eq!(added.color.to_rgb(), default_color);
+        }
+    }
+}
+
 /// Clicking a note with the Note tool shows its author and colour in the options bar (#7940),
 /// so a note from a PSD reads as itself, not as the next note's defaults.
 #[test]

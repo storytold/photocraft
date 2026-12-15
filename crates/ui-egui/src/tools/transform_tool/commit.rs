@@ -1,4 +1,5 @@
 use craft::behavior::EditEvent;
+use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
 
@@ -58,10 +59,6 @@ pub fn commit(app: &mut PhotocraftApp) {
                 keep_open(app, t, preview, error);
             }
         }
-        return;
-    }
-    if let Some(options) = &t.content_aware {
-        crate::cas_transform::commit(app, &t, options);
         return;
     }
     let Some((result_rect, state, interpolation, warp)) = result else {
@@ -127,7 +124,9 @@ pub fn commit(app: &mut PhotocraftApp) {
         return;
     }
     let made = t.made;
-    let r = if let Some(w) = &warp {
+    let r = if let Some(options) = &t.content_aware {
+        crate::cas_transform::commit(app, &t, options)
+    } else if let Some(w) = &warp {
         // The warp's bounds are the frame it was built over (a stored smart warp's, or Warp Text's).
         let mut p = json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation});
         // Free Transform's warp toggle on a pixel layer is a Free Transform step (#17579).
@@ -291,6 +290,59 @@ fn finish(app: &mut PhotocraftApp, document: Option<DocId>, layer: LayerId, made
     }
 }
 
+fn saves_document(id: &str) -> bool {
+    matches!(id, "file.save" | "file.saveAs" | "file.saveACopy")
+}
+
+fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
+    app.ui.transform.as_ref()?;
+    app.transform_preview.as_ref().map(|preview| preview.doc.id)
+}
+
+pub(crate) fn unsaved_transform(app: &PhotocraftApp) -> Option<DocId> {
+    let transform = app.ui.transform.as_ref()?;
+    (committing(app).is_some() || !transform.untouched()).then(|| transform_document(app)).flatten()
+}
+
+/// An interactive Save commits the visible box before reading pixels. An automation
+/// caller can commit explicitly before saving; its authorization covers one command.
+pub(crate) fn commit_for_save(app: &mut PhotocraftApp, from_control: bool) -> Result<Option<JobId>, String> {
+    if transform_document(app).is_none_or(|doc| app.active_doc_id().ok() != Some(doc)) {
+        return Ok(None);
+    }
+    if from_control || app.automation_input || app.session.authorize.is_some() {
+        return Err(tl!("Commit or cancel the transform first").into());
+    }
+    if app.after_transform_commit.is_some() || crate::discard_ui::waiting_for_transform(app) {
+        return Err(tl!("Free Transform is still being applied; try again when it has finished.").into());
+    }
+    commit(app);
+    if let Some(job) = committing(app) {
+        return Ok(Some(job));
+    }
+    if app.ui.transform.is_some() {
+        return Err(if app.ui.status.is_empty() { tl!("The transform couldn't be applied.").into() } else { app.ui.status.clone() });
+    }
+    Ok(None)
+}
+
+pub(crate) fn before_save(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
+    if !saves_document(id) || transform_document(app).is_none_or(|doc| app.active_doc_id().ok() != Some(doc)) {
+        return None;
+    }
+    if let Err(error) = crate::FormatChoices::from_params(params, id) {
+        return Some(Err(error));
+    }
+    match commit_for_save(app, false) {
+        Ok(None) => None,
+        Ok(Some(_)) => {
+            app.after_transform_commit = Some((id.to_string(), params.clone()));
+            Some(Ok(serde_json::Value::Null))
+        }
+        Err(error) => Some(Err(error)),
+    }
+}
+
 /// The job applying the transform, while it runs.
 pub(crate) fn committing(app: &PhotocraftApp) -> Option<JobId> {
     app.transform_preview.as_ref().and_then(|pv| pv.committing)
@@ -318,16 +370,24 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
         if failed_preview || elsewhere || switched_away(app) {
             cancel(app);
         }
+        let ctx = app.ctx().clone();
+        crate::discard_ui::transform_finished(app, &ctx, e.id, false);
         return;
     }
     let document = pv.doc.id;
     let landed = matches!(e.outcome, JobOutcome::Done(_));
     finish(app, Some(document), LayerId(t.layer), t.made, landed);
-    // Not in another tab, which the click wasn't meant for.
-    if let Some((id, params)) = after.filter(|_| landed && app.session.active().is_some_and(|st| st.doc.id == document))
-        && let Err(e) = app.run(&id, params)
-    {
-        // A notice, as the commit's own status replaces the status bar's text next (jobs_ui).
+    let ctx = app.ctx().clone();
+    crate::discard_ui::transform_finished(app, &ctx, e.id, landed);
+    let Some((id, params)) = after.filter(|_| landed) else { return };
+    let result = if saves_document(&id) {
+        app.with_document(document, |app| crate::menus::invoke(app, &ctx, &id, params))
+    } else if app.active_doc_id().ok() == Some(document) {
+        app.run(&id, params)
+    } else {
+        return;
+    };
+    if let Err(e) = result {
         crate::notices::error(app, e);
     }
 }
@@ -339,6 +399,7 @@ fn keep_open(app: &mut PhotocraftApp, t: FreeTransform, preview: Option<OpenPrev
     app.ui.transform = Some(t);
     app.transform_preview = preview;
     app.ui.status = e;
+    app.ui.status_error = true;
 }
 
 /// A transform whose layer or document went away (undo, close) ends silently; picking another tool
@@ -621,6 +682,9 @@ fn box_command(id: &str) -> bool {
 /// `None` for other commands or when not transforming.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
     let warping = app.ui.transform.as_ref()?.session.warp().is_some();
+    if saves_document(id) && transform_document(app) == app.active_doc_id().ok() {
+        return Some(Err(tl!("Commit or cancel the transform first").into()));
+    }
     if committing(app).is_some() {
         return box_command(id).then(|| Err(if warping { STILL_WARPING } else { STILL_APPLYING }.into()));
     }
@@ -646,7 +710,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
             }
             let now = app.nudge_bundle.now;
             if let Some(t) = app.ui.transform.as_mut() {
-                let preset = on_screen(preset, t.session.state().angle());
+                let preset = on_screen(preset, t.session.state());
                 t.session.apply(TransformEdit::Preset(preset), now);
             }
             Some(Ok(json!({"transform": app.ui.transform})))
@@ -654,11 +718,22 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
     }
 }
 
-/// A flip mirrors the box as it lies on screen (#19621). With the box's top edge upright (a
-/// quarter turn either way), Flip Vertical mirrors along the box's own X axis and Flip Horizontal
-/// along its Y; other angles flip along the box's own axes as before.
-pub(super) fn on_screen(preset: TransformPreset, angle: f64) -> TransformPreset {
-    let upright = (angle.abs() - 90.0).abs() < 1e-6;
+/// A flip mirrors the box as it lies on screen (#19621). With the box's top and bottom edges
+/// upright and both side edges level (a quarter turn either way), Flip Vertical mirrors along the
+/// box's own X axis and Flip Horizontal along its Y; other angles, and a skewed or distorted box
+/// with any edge off that shape (#20787), flip along the box's own axes as before.
+pub(super) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
+    let q = &b.quad;
+    // The edge's angle off the horizontal, folded into 0..=90 degrees; `None` for a collapsed edge.
+    let tilt = |from: usize, to: usize| {
+        let d = q[to] - q[from];
+        (d.is_finite() && d.hypot() > 1e-9).then(|| {
+            let a = d.atan2().to_degrees().abs();
+            a.min(180.0 - a)
+        })
+    };
+    let is = |from, to, want: f64| tilt(from, to).is_some_and(|a| (a - want).abs() < 1e-6);
+    let upright = is(0, 1, 90.0) && is(3, 2, 90.0) && is(0, 3, 0.0) && is(1, 2, 0.0);
     match preset {
         TransformPreset::FlipVertical if upright => TransformPreset::FlipHorizontal,
         TransformPreset::FlipHorizontal if upright => TransformPreset::FlipVertical,

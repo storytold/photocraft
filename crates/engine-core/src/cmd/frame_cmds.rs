@@ -272,7 +272,7 @@ fn from_layers_source(s: &Session, p: &Value) -> Result<(Option<(LayerId, bool)>
     let bounds = ids
         .iter()
         .filter_map(|id| st.doc.layer(*id))
-        .map(|l| crate::transform_cmds::transform_frame(&st.doc, l))
+        .map(|l| crate::transform_cmds::content_frame(&st.doc, l))
         .reduce(|a, b| a.union(&b))
         .filter(|b| !b.is_empty())
         .unwrap_or(st.doc.bounds());
@@ -293,7 +293,13 @@ fn from_layers_geometry(bounds: photocraft_geom::Rect, p: &Value) -> Result<Fram
     // The source can span more than a valid frame. Size the safe unit outline first,
     // then validate the final clipping frame; the embedded content is never resized.
     let mut frame = geometry(&json!({"x":0,"y":0,"width":1,"height":1}))?;
-    frame.transform.m = [w, 0.0, 0.0, h, f64::from(bounds.x0) + (old_w - w) / 2.0, f64::from(bounds.y0) + (old_h - h) / 2.0];
+    // Keep integer sizes on pixel boundaries; a half-pixel origin would add a pixel
+    // to the reported bounds. Keep exact centering for fractional sizes.
+    let offset = |old: f64, new: f64| {
+        let centered = (old - new) / 2.0;
+        if new.fract() == 0.0 { centered.round() } else { centered }
+    };
+    frame.transform.m = [w, 0.0, 0.0, h, f64::from(bounds.x0) + offset(old_w, w), f64::from(bounds.y0) + offset(old_h, h)];
     if !frame.valid() {
         return Err(bad("invalid frame size or position"));
     }
@@ -629,7 +635,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad("mode must be contentToFrame or frameToContent")),
         }
     }
-    let b = crate::transform_cmds::transform_frame(&st.doc, child);
+    let b = crate::transform_cmds::content_frame(&st.doc, child);
     if b.is_empty() {
         return Err(bad("the frame content is empty"));
     }
