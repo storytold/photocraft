@@ -123,10 +123,11 @@ pub(crate) fn digit_entries() -> Vec<(String, String)> {
     .collect()
 }
 
-/// The Character panel's Language choices: the BCP 47 tag the type command's `language` key takes and the language's
-/// name in the interface language, in alphabetical order of the name.
-pub(crate) fn language_entries() -> Vec<(String, String)> {
-    let mut entries: Vec<(String, String)> = [
+/// The Character panel's languages, 59 as in the reference application (#20244): the BCP 47 tag the type command's
+/// `language` key takes and the language's name in the interface language. A language with several variants lists
+/// first the one new text takes when the interface is in that language ([`locale_language`]).
+fn languages() -> [(&'static str, &'static str); 59] {
+    [
         ("ar", tl!("Arabic")),
         ("bg", tl!("Bulgarian")),
         ("bn", tl!("Bengali")),
@@ -134,10 +135,13 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
         ("cs", tl!("Czech")),
         ("da", tl!("Danish")),
         ("de-DE", tl!("German")),
+        ("de-1901", tl!("German (Traditional Spelling)")),
         ("de-CH", tl!("German (Switzerland)")),
+        ("de-CH-1901", tl!("German (Switzerland, Traditional Spelling)")),
         ("el", tl!("Greek")),
         ("en-US", tl!("English (US)")),
         ("en-GB", tl!("English (UK)")),
+        ("en-CA", tl!("English (Canada)")),
         ("es", tl!("Spanish")),
         ("et", tl!("Estonian")),
         ("fa", tl!("Persian")),
@@ -150,6 +154,7 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
         ("hr", tl!("Croatian")),
         ("hu", tl!("Hungarian")),
         ("id", tl!("Indonesian")),
+        ("is", tl!("Icelandic")),
         ("it", tl!("Italian")),
         ("ja", tl!("Japanese")),
         ("ka", tl!("Georgian")),
@@ -183,11 +188,24 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
         ("zh-Hans", tl!("Chinese (Simplified)")),
         ("zh-Hant", tl!("Chinese (Traditional)")),
     ]
-    .into_iter()
-    .map(|(tag, name)| (tag.to_string(), name.to_string()))
-    .collect();
+}
+
+/// The Character panel's Language choices: [`languages`] as `(tag, name)` pairs, in alphabetical order of the name.
+pub(crate) fn language_entries() -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = languages().into_iter().map(|(tag, name)| (tag.to_string(), name.to_string())).collect();
     entries.sort_by_cached_key(|(_, name)| name.to_lowercase());
     entries
+}
+
+/// The language new text takes when the interface is in `code` (an `interface.language` code such as `en`, `pt-br` or
+/// `sr-latn`): the listed tag equal to it, else the first listed variant of its language (`en` reads `en-US`).
+/// `None` for a language the list does not have.
+pub(super) fn locale_language(code: &str) -> Option<&'static str> {
+    fn primary(tag: &str) -> &str {
+        tag.split('-').next().unwrap_or(tag)
+    }
+    let tags = languages().map(|(tag, _)| tag);
+    tags.iter().find(|tag| tag.eq_ignore_ascii_case(code)).or_else(|| tags.iter().find(|tag| primary(tag).eq_ignore_ascii_case(primary(code)))).copied()
 }
 
 /// The character values at the target: equal values shown, differing ones mixed. Sizes show as the layer appears
