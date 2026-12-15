@@ -281,7 +281,7 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
                     // not derived: it makes the issue's eight-block document (#18062, click (90,450), tip 40)
                     // keep 172/109/91 at Tolerance 20/50/100 against the measured 163/105/92, within about
                     // 10 levels, with Contiguous unchanged at 92/29/12 (measured 90/29/12).
-                    *wv = match_w(dist(&c[..nc], &sampled) + tol * 0.3);
+                    *wv = match_w(match_dist(&c[..nc], c[a], &sampled, sampled_alpha) + tol * 0.3);
                 }
             }
         }

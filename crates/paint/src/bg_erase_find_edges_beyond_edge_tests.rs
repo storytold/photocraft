@@ -73,6 +73,29 @@ fn find_edges_keeps_more_beyond_a_thin_matching_line() {
 }
 
 #[test]
+fn a_hard_red_green_edge_gives_the_same_result_in_all_three_modes() {
+    let fmt = PixelFormat::RGBA8;
+    let mut base = Surface::new(fmt);
+    base.fill_rect(Rect::new(0, 0, 100, 200), &from_rgba(&fmt, rgb([220, 30, 30])));
+    base.fill_rect(Rect::new(100, 0, 200, 200), &from_rgba(&fmt, rgb([30, 180, 60])));
+    let run = |limits| {
+        let mut s = base.clone();
+        click(&mut s, (90.0, 100.0), 0.5, limits);
+        s
+    };
+    let (fe, co, dis) = (run(Limits::FindEdges), run(Limits::Contiguous), run(Limits::Discontiguous));
+    for y in 70..130 {
+        for x in 60..130 {
+            let (f, c, d) = (alpha(&fe, x, y), alpha(&co, x, y), alpha(&dis, x, y));
+            assert!(f == c && c == d, "({x},{y}): Find Edges {f}, Contiguous {c}, Discontiguous {d}");
+        }
+    }
+    // The red under the tip is erased and the green kept, so the check above compares real erasing.
+    assert_eq!(alpha(&fe, 90, 100), 0);
+    assert_eq!(alpha(&fe, 105, 100), 255);
+}
+
+#[test]
 fn find_edges_keeps_more_on_noise() {
     let fmt = PixelFormat::RGBA8;
     let mut base = Surface::new(fmt);
