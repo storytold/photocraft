@@ -166,7 +166,7 @@ fn point_controls(app: &PhotocraftApp, layer: &photocraft_doc::Layer) -> Option<
     if let Some(memo) = app.point_box_memo.get().filter(|memo| memo.key == key) {
         return Some(memo.bounds);
     }
-    let Some(bounds) = photocraft_engine::transform_cmds::try_point_type_frame(&st.doc, layer) else {
+    let Some(bounds) = photocraft_engine::transform_cmds::try_point_type_frame(&st.doc, layer, protection) else {
         app.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         return None;
     };

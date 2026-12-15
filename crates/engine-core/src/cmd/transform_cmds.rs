@@ -92,13 +92,18 @@ fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
 
 /// The Move controls' frame for a point type layer. Defer the measurement while the
 /// font scan or a render owns the engine. An unsupported box still uses the ink bounds.
-pub fn try_point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
+pub fn try_point_type_frame(doc: &Document, layer: &Layer, glyph_protection: bool) -> Option<Rect> {
     let Some(t) = plain_point_type(layer) else { return Some(content_frame(doc, layer)) };
     let mut engine = match photocraft_text::try_shared()?.try_lock() {
         Ok(engine) => engine,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return None,
     };
+    // At startup the font scan can finish before the preference worker runs.
+    // Check under the layout lock so the measurement matches the caller's cache key.
+    if engine.fonts.missing_glyph_protection() != glyph_protection {
+        return None;
+    }
     let layout = engine.layout(t, doc.resolution_dpi);
     drop(engine);
     Some(measured_point_box(t, layout).and_then(rounded_point_box).unwrap_or_else(|| content_frame(doc, layer)))
