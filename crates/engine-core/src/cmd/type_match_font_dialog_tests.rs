@@ -13,7 +13,7 @@ const MONO: &str = "JetBrains Mono";
 
 /// A 1000×500 white document with one line of `family` type inside the default box.
 fn session_with(family: &str) -> (Session, LayerId) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 1000, "height": 500, "background": "white"})).unwrap();
     let id = s.execute("type.create", json!({"x": 200, "y": 280, "text": "Handgloves", "size": 72, "font": family, "color": "#000000"})).unwrap()["layer"]
         .as_u64()
@@ -144,7 +144,7 @@ fn bad_params_are_refused() {
 
 #[test]
 fn the_command_needs_a_document() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     assert!(!s.is_enabled(COMMAND));
     assert!(s.execute(COMMAND, json!({})).is_err());
 }
