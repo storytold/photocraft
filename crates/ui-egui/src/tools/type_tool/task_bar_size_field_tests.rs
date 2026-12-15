@@ -38,6 +38,34 @@ fn size(h: &Harness<'_, Box<PhotocraftApp>>) -> f32 {
     super::super::text_layer(doc, super::super::LayerId(layer)).expect("a text layer").char_runs()[0].style.size_pt
 }
 
+#[test]
+fn dragging_size_resizes_the_selection_before_release() {
+    let mut h = editing();
+    let before = size(&h);
+    let start = h.get_by_role_and_label(Role::SpinButton, "Size").rect().center();
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.hover_at(start);
+    h.run_steps(1);
+    h.event(button(start, true));
+    h.run_steps(1);
+    // Cross the drag threshold, then move in both directions with the same press.
+    h.hover_at(start + egui::vec2(8.0, 0.0));
+    h.run_steps(1);
+    h.hover_at(start + egui::vec2(24.0, 0.0));
+    h.run_steps(2);
+    let larger = size(&h);
+    assert!(larger > before, "the selected text grows while dragging right");
+
+    let end = start + egui::vec2(12.0, 0.0);
+    h.hover_at(end);
+    h.run_steps(2);
+    let smaller = size(&h);
+    assert!(smaller < larger, "the selected text shrinks while dragging back");
+    h.event(button(end, false));
+    h.run_steps(2);
+    assert_eq!(size(&h), smaller, "release keeps the last preview");
+}
+
 /// Clicks the task bar's Size field, selects its text and types `typed`.
 fn type_size(h: &mut Harness<'_, Box<PhotocraftApp>>, typed: f32) {
     h.get_by_role_and_label(Role::SpinButton, "Size").click();
