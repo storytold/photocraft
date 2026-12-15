@@ -145,6 +145,7 @@ impl PhotocraftApp {
             liquify: None,
             gallery: None,
             vanishing: None,
+            opened_on_satin: false,
             vanishing_committing: Vec::new(),
             layer_style_target: None,
             layer_style_loaded: Vec::new(),

@@ -722,6 +722,79 @@ fn darker_lighter_color_whole_levels_match_cpu() {
     }
 }
 
+/// Half-float accumulation reads a backdrop back up to one half-float step (0.125 level) off, which
+/// can move its luminosity across a half level and change the pick (#24444 review). Both bases sit
+/// next to a half level against grey 110: (153, 105, 15) is exactly 109.5, which rounds down to 109;
+/// (154, 104, 18) is 109.54, which rounds up to 110. So 8-bit Darker and Lighter Color stay on the
+/// CPU there, and the canvas matches the CPU render.
+#[test]
+fn darker_lighter_color_stay_on_the_cpu_with_half_float_accumulation() {
+    let Some(mut g) = gpu() else { return };
+    let half = half_float_compositor(&g);
+    let px = |c: [u8; 3]| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
+    for (mode, base_colour) in [BlendMode::DarkerColor, BlendMode::LighterColor].into_iter().flat_map(|m| [(m, [153, 105, 15]), (m, [154, 104, 18])]) {
+        let mut d = Document::new("half level", Size::new(2, 2), ColorMode::Rgb, SampleType::U8);
+        let mut base = Layer::raster("base", d.pixel_format());
+        base.surface_mut().unwrap().fill_rect(d.bounds(), &px(base_colour));
+        let mut top = Layer::raster("top", d.pixel_format());
+        top.surface_mut().unwrap().fill_rect(d.bounds(), &px([110, 110, 110]));
+        top.blend = mode;
+        // A masked layer is not batched with the one below (batch_runs), so it reads its backdrop
+        // from the half-float accumulator rather than in-register from the base's pixels.
+        top.mask = Some(LayerMask::reveal_all());
+        d.layers.push(base);
+        d.layers.push(top);
+        let e = half.supports(&d).expect_err("half-float accumulation must refuse an 8-bit Darker or Lighter Color compare");
+        assert!(e.to_string().contains(mode.label()), "{mode:?}: {e}");
+        // Full-float accumulation keeps them on the GPU, matching the CPU.
+        check(&mut g, &d, &format!("{mode:?} over {base_colour:?}"));
+    }
+}
+
+/// An undithered Gradient Fill layer or Gradient Overlay holds fractional colours. (79.4, 140.4,
+/// 201.4) compares as (79, 140, 201), a tie with grey 128 that keeps the base, as the Gradient tool
+/// paints it (#24444 review).
+#[test]
+fn fractional_gradient_layers_compare_as_bytes() {
+    let colour = Color::rgb(79.4 / 255.0, 140.4 / 255.0, 201.4 / 255.0);
+    let stops = vec![(0.0, colour), (1.0, colour)];
+    let mut fill = Document::new("fill", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    let mut base = Layer::raster("grey", fill.pixel_format());
+    let grey = 128.0 / 255.0;
+    base.surface_mut().unwrap().fill_rect(fill.bounds(), &[grey, grey, grey, 1.0]);
+    fill.layers.push(base);
+    let mut overlay = fill.clone();
+    let mut top = Layer::raster("gradient", fill.pixel_format());
+    top.content = LayerContent::Fill(Fill::Gradient {
+        stops: stops.clone(),
+        angle: 0.0,
+        scale: 1.0,
+        style: GradientStyle::Linear,
+        reverse: false,
+        opacity_stops: Vec::new(),
+        midpoints: Vec::new(),
+        offset: (0.0, 0.0),
+        dither: false,
+        align: true,
+        interpolation: None,
+    });
+    top.blend = BlendMode::LighterColor;
+    fill.layers.push(top);
+    overlay.layers[0].effects.items = vec![Effect::GradientOverlay {
+        common: FxCommon::new(BlendMode::LighterColor, 1.0),
+        gradient: Gradient { stops, ..Gradient::default() },
+        dither: false,
+        interpolation: None,
+    }];
+    for d in [&fill, &overlay] {
+        let px = photocraft_compose::render(d, d.bounds()).px[5];
+        assert!((px[0] - grey).abs() < 0.5 / 255.0, "{}: the tie keeps the base, got {px:?}", d.name);
+    }
+    let Some(mut g) = gpu() else { return };
+    check(&mut g, &fill, "fractional gradient fill");
+    check(&mut g, &overlay, "fractional gradient overlay");
+}
+
 /// Photoshop's special eight apply Fill inside the blend (psblend::composite_fill): the GPU's
 /// blend pass takes Fill separately and must match the CPU at low and middle Fill, with Opacity,
 /// over transparency and over an opaque backdrop.
@@ -1605,7 +1678,7 @@ fn gradient_overlay_centre_gpu_matches_cpu() {
 
 /// #14910: with Align with Layer on, the GPU lays a Gradient Overlay out over the 8-bit layer's
 /// half-opaque pixels like the CPU (squares at 100 % and N %, the box grows only from N = 50 on),
-/// and at 16 bit over every visible pixel as before.
+/// at 16 bit the same way (#16805), and at 32 bit over every visible pixel as before.
 #[test]
 fn gradient_overlay_half_opaque_box_gpu_matches_cpu() {
     let Some(mut g) = gpu() else { return };
@@ -1623,7 +1696,10 @@ fn gradient_overlay_half_opaque_box_gpu_matches_cpu() {
         (SampleType::U8, 10.0, [0u8, 128, 249]),
         (SampleType::U8, 49.0, [0, 128, 249]),
         (SampleType::U8, 50.0, [0, 26, 50]),
-        (SampleType::U16, 10.0, [0, 26, 50]),
+        (SampleType::U16, 10.0, [0, 128, 249]),
+        (SampleType::U16, 49.0, [0, 128, 249]),
+        (SampleType::U16, 50.0, [0, 26, 50]),
+        (SampleType::F32, 10.0, [0, 26, 50]),
     ] {
         let mut doc = Document::new("Gradient overlay box", Size::new(240, 120), ColorMode::Rgb, depth);
         doc.layers.push(Layer::new("Background", LayerContent::Fill(Fill::Solid(Color::WHITE))));
@@ -2786,6 +2862,47 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
             fx_check(&mut g, &d, &format!("{depth:?} fill {fill_kind} vector stroke {vector_stroke} masked {masked}"));
         }
     }
+}
+
+/// An open line (no fill) with Outside strokes: the stroke fills the rest of the line's edge
+/// pixels beneath it, as on the CPU (#9659).
+#[test]
+fn outside_strokes_under_the_edge_of_an_unfilled_line() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        for opacity in [1.0, 0.5] {
+            let mut d = fx_doc(90, 70, depth);
+            let path = Path::new(vec![Subpath::polyline(&[(8.0, 20.3), (45.0, 38.7), (82.0, 24.1)])]);
+            let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, opacity, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
+            let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+            sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+            let mut l = Layer::new("line", LayerContent::Shape(sh));
+            l.effects.items = vec![
+                Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0)))),
+                Effect::Stroke(stroke(4.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.1, 0.0, 0.0)))),
+            ];
+            d.layers.push(l);
+            fx_check(&mut g, &d, &format!("{depth:?} unfilled line at {opacity}"));
+        }
+    }
+}
+
+/// The same line across the border of the compositor's chunks: the edge pixels on either side
+/// estimate their coverage from the neighbours across it (#9659).
+#[test]
+fn outside_strokes_under_an_unfilled_line_across_a_chunk_border() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    let mut d = fx_doc(1200, 70, SampleType::U8);
+    let path = Path::new(vec![Subpath::polyline(&[(900.0, 30.3), (1030.0, 38.7), (1150.0, 24.1)])]);
+    let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
+    let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+    sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+    let mut l = Layer::new("line", LayerContent::Shape(sh));
+    l.effects.items = vec![Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0))))];
+    d.layers.push(l);
+    fx_check(&mut g, &d, "unfilled line across a chunk border");
 }
 
 /// Whole-level gray rounds half down at Blend If cutoffs; fractional gray retains its precision.

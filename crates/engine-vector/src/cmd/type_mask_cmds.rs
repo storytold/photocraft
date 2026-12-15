@@ -20,6 +20,9 @@ use crate::{EngineError, Result, Session};
 const CMD: &str = "type.createSelection";
 /// What an allocation failure names: the buffers are no longer bounded by the canvas.
 const PURPOSE: &str = "the Type Mask selection";
+/// The history state a Type Mask makes, named after its tool as the reference application names it
+/// (#12071, #13097).
+pub const TYPE_MASK_LABEL: &str = "Type Mask Tool";
 
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
@@ -211,7 +214,7 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = (text_area.width() as usize).checked_mul(text_area.height() as usize).and_then(|n| n.checked_mul(per_pixel));
     let bytes = bytes.ok_or_else(|| crate::allocation::error(PURPOSE, "requested size overflowed"))?;
     drop(crate::allocation::capacity::<u8>(bytes, PURPOSE)?);
-    let label = if fill { crate::type_cmds::NEW_TYPE_LAYER_LABEL } else { "Type Mask" };
+    let label = if fill { crate::type_cmds::NEW_TYPE_LAYER_LABEL } else { TYPE_MASK_LABEL };
     let selected = s.edit(label, |doc, active| {
         if let Some((id, pixels)) = paint {
             fill_glyphs(doc, id, text_area, pixels)?;

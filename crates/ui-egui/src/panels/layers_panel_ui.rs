@@ -225,6 +225,16 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
             states.push((CommandRef::new("layer.mergeLayers"), CommandState::new().enabled(crate::menus::is_enabled(app, "layer.mergeLayers")).title(title)));
         }
     }
+    // The other Layer menu rows grey as they do there (#24209): New Layer… in Indexed Color would only show an error.
+    for row in panel_rows(app) {
+        if let PanelRow::Command(c) | PanelRow::Shortcut(c, _) = row
+            && crate::menu_catalog::CATALOG.iter().any(|m| m.3 == c.id)
+            && !states.iter().any(|(set, _)| *set == c)
+        {
+            let enabled = crate::menus::is_enabled(app, &c.id);
+            states.push((c, CommandState::new().enabled(enabled)));
+        }
+    }
     states
 }
 

@@ -215,6 +215,7 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
         return shown;
     }
     crate::transform_tool::follow_edits(app);
+    crate::transform_tool::sharpen_type(app);
     let st = &app.session.documents()[idx];
     if let Some(l) = live_stroke(app, idx) {
         return (l.doc().clone(), l.display_key());
