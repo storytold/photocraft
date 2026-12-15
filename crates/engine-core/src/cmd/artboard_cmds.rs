@@ -1530,7 +1530,8 @@ type PdfPage = (u32, u32, f32, Vec<u8>, Option<Vec<u8>>);
 /// ICC profile, every page maps its DeviceRGB image to it through a `DefaultRGB` colour space;
 /// the profile is written once, last.
 fn raster_pdf_masked(pages: &[PdfPage], icc: Option<PdfRgbProfile<'_>>) -> Vec<u8> {
-    let mut out = format!("%PDF-{}\n", icc.map_or("1.4", |profile| pdf_icc_version(profile.version))).into_bytes();
+    let version = icc.map_or("1.4", |profile| pdf_icc_version(profile.version));
+    let mut out = format!("%PDF-{version}\n").into_bytes();
     out.extend_from_slice(b"%\xe2\xe3\xcf\xd3\n");
     let mut offsets: Vec<usize> = Vec::new();
     let mut obj = |out: &mut Vec<u8>, body: &[u8]| {
@@ -1600,7 +1601,15 @@ fn raster_pdf_masked(pages: &[PdfPage], icc: Option<PdfRgbProfile<'_>>) -> Vec<u
     for o in &offsets {
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
+    // ISO 32000-2 §§7.5.5, 14.4: both file identifiers match on the first write.
+    let id = if version == "2.0" {
+        let hash = blake3::hash(&out).to_hex();
+        let id = &hash.as_str()[..32];
+        format!(" /ID [<{id}> <{id}>]")
+    } else {
+        String::new()
+    };
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R{id} >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
     out
 }
 

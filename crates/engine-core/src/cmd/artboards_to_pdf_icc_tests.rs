@@ -35,11 +35,18 @@ fn pages(pdf: &[u8]) -> Vec<String> {
     text.split(" 0 obj\n").filter(|o| o.starts_with("<< /Type /Page ")).map(|o| o.lines().next().unwrap_or_default().to_string()).collect()
 }
 
+// Follow the final startxref as a byte offset; image and ICC streams are binary.
+fn xref_tail(pdf: &[u8]) -> &str {
+    let tag = b"startxref\n";
+    let at = pdf.windows(tag.len()).rposition(|window| window == tag).unwrap() + tag.len();
+    let xref: usize = std::str::from_utf8(&pdf[at..]).unwrap().lines().next().unwrap().parse().unwrap();
+    assert!(pdf[xref..].starts_with(b"xref\n"));
+    std::str::from_utf8(&pdf[xref..]).unwrap()
+}
+
 /// The body of object `n` (from after its `n 0 obj` line), found through the xref table.
 fn object(pdf: &[u8], n: usize) -> &[u8] {
-    let text = String::from_utf8_lossy(pdf).into_owned();
-    let xref = text.rfind("\nxref\n").unwrap() + 1;
-    let line = text[xref..].lines().nth(2 + n).unwrap();
+    let line = xref_tail(pdf).lines().nth(2 + n).unwrap();
     let at: usize = line[..10].parse().unwrap();
     let head = format!("{n} 0 obj\n");
     assert!(pdf[at..].starts_with(head.as_bytes()), "xref entry {n} points at its object");
@@ -279,6 +286,15 @@ fn pdf_header_and_reply_follow_the_actually_embedded_icc_version() {
 
 #[test]
 fn float_rgb_keeps_zip_samples_but_embeds_only_a_linear_profile() {
+    assert_float_rgb_midpoint(true);
+}
+
+#[test]
+fn float_rgb_default_jpeg_keeps_the_linear_midpoint_and_only_its_matching_profile() {
+    assert_float_rgb_midpoint(false);
+}
+
+fn assert_float_rgb_midpoint(zip: bool) {
     use photocraft_geom::Rect;
 
     let dir = tempfile::tempdir().unwrap();
@@ -297,7 +313,11 @@ fn float_rgb_keeps_zip_samples_but_embeds_only_a_linear_profile() {
     for (builtin, expected_embedded, header) in [(Builtin::Srgb, false, b"%PDF-1.4\n"), (Builtin::LinearSrgb, true, b"%PDF-2.0\n")] {
         let profile = builtin.profile().to_bytes();
         Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = Some(profile.clone());
-        let result = s.execute("file.export.artboardsToPdf", json!({"path":path,"encoding":"zip","includeIcc":true})).unwrap();
+        let mut params = json!({"path":path,"includeIcc":true});
+        if zip {
+            params["encoding"] = json!("zip");
+        }
+        let result = s.execute("file.export.artboardsToPdf", params).unwrap();
         let pdf = std::fs::read(&path).unwrap();
         assert_eq!(result["iccEmbedded"], expected_embedded);
         assert!(pdf.starts_with(header));
@@ -311,13 +331,57 @@ fn float_rgb_keeps_zip_samples_but_embeds_only_a_linear_profile() {
         let image = object(&pdf, 5);
         let start = image.windows(8).position(|w| w == b"\nstream\n").unwrap();
         let dict = String::from_utf8_lossy(&image[..start]);
-        assert!(dict.contains("/FlateDecode"), "{dict}");
+        let filter = if zip { "/FlateDecode" } else { "/DCTDecode" };
+        assert!(dict.contains(filter), "{dict}");
         let length: usize = dict.split("/Length ").nth(1).unwrap().split_ascii_whitespace().next().unwrap().parse().unwrap();
         let mut samples = Vec::new();
-        flate2::read::ZlibDecoder::new(&image[start + 8..start + 8 + length]).read_to_end(&mut samples).unwrap();
+        let data = &image[start + 8..start + 8 + length];
+        assert!(image[start + 8 + length..].starts_with(b"\nendstream\nendobj\n"));
+        if !zip {
+            let decoded = photocraft_io::import("page.jpg", data).unwrap().document;
+            assert_eq!(decoded.bounds(), Rect::new(0, 0, 8, 8));
+            let midpoint = decoded.layers[0].surface().unwrap().to_interleaved(Rect::new(4, 4, 5, 5));
+            for (&observed, expected) in midpoint[..3].iter().zip([64_u8, 128, 191]) {
+                assert!(observed.abs_diff(expected) <= 6, "decoded midpoint {midpoint:?}");
+            }
+            continue;
+        }
+        flate2::read::ZlibDecoder::new(data).read_to_end(&mut samples).unwrap();
         assert_eq!(&samples[(4 * 8 + 4) * 3..(4 * 8 + 5) * 3], &[64, 128, 191], "linear samples are quantized, not re-encoded");
         if let Some(previous) = preceding_samples.replace(samples) {
             assert_eq!(preceding_samples.as_ref(), Some(&previous), "tag selection changes no ZIP samples");
         }
     }
+}
+
+#[test]
+fn pdf_2_trailer_has_matching_content_bound_ids_and_legacy_trailer_is_unchanged() {
+    fn id(pdf: &[u8]) -> &str {
+        let trailer = xref_tail(pdf).split_once("\ntrailer\n").unwrap().1.lines().next().unwrap();
+        let array = trailer.split_once("/ID [").expect("PDF 2.0 has a trailer file ID").1.split_once(']').unwrap().0;
+        let ids: Vec<_> = array.split_ascii_whitespace().collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], ids[1], "first-write IDs match");
+        let hex = ids[0].strip_prefix('<').unwrap().strip_suffix('>').unwrap();
+        assert_eq!(hex.len(), 32);
+        assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()));
+        hex
+    }
+
+    let profile = Builtin::DisplayP3.profile().to_bytes();
+    let mut s = session(Some(profile));
+    let first = export(&mut s, "first", json!({})).unwrap();
+    assert!(first.starts_with(b"%PDF-2.0\n"));
+    for n in 1..=9 {
+        object(&first, n);
+    }
+    let repeated = export(&mut s, "repeat", json!({})).unwrap();
+    assert_eq!(id(&first), id(&repeated));
+    s.execute("layer.new.artboard", json!({"rect": [0, 100, 40, 50], "name": "Three"})).unwrap();
+    let changed = export(&mut s, "changed", json!({})).unwrap();
+    assert_ne!(id(&first), id(&changed));
+
+    let legacy = export(&mut s, "legacy", json!({"includeIcc":false})).unwrap();
+    assert!(legacy.starts_with(b"%PDF-1.4\n"));
+    assert!(!xref_tail(&legacy).split_once("\ntrailer\n").unwrap().1.contains("/ID"));
 }
