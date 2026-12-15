@@ -464,7 +464,7 @@ fn preset_stops(stops: &GradientStops) -> serde_json::Value {
     for stop in &mut plain.color {
         stop.tag = 0;
     }
-    let mut params = stops::preset_params(&plain);
+    let mut params = stops::new_preset_params(&plain);
     if let Some(params) = params.as_object_mut() {
         params.remove("action");
     }

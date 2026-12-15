@@ -2935,7 +2935,7 @@ mod type_edit_menu_paste_attributes_tests {
             ed.anchor = 2;
             ed.caret = 2;
         }
-        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "wrold".into(), runs: vec![(5, regular_style)] });
+        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "wrold".into(), runs: vec![(5, regular_style)], character_styles: Vec::new() });
         assert!(available(&app, &menu, PASTE_TEXT_ATTRIBUTES));
 
         // Select All and choose Paste Text Attributes: Faux Bold clears, characters stay, edit stays live.
@@ -2953,7 +2953,7 @@ mod type_edit_menu_paste_attributes_tests {
 
         // Plain clipboard text with no runs keeps the selection's attributes.
         app.run("type.setStyle", json!({"layer": layer, "fauxBold": true})).unwrap();
-        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "plain".into(), runs: Vec::new() });
+        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "plain".into(), runs: Vec::new(), character_styles: Vec::new() });
         assert!(open_here(&mut app, Tool::Type, [150.0, 100.0]));
         choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
         assert!(app.ui.canvas_tool_menu.is_none(), "reopened menu handled Paste Text Attributes");

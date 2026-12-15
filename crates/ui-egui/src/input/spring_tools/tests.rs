@@ -320,13 +320,13 @@ fn birds_eye_floating_status_keeps_raw_zoom_for_only_the_gesture_host() {
         app.sync_views();
         app.ui.extras.rulers = false;
         app.ui.tool = Tool::Brush;
-        let key = app.session.documents()[0].doc.id;
+        let key = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
         app.ui.document_windows.float(&key, egui::Rect::from_min_size(egui::pos2(180.0, 140.0), vec2(650.0, 500.0))).unwrap();
         app
     });
     h.run_steps(6);
     let window = h.state().ui.document_windows.floating[0].0.id;
-    let host = CanvasHost { idx: 0, window: Some(window) };
+    let host = CanvasHost { idx: 0, window: Some(window), view: 0 };
     let view = |h: &Harness<'_, Box<PhotocraftApp>>| ToolHost::shown_space(&h.ctx, host.canvas_id()).unwrap().view;
     let status = |h: &Harness<'_, Box<PhotocraftApp>>| {
         use egui_kittest::kittest::{NodeT, Queryable};

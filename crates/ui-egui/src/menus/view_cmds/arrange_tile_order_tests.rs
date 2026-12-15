@@ -82,7 +82,7 @@ fn tile_lays_floating_windows_out_over_the_document_area_and_keeps_them_floating
     assert!(windows.docked.iter().all(|group| group.documents.is_empty()), "nothing is docked: {:?}", windows.docked);
     assert_eq!(windows.arrangement, None, "the document area shows no split");
     let area = app.document_arrange_area.expect("the document area is laid out");
-    let cells: Vec<(String, Rect)> = windows.floating.iter().map(|(group, rect)| (name(app, group.documents[0]), *rect)).collect();
+    let cells: Vec<(String, Rect)> = windows.floating.iter().map(|(group, rect)| (name(app, group.documents[0].doc), *rect)).collect();
     assert!(cells.iter().all(|(_, rect)| area.expand(0.5).contains_rect(*rect)), "the windows lie over the document area {area:?}: {cells:?}");
     let places = grid_places(&cells, area, 3.0, 2.0);
     let mut taken: Vec<_> = places.iter().map(|(_, place)| *place).collect();

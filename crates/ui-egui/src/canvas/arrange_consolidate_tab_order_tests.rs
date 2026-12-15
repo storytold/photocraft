@@ -37,7 +37,7 @@ fn active_name(app: &PhotocraftApp) -> Option<String> {
 
 /// The document the one strip left after Consolidate shows.
 fn shown_name(app: &PhotocraftApp) -> Option<String> {
-    app.ui.document_windows.docked.first().and_then(|group| group.shown).map(|id| name(app, id))
+    app.ui.document_windows.docked.first().and_then(|group| group.shown).map(|key| name(app, key.doc))
 }
 
 /// The document named `name` made active.
@@ -57,7 +57,7 @@ fn panes(app: &mut PhotocraftApp, w: &[DocId], panes: &[&[usize]], arrangement: 
         .iter()
         .enumerate()
         .map(|(id, pane)| {
-            let mut group = DocumentGroup::new(id as u64, pane.iter().map(|n| w[n - 1]).collect());
+            let mut group = DocumentGroup::new(id as u64, pane.iter().map(|n| crate::state::ViewKey::first(w[n - 1])).collect());
             group.shown = group.documents.first().copied();
             group
         })
@@ -84,7 +84,7 @@ fn consolidate_after_three_up_leads_with_the_active_documents_pane() {
     let (mut app, _) = six_documents();
     activate(&mut app, "W1");
     invoke(&mut app, "threeUpVertical");
-    let panes: Vec<Vec<String>> = app.ui.document_windows.docked.iter().map(|g| g.documents.iter().map(|id| name(&app, *id)).collect()).collect();
+    let panes: Vec<Vec<String>> = app.ui.document_windows.docked.iter().map(|g| g.documents.iter().map(|key| name(&app, key.doc)).collect()).collect();
     let lead = 1;
     let picked = panes[lead].first().cloned().expect("the second pane holds a document");
     activate(&mut app, &picked);
@@ -187,7 +187,7 @@ fn floating_windows_join_in_the_order_they_stand() {
     arrange(&mut h, &host, "floatAllInWindows", json!({})).unwrap();
     let window = |h: &egui_kittest::Harness<'static, App>, name: &str| {
         let doc = h.state().session.documents().iter().find(|st| st.doc.name == name).map(|st| st.doc.id).expect("the document is open");
-        let (group, _) = h.state().ui.document_windows.floating.iter().find(|(group, _)| group.documents.contains(&doc)).expect("it floats");
+        let (group, _) = h.state().ui.document_windows.floating.iter().find(|(group, _)| group.documents.iter().any(|key| key.doc == doc)).expect("it floats");
         group.id
     };
     for name in ["doc 2", "doc 1"] {

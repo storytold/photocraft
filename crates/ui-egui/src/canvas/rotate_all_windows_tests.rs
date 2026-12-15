@@ -24,8 +24,8 @@ fn app_docs() -> Box<PhotocraftApp> {
         .iter()
         .enumerate()
         .map(|(index, id)| {
-            let mut group = DocumentGroup::new(index as u64, vec![*id]);
-            group.shown = Some(*id);
+            let mut group = DocumentGroup::new(index as u64, vec![crate::state::ViewKey::first(*id)]);
+            group.shown = Some(crate::state::ViewKey::first(*id));
             group
         })
         .collect();
@@ -298,8 +298,8 @@ fn floating_document_cases_keep_their_existing_view_state() {
     let mut app = app_docs();
     app.ui.tool_options.rotate_all_windows = true;
     let id = app.session.documents()[0].doc.id;
-    let mut group = DocumentGroup::new(7, vec![id]);
-    group.shown = Some(id);
+    let mut group = DocumentGroup::new(7, vec![crate::state::ViewKey::first(id)]);
+    group.shown = Some(crate::state::ViewKey::first(id));
     app.ui.document_windows.floating.push((group, Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0))));
     tools::follow_rotation(&mut app, -30.0);
     assert_angles(&app, [-40.0, -30.0]);

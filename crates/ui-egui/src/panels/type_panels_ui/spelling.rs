@@ -353,7 +353,7 @@ fn open_dialog(app: &mut PhotocraftApp, items: Vec<SpellingItem>) {
     let spell = app.ui.type_panels.spell.as_ref();
     let all_layers = spell.is_some_and(|spell| spell.all_layers);
     let dialog = CheckSpellingDialog::new(items).all_layers(all_layers);
-    let dialog = if spell.is_some_and(|spell| spell.edit_scope.is_some()) { dialog.all_layers_locked() } else { dialog };
+    let dialog = dialog.all_layers_locked(spell.is_some_and(|spell| spell.edit_scope.is_some()));
     app.framework.dialogs.open(dialog);
     follow(app);
 }

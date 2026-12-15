@@ -40,8 +40,8 @@ fn activate(app: &mut PhotocraftApp, n: usize) {
     let i = app.session.documents().iter().position(|st| st.doc.id == doc).expect("the document is open");
     assert!(app.session.set_active(i), "W{n} made active");
     app.sync_views();
-    if let Some(group) = app.ui.document_windows.docked.iter_mut().find(|group| group.documents.contains(&doc)) {
-        group.shown = Some(doc);
+    if let Some(group) = app.ui.document_windows.docked.iter_mut().find(|group| group.documents.iter().any(|key| key.doc == doc)) {
+        group.shown = Some(crate::state::ViewKey::first(doc));
     }
 }
 
@@ -52,12 +52,12 @@ fn invoke(app: &mut PhotocraftApp, command: &str) {
 
 /// The docked panes as W numbers.
 fn panes(app: &PhotocraftApp) -> Vec<Vec<usize>> {
-    app.ui.document_windows.docked.iter().map(|group| group.documents.iter().map(|doc| w(app, *doc)).collect()).collect()
+    app.ui.document_windows.docked.iter().map(|group| group.documents.iter().map(|key| w(app, key.doc)).collect()).collect()
 }
 
 /// The W number each docked pane shows.
 fn shown(app: &PhotocraftApp) -> Vec<Option<usize>> {
-    app.ui.document_windows.docked.iter().map(|group| group.shown.map(|doc| w(app, doc))).collect()
+    app.ui.document_windows.docked.iter().map(|group| group.shown.map(|key| w(app, key.doc))).collect()
 }
 
 /// Docked panes holding `layout` (W numbers, each pane showing its first), arranged as `arrangement`.
@@ -66,7 +66,7 @@ fn set_panes(app: &mut PhotocraftApp, layout: &[&[usize]], arrangement: Arrangem
         .iter()
         .enumerate()
         .map(|(i, pane)| {
-            let mut group = DocumentGroup::new(100 + i as u64, pane.iter().map(|n| id(app, *n)).collect());
+            let mut group = DocumentGroup::new(100 + i as u64, pane.iter().map(|n| crate::state::ViewKey::first(id(app, *n))).collect());
             group.shown = group.documents.first().copied();
             group
         })
@@ -105,7 +105,7 @@ fn more_panes_than_the_layout_needs_join_the_rest_into_the_active_pane() {
         invoke(&mut app, layout);
         assert_eq!(panes(&app), expected, "Tile All built with W{built} active, W{then} active, then {layout}");
         assert_eq!(active(&app), then, "{layout}: W{then} stays active");
-        let lead = app.ui.document_windows.docked.iter().find(|group| group.documents.contains(&id(&app, then))).and_then(|group| group.shown);
+        let lead = app.ui.document_windows.docked.iter().find(|group| group.documents.iter().any(|key| key.doc == id(&app, then))).and_then(|group| group.shown).map(|key| key.doc);
         assert_eq!(lead, Some(id(&app, then)), "{layout}: W{then} stays shown");
     }
 }
@@ -243,7 +243,7 @@ fn floating_windows_are_panes_in_the_order_they_stand() {
     arrange(&mut h, &host, "floatAllInWindows", json!({})).unwrap();
     let window = |h: &egui_kittest::Harness<'static, App>, name: &str| {
         let doc = h.state().session.documents().iter().find(|st| st.doc.name == name).map(|st| st.doc.id).expect("the document is open");
-        let (group, _) = h.state().ui.document_windows.floating.iter().find(|(group, _)| group.documents.contains(&doc)).expect("it floats");
+        let (group, _) = h.state().ui.document_windows.floating.iter().find(|(group, _)| group.documents.iter().any(|key| key.doc == doc)).expect("it floats");
         group.id
     };
     for name in ["doc 2", "doc 1"] {
@@ -261,7 +261,7 @@ fn floating_windows_are_panes_in_the_order_they_stand() {
         .docked
         .iter()
         .map(|group| {
-            group.documents.iter().filter_map(|doc| app.session.documents().iter().find(|st| st.doc.id == *doc)).map(|st| st.doc.name.clone()).collect()
+            group.documents.iter().filter_map(|doc| app.session.documents().iter().find(|st| st.doc.id == doc.doc)).map(|st| st.doc.name.clone()).collect()
         })
         .collect();
     assert_eq!(names, [vec!["doc 1", "doc 0", "doc 2"], vec!["doc 3"]]);

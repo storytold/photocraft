@@ -37,13 +37,13 @@ fn name(app: &PhotocraftApp, id: photocraft_doc::DocId) -> String {
 
 /// The docked panes, as document names, in the order the layout's cells read.
 fn panes(app: &PhotocraftApp) -> Vec<Vec<String>> {
-    app.ui.document_windows.docked.iter().map(|group| group.documents.iter().map(|id| name(app, *id)).collect()).collect()
+    app.ui.document_windows.docked.iter().map(|group| group.documents.iter().map(|key| name(app, key.doc)).collect()).collect()
 }
 
 /// The active document's name, and the document the first pane shows.
 fn active_and_first_shown(app: &PhotocraftApp) -> (Option<String>, Option<String>) {
     let active = app.session.active().map(|st| st.doc.name.clone());
-    let shown = app.ui.document_windows.docked.first().and_then(|group| group.shown).map(|id| name(app, id));
+    let shown = app.ui.document_windows.docked.first().and_then(|group| group.shown).map(|key| name(app, key.doc));
     (active, shown)
 }
 
@@ -102,7 +102,7 @@ fn documents_split_up_already_keep_their_panes() {
         .chunks(2)
         .enumerate()
         .map(|(id, pane)| {
-            let mut group = DocumentGroup::new(id as u64, pane.to_vec());
+            let mut group = DocumentGroup::new(id as u64, pane.iter().copied().map(crate::state::ViewKey::first).collect());
             group.shown = group.documents.first().copied();
             group
         })
