@@ -183,7 +183,7 @@ fn new_layer_dialog_refuses_document_modes_that_cannot_create_a_layer() {
         h.run_steps(2);
         assert!(!dialog_open(&h), "{mode}: the unavailable dialog must not open");
 
-        let footer = json!({photocraft_engine::new_layer::FOOTER_ORIGIN: true});
+        let footer = json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true});
         let error = crate::menus::invoke(h.state_mut(), &ctx, "layer.new.layer", footer).unwrap_err();
         assert!(error.to_string().contains(reason), "{mode} footer: {error}");
         assert!(!dialog_open(&h), "{mode}: footer-origin dialog must not open");

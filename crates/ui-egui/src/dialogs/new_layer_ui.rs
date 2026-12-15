@@ -76,8 +76,7 @@ pub(crate) fn open_from_footer(app: &mut PhotocraftApp, request: &Value) -> Resu
 }
 
 fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, String> {
-    let session = &app.session;
-    let doc = &session.active().ok_or("no document open")?.doc;
+    let doc = &app.session.active().ok_or("no document open")?.doc;
     if let Some(reason) = photocraft_engine::new_layer::mode_refusal(doc.mode) {
         return Err(reason.to_string());
     }
