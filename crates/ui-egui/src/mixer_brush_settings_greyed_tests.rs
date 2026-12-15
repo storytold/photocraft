@@ -52,7 +52,9 @@ fn panel(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
 /// The page's check box: "Enable {page}" on a pane row, the page's name on a switch row.
 fn check_box<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, page: &str) -> egui_kittest::Node<'h> {
     let label = if SWITCHES.contains(&page) { page.to_owned() } else { format!("Enable {page}") };
-    h.get_by_role_and_label(Role::CheckBox, &label)
+    h.query_all_by_role(Role::CheckBox)
+        .find(|node| node.accesskit_node().label().as_deref() == Some(label.as_str()))
+        .unwrap_or_else(|| panic!("the {label} check box"))
 }
 
 #[test]
