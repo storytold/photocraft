@@ -4,14 +4,19 @@
 //!
 //! The selected stop is shared with the Properties ramp ([`shared_selection`]): a click on the canvas selects the same
 //! stop there, and the other way round.
+//!
+//! With the gradient fill task bar's opacity stop toggle on (`gradient_opacity_stops`, #19546) the line shows and edits
+//! the opacity stops instead ([`opacity_view`]): each is drawn as a grey disc, black for 100 % and white for 0 %, as the
+//! bar's stop circle shows it, and a move, an added stop or a removed one edits the opacity stops.
 
 use std::cell::RefCell;
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::{EditEvent, Mixed};
 use craft::color_ui::gradient::{StopRows, StopRules};
-use craft::color_ui::ui::gradient::{GradientStops, StopRef, StopRow};
+use craft::color_ui::ui::gradient::{ColorStop, GradientStops, OpacityStop, StopRef, StopRow};
 use craft::draw::ui::gradient::{GradientLine, GradientOverlay, GradientStyle as OverlayStyle, LineGradient, LinePart};
+use craft::theme::Srgba;
 use craft::ui::contract::{Bind, Show as _};
 use egui::{Rect, Ui};
 use photocraft_doc::{DocId, Fill, GradientStyle, Layer, LayerContent, LayerId};
@@ -30,7 +35,7 @@ thread_local! {
 }
 
 /// Names the document the shared selection is read for: another document drops the slot.
-pub(super) fn bind_document(document: Option<DocId>) {
+pub(crate) fn bind_document(document: Option<DocId>) {
     SHARED_DOCUMENT.with(|cell| {
         let mut bound = cell.borrow_mut();
         if *bound != document {
@@ -41,7 +46,7 @@ pub(super) fn bind_document(document: Option<DocId>) {
 }
 
 /// The stop selected for `layer` on the canvas and in Properties, if any.
-pub(super) fn shared_selection(layer: LayerId) -> Option<StopRef> {
+pub(crate) fn shared_selection(layer: LayerId) -> Option<StopRef> {
     SHARED_SELECTION.with(|cell| {
         let (id, sel) = *cell.borrow();
         (id == Some(layer)).then_some(sel).flatten()
@@ -50,7 +55,7 @@ pub(super) fn shared_selection(layer: LayerId) -> Option<StopRef> {
 
 /// The shared stop for `layer` as long as it is still one of `stops`: undo, redo or another edit of the fill can
 /// remove the stop the index named, and the editors would then show or edit nothing, or a stop that took its place.
-pub(super) fn held_selection(layer: LayerId, stops: &GradientStops) -> Option<StopRef> {
+pub(crate) fn held_selection(layer: LayerId, stops: &GradientStops) -> Option<StopRef> {
     let colours = stops.color.len();
     // An empty opacity row is drawn as its two end stops.
     let opacities = stops.opacity.len().max(2);
@@ -63,7 +68,7 @@ pub(super) fn held_selection(layer: LayerId, stops: &GradientStops) -> Option<St
 }
 
 /// Keeps `selection` as the stop shared for `layer` (or none).
-pub(super) fn set_shared_selection(layer: LayerId, selection: Option<StopRef>) {
+pub(crate) fn set_shared_selection(layer: LayerId, selection: Option<StopRef>) {
     SHARED_SELECTION.with(|cell| *cell.borrow_mut() = (Some(layer), selection));
 }
 
@@ -75,6 +80,42 @@ fn style_of(style: GradientStyle) -> OverlayStyle {
         GradientStyle::Angle => OverlayStyle::Angle,
         GradientStyle::Reflected => OverlayStyle::Reflected,
         GradientStyle::Diamond => OverlayStyle::Diamond,
+    }
+}
+
+/// The grey an opacity stop of `opacity` (0..=1) shows as: black for opaque, white for clear.
+pub(crate) fn opacity_grey(opacity: f32) -> Srgba {
+    let grey = 1.0 - opacity.clamp(0.0, 1.0);
+    Srgba::rgb(grey, grey, grey)
+}
+
+/// `value` as the line shows it while opacity stops are edited: its opacity stops (the two opaque ends an opaque
+/// gradient stands for) as the colour stops, each in its [`opacity_grey`]. Untagged: the sampler reads tags 1 and 2 as
+/// the foreground and background colours, which would give a stop added on the line their opacity.
+fn opacity_view(value: &LineGradient) -> LineGradient {
+    let color = value.stops.opacity_stops().iter().map(|s| ColorStop::new(s.location, opacity_grey(s.opacity))).collect();
+    LineGradient::new(value.line, GradientStops::new(color))
+}
+
+/// The gradient an edit of [`opacity_view`] stands for: `value`'s colour stops, the line and opacity stops of `shown`.
+fn from_opacity_view(value: &LineGradient, shown: &LineGradient) -> LineGradient {
+    let opacity = shown.stops.color.iter().map(|s| OpacityStop::new(s.location, 1.0 - s.color.r.clamp(0.0, 1.0))).collect();
+    LineGradient::new(shown.line, GradientStops::with_opacity(value.stops.color.clone(), opacity))
+}
+
+/// The shared selection as [`opacity_view`] names it: an opacity stop is its colour stop there, any other none.
+fn to_view_selection(selection: Option<StopRef>) -> Option<StopRef> {
+    match selection? {
+        StopRef::Opacity(i) => Some(StopRef::Color(i)),
+        _ => None,
+    }
+}
+
+/// A selection made in [`opacity_view`] as the shared selection names it.
+fn from_view_selection(selection: Option<StopRef>) -> Option<StopRef> {
+    match selection? {
+        StopRef::Color(i) => Some(StopRef::Opacity(i)),
+        _ => None,
     }
 }
 
@@ -174,10 +215,15 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     let value = LineGradient::new(GradientLine::new(point(start), point(end)), stops::of_fill(&fill));
     let sampler = stops::sampler(app.session.tools.foreground, app.session.tools.background);
     bind_document(app.session.active().map(|s| s.doc.id));
-    let mut selection = held_selection(layer.id, &value.stops);
-    let mut overlay = GradientOverlay::new("Gradient", Bind::given(value.clone()))
+    let held = held_selection(layer.id, &value.stops);
+    // The opacity stops' line (#19546): its edits and selection are mapped back to the opacity stops below.
+    let opacity = app.ui.gradient_opacity_stops;
+    let (shown, shown_selection) = if opacity { (opacity_view(&value), to_view_selection(held)) } else { (value.clone(), held) };
+    let mut selection = shown_selection;
+    // The document keeps no midpoints between opacity stops, so their line shows none.
+    let mut overlay = GradientOverlay::new("Gradient", Bind::given(shown.clone()))
         .style(style_of(*style))
-        .midpoints(true)
+        .midpoints(!opacity)
         .rules(StopRules::new(StopRows::Split))
         .sampler(&sampler)
         .shared_selection(Bind::bound(&mut selection));
@@ -186,14 +232,24 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     }
     let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
+    // A selection the opacity line did not change keeps the shared one, also a colour stop it cannot show.
+    let selection = match (opacity, selection == shown_selection) {
+        (true, true) => held,
+        (true, false) => from_view_selection(selection),
+        (false, _) => selection,
+    };
     set_shared_selection(layer.id, selection);
-    if let Some(requested) = &out.color_requested {
+    // The opacity line's stops have no colour to pick.
+    if let Some(requested) = out.color_requested.as_ref().filter(|_| !opacity) {
         edit_canvas_stop_color(app, layer.id, requested.index);
     }
+    let unview = |edited: &LineGradient| if opacity { from_opacity_view(&value, edited) } else { edited.clone() };
     let events = &out.edit.events;
     match events.ended() {
         Some(event @ (EditEvent::Commit { after, .. } | EditEvent::Set { after, .. })) => {
-            if let Err(error) = app.run(cmds::SET, set_params(layer.id, after, gesture(event, out.picked, clicked))) {
+            // The gestures name colour stops: an edit of the opacity stops records Edit Gradient Fill (not measured).
+            let gesture = if opacity { None } else { gesture(event, out.picked, clicked) };
+            if let Err(error) = app.run(cmds::SET, set_params(layer.id, &unview(after), gesture)) {
                 app.ui.status = error;
                 app.ui.status_error = true;
             }
@@ -205,10 +261,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
             // running drag still shows its value: the picture shows it too, or it flips back to the document (#21258).
             let proposed = match (events.value(), &out.edit.shown) {
                 (Some(proposed), _) => proposed,
-                (None, Some(Mixed::Same(shown))) if **shown != value => shown,
+                (None, Some(Mixed::Same(running))) if **running != shown => running,
                 _ => return None,
             };
-            let fill = edited_fill(app, &layer, canvas, cmds::SET, &set_params(layer.id, proposed, None))?;
+            let fill = edited_fill(app, &layer, canvas, cmds::SET, &set_params(layer.id, &unview(proposed), None))?;
             Some((layer.id, fill))
         }
     }

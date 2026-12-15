@@ -43,9 +43,15 @@ pub(crate) fn opacity_param() -> Param {
 }
 
 /// New Layer's opacity row (#17373): a whole-percent field whose arrow opens a 0-100 % slider, as in the reference
-/// application. The arrow is no Tab stop.
+/// application. The arrow is no Tab stop. Its keys step as the reference application's do (#19639): Shift+arrow adds
+/// or takes ten from the value as it is, Alt+arrow steps by one (Alt+Down opens no slider), Page Up and Page Down do
+/// nothing, in the field and in its slider.
 pub(crate) fn layer_opacity_param() -> Param {
-    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider()
+    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .dialog_step_keys()
 }
 
 /// New Layer's Opacity field reads typed text as the field does by default (the region's decimal mark, "50%"), and a
@@ -322,3 +328,7 @@ mod new_layer_opacity_slider_tests;
 #[cfg(test)]
 #[path = "new_layer_opacity_field_tests.rs"]
 mod new_layer_opacity_field_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_step_keys_tests.rs"]
+mod new_layer_opacity_step_keys_tests;
