@@ -1816,7 +1816,23 @@ pub struct MenuCustomization {
 /// What joins the titles of a submenu id: "Edit > Paste Special". No command id holds it.
 pub const SUBMENU_SEPARATOR: &str = " > ";
 
+/// What starts the id of a panel flyout item: `panel:<panel id>/<command key>` ("panel:info/info.colorSamplers",
+/// #14447). No command id holds a colon, so the two can't clash.
+pub const PANEL_ITEM_PREFIX: &str = "panel:";
+
 impl MenuCustomization {
+    /// The id of the item of panel `panel`'s flyout that runs `command` (its binding key): `panel:<panel>/<command>`.
+    pub fn panel_item_id(panel: &str, command: &str) -> String {
+        format!("{PANEL_ITEM_PREFIX}{panel}/{command}")
+    }
+
+    /// The panel id and the command key a panel item id names; `None` for a command or submenu id, and for a panel
+    /// item id with no panel or no command.
+    pub fn panel_item(id: &str) -> Option<(&str, &str)> {
+        let (panel, command) = id.strip_prefix(PANEL_ITEM_PREFIX)?.split_once('/')?;
+        (!panel.is_empty() && !command.is_empty() && !panel.contains(char::is_whitespace)).then_some((panel, command))
+    }
+
     /// False for the items Edit › Menus can't hide, as measured in the reference application
     /// (#14335): File › Clear Recent File List, Close, Save, Save As…, Save a Copy… and Exit, and
     /// Edit › Menus… (the way back into this dialog). Edit › Keyboard Shortcuts…, the Preferences
@@ -1836,8 +1852,11 @@ impl MenuCustomization {
     }
 
     /// The path of the submenu `id` names: two or more titles, none of them empty. `None` for a
-    /// command id.
+    /// command id and a panel item id.
     pub fn submenu_path(id: &str) -> Option<Vec<&str>> {
+        if id.starts_with(PANEL_ITEM_PREFIX) {
+            return None;
+        }
         let path: Vec<&str> = id.split(SUBMENU_SEPARATOR).collect();
         (path.len() > 1 && path.iter().all(|title| !title.trim().is_empty() && title.trim() == *title)).then_some(path)
     }

@@ -10,7 +10,7 @@ use super::shortcuts::{
     BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, alternate_keys, bindable, bindable_items, conflicts, default_alternates, drop_invalid_tool_keys,
     is_default_key, is_menu_command, is_tool, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed, tool_key_stored,
 };
-use super::{MenuCustomization, Preferences, Result, Session, Value, json};
+use super::{MenuCustomization, PANEL_ITEM_PREFIX, Preferences, Result, Session, Value, json};
 use crate::keymap_defs;
 
 /// The `shortcuts` / `alternateShortcuts` changes a `.kys` import makes to `prefs` (`null` restores
@@ -398,7 +398,12 @@ pub(super) fn menus(s: &mut Session, p: &Value) -> Result<Value> {
     // A submenu id is the submenu's titles joined by " > " (#14338); one with an empty title cannot
     // name a submenu, and storing it would hide nothing.
     let colored = p.get("color").and_then(Value::as_object).map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
-    if let Some(id) = hide.iter().chain(&show).chain(&colored).find(|id| id.contains('>') && MenuCustomization::submenu_path(id).is_none()) {
+    // A panel flyout item is `panel:<panel>/<command>` (#14447); its command key may hold any text.
+    let mut named = hide.iter().chain(&show).chain(&colored);
+    if let Some(id) = named.clone().find(|id| id.starts_with(PANEL_ITEM_PREFIX) && MenuCustomization::panel_item(id).is_none()) {
+        return Err(bad(cmd, format!("`{id}` is not a panel menu item id (\"panel:<panel>/<command>\")")));
+    }
+    if let Some(id) = named.find(|id| !id.starts_with(PANEL_ITEM_PREFIX) && id.contains('>') && MenuCustomization::submenu_path(id).is_none()) {
         return Err(bad(cmd, format!("`{id}` is not a submenu id (\"Menu > Submenu\")")));
     }
     if let Some(id) = hide.iter().find(|id| !MenuCustomization::hideable(id)) {
