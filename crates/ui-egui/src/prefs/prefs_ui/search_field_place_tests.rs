@@ -39,7 +39,23 @@ fn the_search_field_sits_in_the_title_bar_left_of_close() {
     assert!(close.y_range().contains(rect.center().y), "on the close button's line, the title bar: {rect:?} vs {close:?}");
     assert!(rect.bottom() <= pages.top(), "no longer a row of its own over the page list: {rect:?} vs {pages:?}");
     assert!((rect.width() - 275.0).abs() <= 2.0, "about 275 points wide, as measured: {}", rect.width());
-    assert_eq!(field.accesskit_node().placeholder(), Some("Search Preferences"), "the placeholder");
+    let shown = painted(&h).into_iter().any(|(text, at, clip)| text == "Search Preferences" && rect.contains(at.center()) && clip.contains(at.center()));
+    assert!(shown, "the placeholder reads Search Preferences, inside the field and not clipped away");
+}
+
+/// The texts the last frame painted: each with its rect and the clip rect it was painted under.
+fn painted(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<(String, egui::Rect, egui::Rect)> {
+    fn collect(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.galley.rect.translate(text.pos.to_vec2()), clip)),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, clip, out)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|inner| collect(&inner.shape, inner.clip_rect.intersect(clip), out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, clipped.clip_rect, &mut out));
+    out
 }
 
 #[test]
