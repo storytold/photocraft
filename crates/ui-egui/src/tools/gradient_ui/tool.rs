@@ -61,6 +61,8 @@ pub(crate) struct GradientDraw {
     first: Option<([f32; 2], [f32; 2])>,
     /// Whether this pass's right press ended the drag, so the canvas menu stays closed for it.
     ended_by_right_press: bool,
+    /// Whether the line is the live overlay's Shift-drag (#17500), not this tool's press.
+    overlay_line: bool,
 }
 
 impl GradientDraw {
@@ -71,6 +73,32 @@ impl GradientDraw {
     /// Whether this pass's right press ended the drag: the canvas menu does not open for it.
     pub(crate) fn ended_by_right_press(&self) -> bool {
         self.ended_by_right_press
+    }
+
+    /// Shows `from`→`to` as a new Gradient Fill layer's drag: a Shift-drag that started on the live gradient's controls
+    /// (#17500), which the overlay owns, so no press of this tool runs.
+    pub(crate) fn preview_new_line(&mut self, from: [f32; 2], to: [f32; 2]) {
+        *self = GradientDraw { from: Some(from), to, last_pointer: to, started: true, far: from != to, overlay_line: true, ..GradientDraw::default() };
+    }
+
+    /// Whether [`preview_new_line`](Self::preview_new_line) shows a line.
+    pub(crate) fn previews_new_line(&self) -> bool {
+        self.overlay_line
+    }
+
+    /// Ends the line [`preview_new_line`](Self::preview_new_line) shows.
+    pub(crate) fn end_new_line(&mut self) {
+        if self.overlay_line {
+            self.clear();
+        }
+    }
+}
+
+/// Makes a new Gradient Fill layer from `from` to `to`, as a drag on empty canvas does: a Shift-drag that started on the
+/// live gradient's controls (#17500). A line with no length makes nothing.
+pub(crate) fn draw_new_line(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2]) {
+    if from != to {
+        commit(app, from, to, None);
     }
 }
 
