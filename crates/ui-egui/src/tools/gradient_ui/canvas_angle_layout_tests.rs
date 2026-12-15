@@ -7,7 +7,7 @@
 use egui::Modifiers;
 use serde_json::{Value, json};
 
-use super::live_overlay::shared_selection;
+use super::shared_selection;
 use crate::PhotocraftApp;
 use crate::canvas::testing::{frame, move_to, press, release, window};
 use crate::state::Tool;
