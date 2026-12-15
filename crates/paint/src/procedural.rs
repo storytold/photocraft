@@ -121,6 +121,56 @@ pub fn spatter_tip(n: u32, seed: u32, drops: u32) -> GrayTile {
     })
 }
 
+/// A wet blot: a solid disc with an irregular, slightly fibrous outline, the shape a watercolour
+/// stroke keeps (as its Dual Brush) while a soft main tip and the paper grain supply the paint.
+pub fn blot_tip(n: u32, seed: u32) -> GrayTile {
+    let salt = u64::from(seed) + 808;
+    let c = n as f32 / 2.0;
+    GrayTile::from_fn(n, n, |x, y| {
+        let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
+        let r = (dx * dx + dy * dy).sqrt() / c;
+        // Turns around the disc, 0..1, so both noises tile around it.
+        let a = (dy.atan2(dx) + std::f32::consts::PI) / std::f32::consts::TAU;
+        let lobes = value_noise(a * 3.0, 0.5, 3, salt);
+        let jag = value_noise(a * 37.0, 0.5, 37, salt ^ 0x3C);
+        let edge = 0.66 + 0.18 * lobes + 0.14 * jag;
+        ((edge - r) * c * 0.8).clamp(0.0, 1.0)
+    })
+}
+
+/// Salt on a wash: sparse tiny crystals of different sizes, angles and strengths, each with a
+/// faint halo where the pigment gathers around it.
+pub fn salt_tip(n: u32, seed: u32, grains: u32) -> GrayTile {
+    let grains = clamp_primitives(n, grains);
+    let salt = u64::from(seed) + 909;
+    let s = n as f32;
+    let crystals: Vec<(f32, f32, f32, f32, f32, f32)> = (0..grains)
+        .map(|i| {
+            let a = hash2(i as i32, 0, salt) * std::f32::consts::TAU;
+            let d = hash2(i as i32, 1, salt).sqrt() * 0.42 * s;
+            let r = (0.012 + 0.05 * hash2(i as i32, 2, salt).powi(3)) * s;
+            let rot = hash2(i as i32, 3, salt) * std::f32::consts::PI;
+            let strength = 0.4 + 0.6 * hash2(i as i32, 4, salt);
+            let elong = 1.0 + 0.5 * hash2(i as i32, 5, salt);
+            (s / 2.0 + a.cos() * d, s / 2.0 + a.sin() * d, r, rot, strength, elong)
+        })
+        .collect();
+    GrayTile::from_fn(n, n, |x, y| {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        crystals.iter().fold(0.0f32, |acc, &(gx, gy, r, rot, strength, elong)| {
+            let (dx, dy) = (px - gx, py - gy);
+            let (sn, cs) = rot.sin_cos();
+            let (u, v) = ((dx * cs + dy * sn) / elong, -dx * sn + dy * cs);
+            let round = (u * u + v * v).sqrt();
+            // A crystal is between a disc and a rotated square.
+            let d = u.abs().max(v.abs()) * 0.5 + round * 0.5;
+            let crystal = strength * (r + 0.5 - d).clamp(0.0, 1.0);
+            let halo = 0.08 * strength * (1.0 - round / (r * 2.0 + 1.5)).clamp(0.0, 1.0);
+            acc.max(crystal).max(halo)
+        })
+    })
+}
+
 /// A bristle tip: parallel hair streaks of varying density inside an ellipse.
 pub fn bristle_tip(n: u32, seed: u32) -> GrayTile {
     let salt = u64::from(seed) + 303;
@@ -260,6 +310,7 @@ mod tests {
         assert_eq!(spatter_tip(1024, 1, u32::MAX).width, 1024);
         assert_eq!(grass_tip(1024, 1, u32::MAX).height, 1024);
         assert_eq!(rake_tip(1024, 1, u32::MAX).width, 1024);
+        assert_eq!(salt_tip(1024, 1, u32::MAX).width, 1024);
         assert!(t.elapsed().as_secs() < 60, "{:?}", t.elapsed());
         assert!(clamp_primitives(1024, u32::MAX) <= MAX_PRIMITIVES);
         assert!(clamp_primitives(60_000, 100) < 100, "a huge tip gets fewer primitives");
@@ -299,6 +350,8 @@ mod tests {
         for t in [
             chalk_tip(48, 1),
             spatter_tip(48, 1, 12),
+            blot_tip(48, 1),
+            salt_tip(48, 1, 20),
             bristle_tip(48, 1),
             charcoal_tip(48, 1),
             leaf_tip(48),

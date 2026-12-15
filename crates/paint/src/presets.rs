@@ -8,7 +8,7 @@ use crate::brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
     Smoothing, Texture, TipShape, Transfer,
 };
-use crate::procedural::{bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, rake_tip, spatter_tip, sponge_tip, star_tip};
+use crate::procedural::{blot_tip, bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, rake_tip, salt_tip, spatter_tip, sponge_tip, star_tip};
 
 /// Preset groups, in panel order (#17654).
 pub const GROUPS: [&str; 4] = ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"];
@@ -55,21 +55,23 @@ fn paper(seed: u32, depth: f32) -> Texture {
     Texture { enabled: true, pattern: Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed }, depth, ..Default::default() }
 }
 
-/// Fine paper grain applied to each tip, for watercolour.
-fn fine_paper(seed: u32, depth: f32) -> Texture {
-    Texture { each_tip: true, ..paper(seed, depth) }
+/// Fine paper grain for watercolour: a big tile (so the grain does not visibly repeat along a
+/// stroke) at a small scale, in Multiply.
+fn fine_paper(seed: u32, depth: f32, scale: f32) -> Texture {
+    Texture { pattern: Pattern::Procedural { style: PatternStyle::Paper, size: 512, seed }, scale, ..paper(seed, depth) }
 }
 
-/// A spatter Dual Brush that frays a stroke's edge (Multiply).
-fn fray(seed: u32, drops: u32, size: f32, count: u32) -> DualBrush {
+/// A wet-blot Dual Brush that gives a watercolour stroke its slightly ragged outline (Multiply).
+fn blot(seed: u32, size: f32, count: u32) -> DualBrush {
     DualBrush {
         enabled: true,
-        tip: TipShape::Sampled(spatter_tip(64, seed, drops)),
+        tip: TipShape::Sampled(blot_tip(64, seed)),
         size,
         spacing: 0.05,
-        scatter: 0.15,
+        scatter: 0.1,
         both_axes: true,
         count,
+        flip: true,
         mode: MaskMode::Multiply,
         ..Default::default()
     }
@@ -238,51 +240,55 @@ fn dry_media(base: &BrushSettings) -> Vec<BrushPreset> {
 fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
     let g = |n: &str, b: BrushSettings| preset("Wet Media Brushes", n, b);
     vec![
-        // Watercolour, built like the reference application's watercolour presets: a fine paper
-        // grain on each tip, a spatter Dual Brush that frays the edge, and Wet Edges that cap the
-        // stroke below full colour so overlaps build up.
+        // Watercolour, built like the reference application's watercolour presets: a soft round
+        // tip whose dabs stay sparse enough for the paper grain on each tip to survive, a wet-blot
+        // Dual Brush that keeps a slightly ragged outline, and a cap below full colour so overlaps
+        // build up. Wet Edges here gathers the pigment in a soft rim (hardness 0 keeps it a
+        // gradient, not a band).
         g(
             "Watercolor Wet Edges",
             BrushSettings {
                 size: 60.0,
-                hardness: 0.5,
-                spacing: 0.1,
+                hardness: 0.15,
+                spacing: 0.15,
                 wet_edges: true,
-                texture: Texture { scale: 0.4, ..fine_paper(9, 0.8) },
-                dual_brush: fray(23, 40, 50.0, 2),
+                texture: Texture { each_tip: true, ..fine_paper(9, 0.7, 0.35) },
+                dual_brush: blot(23, 56.0, 1),
                 ..base.clone()
             },
         ),
+        // A light wash: low opacity, a fine paper grain over the whole stroke, noise, and a
+        // Color Burn blot that clouds the pigment where its dabs overlap.
         g(
             "Watercolor Wash",
             BrushSettings {
                 size: 140.0,
-                hardness: 0.7,
-                opacity: 0.35,
+                hardness: 0.6,
+                opacity: 0.3,
                 spacing: 0.08,
                 noise: true,
-                wet_edges: true,
                 shape_dynamics: size_dyn(pressure_min(0.5)),
                 transfer: transfer(Dynamic::default(), pressure_min(0.4)),
-                texture: Texture { scale: 0.5, ..fine_paper(13, 0.7) },
-                dual_brush: DualBrush { scatter: 0.1, ..fray(31, 60, 120.0, 2) },
+                texture: fine_paper(13, 0.5, 0.35),
+                dual_brush: DualBrush { scatter: 0.4, mode: MaskMode::ColorBurn, ..blot(31, 130.0, 2) },
                 ..base.clone()
             },
         ),
+        // Salt sprinkled over a wash: a sparse crystal tip, scattered wide with jittered strength.
         g(
             "Watercolor Salt",
             BrushSettings {
-                size: 40.0,
-                tip: TipShape::Sampled(spatter_tip(64, 77, 60)).into(),
-                spacing: 0.6,
+                size: 60.0,
+                tip: TipShape::Sampled(salt_tip(64, 77, 28)).into(),
+                spacing: 0.3,
                 shape_dynamics: ShapeDynamics {
                     enabled: true,
                     angle: Dynamic::jitter(1.0),
-                    size: Dynamic { jitter: 0.5, minimum: 0.3, ..Default::default() },
+                    size: Dynamic { jitter: 0.4, minimum: 0.4, ..Default::default() },
                     flip_x_jitter: true,
                     ..Default::default()
                 },
-                scattering: Scattering { enabled: true, scatter: Dynamic::jitter(1.5), both_axes: true, ..Default::default() },
+                scattering: Scattering { enabled: true, scatter: Dynamic::jitter(1.6), both_axes: true, ..Default::default() },
                 transfer: transfer(Dynamic::jitter(0.45), Dynamic::jitter(0.47)),
                 ..base.clone()
             },
@@ -593,16 +599,21 @@ mod tests {
         use photocraft_color::PixelFormat;
         use photocraft_raster::Surface;
         let v = builtin();
+        let mut singles = Vec::new();
         for name in ["Watercolor Wet Edges", "Watercolor Wash"] {
             let b = find(&v, name).map(|p| p.brush.clone()).unwrap_or_default();
             let line = [StrokePoint::new(20.0, 150.0, 1.0), StrokePoint::new(380.0, 150.0, 1.0)];
             let mut s = Surface::new(PixelFormat::RGBA32F);
             render_stroke(&mut s, &b, &line, None, false, 1.0);
-            let once = s.rgba(200, 150)[3];
+            // The mean over a patch, so the paper grain does not decide.
+            let mean = |s: &Surface| (190..210).flat_map(|x| (140..160).map(move |y| (x, y))).map(|(x, y)| s.rgba(x, y)[3]).sum::<f32>() / 400.0;
+            let once = mean(&s);
             render_stroke(&mut s, &b, &line, None, false, 1.0);
-            let twice = s.rgba(200, 150)[3];
+            let twice = mean(&s);
             assert!(once > 0.05 && once < 0.95, "{name}: one stroke {once}");
             assert!(twice > once, "{name}: overlap {twice} vs {once}");
+            singles.push(once);
         }
+        assert!(singles[1] < singles[0], "the wash is the lighter one: {singles:?}");
     }
 }
