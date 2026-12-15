@@ -32,6 +32,7 @@ mod navigate;
 mod paint;
 pub(crate) mod selection;
 mod tool_preset_picker;
+pub(crate) use tool_preset_picker::raw_keys as tool_preset_picker_keys;
 
 /// The right-click menu of the tool icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
