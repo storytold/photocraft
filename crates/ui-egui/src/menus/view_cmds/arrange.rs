@@ -219,6 +219,19 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     if command.arrangement().group_count(0).is_some() && app.ui.document_windows.floating.is_empty() {
         strip_in_session_order(app);
     }
+    // An n-up layout from panes split up already keeps those panes and joins or splits only what it needs (#19780). The
+    // panes are read down each column of a grid, the docked ones before the floating windows, those back to front.
+    // 3-up Horizontal and 3-up Stacked were not measured from split panes and keep joining and cutting as before.
+    let active = app.session.active().map(|st| st.doc.id);
+    if matches!(k, "twoUpVertical" | "twoUpHorizontal" | "threeUpVertical" | "fourUp" | "sixUp")
+        && joins_in_pane_order(&app.ui.document_windows, active)
+        && command.arrangement().group_count(0).is_some_and(|panes| app.session.documents().len() >= panes)
+    {
+        strip_in_session_order(app);
+        let back_to_front = crate::canvas::document_windows::floating_back_to_front(app);
+        app.ui.document_windows.floating.sort_by_key(|(group, _)| back_to_front.iter().position(|window| *window == group.id));
+        space = space.n_up_in_pane_order();
+    }
     let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
     if matches!(command, ArrangeCommands::FloatAllInWindows) {
         place_windows(app, FLOAT_ALL_STEP, true, |_| true);
@@ -280,7 +293,7 @@ fn strip_in_session_order(app: &mut PhotocraftApp) {
     }
 }
 
-/// Whether Consolidate All to Tabs joins `windows` in pane order: the active document stands in a pane, every
+/// Whether Consolidate All to Tabs and the n-up layouts take `windows` in pane order: the active document stands in a pane, every
 /// document in one window, and the panes are an arrangement (one docked pane, or the docked panes of a layout) with
 /// at most one floating window beside several docked panes, each floating window holding one document. The
 /// framework's pane-order join falls back to its ordinary join otherwise.

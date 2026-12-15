@@ -30,7 +30,11 @@ pub(crate) mod tool;
 pub(crate) use bar::{bar, reset_greyed_mode};
 
 #[cfg(test)]
+mod canvas_add_stop_tests;
+#[cfg(test)]
 mod canvas_history_names_tests;
+#[cfg(test)]
+mod canvas_hit_zones_tests;
 #[cfg(test)]
 mod canvas_stop_picker_title_tests;
 #[cfg(test)]
@@ -352,5 +356,14 @@ pub(crate) mod testing {
     /// Sets the edit that a drag in the Properties panel's gradient rows previews on `layer`.
     pub(crate) fn drag_in_panel(app: &mut PhotocraftApp, layer: LayerId, params: Value) {
         app.gradient.panel = Some((layer, params));
+    }
+
+    /// The document point `up` screen points above the document point `at`: beside a horizontal line, where a click
+    /// adds a stop (15 points) or a midpoint's diamond stands (18 points), at any zoom.
+    pub(crate) fn above(app: &mut PhotocraftApp, at: [f64; 2], up: f32) -> [f64; 2] {
+        crate::canvas::testing::shown(app);
+        let view = crate::canvas::testing::view(app).expect("the canvas shows a view of the active document");
+        let p = view.to_doc(view.to_screen(craft::behavior::kurbo::Point::new(at[0], at[1])) - egui::vec2(0.0, up));
+        [p.x, p.y]
     }
 }

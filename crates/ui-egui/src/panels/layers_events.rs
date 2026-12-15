@@ -374,6 +374,14 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                 _ => {}
             }
         }
+        // A mask thumbnail let go over a row with no drop (its own row, or a row that refuses it) selects the mask's
+        // layer and targets its composite, as in the reference application (#20875). Nothing moved: no history step.
+        LayersEvent::MaskReleased { layer: id, .. } => {
+            let Some(l) = layer(&id) else { return };
+            crate::smart_ui::deselect(&mut app.smart_filter_picks, doc.id);
+            selection_actions(SelectionChange::Set(vec![id]), selection, actions);
+            target_on_click(app, l, active == Some(id), Some(LayerPart::Pixels), actions);
+        }
         LayersEvent::Footer(action) => footer(app, picked, action, actions),
         LayersEvent::FooterDrop { button, rows, mods, .. } => {
             let layers: Vec<LayerId> = rows.iter().filter_map(|r| if let LayerRowKey::Layer(id) = r { Some(*id) } else { None }).collect();
@@ -976,3 +984,7 @@ mod layers_fill_row_target_tests;
 #[cfg(test)]
 #[path = "layers_artboard_row_tool_tests.rs"]
 mod layers_artboard_row_tool_tests;
+
+#[cfg(test)]
+#[path = "mask_drag_no_drop_select_tests.rs"]
+mod mask_drag_no_drop_select_tests;
