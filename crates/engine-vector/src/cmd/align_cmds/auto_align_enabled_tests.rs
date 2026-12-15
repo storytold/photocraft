@@ -76,7 +76,7 @@ fn enabled_and_runs_for_group_and_adjustment_layers_with_pixel_layers() {
     s.execute("layer.select", json!({"layer": bg.0})).unwrap();
     s.execute("layer.select", json!({"layer": g.0, "mode": "add"})).unwrap();
     assert!(s.is_enabled("edit.autoAlignLayers"));
-    assert!(!s.is_enabled("edit.autoBlendLayers"));
+    assert!(s.is_enabled("edit.autoBlendLayers"), "a group lends its pixels to Auto-Blend");
     s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
 
     s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();

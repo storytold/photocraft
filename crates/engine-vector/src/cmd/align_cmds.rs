@@ -43,12 +43,6 @@ fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
 
-/// The selected raster layers, bottom to top.
-fn selected_pixel_layers(s: &Session) -> Vec<LayerId> {
-    let Some(st) = s.active() else { return Vec::new() };
-    st.selected_layers().iter().copied().filter(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))).collect()
-}
-
 /// Whether a lock keeps the layer `id` from being moved or warped: lock all, position or pixels.
 /// The Background's own position lock doesn't count: like Free Transform, Auto-Align turns the
 /// Background into a normal layer when it has to move it (Photoshop).
@@ -68,11 +62,6 @@ fn position_locked_only(doc: &Document, id: LayerId) -> bool {
 fn background_reference(doc: &Document, ids: &[LayerId]) -> Option<LayerId> {
     let bg = ids.iter().copied().find(|id| doc.is_background(*id))?;
     ids.iter().filter(|id| pinned(doc, **id)).all(|id| position_locked_only(doc, *id)).then_some(bg)
-}
-
-fn two_layers(s: &Session) -> std::result::Result<(), String> {
-    s.active().ok_or("no document open")?;
-    if selected_pixel_layers(s).len() < 2 { Err("select two or more pixel layers in the Layers panel".into()) } else { Ok(()) }
 }
 
 fn push_unique_raster(id: LayerId, out: &mut Vec<LayerId>) {
@@ -135,8 +124,8 @@ fn blend_enabled(s: &Session) -> std::result::Result<(), String> {
         return Err(BLEND_UNAVAILABLE.into());
     }
     s.active().ok_or("no document open")?;
-    // Auto-Blend counts what [`blend_layers`] collects, which is more than `two_layers` sees when a
-    // group is selected (#14206).
+    // Auto-Blend counts what [`blend_layers`] collects, which is more than the selected pixel layers
+    // when a group is selected (#14206).
     if blend_layers(s).0.len() < 2 { Err("select two or more pixel layers in the Layers panel".into()) } else { Ok(()) }
 }
 
