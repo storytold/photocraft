@@ -4,7 +4,8 @@
 //! disabled by the accessibility tree) while Darken and Lighten stay enabled; in a Lab document
 //! Darken and Lighten are disabled and the other rows stay enabled; RGB and CMYK keep every row.
 //! While a row the list greys is stored, the bar reads "Normal" and the stored mode is kept.
-//! Indexed and Bitmap documents are not measured, so their bar stays as it is: no Mode list.
+//! Indexed Color and Bitmap documents have their own measured list (#18509,
+//! `panels/art_history_mode_threshold_tests.rs`); the unmeasured depths keep no Mode list.
 
 use craft::ui::patterns::blend_keys::BlendShortcut;
 use egui::accesskit::Role;
@@ -167,11 +168,11 @@ fn a_stored_lab_darken_reads_normal_too() {
     assert_eq!(h.state().session.tools.brush.mode, BlendMode::Darken, "the stored mode is kept");
 }
 
-/// Indexed and Bitmap documents are not measured: their Art History Brush bar keeps no Mode list,
-/// and every other document of an unmeasured depth keeps it as it is today.
+/// Documents of an unmeasured depth keep the Art History Brush bar as it is today: no Mode list.
+/// (Indexed Color and Bitmap got their measured list in #18509.)
 #[test]
-fn indexed_bitmap_and_other_depths_keep_no_mode_list() {
-    for (mode, depth) in [("indexed", 8), ("bitmap", 8), ("grayscale", 16), ("rgb", 16), ("rgb", 32)] {
+fn other_depths_keep_no_mode_list() {
+    for (mode, depth) in [("grayscale", 16), ("rgb", 16), ("rgb", 32)] {
         let h = bar(Tool::ArtHistoryBrush, mode, depth);
         assert!(mode_combo(&h).is_none(), "{mode} {depth}: no Mode list, as today");
     }
