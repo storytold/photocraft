@@ -268,6 +268,10 @@ fn fill_of(layer: &Layer) -> Option<&Fill> {
 /// it. A pass applies only its own events, so a second pass in one frame,
 /// which carries none of the first pass's input, runs no command twice.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasHost) -> Option<(LayerId, Fill)> {
+    // Enter opens this picker at the pointer (#17545); draw it on every canvas pass while it is open.
+    if host.is_primary(app) {
+        super::enter_picker::show(app, ui);
+    }
     if !live_mode(app) || !host.is_primary(app) || app.session.active_index() != Some(host.idx) {
         return None;
     }
