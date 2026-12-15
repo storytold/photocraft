@@ -112,6 +112,9 @@ impl Session {
             return Err(EngineError::Other(why.into()));
         }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
+        if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
+            return Err(EngineError::Other(why.into()));
+        }
         for admit in &crate::registry::hooks().admit {
             admit(self, id, params)?;
         }
@@ -191,6 +194,12 @@ impl Session {
         if spec.id == "layer.smartFilter.deleteFilterMask" && params.get("ifPresent").and_then(Value::as_bool) == Some(true) {
             return smart_cmds::smart_layer_active(self);
         }
+        // Artboard from Group run directly (a script or a recorded action, which pass an object)
+        // on a layer that is not a plain group does nothing without an error; the menu, which
+        // asks without params, stays greyed (#14560).
+        if spec.id == "layer.new.artboardFromGroup" && params.is_object() {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         // Recorded Unlink can be repeated on a single, already-unlinked layer.
         // Keep the menu toggle's two-layer requirement when no state is supplied.
         if spec.id == "layer.linkLayers" && params.get("linked").and_then(Value::as_bool) == Some(false) {
@@ -209,6 +218,11 @@ impl Session {
         // with several layers selected (#17306).
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
+        }
+        // Select and Mask opened with no selection or layer mask makes its selection with the workspace's tools; OK
+        // sends those edits, and they are what the command selects. The parameterless menu entry keeps its rule.
+        if spec.id == "select.refineEdge" && makes_selection(params) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
         // A warp that names its layer (an open warp session's commit) runs whatever else is
         // selected; the menu (no params) is greyed with several layers selected.
@@ -243,11 +257,10 @@ impl Session {
             || (id == "layer.setProps"
                 && params.as_object().is_some_and(|o| o.contains_key("visible") && o.keys().all(|k| matches!(k.as_str(), "layer" | "visible" | "coalesce")))))
             && params.get("layer").and_then(Value::as_u64).is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some())))
-            // Rename Layer with a `layers` list renames those layers whatever is selected.
+            // A nonempty Rename Layer list resolves its own targets even without a selection.
             || (id == "layer.renameLayer"
-                && params.get("layers").and_then(Value::as_array).is_some_and(|ids| {
-                    !ids.is_empty() && ids.iter().all(|l| l.as_u64().is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some())))
-                }))
+                && self.active().is_some()
+                && params.get("layers").and_then(Value::as_array).is_some_and(|layers| !layers.is_empty()))
     }
 
     /// The precondition of a command whose params document `"layer":id` (it acts on that layer),
@@ -281,6 +294,8 @@ impl Session {
             return Ok(None);
         }
         let active = d.active_layer;
+        // Swapping the active layer clears the adjustment icon target; a temporary check puts it back.
+        let icon = d.channel_view.adjustment_icon;
         d.set_active_layer(Some(target));
         // The checks see the resolved id: a relative ordinal (`Frwr`, `Bckw`) would otherwise
         // resolve again from the swapped-in active layer and land one layer further.
@@ -291,6 +306,7 @@ impl Session {
         let r = self.precondition(spec, &resolved);
         if let Some(d) = self.active_mut() {
             d.set_active_layer(active);
+            d.channel_view.adjustment_icon = icon;
         }
         Ok(Some(r))
     }
@@ -395,10 +411,16 @@ impl Session {
         #[cfg(any(test, debug_assertions))]
         let hint_before = before.clone();
         let key = self.coalesce_request.clone();
+        let fold = self.typed_layer;
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         let layers = st.layer_target();
         let from = st.history.row_id(st.history.past_len());
         st.edit_from = from;
+        if record {
+            let coalesced = key.is_some() && st.coalesce == key && st.history.can_undo();
+            let limit = st.history.max_states;
+            st.type_steps.note(key.as_deref(), coalesced, &before, fold, limit);
+        }
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;
@@ -461,6 +483,14 @@ impl Session {
         st.last_damage = Some(st.last_damage.map_or(rect, |d| d.intersect(&rect)));
         st.record_damage();
     }
+}
+
+/// Whether `params` (a `select.refineEdge` call) carry a Select and Mask workspace edit that draws a selection: Quick
+/// Selection, Brush, Lasso, Object Selection, Select Subject or Invert (of nothing: the whole canvas). Clear makes none.
+fn makes_selection(params: &Value) -> bool {
+    params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
+        edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
+    })
 }
 
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its
