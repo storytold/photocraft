@@ -1,4 +1,4 @@
-use craft::behavior::{Buttons, CanvasView, PointerButton};
+use craft::behavior::{CanvasView, PointerButton};
 use craft::draw::ui::pen::{AnchorsShown, BezierHit, BezierOutput, BezierOverlay, BezierTool, EditPath, HandlesShown, PathMode, PathSelection};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, Show as _};
@@ -182,13 +182,12 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
         // The Pen draws the endpoint handles even when another anchor is picked.
         // Expose those handles to the pointer, but leave anchor clicks (including
         // Shift toggles) and keyboard edits to the real selection (#24011).
-        let pointer = craft::ui::runtime::pointer::press_state(ui.ctx());
-        let press = pointer.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin));
-        let dragging = pointer.buttons.contains(Buttons::PRIMARY) || pointer.release == Some(PointerButton::Primary);
-        if (press.is_some() || dragging) && !picked.anchors.contains(&endpoint) && !craft::ui::runtime::keys::keyed(ui.ctx()) {
-            // Keep the handle part available through the drag and release.
+        if !picked.anchors.contains(&endpoint) && !craft::ui::runtime::keys::keyed(ui.ctx()) {
+            // The overlay must declare the handles on hover, before the press
+            // that targets one, and keep them through the drag and release.
             picked.anchors.push(endpoint);
-            if let Some(press) = press {
+            let pointer = craft::ui::runtime::pointer::press_state(ui.ctx());
+            if let Some(press) = pointer.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin)) {
                 let reach = craft::ui::runtime::env::Env::root_hit_reach(ui.ctx());
                 let hit = BezierOverlay::hit_test(&paths, &picked, HandlesShown::default(), view, press.origin, reach);
                 if !matches!(hit, Some(BezierHit::Handle { .. })) {
