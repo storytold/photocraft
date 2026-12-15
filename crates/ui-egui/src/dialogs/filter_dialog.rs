@@ -1774,11 +1774,17 @@ mod define_brush_empty_area_tests;
 /// and shows a notice or a command-specific alert if it fails.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     use photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA;
+    use photocraft_engine::pattern_cmds::EMPTY_AREA_ERROR;
 
     let command = result.key.clone();
     if let Err(error) = run_command(app, ctx, &command, result) {
         if command == "edit.defineBrushPreset" && error == EMPTY_BRUSH_AREA {
             crate::dialogs::alerts::alert(app, tl!(EMPTY_BRUSH_AREA));
+        } else if command == "edit.definePattern" && error.contains(EMPTY_AREA_ERROR) {
+            // The failed run put the error in the status bar; the alert that says it takes its place.
+            app.ui.status.clear();
+            app.ui.status_error = false;
+            crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
         } else if !auto_align_no_match(app, &command, &error) {
             crate::notices::error(app, error);
         }
