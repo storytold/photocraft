@@ -402,13 +402,42 @@ pub fn resize_surface_in_canvas(s: &Surface, sx: f64, sy: f64, filter: Resample,
     resize(s, sx, sy, filter, Some(canvas))
 }
 
+/// Reduce the source frame for a bicubic transform, repeating its edge samples during filtering.
+pub(crate) fn prefilter_transform(s: &Surface, scale: f64, source: Rect, ctl: &photocraft_raster::Interrupt) -> Surface {
+    resize_controlled(s, (scale, scale), Resample::Bicubic, Bounds::Source(source), READ_BUDGET, ctl, false)
+}
+
 /// Image Size and Fit Image's raster-layer resize. In the measured RGBA8 half-size bicubic
 /// case (#13857), use source-edge sample centers at fractional layer bounds while still sampling
 /// the surrounding transparency. Canvas-edge pixels and other filters, scales and depths keep
 /// the ordinary edge rule.
 pub fn resize_image_layer_in_canvas(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Rect) -> Surface {
     let layer_centers = filter == Resample::Bicubic && (sx, sy) == (0.5, 0.5) && s.format() == PixelFormat::RGBA8 && s.default_pixel().last() == Some(&0.0);
-    resize_controlled(s, (sx, sy), filter, Some(canvas), READ_BUDGET, &photocraft_raster::Interrupt::NONE, layer_centers)
+    resize_controlled(s, (sx, sy), filter, Bounds::Canvas(canvas), READ_BUDGET, &photocraft_raster::Interrupt::NONE, layer_centers)
+}
+
+#[derive(Clone, Copy)]
+enum Bounds {
+    Content,
+    Canvas(Rect),
+    Source(Rect),
+}
+
+impl Bounds {
+    fn scaled(self, sx: f64, sy: f64) -> Self {
+        match self {
+            Self::Content => Self::Content,
+            Self::Canvas(r) => Self::Canvas(scaled_rect(r, sx, sy)),
+            Self::Source(r) => Self::Source(scaled_rect(r, sx, sy)),
+        }
+    }
+
+    fn canvas(self) -> Option<Rect> {
+        match self {
+            Self::Canvas(canvas) => Some(canvas),
+            Self::Content | Self::Source(_) => None,
+        }
+    }
 }
 
 /// Samples one source read may hold (64 MB of `f32`); larger windows are read in row chunks.
@@ -458,7 +487,7 @@ fn resize(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>)
 /// the intermediate image is never larger than the result when an axis grows, but is when both
 /// shrink ([`largest_resize_rect`]).
 fn resize_with_budget(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>, budget: usize) -> Surface {
-    resize_controlled(s, (sx, sy), filter, canvas, budget, &photocraft_raster::Interrupt::NONE, false)
+    resize_controlled(s, (sx, sy), filter, canvas.map_or(Bounds::Content, Bounds::Canvas), budget, &photocraft_raster::Interrupt::NONE, false)
 }
 
 /// Resize with cancellation between passes and bounded groups of output bands.
@@ -471,7 +500,7 @@ pub fn resize_surface_with_interrupt(
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<Surface, photocraft_raster::Cancelled> {
     ctl.check()?;
-    let out = resize_controlled(s, (sx, sy), filter, None, READ_BUDGET, ctl, false);
+    let out = resize_controlled(s, (sx, sy), filter, Bounds::Content, READ_BUDGET, ctl, false);
     ctl.check()?;
     Ok(out)
 }
@@ -480,28 +509,27 @@ fn resize_controlled(
     s: &Surface,
     scale: (f64, f64),
     filter: Resample,
-    canvas: Option<Rect>,
+    mut bounds: Bounds,
     budget: usize,
     ctl: &photocraft_raster::Interrupt,
     mut layer_centers: bool,
 ) -> Surface {
     let (sx, sy) = scale;
     let mut cur: Option<Surface> = None;
-    let canvas_in = canvas;
-    let mut canvas = canvas;
+    let canvas_in = bounds.canvas();
     for p in plan(filter, sx, sy) {
         if ctl.cancelled() {
             return Surface::new(s.format());
         }
         let input = cur.as_ref().unwrap_or(s);
         // Clear pixels carry no colour after premultiplication (#10639).
-        let bounds = input.covered_bounds();
+        let src = input.covered_bounds();
         if cur.is_none() {
             // Keep the ordinary rule for layers that already meet the canvas edge.
-            layer_centers &= canvas.is_some_and(|c| c.x0 < bounds.x0 && bounds.x1 < c.x1 && c.y0 < bounds.y0 && bounds.y1 < c.y1);
+            layer_centers &= bounds.canvas().is_some_and(|c| c.x0 < src.x0 && src.x1 < c.x1 && c.y0 < src.y0 && src.y1 < c.y1);
         }
-        let next = resize_pass(input, bounds, p, canvas, budget, ctl, layer_centers);
-        canvas = canvas.map(|c| scaled_rect(c, p.sx, p.sy));
+        let next = resize_pass(input, src, p, bounds, budget, ctl, layer_centers);
+        bounds = bounds.scaled(p.sx, p.sy);
         cur = Some(next);
     }
     let mut out = preserve_details(cur.unwrap_or_else(|| s.clone()), Some((s, canvas_in)), filter, sx, sy);
@@ -715,7 +743,7 @@ struct PassState {
     alpha: bool,
     /// The output extent.
     dst: Rect,
-    /// The area every tap is clamped into (the source's content, or with a canvas that and the canvas).
+    /// Rectangle that bounds the source taps.
     area: Rect,
     hx: Vec<Taps>,
     vy: Vec<Taps>,
@@ -728,11 +756,15 @@ struct PassState {
 }
 
 impl PassState {
-    /// Prepares `pass` over `s`; `None` when the output is empty. With `canvas`, the content and
-    /// the canvas repeat their edge outwards (see [`resize_surface_in_canvas`]).
-    fn new(s: &Surface, src: Rect, pass: Pass, canvas: Option<Rect>, budget: usize, layer_centers: bool) -> Option<Self> {
+    /// Prepares `pass` over `s`; `None` when the output is empty.
+    fn new(s: &Surface, src: Rect, pass: Pass, bounds: Bounds, budget: usize, layer_centers: bool) -> Option<Self> {
         let Pass { sx, sy, kx, ky } = pass;
-        let edge = canvas.map(|c| src.union(&c)).filter(|a| !a.is_empty());
+        let (src, edge) = match bounds {
+            Bounds::Content => (src, None),
+            Bounds::Canvas(canvas) => (src, Some(src.union(&canvas)).filter(|a| !a.is_empty())),
+            Bounds::Source(source) => (src.intersect(&source), Some(source)),
+        };
+        let canvas = bounds.canvas();
         let fmt = s.format();
         let dst = scaled_rect(src, sx, sy);
         if dst.is_empty() {
@@ -864,11 +896,10 @@ impl PassState {
     }
 }
 
-/// One pass. With `canvas`, the content and the canvas repeat their edge outwards (see
-/// [`resize_surface_in_canvas`]).
-fn resize_pass(s: &Surface, bounds: Rect, pass: Pass, canvas: Option<Rect>, budget: usize, ctl: &photocraft_raster::Interrupt, layer_centers: bool) -> Surface {
+/// One pass.
+fn resize_pass(s: &Surface, src: Rect, pass: Pass, bounds: Bounds, budget: usize, ctl: &photocraft_raster::Interrupt, layer_centers: bool) -> Surface {
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
-    let Some(st) = PassState::new(s, bounds, pass, canvas, budget, layer_centers) else { return out };
+    let Some(st) = PassState::new(s, src, pass, bounds, budget, layer_centers) else { return out };
     let bands: Vec<usize> = (0..st.bands()).collect();
     // Bands go into the output a group at a time, so the `f32` rows held at once are bounded by
     // the group, not by the whole destination (#1544).
@@ -904,7 +935,7 @@ pub struct ResizeSteps {
     src: Surface,
     passes: std::vec::IntoIter<Pass>,
     total: usize,
-    canvas: Option<Rect>,
+    bounds: Bounds,
     filter: Resample,
     scale: (f64, f64),
     /// The input and its canvas, kept for Preserve Details' closing sharpening.
@@ -927,8 +958,9 @@ impl ResizeSteps {
     /// or [`resize_surface_in_canvas`] does.
     pub fn new(src: Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>) -> Self {
         let passes = plan(filter, sx, sy);
+        let bounds = canvas.map_or(Bounds::Content, Bounds::Canvas);
         let orig = derings(src.format(), filter, sx, sy).then(|| (src.clone(), canvas));
-        Self { src, total: passes.len(), passes: passes.into_iter(), canvas, filter, scale: (sx, sy), orig, run: None, prune: None }
+        Self { src, total: passes.len(), passes: passes.into_iter(), bounds, filter, scale: (sx, sy), orig, run: None, prune: None }
     }
 
     /// How far along it is, `0.0..=1.0`: whole passes plus the bands done of the current one.
@@ -946,7 +978,7 @@ impl ResizeSteps {
                 None => {
                     if let Some(pass) = self.passes.next() {
                         let out = Surface::with_default(self.src.format(), &self.src.default_pixel());
-                        match PassState::new(&self.src, self.src.covered_bounds(), pass, self.canvas, READ_BUDGET, false) {
+                        match PassState::new(&self.src, self.src.covered_bounds(), pass, self.bounds, READ_BUDGET, false) {
                             Some(state) => self.run = Some(PassRun { pass, state, out, next: 0 }),
                             None => self.advance(out, pass),
                         }
@@ -970,7 +1002,7 @@ impl ResizeSteps {
 
     /// The next pass reads this one's output.
     fn advance(&mut self, out: Surface, pass: Pass) {
-        self.canvas = self.canvas.map(|c| scaled_rect(c, pass.sx, pass.sy));
+        self.bounds = self.bounds.scaled(pass.sx, pass.sy);
         self.src = out;
     }
 
