@@ -77,12 +77,34 @@ fn the_finite_zero_gradient_ellipse_center_remains_fully_covered() {
 
 #[test]
 fn hard_ellipse_erased_bounds_match_the_measured_sizes_within_one_pixel() {
-    for (angle, expected) in [(0.0, (39, 11)), (45.0, (29, 29)), (90.0, (11, 39))] {
+    // Reference measurements (size, erased pixels); -30° is measured too, though not a Done-when line.
+    for (angle, expected, measured) in [(0.0, (39, 11), 345usize), (45.0, (29, 29), 355), (90.0, (11, 39), 345), (-30.0, (33, 21), 349)] {
         let (rect, pixels) = coverage(angle, 0.3, 1.0);
         let (width, height, count) = erased_size(rect, &pixels);
         assert!((width - expected.0).abs() <= 1 && (height - expected.1).abs() <= 1, "{angle}°: {width}×{height}, {count} erased pixels");
-        assert!(count > 320, "{angle}°: the ends are erased fully instead of the old 264–272-pixel core");
+        // The old tip erased 264–272 pixels; one pixel of edge all round is roughly 30 pixels.
+        assert!(count.abs_diff(measured) <= 30, "{angle}°: {count} erased pixels, reference {measured}");
     }
+}
+
+#[test]
+fn rotated_ellipse_at_minus_thirty_degrees_lowers_the_right_end() {
+    let (rect, pixels) = coverage(-30.0, 0.3, 1.0);
+    let at = |x: i32, y: i32| alpha(pixels[((y - rect.y0) as usize * rect.width() as usize) + (x - rect.x0) as usize]);
+    // Reference: click at (400,40), (412,46) erased and (412,33) untouched; here the click is at (200,40).
+    assert!(at(212, 46) < 10, "(212,46) is erased");
+    assert_eq!(at(212, 33), 255, "(212,33) is untouched");
+}
+
+#[test]
+fn round_hard_tip_keeps_its_width_and_soft_shoulder() {
+    // Today's round 40 px hard tip: 38 px erased across, a 3 px partly erased ramp (254 222 75).
+    let (rect, pixels) = coverage(0.0, 1.0, 1.0);
+    let (width, height, _) = erased_size(rect, &pixels);
+    assert!((width - 38).abs() <= 1 && (height - 38).abs() <= 1, "round tip {width}×{height}");
+    let row: Vec<i32> = (200..rect.x1).map(|x| alpha(pixels[((40 - rect.y0) as usize * rect.width() as usize) + (x - rect.x0) as usize])).collect();
+    let partial = row.iter().filter(|&&a| (10..=249).contains(&a)).count();
+    assert!(partial >= 2, "the round tip keeps its wider ramp, not the ellipse's 1 px edge: {row:?}");
 }
 
 #[test]
