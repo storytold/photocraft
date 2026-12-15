@@ -769,6 +769,7 @@ fn fractional_gradient_layers_compare_as_bytes() {
         stops: stops.clone(),
         angle: 0.0,
         scale: 1.0,
+        aspect_ratio: 1.0,
         style: GradientStyle::Linear,
         reverse: false,
         opacity_stops: Vec::new(),

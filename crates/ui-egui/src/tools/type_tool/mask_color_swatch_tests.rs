@@ -146,7 +146,7 @@ fn every_other_case_keeps_the_wells_colour_and_its_picker() {
     let mut app = with_tool(Tool::Type);
     let id = LayerId(app.run("type.create", json!({"text": "TXT", "x": 400, "y": 100, "color": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
     app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 1, anchor: 0, session: "mask-colour-type-edit".into(), created: false, mask: false });
+        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 1, anchor: 0, session: "mask-colour-type-edit".into(), created: false, mask: false, mask_start_mode: None });
     let mut h = bar(app);
     assert_eq!(well_value(&h).as_deref(), Some("#ff0000"), "the Type edit shows the layer's colour");
     let picker = click_well(&mut h).expect("a plain Type edit still opens its picker");

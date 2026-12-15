@@ -27,7 +27,7 @@ fn one_layer() -> (Box<PhotocraftApp>, LayerId) {
 
 /// The layer in an edit with the caret at `caret` and the other end of the selection at `anchor`.
 fn editing(app: &mut PhotocraftApp, id: LayerId, caret: usize, anchor: usize) {
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id.0, document: None, caret, anchor, session: "lists-edit".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit { layer: id.0, document: None, caret, anchor, session: "lists-edit".into(), created: false, mask: false, mask_start_mode: None });
 }
 
 fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {

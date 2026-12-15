@@ -56,7 +56,7 @@ fn the_menu_item_is_greyed_without_a_document_and_while_text_is_edited() {
     app.run("layer.new.layer", json!({})).unwrap();
     assert!(crate::menus::is_enabled(&app, COMMAND), "a pixel layer active");
     app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 0, anchor: 0, session: "match-font".into(), created: false, mask: false });
+        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 0, anchor: 0, session: "match-font".into(), created: false, mask: false, mask_start_mode: None });
     assert!(!crate::menus::is_enabled(&app, COMMAND), "text being edited");
     assert!(open(&mut app).is_err(), "the window does not open while text is edited");
     assert!(inspect(&app).is_none());

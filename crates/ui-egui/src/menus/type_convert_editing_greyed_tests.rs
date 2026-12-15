@@ -26,7 +26,7 @@ fn app_with_point_type() -> (Box<PhotocraftApp>, u64) {
 
 /// The editing session the Type tool holds while the caret is in `layer`, with "Hel" selected.
 fn editing(layer: u64) -> crate::state::TextEdit {
-    crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "convert-greyed".into(), created: false, mask: false }
+    crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "convert-greyed".into(), created: false, mask: false, mask_start_mode: None }
 }
 
 #[test]
