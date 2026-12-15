@@ -139,6 +139,9 @@ fn csh_import_does_not_take_the_custom_shapes_group_name() {
     let mut session = Session::new();
     let custom = photocraft_engine::presets::shapes::CUSTOM_GROUP;
     let result = session.execute("shape.presets.importCsh", json!({"data": photocraft_paint::tile::b64_encode(&triangle_csh()), "group": custom})).unwrap();
-    assert_ne!(result["group"], custom);
+    assert_eq!(result["group"], "Custom Shapes 1");
     assert!(session.presets().shapes.iter().all(|g| g.name != custom));
+    let imported = session.presets().shapes.iter().find(|g| g.name == "Custom Shapes 1").expect("the numbered group");
+    let names: Vec<&str> = imported.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["Triangle"], "it holds the imported triangle");
 }

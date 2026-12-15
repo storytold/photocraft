@@ -23,30 +23,35 @@ fn new_groups<T>(cur: &[Group<T>], incoming: Vec<Group<T>>) -> Vec<Group<T>> {
 
 /// [`new_groups`] for shapes, in the file's order. "Custom Shapes" names the Define Custom Shape results, so an incoming
 /// group of that name gets a numbered name that neither the library nor another incoming group has; it is skipped only
-/// when a group of such a name already holds the same shapes (an earlier migration of the same file).
+/// when a group of such a name in the library or earlier in the file already holds the same shapes (an earlier
+/// migration of the same file). Only an earlier group counts, so a skipped group never changes which shape a name
+/// finds first.
 fn new_shape_groups(cur: &[Group<ShapePreset>], incoming: Vec<Group<ShapePreset>>) -> Vec<Group<ShapePreset>> {
     use std::collections::HashSet;
-    // "Custom Shapes" or "Custom Shapes N" with N from 1 and no leading zero: the names this gives such a group.
+    // "Custom Shapes" or "Custom Shapes N" with N from 1 and no leading zero, within `usize`: the names this gives such
+    // a group.
     let numbered = |n: &str| {
         n == CUSTOM_GROUP
-            || n.strip_prefix(CUSTOM_GROUP)
-                .and_then(|r| r.strip_prefix(' '))
-                .is_some_and(|d| d.bytes().next().is_some_and(|b| (b'1'..=b'9').contains(&b)) && d.bytes().all(|b| b.is_ascii_digit()))
+            || n.strip_prefix(CUSTOM_GROUP).and_then(|r| r.strip_prefix(' ')).is_some_and(|d| {
+                d.bytes().next().is_some_and(|b| (b'1'..=b'9').contains(&b)) && d.bytes().all(|b| b.is_ascii_digit()) && d.parse::<usize>().is_ok()
+            })
     };
     // The names in use: the library's, then every incoming group that keeps its own name, so a numbered name skips
     // them however late in the file they come.
     let mut taken: HashSet<String> = cur.iter().map(|g| g.name.clone()).collect();
     taken.insert(CUSTOM_GROUP.to_string());
     let keep: Vec<bool> = incoming.iter().map(|g| g.name != CUSTOM_GROUP && taken.insert(g.name.clone())).collect();
-    // The groups a "Custom Shapes" group may have been migrated into before: the library's and the incoming ones of a
-    // numbered name, and the ones this migration numbers.
-    let mut migrated: Vec<Vec<ShapePreset>> =
-        cur.iter().chain(incoming.iter().zip(&keep).filter(|(_, k)| **k).map(|(g, _)| g)).filter(|g| numbered(&g.name)).map(|g| g.items.clone()).collect();
+    // The groups a "Custom Shapes" group may have been migrated into before: the library's of a numbered name, then,
+    // as the file goes on, its kept ones of such a name and the ones this migration numbers.
+    let mut migrated: Vec<Vec<ShapePreset>> = cur.iter().filter(|g| numbered(&g.name)).map(|g| g.items.clone()).collect();
     let mut next = 1usize;
     let mut fresh = Vec::new();
     for (mut g, keep) in incoming.into_iter().zip(keep) {
         if g.name != CUSTOM_GROUP {
             if keep {
+                if numbered(&g.name) {
+                    migrated.push(g.items.clone());
+                }
                 fresh.push(g);
             }
             continue;
@@ -321,7 +326,8 @@ mod tests {
     fn only_a_generated_suffix_counts_as_migrated_already() {
         use crate::presets::shapes::CUSTOM_GROUP;
         let incoming = || vec![Group::new(CUSTOM_GROUP, vec![shape("Badge", 10.0)])];
-        for name in ["Custom Shapes 01", "Custom Shapes 0", "Custom Shapes 00"] {
+        // A suffix past `usize` is one the numbering never reaches.
+        for name in ["Custom Shapes 01", "Custom Shapes 0", "Custom Shapes 00", "Custom Shapes 100000000000000000000000000000"] {
             let cur = vec![Group::new(name, vec![shape("Badge", 10.0)])];
             assert_eq!(new_shape_groups(&cur, incoming()).len(), 1, "{name} was not made by a migration");
         }
@@ -329,6 +335,28 @@ mod tests {
             let cur = vec![Group::new(name, vec![shape("Badge", 10.0)])];
             assert!(new_shape_groups(&cur, incoming()).is_empty(), "{name} holds the same shapes already");
         }
+    }
+
+    /// An incoming numbered group counts as an earlier migration only for a "Custom Shapes" group after it: dropping
+    /// a group whose shapes an earlier group has leaves the first match of every name as it was. A "Custom Shapes"
+    /// group before it is numbered and keeps its place, so a name-only `shape.presets.place` still finds its Badge
+    /// before the "My Set" one.
+    #[test]
+    fn an_incoming_numbered_group_does_not_displace_an_earlier_custom_shapes_group() {
+        use crate::presets::shapes::CUSTOM_GROUP;
+        let incoming = vec![
+            Group::new(CUSTOM_GROUP, vec![shape("Badge", 10.0)]),
+            Group::new("My Set", vec![shape("Badge", 20.0)]),
+            Group::new("Custom Shapes 1", vec![shape("Badge", 10.0)]),
+        ];
+        let fresh = new_shape_groups(&[], incoming);
+        let names: Vec<&str> = fresh.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Custom Shapes 2", "My Set", "Custom Shapes 1"]);
+        assert_eq!(fresh[0].items, vec![shape("Badge", 10.0)], "the first Badge is still the triangle group's");
+        // After the numbered group, the same shapes are a copy of it: dropped.
+        let incoming = vec![Group::new("Custom Shapes 1", vec![shape("Badge", 10.0)]), Group::new(CUSTOM_GROUP, vec![shape("Badge", 10.0)])];
+        let names: Vec<String> = new_shape_groups(&[], incoming).into_iter().map(|g| g.name).collect();
+        assert_eq!(names, ["Custom Shapes 1"]);
     }
 
     /// Many "Custom Shapes" groups get their numbered names without a search from 1 for each: 4,000 groups take well
