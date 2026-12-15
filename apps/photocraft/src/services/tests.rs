@@ -488,6 +488,39 @@ fn a_panicking_svg_clipboard_read_is_reported_and_can_be_retried() {
     assert_eq!(get().unwrap().unwrap(), HALF_RED.as_bytes());
 }
 
+#[test]
+fn a_panicking_text_clipboard_read_is_reported_and_can_be_retried() {
+    let panics = Cell::new(true);
+    let mut read = guarded_clipboard_text(move || {
+        if panics.replace(false) {
+            panic!("text clipboard reader bug");
+        }
+        Ok(Some("plain text".into()))
+    });
+    assert!(read().unwrap_err().contains("Paste failed"));
+    assert_eq!(read().unwrap().as_deref(), Some("plain text"));
+}
+
+#[test]
+fn the_text_clipboard_probe_retries_failed_starts_only_after_the_interval() {
+    use craft::platform::clipboard::{MemoryClipboard, TEXT};
+    let mut probe = TextClipboardProbe::default();
+    let now = Instant::now();
+    let mut starts = 0;
+    assert!(!probe.pasteable(false, now, || panic!("no active editor")));
+    assert!(!probe.pasteable(true, now, || {
+        starts += 1;
+        None
+    }));
+    assert!(!probe.pasteable(true, now, || panic!("too early to retry")));
+    let _ = probe.pasteable(true, now + PROBE_INTERVAL, || {
+        starts += 1;
+        ClipboardProbe::start(Box::new(|| Box::new(MemoryClipboard::default())), vec![TEXT], craft::dialogs::Wake::none())
+    });
+    assert_eq!(starts, 2);
+    assert!(probe.worker.is_some());
+}
+
 fn pixel(img: &(u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 4] {
     let at = ((y * img.0 + x) * 4) as usize;
     img.2[at..at + 4].try_into().unwrap()
