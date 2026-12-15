@@ -21,8 +21,9 @@ use photocraft_io::gradient_bake;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, check_pixels_unlocked, layer_param, parse_blend};
+use crate::layer_place::{Place, insert_new};
 use crate::presets::gradients::{GradientPreset, transparency_param};
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 
 mod source;
 pub use source::{fill_in_mode, rebake, source_view};
@@ -405,18 +406,30 @@ pub(crate) fn admit_target_locks(s: &Session, id: &str, p: &Value) -> Result<()>
     Ok(())
 }
 
+/// The shared insertion rule for a newly drawn gradient and its live canvas preview.
+pub fn new_layer_placement(state: &DocState, p: &Value) -> Place {
+    let target = state.active_layer.and_then(|id| state.doc.layer(id));
+    let Some(LayerContent::Group(group)) = target.map(|layer| &layer.content) else { return Place::AutoEditable };
+    let Some(board) = &group.artboard else { return Place::AutoEditable };
+    if group.expanded || board.rect != state.doc.bounds() || state.selected_layers().len() != 1 {
+        return Place::AutoEditable;
+    }
+    let inside = |key| point(CREATE, p, key).ok().flatten().is_some_and(|[x, y]| board.rect.contains(x.floor() as i32, y.floor() as i32));
+    if inside("from") && inside("to") { Place::AboveArtboard } else { Place::AutoEditable }
+}
+
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
-    let layer = {
+    let (layer, place) = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         if let Some(message) = create_mode_refusal(d.doc.mode) {
             return Err(EngineError::Other(message.into()));
         }
-        new_layer(s, &d.doc, p)?
+        (new_layer(s, &d.doc, p)?, new_layer_placement(d, p))
     };
     let top = s.active().and_then(create_anchor);
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         doc.selection = None;
-        let id = crate::layer_place::insert_new(doc, top.or(*active), layer, crate::layer_place::Place::AutoEditable);
+        let id = if top.is_some() { insert_new(doc, top, layer, Place::AutoEditable) } else { insert_new(doc, *active, layer, place) };
         *active = Some(id);
         Ok(id)
     })?;
@@ -433,8 +446,9 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         (d.doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?, d.doc.bounds())
     };
     let new = apply_set(&layer, &fill, canvas, p, fg, bg)?;
-    // A midpoint's drag records a state even where it leaves the gradient as it was (#17495).
-    if new != fill || gesture == Some(Gesture::ChangeColorSpread) {
+    // A midpoint's drag records a state even where it leaves the gradient as it was (#17495), and so does a colour
+    // stop's drag that ends back where it was, off the line short of its tear-off (#17498).
+    if new != fill || matches!(gesture, Some(Gesture::ChangeColorSpread | Gesture::MoveColorStop)) {
         replace_fill(s, id, gesture.map_or("Edit Gradient Fill", Gesture::label), new)?;
     }
     describe(s, id)
@@ -747,7 +761,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Fill",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread|redraw"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it the state is Edit Gradient Fill, and a `changeColorSpread` records a state even where the gradient is unchanged"##,
+            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread|redraw"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it the state is Edit Gradient Fill, and a `changeColorSpread` or `moveColorStop` records a state even where the gradient is unchanged"##,
             enabled: has_gradient_fill,
             run: set,
             journal: true,
@@ -781,6 +795,10 @@ mod gradient_fill_default_mask_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../gradient_live_collapsed_artboard_tests.rs"]
+mod gradient_live_collapsed_artboard_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]

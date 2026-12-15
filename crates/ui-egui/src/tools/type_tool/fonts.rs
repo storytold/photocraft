@@ -184,10 +184,14 @@ pub(crate) fn font_state(app: &PhotocraftApp) -> FontSourceState {
 }
 
 impl FontSourceState {
-    /// The picker's source over this state.
+    /// The picker's source over this state. A typed search matches family and style names and lists "Family Style"
+    /// rows (#17345); every picker over it applies the picked style with the family. The unfiltered list has the
+    /// emoji families in their own section after the recents (#17350).
     pub(crate) fn source(&mut self) -> FontPickerSource<'_> {
         let catalog = photocraft_text::fonts::catalog();
         let mut source = FontPickerSource::new(catalog)
+            .search_styles(true)
+            .emoji_section(true)
             .settings(Bind::bound(&mut self.settings))
             .filters(Bind::bound(&mut self.filters))
             .served(&self.served)

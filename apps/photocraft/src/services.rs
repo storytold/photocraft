@@ -271,6 +271,10 @@ fn guarded_clipboard_svg(mut read: impl FnMut() -> Result<Option<Vec<u8>>, Strin
     Box::new(move || crate::crash_guard::guard("Paste", &mut read))
 }
 
+fn guarded_clipboard_text(mut read: impl FnMut() -> Result<Option<String>, String>) -> impl FnMut() -> Result<Option<String>, String> {
+    move || crate::crash_guard::guard("Paste", &mut read)
+}
+
 fn guarded_clipboard_set(mut write: impl FnMut(u32, u32, &[u8]) -> Result<(), String> + 'static) -> photocraft_ui_egui::ClipboardSetFn {
     Box::new(move |w: u32, h: u32, px: &[u8]| crate::crash_guard::guard("Copy", || write(w, h, px)))
 }
@@ -725,6 +729,17 @@ pub fn native(
                     |cb| clipboard_text(cb.get_text()),
                 )
             })
+        }),
+        clipboard_get_text: Some({
+            let clip = clip.clone();
+            Box::new(guarded_clipboard_text(move || {
+                let mut slot = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
+                let cb = match slot.as_mut() {
+                    Some(c) => c,
+                    None => slot.insert(arboard::Clipboard::new().map_err(|e| e.to_string())?),
+                };
+                clipboard_text(cb.get_text())
+            }))
         }),
         clipboard_get_svg: Some({
             let clip = clip.clone();

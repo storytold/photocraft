@@ -261,7 +261,7 @@ impl StackDialog for PrefsDialog {
             notifications.remove("intro");
             notifications.remove("systemAlerts");
         }
-        Some(json!({"values": values, "page": self.state.selected}))
+        Some(json!({"values": values, "page": self.state.selected, "search": self.state.search}))
     }
 
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
@@ -272,8 +272,14 @@ impl StackDialog for PrefsDialog {
                 }
                 self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))
             }
+            // A page picked over automation shows as a pick from the search suggestions does: the typed search
+            // stays and the list closes (#18242).
             "page" => {
-                self.state.selected = value.as_str().ok_or("`page` is not valid: not text")?.to_string();
+                self.state.pick_page(value.as_str().ok_or("`page` is not valid: not text")?);
+                Ok(())
+            }
+            "search" => {
+                value.as_str().ok_or("`search` is not valid: not text")?.clone_into(&mut self.state.search);
                 Ok(())
             }
             _ => Err(format!("the Preferences window has no field `{field}`")),
@@ -528,3 +534,7 @@ fn custom_shape_params(app: &PhotocraftApp) -> Value {
 #[cfg(test)]
 #[path = "notifications_page_tests.rs"]
 mod notifications_page_tests;
+
+#[cfg(test)]
+#[path = "quiet_mode_tests.rs"]
+mod quiet_mode_tests;

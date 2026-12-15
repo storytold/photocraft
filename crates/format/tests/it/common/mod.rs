@@ -142,6 +142,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             orientation: text::Orientation::Vertical,
             antialias: text::AntiAlias::Crisp,
             warp: Some(TextWarp { style: "warpArc".into(), value: 25.0, ..Default::default() }),
+            dynamic: Some(text::DynamicText::Arch { position: text::DynamicTextPosition::Centered, reverse: true }),
         }),
     );
     let mut shape = Layer::new(
@@ -181,6 +182,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
             source: SmartSource::Embedded { file_name: "inner.png".into(), bytes: blob(11, 2000) },
+            source_size: None,
             transform: Affine::scale(0.5),
             smart_filters: vec![SmartFilter {
                 command: "filter.blur.gaussian".into(),
@@ -212,6 +214,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
             source: SmartSource::Linked { path: "/tmp/linked.psd".into() },
+            source_size: Some(Size::new(17, 23)),
             transform: Affine::IDENTITY,
             smart_filters: vec![],
             cache: None,

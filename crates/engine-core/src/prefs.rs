@@ -615,8 +615,8 @@ impl Workspace {
     }
 }
 
-/// Preferences › Notifications (#17388). Quiet mode and its children come with their own items;
-/// until then this page holds the one Tooltips switch.
+/// Preferences › Notifications (#17388): the one Tooltips switch, and Enable quiet mode with the
+/// settings it switches off (#17389, #17390).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Notifications {
@@ -625,11 +625,31 @@ pub struct Notifications {
     /// ([`Preferences::tooltips_on`] and [`Preferences::set`]), so a file written before the move
     /// never turns a user's off back on.
     pub show_tooltips: bool,
+    /// Enable quiet mode (#17390): while on, the settings under it read off, and each keeps its
+    /// own saved value, which comes back when quiet mode goes off. Tooltips is not under it.
+    pub quiet_mode: bool,
+    /// Rich Tooltips (#17389): hovering a toolbar tool shows a card with its name, shortcut and a
+    /// line about what it does, in place of the text-only label. Read through
+    /// [`Notifications::rich_tooltips_on`], which quiet mode turns off.
+    pub rich_tooltips: bool,
+    /// What's new (#17390): overviews of new features. Nothing in the app shows such content yet,
+    /// so the Preferences window does not list it; quiet mode keeps its saved value.
+    pub whats_new: bool,
+    /// Feature Onboarding (#17390): tours of new features. Nothing in the app shows such content
+    /// yet, so the Preferences window does not list it; quiet mode keeps its saved value.
+    pub feature_onboarding: bool,
 }
 
 impl Default for Notifications {
     fn default() -> Self {
-        Self { show_tooltips: true }
+        Self { show_tooltips: true, quiet_mode: false, rich_tooltips: true, whats_new: true, feature_onboarding: true }
+    }
+}
+
+impl Notifications {
+    /// Whether hovering a toolbar tool shows the rich card: Rich Tooltips on and quiet mode off.
+    pub fn rich_tooltips_on(&self) -> bool {
+        self.rich_tooltips && !self.quiet_mode
     }
 }
 
@@ -1413,25 +1433,27 @@ impl Default for PlugIns {
     }
 }
 
+/// Preferences › Type. The page lists its rows in the order of these fields (#17392): the reference application's
+/// Type Options first, then the settings PhotoCraft adds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TypePrefs {
-    /// New horizontal type starts at a size computed from document resolution and view zoom.
-    pub set_default_font_size_automatically: bool,
     pub smart_quotes: bool,
     pub missing_glyph_protection: bool,
     pub show_font_names_in_english: bool,
     pub use_esc_to_commit: bool,
-    pub text_engine: TextEngine,
-    pub font_preview: FontPreview,
-    pub fill_new_type_layers_with_placeholder: bool,
-    pub recent_fonts: u32,
-    /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
-    /// they were added.
-    pub favorite_fonts: Vec<String>,
+    /// New horizontal type starts at a size computed from document resolution and view zoom.
+    pub set_default_font_size_automatically: bool,
     /// Selecting one character of a type layer with the mouse while editing shows a flyout of its glyph alternates
     /// (#17395). Off by default, as in the reference application.
     pub enable_glyph_alternates: bool,
+    pub fill_new_type_layers_with_placeholder: bool,
+    pub recent_fonts: u32,
+    pub text_engine: TextEngine,
+    pub font_preview: FontPreview,
+    /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
+    /// they were added.
+    pub favorite_fonts: Vec<String>,
 }
 
 impl Default for TypePrefs {

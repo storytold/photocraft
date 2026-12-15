@@ -28,7 +28,9 @@ use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use super::fields::{NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
+use super::fields::{
+    NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, choice_label,
+};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
 use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
@@ -150,6 +152,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             NOTIFICATIONS_SYSTEM_ALERTS => {
                 Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("System alerts (always active)")).show(ui);
             }
+            QUIET_MODE => quiet_mode_row(ui, draft),
+            RICH_TOOLTIPS => rich_tooltips_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             SPRING_TIMING => spring_timing_row(ui, draft),
@@ -157,7 +161,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
-            "type.setDefaultFontSizeAutomatically" => auto_type_size_row(ui, draft),
+            super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
@@ -188,17 +192,46 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     }
 }
 
-/// A draft-only Type preference with its localized hover explanation.
-fn auto_type_size_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let key = "type.setDefaultFontSizeAutomatically";
-    let mut on = draft.get(key).unwrap_or(true);
-    let was = on;
-    Checkbox::new(Bind::bound(&mut on))
-        .label(tl!("Set default font size automatically"))
-        .tooltip(tl!("Calculate and set the default font size based on document resolution and zoom factor"))
+/// Preferences › Type's note about the text engine (#17392): an info glyph and a sentence in the Text Engine group, with
+/// no control, so it takes no focus and writes nothing.
+fn type_engine_note(ui: &mut egui::Ui) {
+    Row::new().show(ui, |ui, _| {
+        Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("Text Engine")).show(ui);
+        Text::new(tl!(
+            "PhotoCraft sets every type layer with one text engine: it shapes complex scripts and mixes right-to-left with left-to-right text on the same line."
+        ))
         .show(ui);
+    });
+}
+
+/// Enable quiet mode (#17390): off by default, no description line. Turning it on or off changes only its own key:
+/// Rich Tooltips keeps its saved value in the draft, so it comes back as it was ([`rich_tooltips_row`]). The row
+/// under it changes state away from the focus, so the change is announced.
+fn quiet_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let was = draft.get(QUIET_MODE).unwrap_or(false);
+    let mut on = was;
+    Checkbox::new(Bind::bound(&mut on)).label(tl!("Enable quiet mode")).show(ui);
     if on != was {
-        draft.set(key, &on);
+        draft.set(QUIET_MODE, &on);
+        let note = if on { tl!("Rich Tooltips is off while quiet mode is on.") } else { tl!("Rich Tooltips is back to its own setting.") };
+        craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
+    }
+}
+
+/// Rich Tooltips (#17389), indented under Enable quiet mode: on by default, with its description line. While quiet
+/// mode is on it reads unchecked and greyed, and its saved value stays in the draft untouched.
+fn rich_tooltips_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let quiet = draft.get(QUIET_MODE).unwrap_or(false);
+    let saved = draft.get(RICH_TOOLTIPS).unwrap_or(true);
+    let mut on = saved && !quiet;
+    Row::new().indent(1).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            Checkbox::new(Bind::bound(&mut on)).label(tl!("Rich Tooltips")).enabled(!quiet).show(ui);
+            help(ui, tl!("Hovering a tool in the toolbar shows a card with its name, its shortcut and what it does."));
+        });
+    });
+    if !quiet && on != saved {
+        draft.set(RICH_TOOLTIPS, &on);
     }
 }
 
@@ -385,8 +418,14 @@ fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         // This field drops grouping periods even when they precede fewer than three digits.
         codec = codec.parse_with(move |text| reader.read(&text.replace('.', ""), Some(f64::from(stored))).ok());
     }
-    let label = Word::keyed("setting.type.recentFonts", "Recent fonts");
-    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    let label = Word::keyed("setting.type.recentFonts", "Number of Recent Fonts to Display");
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored))))
+        .range(lo..=hi)
+        .step(1.0)
+        .codec(codec)
+        .whole_only(true)
+        .tooltip(tl!("How many of the fonts you used last the font menu lists at its top."))
+        .show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten()
         && next as u32 != stored
     {
@@ -1194,3 +1233,7 @@ mod raw_resolution_alert_tests;
 #[cfg(test)]
 #[path = "recent_fonts_range_tests.rs"]
 mod recent_fonts_range_tests;
+
+#[cfg(test)]
+#[path = "type_page_labels_tests.rs"]
+mod type_page_labels_tests;

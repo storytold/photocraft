@@ -220,6 +220,7 @@ macro_rules! type_edit_menu {
             Some(("Cut", "edit.cut")),
             Some(("Copy", "edit.copy")),
             Some(("Paste", "edit.paste")),
+            Some(("Paste without Formatting", "edit.pasteSpecial.pasteWithoutFormatting")),
             Some(("Paste Text Attributes", PASTE_TEXT_ATTRIBUTES)),
             Some(("Clear", EDIT_CLEAR)),
             None,
@@ -269,6 +270,7 @@ pub const TYPE_MASK_EDIT_MENU: &[Row] = &[
     Some(("Cut", "edit.cut")),
     Some(("Copy", "edit.copy")),
     Some(("Paste", "edit.paste")),
+    Some(("Paste without Formatting", "edit.pasteSpecial.pasteWithoutFormatting")),
     Some(("Select All", "select.all")),
     None,
     Some(("Check Spelling…", "edit.checkSpelling")),
@@ -1777,6 +1779,8 @@ pub fn pasteboard_at(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
         tool,
         Tool::Brush | Tool::SpotHealing | Tool::CloneStamp | Tool::Eraser | Tool::Blur | Tool::Dodge | Tool::Pen | Tool::PathSelection | Tool::QuickSelection
     ) || (!path_menu(tool) && !crate::paint_mouse::has_brush_picker(tool));
+    // The Gradient tool opens its preset picker there instead, where it opens one over the image (#17508).
+    let uses_pasteboard_menu = uses_pasteboard_menu && !(tool == Tool::Gradient && crate::gradient_ui::right_click_picks_preset(app));
     outside && uses_pasteboard_menu && !crate::paint_mouse::right_erases(app, tool) && !editing_text(app, tool)
 }
 

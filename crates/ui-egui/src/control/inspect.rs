@@ -97,6 +97,9 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     if let (Some(find), Some(dialogs)) = (crate::dialogs::find_replace_ui::inspect(app), dialogs.as_array_mut()) {
         dialogs.insert(0, find);
     }
+    if let (Some(match_font), Some(dialogs)) = (crate::dialogs::match_font_ui::inspect(app), dialogs.as_array_mut()) {
+        dialogs.insert(0, match_font);
+    }
     // Keyboard Shortcuts and Menus draws beneath the host's dialogs, outside the host (#15544).
     if let (Some(shortcuts), Some(list)) = (crate::prefs_ui::shortcuts::inspect(app), dialogs.as_array_mut()) {
         list.insert(0, shortcuts);
@@ -112,6 +115,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         crate::state::TaskBarContext::Image { .. } => image,
         crate::state::TaskBarContext::AdjustmentBrush { .. } => crate::tools::adjustment_brush::task_bar_eligible(app),
         crate::state::TaskBarContext::Mask { .. } => crate::tools::mask_task_bar::eligible(app),
+        crate::state::TaskBarContext::Cutout { .. } => crate::tools::cutout_task_bar::eligible(app),
         crate::state::TaskBarContext::Selection { .. } => crate::tools::selection_task_bar::eligible(app),
         _ => crop || text || image || crate::tools::selection_task_bar::eligible(app),
     };
@@ -217,6 +221,15 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "statusInfo": app.ui.chrome.status_info,
         "view": app.ui.view,
         "views": app.ui.views,
+        // Read-only transient view state: the document itself and its history are unchanged.
+        "birdsEyeView": app.session.active_index().and_then(|idx| crate::canvas::tools::birds_eye_view(app, idx)).map(|overview| {
+            let original = overview.original();
+            let fitted = overview.fitted();
+            json!({ "active": true, "originalZoom": original.zoom, "fitZoom": fitted.zoom,
+                "rotation": original.rotation,
+                "frame": overview.frame().map(|point| [point.x, point.y]),
+                "center": [overview.center().x, overview.center().y] })
+        }),
         "dialogs": dialogs,
         "rects": rects(app, ctx),
         "windows": app.ui.windows,

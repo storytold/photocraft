@@ -21,10 +21,9 @@ mod editing;
 mod fonts;
 mod glyph_alternates;
 mod host;
-mod insertion_style;
+pub(crate) mod insertion_style;
 mod layout;
 mod options_bar;
-#[cfg(test)]
 pub(crate) use defaults::apply_defaults;
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
@@ -136,6 +135,10 @@ mod saved_path_tests;
 mod font_commit_tests;
 #[cfg(test)]
 mod font_field_escape_tests;
+#[cfg(test)]
+mod font_picker_first_style_tests;
+#[cfg(test)]
+mod font_picker_recent_tests;
 #[cfg(test)]
 mod font_picker_tests;
 #[cfg(test)]

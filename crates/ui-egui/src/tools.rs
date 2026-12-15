@@ -13,6 +13,7 @@ pub mod cas_transform;
 pub mod crop_presets;
 pub mod crop_task_bar;
 pub mod crop_ui;
+pub mod cutout_task_bar;
 pub mod direct_select;
 pub mod eraser_ui;
 pub mod eyedropper_ui;
@@ -97,6 +98,8 @@ mod crop_size_field_range_tests;
 mod freeform_shift_tests;
 #[cfg(test)]
 mod gradient_options_bar_mode_tests;
+#[cfg(test)]
+mod gradient_picker_gear_menu_tests;
 #[cfg(test)]
 mod gradient_preset_picker_tests;
 #[cfg(test)]

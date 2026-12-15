@@ -173,6 +173,9 @@ fn all_on(app: &PhotocraftApp) -> bool {
 
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
 pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabled: impl FnOnce() -> bool) -> Option<bool> {
+    if let Some(on) = japanese_form_enabled(app, id) {
+        return Some(on && engine_enabled());
+    }
     if let Some(key) = id.strip_prefix("view.show.")
         && (handles(id) || matches!(key, "grid" | "guides" | "showExtrasOptions"))
     {
@@ -330,6 +333,9 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let want = photocraft_engine::type_extra_cmds::NumeralsStyle::from_id(key)?;
         return Some(photocraft_engine::type_extra_cmds::numerals_style_at(t, start) == Some(want));
     }
+    if let Some(form) = id.strip_prefix("type.openType.").and_then(photocraft_engine::type_extra_cmds::JapaneseForm::from_id) {
+        return Some(photocraft_engine::type_extra_cmds::japanese_form_at(t, start) == form);
+    }
     let tag = match id.strip_prefix("type.openType.")? {
         "standardLigatures" => "liga",
         "contextualAlternates" => "calt",
@@ -344,6 +350,20 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         set => stylistic_set_tag(set.strip_prefix("stylisticSets.set")?)?,
     };
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
+}
+
+/// Type › OpenType's Japanese 78 / Expert / Traditional rows: enabled only when the font where the
+/// menu reads (the selection start while editing a range, else the layer's first run) has the
+/// form's feature and that run's language is Japanese, as in the reference application. `None` for
+/// other ids.
+fn japanese_form_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let form = id.strip_prefix("type.openType.").and_then(photocraft_engine::type_extra_cmds::JapaneseForm::from_id)?;
+    let Some(t) = crate::type_tool::target_text(app) else { return Some(false) };
+    let start = crate::type_tool::target(app).and_then(|(_, range)| range).map_or(0, |r| r[0]);
+    let Some(st) = photocraft_engine::type_extra_cmds::style_at(t, start) else { return Some(false) };
+    Some(photocraft_engine::type_extra_cmds::japanese_form_available(&st, form, |st, tag| {
+        photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.style_has_feature(st, tag)
+    }))
 }
 
 /// `ss01`..`ss20` for the digits of a Stylistic Sets item id (`1`..`20`, no leading zeros).

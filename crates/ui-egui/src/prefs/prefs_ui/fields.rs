@@ -45,21 +45,26 @@ struct GeneralPage {
     reset_warning_dialogs: bool,
 }
 
-/// The Notifications page (#17388), in its order: the intro line, the System alerts info row, and the
-/// one Tooltips switch. The two text values are placeholders the window draws as its own rows and
-/// never writes back; only `showTooltips` is a preference, and it carries the merged value of the two
-/// older "Show tooltips" keys, which the page no longer shows.
+/// The Notifications page (#17388), in its order: the intro line, the System alerts info row, the
+/// one Tooltips switch, then Enable quiet mode with Rich Tooltips under it (#17389, #17390). The two
+/// text values are placeholders the window draws as its own rows and never writes back;
+/// `showTooltips` carries the merged value of the two older "Show tooltips" keys, which the page no
+/// longer shows. The draft keeps Rich Tooltips' own value while quiet mode is on, so turning quiet
+/// mode off brings it back.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 struct NotificationsPage {
     intro: String,
     system_alerts: String,
     show_tooltips: bool,
+    quiet_mode: bool,
+    rich_tooltips: bool,
 }
 
 impl Default for NotificationsPage {
     fn default() -> Self {
-        Self { intro: String::new(), system_alerts: String::new(), show_tooltips: true }
+        let engine = prefs::Notifications::default();
+        Self { intro: String::new(), system_alerts: String::new(), show_tooltips: true, quiet_mode: engine.quiet_mode, rich_tooltips: engine.rich_tooltips }
     }
 }
 
@@ -72,6 +77,10 @@ pub(super) const NOTIFICATIONS_TOOLTIPS: &str = "notifications.showTooltips";
 pub(super) const NOTIFICATIONS_SYSTEM_ALERTS: &str = "notifications.systemAlerts";
 /// The page's intro line; no setting behind it.
 pub(super) const NOTIFICATIONS_INTRO: &str = "notifications.intro";
+/// Enable quiet mode (#17390).
+pub(super) const QUIET_MODE: &str = "notifications.quietMode";
+/// Rich Tooltips (#17389), drawn indented under [`QUIET_MODE`], which turns it off.
+pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
 
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
@@ -83,7 +92,12 @@ impl PrefPages {
             general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
             interface: prefs.interface.clone(),
             workspace: prefs.workspace.clone(),
-            notifications: NotificationsPage { show_tooltips: prefs.tooltips_on(), ..Default::default() },
+            notifications: NotificationsPage {
+                show_tooltips: prefs.tooltips_on(),
+                quiet_mode: prefs.notifications.quiet_mode,
+                rich_tooltips: prefs.notifications.rich_tooltips,
+                ..Default::default()
+            },
             tools: prefs.tools.clone(),
             history_log: prefs.history_log.clone(),
             file_handling: prefs.file_handling.clone(),
@@ -244,9 +258,18 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
     });
-    tweak(&mut rules, "type.enableGlyphAlternates", |r| {
-        r.label("Enable Type layer glyph alternates").help("Determines whether to show Type layer glyph alternates flyout")
-    });
+    // Preferences › Type (#17392): the reference application's labels in its order (the field order of
+    // `prefs::TypePrefs`) inside Type Options, each with its hover text; PhotoCraft's own font menu rows after them,
+    // and the display-only text engine note last.
+    for (key, label, text) in TYPE_OPTIONS {
+        tweak(&mut rules, &format!("type.{key}"), |r| r.label(label).help(text).group(TYPE_OPTIONS_GROUP));
+    }
+    // The field draws its own hover text: a rule's help would be a line under a row the app draws.
+    tweak(&mut rules, RECENT_FONTS, |r| r.label("Number of Recent Fonts to Display").group(TYPE_OPTIONS_GROUP));
+    for key in ["type.fontPreview", "type.favoriteFonts"] {
+        tweak(&mut rules, key, |r| r.group("Font Menu"));
+    }
+    tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     // The window shows a rule's help as the control's hover text (`setting.<path>.help`), hidden while tooltips are
     // off. The rows the app draws itself (Tablet Input, Pressure Curve) put their tips on their own controls.
     for (key, text) in TOOLS_HELP {
@@ -289,8 +312,6 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
-    // The Type checkbox has a hover tooltip, drawn by its own standard checkbox row.
-    tweak(&mut rules, "type.setDefaultFontSizeAutomatically", |r| r.label("Set default font size automatically").custom_rows());
     // The web build picks its backends from the page's query string and never reads the backend preference, so it has no
     // Graphics block to show.
     if cfg!(target_arch = "wasm32") {
@@ -343,7 +364,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
-    // description and no control; quiet mode and its children come with their own items.
+    // description and no control.
     tweak(&mut rules, NOTIFICATIONS_INTRO, |r| r.label("Set your notification preferences.").group("Notifications").custom_rows());
     tweak(&mut rules, NOTIFICATIONS_SYSTEM_ALERTS, |r| {
         r.label("System alerts (always active)")
@@ -352,6 +373,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             .custom()
     });
     tweak(&mut rules, NOTIFICATIONS_TOOLTIPS, |r| r.label("Tooltips").help("Text-only tool labels on hover.").group("Notifications"));
+    // Enable quiet mode and, indented under it, Rich Tooltips (#17389, #17390): the window draws both, so Rich
+    // Tooltips can read off and greyed while quiet mode is on. Their labels stay the rows' search text.
+    tweak(&mut rules, QUIET_MODE, |r| r.label("Enable quiet mode").group("Notifications").custom_rows());
+    tweak(&mut rules, RICH_TOOLTIPS, |r| r.label("Rich Tooltips").group("Notifications").custom_rows());
     rules.into_values().collect()
 }
 
@@ -373,6 +398,24 @@ const TOOLS_HELP: [(&str, &str); 16] = [
     ("useTabletPressure", "A pen's pressure, tilt and rotation shape the stroke; off, a pen paints like a mouse."),
     ("bundleNudges", "Arrow-key nudges made in quick succession become one History step."),
     ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
+];
+
+/// The group of the Type page's reference rows (#17392).
+const TYPE_OPTIONS_GROUP: &str = "Type Options";
+
+/// The Type page's note about the text engine: a display-only row outside the settings struct, so nothing is saved
+/// for it.
+pub(super) const TYPE_ENGINE_NOTE: &str = "type.textEngineNote";
+
+/// The Type page's check boxes (#17392): key, the reference application's label, and our own hover text.
+const TYPE_OPTIONS: [(&str, &str, &str); 7] = [
+    ("smartQuotes", "Use Smart Quotes", "Typed straight quotation marks become curly opening and closing marks."),
+    ("missingGlyphProtection", "Enable Missing Glyph Protection", "Characters the chosen font has no shape for are drawn with a font that has them."),
+    ("showFontNamesInEnglish", "Show Font Names in English", "Fonts made for other scripts are listed by their English name instead of their own."),
+    ("useEscToCommit", "Use ESC key to commit text", "On, Esc keeps the text you typed; off, Esc throws the changes away."),
+    ("setDefaultFontSizeAutomatically", "Set default font size automatically", "New type starts at a size that suits the document's resolution and the zoom."),
+    ("enableGlyphAlternates", "Enable Type layer glyph alternates", "Selecting one character of a type layer offers its other forms in a flyout."),
+    ("fillNewTypeLayersWithPlaceholder", "Fill new type layers with placeholder text", "A new type layer starts with sample words you can type over."),
 ];
 
 /// The Interface group of `key`: Appearance (the mode, its themes and the canvas), Presentation (language, font size,

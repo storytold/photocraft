@@ -334,6 +334,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32);
     let classic_tool = p.get("classic") != Some(&Value::Bool(false));
     let stops = if rgb32_mask { rgb32_mask_convert_stops(s, stops, classic_tool) } else { stops };
+    // An 8- or 16-bit layer mask of an RGB document takes its colours as working-gray levels (#17547, #17548).
+    let mask_grey = MaskGrey::new(s, target, method, classic_tool);
+    let stops = MaskGrey::pre_stops(mask_grey.as_ref(), stops);
+    let mask_ramp = MaskGrey::is_ramp(mask_grey.as_ref());
+    // An 8- or 16-bit Grayscale document blends the Classic gradient in its Gray channel (#17542).
+    let (gray_channel, stops) = gray_channel_stops(s, classic_tool, target, mode, stops);
     // Measured Classic Gradient tool on a Normal 32-bit Grayscale mask (#18672). Gradient mode
     // and non-Normal blends were not measured and keep today's Rec. 601 path.
     let gray32_mask_linear = target == crate::channel_cmds::Target::Mask
@@ -361,6 +367,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             (gray32_mask_eased_stops(s, p, fg, &GRAY32_SMOOTH_Y, Some(&GRAY32_SMOOTH_OPACITY_FADE))?, dither)
         }
         Some(photocraft_io::GradientMethod::Perceptual) if gray32_eased => (gray32_mask_eased_stops(s, p, fg, &GRAY32_PERCEPTUAL_Y, None)?, dither),
+        // Measured at 100 % Smoothness only; lower values keep the neutral bake below.
+        Some(m @ (photocraft_io::GradientMethod::Smooth | photocraft_io::GradientMethod::Perceptual)) if gray_channel && smoothness >= 1.0 => {
+            (gray_eased_stops(&stops, m), dither)
+        }
         Some(m) if stops.len() >= 2 => {
             let rgb8_pixels = matches!(m, photocraft_io::GradientMethod::Smooth | photocraft_io::GradientMethod::Perceptual)
                 && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
@@ -390,6 +400,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
             // the other methods use straight opacity between the merged stops until measured.
             let split = if split_opacity { split_stops(source, p, fg)? } else { None };
+            let split = MaskGrey::pre_split(mask_grey.as_ref(), split);
             let mut baked = match split {
                 Some(split)
                     if target == crate::channel_cmds::Target::Mask
@@ -398,7 +409,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                                 && matches!(st.doc.depth, SampleType::U8 | SampleType::U16)
                         }) =>
                 {
-                    smooth_split_stops_with(split, photocraft_io::gradient_bake::bake_smooth_mask_opacity, false)
+                    smooth_split_stops_with(split, photocraft_io::gradient_bake::bake_smooth_mask_opacity, mask_ramp)
                 }
                 Some(split) if rgb8_pixels => smooth_split_stops_with(split, photocraft_io::bake_gradient_smooth_opacity, true),
                 Some(split) => smooth_split_stops(split),
@@ -409,7 +420,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                     let m = if linear_light && m == photocraft_io::GradientMethod::Linear { photocraft_io::GradientMethod::Classic } else { m };
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
-                    let baked = if rgb8_pixels {
+                    let baked = if rgb8_pixels || mask_ramp || gray_channel {
                         photocraft_io::gradient_bake::bake_rgb8_tool(colors, &mids, smoothness, m)
                     } else if m == photocraft_io::GradientMethod::Smooth {
                         photocraft_io::bake_gradient(colors, &mids, smoothness, m)
@@ -432,6 +443,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => (stops, dither),
     };
+    // The method's RGB ramp, each colour stored as its working gray (#17547).
+    let stops = MaskGrey::post_stops(mask_grey.as_ref(), stops);
     // Flat / straight stops only — Classic already matches RGB32 display-referred levels.
     let stops = if gray32_mask_linear && bake_method.is_none() { gray32_mask_flat_stops(s, p, fg, bg)? } else { stops };
     let stops = match (linear_light, method) {
@@ -501,6 +514,115 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// How the gradient's colours reach an 8- or 16-bit layer mask of an RGB document (#17547, #17548).
+///
+/// A Classic draw (the Classic tool, `classic` true or omitted) turns each colour stop into its
+/// working-gray level through `craft-cms` (the document's RGB profile to Color Settings' Gray,
+/// relative colorimetric with black point compensation): RGB 128 stores 105 with the default
+/// Dot Gain 20 %, red 107, where Rec. 601 luma gives 128 and 76 (#17548). Gradient mode keeps
+/// luma for its stops.
+///
+/// With the default Dot Gain 20 % gray, an 8-bit mask and the Smooth, Perceptual or Linear method
+/// (`ramp`), the method's ramp is baked in RGB as on pixels and each baked colour is stored as its
+/// working gray: black → white Smooth stores 77 at the midpoint, the gray of the RGB ramp's 99
+/// (#17547). Gradient mode's stops first become the RGB colour of their luma's gray tone, so a
+/// red → blue ramp runs 76 … 28. 16- and 32-bit masks, other gray spaces and Stripes were not
+/// measured for the ramp and keep today's bake.
+struct MaskGrey {
+    to_grey: std::sync::Arc<craft_cms::Transform>,
+    /// Working gray → the document's RGB, for Gradient mode's stops on the `ramp` path.
+    from_grey: Option<std::sync::Arc<craft_cms::Transform>>,
+    ramp: bool,
+}
+
+impl MaskGrey {
+    fn new(s: &Session, target: crate::channel_cmds::Target, method: Option<photocraft_io::GradientMethod>, classic_tool: bool) -> Option<Self> {
+        use crate::color_cmds::ColorExt;
+        use photocraft_io::GradientMethod as M;
+        if target != crate::channel_cmds::Target::Mask || method == Some(M::Stripes) {
+            return None;
+        }
+        let st = s.active()?;
+        if st.doc.mode != ColorMode::Rgb || !matches!(st.doc.depth, SampleType::U8 | SampleType::U16) {
+            return None;
+        }
+        let dot_gain = s.color().settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
+        let ramp = dot_gain && st.doc.depth == SampleType::U8 && matches!(method, Some(M::Smooth | M::Perceptual | M::Linear));
+        if !ramp && !classic_tool {
+            return None;
+        }
+        let rgb = s.color().document_profile(&st.doc);
+        let gray = s.color().working(ColorMode::Grayscale);
+        let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+        let to_grey = craft_cms::cached(&rgb, &gray, opts).ok()?;
+        let from_grey = if ramp && !classic_tool { Some(craft_cms::cached(&gray, &rgb, opts).ok()?) } else { None };
+        Some(Self { to_grey, from_grey, ramp })
+    }
+
+    /// `c` as its working-gray level, in all three channels; a failed conversion keeps luma.
+    fn grey(&self, c: [f32; 4]) -> [f32; 4] {
+        let mut out = [0.0f32; 16];
+        let g = match self.to_grey.eval(&[c[0], c[1], c[2]], &mut out) {
+            Ok(_) if out[0].is_finite() => out[0].clamp(0.0, 1.0),
+            _ => photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0),
+        };
+        [g, g, g, c[3]]
+    }
+
+    /// A colour stop as the bake takes it.
+    fn pre(&self, c: [f32; 4]) -> [f32; 4] {
+        match (&self.from_grey, self.ramp) {
+            // Gradient mode: the stop's luma as a gray tone, in RGB for the method's ramp.
+            (Some(back), _) => {
+                let luma = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
+                let mut out = [0.0f32; 16];
+                match back.eval(&[luma], &mut out) {
+                    Ok(_) if out[..3].iter().all(|v| v.is_finite()) => [out[0].clamp(0.0, 1.0), out[1].clamp(0.0, 1.0), out[2].clamp(0.0, 1.0), c[3]],
+                    _ => [luma, luma, luma, c[3]],
+                }
+            }
+            // Classic tool, method ramp: the colours are baked as they are and converted after.
+            (None, true) => c,
+            // Classic tool, otherwise: the stop's gray level, interpolated as it is.
+            (None, false) => self.grey(c),
+        }
+    }
+
+    fn pre_color(&self, c: photocraft_color::Color) -> photocraft_color::Color {
+        let rgb = c.to_rgb();
+        let [r, g, b, a] = self.pre([rgb[0], rgb[1], rgb[2], c.alpha]);
+        photocraft_color::Color::rgba(r, g, b, a)
+    }
+
+    fn is_ramp(m: Option<&Self>) -> bool {
+        m.is_some_and(|m| m.ramp)
+    }
+
+    /// The colour stops as the bake takes them; no mask conversion keeps them.
+    fn pre_stops(m: Option<&Self>, stops: gradients::Stops) -> gradients::Stops {
+        match m {
+            Some(m) => stops.into_iter().map(|(t, c)| (t, m.pre(c))).collect(),
+            None => stops,
+        }
+    }
+
+    /// Smooth's colour and opacity stops kept apart, the colours as the bake takes them.
+    fn pre_split(m: Option<&Self>, split: Option<gradients::FillStops>) -> Option<gradients::FillStops> {
+        match (m, split) {
+            (Some(m), Some((cs, os))) => Some((cs.into_iter().map(|(t, c)| (t, m.pre_color(c))).collect(), os)),
+            (_, split) => split,
+        }
+    }
+
+    /// The baked ramp on the `ramp` path: each colour as its working gray.
+    fn post_stops(m: Option<&Self>, stops: gradients::Stops) -> gradients::Stops {
+        match m.filter(|m| m.ramp) {
+            Some(m) => stops.into_iter().map(|(t, c)| (t, m.grey(c))).collect(),
+            None => stops,
+        }
+    }
 }
 
 /// Colour stops for a 32-bit RGB layer mask (#18671): greys (and every Classic-tool colour) go
@@ -590,6 +712,71 @@ fn retune_between_stops(greys: &[(f32, f32)], t: f32, g: f32, scale: f32) -> f32
     }
     let u = ((g - from) / span).clamp(0.0, 1.0);
     (from + span * u.powf(scale)).clamp(0.0, 1.0)
+}
+
+/// Whether `paint.gradient` blends a Classic gradient (`classic`) in the Gray channel (#17542), with `stops` as grey
+/// levels then (`rgb_to_gray`, as the document converts a painted colour) and unchanged otherwise. The stops become
+/// grey levels first, so red to blue runs evenly between the two converted greys instead of dipping through the RGB blend, and
+/// the method interpolates the greys as it does an RGB document's neutral ramps. Measured for opaque stops in
+/// Normal mode on an 8- or 16-bit Grayscale document's pixels; stops with transparency, other modes and CMYK
+/// (whose measured ramp follows the RGB blend: Y and K are 0 from the middle on) keep the RGB blend.
+fn gray_channel_stops(
+    s: &Session,
+    classic: bool,
+    target: crate::channel_cmds::Target,
+    mode: FillMode,
+    stops: Vec<(f32, [f32; 4])>,
+) -> (bool, Vec<(f32, [f32; 4])>) {
+    let gray = classic
+        && target == crate::channel_cmds::Target::Pixels
+        && mode == FillMode::Blend(photocraft_color::BlendMode::Normal)
+        && stops.iter().all(|(_, c)| c[3] >= 1.0)
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && matches!(st.doc.depth, SampleType::U8 | SampleType::U16));
+    if !gray {
+        return (false, stops);
+    }
+    let grey = |(t, c): (f32, [f32; 4])| {
+        let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]);
+        (t, [g, g, g, c[3]])
+    };
+    (true, stops.into_iter().map(grey).collect())
+}
+
+/// The reference application's Gray ink % at t = 0, 0.1, …, 1 of a black → white Classic gradient in an 8- or 16-bit
+/// Grayscale document, Smooth and Perceptual at 100 % Smoothness (#17542).
+const GRAY_SMOOTH_INK: [f32; 11] = [100.0, 96.9, 90.6, 82.0, 71.8, 61.2, 49.8, 36.9, 23.5, 10.6, 0.0];
+const GRAY_PERCEPTUAL_INK: [f32; 11] = [100.0, 97.7, 92.6, 84.3, 73.7, 61.2, 47.5, 33.3, 20.0, 8.6, 0.0];
+
+/// Dense stops for grey `stops` (an 8- or 16-bit Grayscale document's Gray channel, #17542): each segment eases in
+/// lightness (the cube root of linear light, as an RGB document's neutral ramps) along the measured black → white
+/// curve `ink`, read at its tenths and linear between them. Black → white gives the measured ramp; other greys keep
+/// their ends and the curve's shape.
+fn gray_eased_stops(stops: &[(f32, [f32; 4])], method: photocraft_io::GradientMethod) -> Vec<(f32, [f32; 4])> {
+    use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+    let ink = if method == photocraft_io::GradientMethod::Perceptual { &GRAY_PERCEPTUAL_INK } else { &GRAY_SMOOTH_INK };
+    let light = |g: f32| srgb_to_linear(g.clamp(0.0, 1.0)).cbrt();
+    let knots = ink.map(|k| light(1.0 - k / 100.0));
+    let ease = |u: f32| {
+        let at = (u.clamp(0.0, 1.0) * 10.0).min(9.999);
+        let i = at as usize;
+        knots[i] + (knots[i + 1] - knots[i]) * (at - i as f32)
+    };
+    const STEPS: usize = 40;
+    let mut out = Vec::with_capacity(stops.len() * STEPS + 1);
+    for w in stops.windows(2) {
+        let ((t0, a), (t1, b)) = (w[0], w[1]);
+        let (l0, l1) = (light(a[0]), light(b[0]));
+        let steps = if t1 > t0 { STEPS } else { 1 };
+        for k in 0..steps {
+            let u = k as f32 / steps as f32;
+            let g = linear_to_srgb((l0 + (l1 - l0) * ease(u)).powi(3)).clamp(0.0, 1.0);
+            out.push((t0 + (t1 - t0) * u, [g, g, g, a[3]]));
+        }
+    }
+    if let Some(&last) = stops.last() {
+        out.push(last);
+    }
+    out
 }
 
 /// Measured Smooth black→white Y on a 32-bit Grayscale mask (#18672), at t = 0, 1/20, …, 1.
@@ -887,6 +1074,10 @@ mod gradient_mask_greyed_modes_tests;
 mod gradient_classic_indexed_tests;
 
 #[cfg(test)]
+#[path = "gradient_doc_channel_blend_tests.rs"]
+mod gradient_doc_channel_blend_tests;
+
+#[cfg(test)]
 mod bucket_no_op_history_tests;
 
 #[cfg(test)]
@@ -931,3 +1122,11 @@ mod gradient_smooth_neutral_tests;
 
 #[cfg(test)]
 mod gradient_clear_mode_tests;
+
+#[cfg(test)]
+#[path = "gradient_mask_method_levels_tests.rs"]
+mod gradient_mask_method_levels_tests;
+
+#[cfg(test)]
+#[path = "gradient_classic_mask_gray_tests.rs"]
+mod gradient_classic_mask_gray_tests;

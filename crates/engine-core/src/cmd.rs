@@ -138,6 +138,8 @@ pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
 #[cfg(test)]
+mod solid_fill_behind_tests;
+#[cfg(test)]
 mod vibrance_use_legacy_tests;
 
 #[cfg(test)]
@@ -170,6 +172,9 @@ mod type_create_special_modes_refused_tests;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;
+pub mod type_match_font_cmds;
+#[cfg(test)]
+mod type_match_font_dialog_tests;
 #[cfg(test)]
 mod type_size_step_tests;
 pub mod type_spell_cmds;

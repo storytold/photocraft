@@ -30,7 +30,13 @@ pub(crate) mod tool;
 pub(crate) use bar::{bar, reset_greyed_mode};
 
 #[cfg(test)]
+mod canvas_add_stop_tests;
+#[cfg(test)]
+mod canvas_cursors_tests;
+#[cfg(test)]
 mod canvas_history_names_tests;
+#[cfg(test)]
+mod canvas_hit_zones_tests;
 #[cfg(test)]
 mod canvas_stop_picker_title_tests;
 #[cfg(test)]
@@ -115,21 +121,32 @@ pub(crate) fn show_picker(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     }
 }
 
-/// Whether a right-click on the canvas with the Gradient tool opens the gradient preset picker (#12013): over a shown
-/// pixel layer with no lock of its own (the Background's built-in locks aside), in an 8-bit RGB document, in both
-/// Gradient and Classic gradient mode. A gradient fill layer opens nothing (the tool edits it live). Hidden, locked,
-/// type, smart object and group layers, and other colour modes and bit depths, were not measured and keep opening
+/// Whether a right-click on the canvas (or the pasteboard around it) with the Gradient tool opens the gradient preset
+/// picker, in both Gradient and Classic gradient mode, in an 8-bit RGB document: whatever the active layer is (pixel
+/// layer, Background, group, hidden or locked layer, type, smart object, fill layer, #17508), except a live gradient
+/// fill layer, which the tool edits instead and which opens nothing. Not measured, so they keep #12013's rule (only
+/// a shown pixel layer with no lock of its own, the Background's built-in locks aside): a layer mask (other than a
+/// fill layer's) or vector mask, the Quick Mask or an alpha channel as the target, and a layer on an artboard. Other colour modes and bit depths open
 /// nothing.
 pub(crate) fn right_click_picks_preset(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let doc = &st.doc;
+    if doc.mode != photocraft_color::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
+        return false;
+    }
     let Some(l) = st.active_layer.and_then(|id| doc.layer(id)) else { return false };
     let Some(path) = doc.path_of(l.id) else { return false };
-    matches!(l.content, LayerContent::Raster(_))
-        && doc.shown_at(&path)
-        && (doc.is_background(l.id) || !doc.locks_at(&path).any())
-        && doc.mode == photocraft_color::ColorMode::Rgb
-        && doc.depth == photocraft_color::SampleType::U8
+    // A new fill layer targets its mask, as in the reference application, so a fill layer was measured that way.
+    let target = match crate::canvas::paint_target(app).as_str() {
+        Some("pixels") => true,
+        Some("mask") => matches!(l.content, LayerContent::Fill(_)),
+        _ => false,
+    };
+    let measured = target && !app.vector_mask_targeted() && doc.artboard_of(l.id).is_none();
+    if measured {
+        return !fill_layer_active(app);
+    }
+    matches!(l.content, LayerContent::Raster(_)) && doc.shown_at(&path) && (doc.is_background(l.id) || !doc.locks_at(&path).any())
 }
 
 /// The active layer when it is a gradient fill layer: (layer, its frame, the canvas).
@@ -272,8 +289,12 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
         l.id = PREVIEW_LAYER;
         // Where the committed layer will go (above the topmost of several selected layers,
         // #17516), so the preview doesn't jump on release.
-        let anchor = app.session.active().and_then(|st| cmds::create_anchor(st).or(st.active_layer));
-        photocraft_engine::layer_place::insert_new(&mut shown, anchor, l, photocraft_engine::layer_place::Place::AutoEditable);
+        let st = app.session.active()?;
+        let (anchor, place) = match cmds::create_anchor(st) {
+            Some(top) => (Some(top), photocraft_engine::layer_place::Place::AutoEditable),
+            None => (st.active_layer, cmds::new_layer_placement(st, &p)),
+        };
+        photocraft_engine::layer_place::insert_new(&mut shown, anchor, l, place);
     } else {
         let l = doc.layer(layer)?;
         let f = edited_fill(app, l, doc.bounds(), cmd, &p)?;
@@ -352,5 +373,14 @@ pub(crate) mod testing {
     /// Sets the edit that a drag in the Properties panel's gradient rows previews on `layer`.
     pub(crate) fn drag_in_panel(app: &mut PhotocraftApp, layer: LayerId, params: Value) {
         app.gradient.panel = Some((layer, params));
+    }
+
+    /// The document point `up` screen points above the document point `at`: beside a horizontal line, where a click
+    /// adds a stop (15 points) or a midpoint's diamond stands (18 points), at any zoom.
+    pub(crate) fn above(app: &mut PhotocraftApp, at: [f64; 2], up: f32) -> [f64; 2] {
+        crate::canvas::testing::shown(app);
+        let view = crate::canvas::testing::view(app).expect("the canvas shows a view of the active document");
+        let p = view.to_doc(view.to_screen(craft::behavior::kurbo::Point::new(at[0], at[1])) - egui::vec2(0.0, up));
+        [p.x, p.y]
     }
 }
