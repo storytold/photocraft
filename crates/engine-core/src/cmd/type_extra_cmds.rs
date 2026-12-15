@@ -836,7 +836,11 @@ pub fn japanese_form_at(t: &TextLayer, ci: usize) -> JapaneseForm {
 /// Whether a Japanese glyph-form row is available for `st`: the run's language is Japanese and its
 /// font has the form's feature (`has_feature(style, tag)`, a font lookup). As measured, a Latin
 /// font with Japanese as the language and a Japanese font with another language both grey it.
-pub fn japanese_form_available(st: &photocraft_doc::text::CharStyle, form: JapaneseForm, has_feature: impl FnOnce(&photocraft_doc::text::CharStyle, &str) -> bool) -> bool {
+pub fn japanese_form_available(
+    st: &photocraft_doc::text::CharStyle,
+    form: JapaneseForm,
+    has_feature: impl FnOnce(&photocraft_doc::text::CharStyle, &str) -> bool,
+) -> bool {
     let japanese = photocraft_text::cjk::locale_script(st.language.as_deref()) == Some(photocraft_text::cjk::CjkScript::Japanese);
     japanese && form.tag().is_some_and(|tag| has_feature(st, tag))
 }

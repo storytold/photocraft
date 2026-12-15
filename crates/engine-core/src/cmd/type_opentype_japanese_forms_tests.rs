@@ -5,8 +5,7 @@
 
 use super::*;
 
-const ROWS: [(&str, &str); 3] =
-    [("type.openType.japanese78", "jp78"), ("type.openType.japaneseExpert", "expt"), ("type.openType.japaneseTraditional", "trad")];
+const ROWS: [(&str, &str); 3] = [("type.openType.japanese78", "jp78"), ("type.openType.japaneseExpert", "expt"), ("type.openType.japaneseTraditional", "trad")];
 
 fn session() -> Session {
     let mut s = crate::session();
