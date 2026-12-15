@@ -756,7 +756,7 @@ fn batch_file_type_escape_restores_the_inferred_pdf_choice() {
     assert_eq!(harness.get_by_role_and_label(Role::ComboBox, "File Type").accesskit_node().value().as_deref(), Some("PDF"));
     assert_eq!(fields(harness.state(), dialog)["format"], "pdf", "Escape leaves the inferred form value untouched");
 
-    set(harness.state(), &ctx, dialog, "action", json!("Rotate"));
+    set(harness.state_mut(), &ctx, dialog, "action", json!("Rotate"));
     harness.run_steps(3);
     assert_eq!(fields(harness.state(), dialog)["format"], "same", "a cancelled preview does not set the explicit-choice marker");
 }
