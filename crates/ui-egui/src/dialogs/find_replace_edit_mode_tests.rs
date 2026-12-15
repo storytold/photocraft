@@ -17,7 +17,8 @@ fn editing() -> (Box<PhotocraftApp>, u64, u64) {
     app.run("layer.select", json!({"layer": t1})).unwrap();
     let document = Some(app.session.active().unwrap().doc.id.0);
     app.ui.tool = Tool::Type;
-    app.ui.text_edit = Some(TextEdit { layer: t1, document, caret: 5, anchor: 5, session: "type-edit:1".into(), created: false, mask: false });
+    app.ui.text_edit =
+        Some(TextEdit { layer: t1, document, caret: 5, anchor: 5, session: "type-edit:1".into(), created: false, mask: false, mask_start_mode: None });
     (app, t1, above)
 }
 
