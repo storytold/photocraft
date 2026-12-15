@@ -398,7 +398,6 @@ fn invalid_comp_indexes_and_unsupported_references_preserve_state() {
         Some(&D::Reference(vec![index("compsClass", u32::MAX)]))
     );
     for (event, reference) in [
-        (AtnEvent::Code(*b"slct"), ReferenceItem::Identifier { class: class("Lyr "), id: 2 }),
         (AtnEvent::Code(*b"slct"), ReferenceItem::Offset { class: class("Lyr "), offset: 1 }),
         (AtnEvent::name("applyComp"), ReferenceItem::Offset { class: class("compsClass"), offset: 0 }),
         (AtnEvent::name("applyComp"), ReferenceItem::Enumerated { class: class("compsClass"), type_id: Id::new("wrong"), value: Id::new("Trgt") }),
@@ -530,4 +529,56 @@ fn forward_ordinal_precondition_checks_the_resolved_layer() {
     let before = s.active().unwrap().doc.layer(b).cloned();
     s.execute("edit.clear", json!({"layer":{"ordinal":"Frwr"}})).unwrap();
     assert_ne!(s.active().unwrap().doc.layer(b).cloned(), before);
+}
+
+/// A Select by layer id names the layer by the id its PSD file gave it, not by the engine's own
+/// layer id; an id no layer has fails and keeps the selection (#12804).
+#[test]
+fn layer_id_selects_the_layer_with_that_psd_id() {
+    let mut s = scene(true);
+    // Ids as a PSD file assigns them, unrelated to the engine's ids.
+    for (name, psd_id) in [("L1", 501), ("L2", 502), ("L3", 503)] {
+        let id = photocraft_doc::LayerId(layer(&s, name));
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap().psd_id = Some(psd_id);
+    }
+    let pick = json!({"layer":layer(&s,"L3")});
+    s.execute("layer.select", pick).unwrap();
+    let reference = ReferenceItem::Identifier { class: class("Lyr "), id: 501 };
+    let action = select(reference.clone());
+    roundtrip(&action, &reference, None);
+    replay(&mut s, &action);
+    assert_eq!(selection(&s)["ids"], json!([layer(&s, "L1")]));
+
+    let added = Descriptor::new("null")
+        .with("null", D::Reference(vec![ReferenceItem::Identifier { class: class("Lyr "), id: 502 }]))
+        .with("selectionModifier", D::Enumerated { type_id: Id::new("selectionModifierType"), value: Id::new("addToSelection") });
+    replay(&mut s, &imported(AtnEvent::name("select"), added));
+    let mut ids = selection(&s)["ids"].as_array().unwrap().clone();
+    ids.sort_by_key(|id| id.as_u64());
+    let mut expected = vec![json!(layer(&s, "L1")), json!(layer(&s, "L2"))];
+    expected.sort_by_key(|id| id.as_u64());
+    assert_eq!(ids, expected);
+
+    let missing = select(ReferenceItem::Identifier { class: class("Lyr "), id: 999 });
+    let before = selection(&s);
+    assert!(s.execute(&missing.steps[0].command, missing.steps[0].params.clone()).is_err());
+    assert_eq!(selection(&s), before);
+}
+
+/// Only Select reads an id back as a PSD layer id, so only a Select by `psdId` saves as an id: an
+/// engine layer id, or a `psdId` on a Move (which reads ids as engine ids), would play back on
+/// another layer. Those steps are skipped on save instead (#12804).
+#[test]
+fn only_a_select_by_psd_id_saves_as_a_layer_id() {
+    let step = |command: &str, params: Value| Action::new("Select", vec![ActionStep::new(command, params)]);
+    for action in [
+        step("layer.select", json!({"layer":7})),
+        step("layer.translate", json!({"layer":{"psdId":501},"dx":1,"dy":0})),
+        step("layer.arrange.bringToFront", json!({"layer":{"psdId":501}})),
+    ] {
+        let (_, skipped) = atn_cmds::export("References", &[&action], &[], true).unwrap();
+        assert!(!skipped.is_empty(), "{:?}", action.steps);
+    }
+    let reference = ReferenceItem::Identifier { class: class("Lyr "), id: 501 };
+    roundtrip(&step("layer.select", json!({"layer":{"psdId":501}})), &reference, None);
 }

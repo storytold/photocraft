@@ -519,8 +519,22 @@ impl Writer<'_> {
         if !layer.effects.items.is_empty() || layer.effects.psd_raw.is_some() {
             self.warnings.layer(&layer.name, "layer styles are not saved to OpenRaster");
         }
-        if layer.vector_mask.as_ref().is_some_and(|m| m.enabled) {
+        // A turned-off mask is still the layer's: it is lost as well.
+        if layer.vector_mask.is_some() {
             self.warnings.layer(&layer.name, "vector masks are not saved to OpenRaster");
+        }
+        // Nor these (#23399).
+        if layer.label != photocraft_doc::LabelColor::None {
+            self.warnings.layer(&layer.name, "colour labels are not saved to OpenRaster");
+        }
+        if layer.link_group.is_some() {
+            self.warnings.layer(&layer.name, "layer links are not saved to OpenRaster");
+        }
+        if layer.xmp.is_some() {
+            self.warnings.layer(&layer.name, "layer metadata (XMP) is not saved to OpenRaster");
+        }
+        if layer.video.is_some() {
+            self.warnings.layer(&layer.name, "video layers are saved to OpenRaster as their current frame");
         }
         if layer.fill_opacity < 1.0 {
             if matches!(&layer.content, LayerContent::Group(_)) {
@@ -546,16 +560,21 @@ impl Writer<'_> {
     }
 
     /// What saving a non-group layer's pixels loses: a type, shape, fill or smart object layer
-    /// becomes pixels, and its pixel mask is applied to them.
+    /// becomes pixels, and its pixel mask is applied to them (a turned-off one is dropped).
     fn content_warnings(&mut self, layer: &Layer) {
         if !matches!(layer.content, LayerContent::Raster(_)) {
             self.warnings.layer(&layer.name, &format!("{} layers are saved to OpenRaster as pixels", layer.content.kind_name().to_lowercase()));
         }
-        if let Some(mask) = layer.mask.as_ref().filter(|m| m.enabled) {
-            if mask.feather > 0.0 {
-                self.warnings.layer(&layer.name, "layer mask feathering is not applied in OpenRaster");
+        match layer.mask.as_ref() {
+            Some(mask) if mask.enabled => {
+                if mask.feather > 0.0 {
+                    self.warnings.layer(&layer.name, "layer mask feathering is not applied in OpenRaster");
+                }
+                self.warnings.layer(&layer.name, "layer masks were applied to the layer pixels");
             }
-            self.warnings.layer(&layer.name, "layer masks were applied to the layer pixels");
+            // Not applied to the pixels, and OpenRaster has nowhere else to keep it.
+            Some(_) => self.warnings.layer(&layer.name, "disabled layer masks are not saved to OpenRaster"),
+            None => {}
         }
     }
 
@@ -609,7 +628,7 @@ impl Writer<'_> {
                 LayerContent::Group(g) => {
                     let props = self.common(layer);
                     let isolation = if layer.blend == BlendMode::PassThrough { "auto" } else { "isolate" };
-                    if layer.mask.as_ref().is_some_and(|m| m.enabled) {
+                    if layer.mask.is_some() {
                         self.warnings.layer(&layer.name, "group masks are not saved to OpenRaster");
                     }
                     nodes.push(craft_ora::Node::Stack(craft_ora::Stack {
@@ -690,6 +709,16 @@ fn document_warnings(doc: &Document, warnings: &mut Warnings) {
     }
     if doc.mode == ColorMode::Grayscale {
         warnings.note("grayscale layers are saved as RGB");
+    }
+    // OpenRaster has no place for these; without a warning the save would count as holding the document (#23399).
+    if !doc.guides.horizontal.is_empty() || !doc.guides.vertical.is_empty() {
+        warnings.note("guides are not saved to OpenRaster");
+    }
+    if !doc.slices.is_empty() {
+        warnings.note("slices are not saved to OpenRaster");
+    }
+    if !doc.notes.is_empty() {
+        warnings.note("notes are not saved to OpenRaster");
     }
 }
 
