@@ -430,10 +430,15 @@ const OPENTYPE_ROW_TAGS: [&str; 13] = [
 /// else the layer's first run), when that run has a language: the run's face must offer the row's feature for the
 /// run's script and language (#18314). A face that offers no feature any row sets for that language greys every
 /// row, so the submenu is greyed as a whole; Numerals › Default stays available otherwise. `None` leaves the row to
-/// the engine: other ids, no type layer, a run with no language, a missing font, or while the font scan still runs.
+/// the engine: other ids, Kana and Roman Italics, no type layer, a run with no language, a missing font, or while the
+/// font scan still runs.
 fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
     let key = id.strip_prefix("type.openType.")?;
+    // Kana and Roman Italics write only Japanese runs and keep their own rule over the selected layers (#18312).
+    if matches!(key, "kana" | "romanItalics") {
+        return None;
+    }
     // `Some(None)`: a toggle row; `None`: not a row of the OpenType submenu.
     let numerals = match key.strip_prefix("numerals.") {
         Some(style) => NumeralsStyle::from_id(style).map(Some),
