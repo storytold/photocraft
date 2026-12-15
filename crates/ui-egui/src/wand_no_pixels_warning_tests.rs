@@ -1,7 +1,9 @@
 //! #11781: a Magic Wand click that leaves nothing selected warns "No pixels are selected." with OK and
 //! "Don't show again"; clicks that select something don't, and `select.magicWand` still just reports the result.
 
+use craft::ui::dialog::StandardPrompt;
 use egui::Modifiers;
+use photocraft_engine::prefs::RESET_WARNING_DIALOGS;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -43,6 +45,8 @@ fn subtracting_everything_warns_and_leaves_nothing_selected() {
     assert!(selected(&app) && alerts(&app) == 0, "red 1 selected, no warning");
     click(&mut app, 40.0, Modifiers::ALT);
     assert_eq!(alerts(&app), 1);
+    let prompt = app.framework.dialogs.get::<StandardPrompt>().expect("empty wand result opens a warning");
+    assert_eq!(prompt.shown_title(app.framework.host()), "Warning");
     assert!(!selected(&app));
 }
 
@@ -99,11 +103,25 @@ fn a_second_empty_result_while_the_warning_is_open_adds_no_second_one() {
 }
 
 #[test]
-fn dont_show_again_silences_the_warning() {
+fn dont_show_again_silences_the_warning_until_reset() {
     let mut app = app();
-    crate::dialogs::alerts::remember_skip(&mut app, WAND_NO_PIXELS_PREF);
+    click(&mut app, 40.0, Modifiers::NONE);
+    click(&mut app, 40.0, Modifiers::ALT);
+    let dialog = crate::dialogs::alerts::alerts(&app)[0];
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, dialog, "skip", json!(true)).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
+    assert!(crate::dialogs::alerts::dismissed(&app, WAND_NO_PIXELS_PREF));
+
     click(&mut app, 40.0, Modifiers::NONE);
     click(&mut app, 40.0, Modifiers::ALT);
     assert_eq!(alerts(&app), 0);
     assert!(!selected(&app));
+
+    app.run(RESET_WARNING_DIALOGS, json!({})).unwrap();
+    click(&mut app, 40.0, Modifiers::NONE);
+    click(&mut app, 40.0, Modifiers::ALT);
+    assert_eq!(alerts(&app), 1);
+    let prompt = app.framework.dialogs.get::<StandardPrompt>().expect("reset restores the warning");
+    assert_eq!(prompt.shown_title(app.framework.host()), "Warning");
 }

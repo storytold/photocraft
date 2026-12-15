@@ -407,7 +407,167 @@ fn transform_menu_keeps_the_requested_mode_when_a_large_preview_finishes() {
     land_jobs(&mut app);
     let transform = open(&app);
     assert_eq!(transform.session.current_mode(), TransformMode::Skew);
+    assert!(transform.canvas_focus_pending, "preview completion leaves focus pending until the canvas is drawn");
     assert_eq!(transform.layer, app.session.active().unwrap().active_layer.unwrap().0);
+}
+
+#[test]
+fn large_frame_start_keeps_its_box_live_while_the_preview_is_pending() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint opposite corners", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[1.0, 0.0, 0.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Content;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 4097.0, 4096.0], "the Frame press opens from source geometry immediately");
+    assert!(app.ui.frame_tool.auto_transform, "release still owns the automatic Frame transform");
+    assert!(matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Pending(_)));
+    move_box(&mut app, 12.0, 0.0);
+    let moved = corners([12.0, 0.0, 4109.0, 4096.0]);
+    assert_eq!(quad_of(open(&app)), moved, "the drag updates the live transform before preparation resolves");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert!(preview_ready(&app), "the pending composite installs after the box has responded");
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 4097.0, 4096.0], "the transform retains its source frame");
+    assert_eq!(quad_of(open(&app)), moved, "preparation preserves the user's drag in the transformed corners");
+}
+
+#[test]
+fn small_uncovered_frame_preview_is_ready_on_press_with_background_jobs() {
+    let mut app = app_with_square(16, photocraft_geom::Rect::new(0, 0, 16, 16));
+    let content = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.frame", json!({"layer": content.0, "x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Frame;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 16.0, 16.0]);
+    assert!(app.ui.frame_tool.auto_transform);
+    assert!(matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Ready));
+    assert!(preview_ready(&app), "the bounded rectangular frame preview is available on press");
+}
+
+#[test]
+fn small_frame_start_uses_a_large_covering_composite_in_the_background() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let moving = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint small moving layer", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(8, 8, 24, 24), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let covering = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("bound the covering composite", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[0.0, 0.0, 1.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": moving.0})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    let plan = AbovePlan::new(doc, moving);
+    // The production threshold is 16 MP; only the covering composite reaches it here.
+    const PREPARE_IN_BACKGROUND_PX: u64 = 16 << 20;
+    assert!(plan.area() >= PREPARE_IN_BACKGROUND_PX, "the covering composite alone crosses the background threshold");
+    assert!(photocraft_engine::transform_cmds::transform_frame_of(doc, &[moving]).size().area() < PREPARE_IN_BACKGROUND_PX);
+
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Content;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert!(app.ui.transform.is_some(), "the Frame box opens immediately");
+    assert!(
+        matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Pending(_)),
+        "the expensive covering composite prepares asynchronously"
+    );
+    move_box(&mut app, 12.0, 0.0);
+    let moved = corners([20.0, 8.0, 36.0, 24.0]);
+    assert_eq!(quad_of(open(&app)), moved, "the Frame gesture responds before covering bounds finish");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert!(preview_ready(&app), "the existing worker path installs the covering preview");
+    assert_eq!(quad_of(open(&app)), moved, "installing the preview preserves the gesture");
+    let above = app.transform_preview.as_ref().unwrap().above.as_ref().expect("covering layers remain in the preview");
+    assert_eq!(above.ids, [covering]);
+    assert!(above.shown.is_some(), "the covering composite remains available after asynchronous preparation");
+}
+
+#[test]
+fn free_transform_nudges_before_a_drag_when_started_from_layers() {
+    use craft::ui::runtime::focus;
+
+    let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let doc = app.session.active().unwrap();
+    let layer = doc.active_layer.unwrap();
+    let name = doc.doc.layer(layer).unwrap().name.clone();
+    let idx = app.session.active_index().unwrap();
+    let canvas = crate::canvas::document_display::CanvasHost::primary(&app, idx).canvas_id();
+    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let row = crate::layers_panel_nodes::row(&h, &name).center();
+    crate::layers_panel_nodes::click(&mut h, row, egui::Modifiers::NONE);
+    assert!(focus::focused_rec(&h.ctx).is_some() && !focus::has(&h.ctx, canvas), "the Layers click left focus outside the canvas");
+
+    h.ctx.data_mut(|data| data.insert_temp(crate::canvas::document_display::free_transform_focus_trace_id(), true));
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::T, egui::Modifiers::COMMAND);
+    let before = quad_of(open(h.state()));
+    let pending_before_arrow = open(h.state()).canvas_focus_pending;
+    let focused_before_arrow = focus::focused_rec(&h.ctx).map(|record| record.stop.id);
+    let canvas_had_focus = focus::has(&h.ctx, canvas);
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::ArrowDown, egui::Modifiers::NONE);
+    let after = h.state().ui.transform.as_ref().map(quad_of);
+    let pending_after_arrow = h.state().ui.transform.as_ref().map(|transform| transform.canvas_focus_pending);
+    let focused_after_arrow = focus::focused_rec(&h.ctx).map(|record| record.stop.id);
+    let active_after_arrow = h.state().session.active().unwrap().active_layer;
+    if after.is_some() {
+        crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+    }
+    let cancelled = after.is_some() && h.state().ui.transform.is_none();
+    eprintln!(
+        "canvas={canvas:?}, focus={focused_before_arrow:?} -> {focused_after_arrow:?}, pending={pending_before_arrow} -> {pending_after_arrow:?}, quad={before:?} -> {after:?}, active={layer:?} -> {active_after_arrow:?}, Escape cancelled={cancelled}"
+    );
+
+    assert!(canvas_had_focus, "opening the transform gives the canvas the keyboard");
+    for ([x, y], [moved_x, moved_y]) in before.into_iter().zip(after.expect("the arrow leaves the transform open")) {
+        assert!((moved_x - x).abs() < 1e-6 && (moved_y - y - 1.0).abs() < 1e-6, "the arrow nudges the box one pixel down");
+    }
+    assert_eq!(active_after_arrow, Some(layer));
+    assert!(cancelled, "Escape still cancels from the canvas");
 }
 
 // ---- Commit and cancel ----
@@ -572,16 +732,16 @@ fn save_for_web_is_off_under_a_pending_transform() {
 fn share_is_refused_under_a_pending_transform() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let ctx = app.ctx().clone();
-    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused with no box");
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg", &json!({})).is_none(), "not refused with no box");
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
-    assert!(matches!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg"), Some(Err(_))), "refused under the box");
+    assert!(matches!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg", &json!({})), Some(Err(_))), "refused under the box");
     assert!(crate::menus::invoke(&mut app, &ctx, "file.export.shareJpg", json!({})).is_err(), "Share doesn't run");
     let path = std::env::temp_dir().join(format!("pc-share-{}.jpg", std::process::id())).to_string_lossy().into_owned();
     let r = app.run("file.export.share", json!({"path": path}));
     assert!(r.is_err() && !std::path::Path::new(&path).exists(), "nor does the engine command write");
     assert!(app.ui.transform.is_some(), "the box stays open");
     cancel(&mut app);
-    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused after the box closes");
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg", &json!({})).is_none(), "not refused after the box closes");
 }
 
 /// Layer › Copy CSS reads the committed document, so, as Save for Web (#6737), it is off while a
@@ -2282,11 +2442,11 @@ fn warp_mode_drags_a_cylinders_handles_and_commits_it_as_a_cylinder() {
     assert_eq!(&moved[4..], &before[4..], "the shape is unchanged");
     settle(&mut app);
     // Undo and Redo step through the drags inside the session.
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert_eq!(cylinder_of(&app), before, "undo takes back the move");
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert!((cylinder_of(&app)[6] - v0[6]).abs() < 1e-9, "undo takes back the wrap: {:?}", cylinder_of(&app));
-    let _ = intercept(&mut app, "edit.redo");
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
     assert!((cylinder_of(&app)[6] - wrapped[6]).abs() < 1e-9, "redo: {:?}", cylinder_of(&app));
     let v = cylinder_of(&app);
     let steps = app.session.active().unwrap().history.past_len();
@@ -2357,10 +2517,10 @@ fn leaving_warp_mode_restores_the_stored_warps_render() {
     enter_warp(&mut app, &ctx);
     settle(&mut app);
     assert_eq!((texels(&app), rect(&app)), ([24, 24], [8.0, 8.0, 32.0, 32.0]), "and back again, without a re-render");
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert!(open(&app).session.warp().is_none());
     assert_eq!((texels(&app), rect(&app)), (warped, box0), "undo into Free Transform");
-    let _ = intercept(&mut app, "edit.redo");
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
     assert_eq!((texels(&app), rect(&app)), ([24, 24], [8.0, 8.0, 32.0, 32.0]), "redo into Warp");
     leave_warp(&mut app);
     assert_eq!((texels(&app), rect(&app)), (warped, box0), "leaving after a redo");
@@ -2473,6 +2633,26 @@ fn ending_the_transform_brings_back_the_tools_options_bar() {
     }
 }
 
+#[test]
+fn save_copy_via_the_menu_writes_the_committed_transform() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moved.psd");
+    let square = photocraft_geom::Rect::new(8, 8, 24, 24);
+    let mut app = app_with_square(64, square);
+    app.background_jobs = false;
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    set_quad(&mut app, corners([16.0, 8.0, 32.0, 24.0]));
+    assert!(app.has_unsaved_work());
+    assert!(app.run("file.saveACopy", json!({"path":path})).is_err());
+    assert!(!path.exists());
+    crate::menus::invoke(&mut app, &ctx, "file.saveACopy", json!({"path":path})).unwrap();
+    assert!(app.ui.transform.is_none());
+    let bytes = std::fs::read(&path).unwrap();
+    let doc = photocraft_io::import(path.to_str().unwrap(), &bytes).unwrap().document;
+    assert!(doc.layers.iter().any(|layer| layer.surface().is_some_and(|s| s.content_bounds() == square.translate(8, 0))));
+}
+
 /// #15548: Free Transform on an unturned, unskewed box shows the horizontal skew as "0", not "-0". The field's value
 /// reads the unit it draws after the number.
 #[test]
@@ -2574,12 +2754,14 @@ fn a_placed_smart_object_can_transform_back_to_its_source_rectangle() {
     let before = active_smart(&app);
     let steps = app.session.active().unwrap().history.past_len();
     begin(&mut app, &ctx).unwrap();
+    assert!(super::unsaved_transform(&app).is_none(), "opening a placed box alone does not prompt for a save");
     let rect = open(&app).session.rect();
     let target = BoxState::from_rect(rect);
     box_events(&mut app, 1, &[target]);
     settle(&mut app);
     assert!(!open(&app).untouched());
     assert!(open(&app).session.is_untouched(), "the framework sees its source rectangle");
+    assert_eq!(super::unsaved_transform(&app), Some(app.session.active().unwrap().doc.id), "restoring source placement is an edit");
     commit(&mut app);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(app.ui.transform.is_none());
@@ -2615,15 +2797,15 @@ fn entering_warp_keeps_a_smart_object_box_edits_to_undo() {
         let (got, want) = (session_warp(&app).warp.map(at.x, at.y), map.apply(at));
         assert!((got.0 - want.x).abs() < 1e-6 && (got.1 - want.y).abs() < 1e-6, "the mesh follows the scaled box: {got:?} vs {want:?}");
     }
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     let t = open(&app);
     assert!(t.session.warp().is_none(), "Undo left Warp");
     assert_eq!((rect_of(t), quad_of(t)), (source, scaled), "the scaled box over the object");
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert_eq!(quad_of(open(&app)), opened, "the scale is taken back");
     assert!(open(&app).untouched());
-    let _ = intercept(&mut app, "edit.redo");
-    let _ = intercept(&mut app, "edit.redo");
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
     assert!(open(&app).session.warp().is_some(), "Redo reaches Warp again");
     leave_warp(&mut app);
     let t = open(&app);
@@ -2649,6 +2831,57 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
     assert!((pivot.x - average).abs() > 1.0, "the placement is in perspective, so the corners' average is elsewhere");
 }
 
+/// A paragraph's box frames the session, but the preview keeps the letters that draw outside it
+/// (descenders below the last line), and Warp reads the texels over the frame again.
+#[test]
+fn a_paragraphs_preview_keeps_letters_outside_its_text_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"text": "gjpqy", "size": 60, "x": 100, "y": 150, "box": [100, 100, 500, 60]})).unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let frame = rect_of(open(&app));
+    let pv = app.transform_preview.as_ref().unwrap();
+    let texture = pv.texture_rect.expect("the letters reach past the box");
+    let covers =
+        f64::from(texture.x0) <= frame[0] && f64::from(texture.y0) <= frame[1] && f64::from(texture.x1) >= frame[2] && f64::from(texture.y1) >= frame[3];
+    assert!(covers, "the texture covers the box and what hangs outside it: {texture:?} vs {frame:?}");
+    let t = open(&app);
+    let quad = super::draw::texture_quad(t, pv);
+    let (top, bottom) = (quad.iter().map(|p| p.y).fold(f64::MAX, f64::min), quad.iter().map(|p| p.y).fold(f64::MIN, f64::max));
+    assert!(top < frame[1] || bottom > frame[3], "the texture is drawn past the frame: {quad:?}");
+    enter_warp(&mut app, &ctx);
+    let pv = app.transform_preview.as_ref().unwrap();
+    assert!(pv.texture_rect.is_none(), "Warp stretches the texels over the frame, so they are read over it");
+    // The committed Warp Text bends the laid-out lines, not the box: the preview's mesh does too.
+    let bounds = open(&app).session.warp().expect("Warp mode").warp.bounds;
+    assert!(bounds != frame, "the warp is over the lines, not the box: {bounds:?} vs {frame:?}");
+    leave_warp(&mut app);
+    let pv = app.transform_preview.as_ref().unwrap();
+    assert_eq!(pv.texture_rect, Some(texture), "back in the box, the letters outside it are shown again");
+}
+
+/// An emptied paragraph keeps its text box but has nothing Free Transform can move: the Move
+/// tool shows no controls for it, as `begin` refuses it.
+#[test]
+fn an_emptied_paragraph_shows_no_transform_controls() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+    app.sync_views();
+    let id = app.run("type.create", json!({"text": "gjpqy", "size": 60, "x": 100, "y": 150, "box": [100, 100, 500, 60]})).unwrap()["layer"].as_u64().unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    assert!(crate::canvas::transform_controls_frame(&app).is_some(), "the paragraph shows its box");
+    app.run("type.edit", json!({"layer": id, "text": ""})).unwrap();
+    let ctx = app.ctx().clone();
+    assert!(begin(&mut app, &ctx).is_err(), "Free Transform refuses the emptied paragraph");
+    assert!(crate::canvas::transform_controls_frame(&app).is_none(), "so the Move tool shows no controls for it");
+}
+
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
+
+#[path = "../../free_transform_smart_filter_preview_tests.rs"]
+mod free_transform_smart_filter_preview_tests;
