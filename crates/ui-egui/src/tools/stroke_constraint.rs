@@ -217,9 +217,7 @@ pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, c
     }
     // These canvas overlays have no layout size of their own. Give them the canvas as their paint bounds.
     StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show_at(ui, canvas);
-    if line_preview_footprint(app, tool) {
-        let half = f64::from(app.session.tools.brush.size) / 2.0;
-        let cell = Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half);
+    if let Some(cell) = line_preview_footprint_cell(app, tool, pointer) {
         TipCell::new(cell, true).show_at(ui, canvas);
     }
 }
@@ -228,6 +226,22 @@ pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, c
 pub(crate) fn line_preview_footprint(app: &crate::PhotocraftApp, tool: Tool) -> bool {
     let swaps = crate::tools::brush_cursor::caps_lock_swaps_precise(app, tool);
     preview_shows_footprint(app.session.prefs().cursors.painting, app.caps_lock && swaps)
+}
+
+/// The footprint the Shift line preview draws at `pointer`, in document coordinates. Eraser Block
+/// uses the same zoom-sized, independently rounded square as its cursor and stroke; ordinary
+/// brush-shaped tools retain their stored brush-size square.
+fn line_preview_footprint_cell(app: &crate::PhotocraftApp, tool: Tool, pointer: Point) -> Option<Rect> {
+    if !line_preview_footprint(app, tool) {
+        return None;
+    }
+    let (size, block) = crate::tools::brush_cursor::aliased(app, tool).unwrap_or((app.session.tools.brush.size, false));
+    if block {
+        let [x0, y0, x1, y1] = photocraft_engine::paint::block_square(pointer.x, pointer.y, size);
+        return Some(Rect::new(x0, y0, x1, y1));
+    }
+    let half = f64::from(size) / 2.0;
+    Some(Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half))
 }
 
 /// Whether the line preview draws the brush footprint: only while the painting cursor shows no tip. Caps Lock swaps
@@ -263,6 +277,57 @@ mod tests {
         assert!(!preview_shows_footprint(PaintingCursor::Precise, true), "the cursor already shows the tip");
         assert!(preview_shows_footprint(PaintingCursor::Standard, true), "Standard + Caps Lock is the crosshair");
         assert!(!preview_shows_footprint(PaintingCursor::NormalTip, true));
+    }
+
+    #[test]
+    fn line_preview_block_cell_matches_eraser_at_each_cursor_preference_and_scale() {
+        use photocraft_engine::prefs::PaintingCursor;
+        let preferences = [
+            (PaintingCursor::Standard, "standard"),
+            (PaintingCursor::Precise, "precise"),
+            (PaintingCursor::NormalTip, "normalTip"),
+            (PaintingCursor::FullSizeTip, "fullSizeTip"),
+        ];
+        let mut app = app();
+        app.session.tools.brush.size = 40.0;
+        app.ui.tool = Tool::Eraser;
+        app.ui.tool_options.eraser_mode = "block".into();
+        let pointer = Point::new(20.375, 30.625);
+
+        for (zoom, ppp) in [(0.5, 1.0), (1.0, 1.0), (2.0, 1.0), (2.0, 2.0)] {
+            app.ui.views[0].zoom = zoom;
+            app.ppp = ppp;
+            let (size, block) = crate::tools::brush_cursor::aliased(&app, Tool::Eraser).unwrap();
+            assert!(block);
+            let expected = photocraft_engine::paint::block_square(pointer.x, pointer.y, size);
+            assert!((f64::from(size) * f64::from(zoom) - 16.0 * f64::from(ppp)).abs() < 1e-5, "Block remains 16 device pixels at zoom {zoom} and scale {ppp}");
+
+            for (preference, value) in preferences {
+                for caps_lock in [false, true] {
+                    app.run("prefs.set", json!({"path": "cursors.painting", "value": value})).unwrap();
+                    app.caps_lock = caps_lock;
+                    let actual = line_preview_footprint_cell(&app, Tool::Eraser, pointer);
+                    let shown = line_preview_footprint(&app, Tool::Eraser);
+                    let expected_visible = matches!(preference, PaintingCursor::Standard | PaintingCursor::Precise);
+                    assert_eq!(shown, expected_visible, "Block visibility: {preference:?}, Caps Lock {caps_lock}");
+                    assert_eq!(actual.is_some(), expected_visible, "Block footprint presence: {preference:?}, Caps Lock {caps_lock}");
+                    if let Some(cell) = actual {
+                        assert_eq!([cell.x0, cell.y0, cell.x1, cell.y1], expected, "Block cell follows the cursor's actual erase square");
+                    }
+                }
+            }
+
+            // Size-based controls stay on their stored brush diameter.
+            app.run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
+            app.ui.tool = Tool::Brush;
+            let brush = line_preview_footprint_cell(&app, Tool::Brush, pointer).unwrap();
+            assert_eq!([brush.x0, brush.y0, brush.x1, brush.y1], [pointer.x - 20.0, pointer.y - 20.0, pointer.x + 20.0, pointer.y + 20.0]);
+            app.ui.tool = Tool::Eraser;
+            app.ui.tool_options.eraser_mode = "brush".into();
+            let eraser = line_preview_footprint_cell(&app, Tool::Eraser, pointer).unwrap();
+            assert_eq!([eraser.x0, eraser.y0, eraser.x1, eraser.y1], [pointer.x - 20.0, pointer.y - 20.0, pointer.x + 20.0, pointer.y + 20.0]);
+            app.ui.tool_options.eraser_mode = "block".into();
+        }
     }
 
     #[test]
