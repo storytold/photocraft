@@ -81,6 +81,20 @@ fn click_at(h: &mut Harness<Box<PhotocraftApp>>, pos: Pos2) {
     h.run_steps(3);
 }
 
+fn drag_at(h: &mut Harness<Box<PhotocraftApp>>, from: Pos2, to: Pos2, modifiers: Modifiers, during: impl FnOnce(&Harness<Box<PhotocraftApp>>)) {
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(from + (to - from) * 0.5));
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(1);
+    during(h);
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    h.run_steps(3);
+}
+
 fn location_value(h: &Harness<Box<PhotocraftApp>>) -> String {
     h.get_all_by_role(Role::SpinButton)
         .find(|n| n.accesskit_node().label().as_deref() == Some("Location"))
@@ -235,6 +249,40 @@ fn deleting_a_selected_properties_stop_clears_both_surfaces_and_undo_stays_clear
     assert_eq!(selected(h.state(), layer), None, "Properties undo does not revive an old index");
     assert!(!has_location(&h), "Properties remains unselected after undo");
     assert!(!has_delete_stop(&h), "undo leaves the restored stop unselected");
+}
+
+#[test]
+fn alt_dragging_a_properties_stop_keeps_the_preview_copy_selected() {
+    let app = make_fill_app();
+    let layer = fill_layer(&app);
+    let mut h = props(app);
+    let from = marker(&h, "Color stop 1 of 2").center();
+    let to = from + vec2(80.0, 0.0);
+
+    drag_at(&mut h, from, to, Modifiers::ALT, |h| {
+        assert_eq!(selected(h.state(), layer), Some(StopRef::Color(1)), "Alt-drag selects its new preview stop");
+        let preview = h.state().gradient.panel.as_ref().expect("Properties stores the in-flight gradient preview");
+        assert_eq!(preview.1["stops"].as_array().map(Vec::len), Some(3), "the preview contains the copied stop");
+        assert!(has_location(h), "Properties keeps showing fields for the selected preview stop");
+    });
+}
+
+#[test]
+fn tearing_off_a_properties_stop_clears_the_preview_selection() {
+    let mut app = make_fill_app();
+    let layer = fill_layer(&app);
+    click(&mut app, [20.0 + 160.0 / 3.0, 60.0], Modifiers::NONE);
+    assert_eq!(current_stops(&app, layer).color.len(), 3, "the fixture has a removable middle stop");
+    let mut h = props(app);
+    let from = marker(&h, "Color stop 2 of 3").center();
+    let to = from + vec2(0.0, 120.0);
+
+    drag_at(&mut h, from, to, Modifiers::NONE, |h| {
+        let preview = h.state().gradient.panel.as_ref().expect("Properties stores the in-flight gradient preview");
+        assert_eq!(preview.1["stops"].as_array().map(Vec::len), Some(2), "tear-off removes the stop in the preview");
+        assert_eq!(selected(h.state(), layer), None, "the removed preview stop no longer selects the stop at its old index");
+        assert!(!has_location(h), "Properties shows no fields for the removed stop");
+    });
 }
 
 /// While a drag in Properties previews a fill with other stops, the canvas reads the shared selection against that

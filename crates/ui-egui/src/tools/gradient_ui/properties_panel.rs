@@ -132,13 +132,25 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
             });
         },
     );
-    let removed = events.iter().any(|event| match event {
-        EditEvent::Set { before, after, .. } | EditEvent::Commit { before, after, .. } => {
-            before.same().is_some_and(|before| removed_stop(&before.stops, &after.stops))
+    // Update carries a proposed preview; advance from the value this panel displayed so each drag frame compares its
+    // incoming preview to the one the user just saw. Set and Commit carry their own gesture baseline below.
+    let mut previous = value.stops.clone();
+    let mut removed = false;
+    for event in &events {
+        match event {
+            EditEvent::Set { before, after, .. } | EditEvent::Commit { before, after, .. } => {
+                if let Some(before) = before.same() {
+                    removed |= removed_stop(&before.stops, &after.stops);
+                }
+                previous = after.stops.clone();
+            }
+            EditEvent::Update { value, .. } => {
+                removed |= removed_stop(&previous, &value.stops);
+                previous = value.stops.clone();
+            }
+            _ => {}
         }
-        EditEvent::Update { value, .. } => removed_stop(&value.stops, &committed.stops),
-        _ => false,
-    });
+    }
     if removed {
         selection = None;
     }
