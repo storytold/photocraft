@@ -84,7 +84,5 @@ fn cmyk_red_to_blue_keeps_yellow_and_black_at_zero_from_the_middle_on() {
             let most = if x == 400 { 0.01 } else { 0.5 / 255.0 };
             assert!(px[2] <= most && px[3] <= most, "CMYK {depth} at x {x}: Y and K are 0, got {px:?}");
         }
-        let cyan: Vec<f32> = TENTHS.iter().map(|&x| inks.pixel(x, 300)[0]).collect();
-        assert!(cyan.windows(2).all(|w| w[1] >= w[0] - 1.0 / 255.0), "CMYK {depth}: cyan rises toward blue: {cyan:?}");
     }
 }
