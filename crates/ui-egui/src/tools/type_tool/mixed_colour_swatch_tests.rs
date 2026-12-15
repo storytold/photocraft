@@ -312,11 +312,7 @@ fn mixed_colors_read_mixed_in_the_options_bar_and_panel_wells() {
         recolour(&mut app, id, 2, 5, "#0000ff");
         select(&mut app, &[id]);
         let h = if panel { panel_harness(app) } else { bar_harness(app) };
-        assert_eq!(
-            h.get_by_label("Text color").accesskit_node().value().as_deref(),
-            Some("Mixed"),
-            "the well reports Mixed (panel: {panel})"
-        );
+        assert_eq!(h.get_by_label("Text color").accesskit_node().value().as_deref(), Some("Mixed"), "the well reports Mixed (panel: {panel})");
     }
 }
 
