@@ -104,6 +104,11 @@ fn typed_fallback_harness() -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
     app.sync_views();
     let ctx = app.ctx().clone();
     crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    // `edit_active` begins at the start of this existing layer; append after `x` so this
+    // fixture exercises fallback insertion without replacing its seed character.
+    let edit = app.ui.text_edit.as_mut().unwrap();
+    edit.caret = 1;
+    edit.anchor = 1;
     let mut h = harness(app);
     h.event(egui::Event::Text("\u{250}".into()));
     h.run_steps(2);
