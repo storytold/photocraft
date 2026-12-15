@@ -154,6 +154,29 @@ impl Default for CanvasTools {
     }
 }
 
+/// The live overview belongs only to the document whose mouse gesture started it.
+pub(crate) fn birds_eye_view(app: &PhotocraftApp, idx: usize) -> Option<craft::ui::canvas::BirdsEyeView> {
+    let id = app.session.documents().get(idx)?.doc.id.0;
+    let (started, _) = app.canvas_tools.gesture_on?;
+    (started == id).then(|| app.canvas_tools.hand.birds_eye_view()).flatten()
+}
+
+/// A floating status readout uses raw canvas zoom, and only the canvas that owns the gesture
+/// may replace its shown Fit value with the captured zoom.
+pub(crate) fn floating_status_zoom(app: &PhotocraftApp, host: CanvasHost, shown_zoom: f64) -> f64 {
+    let Some(st) = app.session.documents().get(host.idx) else { return shown_zoom };
+    if app.canvas_tools.gesture_on != Some((st.doc.id.0, host)) {
+        return shown_zoom;
+    }
+    app.canvas_tools.hand.birds_eye_view().map_or(shown_zoom, |overview| overview.original().zoom)
+}
+
+/// The captured zoom remains in the title and status while the actual canvas is temporarily fitted.
+pub(crate) fn display_zoom(app: &PhotocraftApp, idx: usize) -> Option<f32> {
+    let overview = birds_eye_view(app, idx)?;
+    Some((overview.original().zoom * f64::from(app.canvas_ppp())) as f32)
+}
+
 /// The tool families: each has one module that builds its tool and drains what the host reported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Family {
