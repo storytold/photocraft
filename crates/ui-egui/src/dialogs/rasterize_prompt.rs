@@ -15,6 +15,8 @@
 //! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion.
 
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
+use std::sync::Mutex;
+
 use serde_json::{Value, json};
 
 use super::alerts;
@@ -31,7 +33,8 @@ pub enum Kind {
 }
 
 /// What the prompt asked about: rasterize `layer` (a `kind` layer); with `filter`, then run that
-/// filter and its params on it; with `patch`, then run `paint.patch` with those params (#12121).
+/// filter and its params on it; with `patch`, then run `paint.patch` with those params (#12121); with
+/// `cam`, then drop the selection as the Content-Aware Move drag had worked out (#12187).
 // Whether Convert is offered is fixed when the prompt opens (the button exists or not), so the tag does not carry it.
 pub(crate) struct Rasterize {
     kind: Kind,
@@ -42,6 +45,9 @@ pub(crate) struct Rasterize {
     layer: u64,
     filter: Option<(String, Value)>,
     patch: Option<Value>,
+    /// With a Content-Aware Move drop, then run `paint.contentAwareMove` for it (#12187). Behind a lock
+    /// because a second drop while the prompt is open replaces it and an open prompt's tag is read-only.
+    cam: Option<Mutex<CamDrop>>,
 }
 
 impl Kind {
@@ -146,8 +152,50 @@ pub fn open_patch(app: &mut PhotocraftApp, kind: Kind, layer: photocraft_doc::La
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(Rasterize { kind, doc: active_doc(app), layer: layer.0, filter: None, patch: Some(params) });
+        .tag(Rasterize { kind, doc: active_doc(app), layer: layer.0, filter: None, patch: Some(params), cam: None });
     alerts::open_prompt(app, prompt).unwrap_or_else(|open| open)
+}
+
+/// The Content-Aware Move drop a prompt waits on: the offset the drag worked out, and the selection it
+/// was made on, which must still be the selection when OK comes (#12187).
+struct CamDrop {
+    offset: [i32; 2],
+    selection: String,
+}
+
+/// A Content-Aware Move drag released with non-zero `offset`: when Sample All Layers is off and
+/// the active type layer must be rasterized first, open the prompt and return true (#12187). A
+/// second drop while that prompt is open replaces its offset and selection.
+pub fn intercept_content_aware_move(app: &mut PhotocraftApp, offset: [i32; 2]) -> bool {
+    if app.ui.tool_options.sample_all.content_aware_move {
+        return false;
+    }
+    let Some((kind @ Kind::Type, layer)) = needed(app) else { return false };
+    let Some(selection) = app.session.active().and_then(super::equalize_ui::selection_fingerprint) else { return false };
+    let drop = CamDrop { offset, selection };
+    if let Some(open) = alerts::prompt_tag::<Rasterize>(app) {
+        let Some(pending) = &open.cam else { return false };
+        // The tag of an open prompt is read-only, so the pending drop is swapped in place.
+        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = drop;
+        return true;
+    }
+    open_cam(app, kind, active_doc(app), layer, drop, None).is_some()
+}
+
+/// Opens the Content-Aware Move prompt for `layer`; OK rasterizes it and then drops the selection by
+/// `drop.offset`. `error` is why an earlier answer was refused, shown above the question. `None` when
+/// another prompt is open.
+fn open_cam(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: photocraft_doc::LayerId, drop: CamDrop, error: Option<&str>) -> Option<DialogId> {
+    let message = match error {
+        Some(error) => format!("{}\n\n{}", tl!(error), tl!(kind.message())),
+        None => tl!(kind.message()).to_owned(),
+    };
+    let prompt = StandardPrompt::custom(message)
+        .title(tl!("PhotoCraft").to_owned())
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(Rasterize { kind, doc, layer: layer.0, filter: None, patch: None, cam: Some(Mutex::new(drop)) });
+    alerts::open_prompt(app, prompt).ok()
 }
 
 /// Opens the prompt for `layer`; OK rasterizes it, and the id of the prompt already open comes back
@@ -158,7 +206,7 @@ pub fn open(app: &mut PhotocraftApp, kind: Kind, layer: photocraft_doc::LayerId,
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(Rasterize { kind, doc: active_doc(app), layer: layer.0, filter: None, patch: None });
+        .tag(Rasterize { kind, doc: active_doc(app), layer: layer.0, filter: None, patch: None, cam: None });
     alerts::open_prompt(app, prompt).unwrap_or_else(|open| open)
 }
 
@@ -185,8 +233,10 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     // The engine's reason for a type layer: "filters need a pixel layer (active layer is a Type
     // layer)" from filters::has_filterable_layer, which also takes Smart Objects, or a filter's own
     // wording ("Vanishing Point needs a pixel layer (…)", "active layer is a Type layer, not a pixel
-    // layer"). Any other reason (a job running) keeps the item grey.
-    let reason = app.session.disabled_reason(id)?;
+    // layer"). Any other reason (a job running) keeps the item grey. The target the menu sends
+    // counts: with the layer's mask targeted in the Layers panel the filter edits the mask, and
+    // rasterizing the text would be for nothing (#10469).
+    let reason = app.session.disabled_reason_with(id, &app.with_mask_target(id, Value::Null))?;
     (reason.contains("active layer is a Type layer") && reason.contains("pixel layer")).then(|| (layer, reason.starts_with("filters need a pixel layer")))
 }
 
@@ -205,6 +255,7 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         layer: layer.0,
         filter: Some((id.to_owned(), params.clone())),
         patch: None,
+        cam: None,
     });
     let dialog = alerts::open_prompt(app, prompt).unwrap_or_else(|open| open);
     Some(Ok(json!({"dialog": dialog.value()})))
@@ -216,9 +267,12 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
 /// rasterized (#12121). Every answer that writes first refuses when the active document is not the
 /// one the question was opened for ([`stale_document`]). `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(Rasterize { kind, doc, layer, filter, patch }) = answer.take_tag::<Rasterize>() else { return false };
+    let Some(Rasterize { kind, doc, layer, filter, patch, cam }) = answer.take_tag::<Rasterize>() else { return false };
     let result = match (answer.choice, filter, patch) {
-        (PromptChoice::Proceed, None, None) => rasterize(app, kind, doc, layer),
+        (PromptChoice::Proceed, None, None) => match cam {
+            Some(drop) => rasterize_then_move(app, kind, doc, layer, drop.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)),
+            None => rasterize(app, kind, doc, layer),
+        },
         // The Patch drag had already ended when this prompt opened, so its params re-run here.
         (PromptChoice::Proceed, None, Some(params)) => rasterize_then_patch(app, kind, doc, layer, params),
         (PromptChoice::Proceed | PromptChoice::Alternate, Some((filter, params)), None) => {
@@ -237,9 +291,10 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
     }
     let revision = app.session.active().map(|st| st.revision);
     let r = app.run(kind.command(), json!({ "layer": layer }))?;
-    // A painting tool's type prompt names its step as the reference does (#12888); Layer ›
-    // Rasterize › Type keeps "Rasterize Type". Only a step this run added is renamed.
-    if kind == Kind::Type
+    // A painting tool's prompt names its step as the reference does (#12888, #17562): "Rasterize
+    // Layer" for type, smart object and fill layers. The shape prompt is not measured and keeps
+    // today's name; Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
+    if kind != Kind::Shape
         && let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision)
     {
         st.history.set_current_label("Rasterize Layer");
@@ -250,8 +305,20 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
 }
 
 /// OK on the Patch tool's prompt: rasterize the layer, then apply the patch the drag had worked out.
-/// A patch that fails afterwards leaves the layer rasterized and reports the error in the status bar.
+/// A patch the engine refuses for the layer's pixels is decided before the rasterize and shown as the Patch alert; any
+/// other failure afterwards leaves the layer rasterized and reports the error in the status bar.
 fn rasterize_then_patch(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64, params: Value) -> Result<Value, String> {
+    // A patch the engine refuses (an empty area, say) must not cost the user the text: the refusal comes first, as the
+    // alert the Patch tool shows, and the Type layer stays as it was. Only while the question still stands for the active
+    // layer; any other case goes the way below.
+    if active_doc(app) == doc
+        && app.session.active().and_then(|st| st.active_layer).map(|id| id.0) == Some(layer)
+        && let Err(e) = photocraft_engine::retouch_cmds::patch_check(&app.session, &params)
+        && let Some(alert) = crate::tools::retouch_ui::patch_refusal(&e.to_string())
+    {
+        let _ = alerts::alert(app, alert);
+        return Ok(json!({ "refused": alert }));
+    }
     // `rasterize` answers for the document the question was opened for, so a patch can never follow
     // it into another document whose layers happen to carry the same ids (#12121).
     let rasterized = rasterize(app, kind, doc, layer)?;
@@ -263,6 +330,42 @@ fn rasterize_then_patch(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u6
     }
     let patch = app.run("paint.patch", params)?;
     Ok(json!({ "rasterized": rasterized, "patched": patch }))
+}
+
+/// OK on the Content-Aware Move prompt: rasterize the layer, then drop the selection by the offset the
+/// drag worked out (#12187). Whatever changed since the drop (the document, the active layer, the
+/// selection) refuses the answer before anything is rasterized and asks the question again with the
+/// reason. A move that fails afterwards, with Transform On Drop off, is undone with the rasterizing so
+/// the type layer stays as it was.
+fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64, drop: CamDrop) -> Result<Value, String> {
+    if let Some(why) = stale_document(app, doc) {
+        return Err(why);
+    }
+    let layer_id = photocraft_doc::LayerId(layer);
+    let changed = if app.session.active().and_then(|st| st.active_layer) != Some(layer_id) {
+        Some("the active layer changed")
+    } else if app.session.active().and_then(super::equalize_ui::selection_fingerprint).as_deref() != Some(drop.selection.as_str()) {
+        Some("the selection changed")
+    } else {
+        None
+    };
+    if let Some(why) = changed {
+        open_cam(app, kind, doc, layer_id, drop, Some(why));
+        return Err(why.to_owned());
+    }
+    let rasterized = app.run(kind.command(), json!({ "layer": layer }))?;
+    app.ui.tool = Tool::ContentAwareMove;
+    let before = app.session.active().map(|st| st.history.past_len());
+    crate::retouch_ui::apply_content_aware_move(app, drop.offset);
+    let painted = app.session.active().map(|st| st.history.past_len()) != before;
+    if !app.ui.tool_options.cam_transform_on_drop && !painted && app.ui.status_error {
+        let err = app.ui.status.clone();
+        app.session.undo();
+        app.ui.status = err.clone();
+        app.ui.status_error = true;
+        return Err(err);
+    }
+    Ok(json!({ "rasterized": rasterized, "painted": painted }))
 }
 
 /// The filter prompt's answer: convert (`smart`) or rasterize the layer, then run the filter.
@@ -278,6 +381,10 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../cam_rasterize_prompt_tests.rs"]
+mod cam_rasterize_prompt_tests;
 
 #[cfg(test)]
 #[path = "../rasterize_prompt_text_tests.rs"]
