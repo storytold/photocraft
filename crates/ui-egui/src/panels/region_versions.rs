@@ -210,11 +210,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let fonts = crate::type_tool::families_key();
             // Remove strokes (#12545) and a Type Mask's editing lifetime disable the panel without a command.
             let shut = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
-            // An untouched shape transform opens/closes without a document edit; its header controls still change (#17889).
-            let shape_transform = super::layers::shape_transform_open(app);
+            // A transform box opens, changes and closes without a document edit; what it holds in the header still
+            // changes (#17889, #20038).
+            let transform_hold = super::layers::transform_hold(app);
             version(
                 app,
-                (app.canvas_hover_layer, fonts, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor, shut, shape_transform),
+                (app.canvas_hover_layer, fonts, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor, shut, transform_hold),
             )
         }
         "info" => {

@@ -304,6 +304,9 @@ pub enum ContentM {
         antialias: text::AntiAlias,
         #[serde(default)]
         warp: Option<text::TextWarp>,
+        /// Dynamic Text layout from a PSD; written only when set, so older files and builds agree.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dynamic: Option<text::DynamicText>,
     },
     Shape {
         fill: Option<Fill>,

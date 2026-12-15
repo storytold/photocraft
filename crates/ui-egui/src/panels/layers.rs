@@ -85,7 +85,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
-    let header_enabled = !shape_transform_open(app);
+    let hold = transform_hold(app);
     // Hover layer bounds › Panel Color tints the hovered row, from the row and from the canvas rollover (#18994).
     let tint = craft::ui::style::DataColor::new(crate::move_hover::hover_panel_tint(app));
     let mut panel = LayersPanel::new(tree)
@@ -96,9 +96,10 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .no_matches_message(tl!("No layers match the filter."))
         .document(st.doc.id)
         .hover_tint(tint)
-        .blend_controls_enabled(header_enabled)
-        .filter_controls_enabled(header_enabled)
-        .lock_buttons_enabled(header_enabled);
+        .blend_controls_enabled(!hold.blend)
+        .fill_enabled(!hold.fill)
+        .filter_controls_enabled(!hold.filter)
+        .lock_buttons_enabled(!hold.locks);
     if let Some(tint) = quick_mask_row_tint(st) {
         panel = panel.selected_tint(tint);
     }
@@ -167,20 +168,44 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     super::layers_events::apply_layers_events(app, &ctx, out.events);
 }
 
-/// A layer Free Transform on a live shape holds only the header controls (#17889), from the moment the box opens.
-/// The preview identifies its document: another active document must not inherit the disabled header.
+/// What a layer Free Transform holds in the Layers panel's header; the rows and the footer stay live.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct TransformHold {
+    /// Blend mode, Opacity and Fill (and with them the whole header's look of a held live shape).
+    pub blend: bool,
+    /// Fill alone.
+    pub fill: bool,
+    /// The filter bar: the Kind filter and its on/off switch.
+    pub filter: bool,
+    /// The Lock caption and its buttons.
+    pub locks: bool,
+}
+
+/// What the open layer Free Transform holds in the header. A live shape's box holds the whole header from the moment
+/// it opens (#17889). Once the box has been changed, a pixel, type or linked smart object layer's box holds the filter
+/// bar and the lock row, and a linked smart object's its Fill as well; blend mode and Opacity stay editable (#20038).
+/// An unchanged box holds nothing there, and the other kinds (embedded smart objects among them) keep the header.
+/// The preview identifies its document: another active document must not inherit the held header.
 /// Selection outlines, masks/channels and path transforms keep their existing panel behavior.
-pub(super) fn shape_transform_open(app: &PhotocraftApp) -> bool {
-    let (Some(transform), Some(preview), Some(st)) = (&app.ui.transform, &app.transform_preview, app.session.active()) else { return false };
-    preview.session == transform.id
-        && preview.doc.id == st.doc.id
-        && !transform.selection
-        && transform.target.is_none()
-        && transform.path.is_none()
-        && st
-            .doc
-            .layer(photocraft_doc::LayerId(transform.layer))
-            .is_some_and(|layer| matches!(&layer.content, photocraft_doc::LayerContent::Shape(shape) if shape.live.is_some()))
+pub(super) fn transform_hold(app: &PhotocraftApp) -> TransformHold {
+    use photocraft_doc::{LayerContent, SmartSource};
+    let (Some(transform), Some(preview), Some(st)) = (&app.ui.transform, &app.transform_preview, app.session.active()) else {
+        return TransformHold::default();
+    };
+    let layer_box =
+        preview.session == transform.id && preview.doc.id == st.doc.id && !transform.selection && transform.target.is_none() && transform.path.is_none();
+    let Some(layer) = st.doc.layer(photocraft_doc::LayerId(transform.layer)).filter(|_| layer_box) else {
+        return TransformHold::default();
+    };
+    // Content-Aware Scale's box is not Free Transform's: it keeps the header as before.
+    let changed = || transform.content_aware.is_none() && !transform.untouched();
+    let row = TransformHold { filter: true, locks: true, ..TransformHold::default() };
+    match &layer.content {
+        LayerContent::Shape(shape) if shape.live.is_some() => TransformHold { blend: true, fill: true, filter: true, locks: true },
+        LayerContent::Raster(_) | LayerContent::Text(_) if changed() => row,
+        LayerContent::Smart(smart) if matches!(smart.source, SmartSource::Linked { .. }) && changed() => TransformHold { fill: true, ..row },
+        _ => TransformHold::default(),
+    }
 }
 
 /// Arrow keys held after a press on the Layers panel, until a pass of the panel has taken the press.
@@ -372,6 +397,10 @@ mod chain_icon_tests;
 #[cfg(test)]
 #[path = "layers_shape_transform_greyed_tests.rs"]
 mod shape_transform_greyed_tests;
+
+#[cfg(test)]
+#[path = "layers_transform_greyed_after_change_tests.rs"]
+mod transform_greyed_after_change_tests;
 
 #[cfg(test)]
 #[path = "layers_long_name_row_tests.rs"]
