@@ -85,13 +85,13 @@ fn a_search_lists_family_style_rows_and_a_pick_applies_exactly_that_style() {
         // Any part of the name, any case, and every word in the same face.
         field(&h).type_text("mIBo TE");
         h.run();
-        assert!(h.query_by_label("Inter SemiBold").is_some(), "the style row is named \"Family Style\"");
-        assert!(h.query_by_label("Inter Regular").is_none(), "every word must match the same face");
+        assert!(h.query_by_role_and_label(Role::ListBoxOption, "Inter SemiBold").is_some(), "the style row is named \"Family Style\"");
+        assert!(h.query_by_role_and_label(Role::ListBoxOption, "Inter Regular").is_none(), "every word must match the same face");
         assert!(h.query_by_label("Expand Inter").is_none(), "a search result has no chevron");
         if enter {
             h.key_press(egui::Key::Enter);
         } else {
-            h.get_by_label("Inter SemiBold").click();
+            h.get_by_role_and_label(Role::ListBoxOption, "Inter SemiBold").click();
         }
         h.run();
         h.run_steps(4);

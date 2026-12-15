@@ -34,10 +34,12 @@ fn open(h: &mut H) {
     h.run();
 }
 
-/// The rows of the open popup, top to bottom: family rows, and the style rows a search lists.
+/// The rows of the open popup that name a bundled family, top to bottom: family rows, and the style rows a search
+/// lists. The class column beside the list is left out.
 fn rows(h: &H) -> Vec<String> {
     let nodes = h.query_all_by_role(Role::TreeItem).chain(h.query_all_by_role(Role::ListBoxOption));
     let mut rows: Vec<(f32, String)> = nodes.filter_map(|n| n.accesskit_node().label().map(|l| (n.rect().top(), l.to_string()))).collect();
+    rows.retain(|(_, l)| l.starts_with("Inter") || l.starts_with("JetBrains Mono"));
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     rows.into_iter().map(|(_, l)| l).collect()
 }
