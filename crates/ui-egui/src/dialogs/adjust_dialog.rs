@@ -296,6 +296,12 @@ pub fn has_dialog(command: &str) -> bool {
     command.strip_prefix(PREFIX).is_some_and(adjust_editors::has_editor)
 }
 
+/// If the top open dialog is an adjustment dialog, returns `(DialogId, command_id)`.
+pub(crate) fn top_open(app: &PhotocraftApp) -> Option<(DialogId, &str)> {
+    let open = open_value(app)?;
+    (app.top_dialog() == Some(open.id)).then_some((open.id, open.command.as_str()))
+}
+
 /// The Levels/Curves dialog's target from panel state or explicit parameters, including filter masks.
 /// Re-editing a captured Smart Filter always exposes its document-colour controls.
 fn target_context(app: &PhotocraftApp, smart: Option<&(usize, Value)>, params: &Value) -> photocraft_engine::Result<ToneTarget> {

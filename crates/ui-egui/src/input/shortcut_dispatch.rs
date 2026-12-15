@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use rustc_hash::FxHashMap;
 
 use craft::color_ui::ui::SwatchesCommand;
-use craft::keymap::{Binding, Chord, CommandDef, CommandKind, Overrides, Scope};
+use craft::keymap::{Binding, Chord, CommandDef, CommandKind, ModalRule, Overrides, Scope};
 use craft::layers::ui::panel::LayersPanelCommands;
 use craft::ui::canvas::{MomentaryCommands, PickStep, ViewCommands, tool_pick};
 use craft::ui::docking::WorkspaceCommands;
@@ -355,7 +355,10 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     // Photoshop: ⌥ added to an adjustment's own key opens it at its last settings (⌥⌘L, ⌥⌘M, #8900); Layer › New › Layer's
     // key with ⌥ makes the layer at once (#4794).
     for def in &mut rows {
-        if crate::adjust_dialog::has_dialog(&def.command.id) || def.command.id == crate::new_layer_ui::COMMAND {
+        if crate::adjust_dialog::has_dialog(&def.command.id) {
+            def.has_alt_variant = true;
+            def.modal = ModalRule::InDialogs;
+        } else if def.command.id == crate::new_layer_ui::COMMAND {
             def.has_alt_variant = true;
         }
     }
@@ -850,6 +853,17 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             continue;
         }
         let id = f.command.id.as_str();
+        if f.phase == FirePhase::Press
+            && app.session.prefs().general.toggle_adjustment_dialogs_with_shortcut
+            && !ctx.any_popup_open()
+            && let Some((dialog_id, cmd)) = crate::adjust_dialog::top_open(app)
+            && id == cmd
+        {
+            // Opt-in (#3331): repeating the adjustment shortcut cancels the dialog without
+            // committing its temporary preview (same semantics as Cancel / Escape).
+            let _ = crate::dialogs::cancel(app, ctx, dialog_id);
+            continue;
+        }
         if id == crate::tool_shortcuts::PREVIEW_MODE {
             crate::tool_shortcuts::preview_mode_key(app, f.phase);
             continue;
