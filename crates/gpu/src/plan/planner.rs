@@ -228,6 +228,35 @@ pub const INIT_OUTLINE: i32 = 7;
 /// `MapRef::item` of the layer's effect shape (`compose::layer_shape`) instead of an effect map.
 pub const SHAPE_MAP: usize = usize::MAX;
 
+/// Patterns drawn below 1 / `MAX_TAPS` sample a box-blurred copy of their tile on the CPU
+/// (`compose::pattern::needs_prefilter`, #11304), which the GPU's pattern texture does not hold:
+/// such a layer is composited on the CPU.
+fn check_minified_pattern(scale: f32) -> Result<(), Unsupported> {
+    if photocraft_compose::pattern::needs_prefilter(scale) {
+        return Err(Unsupported(format!("pattern drawn at {:.1} % (composited on the CPU)", f64::from(scale) * 100.0)));
+    }
+    Ok(())
+}
+
+/// `check_minified_pattern` for every pattern an effect paints: overlays, pattern strokes and
+/// glows, and bevel textures.
+fn check_effect_patterns(items: &[&Effect]) -> Result<(), Unsupported> {
+    for effect in items {
+        let scale = match effect {
+            Effect::PatternOverlay { scale, .. } => Some(*scale),
+            Effect::Stroke(photocraft_doc::StrokeFx { paint: FxPaint::Pattern { scale, .. }, .. })
+            | Effect::OuterGlow(Glow { paint: FxPaint::Pattern { scale, .. }, .. })
+            | Effect::InnerGlow(Glow { paint: FxPaint::Pattern { scale, .. }, .. }) => Some(*scale),
+            Effect::BevelEmboss(bevel) => bevel.texture.as_ref().map(|t| t.scale),
+            _ => None,
+        };
+        if let Some(scale) = scale {
+            check_minified_pattern(scale)?;
+        }
+    }
+    Ok(())
+}
+
 fn check_effect_gradients(items: &[&Effect]) -> Result<(), Unsupported> {
     for effect in items {
         let gradient = match effect {
@@ -1055,6 +1084,7 @@ impl<'a> Planner<'a> {
                 // when missing), then the layer's masks.
                 let empty = self.clear();
                 let Some(pat) = photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) else { return Ok(empty) };
+                check_minified_pattern(*scale)?;
                 let frame = self.fill_frame(layer);
                 let anchor = if frame.is_empty() { (0.0, 0.0) } else { (f64::from(frame.x0), f64::from(frame.y0)) };
                 let paint = Paint::Pattern(pat, placement(anchor, *link, *phase, *scale, *angle));
@@ -1282,6 +1312,7 @@ impl<'a> Planner<'a> {
     fn effects(&mut self, layer: &'a Layer, clipped: &[&'a Layer], backdrop: Slot, atop: bool) -> Result<Slot, Unsupported> {
         let items: Vec<&'a Effect> = layer.effects.items.iter().filter(|e| e.enabled()).collect();
         check_effect_gradients(&items)?;
+        check_effect_patterns(&items)?;
         let canvas = self.cx.canvas;
         let region = bounds::effect_region(layer, canvas);
         let sb = photocraft_compose::paint_bounds(layer).unwrap_or_else(|| bounds::layer_bounds(layer, canvas));
