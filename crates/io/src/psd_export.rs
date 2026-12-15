@@ -619,24 +619,44 @@ impl Ex<'_> {
                 None => raw.push((*keys[0], d.to_vec())),
             }
         };
-        let fill_rule = |raw: &mut Vec<([u8; 4], Vec<u8>)>, regenerated: &mut Vec<([u8; 4], Vec<u8>)>, f: &photocraft_doc::Fill| {
-            let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && blocks::parse_fill(k, d).as_ref() == Some(f));
+        // `shift`: how far the file's pattern phase lies from the layer's
+        // ([`blocks::pattern_phase_shift`], #19990). The kept block is compared as the importer
+        // reads it, with the shift taken off, so an unedited fractional phase keeps its block and
+        // the descriptor entries the writer does not know.
+        let fill_rule = |raw: &mut Vec<([u8; 4], Vec<u8>)>, regenerated: &mut Vec<([u8; 4], Vec<u8>)>, f: &photocraft_doc::Fill, shift: Option<(f32, f32)>| {
+            let as_read = |k: &[u8; 4], d: &[u8]| {
+                let mut read = blocks::parse_fill(k, d)?;
+                if let Some((dx, dy)) = shift {
+                    blocks::shift_pattern_phase(&mut read, (-dx, -dy));
+                }
+                Some(read)
+            };
+            let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && as_read(k, d.as_slice()).as_ref() == Some(f));
             if !keep {
                 raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
                 // Photoshop pads layer-level blocks to a multiple of 4 inside the length (every
                 // one in its own files is). A fill descriptor of 2 mod 4 bytes, as a pattern
                 // name of the wrong length gives, left the record's extra data unaligned.
-                let (key, mut data) = blocks::write_fill(f);
+                let (key, mut data) = match shift {
+                    // The file measures the phase from the document origin, not from the corner
+                    // of the layer's hide-all mask.
+                    Some(by) => {
+                        let mut written = f.clone();
+                        blocks::shift_pattern_phase(&mut written, by);
+                        blocks::write_fill(&written)
+                    }
+                    None => blocks::write_fill(f),
+                };
                 data.resize(data.len().next_multiple_of(4), 0);
                 regenerated.push((key, data));
             }
         };
         match &l.content {
             LayerContent::Adjustment(a) => self.adjustment_blocks(l, a, &mut raw, &mut regenerated),
-            LayerContent::Fill(f) => fill_rule(&mut raw, &mut regenerated, f),
+            LayerContent::Fill(f) => fill_rule(&mut raw, &mut regenerated, f, blocks::pattern_phase_shift(l, self.canvas)),
             LayerContent::Shape(sh) => {
                 if let Some(f) = &sh.fill {
-                    fill_rule(&mut raw, &mut regenerated, f);
+                    fill_rule(&mut raw, &mut regenerated, f, None);
                 }
                 let (w, h) = (self.canvas.width(), self.canvas.height());
                 crate::vector_map::shape_blocks(sh, &mut raw, w, h, self.dpi);
