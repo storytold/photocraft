@@ -125,7 +125,8 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
 
 fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
     let content = match &l.content {
-        LayerContent::Raster(s) => ContentM::Raster { surface: surface_m(s, sink) },
+        LayerContent::Raster(s) => ContentM::Raster { surface: surface_m(s, sink), strokes: None },
+        LayerContent::Strokes(st) => ContentM::Raster { surface: surface_m(&st.cache, sink), strokes: Some(st.strokes.clone()) },
         LayerContent::Group(g) => ContentM::Group {
             children: g.children.iter().map(|c| layer_m(c, sink)).collect(),
             expanded: g.expanded,
@@ -511,7 +512,10 @@ impl Loader<'_> {
         // the group and its vector mask still load.
         let frame = m.frame.clone().filter(|f| f.valid() && matches!(m.content, ContentM::Group { .. }));
         let content = match &m.content {
-            ContentM::Raster { surface } => LayerContent::Raster(self.surface(surface)?),
+            ContentM::Raster { surface, strokes: None } => LayerContent::Raster(self.surface(surface)?),
+            ContentM::Raster { surface, strokes: Some(strokes) } => {
+                LayerContent::Strokes(photocraft_doc::StrokeLayer { strokes: strokes.clone(), cache: self.surface(surface)? })
+            }
             ContentM::Group { expanded, artboard, frame_stroke, .. } => {
                 LayerContent::Group(Group { artboard: artboard.clone(), children, expanded: *expanded, frame_stroke: frame_stroke.clone() })
             }

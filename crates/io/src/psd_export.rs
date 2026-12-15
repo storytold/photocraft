@@ -685,7 +685,9 @@ impl Ex<'_> {
             // Photoshop's) reopen the layer as that kind and discard the pixels. A shape stroke
             // (`vstk`) beside a vector mask makes a shape too; without one, Photoshop keeps it on
             // pixel layers, so it stays. A vector mask (`vmsk`/`vsms`, `vogk`) stays.
-            LayerContent::Raster(_) => {
+            // A stroke layer has no PSD counterpart: it is written as its rendered pixels, a plain
+            // pixel layer (#6821).
+            LayerContent::Raster(_) | LayerContent::Strokes(_) => {
                 let masked = l.vector_mask.is_some();
                 raw.retain(|(k, _)| !(RASTER_STALE_KEYS.contains(&k) || adjust_map::ADJUSTMENT_KEYS.contains(&k) || k == b"CgEd" || (k == b"vstk" && masked)));
             }
@@ -1258,6 +1260,10 @@ impl Ex<'_> {
                 }
                 LayerContent::Shape(sh) => {
                     let r = self.record(l, extra, sh.cache.as_ref());
+                    self.records.push(r);
+                }
+                LayerContent::Strokes(st) => {
+                    let r = self.record(l, extra, Some(&st.cache));
                     self.records.push(r);
                 }
                 LayerContent::Smart(sm) => {

@@ -1038,6 +1038,7 @@ pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
         LayerContent::Shape(_) => "shape",
         LayerContent::Fill(_) => "fill",
         LayerContent::Smart(_) => "smart",
+        LayerContent::Strokes(_) => "strokes",
         _ => return None,
     })
 }
@@ -1071,6 +1072,22 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
         }
         "shape" => {
             s.execute("layer.rasterize.shape", json!({"layer": id.0, "coalesce": key}))?;
+        }
+        "strokes" => {
+            s.coalesce_request = Some(key.to_string());
+            let r = s.edit("Rasterize Layer", |doc, _| {
+                let fmt = doc.pixel_format();
+                let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+                let LayerContent::Strokes(st) = &mut l.content else { return Err(EngineError::Other(format!("layer {} is not a stroke layer", id.0))) };
+                if st.cache.format() != fmt {
+                    crate::stroke_layer::refresh(st, fmt);
+                }
+                let pixels = std::mem::replace(&mut st.cache, photocraft_raster::Surface::new(fmt));
+                l.content = LayerContent::Raster(pixels);
+                Ok(())
+            });
+            s.coalesce_request = None;
+            r?;
         }
         "smart" => {
             s.coalesce_request = Some(key.to_string());

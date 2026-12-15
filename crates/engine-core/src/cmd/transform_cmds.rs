@@ -37,7 +37,7 @@ fn bad(msg: impl Into<String>) -> EngineError {
 /// transform instead of pixels (type, shapes, smart objects). Only pixel layers move just the
 /// selected pixels.
 pub fn moves_whole(layer: &Layer) -> bool {
-    matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
+    matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_) | LayerContent::Strokes(_))
 }
 
 /// Does a transform of `layer` move editable type: a type layer, or a group holding one at any
@@ -750,6 +750,10 @@ fn apply_transform(
                 }
             }
         }
+        LayerContent::Strokes(st) => match affine {
+            Some(a) => crate::stroke_layer::transform(st, &a),
+            None => return Err(EngineError::Other("Distort and Perspective need a rasterized stroke layer (Layer › Rasterize › Layer)".into())),
+        },
         LayerContent::Shape(sh) => match affine {
             Some(a) => crate::vector_cmds::transform_shape(sh, &a),
             // Distort and Perspective map the path and keep the shape (#3009).

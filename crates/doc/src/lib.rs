@@ -20,6 +20,7 @@ pub mod layer_tree;
 pub mod mode;
 pub mod pattern;
 pub mod slices;
+pub mod strokes;
 pub mod text;
 pub mod text_styles;
 pub mod variables;
@@ -46,6 +47,7 @@ pub use photocraft_geom::{Affine, Rect, Size};
 pub use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
 pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
+pub use strokes::{StrokeLayer, StrokePoint, VectorStroke};
 pub use text_styles::TextStyles;
 pub use variables::{DataSet, DataValue, PixelAlign, PixelMethod, VarKind, VariableDef, Variables};
 pub use vector::{
@@ -730,6 +732,8 @@ pub enum LayerContent {
     Text(TextLayer),
     Shape(ShapeLayer),
     Smart(SmartObject),
+    /// Brush strokes kept as editable paths (see [`strokes`]).
+    Strokes(StrokeLayer),
 }
 
 impl LayerContent {
@@ -742,6 +746,7 @@ impl LayerContent {
             LayerContent::Text(_) => "Type",
             LayerContent::Shape(_) => "Shape",
             LayerContent::Smart(_) => "Smart Object",
+            LayerContent::Strokes(_) => "Stroke",
         }
     }
 
@@ -880,6 +885,7 @@ impl Layer {
             LayerContent::Text(t) => t.cache.as_ref(),
             LayerContent::Shape(s) => s.cache.as_ref(),
             LayerContent::Smart(s) => s.cache.as_ref(),
+            LayerContent::Strokes(s) => Some(&s.cache),
             _ => None,
         }
     }

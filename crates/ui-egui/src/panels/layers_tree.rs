@@ -389,7 +389,8 @@ impl LayerTree for PhotoLayers {
             LayerKind::Artboard
         } else {
             match &l.content {
-                LayerContent::Raster(_) => LayerKind::Pixel,
+                // A stroke layer shows its rendered pixels, like a pixel layer.
+                LayerContent::Raster(_) | LayerContent::Strokes(_) => LayerKind::Pixel,
                 LayerContent::Group(_) => LayerKind::Group,
                 LayerContent::Adjustment(_) => LayerKind::Adjustment,
                 LayerContent::Fill(_) => LayerKind::Fill,

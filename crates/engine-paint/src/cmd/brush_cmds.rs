@@ -933,6 +933,10 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
 /// dab only, the result also has the dab `pitch` in pixels and `warnings` saying so (#8389).
 pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.stroke")?;
+    if let Some(id) = stroke_layer_target(s, p)? {
+        let brush = resolve_brush(s, p, "paint.stroke")?;
+        return add_vector_stroke(s, p, id, &brush, &pts);
+    }
     let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, "paint.stroke")?, p));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
@@ -951,6 +955,56 @@ pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some((pitch, warning)) = warning {
         r["pitch"] = json!(pitch);
         r["warnings"] = json!([warning]);
+    }
+    Ok(r)
+}
+
+/// The stroke layer whose strokes `paint.stroke` adds to: the target layer's own content (not its
+/// mask or a channel) when that layer is a stroke layer.
+fn stroke_layer_target(s: &Session, p: &Value) -> Result<Option<photocraft_doc::LayerId>> {
+    use crate::channel_cmds::{Target, target_of};
+    if target_of(p) != Target::Pixels || crate::color_channels::stroke_target(s, p)?.is_some() {
+        return Ok(None);
+    }
+    let Some(st) = s.active() else { return Ok(None) };
+    let Ok(id) = layer_id(s, p) else { return Ok(None) };
+    Ok(crate::stroke_layer::is_stroke_layer(&st.doc, id).then_some(id))
+}
+
+/// `paint.stroke` on a stroke layer (#6821): the stroke is kept as a path through `pts`, each point
+/// with the dab width and opacity the brush gives it there (Pen Pressure for size and opacity when
+/// those are on), instead of being painted into pixels.
+fn add_vector_stroke(s: &mut Session, p: &Value, id: photocraft_doc::LayerId, brush: &BrushSettings, pts: &[StrokePoint]) -> Result<Value> {
+    if brush.erase || clear_mode(p) {
+        return Err(bad("paint.stroke", "the Eraser can't erase on a stroke layer yet; rasterize the layer (Layer › Rasterize › Layer) to erase its pixels"));
+    }
+    if flag(p, "fill", false) {
+        return Err(bad("paint.stroke", "\"fill\" is not available on a stroke layer, which keeps strokes as paths"));
+    }
+    let size = brush.size.max(0.0);
+    let opacity = brush.opacity.clamp(0.0, 1.0);
+    let points = pts
+        .iter()
+        .map(|q| {
+            let pressure = q.pressure.clamp(0.0, 1.0);
+            photocraft_doc::StrokePoint {
+                x: q.x as f32,
+                y: q.y as f32,
+                width: if brush.pressure_size { size * pressure } else { size },
+                opacity: if brush.pressure_opacity { opacity * pressure } else { opacity },
+            }
+        })
+        .collect();
+    let [r, g, b, a] = brush.color;
+    let mut color = photocraft_color::Color::rgb(r, g, b);
+    color.alpha = a;
+    let stroke = photocraft_doc::VectorStroke { points, color, hardness: brush.hardness.clamp(0.0, 1.0) };
+    let dmg = crate::stroke_layer::add_stroke(s, id, stroke, "Brush Tool")?;
+    let mut r = damage_json(s, dmg);
+    r["layer"] = json!(id.0);
+    // The whole stroke is kept: a selection does not cut a path, so say so rather than pretend.
+    if s.active().is_some_and(|st| st.doc.selection.is_some()) {
+        r["warnings"] = json!(["a stroke layer keeps the whole stroke; the selection does not limit it"]);
     }
     Ok(r)
 }
