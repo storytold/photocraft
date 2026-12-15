@@ -1,5 +1,5 @@
 use super::blur::{blur, dilate, size_one_blur};
-use super::distance::{dist_inside, dist_outside};
+use super::distance::{dist_inside, dist_outside, par_units};
 use super::{
     BlendMode, Buffer, Contour, Effect, FxPaint, GlobalLight, Glow, GlowSource, GlowTechnique, Gradient, GradientStyle, Map, Placement, PreparedPatterns, Rect,
     Shadow, psblend,
@@ -396,7 +396,19 @@ pub fn gradient_units(angle: f32, w: f32, h: f32) -> (f32, f32) {
 /// Gradient parameter `t` in `0..=1` for pixel centre `(x, y)` inside `bounds`.
 #[allow(clippy::too_many_arguments)]
 pub fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, x: f32, y: f32) -> f32 {
-    GradientMapping::new(style, angle, scale, reverse, offset, bounds).t(x, y)
+    GradientMapping::new(style, angle, scale, reverse, offset, bounds, false).t(x, y)
+}
+
+/// [`gradient_t`] for a Gradient Overlay (#14907): Radial, Angle and Diamond sample the pixel's
+/// top-left corner, as Linear and Reflected already do, so their centre falls on one pixel
+/// (the reference application's (200, 150) on a 200 × 150 layer at (100, 75)) instead of between
+/// four; a Diamond's radius is one pixel short of half its length (its row and column then
+/// match the measured ones exactly). Linear and Reflected are [`gradient_t`] bit for bit. Gradient
+/// fills, gradient strokes, shape gradients and overlays on `bounds` with an odd width or height
+/// ([`crate::fill_layout::overlay_centres_on_corner`]) were not measured and keep [`gradient_t`].
+#[allow(clippy::too_many_arguments)]
+pub fn overlay_gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, x: f32, y: f32) -> f32 {
+    GradientMapping::new(style, angle, scale, reverse, offset, bounds, crate::fill_layout::overlay_centres_on_corner(bounds)).t(x, y)
 }
 
 /// Geometry used to sample a gradient. Stops and coverage are independent of this mapping.
@@ -410,10 +422,12 @@ pub struct GradientMapping {
     c: f32,
     chord: f32,
     len: f32,
+    /// Sampled the Gradient Overlay way ([`overlay_gradient_t`]).
+    overlay: bool,
 }
 
 impl GradientMapping {
-    fn new(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect) -> Self {
+    fn new(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, overlay: bool) -> Self {
         let w = bounds.width().max(1) as f32;
         let h = bounds.height().max(1) as f32;
         let cx = bounds.x0 as f32 + w / 2.0 + offset.0 * w;
@@ -421,13 +435,21 @@ impl GradientMapping {
         let (s, c) = angle.to_radians().sin_cos();
         let (chord, len) = gradient_units(angle, w, h);
         let (chord, len) = (chord * scale.max(1e-3), len * scale.max(1e-3));
-        Self { style, reverse, angle, cx, cy, s, c, chord, len }
+        Self { style, reverse, angle, cx, cy, s, c, chord, len, overlay }
     }
 
     /// Prepare the same snapped mapping used to paint a layer effect in its supplied frame.
     pub fn for_effect(gradient: &Gradient, frame: Rect) -> Self {
         let (angle, scale, offset) = crate::fill_layout::gradient_layout(gradient.style, gradient.angle, gradient.scale, gradient.offset, frame);
-        Self::new(gradient.style, angle, scale, gradient.reverse, offset, frame)
+        Self::new(gradient.style, angle, scale, gradient.reverse, offset, frame, false)
+    }
+
+    /// The mapping a Gradient Overlay paints with in its box `frame` ([`paint_gradient_overlay`]):
+    /// laid out ([`crate::fill_layout::overlay_gradient_layout`]) and sampled ([`overlay_gradient_t`])
+    /// the overlay way on an even-sized frame (#14907), else as [`Self::for_effect`].
+    pub fn for_overlay(gradient: &Gradient, frame: Rect) -> Self {
+        let (angle, scale, offset) = crate::fill_layout::overlay_gradient_layout(gradient.style, gradient.angle, gradient.scale, gradient.offset, frame);
+        Self::new(gradient.style, angle, scale, gradient.reverse, offset, frame, crate::fill_layout::overlay_centres_on_corner(frame))
     }
 
     /// Compare only inputs used by the current style. For Linear and Reflected, a centre
@@ -435,6 +457,7 @@ impl GradientMapping {
     pub fn same_mapping(&self, other: &Self) -> bool {
         self.style == other.style
             && self.reverse == other.reverse
+            && self.overlay == other.overlay
             && match self.style {
                 GradientStyle::Linear | GradientStyle::ShapeBurst | GradientStyle::Reflected => {
                     self.c == other.c
@@ -450,7 +473,11 @@ impl GradientMapping {
     }
 
     fn t(&self, x: f32, y: f32) -> f32 {
-        let (dx, dy) = (x - self.cx, y - self.cy);
+        let (mut dx, mut dy) = (x - self.cx, y - self.cy);
+        // An overlay's Radial, Angle and Diamond sample the pixel's top-left corner (overlay_gradient_t).
+        if self.overlay && matches!(self.style, GradientStyle::Radial | GradientStyle::Angle | GradientStyle::Diamond) {
+            (dx, dy) = (dx - 0.5, dy - 0.5);
+        }
         // Distance along the gradient direction (y axis points down).
         let along = dx * self.c - dy * self.s;
         let across = dx * self.s + dy * self.c;
@@ -459,11 +486,11 @@ impl GradientMapping {
         // shape-fx2 2.8 → 1.1/255, gradient-fill.psd 1.9 → 0.5/255).
         let corner = 0.5 * (self.c - self.s);
         let t = match self.style {
-            // An actual Stroke samples Shape Burst from its distance map before this fallback.
+            // Shape Burst follows a stroke's outline ([`shape_burst_t`]); anywhere else it reads as Linear.
             GradientStyle::Linear | GradientStyle::ShapeBurst => (along - corner) / self.chord + 0.5,
             GradientStyle::Reflected => ((along - corner) / (self.chord / 2.0)).abs(),
             GradientStyle::Radial => (dx * dx + dy * dy).sqrt() / (self.len / 2.0),
-            GradientStyle::Diamond => (along.abs() + across.abs()) / (self.len / 2.0),
+            GradientStyle::Diamond => (along.abs() + across.abs()) / if self.overlay { (self.len / 2.0 - 1.0).max(0.5) } else { self.len / 2.0 },
             // Clockwise sweep starting at the gradient angle.
             GradientStyle::Angle => ((self.angle.to_radians() - (-dy).atan2(dx)) / std::f32::consts::TAU).rem_euclid(1.0),
         };
@@ -674,16 +701,70 @@ pub(super) fn shadow_map(shape: &Map, s: &Shadow, light: &GlobalLight, inner: bo
     m
 }
 
+/// Subpixel offset per unit of missing alpha for the Precise Outer Glow settings measured in #14955.
+pub fn precise_outer_glow_alpha_distance_scale(g: &Glow, inner: bool) -> f32 {
+    if !inner
+        && g.technique == GlowTechnique::Precise
+        && g.size == 5.0
+        && g.spread == 0.0
+        && g.range == 0.5
+        && matches!(g.contour, Contour::Linear)
+        && !g.anti_alias
+        && g.noise == 0.0
+        && matches!(g.paint, FxPaint::Color(_))
+        && g.common.blend == BlendMode::Normal
+    {
+        // Fit the interior ramp to Photoshop's 11 and 25 blue-channel levels through the
+        // 50% and 25% orange squares. The exterior ramp uses the original distances.
+        1.045
+    } else {
+        0.0
+    }
+}
+
+/// How much more opaque than a pixel its most opaque 3×3 neighbour is when the
+/// translucent-interior adjustment has faded out completely. The GPU's `fs_mglow` uses the same value.
+const GLOW_ALPHA_RANGE: f32 = 0.125;
+
+/// How much of the translucent-interior adjustment a pixel with alpha `alpha` gets: 1 where no
+/// pixel of its 3×3 neighbourhood is more opaque, falling smoothly to 0 as the most opaque
+/// neighbour exceeds it by [`GLOW_ALPHA_RANGE`]. A smooth gradient or soft brush therefore
+/// changes the glow smoothly, the rim of a flat translucent area (whose neighbours are
+/// transparent) keeps the adjustment, and an antialiased edge of an opaque shape (which has a
+/// more opaque neighbour) keeps full coverage.
+fn glow_alpha_weight(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
+    let mut hi = alpha;
+    for ny in y.saturating_sub(1)..=(y + 1).min(shape.h.saturating_sub(1)) {
+        for nx in x.saturating_sub(1)..=(x + 1).min(shape.w.saturating_sub(1)) {
+            if let Some(&a) = shape.v.get(ny * shape.w + nx) {
+                hi = hi.max(a);
+            }
+        }
+    }
+    // Smoothstep keeps small 8-bit gradient steps close to flat coverage while
+    // giving a one-eighth rise along a wider antialiased edge the full glow.
+    let t = ((hi - alpha) / GLOW_ALPHA_RANGE).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -> Map {
     // An inner glow is built from the edge inwards; a centre-source glow is its inverse, taken
     // after the contour and Range (Photoshop 27.11, measured: the centre glow is exactly
     // 1 − the edge glow, for both techniques).
-    let src = if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
+    // #14951: an Anti-aliased Outer Glow builds its map from that shape off-centre (`aa_shift`).
+    // The Precise technique and the Inner Glow (#14927) were not measured and keep today's map, and
+    // so does every Size or Spread `aa_shift` excludes; `aa_shift` is only ever negative, so a map
+    // that keeps `aa` at 0 skips the resample.
+    let aa = if inner || g.technique == GlowTechnique::Precise { 0.0 } else { aa_shift(g.anti_alias, &g.contour, g.size, g.spread) };
+    let soft_source = || {
+        let src = if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
+        if aa < 0.0 { src.shifted(aa, aa, 0.0) } else { src }
+    };
     let mut m = match g.technique {
         GlowTechnique::Softer if inner && g.source == GlowSource::Edge && g.size == 1.0 && g.spread == 0.0 => {
             // A width-one box blur leaves no coverage inside the edge. The Size 1 taps
             // put quarter coverage on the first pixel, which Range 50% doubles (#14924).
-            let mut m = src;
+            let mut m = soft_source();
             super::blur::size_one_blur(&mut m);
             m
         }
@@ -693,18 +774,49 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
             // Photoshop's 1 − D / (size + 1) beyond the solid part (measured: outer and inner,
             // sizes 10 and 20, spread 0 and 40 %, choke 0 and 30 %: within 1 level; other Range
             // values are unmeasured). The distances here are 0.5 px short of centre to centre.
-            let d = if inner { dist_inside(shape) } else { dist_outside(&src) };
+            let mut distance = if inner { dist_inside(shape) } else { dist_outside(shape) };
             let solid = g.size * g.spread;
             let soft = (g.size + 1.0 - solid).max(1e-3);
-            let mut m = Map::new(shape.w, shape.h, 0.0);
-            for (o, d) in m.v.iter_mut().zip(d) {
-                let d = d + 0.5;
-                *o = if d <= solid { 1.0 } else { 0.5 * (1.0 - (d - solid) / soft).clamp(0.0, 1.0) };
+            let alpha_distance_scale = precise_outer_glow_alpha_distance_scale(g, inner);
+            let coverage = |d: f32| if d <= solid { 1.0 } else { 0.5 * (1.0 - (d - solid) / soft).clamp(0.0, 1.0) };
+            if alpha_distance_scale > 0.0 {
+                let lut = glow_paint_lut(g, inner);
+                par_units(
+                    distance.len(),
+                    &mut distance,
+                    shape.w,
+                    &mut [] as &mut [()],
+                    0,
+                    || (),
+                    |_, y, row, _| {
+                        let start = y * shape.w;
+                        for (x, value) in row.iter_mut().enumerate() {
+                            let mut d = *value + 0.5;
+                            // Missing alpha shifts a smooth translucent interior onto the existing
+                            // falloff ramp, fading out where the neighbouring alpha varies.
+                            if d == 0.0
+                                && let Some(&alpha) = shape.v.get(start + x)
+                                && alpha > 0.0
+                                && alpha < 1.0
+                            {
+                                d = (1.0 - alpha) * alpha_distance_scale * glow_alpha_weight(shape, x, y, alpha);
+                            }
+                            let v = coverage(d);
+                            *value = lut.as_deref().map_or(v, |lut| lut_at(lut, v));
+                        }
+                    },
+                );
+                // This case is an outer glow with zero noise. The map already includes its contour.
+                return Map { w: shape.w, h: shape.h, v: distance };
             }
-            m
+            for value in &mut distance {
+                *value = coverage(*value + 0.5);
+            }
+            Map { w: shape.w, h: shape.h, v: distance }
         }
         GlowTechnique::Softer => {
             let (r, bw) = spread_split(g.size, g.spread);
+            let src = soft_source();
             let mut m = dilate(&src, r);
             if !inner && g.size == 1.0 && g.spread == 0.0 {
                 // #14950: a Size 1 outer glow with Spread 0. At that width the box blur is the
@@ -809,8 +921,21 @@ pub(super) fn paint_fx(
 /// layers' noise (`gradient_fill::dither_to`, at each document pixel), as Gradient Overlay's Dither
 /// does (#14901), rounded to the document depth's levels it holds (`None` inside: a float document).
 pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    paint_gradient_at(dst, m, g, dither, shape_bounds, blend, opacity, false);
+}
+
+/// A Gradient Overlay's paint: [`paint_gradient`] laid out and sampled the overlay way
+/// ([`crate::fill_layout::overlay_gradient_layout`], [`overlay_gradient_t`]; #14907) when
+/// `shape_bounds` is even-sized ([`crate::fill_layout::overlay_centres_on_corner`]), else as today.
+pub(super) fn paint_gradient_overlay(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    paint_gradient_at(dst, m, g, dither, shape_bounds, blend, opacity, crate::fill_layout::overlay_centres_on_corner(shape_bounds));
+}
+
+/// [`paint_gradient`]; `overlay` lays the gradient out and samples it the Gradient Overlay way (#14907).
+#[allow(clippy::too_many_arguments)]
+fn paint_gradient_at(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32, overlay: bool) {
     let prepared = PreparedGradient::new(g);
-    let mapping = GradientMapping::for_effect(g, shape_bounds);
+    let mapping = if overlay { GradientMapping::for_overlay(g, shape_bounds) } else { GradientMapping::for_effect(g, shape_bounds) };
     let big = dst.rect;
     let w = big.width() as usize;
     paint(
@@ -837,22 +962,40 @@ pub fn glow_gradient_gain(range: f32) -> f32 {
 
 /// A glow's paint over its map `m`. A gradient runs along the glow rather than across the
 /// canvas: Photoshop colours the glow where its (ranged, contoured) strength is `v` with the
-/// gradient at `1 - v`, so the first stop hugs the edge, and the glow is opaque from `v = range²`
+/// gradient at `1 - v`, so the first stop hugs the edge. An outer glow is opaque from `v = range²`
 /// on (photoshop corpus outer-glow-gradient.psd: 1.4/255 mean, against bands across the canvas;
-/// psd-tools layer_params.psd). Glows have no gradient angle, style or Reverse.
+/// psd-tools layer_params.psd). An inner glow passes `whole_shape` (the shape's coverage): the
+/// glow does not fade the gradient, which colours the whole layer with its own opacity (#14923,
+/// measured: black to white Source Edge ends on the right stop at the centre). Glows have no
+/// gradient angle, style or Reverse.
 ///
 /// The glow's `jitter` (`0..=1`, Outer Glow's Jitter, in its measured case only:
 /// [`measured_glow_jitter`]; Inner Glow's callers zero it until it is measured) moves each
 /// pixel's gradient colour position by up to ± `jitter` ([`glow_jitter`]);
 /// the gradient's opacity stays at the unmoved position, so the coverage stays the same and a
 /// solid colour and the area beyond the glow's reach do not change (#14949).
-pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, shape_bounds: Rect, anchor: (f64, f64), big: Rect, patterns: &PreparedPatterns<'_>) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_glow(
+    dst: &mut Buffer,
+    m: &Map,
+    g: &Glow,
+    shape_bounds: Rect,
+    anchor: (f64, f64),
+    big: Rect,
+    patterns: &PreparedPatterns<'_>,
+    whole_shape: Option<&Map>,
+) {
     let FxPaint::Gradient(gradient) = &g.paint else {
         return paint_fx(dst, m, &g.paint, shape_bounds, anchor, big, g.common.blend, g.common.opacity, patterns);
     };
     let prepared = PreparedGradient::new(gradient);
-    let gain = glow_gradient_gain(g.range);
-    let strength = Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() };
+    let strength = match whole_shape {
+        Some(cover) => cover.clone(),
+        None => {
+            let gain = glow_gradient_gain(g.range);
+            Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() }
+        }
+    };
     let jitter = measured_glow_jitter(g);
     let w = m.w.max(1);
     paint(

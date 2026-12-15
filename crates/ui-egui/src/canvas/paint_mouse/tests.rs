@@ -235,13 +235,19 @@ fn shift_click_connects_to_the_previous_brush_stroke() {
     let strokes = strokes(&h);
     assert_eq!(strokes.len(), 2, "a Shift-click commits one connected stroke");
     let points = strokes[1]["points"].as_array().unwrap();
-    // The previous endpoint, then the clicked one. While the button is held, smoothing that is
-    // still catching up repeats the clicked point with later times.
-    assert_eq!(points[0][0], previous[0]);
+    // Where the previous stroke's paint ended, then the clicked point. The default 10 % Smoothing
+    // leaves the brush behind the release point of the horizontal drag, so the line starts on the
+    // same row, at or behind it (#17941). While the button is held, smoothing that is still
+    // catching up repeats the clicked point with later times.
     assert_eq!(points[0][1], previous[1]);
+    assert!(points[0][0].as_f64().unwrap() <= previous[0].as_f64().unwrap(), "{points:?}");
     let clicked = &points[1];
     assert!(points[1..].iter().all(|p| p[0] == clicked[0] && p[1] == clicked[1]), "{points:?}");
-    assert!(alpha_at(&h, end + vec2(60.0, 40.0)) > 0.9, "the segment between the strokes is painted");
+    // The middle of the connecting line itself is painted (the brush may lag the release point by some way).
+    let (x, y) = ((points[0][0].as_f64().unwrap() + clicked[0].as_f64().unwrap()) / 2.0, (points[0][1].as_f64().unwrap() + clicked[1].as_f64().unwrap()) / 2.0);
+    let st = h.state().session.active().unwrap();
+    let mid = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x as i32, y as i32)[3];
+    assert!(mid > 0.9, "the segment between the strokes is painted: {mid} at {x}, {y}");
 }
 
 #[test]
