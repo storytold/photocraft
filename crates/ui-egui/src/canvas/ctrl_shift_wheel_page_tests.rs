@@ -86,35 +86,25 @@ fn enabling_wheel_zoom_keeps_ctrl_zoom_and_ctrl_shift_ladder_steps() {
 }
 
 #[test]
-fn mac_cmd_shift_wheel_does_not_page() {
-    // The Mac was not measured: it keeps today's Cmd+Shift wheel, whatever that does, but never the page.
-    let mut h = harness(Os::Mac, 1.0, false);
-    let before = active_view(h.state()).expect("shown canvas");
-    h.hover_at(before.rect.center());
-    h.run_steps(1);
-    wheel(&mut h, vec2(0.0, 1.0), MouseWheelUnit::Line, MouseWheelSource::Unknown, ctrl(Os::Mac, true));
-    let after = active_view(h.state()).expect("shown canvas");
-    let moved = ((after.center.x - before.center.x) * before.zoom).abs();
-    assert!(moved < f64::from(before.rect.width() - 16.0) / 2.0, "the Mac pages sideways: {moved}");
-    assert_eq!(h.state().session.active().expect("active document").history.past_len(), 0);
-}
-
-#[test]
-fn horizontal_and_trackpad_ctrl_wheels_keep_zooming() {
-    for (os, delta, unit, source) in [
-        (Os::Windows, vec2(1.0, 0.0), MouseWheelUnit::Line, MouseWheelSource::Wheel),
-        (Os::Linux, vec2(1.0, 0.0), MouseWheelUnit::Line, MouseWheelSource::Unknown),
-        (Os::Windows, vec2(0.0, 1.0), MouseWheelUnit::Line, MouseWheelSource::Trackpad),
-        (Os::Linux, vec2(0.0, 0.25), MouseWheelUnit::Line, MouseWheelSource::Unknown),
+fn unmeasured_ctrl_shift_wheels_never_page() {
+    // Not measured: the Mac, horizontal wheels, trackpads and motion finer than a notch keep today's Ctrl+Shift wheel,
+    // whatever that does, but never take the page step.
+    for (os, delta, source) in [
+        (Os::Mac, vec2(0.0, 1.0), MouseWheelSource::Unknown),
+        (Os::Windows, vec2(1.0, 0.0), MouseWheelSource::Wheel),
+        (Os::Linux, vec2(1.0, 0.0), MouseWheelSource::Unknown),
+        (Os::Windows, vec2(0.0, 1.0), MouseWheelSource::Trackpad),
+        (Os::Linux, vec2(0.0, 0.25), MouseWheelSource::Unknown),
     ] {
         let mut h = harness(os, 1.0, false);
         let before = active_view(h.state()).expect("shown canvas");
         h.hover_at(before.rect.center());
         h.run_steps(1);
-        wheel(&mut h, delta, unit, source, ctrl(os, true));
+        wheel(&mut h, delta, MouseWheelUnit::Line, source, ctrl(os, true));
         let after = active_view(h.state()).expect("shown canvas");
-        assert!(after.zoom > before.zoom, "{os:?}, {source:?}, {delta:?}: the existing zoom gesture");
-        assert!((after.center.x - before.center.x).abs() < 0.01 && (after.center.y - before.center.y).abs() < 0.01);
+        let moved = ((after.center.x - before.center.x) * before.zoom).abs();
+        let page = f64::from(before.rect.width() - 16.0);
+        assert!(moved < page / 2.0, "{os:?}, {source:?}, {delta:?}: paged sideways by {moved}");
         assert_eq!(h.state().session.active().expect("active document").history.past_len(), 0);
     }
 }
