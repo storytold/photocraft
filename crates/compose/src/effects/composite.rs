@@ -956,7 +956,6 @@ pub fn stroke_widths(st: &photocraft_doc::StrokeFx) -> (f32, f32) {
 }
 
 /// Pixel bounds of the nonempty samples in a render window.
-#[cfg(test)]
 pub(crate) fn stroke_shape_bounds(samples: &[f32], rect: Rect) -> Rect {
     let (w, h) = (rect.width() as usize, rect.height() as usize);
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);

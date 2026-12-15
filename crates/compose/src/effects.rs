@@ -44,7 +44,6 @@ use bevel::{bevel_maps, satin_map};
 #[cfg(test)]
 use blur::{blur, box_line, dilate, tent, tent_direct};
 pub use blur::{size_one_kernel, tent_kernel};
-#[cfg(test)]
 pub(crate) use composite::stroke_shape_bounds;
 pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, map_count, stroke_frame_from_bounds};
 pub use composite::{

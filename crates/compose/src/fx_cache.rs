@@ -309,10 +309,9 @@ fn distant_child_effect_keeps_parent_source_bounds_off_canvas() {
     let source_frame = effect_source_bounds(&group, canvas);
     let source = source_frame.inflate(margin);
     let region = local_map_region(&group, canvas, margin);
-    let (gradient_frame, empty_fallback) = group_stroke_frame_bounds(&group, canvas);
+    let empty_fallback = group_stroke_empty_fallback(&group, canvas);
     assert!(source.x0 < canvas.x0, "the child shadow makes the parent source bounds span off-canvas");
     assert!(source_frame.x0 < canvas.x0, "the gradient frame must retain the off-canvas child-effect extent");
-    assert_eq!(gradient_frame, source_frame, "gradient coordinates use the whole contributor envelope");
     assert_eq!(empty_fallback, source_frame, "an empty page allocation cannot erase a valid frame");
     let canvas_halo = canvas.inflate(margin);
     assert!(source.x0 < canvas_halo.x0 && source.x1 > canvas_halo.x0 && source.x1 <= canvas_halo.x1);
@@ -332,33 +331,120 @@ fn distant_child_effect_keeps_parent_source_bounds_off_canvas() {
     assert_eq!(requested, request_halo, "the off-canvas source is clipped to the translated request window");
 }
 
-/// Gradient strokes on a paged group use its conservative whole-source frame. Child effects can
-/// contribute outside the canvas even though the local effect map is clipped to a requested
-/// window; keep those coordinate bounds separate from the bounded map allocation.
-pub(crate) fn distant_group_stroke_bounds<A: BufferAlloc>(layer: &Layer, cx: &Ctx, _alloc: &A) -> Result<Option<(Rect, Rect)>, A::Error> {
+/// Gradient strokes on a paged group use sampled source bounds, while retaining the whole
+/// conservative source envelope as the empty-page fallback. Child effects can contribute outside
+/// the canvas even though each local effect map is clipped to its requested window.
+pub(crate) fn distant_group_stroke_bounds<A: BufferAlloc>(layer: &Layer, cx: &Ctx, alloc: &A) -> Result<Option<(Rect, Rect)>, A::Error> {
     use photocraft_doc::{Effect, FxPaint};
+    use std::hash::{Hash, Hasher};
     if !layer.effects.items.iter().any(|e| e.enabled() && matches!(e, Effect::Stroke(s) if matches!(s.paint, FxPaint::Gradient(_)))) {
         return Ok(None);
     }
     let generation = photocraft_raster::spill::read_error_generation();
-    let key = (cx.layer_keys.identity(layer, cx), generation);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    cx.layer_keys.identity(layer, cx).hash(&mut h);
+    (cx.light.angle.to_bits(), cx.light.altitude.to_bits()).hash(&mut h);
+    let key = (h.finish(), generation);
     if layer_scratch_is_healthy(layer)
         && let Some(bounds) = cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied()
     {
         return Ok(Some(bounds));
     }
-    let bounds = group_stroke_frame_bounds(layer, cx.canvas);
+    let whole = group_stroke_empty_fallback(layer, cx.canvas);
+    let shape = group_stroke_shape_bounds(layer, cx, alloc)?;
+    let bounds = (shape, whole);
     if layer_scratch_is_healthy(layer) && photocraft_raster::spill::check_since(generation).is_ok() {
         cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).insert(key, bounds);
     }
     Ok(Some(bounds))
 }
 
-/// Gradient coordinates and the empty-page fallback use the whole source envelope; effect-map
-/// pixels remain bounded by `local_map_region` and the requested render window.
-fn group_stroke_frame_bounds(layer: &Layer, canvas: Rect) -> (Rect, Rect) {
-    let whole = effect_source_bounds(layer, canvas);
-    (whole, whole)
+/// Conservative empty-page fallback; actual gradient coordinates come from sampled contributors.
+fn group_stroke_empty_fallback(layer: &Layer, canvas: Rect) -> Rect {
+    effect_source_bounds(layer, canvas)
+}
+
+/// Find the rendered source pixels without allocating a map across the gaps between distant
+/// contributors. Each window is derived from one layer's ordinary source or a translated shadow;
+/// rendering still goes through the group's normal child compositor, so masks and blending keep
+/// their usual effect on the sampled alpha.
+fn group_stroke_shape_bounds<A: BufferAlloc>(layer: &Layer, cx: &Ctx, alloc: &A) -> Result<Rect, A::Error> {
+    let mut shape = Rect::EMPTY;
+    for rect in group_content_tiles(layer, cx.canvas, &cx.light) {
+        let samples = effect_shape_with(layer, rect, cx, alloc)?;
+        let bounds = effects::stroke_shape_bounds(&samples, rect);
+        shape = if shape.is_empty() {
+            bounds
+        } else if bounds.is_empty() {
+            shape
+        } else {
+            shape.union(&bounds)
+        };
+    }
+    Ok(shape)
+}
+
+/// Raster tiles where a group's child composite can contain alpha. Keeping the set tile-granular
+/// deduplicates overlapping contributors at each nesting level without filling the gaps between
+/// distant source and shadow tiles.
+fn group_content_tiles(layer: &Layer, canvas: Rect, light: &photocraft_doc::GlobalLight) -> std::collections::HashSet<Rect> {
+    if layer.frame.is_some() || advanced::shapeless(layer) {
+        return rect_tiles(super::extents::layer_bounds(layer, canvas));
+    }
+    let LayerContent::Group(group) = &layer.content else {
+        return rect_tiles(super::extents::layer_bounds(layer, canvas));
+    };
+    if group.artboard.is_some() {
+        return rect_tiles(super::extents::layer_bounds(layer, canvas));
+    }
+    let mut tiles = std::collections::HashSet::new();
+    for child in group.children.iter().filter(|child| child.visible) {
+        tiles.extend(layer_output_tiles(child, canvas, light));
+    }
+    if group.frame_stroke.is_some() {
+        tiles.extend(rect_tiles(super::extents::layer_bounds(layer, canvas)));
+    }
+    tiles
+}
+
+/// Conservative alpha-support tiles for one child after its own effects. Local effects expand
+/// each contributor tile; a distant shadow adds translated tiles instead of spanning the gap.
+fn layer_output_tiles(layer: &Layer, canvas: Rect, light: &photocraft_doc::GlobalLight) -> std::collections::HashSet<Rect> {
+    let sources = match &layer.content {
+        LayerContent::Group(group) if layer.frame.is_none() && group.artboard.is_none() && !advanced::shapeless(layer) => {
+            let mut source = std::collections::HashSet::new();
+            for child in group.children.iter().filter(|child| child.visible) {
+                source.extend(layer_output_tiles(child, canvas, light));
+            }
+            if group.frame_stroke.is_some() {
+                source.extend(rect_tiles(super::extents::layer_bounds(layer, canvas)));
+            }
+            source
+        }
+        _ => rect_tiles(super::extents::layer_bounds(layer, canvas)),
+    };
+    let margin = if effects::has_effects(layer) { effects::local_margin(layer) } else { 0 };
+    let mut tiles = std::collections::HashSet::new();
+    for source in &sources {
+        tiles.extend(rect_tiles(source.inflate(margin)));
+    }
+    for effect in layer.effects.items.iter().filter(|effect| effect.enabled()) {
+        let photocraft_doc::Effect::DropShadow(shadow) = effect else { continue };
+        if !effects::distant_drop_shadow(shadow) {
+            continue;
+        }
+        let Some(offset) = effects::DropShadowOffset::new(shadow, light) else {
+            continue;
+        };
+        for source in &sources {
+            tiles.extend(rect_tiles(offset.footprint(shadow, *source)));
+        }
+    }
+    tiles
+}
+
+fn rect_tiles(rect: Rect) -> std::collections::HashSet<Rect> {
+    rect.tiles().map(|tile| tile.rect()).collect()
 }
 
 /// Whether the effect maps of the visible layers of `layers` (groups included), each over its
