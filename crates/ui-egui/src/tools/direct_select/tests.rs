@@ -590,3 +590,39 @@ fn pen_command_click_on_the_last_anchor_selects_it_for_a_following_shift_gesture
         assert_ne!(knots[1][2], [130.0, 80.0], "{mode:?}: Shift turns the handle");
     }
 }
+
+#[test]
+fn pen_endpoint_press_belongs_to_the_frontmost_surface() {
+    use egui::{Event, PointerButton, vec2};
+    use egui_kittest::Harness;
+    for covered in [true, false] {
+        let mut app = app(Tool::Pen);
+        app.ui.tool_options.vector_mode = VectorMode::Path;
+        drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+        drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+        let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).build_ui_state(
+            move |ui, app: &mut Box<PhotocraftApp>| {
+                egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
+                if covered {
+                    let pos = testing::to_screen(app, [100.0, 80.0]);
+                    egui::Area::new(egui::Id::unique("pen-endpoint-cover")).order(egui::Order::Foreground).fixed_pos(pos - vec2(20.0, 20.0)).show(
+                        ui.ctx(),
+                        |ui| {
+                            ui.allocate_response(vec2(40.0, 40.0), egui::Sense::click());
+                        },
+                    );
+                }
+            },
+            app,
+        );
+        h.run_steps(4);
+        let pos = testing::to_screen(h.state(), [100.0, 80.0]);
+        h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(2);
+        assert!(h.state().ui.direct_selection.anchors.is_empty());
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::COMMAND });
+        h.run_steps(1);
+        assert_eq!(h.state().ui.direct_selection.anchors.is_empty(), covered);
+    }
+}

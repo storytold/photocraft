@@ -44,6 +44,10 @@ pub(crate) fn select_pressed_pen_endpoint(
     view: &CanvasView,
 ) {
     use craft::draw::ui::pen::HandlesShown;
+    // The viewport also reports presses taken by floating panels above this anchor.
+    if !craft::ui::contract::pressed(&shown.output.edit.response) {
+        return;
+    }
     let Some(implicit) = shown.implicit.as_ref().filter(|_| shown.output.select.is_none()) else { return };
     let Some(press) = frame.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin)) else { return };
     let (paths, _) = super::edit_paths(app, craft::draw::ui::pen::BezierTool::Direct);
