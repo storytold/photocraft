@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 
 use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOL_PRESETS_FLOAT_WIDTH, TOOLBAR};
 use crate::PhotocraftApp;
+use photocraft_engine::prefs::MenuCustomization;
 
 /// The saved arrangement: layout, hidden panels with their return places, and the floated panels' docked places.
 pub(crate) type Workspace = craft::behavior::dock::Workspace<String>;
@@ -370,10 +371,55 @@ impl DockPanels<String> for Panels<'_> {
     }
 
     fn panel_rows(&mut self, panel: &String) -> Vec<PanelRow> {
-        registry::entry(panel).map(|entry| (entry.rows)(self.app)).unwrap_or_default()
+        customized_rows(self.app, panel)
     }
 
-    /// A docked tab's menu and a docked icon's menu end with Auto-Show Hidden Panels and Interface Options…, after the
+    /// The panel whose flyout keeps every row uncoloured whatever Edit › Menus says, as measured in the reference
+/// application (#14447): the settings are still stored.
+const MENUS_IGNORED_BY: &str = "layers";
+
+/// The command a panel menu row runs, which names it in Edit › Menus ([`MenuCustomization::panel_item_id`]); `None`
+/// for a separator, a submenu and a dock row.
+pub(crate) fn panel_row_command(row: &PanelRow) -> Option<&CommandRef> {
+    match row {
+        PanelRow::Command(command) | PanelRow::Labelled(_, command) | PanelRow::Alternated(command, _) | PanelRow::Shortcut(command, _) => Some(command),
+        PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) | PanelRow::Hidden(row) => panel_row_command(row),
+        _ => None,
+    }
+}
+
+/// Panel `panel`'s own flyout rows with Edit › Menus applied (#14447): the rows it hides marked hidden (the dock leaves
+/// them out and ends the flyout with Show All Menu Items) and, while Show Menu Colors is on, the coloured rows tinted.
+/// The Layers flyout keeps every row as it is.
+pub(crate) fn customized_rows(app: &PhotocraftApp, panel: &str) -> Vec<PanelRow> {
+    let Some(entry) = registry::entry(panel) else { return Vec::new() };
+    let rows = (entry.rows)(app);
+    if panel == MENUS_IGNORED_BY {
+        return rows;
+    }
+    let prefs = app.session.prefs();
+    customize_rows(rows, panel, &prefs.menus, prefs.interface.show_menu_colors)
+}
+
+fn customize_rows(rows: Vec<PanelRow>, panel: &str, menus: &MenuCustomization, colors: bool) -> Vec<PanelRow> {
+    rows.into_iter()
+        .map(|row| {
+            let row = match row {
+                PanelRow::Submenu(label, rows) => PanelRow::Submenu(label, customize_rows(rows, panel, menus, colors)),
+                row => row,
+            };
+            let Some(id) = panel_row_command(&row).map(|command| MenuCustomization::panel_item_id(panel, &command.key())) else { return row };
+            let tint = colors.then(|| menus.colors.get(&id).and_then(|name| crate::menus::menu_tint(name))).flatten();
+            let row = match tint {
+                Some(tint) => PanelRow::tinted(tint, row),
+                None => row,
+            };
+            if menus.is_hidden(&id) { PanelRow::hidden(row) } else { row }
+        })
+        .collect()
+}
+
+/// A docked tab's menu and a docked icon's menu end with Auto-Show Hidden Panels and Interface Options…, after the
     /// dock's Collapse to Icons (Expand Panels) and Auto-Collapse Iconic Panels rows (#11405).
     fn tab_rows(&mut self, _panel: &String) -> Vec<PanelRow> {
         tab_rows(self.app)

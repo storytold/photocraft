@@ -153,6 +153,8 @@ pub(crate) struct ShortcutsSession {
     pub(crate) menus_search: MenusSearch,
     /// The Menus tab's open nodes and selected row (#14338): OK keeps them for the next opening.
     pub(crate) menus_tree: MenusTree,
+    /// The Menus tab's Menu For choice (#14447): kept for the next opening, Cancel and OK alike.
+    pub(crate) menus_for: MenusFor,
     /// The text of a set to review on the next pass, taken by that pass alone: a second pass of
     /// the same frame finds nothing to review.
     pub(crate) pending_import: Option<String>,
@@ -490,6 +492,7 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
         menus_search: MenusSearch::default(),
         // The tree as the last OK left it; a Cancel left it collapsed (#14338).
         menus_tree: app.prefs_rt.menus_tree.clone(),
+        menus_for: app.prefs_rt.menus_for,
         pending_import: None,
         remembered: ImportAnswers::default(),
         legacy_channel: prefs.use_legacy_channel_shortcuts,
@@ -677,9 +680,10 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     // after this draft is gone and another `open` made a new one.
     let session_id = session.id;
     let rows = crate::menus::base_rows(app);
+    let panel_rows = panel_menu_rows(app, ui.ctx());
     let options = options();
     let builtins = builtins();
-    let ShortcutsSession { id: _, state, profiles, keymap, menus, menus_search, menus_tree, pending_import, remembered, legacy_channel, pending_area } =
+    let ShortcutsSession { id: _, state, profiles, keymap, menus, menus_search, menus_tree, menus_for, pending_import, remembered, legacy_channel, pending_area } =
         &mut session;
     if let Some(key) = pending_area.take() {
         let _ = dialog(keymap, profiles, &builtins, &options).set_json_field(ui, state, "area", &json!(key));
@@ -693,7 +697,8 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     if press_ok {
         dialog(keymap, profiles, &builtins, &options).ok(ui, state);
     }
-    let mut tabs = [menus_tab(&rows, menus, menus_search, menus_tree)];
+    let lists = MenusLists { application: &rows, panels: &panel_rows };
+    let mut tabs = [menus_tab(lists, menus, menus_search, menus_tree, menus_for)];
     let was_legacy = app.session.prefs().use_legacy_undo_shortcuts;
     let mut legacy = was_legacy;
     let output = dialog(keymap, profiles, &builtins, &options)
@@ -704,6 +709,8 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
         })
         .show(ui, state);
     drop(tabs);
+    // The Menu For choice is there again on the next opening, Cancel and OK alike (#14447).
+    app.prefs_rt.menus_for = *menus_for;
     if legacy != was_legacy {
         set_legacy_undo(app, legacy);
     }
@@ -1327,8 +1334,65 @@ fn set_entries(draft: &MenusDraft) -> Vec<Entry<String>> {
 
 /// The Menus tab: a search row, then the menus as a tree (#14338) with a Visibility button and a colour on each item
 /// and submenu row.
-fn menus_tab<'a>(rows: &'a [Row], draft: &'a mut MenusDraft, search: &'a mut MenusSearch, tree: &'a mut MenusTree) -> DialogTab<'a> {
-    DialogTab::new("menus", tl!("Menus").to_string(), move |ui| menus_body(ui, rows, &mut *draft, &mut *search, &mut *tree))
+fn menus_tab<'a>(lists: MenusLists<'a>, draft: &'a mut MenusDraft, search: &'a mut MenusSearch, tree: &'a mut MenusTree, menus_for: &'a mut MenusFor) -> DialogTab<'a> {
+    DialogTab::new("menus", tl!("Menus").to_string(), move |ui| menus_body(ui, lists, &mut *draft, &mut *search, &mut *tree, &mut *menus_for))
+}
+
+/// What the Menus tab lists, picked with its Menu For dropdown (#14447).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MenusFor {
+    /// The application's menu bar.
+    #[default]
+    Application,
+    /// The panels' flyout menus.
+    Panels,
+}
+
+/// The rows of both lists of the Menus tab.
+#[derive(Clone, Copy)]
+pub(crate) struct MenusLists<'r> {
+    /// The menu bar's items before the customization.
+    pub(crate) application: &'r [Row],
+    /// The panels' own flyout items ([`panel_menu_rows`]).
+    pub(crate) panels: &'r [Row],
+}
+
+/// The items of every panel flyout as the Menus tab lists them under Panel Menus (#14447): one top-level menu per panel
+/// with its own rows (not the dock's Float, Close and Move Panel To), the panel's name as its title, each item's id
+/// `panel:<panel>/<command>` ([`MenuCustomization::panel_item_id`]). A row of a flyout submenu is listed under the
+/// panel as "Submenu › Item": the ids of submenus are the application menus'.
+pub(crate) fn panel_menu_rows(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<Row> {
+    use craft::ui::menu::PanelRow;
+    fn walk(rows: &[PanelRow], panel: &str, title: &str, prefix: &str, ctx: &egui::Context, out: &mut Vec<Row>) {
+        for row in rows {
+            match row {
+                PanelRow::Submenu(label, rows) => {
+                    let name = format!("{prefix}{} › ", label.as_str());
+                    walk(rows, panel, title, &name, ctx, out);
+                }
+                PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => {
+                    walk(std::slice::from_ref(&**inner), panel, title, prefix, ctx, out);
+                }
+                row => {
+                    let Some(command) = crate::panels::panel_docking::panel_row_command(row) else { continue };
+                    let label = match row {
+                        PanelRow::Labelled(label, _) => label.as_str().to_string(),
+                        _ => craft::ui::runtime::commands::resolve(ctx, command.clone()).label.to_string(),
+                    };
+                    let id = MenuCustomization::panel_item_id(panel, &command.key());
+                    if out.iter().all(|listed| listed.command.id != id) {
+                        out.push(Row::new(&[title], CommandRef::new(id), format!("{prefix}{label}")));
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for entry in crate::panels::registry::PANELS {
+        let title = (entry.label)();
+        walk(&(entry.rows)(app), entry.id, &title, "", ctx, &mut out);
+    }
+    out
 }
 
 /// The Menus tab's tree state beside the draft (#14338): which top-level menus and submenus are open and which row is
@@ -1361,6 +1425,24 @@ impl MenusNode<'_> {
 /// The menus `rows` make, top-level menus in the menu bar's order, each level in the order its first row comes, as the
 /// menu bar builds them (`from_items`). Separators are no rows here, and a submenu with no item goes.
 pub(crate) fn menus_tree(rows: &[Row]) -> Vec<MenusNode<'_>> {
+    menus_tree_in(rows, crate::menus::TOP_MENUS)
+}
+
+/// The panel flyouts as [`menus_tree`] gives the menus: a top-level menu per panel that has items, alphabetical by its
+/// name, as measured (#14447).
+pub(crate) fn panel_menus_tree(rows: &[Row]) -> Vec<MenusNode<'_>> {
+    let mut titles: Vec<&str> = Vec::new();
+    for row in rows {
+        if let Some(title) = row.path.first().filter(|title| !titles.contains(&title.as_str())) {
+            titles.push(title);
+        }
+    }
+    titles.sort_by_key(|title| title.to_lowercase());
+    menus_tree_in(rows, &titles)
+}
+
+/// The tree of `rows` under the top-level menus `tops`, in that order.
+fn menus_tree_in<'r>(rows: &'r [Row], tops: &[&str]) -> Vec<MenusNode<'r>> {
     fn level<'r>(rows: &[&'r Row], path: &[String]) -> Vec<MenusNode<'r>> {
         let depth = path.len();
         let mut groups: Vec<(String, Vec<&'r Row>)> = Vec::new();
@@ -1398,8 +1480,7 @@ pub(crate) fn menus_tree(rows: &[Row]) -> Vec<MenusNode<'_>> {
         }
         out
     }
-    crate::menus::TOP_MENUS
-        .iter()
+    tops.iter()
         .map(|top| {
             let path = vec![(*top).to_owned()];
             let members: Vec<&Row> = rows.iter().filter(|row| row.path.first().is_some_and(|t| t == top)).collect();
@@ -1464,11 +1545,18 @@ pub(crate) const COLOR_BLOCKED: &str = "Submenu items are hidden so a color cann
 
 /// The Menus tab's body; true when the draft changed. `rows` are the menu items before the
 /// customization, so a hidden item is listed here to be shown again.
-fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft, search: &mut MenusSearch, tree: &mut MenusTree) -> bool {
+fn menus_body(ui: &mut egui::Ui, lists: MenusLists<'_>, draft: &mut MenusDraft, search: &mut MenusSearch, tree: &mut MenusTree, menus_for: &mut MenusFor) -> bool {
     let before = draft.clone();
+    // Menu For comes first, above the Set row, as measured (#14447).
+    let entries = [Entry::new(MenusFor::Application, tl!("Application Menus").to_string()), Entry::new(MenusFor::Panels, tl!("Panel Menus").to_string())];
+    Select::new(tl!("Menu For").to_string(), Bind::bound(menus_for), &entries).show(ui);
     set_row(ui, draft);
+    let placeholder = match menus_for {
+        MenusFor::Application => tl!("Search in Application Menus"),
+        MenusFor::Panels => tl!("Search in Panel Menus"),
+    };
     LayoutRow::new().show(ui, |ui, _| {
-        TextField::search(tl!("Search").to_string(), Bind::bound(&mut search.text)).placeholder(tl!("Search in Application Menus").to_string()).show(ui);
+        TextField::search(tl!("Search").to_string(), Bind::bound(&mut search.text)).placeholder(placeholder.to_string()).show(ui);
         let ticked = Checkbox::new(Bind::given(search.match_case)).label(tl!("Match Case").to_string()).show(ui);
         if let Some(&on) = ticked.events.value() {
             search.match_case = on;
@@ -1477,7 +1565,10 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft, search: &
     if ui.button(tl!("Show All Menu Items")).clicked() {
         draft.hidden.clear();
     }
-    let nodes = menus_tree(rows);
+    let nodes = match menus_for {
+        MenusFor::Application => menus_tree(lists.application),
+        MenusFor::Panels => panel_menus_tree(lists.panels),
+    };
     let lines = menus_lines(&nodes, &draft.hidden, tree, search);
     let colors = menu_color_entries();
     let height = ui.spacing().interact_size.y;

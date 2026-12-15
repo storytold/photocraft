@@ -35,6 +35,8 @@ pub struct Runtime {
     pub(crate) shortcuts_area: Option<String>,
     /// The Menus tab's open nodes and selected row as the last OK left them; Cancel clears them (#14338).
     pub(crate) menus_tree: shortcuts::MenusTree,
+    /// The Menus tab's Menu For choice, kept between openings, Cancel and OK alike (#14447).
+    pub(crate) menus_for: shortcuts::MenusFor,
     /// Style last sent to the GPU canvas.
     pub(crate) gpu_style: Option<crate::gpu_canvas::CanvasStyle>,
     /// `unitsAndRulers.showRulers` as last applied to View › Rulers.
@@ -101,6 +103,8 @@ mod cursors_tooltips_tests;
 mod menus_search_tests;
 #[cfg(test)]
 mod menus_tree_tests;
+#[cfg(test)]
+mod menus_panel_menus_tests;
 #[cfg(test)]
 mod recovery_tests;
 
