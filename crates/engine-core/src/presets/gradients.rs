@@ -865,7 +865,7 @@ fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool) -> Result<
     }
     if apply && let Some(id) = active_gradient_fill(s) {
         let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
-        s.edit("Apply gradient fill preset", |doc, _| {
+        s.edit("Change gradient preset", |doc, _| {
             let mode = doc.mode;
             if let Some(l) = doc.layer_mut(id)
                 && let LayerContent::Fill(Fill::Gradient { stops, opacity_stops, midpoints, interpolation, .. }) = &mut l.content

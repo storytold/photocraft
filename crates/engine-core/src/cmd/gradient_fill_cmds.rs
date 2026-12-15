@@ -492,7 +492,7 @@ fn edit_history_label(before: &Fill, after: &Fill, style_only: Option<&Fill>) ->
     };
     if old_style != new_style {
         return if style_only.is_some_and(|expected| equivalent_history_view(history_view(expected), after)) {
-            "Change gradient fill style"
+            "Change gradient style"
         } else {
             EDIT_HISTORY
         };
@@ -503,7 +503,7 @@ fn edit_history_label(before: &Fill, after: &Fill, style_only: Option<&Fill>) ->
             *reverse = enabled;
         }
         return if equivalent_history_view(before, after) {
-            if enabled { "Enable gradient fill reversal" } else { "Disable gradient fill reversal" }
+            if enabled { "Gradient reverse on" } else { "Gradient reverse off" }
         } else {
             EDIT_HISTORY
         };
@@ -528,7 +528,7 @@ fn stop_history_label(mut before: Fill, mut after: Fill) -> &'static str {
             {
                 stop.1 = color;
                 if equivalent_history_view(before, after) {
-                    return "Change gradient stop color";
+                    return "Change color stop color";
                 }
             }
         }
@@ -543,7 +543,7 @@ fn stop_history_label(mut before: Fill, mut after: Fill) -> &'static str {
             opacity_stops.clear();
         }
         if equivalent_history_view(before, after) {
-            return "Change gradient stop opacity";
+            return "Change opacity stop opacity";
         }
     }
     EDIT_HISTORY
@@ -908,7 +908,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Fill",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread|redraw"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it the state is Edit Gradient Fill, and a `changeColorSpread` or `moveColorStop` records a state even where the gradient is unchanged"##,
+            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread|redraw"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it a style-only change records Change gradient style, a reverse-only one Gradient reverse on / Gradient reverse off, a single colour stop colour Change color stop color, a single opacity stop opacity Change opacity stop opacity, anything else Edit Gradient Fill; a `changeColorSpread` or `moveColorStop` records a state even where the gradient is unchanged"##,
             enabled: has_gradient_fill,
             run: set,
             journal: true,
@@ -918,7 +918,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Stop",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"action":"add|move|delete|color|opacity|midpoint","kind":"color|opacity"="color","index":stop (midpoint: segment) number,"location":0..1 (midpoint: of the segment),"color":"#rrggbb"|[r,g,b,a]|"foreground"|"background" (add: default the colour there),"opacity":0..100,"gesture":"changeStopColor|changeOpacityStopOpacity"?} → the gradient; `gesture` names the canvas gesture and so its History state (the Color Picker of a stop on the canvas, the opacity slider of the task bar's stop circle), as the reference names it; without it the state is Edit Gradient Fill"##,
+            params: r##"{"layer":id?,"action":"add|move|delete|color|opacity|midpoint","kind":"color|opacity"="color","index":stop (midpoint: segment) number,"location":0..1 (midpoint: of the segment),"color":"#rrggbb"|[r,g,b,a]|"foreground"|"background" (add: default the colour there),"opacity":0..100,"gesture":"changeStopColor|changeOpacityStopOpacity"?} → the gradient; `gesture` names the canvas gesture and so its History state (the Color Picker of a stop on the canvas, the opacity slider of the task bar's stop circle), as the reference names it; without it a single colour stop colour change records Change color stop color, a single opacity stop opacity change Change opacity stop opacity, anything else Edit Gradient Fill"##,
             enabled: has_gradient_fill,
             run: stop,
             journal: true,

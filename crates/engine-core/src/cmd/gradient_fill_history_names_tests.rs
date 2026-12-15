@@ -27,9 +27,9 @@ fn roundtrip(s: &mut Session, command: &str, params: Value, label: &str) {
 fn radial_and_both_reversal_directions_have_distinct_history_and_exact_restore() {
     let mut s = gradient();
     assert_eq!(s.active().unwrap().history.undo_label(), Some("New Gradient Fill Layer"));
-    roundtrip(&mut s, SET, json!({"style":"radial"}), "Change gradient fill style");
-    roundtrip(&mut s, SET, json!({"reverse":true}), "Enable gradient fill reversal");
-    roundtrip(&mut s, SET, json!({"reverse":false}), "Disable gradient fill reversal");
+    roundtrip(&mut s, SET, json!({"style":"radial"}), "Change gradient style");
+    roundtrip(&mut s, SET, json!({"reverse":true}), "Gradient reverse on");
+    roundtrip(&mut s, SET, json!({"reverse":false}), "Gradient reverse off");
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn all_style_only_transitions_have_style_history_and_exact_restore() {
             }
             let mut s = gradient();
             s.execute(SET, json!({"style":from})).unwrap();
-            roundtrip(&mut s, SET, json!({"style":to}), "Change gradient fill style");
+            roundtrip(&mut s, SET, json!({"style":to}), "Change gradient style");
             // A style change with another actual property change still needs the generic label.
             roundtrip(&mut s, SET, json!({"style":from,"reverse":true}), "Edit Gradient Fill");
         }
@@ -52,20 +52,20 @@ fn all_style_only_transitions_have_style_history_and_exact_restore() {
 #[test]
 fn stop_commands_name_color_and_opacity_with_exact_restore() {
     let mut s = gradient();
-    roundtrip(&mut s, STOP, json!({"action":"color","index":0,"color":"#41a078"}), "Change gradient stop color");
-    roundtrip(&mut s, STOP, json!({"kind":"opacity","action":"opacity","index":0,"opacity":35}), "Change gradient stop opacity");
+    roundtrip(&mut s, STOP, json!({"action":"color","index":0,"color":"#41a078"}), "Change color stop color");
+    roundtrip(&mut s, STOP, json!({"kind":"opacity","action":"opacity","index":0,"opacity":35}), "Change opacity stop opacity");
 }
 
 #[test]
 fn full_properties_stop_payload_ignores_unchanged_fields_and_implicit_defaults() {
     let mut s = gradient();
-    roundtrip(&mut s, SET, json!({"stops":[[0,"#41a078"],[1,"#99b377"]],"transparency":[[0,100],[1,100]],"midpoints":[0.5]}), "Change gradient stop color");
-    roundtrip(&mut s, SET, json!({"stops":[[0,"#41a078"],[1,"#99b377"]],"transparency":[[0,35],[1,100]],"midpoints":[0.5]}), "Change gradient stop opacity");
+    roundtrip(&mut s, SET, json!({"stops":[[0,"#41a078"],[1,"#99b377"]],"transparency":[[0,100],[1,100]],"midpoints":[0.5]}), "Change color stop color");
+    roundtrip(&mut s, SET, json!({"stops":[[0,"#41a078"],[1,"#99b377"]],"transparency":[[0,35],[1,100]],"midpoints":[0.5]}), "Change opacity stop opacity");
     roundtrip(
         &mut s,
         SET,
         json!({"reverse":true,"style":"linear","dither":false,"stops":[[0,"#41a078"],[1,"#99b377"]],"transparency":[[0,35],[1,100]],"midpoints":[0.5]}),
-        "Enable gradient fill reversal",
+        "Gradient reverse on",
     );
 }
 
@@ -75,7 +75,7 @@ fn named_preset_selection_uses_its_canonical_fill_history_path() {
     let result = s
         .execute("gradient.presets.new", json!({"name":"Authored History Gradient","stops":[[0,"#853f5e"],[1,"#2d9eb1"]],"transparency":[[0,25],[1,90]]}))
         .unwrap();
-    roundtrip(&mut s, "gradient.presets.select", json!({"preset":result["name"],"group":result["group"]}), "Apply gradient fill preset");
+    roundtrip(&mut s, "gradient.presets.select", json!({"preset":result["name"],"group":result["group"]}), "Change gradient preset");
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn multi_property_method_and_geometry_edits_keep_generic_history() {
 fn kept_source_gradient_color_edit_keeps_method_and_complete_undo_state() {
     let mut s = gradient();
     s.execute(SET, json!({"method":"perceptual","smoothness":65})).unwrap();
-    roundtrip(&mut s, STOP, json!({"action":"color","index":0,"color":"#41a078"}), "Change gradient stop color");
+    roundtrip(&mut s, STOP, json!({"action":"color","index":0,"color":"#41a078"}), "Change color stop color");
     let value = s.execute(GET, json!({})).unwrap();
     assert_eq!(value["method"], "perceptual");
     assert_eq!(value["smoothness"], 65.0);
@@ -136,7 +136,7 @@ fn style_history_accepts_full_and_partial_unchanged_geometry_payloads() {
                 for key in keys {
                     params[*key] = old[*key].clone();
                 }
-                roundtrip(&mut s, SET, params, "Change gradient fill style");
+                roundtrip(&mut s, SET, params, "Change gradient style");
             }
         }
     }
@@ -186,8 +186,8 @@ fn classic_history_gradient(mode: &str, record: bool) -> Session {
 #[test]
 fn explicit_classic_zero_record_does_not_add_a_history_property_change() {
     for (params, label) in [
-        (json!({"stops":[[0,"#336699"],[1,"#ffffff"]]}), "Change gradient stop color"),
-        (json!({"transparency":[[0,35],[1,100]]}), "Change gradient stop opacity"),
+        (json!({"stops":[[0,"#336699"],[1,"#ffffff"]]}), "Change color stop color"),
+        (json!({"transparency":[[0,35],[1,100]]}), "Change opacity stop opacity"),
     ] {
         let mut s = classic_history_gradient("rgb", true);
         roundtrip(&mut s, SET, params, label);
@@ -205,8 +205,8 @@ fn explicit_classic_zero_record_does_not_add_a_history_property_change() {
 #[test]
 fn grayscale_properties_payloads_count_actual_stop_changes_in_editor_colors() {
     for (params, label) in [
-        (json!({"stops":[[0,[0.25,0.25,0.25,1]],[1,[1,1,1,1]]]}), "Change gradient stop color"),
-        (json!({"stops":[[0,[0,0,0,1]],[1,[1,1,1,1]]],"transparency":[[0,35],[1,100]]}), "Change gradient stop opacity"),
+        (json!({"stops":[[0,[0.25,0.25,0.25,1]],[1,[1,1,1,1]]]}), "Change color stop color"),
+        (json!({"stops":[[0,[0,0,0,1]],[1,[1,1,1,1]]],"transparency":[[0,35],[1,100]]}), "Change opacity stop opacity"),
         (json!({"stops":[[0,[0.25,0.25,0.25,1]],[1,[0.75,0.75,0.75,1]]]}), "Edit Gradient Fill"),
         (json!({"stops":[[0,[0.25,0.25,0.25,1]],[1,[1,1,1,1]]],"transparency":[[0,35],[1,100]]}), "Edit Gradient Fill"),
     ] {
@@ -224,7 +224,7 @@ fn resending_sampled_opacity_preserves_the_stop_and_color_history_label() {
     s.execute(SET, json!({"transparency":[[0,0],[1,100]]})).unwrap();
     let sampled = s.execute(STOP, json!({"action":"add","kind":"opacity","location":0.007})).unwrap()["transparency"].clone();
     let params = json!({"stops":[[0,"#336699"],[1,"#ffffff"]],"transparency":sampled});
-    roundtrip(&mut s, SET, params, "Change gradient stop color");
+    roundtrip(&mut s, SET, params, "Change color stop color");
     assert_eq!(s.execute(GET, json!({})).unwrap()["transparency"], sampled);
 
     let mut edited = sampled;

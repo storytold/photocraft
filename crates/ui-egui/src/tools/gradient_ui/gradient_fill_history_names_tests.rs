@@ -61,7 +61,7 @@ fn restored_step(h: &mut UiHarness, before: Arc<Document>, past: usize, label: &
 fn options_bar_radial_and_both_reverse_clicks_name_and_restore_the_edit() {
     let mut h = bar();
     for (control, label) in
-        [("Radial", "Change gradient fill style"), ("Reverse", "Enable gradient fill reversal"), ("Reverse", "Disable gradient fill reversal")]
+        [("Radial", "Change gradient style"), ("Reverse", "Gradient reverse on"), ("Reverse", "Gradient reverse off")]
     {
         let before = doc(&h);
         let past = steps(&h);
@@ -75,7 +75,7 @@ fn properties_radial_and_both_reverse_clicks_name_and_restore_the_edit() {
     // This existing fixture renders the very same Properties rows used by the selected layer.
     let mut h = super::editor_tests::editor(true);
     for (control, label) in
-        [("Radial", "Change gradient fill style"), ("Reverse", "Enable gradient fill reversal"), ("Reverse", "Disable gradient fill reversal")]
+        [("Radial", "Change gradient style"), ("Reverse", "Gradient reverse on"), ("Reverse", "Gradient reverse off")]
     {
         let before = doc(&h);
         let past = steps(&h);
@@ -106,7 +106,7 @@ fn properties_stop_selection_opacity_and_picker_confirmation_preserve_history_co
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    restored_step(&mut h, before, past, "Change gradient stop opacity");
+    restored_step(&mut h, before, past, "Change opacity stop opacity");
     let before = doc(&h);
     let past = steps(&h);
     let layer = h.state().session.active().unwrap().active_layer.unwrap();
@@ -117,7 +117,7 @@ fn properties_stop_selection_opacity_and_picker_confirmation_preserve_history_co
     assert_eq!(steps(&h), past, "picker preview adds no history");
     crate::dialogs::testing::confirm(h.state_mut(), picker).unwrap();
     h.run_steps(3);
-    restored_step(&mut h, before, past, "Change gradient stop color");
+    restored_step(&mut h, before, past, "Change color stop color");
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn gradients_panel_preset_click_has_its_canonical_label_and_exact_restore() {
     let before = doc(&h);
     let past = steps(&h);
     click(&mut h, "Authored History Preset");
-    restored_step(&mut h, before, past, "Apply gradient fill preset");
+    restored_step(&mut h, before, past, "Change gradient preset");
 }
 
 #[test]

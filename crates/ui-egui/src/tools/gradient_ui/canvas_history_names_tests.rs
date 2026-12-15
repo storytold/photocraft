@@ -183,14 +183,14 @@ fn without_a_gesture_geometry_stays_generic_and_single_stop_color_is_classified(
     app.run(cmds::SET, json!({"layer": layer.0, "from": [20, 60], "to": [170, 70]})).unwrap();
     assert_eq!(label(&app).as_deref(), Some("Edit Gradient Fill"), "gradient.fill.set");
     app.run(cmds::STOP, json!({"layer": layer.0, "action": "color", "index": 0, "color": "#ff0000"})).unwrap();
-    assert_eq!(label(&app).as_deref(), Some("Change gradient stop color"), "gradient.fill.stop");
+    assert_eq!(label(&app).as_deref(), Some("Change color stop color"), "gradient.fill.stop");
     // As the Properties panel runs the stop's Color Picker.
     crate::gradient_ui::edit_stop_color(&mut app, layer, 1);
     let dialog = crate::color_picker_ui::top(&app).expect("the Properties panel's stop opens the Color Picker");
     let ctx = app.ctx().clone();
     app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!("#00ff00")).unwrap();
     crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
-    assert_eq!(label(&app).as_deref(), Some("Change gradient stop color"), "the Properties panel's Color Picker");
+    assert_eq!(label(&app).as_deref(), Some("Change color stop color"), "the Properties panel's Color Picker");
 }
 
 #[test]
