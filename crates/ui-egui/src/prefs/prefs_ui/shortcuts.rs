@@ -683,8 +683,20 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let panel_rows = panel_menu_rows(app, ui.ctx());
     let options = options();
     let builtins = builtins();
-    let ShortcutsSession { id: _, state, profiles, keymap, menus, menus_search, menus_tree, menus_for, pending_import, remembered, legacy_channel, pending_area } =
-        &mut session;
+    let ShortcutsSession {
+        id: _,
+        state,
+        profiles,
+        keymap,
+        menus,
+        menus_search,
+        menus_tree,
+        menus_for,
+        pending_import,
+        remembered,
+        legacy_channel,
+        pending_area,
+    } = &mut session;
     if let Some(key) = pending_area.take() {
         let _ = dialog(keymap, profiles, &builtins, &options).set_json_field(ui, state, "area", &json!(key));
     }
@@ -1334,7 +1346,13 @@ fn set_entries(draft: &MenusDraft) -> Vec<Entry<String>> {
 
 /// The Menus tab: a search row, then the menus as a tree (#14338) with a Visibility button and a colour on each item
 /// and submenu row.
-fn menus_tab<'a>(lists: MenusLists<'a>, draft: &'a mut MenusDraft, search: &'a mut MenusSearch, tree: &'a mut MenusTree, menus_for: &'a mut MenusFor) -> DialogTab<'a> {
+fn menus_tab<'a>(
+    lists: MenusLists<'a>,
+    draft: &'a mut MenusDraft,
+    search: &'a mut MenusSearch,
+    tree: &'a mut MenusTree,
+    menus_for: &'a mut MenusFor,
+) -> DialogTab<'a> {
     DialogTab::new("menus", tl!("Menus").to_string(), move |ui| menus_body(ui, lists, &mut *draft, &mut *search, &mut *tree, &mut *menus_for))
 }
 
@@ -1545,7 +1563,14 @@ pub(crate) const COLOR_BLOCKED: &str = "Submenu items are hidden so a color cann
 
 /// The Menus tab's body; true when the draft changed. `rows` are the menu items before the
 /// customization, so a hidden item is listed here to be shown again.
-fn menus_body(ui: &mut egui::Ui, lists: MenusLists<'_>, draft: &mut MenusDraft, search: &mut MenusSearch, tree: &mut MenusTree, menus_for: &mut MenusFor) -> bool {
+fn menus_body(
+    ui: &mut egui::Ui,
+    lists: MenusLists<'_>,
+    draft: &mut MenusDraft,
+    search: &mut MenusSearch,
+    tree: &mut MenusTree,
+    menus_for: &mut MenusFor,
+) -> bool {
     let before = draft.clone();
     // Menu For comes first, above the Set row, as measured (#14447).
     let entries = [Entry::new(MenusFor::Application, tl!("Application Menus").to_string()), Entry::new(MenusFor::Panels, tl!("Panel Menus").to_string())];

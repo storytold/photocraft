@@ -374,7 +374,14 @@ impl DockPanels<String> for Panels<'_> {
         customized_rows(self.app, panel)
     }
 
-    /// The panel whose flyout keeps every row uncoloured whatever Edit › Menus says, as measured in the reference
+    /// A docked tab's menu and a docked icon's menu end with Auto-Show Hidden Panels and Interface Options…, after the
+    /// dock's Collapse to Icons (Expand Panels) and Auto-Collapse Iconic Panels rows (#11405).
+    fn tab_rows(&mut self, _panel: &String) -> Vec<PanelRow> {
+        tab_rows(self.app)
+    }
+}
+
+/// The panel whose flyout keeps every row uncoloured whatever Edit › Menus says, as measured in the reference
 /// application (#14447): the settings are still stored.
 const MENUS_IGNORED_BY: &str = "layers";
 
@@ -417,13 +424,6 @@ fn customize_rows(rows: Vec<PanelRow>, panel: &str, menus: &MenuCustomization, c
             if menus.is_hidden(&id) { PanelRow::hidden(row) } else { row }
         })
         .collect()
-}
-
-/// A docked tab's menu and a docked icon's menu end with Auto-Show Hidden Panels and Interface Options…, after the
-    /// dock's Collapse to Icons (Expand Panels) and Auto-Collapse Iconic Panels rows (#11405).
-    fn tab_rows(&mut self, _panel: &String) -> Vec<PanelRow> {
-        tab_rows(self.app)
-    }
 }
 
 /// The preference Auto-Show Hidden Panels sets, as Preferences › Workspace shows it.

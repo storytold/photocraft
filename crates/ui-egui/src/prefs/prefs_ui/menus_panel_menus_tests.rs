@@ -102,7 +102,9 @@ fn click(h: &mut AppHarness, at: Pos2) {
 fn menu_labels(h: &AppHarness) -> Vec<String> {
     let mut rows: Vec<(f32, String)> = [Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRadio]
         .into_iter()
-        .flat_map(|role| h.query_all_by_role(role).map(|n| (n.rect().center().y, n.accesskit_node().label().unwrap_or_default().to_string())).collect::<Vec<_>>())
+        .flat_map(|role| {
+            h.query_all_by_role(role).map(|n| (n.rect().center().y, n.accesskit_node().label().unwrap_or_default().to_string())).collect::<Vec<_>>()
+        })
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     rows.into_iter().map(|(_, label)| label).collect()

@@ -100,11 +100,11 @@ mod agents_tests;
 #[cfg(test)]
 mod cursors_tooltips_tests;
 #[cfg(test)]
+mod menus_panel_menus_tests;
+#[cfg(test)]
 mod menus_search_tests;
 #[cfg(test)]
 mod menus_tree_tests;
-#[cfg(test)]
-mod menus_panel_menus_tests;
 #[cfg(test)]
 mod recovery_tests;
 
