@@ -232,9 +232,7 @@ fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converte
     let profile_id = crate::tool_memory::builtin_cmyk_profile_id(&converter);
     remember_converter(app, rgb, inks, converter);
     // Quick Mask's swatches are transient and must not authorize a persistent role profile.
-    if !app.session.tools.quick_mask_on
-        && let Some(profile_id) = profile_id
-    {
+    if !app.session.tools.quick_mask_on {
         let pair = usize::from(app.session.tools.mask_swatches_active());
         let role = usize::from(matches!(target, PickTarget::Background));
         app.prefs_rt.tool_cmyk_profile_write_roles[pair * 2 + role] = Some((rgb, inks, profile_id));

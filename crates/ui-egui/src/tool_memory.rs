@@ -34,7 +34,7 @@ pub(crate) type ToolBrushes = (Tool, Vec<(Tool, BrushSettings)>);
 /// The sRGB stand-ins and exact inks of recently picked CMYK colours, oldest first.
 pub(crate) type CmykPicks = Vec<([f32; 3], [f32; 4])>;
 pub(crate) type CmykRoles = [[Option<([f32; 3], [f32; 4])>; 2]; 2];
-pub(crate) type CmykProfileWrite = ([f32; 3], [f32; 4], String);
+pub(crate) type CmykProfileWrite = ([f32; 3], [f32; 4], Option<String>);
 
 /// Explicit choices override temporary pen and held-key tools, even when selecting the same tool.
 pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
@@ -183,6 +183,7 @@ fn cmyk_profile_snapshot(app: &PhotocraftApp, roles: CmykRoles) -> serde_json::M
 
 fn prior_profile_for_role<'a>(
     previous_roles: Option<CmykRoles>,
+    current_roles: CmykRoles,
     old_profiles: Option<&'a serde_json::Map<String, Value>>,
     pair_index: usize,
     role_index: usize,
@@ -199,9 +200,12 @@ fn prior_profile_for_role<'a>(
 
     let mut retained = None;
     let mut ambiguous = false;
-    for (keys, pair) in SWATCH_KEYS.into_iter().zip(previous) {
-        for (key, prior) in keys.into_iter().zip(pair) {
-            if !prior.is_some_and(|(rgb, inks)| rgb == association.0 && crate::color_picker_ui::same_inks(inks, association.1)) {
+    for (pair_index, (keys, pair)) in SWATCH_KEYS.into_iter().zip(previous).enumerate() {
+        for (role_index, (key, prior)) in keys.into_iter().zip(pair).enumerate() {
+            let was_here = prior.is_some_and(|(rgb, inks)| rgb == association.0 && crate::color_picker_ui::same_inks(inks, association.1));
+            let still_here =
+                current_roles[pair_index][role_index].is_some_and(|(rgb, inks)| rgb == association.0 && crate::color_picker_ui::same_inks(inks, association.1));
+            if !was_here || still_here {
                 continue;
             }
             let Some(id) = known_id(key) else { continue };
@@ -244,11 +248,11 @@ fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
             let accepted_write = app.prefs_rt.tool_cmyk_profile_write_roles[slot].as_ref().filter(|(rgb, inks, _)| {
                 association.is_some_and(|(current_rgb, current_inks)| current_rgb == *rgb && crate::color_picker_ui::same_inks(current_inks, *inks))
             });
-            if let Some((_, _, id)) = accepted_write
-                && CMYK_PROFILES.iter().any(|profile| profile.id() == id.as_str())
-            {
-                persisted_profiles.insert(key.to_owned(), Value::String(id.clone()));
-            } else if let Some(id) = prior_profile_for_role(previous_roles, old_profiles, index, role_index, association) {
+            if let Some((_, _, id)) = accepted_write {
+                if let Some(id) = id.as_deref().filter(|id| CMYK_PROFILES.iter().any(|profile| profile.id() == *id)) {
+                    persisted_profiles.insert(key.to_owned(), Value::String(id.to_owned()));
+                }
+            } else if let Some(id) = prior_profile_for_role(previous_roles, roles, old_profiles, index, role_index, association) {
                 persisted_profiles.insert(key.to_owned(), Value::String(id.to_owned()));
             }
         }
@@ -368,7 +372,7 @@ pub(crate) fn restore_colors_after_merge(app: &mut PhotocraftApp, previous: &Val
             let profile_id = builtin_cmyk_profile_id(&converter);
             crate::color_picker_ui::remember_converter(app, rgb, inks, converter);
             if let Some(profile_id) = profile_id {
-                app.prefs_rt.tool_cmyk_profile_write_roles[pair_index * 2 + role_index] = Some((rgb, inks, profile_id));
+                app.prefs_rt.tool_cmyk_profile_write_roles[pair_index * 2 + role_index] = Some((rgb, inks, Some(profile_id)));
                 replayed = true;
             }
         }
