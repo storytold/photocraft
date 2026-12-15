@@ -2706,3 +2706,6 @@ mod right_click_distance_tests;
 
 #[path = "../../free_transform_smart_filter_preview_tests.rs"]
 mod free_transform_smart_filter_preview_tests;
+
+#[path = "warp_guide_options_tests.rs"]
+mod warp_guide_options_tests;
