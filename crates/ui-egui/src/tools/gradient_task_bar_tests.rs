@@ -286,7 +286,7 @@ fn the_pickers_new_button_makes_a_preset_of_the_layers_own_colours() {
     let before = count(&h);
     h.get_by_label("Gradient presets").click();
     h.run_steps(3);
-    h.get_by_label("New Gradient…").click();
+    h.get_by_label("New Gradient Preset…").click();
     h.run_steps(4);
     assert_eq!(count(&h), before + 1, "one new preset");
     let presets = &h.state().session.presets().gradients;
