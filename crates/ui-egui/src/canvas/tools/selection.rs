@@ -129,6 +129,17 @@ impl SelectionTools {
         }
     }
 
+    /// Whether the selected tool is drawing a new marquee or lasso outline.
+    pub(super) fn creating(&self, tool: Tool, mods: Mods) -> bool {
+        match which(tool) {
+            Which::Marquee => matches!(self.marquee.phase(), SelectPhase::Marquee { .. }),
+            Which::Lasso => matches!(self.lasso.phase(), SelectPhase::Outline { .. }),
+            Which::Magnetic => matches!(self.magnetic.phase(), SelectPhase::Outline { .. }),
+            Which::Polygon => mods.alt && matches!(self.polygon.phase(), SelectPhase::Outline { .. }),
+            Which::Wand => false,
+        }
+    }
+
     /// The whole-pixel offset of the selection drag in progress, from the tool that runs it.
     pub(crate) fn drag_offset(&self) -> Option<(i32, i32)> {
         [self.marquee.phase(), self.lasso.phase(), self.polygon.phase(), self.magnetic.phase(), self.wand.drag.phase()].into_iter().find_map(drag_delta)
@@ -685,8 +696,12 @@ impl CanvasTool for SelectionPass<'_> {
         self.with(|t| t.autoscrolls())
     }
 
+    /// The Magnetic Lasso traces with no button down, so while its outline is open a hover near the canvas edge scrolls
+    /// toward it, as the Polygonal Lasso's does (#17239). craft-libs' Magnetic Lasso does not ask for it yet; this goes
+    /// once it does.
     fn autoscrolls_on_hover(&self) -> bool {
-        self.with(|t| t.autoscrolls_on_hover())
+        let magnetic_open = self.which == Which::Magnetic && matches!(self.state.borrow().magnetic.phase(), SelectPhase::Outline { .. });
+        magnetic_open || self.with(|t| t.autoscrolls_on_hover())
     }
 
     fn view_only(&self) -> bool {
@@ -1068,7 +1083,7 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
     match app.run("select.magicWand", params) {
         // A click that leaves nothing selected says so, as the reference does (#11781); the command itself only reports it.
         Ok(r) if r["selected"] == json!(false) => {
-            let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), WAND_NO_PIXELS_PREF);
+            let _ = crate::dialogs::alerts::warning_once(app, tl!("No pixels are selected."), WAND_NO_PIXELS_PREF);
         }
         Ok(_) => {}
         Err(e) if e == photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR => {

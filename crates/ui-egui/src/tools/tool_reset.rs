@@ -76,6 +76,14 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Reset Tool: `tool`'s options, its selection mode and its brush.
 fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
+    if option_keys(tool).contains(&"type_size") {
+        app.ui.type_size_default_choice = None;
+    }
+    if tool == Tool::Type
+        && let Some(document) = app.session.active_tracked()
+    {
+        app.ui.type_size_overrides.remove(&document.source());
+    }
     if tool == Tool::Move {
         crate::transform_tool::set_reference_point(app, false);
     }
@@ -91,6 +99,17 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
     // Tool on Zoom turns it off as in the reference (#18192). Other tools leave it alone.
     if tool == Tool::Zoom {
         app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
+    }
+    // Pattern Stamp: its own pattern goes back to the first pattern of the first default group that
+    // still exists in the session library (a deleted built-in must not leave a stale id stored),
+    // while Fill and the Paint Bucket keep the shared pattern selection (#12868). No built-in left in
+    // that group leaves the tool following the shared selection, so no stale id can be painted.
+    if tool == Tool::PatternStamp
+        && let Some(id) = photocraft_engine::presets::patterns::builtin_groups()
+            .first()
+            .and_then(|g| g.items.iter().find(|id| app.session.patterns.items.iter().any(|p| &p.id == *id)))
+    {
+        app.ui.tool_options.pattern_stamp_pattern = Some(id.clone());
     }
     if crate::paint_mouse::has_brush_picker(tool) {
         // The session brush is the options bar's tool's: make sure it is `tool`'s before resetting.
@@ -115,6 +134,8 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
 
 /// Reset All Tools: every option except Zoom In/Out, the selection mode and every tool's brush.
 fn reset_all(app: &mut PhotocraftApp) {
+    app.ui.type_size_overrides.clear();
+    app.ui.type_size_default_choice = None;
     crate::transform_tool::set_reference_point(app, false);
     crate::frame_tool::clear(app);
     app.ui.frame_tool = Default::default();
@@ -142,7 +163,9 @@ fn reset_all(app: &mut PhotocraftApp) {
             // Quick Selection keeps its own hardness, spacing and angle; never used, it gets its
             // first-use tip (#12929).
             let brush = match (*t, &quick_selection) {
-                (Tool::QuickSelection, Some(old)) => crate::paint_mouse::fresh_brush(*t, old),
+                // The colours, the erase flag and the stroke seed belong to the session: every
+                // tool's reset brush takes them from the live brush, not from a remembered one.
+                (Tool::QuickSelection, Some(old)) => crate::paint_mouse::session_fields(&current, &crate::paint_mouse::fresh_brush(*t, old)),
                 (Tool::QuickSelection, None) => crate::paint_mouse::first_quick_selection_brush(&current),
                 _ => crate::paint_mouse::fresh_brush(*t, &current),
             };
@@ -319,7 +342,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::RedEye => reset!(red_eye_pupil_size, red_eye_darken),
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
         Tool::ArtHistoryBrush => reset!(art_history_style, art_history_area, art_history_tolerance),
-        Tool::PatternStamp => reset!(pattern_stamp_aligned, pattern_stamp_impressionist, pattern_stamp_scale, pattern_stamp_angle),
+        Tool::PatternStamp => reset!(pattern_stamp_aligned, pattern_stamp_impressionist, pattern_stamp_scale, pattern_stamp_angle, pattern_stamp_pattern),
         Tool::Blur => reset!(strength, protect_detail, blur_mode),
         Tool::Sharpen => reset!(strength, protect_detail),
         Tool::Smudge => reset!(strength, finger_painting, smudge_mode),

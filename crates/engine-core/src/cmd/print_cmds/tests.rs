@@ -597,9 +597,10 @@ fn package_never_overwrites_one_link_copy_with_another() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A second package into the same folder copies its links beside the first one's, never over them.
+/// A second package into the same folder writes nothing without `overwrite`; with it the old
+/// package is replaced, so the link copy keeps its plain name (#14075).
 #[test]
-fn package_keeps_files_already_in_links() {
+fn package_again_needs_overwrite_and_replaces_the_old_links() {
     let dir = tmp("package-again");
     let link = format!("{dir}/art.png");
     let mut src = crate::session();
@@ -610,11 +611,12 @@ fn package_keeps_files_already_in_links() {
     let first = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
     let first = first["links"][0].as_str().unwrap().to_string();
     let kept = std::fs::read(&first).unwrap();
-    let second = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
-    let second = second["links"][0].as_str().unwrap();
-    assert_ne!(second, first);
-    assert!(second.ends_with("Links/art_1.png"), "{second}");
+    assert!(s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).is_err());
     assert_eq!(std::fs::read(&first).unwrap(), kept);
+    let second = s.execute("file.package", json!({"dir": format!("{dir}/pkg"), "overwrite": true})).unwrap();
+    let second = second["links"][0].as_str().unwrap();
+    assert_eq!(second, first, "the copy keeps its plain name");
+    assert!(second.ends_with("Links/art.png"), "{second}");
     assert_eq!(std::fs::read(second).unwrap(), kept);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -807,12 +809,43 @@ fn disabled_printing_never_spools() {
 fn printers_lists_the_spooler_destinations_without_a_document() {
     let mut s = crate::session();
     *s.printer_source_mut() = Some(test_printers());
-    let r = s.execute("file.printers", json!({})).unwrap();
-    assert_eq!(r["printers"], json!([{"name": "Studio", "default": false}, {"name": "Office", "default": true}]));
-    assert_eq!(r["default"], "Office");
+    for params in [json!({}), json!({"printServer": null}), json!({"printServer": ""})] {
+        let r = s.execute("file.printers", params).unwrap();
+        assert_eq!(r["printers"], json!([{"name": "Studio", "default": false}, {"name": "Office", "default": true}]));
+        assert_eq!(r["default"], "Office");
+    }
     *s.printer_source_mut() = Some(std::sync::Arc::new(Vec::new));
     let r = s.execute("file.printers", json!({})).unwrap();
     assert_eq!((r["printers"].clone(), r["default"].clone()), (json!([]), Value::Null));
+}
+
+#[test]
+fn printer_list_schema_accepts_named_servers() {
+    crate::install().unwrap();
+    let spec = crate::commands::find("file.printers").unwrap();
+    let params = crate::param_schema::of(spec).unwrap();
+    let server = params.param("printServer").unwrap();
+    for address in ["office:631", "/run/cups/cups.sock"] {
+        assert!(server.accepts(&json!(address)), "{address}");
+    }
+}
+
+#[test]
+fn printer_list_rejects_a_misspelled_server_before_querying_the_spooler() {
+    let mut s = crate::session();
+    *s.printer_source_mut() = Some(std::sync::Arc::new(|| panic!("invalid parameters must not query the local spooler")));
+    let err = s.execute("file.printers", json!({"printSever": "office"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `printSever`") && err.contains("printServer"), "{err}");
+}
+
+#[test]
+fn printer_list_rejects_non_string_servers_before_querying_the_spooler() {
+    let mut s = crate::session();
+    *s.printer_source_mut() = Some(std::sync::Arc::new(|| panic!("invalid parameters must not query the local spooler")));
+    for server in [json!(42), json!(false), json!(["office"]), json!({"host": "office"})] {
+        let err = s.execute("file.printers", json!({"printServer": server})).unwrap_err().to_string();
+        assert!(err.contains("`printServer` must be a string"), "{err}");
+    }
 }
 
 /// Threads that list printers at the same time enter the spooler one at a time: the stand-in

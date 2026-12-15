@@ -324,12 +324,14 @@ fn grabbed_alt_click(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f3
 
 #[test]
 fn an_alt_click_the_window_manager_took_says_so() {
+    // Windows and macOS have no window-move key to point at, so they say nothing (#10904).
+    let expected = if cfg!(any(windows, target_os = "macos")) { "" } else { crate::alt_grab::message() };
     for tool in [Tool::Brush, Tool::Pencil, Tool::CloneStamp, Tool::Healing, Tool::Zoom] {
         let mut h = harness(two_colours());
         h.state_mut().ui.tool = tool;
         grabbed_alt_click(&mut h, 50.0, 50.0, true);
-        assert_eq!(h.state().ui.status, crate::alt_grab::message(), "{tool:?}");
-        assert!(h.state().ui.status_error);
+        assert_eq!(h.state().ui.status, expected, "{tool:?}");
+        assert_eq!(h.state().ui.status_error, !expected.is_empty(), "{tool:?}");
     }
 }
 
@@ -356,8 +358,9 @@ fn the_no_source_alert_after_a_grabbed_alt_click_names_the_remedy() {
         click(&mut h, 60.0, 50.0, Modifiers::NONE);
         let shown = alerts(&h);
         assert_eq!(shown.len(), 1, "grabbed={grabbed} brush={brush_alt_click}: one alert: {shown:?}");
-        // macOS doesn't move windows with Option-drag: no hint there.
-        let hint = grabbed && !brush_alt_click && !cfg!(target_os = "macos");
+        // Windows and macOS take no ⌥-click for a window move, so no grab is seen there and no hint
+        // shows (#10904).
+        let hint = grabbed && !brush_alt_click && !cfg!(any(windows, target_os = "macos"));
         assert_eq!(shown[0].contains(crate::alt_grab::message()), hint, "grabbed={grabbed} brush={brush_alt_click}: {shown:?}");
     }
 }
