@@ -75,6 +75,12 @@ fn the_autosaver_makes_owner_only_folders() {
     saver.flush().expect("a save ran").unwrap();
     assert_eq!(mode(&old), 0o755);
     assert_eq!(mode(&old.join("doc-1.pcraft")), 0o700);
+    // The same holds through the store, whose lock file is the first thing made in the folder.
+    let stored = base.join("stored");
+    let mut store = RecoveryStore::new(&stored);
+    store.autosave(&Arc::new(rich_doc(ColorMode::Rgb, SampleType::U8)), 1, None);
+    assert!(store.flush().iter().all(|(.., result)| result.is_ok()));
+    assert_eq!(mode(&stored), 0o700);
     std::fs::remove_dir_all(base).unwrap();
 }
 

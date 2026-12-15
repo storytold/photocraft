@@ -539,7 +539,7 @@ impl RecoveryStore {
             return;
         }
         let path = self.dir.join(format!("{key}.lock"));
-        if std::fs::create_dir_all(&self.dir).is_err() {
+        if create_owner_only(&self.dir).is_err() {
             return;
         }
         let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path) else { return };
