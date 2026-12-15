@@ -1906,6 +1906,48 @@ fn tool_colors_persist_profile_only_cmyk_role_changes_across_restart() {
 }
 
 #[test]
+#[test]
+fn tool_colors_honor_incoming_tuple_and_aliased_role_profile_during_merge() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, _) = app_with_store();
+    let rgb = [0.2, 0.4, 0.6];
+    let inks = [0.1, 0.2, 0.3, 0.4];
+    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks, "background": rgb, "backgroundCmyk": inks})).unwrap();
+    let profile = Builtin::CoatedCmyk;
+    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap());
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+
+    // A remote background profile change wins for the aliased role tuple.
+    let previous = app.session.prefs().tool_colors.0.clone();
+    let profile = Builtin::CoatedFogra39;
+    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap());
+    let mut merged = app.session.saved_prefs();
+    merged.prefs.tool_colors.0["cmykProfiles"]["background"] = json!(Builtin::CoatedFogra39.id());
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
+    let (_, _, converter) = app
+        .tool_ink_converters
+        .iter()
+        .rev()
+        .find(|(saved_rgb, saved_inks, _)| *saved_rgb == rgb && crate::color_picker_ui::same_inks(*saved_inks, inks))
+        .unwrap();
+    assert!(converter.profile().same_bytes(Builtin::CoatedFogra39.profile()));
+
+    // A changed incoming ink tuple with the same profile ID is also an atomic role edit.
+    let local = CmykConverter::new(std::sync::Arc::new(Builtin::CoatedCmyk.profile().clone())).unwrap();
+    remember_converter(&mut app, rgb, inks, local);
+    let previous = app.session.prefs().tool_colors.0.clone();
+    let changed_inks = [0.3, 0.2, 0.1, 0.4];
+    let mut merged = app.session.saved_prefs();
+    merged.prefs.tool_colors.0["cmykRoles"][0][0] = json!([rgb, changed_inks]);
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
+    assert_eq!(app.session.tools.picked_role_cmyk(0), Some(changed_inks));
+}
 fn tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask() {
     let (mut app, store) = app_with_store();
     let cyan = [1.0, 0.0, 0.0, 0.0];
