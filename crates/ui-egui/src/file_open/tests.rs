@@ -139,7 +139,6 @@ fn affinity_preview_does_not_acquire_the_source_path_even_when_renamed() {
             // Save asks for a new file (cancelled here) instead of writing over the source.
             let ctx = app.ctx().clone();
             assert_eq!(menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
-            files.answer(Picked::Cancelled).unwrap();
             answer(&mut app);
             assert!(written.borrow().is_empty());
         }
@@ -153,7 +152,6 @@ fn file_open_dialog_sets_path_so_save_writes_in_place() {
     let (mut app, written) = app_with(vec![chosen(&paths)]);
     let ctx = app.ctx().clone();
     assert_eq!(menus::invoke(&mut app, &ctx, "file.open", json!({})).unwrap(), json!({"fileDialog": "open"}));
-    files.answer(Picked::Cancelled).unwrap();
     answer(&mut app);
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.name, "cat.psd");
@@ -224,6 +222,14 @@ fn pathless_import_save_uses_source_filename_without_using_a_new_document_title(
             menus::invoke(&mut app, &egui::Context::default(), command, json!({})).unwrap();
             let request = files.requests().pop().expect("save picker request");
             assert_eq!(request.file_name.as_deref(), Some(name), "{command} for {name}");
+            files.answer(Picked::Cancelled).unwrap();
+            answer(&mut app);
+        }
+        if name == "photo.jpg" {
+            app.run("layer.new.layer", json!({})).unwrap();
+            menus::invoke(&mut app, &egui::Context::default(), "file.saveAs", json!({})).unwrap();
+            let request = files.requests().pop().expect("layered JPEG save picker request");
+            assert_eq!(request.file_name.as_deref(), Some("photo.psd"), "layered JPEG must keep the editable layered format");
             files.answer(Picked::Cancelled).unwrap();
             answer(&mut app);
         }

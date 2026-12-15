@@ -204,9 +204,6 @@ impl PhotocraftApp {
         self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {
             st.source_read_only = photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes);
-            if !st.source_read_only {
-                st.source_filename = Some(name.to_string());
-            }
         }
         self.sync_views();
         self.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
