@@ -103,7 +103,8 @@ fn drags_on_the_canvas_move_and_resize_the_box_without_flipping_it() {
     assert!(sw > 0.0 && sw <= MIN_SIDE, "the box keeps a few pixels of width: {sw}");
     assert_eq!([sy, sh], [y, h], "a side drag moves only that side");
 
-    // A drag inside moves the whole box.
+    // A drag inside moves the whole box (a box wide enough that its middle is clear of the side handles).
+    set_field(&mut app, "box", json!([200, 100, 400, 200])).unwrap();
     let before = shown_box(&app);
     let inside = [before[0] + before[2] / 2.0, before[1] + before[3] / 2.0];
     press(&mut app, inside, Modifiers::NONE);
