@@ -141,6 +141,16 @@ pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<
     Cursor::Painted(PaintedCursor::arrow(!over))
 }
 
+/// Direct Selection's own pointer off the path overlay's parts (#13220): its hollow arrow, Path Selection's solid one
+/// while Ctrl/Cmd is held (the reference draws it over a segment), and the crosshair for Precise Other Cursors (or Caps
+/// Lock, `precise`). Shift and Ctrl+Alt were not measured, so they keep the hollow arrow.
+pub(crate) fn direct_selection_cursor(mods: Mods, precise: bool) -> Cursor {
+    if precise {
+        return Cursor::Painted(PaintedCursor::Crosshair);
+    }
+    Cursor::Painted(PaintedCursor::arrow(!mods.cmd))
+}
+
 /// Tools on which holding ⌥ (Alt) switches to the Eyedropper: a click or drag sets the
 /// foreground colour, as with the Eyedropper itself (#417, the Background Eraser #11906, the Color
 /// Replacement tool #11914).
@@ -183,6 +193,11 @@ pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: 
 /// Whether ⌥ loads the Mixer Brush with paint from the canvas instead of painting.
 pub(crate) fn alt_loads_mixer(tool: Tool, mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.ctrl && tool == Tool::MixerBrush
+}
+
+/// An 8-bit RGB document: where the #19627 not-allowed targets were measured.
+fn rgb8(state: &photocraft_engine::DocState) -> bool {
+    state.doc.mode == photocraft_doc::ColorMode::Rgb && state.doc.depth == photocraft_color::SampleType::U8
 }
 
 /// Whether the painting tool shows the not-allowed cursor for its current target. The Color
@@ -256,12 +271,12 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     }
     // The Background Eraser refuses a layer mask (#18097), an adjustment layer's mask, an alpha
     // channel alone and Quick Mask (#19627), and the composite of a 32-bit document (#18097), and
-    // shows the not-allowed cursor over all of them. The #19627 targets were measured in RGB
-    // documents only; in other modes they keep the tip, as do colour channels.
+    // shows the not-allowed cursor over all of them. The #19627 targets were measured in 8-bit RGB
+    // documents only; in other modes and depths they keep the tip (#20162), as do colour channels.
     if tool == Tool::BackgroundEraser {
         let Some(state) = app.session.active() else { return false };
         let target = super::paint_target(app);
-        let single = if state.doc.mode == photocraft_doc::ColorMode::Rgb {
+        let single = if rgb8(state) {
             matches!(target.as_str(), Some("mask" | "quickMask")) || target.get("channel").is_some()
         } else {
             target.as_str() == Some("mask") && !crate::adjustment_layer_active(state)
@@ -270,12 +285,12 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         return single || wide;
     }
     // The Magic Eraser refuses a pixel, adjustment or fill layer's mask, an alpha channel alone and
-    // Quick Mask (#19627): the not-allowed cursor instead of its icon. That was measured in RGB
-    // documents; other modes, a group's mask, a smart filter mask, a vector mask and colour channels
-    // were not and keep the icon.
+    // Quick Mask (#19627): the not-allowed cursor instead of its icon. That was measured in 8-bit RGB
+    // documents; other modes and depths (#20162), a group's mask, a smart filter mask, a vector mask
+    // and colour channels were not and keep the icon.
     if tool == Tool::MagicEraser {
         let Some(state) = app.session.active() else { return false };
-        if state.doc.mode != photocraft_doc::ColorMode::Rgb {
+        if !rgb8(state) {
             return false;
         }
         let target = super::paint_target(app);
@@ -293,7 +308,7 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id)) else { return false };
     let Some(layer) = state.doc.layer_at(path) else { return false };
     // The Color Replacement tool's refused targets, measured in RGB documents (#17784): a pixel,
-    // adjustment or fill (#19627) layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
+    // adjustment or fill (#19627, 8-bit only: #20162) layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
     // smart object. Two colour channels, a group's mask, a disabled mask and a hidden or locked
     // layer were not measured and keep the tip; a vector-mask-only layer paints its pixels.
     if tool == Tool::ColorReplacement && state.doc.mode == photocraft_doc::ColorMode::Rgb {
@@ -305,7 +320,8 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
             Some("mask") => {
                 settled
                     && layer.mask.as_ref().is_some_and(|m| m.enabled)
-                    && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_))
+                    && (matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_))
+                        || matches!(layer.content, LayerContent::Fill(_)) && rgb8(state))
             }
             Some(name) => settled && name == "pixels" && matches!(layer.content, LayerContent::Smart(_)),
             None if target.get("channel").is_some() => true,

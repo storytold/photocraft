@@ -29,7 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let spec = p.get("profile").and_then(Value::as_str).unwrap_or("working");
                 // Check the selected mode before reading a desktop preference's ICC path.
                 // Built-in working spaces remain available, including in recorded actions.
-                if spec == "working" && (s.authorize.is_some() || crate::jobs::authorization_installed()) && s.color().working_profile_is_path_backed(mode) {
+                if (s.authorize.is_some() || crate::jobs::authorization_installed()) && s.color().working_reads_file(Some(spec), mode) {
                     return Err(EngineError::BadParams {
                         cmd: "file.new".into(),
                         msg: "the working profile uses ambient filesystem paths; pass an explicit built-in `profile` or `none`".into(),

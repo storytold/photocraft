@@ -285,3 +285,21 @@ fn advanced_options_follows_background_contents_and_the_float_depth_reads_32_bit
     assert!(h.query_by_label("32 bit").is_some(), "the float depth reads 32 bit");
     assert!(h.query_by_label("32 bit (float)").is_none());
 }
+
+/// Create embeds exactly the profile selected in the dialog when the working space is not sRGB.
+#[test]
+fn create_respects_the_working_profile_a_builtin_override_and_no_profile() {
+    use craft::cms::Builtin;
+    for (choice, expected) in [(None, Some(Builtin::DisplayP3)), (Some(UNMANAGED), None), (Some("srgb"), Some(Builtin::Srgb))] {
+        let mut app = app();
+        app.session.execute("edit.colorSettings", serde_json::json!({"workingRgb": "display-p3"})).unwrap();
+        let mut h = harness(app);
+        create_with(&mut h, |options| {
+            options.size = PixelSize::new(32, 32);
+            options.color_mode = DialogMode::Rgb;
+            options.profile = choice.map(str::to_owned);
+        });
+        let doc = &h.state().session.active().unwrap().doc;
+        assert_eq!(doc.icc_profile, expected.map(|p| p.profile().to_bytes()), "{choice:?}");
+    }
+}
