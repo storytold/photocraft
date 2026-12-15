@@ -83,16 +83,22 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
 /// the commit would have made (with a vector mask targeted, only the drawn path, and the mask
 /// stays), see [`super::pen::make_shape_from_draft`]. A shape layer's own path or vector mask
 /// isn't copied. The Work Path becomes the shape's path, so it is no longer selected in the Paths
-/// panel.
+/// panel. With the Freeform Pen in an Indexed Color document Photoshop refuses with an alert and
+/// changes nothing (#12840); the Pen and the Curvature Pen there weren't measured.
 pub fn make_shape(app: &mut PhotocraftApp) -> Result<Value, String> {
     // #12910 measured: with the Pen in an Indexed Color document the reference application shows this
     // alert with OK and changes nothing, so return before the draft is touched or any command runs.
-    // The alert names the tool: #12840 measures the Freeform Pen with different wording, and the
-    // other tools that share this button were not measured and keep today's behaviour. The engine's
+    // The alert names the tool; #12840 measures the Freeform Pen with its own wording. The Curvature
+    // Pen, which shares this button, was not measured and keeps today's behaviour. The engine's
     // `path.toShape` is left alone, as the issue's alert is the button's.
     if app.ui.tool == Tool::Pen && indexed_document(app) {
         let message = crate::i18n::fmt(tl!(crate::tools::brush_refusal::INDEXED), &[("tool", tl!("pen tool"))]);
         crate::dialogs::alerts::alert(app, message);
+        return Ok(Value::Null);
+    }
+    if app.ui.tool == Tool::FreeformPen && indexed_document(app) {
+        const INDEXED: &str = "Could not fill because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
+        crate::dialogs::alerts::alert(app, tl!(INDEXED));
         return Ok(Value::Null);
     }
     super::cancel_stale_pen(app);
@@ -238,7 +244,7 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
 /// Curvature Pen or Path Selection is [`delete_key_deletes_work_path`]. With Path Selection on a
 /// shape layer, a saved path or a vector mask, the selected components go
 /// (`path.deleteComponents`), or with none selected the targeted saved path (#13269); the layer
-/// stays. Direct Selection's shape layer path isn't measured: the key keeps deleting the layer.
+/// stays. Direct Selection on a shape layer with nothing selected deletes the layer (#13291).
 pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
     if delete_key_deletes_work_path(app) {
         return Some(("path.delete", json!({"name": "work"})));
@@ -288,8 +294,9 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
     match target_path(app)?.0 {
         PathRef::Work => Some(("path.delete", json!({"name": "work"}))),
         PathRef::Saved(i) => Some(("path.delete", json!({"name": st.doc.paths.get(i)?.name}))),
-        // As the Paths panel's trash does with a vector mask's row.
-        PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => Some(("layer.vectorMask.delete", json!({"layer": id}))),
+        // One "Delete Path" step; the Paths panel's trash keeps `layer.vectorMask.delete` (#13291).
+        PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => Some(("path.delete", json!({"name": "layer", "layer": id}))),
+        // A shape layer's own path: measured (#13291), the key deletes the whole shape layer ("Delete Layer"), so fall through to the layer delete.
         _ => None,
     }
 }

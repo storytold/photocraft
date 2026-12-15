@@ -15,7 +15,7 @@ use craft::ui::canvas::{RasterDisplay, canvas_space};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::primitives::PaintSlot;
 use craft::ui::runtime::env::{Env, Word, WordRows, WordsOverride, with_env};
-use photocraft_doc::{DocId, Document, LayerContent, LayerId};
+use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
@@ -62,12 +62,17 @@ struct Shown {
 /// Returns whether the session's box was shown in this pass, even if an edit then ended the session (the Move tool's
 /// transform controls share its id and must not open a second box in the same pass), and the box's snap lines, which
 /// the session's canvas tool hands to the host in this frame's pass ([`super::canvas_tool`]).
-pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, now: f64) -> SessionShown {
+pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, now: f64, doc: DocId) -> SessionShown {
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.sync(app.ui.transform.as_ref().and_then(|t| t.session.warp()));
     }
     let shown = {
         let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return SessionShown::default() };
+        // A tab can switch after the frame's `end_if_left` check, while the old box still exists: the
+        // document the box belongs to is the only one that shows its preview.
+        if pv.doc.id != doc {
+            return SessionShown::default();
+        }
         show_session(app, t, pv, ui, rect)
     };
     let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture } = shown;
@@ -116,7 +121,7 @@ pub(super) fn apply_edits(t: &mut FreeTransform, edits: &[TransformEdit<SessionW
     let mut need_warp = false;
     for edit in edits.iter().cloned() {
         let edit = match edit {
-            TransformEdit::Preset(preset) => TransformEdit::Preset(commit::on_screen(preset, t.session.state().angle())),
+            TransformEdit::Preset(preset) => TransformEdit::Preset(commit::on_screen(preset, t.session.state())),
             other => other,
         };
         if matches!(t.session.apply(edit, now), Some(TransformRequest::NeedWarp { .. })) {
@@ -164,7 +169,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                         .menu_rows(&rows)
                         .show_at(ui, rect)
                 };
-                let shown = match box_menu_words(t, &pv.doc) {
+                let shown = match box_menu_words(t, pv) {
                     Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
                     None => show(ui),
                 };
@@ -197,12 +202,16 @@ fn far_plain_press(ui: &egui::Ui, t: &FreeTransform, held: Option<BoxPart>) -> O
 }
 
 /// The menu names the resolved session target, independently of the current tool or active layer.
-fn box_menu_words(t: &FreeTransform, doc: &Document) -> Option<WordRows> {
+fn box_menu_words(t: &FreeTransform, pv: &OpenPreview) -> Option<WordRows> {
+    // An anchor-only box keeps the inherited label rather than naming the entire path.
+    if pv.path_points.is_some() {
+        return None;
+    }
     let shape = t.layers.is_empty()
         && !t.selection
         && t.target.is_none()
         && t.content_aware.is_none()
-        && doc.layer(LayerId(t.layer)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)));
+        && pv.doc.layer(LayerId(t.layer)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)));
     (t.path.is_some() || shape).then(|| WordRows::new().row(Word::keyed("transformMenu.freeTransform", "Free Transform"), tl!("Free Transform Path")))
 }
 
@@ -346,8 +355,8 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 }
 
 /// Where the box puts the moving texture's corners: the box's own, or, when the texture covers
-/// more than the frame (the styles of a box over several layers, or a paragraph's letters outside
-/// its text box, reach past it), where the frame's
+/// more than the frame (the styles of a box over several layers, a paragraph's letters outside
+/// its text box, or point type's ink outside its text box, reach past it), where the frame's
 /// transform takes the texture's rect.
 pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
     let quad = t.session.quad();
