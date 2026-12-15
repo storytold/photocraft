@@ -135,6 +135,7 @@ fn a_fraction_alt_leaves_is_dropped_at_the_release() {
 
 #[test]
 fn one_modifier_held_the_whole_drag_keeps_its_rate() {
-    assert_eq!(scrub(SHIFT, &[Move(3.0)]), 50.0, "Shift +3 points from 20");
+    // Past the press's slop (3 points): a release within it is a click, not a drag.
+    assert_eq!(scrub(SHIFT, &[Move(6.0)]), 80.0, "Shift +6 points from 20");
     assert_eq!(scrub(ALT, &[Move(30.0)]), 23.0, "Alt +30 points from 20");
 }
