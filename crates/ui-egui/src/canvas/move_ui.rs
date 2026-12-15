@@ -191,6 +191,9 @@ pub(crate) struct MovePreview {
 pub(crate) struct Snapshot {
     /// The document area it shows, at offset (0, 0).
     rect: Rect,
+    /// Where it may show wherever it is dragged: the artboard holding the layers, or the canvas
+    /// ([`snapshot_clip`]).
+    clip: Rect,
     /// The render, until it arrives from its thread.
     rx: Option<std::sync::mpsc::Receiver<photocraft_compose::Buffer>>,
     /// The render once arrived, as composited: each display converts its own texture from it.
@@ -211,19 +214,19 @@ const SNAPSHOT_SIDE: u32 = 2048;
 /// thread. `None` (the drag shows its outline and arrow) when the area is empty, the thread can't
 /// start, another drag's render is still running ([`SnapshotSlot`]), or on the web, which has no
 /// thread to render it on without stopping the pointer.
-fn start_snapshot(doc: &Document, moving: &[LayerId], rect: Rect) -> Option<Snapshot> {
+fn start_snapshot(doc: &Document, moving: &[LayerId], rect: Rect, clip: Rect) -> Option<Snapshot> {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (doc, moving, rect);
+        let _ = (doc, moving, rect, clip);
         None
     }
     #[cfg(not(target_arch = "wasm32"))]
-    start_snapshot_thread(doc, moving, rect)
+    start_snapshot_thread(doc, moving, rect, clip)
 }
 
 /// [`start_snapshot`] off the web.
 #[cfg(not(target_arch = "wasm32"))]
-fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect) -> Option<Snapshot> {
+fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect, clip: Rect) -> Option<Snapshot> {
     if rect.is_empty() {
         return None;
     }
@@ -243,7 +246,7 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect) -> Opti
         let _ = tx.send(picture);
     });
     started.ok()?;
-    Some(Snapshot { rect, rx: Some(rx), picture: None, textures: Vec::new() })
+    Some(Snapshot { rect, clip, rx: Some(rx), picture: None, textures: Vec::new() })
 }
 
 /// What a drag snapshot of the layers `moving` renders: `doc` with every other layer hidden (and
@@ -251,7 +254,8 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect) -> Opti
 /// them. An artboard holding them but not moving with them neither clips them nor paints its
 /// background into the picture: the picture is of the layers, wherever they reach. With the
 /// board's clip a storyboard dragged while partly off its board showed the board's empty area
-/// moving and left its own off-board part behind.
+/// moving and left its own off-board part behind. The board cuts the picture where it is drawn
+/// instead ([`snapshot_clip`]).
 fn snapshot_document(doc: &Document, moving: &[LayerId]) -> Document {
     let walk = doc.walk();
     let paths: Vec<_> = walk.iter().filter(|(_, _, l)| moving.contains(&l.id)).map(|(p, _, _)| p.clone()).collect();
@@ -366,7 +370,6 @@ pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view
     let doc = app.move_preview.as_ref().and_then(|p| app.session.documents().iter().find(|st| st.doc.id == p.doc)).map(|st| st.doc.clone());
     let display = doc.and_then(|d| super::display::canvas_display(app, &d, crate::monitor_status::view_display(app, ctx)).0);
     let Some(p) = app.move_preview.as_mut() else { return Vec::new() };
-    let canvas = p.canvas;
     let Some(s) = p.snapshot.as_mut() else { return Vec::new() };
     if let Some(rx) = &s.rx {
         match rx.try_recv() {
@@ -397,7 +400,7 @@ pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view
     }
     let texture = s.textures.iter().find(|(k, _)| *k == key).map(|(_, t)| t);
     let (Some(texture), Some((dx, dy))) = (texture, offset) else { return Vec::new() };
-    let Some((r, uvs)) = snapshot_quad(s.rect.translate(dx, dy), canvas) else { return Vec::new() };
+    let Some((r, uvs)) = snapshot_quad(s.rect.translate(dx, dy), s.clip) else { return Vec::new() };
     let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
     let mut mesh = egui::Mesh::with_texture(texture.id());
     for ((x, y), uv) in corners.into_iter().zip(uvs) {
@@ -411,11 +414,12 @@ pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view
     vec![egui::Shape::mesh(mesh)]
 }
 
-/// The part of a snapshot drawn at `full` that lies on `canvas`, and the texture coordinates of its
-/// corners (clockwise from the top left): the layers' pixels beyond the canvas stay hidden, as
-/// in the live preview and the result. In document space, so rotated views clip it too.
-fn snapshot_quad(full: Rect, canvas: Rect) -> Option<(Rect, [egui::Pos2; 4])> {
-    let r = full.intersect(&canvas);
+/// The part of a snapshot drawn at `full` that lies on `clip` (the canvas, or the artboard holding
+/// the layers), and the texture coordinates of its corners (clockwise from the top left): the
+/// layers' pixels beyond it stay hidden, as in the live preview and the result. In document space,
+/// so rotated views clip it too.
+fn snapshot_quad(full: Rect, clip: Rect) -> Option<(Rect, [egui::Pos2; 4])> {
+    let r = full.intersect(&clip);
     if r.is_empty() || full.is_empty() {
         return None;
     }
@@ -524,10 +528,14 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         // A picture of the layers alone, drawn over the canvas with plain alpha, can't show them
         // blending with what lies under them or under an adjustment above them: those drags keep
         // the outline too (#16770).
-        let snapshot = if too_big && aim == MoveAim::Layer && !pattern && snapshot_composites_alike(&doc, &ids, &moving) {
-            bounds.and_then(|b| start_snapshot(&doc, &moving, b))
-        } else {
-            None
+        // Layers on different boards (or some on a board, some loose) are cut by different
+        // edges, which one picture can't follow: those drags keep the outline too.
+        let clip = snapshot_clip(&doc, &ids, canvas);
+        let snapshot = match clip {
+            Some(clip) if too_big && aim == MoveAim::Layer && !pattern && snapshot_composites_alike(&doc, &ids, &moving) => {
+                bounds.and_then(|b| start_snapshot(&doc, &moving, b, clip))
+            }
+            _ => None,
         };
         if too_big {
             let shown = if snapshot.is_some() { "as a snapshot of the layers" } else { "as an outline" };
@@ -701,6 +709,19 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
         }
     }
     true
+}
+
+/// Where a drag snapshot of the layers `ids` (the move targets) of `doc` may show on `canvas`
+/// wherever it is dragged: the artboard holding them, which stays put and clips them there as the
+/// document does (#13078), or the whole canvas for loose layers and for a board that moves itself.
+/// `None` when they lie on different boards, or some on a board and some loose.
+fn snapshot_clip(doc: &Document, ids: &[LayerId], canvas: Rect) -> Option<Rect> {
+    let mut clips = ids.iter().map(|&id| {
+        let board = doc.artboard_of(id).filter(|b| !ids.contains(b)).and_then(|b| doc.layer(b)?.artboard());
+        board.map_or(canvas, |ab| ab.rect.intersect(&canvas))
+    });
+    let first = clips.next().unwrap_or(canvas);
+    clips.all(|c| c == first).then_some(first)
 }
 
 /// Where shape layer `l` paints, effects included, not cut at the canvas as its rendered pixels

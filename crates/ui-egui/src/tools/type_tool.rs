@@ -46,7 +46,7 @@ pub(crate) use defaults::{formatting_params, target, target_text};
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
     active_edit, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, name_edit_history, paste_from_menu,
-    step_bare_caret_size,
+    step_bare_caret_size, typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
@@ -168,6 +168,8 @@ mod ime_tests;
 mod mask_empty_leak_tests;
 #[cfg(test)]
 mod mask_escape_tests;
+#[cfg(test)]
+mod mask_history_rows_tests;
 
 #[cfg(test)]
 mod unchanged_edit_history_tests;

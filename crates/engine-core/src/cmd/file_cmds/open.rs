@@ -1,6 +1,7 @@
 use super::paths::{file_name, read_file, stem, template_name};
 use super::{Arc, ColorMode, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
 use crate::color_cmds::ColorExt;
+use crate::prefs::{RawDefaults, RawResolutionUnit};
 
 #[cfg(test)]
 #[path = "place_locked_frame_tests.rs"]
@@ -51,7 +52,7 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(f64::from(s.prefs().raw_defaults.resolution), name, bytes)
+    import_at_raw_ppi(raw_open_resolution(s), name, bytes)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -188,15 +189,23 @@ pub fn raw_defaults(s: &Session, warnings: &[String], doc: &mut Document) {
     raw_resolution(raw_open_resolution(s), warnings, doc);
 }
 
-/// RAW resolution inherited by nested Batch inputs, or the session preference outside a binding.
+/// RAW resolution in pixels per inch. Nested Batch inputs inherit the caller's converted value.
 pub(crate) fn raw_open_resolution(s: &Session) -> f64 {
-    s.batch_open.as_ref().map_or_else(|| f64::from(s.prefs().raw_defaults.resolution), |binding| binding.raw_ppi)
+    if let Some(binding) = &s.batch_open {
+        return binding.raw_ppi;
+    }
+    let defaults = s.batch_raw_open.as_ref().unwrap_or(&s.prefs().raw_defaults);
+    let (lo, hi) = RawDefaults::RESOLUTION.into_inner();
+    let resolution = f64::from(defaults.resolution.clamp(lo, hi));
+    match defaults.resolution_unit {
+        RawResolutionUnit::PixelsPerInch => resolution,
+        RawResolutionUnit::PixelsPerCentimeter => resolution * 2.54,
+    }
 }
 
 fn raw_resolution(ppi: f64, warnings: &[String], doc: &mut Document) {
     if ppi.is_finite() && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
-        let (lo, hi) = crate::prefs::RawDefaults::RESOLUTION.into_inner();
-        doc.resolution_dpi = ppi.clamp(f64::from(lo), f64::from(hi)) as f32;
+        doc.resolution_dpi = ppi as f32;
     }
 }
 
@@ -396,7 +405,7 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::BadParams { cmd: "file.approveMemory".into(), msg: "expected boolean for \"approve\"".into() });
         }
     };
-    let _background = match p.get("background") {
+    let background = match p.get("background") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(b)) => *b,
         Some(_) => {
@@ -424,14 +433,19 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
         let free_memory = budget.refusal_free_memory(preflight.required);
         return Err(EngineError::PsdHardBudget { name: preflight.name, required: preflight.required, limit: budget.hard_limit, free_memory });
     }
-    let started = s.start_open_approved_with_background(
-        &preflight.name,
-        preflight.source,
-        preflight.confirm_damage,
-        Some(preflight.required),
-        Some(preflight.fingerprint),
-        _background,
-    )?;
+    // A file asked for by Open as Smart Object opens as one once approved (#12262).
+    let started = if preflight.smart_object {
+        super::open_as_smart_object::start_approved(s, preflight, background)?
+    } else {
+        s.start_open_approved_with_background(
+            &preflight.name,
+            preflight.source,
+            preflight.confirm_damage,
+            Some(preflight.required),
+            Some(preflight.fingerprint),
+            background,
+        )?
+    };
     match started {
         crate::jobs::Started::Done(v) => Ok(json!({"id": id, "approved": true, "result": v})),
         crate::jobs::Started::Job(job_id) => Ok(json!({"id": id, "approved": true, "job": job_id.0})),
