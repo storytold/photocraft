@@ -505,6 +505,16 @@ pub(crate) fn stroke_command(app: &PhotocraftApp, tool: Tool) -> &'static str {
     if tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool) || crate::eraser_ui::block_mode(app, tool) { "paint.pencil" } else { "paint.stroke" }
 }
 
+/// The seed (jitter and 8-bit dither) of a Brush, Pencil or Eraser drag: from its first position
+/// and the document's revision, so a stroke started where the last one started still rounds
+/// differently and repeated soft dabs on one spot don't build up a fixed grain (#9156). The live
+/// stroke begins with it and the commit reuses it; nothing edits the document in between.
+pub(super) fn brush_seed(app: &PhotocraftApp, d: &PaintStroke) -> Option<u64> {
+    let st = app.session.active()?;
+    let first = d.points.first()?;
+    Some(photocraft_engine::paint::rng::seed_from_bytes(json!([first[0], first[1], st.revision]).to_string().as_bytes()))
+}
+
 /// Starts the live preview of `d`, from the params its tool commits. `None` without an active
 /// document, or when the tool's preview can't begin.
 pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<LiveStroke> {
@@ -555,7 +565,10 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Retouch(Box::new(photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, cmd, &p).ok()?))
     } else {
-        let p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
+        let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
+        if let Some(seed) = brush_seed(app, d) {
+            p["seed"] = json!(seed);
+        }
         EngineStroke::Brush(Box::new(photocraft_engine::brush_cmds::LiveStroke::begin_with(&app.session, stroke_command(app, d.tool), &p).ok()?))
     };
     let n = STROKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xff_ffff;
@@ -917,7 +930,8 @@ fn finish_mixer(app: &mut PhotocraftApp, d: &PaintStroke) {
 pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> (Option<bool>, bool) {
     let live = app.live_stroke.take();
     let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
-    if let Some(seed) = live.as_ref().and_then(|l| l.seed) {
+    // Without a live stroke (its preview failed or never started), the seed it would have had.
+    if let Some(seed) = live.as_ref().and_then(|l| l.seed).or_else(|| brush_seed(app, d)) {
         p["seed"] = json!(seed);
     }
     let rendered = |app: &mut PhotocraftApp, p| {
@@ -991,6 +1005,15 @@ pub fn paint_target(app: &PhotocraftApp) -> serde_json::Value {
 
 /// The same target policy for a live document that is not necessarily the active tab.
 pub(crate) fn paint_target_for_document(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> serde_json::Value {
+    paint_target_for_document_with_mixer_load(app, st, false)
+}
+
+/// The Mixer Brush's Alt-click load uses the selected target, including an adjustment layer's mask.
+pub(crate) fn mixer_alt_load_target(app: &PhotocraftApp) -> serde_json::Value {
+    app.session.active().map_or_else(|| json!("pixels"), |st| paint_target_for_document_with_mixer_load(app, st, true))
+}
+
+fn paint_target_for_document_with_mixer_load(app: &PhotocraftApp, st: &photocraft_engine::DocState, mixer_alt_load: bool) -> serde_json::Value {
     use photocraft_engine::channel_cmds::ChannelTarget;
     // A targeted alpha channel (Channels panel) or Quick Mask mode wins over the layer.
     match st.channel_view.target {
@@ -1021,11 +1044,12 @@ pub(crate) fn paint_target_for_document(app: &PhotocraftApp, st: &photocraft_eng
     // An adjustment layer usually has no pixels, so paint falls back to its mask (#4298). The Mixer
     // Brush with the content targeted does not: it refuses instead of painting the mask (#17750).
     let adjustment_mask = crate::adjustment_layer_active(st)
-        && !(app.ui.tool == crate::state::Tool::MixerBrush
-            && crate::app::mixer_refuses_adjustment_content(st)
-            && !app.ui.mask_target
-            && st.channel_view.target != ChannelTarget::LayerMask
-            && photocraft_engine::mask_view_cmds::current(st).is_none());
+        && (mixer_alt_load
+            || !(app.ui.tool == crate::state::Tool::MixerBrush
+                && crate::app::mixer_refuses_adjustment_content(st)
+                && !app.ui.mask_target
+                && st.channel_view.target != ChannelTarget::LayerMask
+                && photocraft_engine::mask_view_cmds::current(st).is_none()));
     let mask = app.ui.mask_target || viewing || adjustment_mask;
     json!(if mask && has_mask { "mask" } else { "pixels" })
 }

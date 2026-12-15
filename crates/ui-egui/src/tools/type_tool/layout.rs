@@ -3,14 +3,14 @@ use photocraft_text::warp::Warp;
 
 use super::{Affine, Arc, Document, LayerContent, LayerId, PhotocraftApp, Point, PoisonError, TextLayer, TextLayout, text_layer};
 
-/// Layout of a type layer (cached per document revision) and its text → document transform.
+/// Layout of a type layer (cached per document revision and shared font generation) and its text → document transform.
 pub fn layout(app: &mut PhotocraftApp, id: LayerId) -> Option<(Arc<TextLayout>, Affine, String)> {
     let dragged = crate::type_transform::current_transform(app, id);
     // Borrows the document in place (no clone): the canvas hover hit-tests type every frame.
     let st = app.session.active()?;
     let t = text_layer(&st.doc, id)?;
     let transform = dragged.unwrap_or(t.transform);
-    let key = (st.doc.id.0, st.revision, id.0);
+    let key = (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation(), id.0);
     if let Some((k, l)) = &app.type_layout
         && *k == key
     {
@@ -32,10 +32,54 @@ pub(super) fn to_text(aff: &Affine, x: f64, y: f64) -> (f32, f32) {
 /// over a layer it is only near (#16612): the topmost layer with a laid-out line there, else the
 /// topmost whose text or shown pixels' bounds hold the point, else the nearest within the slop.
 pub(crate) fn hit_layer(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<LayerId> {
+    hit_layer_by(app, x, y, |app, id| layout(app, id).map(|(l, aff, _)| (l, aff)))
+}
+
+/// The layouts the canvas hover keeps, one per type layer, for one document revision and shared font generation (an
+/// installed font can change a layout the revision does not see): the hover asks every frame, and `layout` keeps a
+/// single entry, so with several type layers each would lay out the others again.
+#[derive(Debug, Default)]
+pub(super) struct HoverLayouts {
+    key: Option<(u64, u64, u64)>,
+    layouts: std::collections::HashMap<LayerId, Arc<TextLayout>>,
+}
+
+/// [`hit_layer`] for the canvas hover: each type layer's layout is kept in `cache` for the document revision, and none is
+/// laid out while the font scan still runs (`try_shared`, so the hover never waits for it): the shown pixels answer then.
+pub(super) fn hover_hit_layer(app: &mut PhotocraftApp, cache: &mut HoverLayouts, x: f64, y: f64) -> Option<LayerId> {
+    let key = app.session.active().map(|st| (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation()));
+    if cache.key != key {
+        cache.key = key;
+        cache.layouts.clear();
+    }
+    hit_layer_by(app, x, y, |app, id| {
+        let kept = cache.layouts.get(&id).cloned();
+        let l = match kept {
+            Some(l) => l,
+            None => {
+                photocraft_text::try_shared()?;
+                let (l, _, _) = layout(app, id)?;
+                cache.layouts.insert(id, l.clone());
+                l
+            }
+        };
+        let t = text_layer(&app.session.active()?.doc, id)?;
+        let aff = crate::type_transform::current_transform(app, id).unwrap_or(t.transform);
+        Some((l, aff))
+    })
+}
+
+/// [`hit_layer`] with the layout of a layer, and its text → document transform, from `lay`.
+fn hit_layer_by(
+    app: &mut PhotocraftApp,
+    x: f64,
+    y: f64,
+    mut lay: impl FnMut(&mut PhotocraftApp, LayerId) -> Option<(Arc<TextLayout>, Affine)>,
+) -> Option<LayerId> {
     let slop = hit_slop(app);
     let mut best: Option<(Hit, LayerId)> = None;
     for id in hit_candidates(app)? {
-        let Some(hit) = hit_of(app, id, x, y, slop) else { continue };
+        let Some(hit) = hit_of(app, &mut lay, id, x, y, slop) else { continue };
         if hit == Hit::Line {
             return Some(id);
         }
@@ -59,7 +103,14 @@ enum Hit {
 }
 
 /// How document point (`x`, `y`) lands on layer `id`, `None` further than `slop` from it.
-fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Option<Hit> {
+fn hit_of(
+    app: &mut PhotocraftApp,
+    lay: &mut impl FnMut(&mut PhotocraftApp, LayerId) -> Option<(Arc<TextLayout>, Affine)>,
+    id: LayerId,
+    x: f64,
+    y: f64,
+    slop: f32,
+) -> Option<Hit> {
     // The pixels shown count too: a PSD's type keeps Photoshop's rendering until edited,
     // which can sit off our layout when fonts are substituted (#123).
     let shown_area = shown_bounds(app, id, 0.0);
@@ -77,7 +128,7 @@ fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Op
         return Some(Hit::Line);
     }
     let mut laid = None;
-    if let Some((l, aff, _)) = layout(app, id) {
+    if let Some((l, aff)) = lay(app, id) {
         let (tx, ty) = to_text(&aff, x, y);
         if !deformed && photocraft_text::text_point_on_line(&l, tx, ty) {
             return Some(Hit::Line);
