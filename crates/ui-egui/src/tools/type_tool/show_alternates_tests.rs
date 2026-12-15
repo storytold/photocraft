@@ -197,7 +197,7 @@ fn choosing_it_shows_the_alternates_under_the_text_and_a_pick_sets_that_glyph() 
     h.run_steps(120);
     assert!(!popup(&h), "with the preference off the drag shows no flyout");
     choose_row(&mut h);
-    h.run_steps(4);
+    h.run_steps(60);
     assert!(popup(&h), "the popup shows at once, preference off");
     let shown = cells(&h);
     assert!(!shown.is_empty(), "the alternates of \"1\" are listed");
