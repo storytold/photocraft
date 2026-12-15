@@ -147,15 +147,30 @@ pub(super) fn open_preview(
     doc: Arc<Document>,
     prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult + Send + 'static,
 ) -> Result<(), String> {
+    if entry == Entry::Controls {
+        return open_pending_preview(app, ctx, transform, doc, prepare);
+    }
     let revision = app.session.active().ok_or("no document")?.revision;
     let selected = if transform.target.is_none() || crate::frame_tool::frame_transform(&transform) { selected_now(app) } else { None };
     let session = transform.id;
-    if entry != Entry::Controls {
-        let prepared = prepare(&|| false)?;
-        app.ui.transform = Some(transform);
-        prepared.install(app, session, revision, selected);
-        return Ok(());
-    }
+    let prepared = prepare(&|| false)?;
+    app.ui.transform = Some(transform);
+    prepared.install(app, session, revision, selected);
+    Ok(())
+}
+
+/// Open the box while its preview is prepared in the background. The Frame tool uses this only
+/// for large or uncertain press-started transforms, so geometry and drag can respond before compositing.
+pub(super) fn open_pending_preview(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    transform: FreeTransform,
+    doc: Arc<Document>,
+    prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult + Send + 'static,
+) -> Result<(), String> {
+    let revision = app.session.active().ok_or("no document")?.revision;
+    let selected = if transform.target.is_none() || crate::frame_tool::frame_transform(&transform) { selected_now(app) } else { None };
+    let session = transform.id;
     let pending = PendingPreview::new(app, ctx, revision, prepare);
     let textures = PreviewTextures::new(
         &mut app.texture_serials,
