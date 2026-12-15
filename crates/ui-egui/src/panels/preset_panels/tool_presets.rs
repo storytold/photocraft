@@ -107,18 +107,18 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
     let preset_name = params["preset"].as_str().unwrap_or_default().to_owned();
     let defer_brush = defer_brush_to_next_step && !brush_has_no_owner && tool.is_some_and(crate::paint_mouse::has_brush_picker) && preset_has_brush;
     let staged_brush = defer_brush.then(|| (*app.session.tools.brush).clone());
-    if let Some(base) = staged_brush {
-        if !app.session.stage_tool_preset_brush_base(&preset_name, base) {
-            if let Some((_, live, _)) = outgoing {
-                app.session.tools.brush = live;
-            }
-            if let Some((brush, revision, gesture, current, occurrence, pending)) = previous {
-                let tools = &mut app.session.tools;
-                (tools.brush, tools.brush_rev, tools.brush_gesture) = (brush, revision, gesture);
-                (tools.current_preset, tools.current_preset_occurrence, tools.pending_preset_entry) = (current, occurrence, pending);
-            }
-            return Err(photocraft_engine::EngineError::Other("A deferred tool preset is already being validated".into()));
+    if let Some(base) = staged_brush
+        && !app.session.stage_tool_preset_brush_base(&preset_name, base)
+    {
+        if let Some((_, live, _)) = outgoing {
+            app.session.tools.brush = live;
         }
+        if let Some((brush, revision, gesture, current, occurrence, pending)) = previous {
+            let tools = &mut app.session.tools;
+            (tools.brush, tools.brush_rev, tools.brush_gesture) = (brush, revision, gesture);
+            (tools.current_preset, tools.current_preset_occurrence, tools.pending_preset_entry) = (current, occurrence, pending);
+        }
+        return Err(photocraft_engine::EngineError::Other("A deferred tool preset is already being validated".into()));
     }
     let brush_revision_before_command = app.session.tools.brush_rev;
     let result = crate::jobs_ui::run_typed(app, "tool.presets.select", params);
