@@ -58,6 +58,62 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: Modifiers) 
 }
 
 #[test]
+fn pen_draft_arrows_leave_unselected_anchors_and_undo_alone() {
+    for mode in [VectorMode::Shape, VectorMode::Path] {
+        let mut app = app(Tool::Pen);
+        app.ui.tool_options.vector_mode = mode;
+        for at in [[30.0, 30.0], [100.0, 80.0], [150.0, 140.0]] {
+            click(&mut app, at, Modifiers::NONE);
+        }
+        let before = app.ui.pen.as_ref().unwrap().triples();
+        let history = steps(&app);
+        for mods in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+            testing::key(&mut app, egui::Key::ArrowDown, mods);
+            assert_eq!(app.ui.pen.as_ref().unwrap().triples(), before, "{mode:?} {mods:?}");
+            assert_eq!(steps(&app), history);
+        }
+        testing::key(&mut app, egui::Key::Z, Modifiers::COMMAND);
+        assert_eq!(draft_len(&app), Some(2), "{mode:?}: undo retracts one anchor and keeps drawing");
+    }
+}
+
+#[test]
+fn pen_draft_arrows_move_only_the_explicitly_picked_anchor() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        let mut app = app(Tool::Pen);
+        app.ui.tool_options.vector_mode = mode;
+        for at in [[30.0, 30.0], [100.0, 80.0], [150.0, 140.0]] {
+            click(&mut app, at, Modifiers::NONE);
+        }
+        click(&mut app, [30.0, 30.0], Modifiers::COMMAND);
+        let before = app.ui.pen.as_ref().unwrap().triples();
+        testing::key(&mut app, egui::Key::ArrowDown, Modifiers::COMMAND);
+        let after = app.ui.pen.as_ref().unwrap().triples();
+        assert!(after[0][0][1] > before[0][0][1], "{mode:?}");
+        assert_eq!(after[1..], before[1..], "{mode:?}");
+    }
+}
+
+#[test]
+fn pen_draft_visible_handles_still_drag_after_selecting_another_anchor() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        for (index, from) in [(1, [110.0, 80.0]), (2, [170.0, 140.0])] {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            click(&mut app, [30.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [90.0, 80.0], [110.0, 80.0], Modifiers::NONE);
+            drag(&mut app, [150.0, 140.0], [170.0, 140.0], Modifiers::NONE);
+            click(&mut app, [30.0, 30.0], Modifiers::COMMAND);
+            let to = [from[0], from[1] + 20.0];
+            drag(&mut app, from, to, Modifiers::COMMAND);
+            let knots = app.ui.pen.as_ref().expect("still drawing after the handle drag").triples();
+            assert_eq!(knots[index][2], to, "{mode:?}");
+            assert_eq!(knots[0][0], [30.0, 30.0]);
+        }
+    }
+}
+
+#[test]
 fn dragging_an_anchor_moves_it_in_one_undoable_step() {
     let mut app = app(Tool::DirectSelection);
     with_path(&mut app);
