@@ -105,6 +105,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
     let grad = Layer::new(
         "Gradient",
         LayerContent::Fill(Fill::Gradient {
+            aspect_ratio: 1.0,
             stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)],
             angle: 45.0,
             scale: 1.5,
