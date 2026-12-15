@@ -1860,7 +1860,7 @@ fn tool_colors_persist_profile_only_cmyk_role_changes_across_restart() {
     app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks})).unwrap();
     let original_rgb = app.session.tools.foreground;
     let original_inks = app.session.tools.picked_role_cmyk(0);
-    let profile = Builtin::CoatedFogra39;
+    let profile = Builtin::CoatedCmyk;
     let converter = CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap();
     remember_converter(&mut app, rgb, inks, converter);
     let ctx = egui::Context::default();
@@ -1868,7 +1868,7 @@ fn tool_colors_persist_profile_only_cmyk_role_changes_across_restart() {
     tick(&mut app, &ctx);
     let revision = app.session.prefs.rev();
 
-    let profile = Builtin::CoatedCmyk;
+    let profile = Builtin::CoatedFogra39;
     let converter = CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap();
     remember_converter(&mut app, rgb, inks, converter);
     assert_eq!(app.session.tools.foreground, original_rgb);
@@ -1925,7 +1925,7 @@ fn tool_colors_honor_incoming_tuple_and_aliased_role_profile_during_merge() {
     let profile = Builtin::CoatedFogra39;
     remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap());
     let mut merged = app.session.saved_prefs();
-    merged.prefs.tool_colors.0["cmykProfiles"]["background"] = json!(Builtin::CoatedCmyk.id());
+    merged.prefs.tool_colors.0["cmykProfiles"]["background"] = json!(Builtin::CoatedFogra39.id());
     app.session.set_saved_prefs(merged);
     crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
     let (_, _, converter) = app
@@ -1934,7 +1934,7 @@ fn tool_colors_honor_incoming_tuple_and_aliased_role_profile_during_merge() {
         .rev()
         .find(|(saved_rgb, saved_inks, _)| *saved_rgb == rgb && crate::color_picker_ui::same_inks(*saved_inks, inks))
         .unwrap();
-    assert!(converter.profile().same_bytes(Builtin::CoatedCmyk.profile()));
+    assert!(converter.profile().same_bytes(Builtin::CoatedFogra39.profile()));
 
     // A changed incoming ink tuple with the same profile ID is also an atomic role edit.
     let local = CmykConverter::new(std::sync::Arc::new(Builtin::CoatedCmyk.profile().clone())).unwrap();
@@ -1953,37 +1953,48 @@ fn tool_colors_do_not_schedule_rejected_profile_write_for_unprofiled_alias() {
     use crate::color_picker_ui::remember_converter;
     use craft::cms::{Builtin, convert::CmykConverter};
 
-    let (mut app, _) = app_with_store();
-    let rgb = [0.2, 0.4, 0.6];
-    let inks = [0.1, 0.2, 0.3, 0.4];
-    let other_rgb = [0.8, 0.7, 0.6];
-    let other_inks = [0.4, 0.3, 0.2, 0.1];
-    let mask_rgb = [0.7, 0.6, 0.5];
-    let mask_inks = [0.2, 0.3, 0.4, 0.5];
-    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks, "background": other_rgb, "backgroundCmyk": other_inks})).unwrap();
-    app.session.tools.other_colors[0] = [mask_rgb[0], mask_rgb[1], mask_rgb[2], 1.0];
-    app.session.tools.remember_cmyk(mask_rgb, mask_inks);
-    app.session.tools.cmyk_roles[1][0] = Some((mask_rgb, mask_inks));
-    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(Builtin::CoatedCmyk.profile().clone())).unwrap());
-    remember_converter(&mut app, mask_rgb, mask_inks, CmykConverter::new(std::sync::Arc::new(Builtin::CoatedCmyk.profile().clone())).unwrap());
-    let ctx = egui::Context::default();
-    crate::tool_memory::persist(&mut app, &ctx);
-    let previous = app.session.prefs().tool_colors.0.clone();
-    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(Builtin::CoatedFogra39.profile().clone())).unwrap());
+    for incoming_profile in [Some(Builtin::CoatedCmyk), None] {
+        let (mut app, _) = app_with_store();
+        let rgb = [0.2, 0.4, 0.6];
+        let inks = [0.1, 0.2, 0.3, 0.4];
+        let other_rgb = [0.8, 0.7, 0.6];
+        let other_inks = [0.4, 0.3, 0.2, 0.1];
+        let mask_rgb = [0.7, 0.6, 0.5];
+        let mask_inks = [0.2, 0.3, 0.4, 0.5];
+        app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks, "background": other_rgb, "backgroundCmyk": other_inks})).unwrap();
+        app.session.tools.other_colors[0] = [mask_rgb[0], mask_rgb[1], mask_rgb[2], 1.0];
+        app.session.tools.remember_cmyk(mask_rgb, mask_inks);
+        app.session.tools.cmyk_roles[1][0] = Some((mask_rgb, mask_inks));
+        remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(Builtin::CoatedCmyk.profile().clone())).unwrap());
+        remember_converter(&mut app, mask_rgb, mask_inks, CmykConverter::new(std::sync::Arc::new(Builtin::CoatedCmyk.profile().clone())).unwrap());
+        let ctx = egui::Context::default();
+        crate::tool_memory::persist(&mut app, &ctx);
+        let previous = app.session.prefs().tool_colors.0.clone();
+        remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(Builtin::CoatedFogra39.profile().clone())).unwrap());
 
-    // The other instance adds an unprofiled alias; an unchanged saved mask role must not
-    // authorize rewriting either incoming role from the pending foreground profile.
-    let mut merged = app.session.saved_prefs();
-    merged.prefs.tool_colors.0["background"] = json!([rgb[0], rgb[1], rgb[2], 1.0]);
-    merged.prefs.tool_colors.0["cmykRoles"][0][1] = json!([rgb, inks]);
-    merged.prefs.tool_colors.0["cmykProfiles"].as_object_mut().unwrap().remove("background");
-    app.session.set_saved_prefs(merged);
-    crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
+        // The other instance adds an alias; an unchanged saved mask role must not authorize
+        // rewriting either incoming role from the pending foreground profile.
+        let mut merged = app.session.saved_prefs();
+        merged.prefs.tool_colors.0["background"] = json!([rgb[0], rgb[1], rgb[2], 1.0]);
+        merged.prefs.tool_colors.0["cmykRoles"][0][1] = json!([rgb, inks]);
+        if let Some(profile) = incoming_profile {
+            merged.prefs.tool_colors.0["cmykProfiles"]["background"] = json!(profile.id());
+        } else {
+            merged.prefs.tool_colors.0["cmykProfiles"].as_object_mut().unwrap().remove("background");
+        }
+        app.session.set_saved_prefs(merged);
+        crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
 
-    assert_eq!(app.session.tools.background[..3], rgb);
-    assert_eq!(app.session.tools.picked_role_cmyk(1), Some(inks));
-    assert!(!app.prefs_rt.tool_cmyk_profiles_dirty, "an unrelated unchanged saved role must not schedule a write for the rejected alias");
-    assert!(app.session.prefs().tool_colors.0["cmykProfiles"].get("background").is_none());
+        assert_eq!(app.session.tools.background[..3], rgb);
+        assert_eq!(app.session.tools.picked_role_cmyk(1), Some(inks));
+        assert!(!app.prefs_rt.tool_cmyk_profiles_dirty, "an unrelated unchanged saved role must not schedule a write for the rejected alias");
+        if let Some(profile) = incoming_profile {
+            let (_, _, converter) = app.tool_ink_converters.iter().rev().find(|(r, i, _)| *r == rgb && crate::color_picker_ui::same_inks(*i, inks)).unwrap();
+            assert!(converter.profile().same_bytes(profile.profile()), "the incoming alias profile wins");
+        } else {
+            assert!(app.session.prefs().tool_colors.0["cmykProfiles"].get("background").is_none());
+        }
+    }
 }
 
 #[test]
