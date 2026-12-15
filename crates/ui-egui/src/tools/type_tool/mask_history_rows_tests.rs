@@ -63,6 +63,25 @@ fn a_type_mask_being_typed_lists_no_history_row() {
     }
 }
 
+/// The row shown as current and the trash act on the state before the mask: a click on that row and
+/// the trash leave the typed mask and its states alone.
+#[test]
+fn the_panel_actions_leave_a_typed_mask_alone() {
+    use craft::ui::patterns::panels::HistoryEvent;
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        type_mask(&mut app, paragraph);
+        let states = app.session.active().unwrap().history.entries();
+        let key = current_key(&app).unwrap();
+        crate::panels::history::apply(&mut app, HistoryEvent::Select(key));
+        crate::panels::history::apply(&mut app, HistoryEvent::Delete(None));
+        crate::panels::history::apply(&mut app, HistoryEvent::Delete(Some(key)));
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask session is still open");
+        assert_eq!(app.session.active().unwrap().history.entries(), states, "{what}: no state changed");
+    }
+}
+
 /// Done when: committing the mask adds exactly one state, named "Type Mask Tool".
 #[test]
 fn a_committed_type_mask_lists_one_type_mask_tool_row() {

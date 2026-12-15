@@ -102,7 +102,8 @@ pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
         HistoryKey::State(id) => match st.history.row_of(id) {
             None | Some(0) => false,
             Some(row) if row > st.history.past_len() => st.history.non_linear && app.session.is_enabled("history.deleteState"),
-            Some(_) => true,
+            // The shown current row is the state before a Type Mask being typed: deleting it would drop the mask's base.
+            Some(_) => crate::type_tool::typing_mask_rows(app, st) == 0,
         },
         _ => false,
     }
@@ -112,7 +113,7 @@ pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
 fn footer(app: &PhotocraftApp) -> HistoryFooter {
     let Some(st) = app.session.active() else { return HistoryFooter::default() };
     HistoryFooter::default()
-        .delete(selected_snapshot(app).is_some() || st.history.past_len() > 0)
+        .delete(selected_snapshot(app).is_some() || (st.history.past_len() > 0 && crate::type_tool::typing_mask_rows(app, st) == 0))
         .new_snapshot(app.session.is_enabled("history.newSnapshot"))
         .new_document(app.session.is_enabled("history.newDocument"))
 }
@@ -156,11 +157,13 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
     let waits = app.ui.transform.is_some();
     let selected = selected_snapshot(app);
     let past = st.history.past_len();
+    // The states a Type Mask being typed holds are part of the current state (#13097).
+    let held = crate::type_tool::typing_mask_rows(app, st);
     let mut snapshot_picked = None;
     let (cmd, params) = match event {
         HistoryEvent::Select(HistoryKey::State(id)) => {
             let Some(row) = st.history.row_of(id) else { return };
-            if row == past {
+            if row == past || (held > 0 && row + held >= past && row <= past) {
                 // The current state is already the document: clicking it only selects it.
                 if selected.is_some() {
                     app.ui.history_snapshot = None;
@@ -193,7 +196,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             }
             match selected {
                 Some(id) => ("history.deleteSnapshot", json!({"snapshot": id})),
-                None if past > 0 => ("history.deleteState", json!({})),
+                // While a Type Mask is typed the current state is the mask's: the trash waits for its commit or cancel.
+                None if past > 0 && held == 0 => ("history.deleteState", json!({})),
                 None => return,
             }
         }
