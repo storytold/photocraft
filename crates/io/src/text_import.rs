@@ -133,6 +133,22 @@ pub(crate) fn prepare_within(
     }
     let dpi = doc.resolution_dpi;
     let format = doc.pixel_format();
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut eng = {
+        let shared = photocraft_text::shared();
+        // A cancelled open must release its decode admission even if another job holds the engine.
+        loop {
+            match shared.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(error)) => break error.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    ctl.check()?;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
     let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut skipped = 0;
     visit(&mut doc.layers, &mut eng, dpi, format, txt2, budget, ctl, &mut skipped)?;
