@@ -331,3 +331,7 @@ mod canvas_shared_selection_tests;
 #[cfg(test)]
 #[path = "canvas_alt_stop_color_tests.rs"]
 mod canvas_alt_stop_color_tests;
+
+#[cfg(test)]
+#[path = "canvas_radial_handles_tests.rs"]
+mod canvas_radial_handles_tests;
