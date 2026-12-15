@@ -1154,17 +1154,6 @@ pub fn native(
                 image
             })
         }),
-        clipboard_get_text: Some({
-            let clip = clip.clone();
-            Box::new(guarded_clipboard_text(move || {
-                let mut slot = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
-                let cb = match slot.as_mut() {
-                    Some(c) => c,
-                    None => slot.insert(arboard::Clipboard::new().map_err(|e| e.to_string())?),
-                };
-                clipboard_text(cb.get_text())
-            }))
-        }),
         clipboard_get_svg: Some({
             let clip = clip.clone();
             guarded_clipboard_svg(move || {
@@ -1174,10 +1163,10 @@ pub fn native(
         }),
         clipboard_get_text: Some({
             let clip = clip.clone();
-            Box::new(move || {
+            Box::new(guarded_clipboard_text(move || {
                 let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
                 os.read(Request::Text).text()
-            })
+            }))
         }),
         clipboard_unreadable: Some(Box::new(move || clip_unreadable.get())),
         // Menu enablement probes (#18253). The menu reads them when the window gains focus or the app copies, not
@@ -1187,12 +1176,8 @@ pub fn native(
             let clip = clip.clone();
             Box::new(move || {
                 (|| {
-                    let mut slot = clip.try_borrow_mut().ok()?;
-                    let cb = match slot.as_mut() {
-                        Some(c) => c,
-                        None => slot.insert(arboard::Clipboard::new().ok()?),
-                    };
-                    clipboard_text(cb.get_text()).ok().flatten().filter(|t| !t.is_empty())
+                    let mut os = clip.try_borrow_mut().ok()?;
+                    os.read(Request::Text).text().ok().flatten().filter(|t| !t.is_empty())
                 })()
                 .is_some()
             })
@@ -1201,17 +1186,14 @@ pub fn native(
             let clip = clip.clone();
             Box::new(move || {
                 (|| {
-                    let mut slot = clip.try_borrow_mut().ok()?;
-                    let cb = match slot.as_mut() {
-                        Some(c) => c,
-                        None => slot.insert(arboard::Clipboard::new().ok()?),
-                    };
+                    let mut os = clip.try_borrow_mut().ok()?;
                     #[cfg(target_os = "linux")]
                     let file_list = x11_clipboard_has_uri_list();
                     #[cfg(not(target_os = "linux"))]
                     let file_list = None;
-                    let files = read_file_list(file_list, || cb.get().file_list()).ok().flatten().is_some_and(|paths| !paths.is_empty());
-                    Some(files || clipboard_text(cb.get_text()).ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes())))
+                    let files = should_read_file_list(file_list)
+                        && os.read(Request::Files).files().ok().flatten().is_some_and(|paths| !paths.is_empty());
+                    Some(files || os.read(Request::Text).text().ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes())))
                 })()
                 .unwrap_or(false)
             })
