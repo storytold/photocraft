@@ -54,7 +54,7 @@ const ACTIVE_PREVIEW_OPENING: &str = "photocraft.saveForWebPreview.activeOpening
 static NEXT_PREVIEW_OPENING: AtomicU64 = AtomicU64::new(1);
 
 fn next_preview_opening() -> egui::Id {
-    egui::Id::new(("save-for-web-preview-opening", NEXT_PREVIEW_OPENING.fetch_add(1, Ordering::Relaxed)))
+    egui::Id::unique(("save-for-web-preview-opening", NEXT_PREVIEW_OPENING.fetch_add(1, Ordering::Relaxed)))
 }
 
 #[derive(Clone)]
@@ -94,8 +94,8 @@ impl HostedWebDialog {
         let opening = next_preview_opening();
         let pending = PendingPreviewView { opening, view: Value::Null };
         ctx.data_mut(|data| {
-            data.insert_temp(egui::Id::new(ACTIVE_PREVIEW_OPENING), opening);
-            data.insert_temp(egui::Id::new(PENDING_PREVIEW_VIEW), pending);
+            data.insert_temp(egui::Id::unique(ACTIVE_PREVIEW_OPENING), opening);
+            data.insert_temp(egui::Id::unique(PENDING_PREVIEW_VIEW), pending);
         });
         Self { dialog, observed_view, opening }
     }
@@ -110,8 +110,8 @@ impl HostedWebDialog {
         }
         self.observed_view = Some(view.clone());
         ctx.data_mut(|data| {
-            if data.get_temp::<egui::Id>(egui::Id::new(ACTIVE_PREVIEW_OPENING)) == Some(self.opening) {
-                data.insert_temp(egui::Id::new(PENDING_PREVIEW_VIEW), PendingPreviewView { opening: self.opening, view });
+            if data.get_temp::<egui::Id>(egui::Id::unique(ACTIVE_PREVIEW_OPENING)) == Some(self.opening) {
+                data.insert_temp(egui::Id::unique(PENDING_PREVIEW_VIEW), PendingPreviewView { opening: self.opening, view });
             }
         });
     }
@@ -653,8 +653,8 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: SaveForWebResult
 
 /// Persist the current preview layout separately from export settings and recorded engine parameters.
 fn remember_pending_preview_view(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let pending_id = egui::Id::new(PENDING_PREVIEW_VIEW);
-    let active_id = egui::Id::new(ACTIVE_PREVIEW_OPENING);
+    let pending_id = egui::Id::unique(PENDING_PREVIEW_VIEW);
+    let active_id = egui::Id::unique(ACTIVE_PREVIEW_OPENING);
     let Some(pending) = ctx.data(|data| data.get_temp::<PendingPreviewView>(pending_id)) else {
         return;
     };
