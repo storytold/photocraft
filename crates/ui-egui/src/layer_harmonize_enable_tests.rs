@@ -173,14 +173,14 @@ fn with_no_ai_service_set_up_the_command_says_so_and_leaves_the_document_unchang
     let (mut app, layer) = small("rgb", 8);
     assert!(live(&app));
     let before = app.session.active().unwrap();
-    let (history, layers, pixels) = (before.history.len(), before.doc.layers.len(), before.doc.layer(layer).unwrap().surface().unwrap().content_bounds());
+    let (history, layers, pixels) = (before.history.past_len(), before.doc.layers.len(), before.doc.layer(layer).unwrap().surface().unwrap().content_bounds());
     let ctx = app.ctx().clone();
     let result: Result<Value, String> = crate::menus::invoke(&mut app, &ctx, ID, json!({}));
     let error = result.expect_err("no success without an AI service");
     assert!(error.contains("no AI service"), "{error}");
     assert!(app.ui.status_error && app.ui.status.contains("no AI service"), "the status bar says why: {}", app.ui.status);
     let after = app.session.active().unwrap();
-    assert_eq!(after.history.len(), history, "no history state");
+    assert_eq!(after.history.past_len(), history, "no history state");
     assert_eq!(after.doc.layers.len(), layers, "no layer added or removed");
     assert_eq!(after.active_layer, Some(layer), "the same active layer");
     assert_eq!(after.doc.layer(layer).unwrap().surface().unwrap().content_bounds(), pixels, "the layer's pixels stay");
