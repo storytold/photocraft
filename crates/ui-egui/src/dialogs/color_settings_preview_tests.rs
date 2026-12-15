@@ -211,3 +211,21 @@ fn previewing_a_text_gamma_does_not_apply_it() {
     assert!((photocraft_compose::psblend::text_gamma() - 2.37).abs() > 1e-3, "the pending text gamma stays in the dialog");
     close(&mut app, id, false);
 }
+
+/// Switching the working RGB back within one opening shows the committed colours again. The GPU
+/// canvas rebuilds the preview's display only when its display signature changes, and the
+/// signature hashes the preview's profile, so a profile-only change is never cached away.
+#[test]
+fn switching_back_within_one_opening_shows_the_committed_colours_again() {
+    let mut app = untagged();
+    let plain = committed_screen(&app);
+    let id = open(&mut app);
+    set_field(&mut app, id, "workingRgb", json!("prophoto-compat"));
+    let prophoto = previewed(&mut app).expect("previewing ProPhoto RGB");
+    set_field(&mut app, id, "workingRgb", json!("srgb"));
+    let srgb = previewed(&mut app).expect("previewing sRGB");
+    assert!(near(on_screen(&app, &srgb), plain, 1), "back to the committed colours: {:?} vs {plain:?}", on_screen(&app, &srgb));
+    let signature = |doc| app.session.color().display_signature_for(doc, None);
+    assert_ne!(signature(&prophoto), signature(&srgb), "the canvas rebuilds its display for the new profile");
+    close(&mut app, id, false);
+}
