@@ -318,8 +318,7 @@ pub(super) fn start_edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, id: La
         return;
     }
     let off = seen.unwrap_or_else(|| offset_at(app, id, x, y));
-    app.ui.text_edit =
-        Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: off, anchor: off, session: key, created: false, mask: false });
+    app.ui.text_edit = Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: off, anchor: off, session: key, created: false, mask: false });
     // The frame commits an edit that is no mask while a Type Mask tool is in hand: edit with
     // the Type tool, as Move's double-click does, and give the mask tool back at the end.
     app.ui.text_edit_return_tool = app.ui.tool.is_type_mask().then_some(app.ui.tool);
