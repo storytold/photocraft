@@ -1168,7 +1168,7 @@ fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env
 pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, fill: Value, stroke: Value) {
     let key = app.ui.presets_ui.shape().to_string();
     let name = shape_name(&key);
-    let params = json!({"rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke, "useAlignedRendering": app.ui.tool_options.align_edges});
+    let params = json!({"rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": "Custom Shape Tool"});
     // A shape picked by position whose library changed since falls back to the first shape of its name.
     let r = match app.run("shape.presets.place", merged(shape_ref(&key, true), params.clone())) {
         Ok(v) => Some(v),
