@@ -2237,18 +2237,26 @@ fn accepted_cmyk_profile_write_follows_swap_before_persist() {
 #[test]
 fn pending_profile_swap_routes_only_the_successful_active_pair() {
     let (mut app, _) = app_with_store();
+    app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Masked"})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::LayerMask);
+    assert!(app.session.tools.mask_swatches_active());
+
     let write = |name: &str| Some(([0.2, 0.4, 0.6], [0.1, 0.2, 0.3, 0.4], Some(name.to_owned())));
     let original = [write("pixel-fg"), write("pixel-bg"), write("mask-fg"), write("mask-bg")];
     app.prefs_rt.tool_cmyk_profile_write_roles = original.clone();
-    app.session.tools.target_mask(true);
     app.session.authorize = Some(|id, _| if id == "tools.swapColors" { Err(photocraft_engine::EngineError::Other("denied swap".into())) } else { Ok(()) });
 
     assert!(app.run("tools.swapColors", json!({})).is_err());
     assert_eq!(app.prefs_rt.tool_cmyk_profile_write_roles, original);
+    assert!(app.session.tools.mask_swatches_active(), "a refused swap keeps the mask pair active");
 
     app.session.authorize = None;
+    assert!(app.session.tools.mask_swatches_active(), "the successful swap starts on the mask pair");
     app.run("tools.swapColors", json!({})).unwrap();
     assert_eq!(app.prefs_rt.tool_cmyk_profile_write_roles, [original[0].clone(), original[1].clone(), original[3].clone(), original[2].clone()]);
+    assert!(app.session.tools.mask_swatches_active(), "the successful swap leaves the mask pair active");
 
     app.session.tools.quick_mask(true);
     let mask_swapped = app.prefs_rt.tool_cmyk_profile_write_roles.clone();
