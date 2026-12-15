@@ -417,7 +417,9 @@ pub fn find_choose_object(doc: &Document, x: f32, y: f32) -> Option<Region> {
         let encoded = ToneEncoded(smp);
         let linear = doc.depth == SampleType::F32 && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale);
         let smp: &dyn Sampler = if linear { &encoded } else { smp };
-        grabcut::choose_object_at(smp, doc.bounds(), x, y, grabcut::OBJECT_AT_WORK_PX)
+        let canvas = doc.bounds();
+        let memo = CanvasMemo { inner: smp, canvas, scaled: std::sync::Mutex::new(None) };
+        grabcut::choose_object_at(&memo, canvas, x, y, grabcut::OBJECT_AT_WORK_PX)
     })
 }
 
