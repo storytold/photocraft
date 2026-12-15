@@ -122,6 +122,11 @@ choice!(
     /// Windows Ink turned off in the tablet driver's utility and a restart.
     TabletInput { WindowsInk = "windowsInk", WinTab = "winTab" } default WindowsInk
 );
+choice!(
+    /// Preferences › Tools › Show Transformation Values (#18999): at which corner of the pointer the value readouts of
+    /// a drag sit, or Never for none.
+    TransformationValues { Never = "never", TopLeft = "topLeft", TopRight = "topRight", BottomLeft = "bottomLeft", BottomRight = "bottomRight" } default TopRight
+);
 choice!(OtherCursor { Standard = "standard", Precise = "precise" } default Standard);
 choice!(
     /// How thick the brush tip's outline is drawn: 1, 2, 2 (heavier on the diagonals) and 3 px at 100 % display
@@ -656,31 +661,40 @@ impl Notifications {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Tools {
-    pub show_tooltips: bool,
+    // Preferences › Tools lists its rows in this field order (#18997): the reference application's Options box, left
+    // column then right, Show Transformation Values below it, then PhotoCraft's own rows.
     /// Tool keys cycle a tool group only with ⇧ held (Photoshop's "Use Shift Key for Tool Switch", on by default there too).
     pub use_shift_key_for_tool_switch: bool,
+    pub overscroll: bool,
+    pub enable_flick_panning: bool,
+    pub double_click_layer_mask_launches_select_and_mask: bool,
+    pub vary_round_brush_hardness_on_hud: bool,
+    pub disable_brush_opacity_on_hud: bool,
+    /// Left and right arrows rotate the brush tip while a painting tool is active.
+    pub arrow_keys_rotate_brush_tip: bool,
+    /// Use the active painting tool's tip geometry for the stylus eraser end.
+    #[serde(default)]
+    pub erase_with_brush_tip_on_stylus_eraser: bool,
+    /// Windows: which pen input supplies pressure. Windows Ink is the default; WinTab needs
+    /// Windows Ink turned off in the tablet driver's utility and a restart.
+    pub tablet_input: TabletInput,
+    /// Round snapped vector and transform coordinates to whole pixels.
+    pub snap_vector_tools_and_transforms_to_pixel_grid: bool,
+    /// Show the transform box's reference point, also controlled by its options-bar checkbox.
+    pub show_reference_point: bool,
     /// Holding a tool shortcut can switch tools temporarily.
     pub spring_loaded_tool_shortcuts: bool,
     /// Minimum hold time for a temporary switch without canvas input, in milliseconds.
     #[serde(deserialize_with = "spring_loaded_timing_ms")]
     pub spring_loaded_timing_ms: u32,
     pub zoom_clicked_point_to_center: bool,
-    pub enable_flick_panning: bool,
-    /// Left and right arrows rotate the brush tip while a painting tool is active.
-    pub arrow_keys_rotate_brush_tip: bool,
-    pub vary_round_brush_hardness_on_hud: bool,
-    pub disable_brush_opacity_on_hud: bool,
-    /// Round snapped vector and transform coordinates to whole pixels.
-    pub snap_vector_tools_and_transforms_to_pixel_grid: bool,
-    /// The size and angle readouts beside the pointer while a marquee or crop frame is drawn,
-    /// resized or turned (off: none).
-    pub show_transformation_values: bool,
-    /// Show the transform box's reference point, also controlled by its options-bar checkbox.
-    pub show_reference_point: bool,
+    /// Where the value readouts beside the pointer (sizes, angles, offsets of a drag) sit, or Never for none
+    /// (#18999). Files written before the corners hold on/off: on reads as Top Right, off as Never.
+    #[serde(deserialize_with = "transformation_values")]
+    pub show_transformation_values: TransformationValues,
+    pub show_tooltips: bool,
     /// Move tool with Auto-Select: outline the layer a click would pick under the pointer.
     pub show_highlight_on_rollover: bool,
-    pub overscroll: bool,
-    pub double_click_layer_mask_launches_select_and_mask: bool,
     /// Whether the user has answered the first-use question for pixel masks.
     #[serde(default)]
     pub layer_mask_double_click_answered: bool,
@@ -688,12 +702,6 @@ pub struct Tools {
     pub right_click_with_painting_tools: RightClickPaint,
     /// Pen tablets: pressure, tilt and rotation reach the brush (off: a pen paints like a mouse).
     pub use_tablet_pressure: bool,
-    /// Use the active painting tool's tip geometry for the stylus eraser end.
-    #[serde(default)]
-    pub erase_with_brush_tip_on_stylus_eraser: bool,
-    /// Windows: which pen input supplies pressure. Windows Ink is the default; WinTab needs
-    /// Windows Ink turned off in the tablet driver's utility and a restart.
-    pub tablet_input: TabletInput,
     /// Pen pressure response: `[input, output]` control points in 0..1 that the pen's pressure
     /// passes through before it reaches any brush ([`PressureCurve`]). Linear by default.
     pub pressure_curve: Vec<[f32; 2]>,
@@ -720,7 +728,7 @@ impl Default for Tools {
             vary_round_brush_hardness_on_hud: true,
             disable_brush_opacity_on_hud: false,
             snap_vector_tools_and_transforms_to_pixel_grid: true,
-            show_transformation_values: true,
+            show_transformation_values: TransformationValues::TopRight,
             show_reference_point: false,
             show_highlight_on_rollover: true,
             overscroll: true,
@@ -740,6 +748,22 @@ impl Default for Tools {
 impl Tools {
     /// Timing Sensitivity in Preferences › Tools.
     pub const SPRING_LOADED_TIMING_MS: std::ops::RangeInclusive<u32> = 200..=2000;
+}
+
+/// `tools.showTransformationValues`: a corner or Never, or the on/off that files written before the corners hold
+/// (#18999): on reads as Top Right, the default, and off as Never.
+fn transformation_values<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<TransformationValues, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Shown(bool),
+        Corner(TransformationValues),
+    }
+    Ok(match Saved::deserialize(d)? {
+        Saved::Shown(true) => TransformationValues::TopRight,
+        Saved::Shown(false) => TransformationValues::Never,
+        Saved::Corner(corner) => corner,
+    })
 }
 
 // A hand-edited settings file can hold an out-of-range value. Load it at the nearest valid

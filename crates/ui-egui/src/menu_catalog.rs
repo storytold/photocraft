@@ -334,6 +334,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "New Adjustment Layer"], "Posterize…", None, "layer.newAdjustmentLayer.posterize"),
     (&["Layer", "New Adjustment Layer"], "Threshold…", None, "layer.newAdjustmentLayer.threshold"),
     (&["Layer", "New Adjustment Layer"], "Gradient Map…", None, "layer.newAdjustmentLayer.gradientMap"),
+    // The reference application's Harmonize (#19634), named in our own words (standards/naming.md).
+    (&["Layer"], "AI Blend into Scene", None, "layer.blendIntoScene"),
     (&["Layer"], "Layer Content Options…", None, "layer.layerContentOptions"),
     (&["Layer"], "---", None, "---"),
     (&["Layer", "Layer Mask"], "Reveal All", None, "layer.layerMask.revealAll"),
@@ -743,6 +745,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View", "Show"], "Edit Pins", None, "view.show.editPins"),
     (&["View", "Show"], "---", None, "---"),
     (&["View", "Show"], "All", None, "view.show.all"),
+    (&["View", "Show"], "None", None, "view.show.none"),
     (&["View", "Show"], "---", None, "---"),
     (&["View", "Show"], "Show Extras Options…", None, "view.show.showExtrasOptions"),
     (&["View"], "---", None, "---"),

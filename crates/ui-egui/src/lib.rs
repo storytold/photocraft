@@ -860,6 +860,8 @@ mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
 #[cfg(test)]
+mod layer_harmonize_enable_tests;
+#[cfg(test)]
 mod layer_style_submenu_separator_tests;
 #[cfg(test)]
 mod magic_eraser_options_fields_tests;
@@ -1297,6 +1299,8 @@ mod brush_shift_drag_axis_tests;
 
 #[cfg(test)]
 mod marquee_draw_snap_tests;
+#[cfg(test)]
+mod mixer_brush_settings_greyed_tests;
 
 #[cfg(test)]
 mod marquee_tests;
