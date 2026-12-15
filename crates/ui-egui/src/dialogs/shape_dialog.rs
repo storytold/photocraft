@@ -94,9 +94,30 @@ fn polygon_size(app: &PhotocraftApp) -> Option<(f64, f64)> {
     if !matches!(shape.live, Some(LiveShape::Polygon { .. })) {
         return None;
     }
-    let bounds = (!shape.path.inverted).then(|| shape.path.control_bounds()).flatten();
-    let size = bounds.map(|(left, top, right, bottom)| (right - left, bottom - top));
+    let size = polygon_outline_size(&shape.path);
     Some(size.filter(|(w, h)| CreateShapeOptions::SIZE.contains(w) && CreateShapeOptions::SIZE.contains(h)).unwrap_or((100.0, 100.0)))
+}
+
+/// The exact strokeless bounds of the stored cubic segments, not their control hull.
+fn polygon_outline_size(path: &photocraft_doc::Path) -> Option<(f64, f64)> {
+    use craft::behavior::kurbo::{CubicBez, Rect, Shape};
+
+    if path.inverted {
+        return None;
+    }
+    let mut bounds: Option<Rect> = None;
+    for [a, b, c, d] in path.subpaths.iter().flat_map(photocraft_doc::Subpath::segments) {
+        if [a, b, c, d].iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+            return None;
+        }
+        let point = |p: photocraft_geom::Point| Point::new(p.x, p.y);
+        let segment = CubicBez::new(point(a), point(b), point(c), point(d)).bounding_box();
+        if !segment.is_finite() {
+            return None;
+        }
+        bounds = Some(bounds.map_or(segment, |bounds| bounds.union(segment)));
+    }
+    bounds.map(|rect| (rect.width(), rect.height()))
 }
 
 /// Whether a click at `at` (document px) with the Rectangle tool in Shape mode lies inside the active live

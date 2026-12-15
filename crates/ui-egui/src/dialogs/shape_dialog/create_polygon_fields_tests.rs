@@ -1,7 +1,6 @@
 //! Synthetic command-created shapes and normal canvas/dialog events for #13310's size-prefill slice.
 //! Geometry, tool writeback and the remaining Polygon controls are deliberately outside this slice.
 
-use craft::ui::dialog::StackDialog as _;
 use photocraft_doc::LayerContent;
 use serde_json::{Value, json};
 
@@ -148,4 +147,42 @@ fn the_pixel_only_sdk_constructor_falls_back_to_complete_recall_when_units_are_a
     assert_size(&app, 150.0, 80.0);
     assert_eq!(fields(&app)["fromCenter"], true);
     crate::dialogs::testing::cancel(&mut app, id).unwrap();
+}
+
+#[test]
+fn rounded_polygon_prefill_follows_the_curve_without_the_thick_stroke() {
+    let mut sizes = Vec::new();
+    for (radius, stroke) in [(0, 0), (20, 0), (20, 36)] {
+        let mut app = app();
+        app.run(
+            "shape.create",
+            json!({
+                "kind": "polygon", "rect": [40, 40, 160, 130], "sides": 3, "cornerRadius": radius,
+                "fill": "#335599", "stroke": {"width": stroke, "color": "#112233"}
+            }),
+        )
+        .unwrap();
+        let st = app.session.active().unwrap();
+        let LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("shape") };
+        if stroke > 0 {
+            assert_eq!(shape.stroke.as_ref().unwrap().width, 36.0);
+        }
+        let lines = photocraft_vector::flatten_path(&shape.path, 0.001);
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &(x, y) in lines.iter().flat_map(|line| &line.pts) {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let (w, h) = (x1 - x0, y1 - y0);
+        let hull = path_size(&app);
+        if radius > 0 {
+            assert!(hull.0 - w > 0.05 || hull.1 - h > 0.05, "the authored curve distinguishes the control hull");
+        }
+        open_polygon(&mut app);
+        let f = fields(&app);
+        let size = (f["width"].as_f64().unwrap(), f["height"].as_f64().unwrap());
+        assert!((size.0 - w).abs() < 0.02 && (size.1 - h).abs() < 0.02, "{size:?} vs sampled {w} by {h}");
+        sizes.push(size);
+    }
+    assert!(sizes[1].0 < sizes[0].0 || sizes[1].1 < sizes[0].1);
+    assert_eq!(sizes[1], sizes[2], "the thick stroke is not part of the outline dimensions");
 }

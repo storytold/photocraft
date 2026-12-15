@@ -2,7 +2,6 @@
 //! Center off every time, whatever the last OK was. Its Width also takes 0, and OK then closes the dialog and creates
 //! nothing. Create Triangle and Polygon still open with their last OK, and Create Ellipse as #13229 has it.
 
-use craft::ui::dialog::StackDialog as _;
 use serde_json::{Value, json};
 
 use super::tests::{app, click, confirm_by_id, layers, live, only_dialog, set};
