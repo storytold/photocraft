@@ -334,6 +334,28 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32);
     let classic_tool = p.get("classic") != Some(&Value::Bool(false));
     let stops = if rgb32_mask { rgb32_mask_convert_stops(s, stops, classic_tool) } else { stops };
+    // An 8- or 16-bit Grayscale document blends the Classic gradient in its Gray channel (#17542):
+    // the stops become grey levels first, so red to blue runs evenly between the two converted
+    // greys instead of dipping through the RGB blend, and the method interpolates the greys as
+    // it does an RGB document's neutral ramps. Measured for opaque stops in Normal mode; stops
+    // with transparency, other modes and CMYK (whose measured ramp follows the RGB blend: Y and
+    // K are 0 from the middle on) keep today's path.
+    let gray_channel = classic_tool
+        && target == crate::channel_cmds::Target::Pixels
+        && matches!(mode, FillMode::Blend(photocraft_color::BlendMode::Normal))
+        && stops.iter().all(|(_, c)| c[3] >= 1.0)
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && matches!(st.doc.depth, SampleType::U8 | SampleType::U16));
+    let stops = if gray_channel {
+        stops
+            .into_iter()
+            .map(|(t, c)| {
+                let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]);
+                (t, [g, g, g, c[3]])
+            })
+            .collect()
+    } else {
+        stops
+    };
     // Measured Classic Gradient tool on a Normal 32-bit Grayscale mask (#18672). Gradient mode
     // and non-Normal blends were not measured and keep today's Rec. 601 path.
     let gray32_mask_linear = target == crate::channel_cmds::Target::Mask
@@ -409,7 +431,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                     let m = if linear_light && m == photocraft_io::GradientMethod::Linear { photocraft_io::GradientMethod::Classic } else { m };
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
-                    let baked = if rgb8_pixels {
+                    let baked = if rgb8_pixels || gray_channel {
                         photocraft_io::gradient_bake::bake_rgb8_tool(colors, &mids, smoothness, m)
                     } else if m == photocraft_io::GradientMethod::Smooth {
                         photocraft_io::bake_gradient(colors, &mids, smoothness, m)
@@ -885,6 +907,10 @@ mod gradient_mask_greyed_modes_tests;
 #[cfg(test)]
 #[path = "gradient_classic_indexed_tests.rs"]
 mod gradient_classic_indexed_tests;
+
+#[cfg(test)]
+#[path = "gradient_doc_channel_blend_tests.rs"]
+mod gradient_doc_channel_blend_tests;
 
 #[cfg(test)]
 mod bucket_no_op_history_tests;
