@@ -215,6 +215,9 @@ mod combine_shapes_menu_entries_tests;
 #[cfg(test)]
 mod bar_cursor_tests;
 
+#[cfg(test)]
+mod bar_mnemonic_tests;
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
 
@@ -252,6 +255,12 @@ mod open_recent_tests {
         let labels: Vec<&str> = rows.iter().filter(|r| r.command.id.starts_with("file.openRecent.")).map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["a.png", "b.psd"]);
         assert!(rows.iter().any(|r| r.command.id == "file.clearRecent" && r.path == ["File", "Open Recent"]));
+
+        let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
+        assert!(!keymap.catalog().iter().any(|def| def.command.id.starts_with("file.openRecent.")));
+        assert!(keymap.catalog().iter().any(|def| def.command.id == "file.open"));
+        // The Menus tab reads the menu rows, which keep the slots, so one hidden earlier can be shown again.
+        assert!(crate::menus::base_rows(&app).iter().any(|r| r.command.id == "file.openRecent.0"));
 
         // Clear Recent Files empties the list.
         let ctx = app.ctx().clone();

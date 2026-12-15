@@ -203,6 +203,9 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
         None => crate::shortcut_dispatch::command_rows(app),
     };
     let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
+    // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list.
+    // The Menus tab reads the menu rows, which keep them, so a slot hidden earlier can be shown again.
+    rows.retain(|row| !row.command.id.starts_with("file.openRecent."));
     // A run started with Use Legacy Undo Shortcuts lists the undo keys it uses as their defaults (#14319).
     crate::shortcut_dispatch::legacy_undo_defaults(&mut rows, app.session.prefs().legacy_undo_keys);
     Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))

@@ -492,7 +492,13 @@ impl ActionRunner for ShellRunner<'_> {
 
     /// The gate judges the step before its dialog opens: a denied step neither runs nor pauses.
     fn authorize(&mut self, step: &ActionStep) -> Result<(), String> {
-        let resolved = actions_cmds::playback_params(&self.app.session, &step.command, &step.params).map_err(|e| e.to_string())?;
+        let resolved = match actions_cmds::playback_params(&self.app.session, &step.command, &step.params) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                self.failure_code = (step.command == "actions.play").then(|| error.automation_code());
+                return Err(error.to_string());
+            }
+        };
         if let Some(gate) = self.app.session.authorize
             && let Err(error) = gate(&step.command, &resolved)
         {
@@ -584,6 +590,7 @@ impl ActionRunner for ShellRunner<'_> {
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
+            "tool.presets.select" => app.run_typed(id, p.clone()),
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
                 let r = app.session.execute(id, p.clone());

@@ -1724,7 +1724,15 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     // `folder` may be the document itself, its links still read from there.
     let build = package_sibling(&folder, "package-new")?;
     std::fs::create_dir_all(&dir).and_then(|()| std::fs::create_dir(&build)).map_err(|e| other(format!("cannot create {build}: {e}")))?;
-    let packaged = build_package(doc, document.as_deref(), &name, &ext, &folder, &build);
+    let gate = s.authorize;
+    let refused = |link: &str| {
+        let mut req = p.clone();
+        if let Some(o) = req.as_object_mut() {
+            o.insert("path".into(), json!(link));
+        }
+        gate.is_some_and(|gate| gate(cmd, &req).is_err() || gate("layer.smartObjects.updateModifiedContent", &json!({"path": link})).is_err())
+    };
+    let packaged = build_package(doc, document.as_deref(), &name, &ext, &folder, &build, &refused);
     let result = packaged.and_then(|r| install_package(&build, &folder, existed).map(|()| r));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&build);
@@ -1734,7 +1742,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Writes the package of `doc` into `build`, linked to the paths it will have once `build` is
 /// moved to `folder`.
-fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &str, folder: &str, build: &str) -> Result<Value> {
+fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &str, folder: &str, build: &str, refused: &dyn Fn(&str) -> bool) -> Result<Value> {
     let links_dir = join(folder, "Links");
     let build_links = join(build, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
@@ -1816,6 +1824,15 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
                     n += 1;
                 }
                 let t = join(&links_dir, &fname);
+                // The path lives in the document, not in the params: a file the session's policy
+                // refuses is packaged as missing, as smart-object renders refuse to read it. Both
+                // spellings are gated, the stored link path as well as the resolved one, and by the
+                // command the renderer reads the file with too. `file.package` sees its own params
+                // (a gate may approve it by `dir`) with the link's `path` added.
+                if refused(path.as_str()) || refused(&file.to_string_lossy()) {
+                    missing.push(path.clone());
+                    continue;
+                }
                 // Only a file PhotoCraft can place is copied; anything else is packaged as missing.
                 match read_file(&file.to_string_lossy()).ok().filter(|bytes| crate::file_cmds::import(&fname, bytes).is_ok()) {
                     Some(bytes) => {

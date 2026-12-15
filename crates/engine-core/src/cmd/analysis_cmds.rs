@@ -1385,7 +1385,10 @@ fn base_row(s: &mut Session, d: &Document, source: &str, label: &str, now: &str)
     );
     m.insert("scale".into(), json!(sc.describe()));
     m.insert("scaleUnits".into(), json!(sc.units));
-    m.insert("scaleFactor".into(), json!(sc.factor()));
+    // The log uses pixels per logical unit. Even valid lengths can yield infinity or round to zero.
+    let valid_lengths = sc.pixel_length.is_finite() && sc.pixel_length > 0.0 && sc.logical_length.is_finite() && sc.logical_length > 0.0;
+    let scale_factor = valid_lengths.then(|| sc.pixel_length / sc.logical_length).filter(|factor| factor.is_finite() && *factor > 0.0);
+    m.insert("scaleFactor".into(), json!(scale_factor));
     let _ = s;
     m
 }

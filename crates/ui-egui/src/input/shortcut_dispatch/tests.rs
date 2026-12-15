@@ -1405,3 +1405,24 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
 }
+
+/// A shortcut whose command is greyed, as New Layer… is in Indexed Color, runs nothing and says why on the status bar
+/// (#24231): the runtime reports the press as declined and the app explains it.
+#[test]
+fn a_greyed_shortcut_says_why_it_did_nothing() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    session.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    assert!(!crate::menus::is_enabled(h.state(), "layer.new.layer"));
+    let revision = h.state().session.active().unwrap().revision;
+    take_log(h.state().ctx());
+    h.state_mut().ui.status.clear();
+
+    press(&mut h, "Cmd+Shift+N");
+    let app = h.state();
+    assert!(app.ui.status.contains("New Layer") && app.ui.status.contains("not available"), "{}", app.ui.status);
+    assert!(app.ui.status_error);
+    assert_eq!(app.session.active().unwrap().revision, revision);
+    assert!(matches!(take_log(app.ctx()).as_slice(), [(id, Outcome::Disabled(_))] if id == "layer.new.layer"));
+}
