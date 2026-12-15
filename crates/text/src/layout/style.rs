@@ -181,7 +181,7 @@ fn is_closing(c: char) -> bool {
 }
 
 /// Opening CJK brackets: blank space before the mark.
-pub(super) fn is_opening(c: char) -> bool {
+fn is_opening(c: char) -> bool {
     matches!(c, '「' | '『' | '（' | '〔' | '【' | '〈' | '《' | '〘' | '〖' | '［' | '｛')
 }
 
