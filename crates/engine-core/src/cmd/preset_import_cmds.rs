@@ -60,11 +60,10 @@ pub(crate) fn file_bytes_limited(p: &Value, cmd: &str, what: &str, max_bytes: u6
     }
     let path =
         p.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad(cmd, format!("give `path` ({what}) or `data` (base64)")))?;
-    let len = std::fs::metadata(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?.len();
+    let (file, len) = photocraft_format::read::open_regular_file(std::path::Path::new(path)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     if len > max_bytes {
         return Err(bad(cmd, format!("{path}: file too large ({len} bytes; the limit is {})", bytes_text(&max_bytes))));
     }
-    let file = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let bytes = read_preset_bytes(file, cmd, path, max_bytes)?;
     let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     Ok((bytes, stem))
@@ -925,6 +924,15 @@ mod tests {
             assert!(s.execute("brush.presets.importImage", p.clone()).is_err(), "{p}");
         }
         assert_eq!(s.tools.presets.len(), n, "a failed import adds nothing");
+    }
+
+    #[test]
+    fn preset_file_import_refuses_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = file_bytes_limited(&json!({"path": dir.path().to_string_lossy()}), "t", "f", 16);
+        let error = result.expect_err("a directory is not imported as a preset file").to_string();
+        #[cfg(unix)]
+        assert!(error.contains("not a regular file"), "{error}");
     }
 
     #[test]
