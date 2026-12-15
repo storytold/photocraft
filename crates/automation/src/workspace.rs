@@ -802,11 +802,33 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    if id.starts_with("image.mode.") || id == "measurementLog.export" {
+    if (id.starts_with("image.mode.") && !DESKTOP_MODE_CHANGES.contains(&id)) || id == "measurementLog.export" {
         return Err(command_error(id));
     }
     Ok(())
 }
+
+/// Image › Mode commands judged safe in a desktop session, whose Color Settings may name `.icc`
+/// files. Bitmap, Indexed Color, Color Table, Duotone, Multichannel and the bit depths take no
+/// profile. RGB, Grayscale, CMYK and Lab convert from the document's embedded profile (an
+/// untagged RGB or Grayscale document from its working space) to their `profile`: a path there is
+/// refused above ([`params_contain_ambient_path`]), and when either side would fall back to a
+/// working space that is not built in, the engine refuses them under any automation gate before
+/// reading it (`ColorState::working_reads_file`, `ColorState::untagged_reads_file`). Any other `image.mode.*` stays denied until it is judged.
+const DESKTOP_MODE_CHANGES: &[&str] = &[
+    "image.mode.rgb",
+    "image.mode.grayscale",
+    "image.mode.cmyk",
+    "image.mode.lab",
+    "image.mode.bitmap",
+    "image.mode.indexedColor",
+    "image.mode.colorTable",
+    "image.mode.duotone",
+    "image.mode.multichannel",
+    "image.mode.bits8",
+    "image.mode.bits16",
+    "image.mode.bits32",
+];
 
 /// [`authorize_engine_command`] as the function pointer [`photocraft_engine::Session::authorize`]
 /// stores. `actions.play` calls it for every nested step.
@@ -909,6 +931,8 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" => {
             params.get("path").is_some()
         }
+        // GRD treats a null path as a request for data, just like an omitted path.
+        "gradient.presets.exportGrd" => params.get("path").is_some_and(|path| !path.is_null()),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
