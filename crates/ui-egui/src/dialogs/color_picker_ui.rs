@@ -229,7 +229,17 @@ fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converte
     };
     let Some(inks) = app.session.tools.picked_role_cmyk(usize::from(matches!(target, PickTarget::Background))) else { return };
     let rgb = [color[0], color[1], color[2]];
+    let profile_id = crate::tool_memory::builtin_cmyk_profile_id(&converter);
     remember_converter(app, rgb, inks, converter);
+    // Quick Mask's swatches are transient and must not authorize a persistent role profile.
+    if !app.session.tools.quick_mask_on
+        && let Some(profile_id) = profile_id
+    {
+        let pair = usize::from(app.session.tools.mask_swatches_active());
+        let role = usize::from(matches!(target, PickTarget::Background));
+        app.prefs_rt.tool_cmyk_profile_write_roles[pair * 2 + role] = Some((rgb, inks, profile_id));
+        app.prefs_rt.tool_cmyk_profiles_dirty = true;
+    }
 }
 
 pub(crate) fn remember_converter(app: &mut PhotocraftApp, rgb: [f32; 3], inks: [f32; 4], converter: CmykConverter) {

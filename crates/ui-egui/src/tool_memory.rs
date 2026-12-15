@@ -34,6 +34,7 @@ pub(crate) type ToolBrushes = (Tool, Vec<(Tool, BrushSettings)>);
 /// The sRGB stand-ins and exact inks of recently picked CMYK colours, oldest first.
 pub(crate) type CmykPicks = Vec<([f32; 3], [f32; 4])>;
 pub(crate) type CmykRoles = [[Option<([f32; 3], [f32; 4])>; 2]; 2];
+pub(crate) type CmykProfileWrite = ([f32; 3], [f32; 4], String);
 
 /// Explicit choices override temporary pen and held-key tools, even when selecting the same tool.
 pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
@@ -160,6 +161,10 @@ fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
 const SWATCH_KEYS: [[&str; 2]; 2] = [["foreground", "background"], ["maskForeground", "maskBackground"]];
 const CMYK_PROFILES: [craft::cms::Builtin; 2] = [craft::cms::Builtin::CoatedCmyk, craft::cms::Builtin::CoatedFogra39];
 
+pub(crate) fn builtin_cmyk_profile_id(converter: &craft::cms::convert::CmykConverter) -> Option<String> {
+    CMYK_PROFILES.into_iter().find(|profile| converter.profile().same_bytes(profile.profile())).map(|profile| profile.id().to_owned())
+}
+
 fn cmyk_profile_snapshot(app: &PhotocraftApp, roles: CmykRoles) -> serde_json::Map<String, Value> {
     let mut profiles = serde_json::Map::new();
     for (keys, pair) in SWATCH_KEYS.into_iter().zip(roles) {
@@ -175,26 +180,83 @@ fn cmyk_profile_snapshot(app: &PhotocraftApp, roles: CmykRoles) -> serde_json::M
     }
     profiles
 }
+
+fn prior_profile_for_role<'a>(
+    previous_roles: Option<CmykRoles>,
+    old_profiles: Option<&'a serde_json::Map<String, Value>>,
+    pair_index: usize,
+    role_index: usize,
+    association: Option<([f32; 3], [f32; 4])>,
+) -> Option<&'a str> {
+    let previous = previous_roles?;
+    let association = association?;
+    let known_id = |key: &str| {
+        old_profiles.and_then(|profiles| profiles.get(key)).and_then(Value::as_str).filter(|id| CMYK_PROFILES.iter().any(|profile| profile.id() == *id))
+    };
+    if previous[pair_index][role_index] == Some(association) {
+        return known_id(SWATCH_KEYS[pair_index][role_index]);
+    }
+
+    let mut retained = None;
+    let mut ambiguous = false;
+    for (keys, pair) in SWATCH_KEYS.into_iter().zip(previous) {
+        for (key, prior) in keys.into_iter().zip(pair) {
+            if !prior.is_some_and(|(rgb, inks)| rgb == association.0 && crate::color_picker_ui::same_inks(inks, association.1)) {
+                continue;
+            }
+            let Some(id) = known_id(key) else { continue };
+            if retained.is_some_and(|existing| existing != id) {
+                ambiguous = true;
+            } else {
+                retained = Some(id);
+            }
+        }
+    }
+    (!ambiguous).then_some(retained).flatten()
+}
+
 fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let now = colors(app);
     let roles = cmyk_roles(app);
+    let previous_roles = app.prefs_rt.tool_cmyk_roles;
     if app.prefs_rt.tool_colors == Some(now)
         && app.prefs_rt.tool_cmyk_picks == app.session.tools.cmyk_picks
         && app.prefs_rt.tool_cmyk_roles == Some(roles)
         && !app.prefs_rt.tool_cmyk_profiles_dirty
+        && !app.prefs_rt.tool_cmyk_profile_write_roles.iter().any(Option::is_some)
     {
         return;
     }
-    let profiles = cmyk_profile_snapshot(app, roles);
     app.prefs_rt.tool_colors = Some(now);
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
     app.prefs_rt.tool_cmyk_profiles_dirty = false;
     let mut saved = color_value(now, &app.prefs_rt.tool_cmyk_picks, roles);
     // Keep stable built-in names only. Never copy arbitrary document ICC data into preferences.
-    if !profiles.is_empty() {
-        saved["cmykProfiles"] = Value::Object(profiles);
+    // Converter cache entries are useful for rendering, but only an accepted role write may make
+    // its profile persistent. This prevents a rejected pending tuple from leaking through an
+    // unrelated accepted role replay when the tuple is shared by swatches.
+    let old_profiles = app.session.prefs().tool_colors.0.get("cmykProfiles").and_then(Value::as_object);
+    let mut persisted_profiles = serde_json::Map::new();
+    for (index, (keys, pair)) in SWATCH_KEYS.into_iter().zip(roles).enumerate() {
+        for (role_index, (key, association)) in keys.into_iter().zip(pair).enumerate() {
+            let slot = index * 2 + role_index;
+            let accepted_write = app.prefs_rt.tool_cmyk_profile_write_roles[slot].as_ref().filter(|(rgb, inks, _)| {
+                association.is_some_and(|(current_rgb, current_inks)| current_rgb == *rgb && crate::color_picker_ui::same_inks(current_inks, *inks))
+            });
+            if let Some((_, _, id)) = accepted_write
+                && CMYK_PROFILES.iter().any(|profile| profile.id() == id.as_str())
+            {
+                persisted_profiles.insert(key.to_owned(), Value::String(id.clone()));
+            } else if let Some(id) = prior_profile_for_role(previous_roles, old_profiles, index, role_index, association) {
+                persisted_profiles.insert(key.to_owned(), Value::String(id.to_owned()));
+            }
+        }
     }
+    if !persisted_profiles.is_empty() {
+        saved["cmykProfiles"] = Value::Object(persisted_profiles);
+    }
+    app.prefs_rt.tool_cmyk_profile_write_roles = [None, None, None, None];
     #[cfg(not(target_arch = "wasm32"))]
     let saved = {
         let mut saved = saved;
@@ -303,14 +365,21 @@ pub(crate) fn restore_colors_after_merge(app: &mut PhotocraftApp, previous: &Val
             })
         });
         if !aliased_role_changed {
+            let profile_id = builtin_cmyk_profile_id(&converter);
             crate::color_picker_ui::remember_converter(app, rgb, inks, converter);
-            replayed = true;
+            if let Some(profile_id) = profile_id {
+                app.prefs_rt.tool_cmyk_profile_write_roles[pair_index * 2 + role_index] = Some((rgb, inks, profile_id));
+                replayed = true;
+            }
         }
     }
     // restore_colors resets the runtime dirty bit, while remember_converter only raises it when
     // the cache changes. Each replay was selected because its own stable profile ID is missing
     // or different in the merged preferences, so an accepted replay needs a save even on a no-op.
     app.prefs_rt.tool_cmyk_profiles_dirty = replayed;
+    if !replayed {
+        app.prefs_rt.tool_cmyk_profile_write_roles = [None, None, None, None];
+    }
 }
 pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     // The stored pairs are the ones outside Quick Mask.
@@ -406,6 +475,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
     app.prefs_rt.tool_cmyk_profiles_dirty = false;
+    app.prefs_rt.tool_cmyk_profile_write_roles = [None, None, None, None];
     app.prefs_rt.tool_colors = Some(pairs);
     app.session.tools.quick_mask(quick_mask);
 }
