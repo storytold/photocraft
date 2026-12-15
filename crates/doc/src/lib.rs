@@ -19,6 +19,7 @@ pub mod import_conversion;
 pub mod layer_tree;
 pub mod mode;
 pub mod pattern;
+pub mod print;
 pub mod slices;
 pub mod text;
 pub mod text_styles;
@@ -44,6 +45,7 @@ pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 pub use photocraft_geom::{Affine, Rect, Size};
 pub use photocraft_raster::Surface;
+pub use print::PrintSettings;
 use serde::{Deserialize, Serialize};
 pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
@@ -1084,6 +1086,9 @@ pub struct Document {
     /// save; `None`: a file without them, which opens with the value last confirmed. The session
     /// keeps the live value outside history (`DocState::mask_overlay`).
     pub mask_overlay: Option<MaskOverlay>,
+    /// Print layout and marks remembered for this document outside image History.
+    /// None: no document settings were stored; the dialog uses defaults.
+    pub print_settings: Option<PrintSettings>,
     /// Patterns stored with the document (PSD `Patt`/`Pat2`/`Pat3`): those its layers use, plus
     /// any imported with it.
     pub patterns: Vec<Pattern>,
@@ -1180,6 +1185,7 @@ impl Document {
             quick_mask: None,
             quick_mask_unselected: false,
             mask_overlay: None,
+            print_settings: None,
             patterns: Vec::new(),
             color_table: None,
             color_indices: None,

@@ -293,6 +293,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         quick_mask: d.quick_mask.as_ref().map(|c| channel_m(c, sink, false)),
         quick_mask_unselected: d.quick_mask_unselected,
         mask_overlay: d.mask_overlay,
+        print_settings: d.print_settings,
         patterns: d
             .patterns
             .iter()
@@ -783,6 +784,7 @@ impl Loader<'_> {
             quick_mask_unselected: m.quick_mask_unselected,
             // An opacity outside 0..1 is damage: the session's value applies instead.
             mask_overlay: m.mask_overlay.filter(|o| (0.0..=1.0).contains(&o.opacity)),
+            print_settings: m.print_settings.filter(photocraft_doc::PrintSettings::is_valid),
             patterns,
             color_table: m.color_table.clone(),
             color_indices: None,

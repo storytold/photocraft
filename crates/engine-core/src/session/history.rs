@@ -56,6 +56,7 @@ impl Session {
                 if d.name != st.doc.name {
                     Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
                 }
+                crate::print_cmds::carry_print_settings(&st.doc, &mut d);
                 if keep_visibility {
                     carry_visibility(&st.doc, &mut d, &changed);
                     crate::extra_cmds::carry_renamed_visibility(st, &mut d, left, true);
@@ -102,6 +103,7 @@ impl Session {
                 if d.name != st.doc.name {
                     Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
                 }
+                crate::print_cmds::carry_print_settings(&st.doc, &mut d);
                 if keep_visibility {
                     // The step being redone sets the visibility it changed again.
                     let changed = st.history.current_visibility().to_vec();
@@ -159,6 +161,7 @@ impl Session {
         if d.name != st.doc.name {
             Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
         }
+        crate::print_cmds::carry_print_settings(&st.doc, &mut d);
         if keep_visibility {
             carry_visibility(&st.doc, &mut d, &changed);
         }

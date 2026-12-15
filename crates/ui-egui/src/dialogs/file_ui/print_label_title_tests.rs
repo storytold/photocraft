@@ -42,6 +42,8 @@ fn print_one_copy_from_the_menu_uses_the_current_tab_title_without_recording_it(
     for labels in [true, false] {
         let menu_output = tmp.path().join(format!("one-copy-{labels}.pdf"));
         let expected_output = tmp.path().join(format!("expected-{labels}.pdf"));
+        // Labels belongs to this document; repeat-job destinations and printer choices stay global.
+        photocraft_engine::print_cmds::remember_print(&mut app.session, &json!({"labels": labels})).unwrap();
         // Seed the repeat settings with an explicit dry-run destination. Nothing reaches a printer.
         app.session.file_menu.last_print = Some(json!({
             "labels": labels, "copies": 3, "paper": "a4", "dryRun": true, "send": false, "output": menu_output

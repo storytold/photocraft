@@ -159,16 +159,20 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
         // setting made no state, and the action makes none for it.
         let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
-        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step {
-            *st.doc_mut() = before.doc.clone();
+        let print_changed = st.doc.print_settings.unwrap_or_default() != before.doc.print_settings.unwrap_or_default();
+        let mut before_doc = before.doc.clone();
+        crate::print_cmds::carry_print_settings(&st.doc, &mut before_doc);
+        if st.doc.as_ref() == before_doc.as_ref() && !symmetry_step {
+            *st.doc_mut() = before_doc.clone();
             st.coalesce = before.coalesce.clone();
-            if before.clean && st.saved_revision == before.saved_revision {
+            // An out-of-History Print change is still an unsaved file change.
+            if before.clean && !print_changed && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
             }
         } else {
             let visibility = st.history.captured_visibility().unwrap_or(st.history.current_visibility()).to_vec();
             history.set_current_layers(before.layers.clone());
-            history.record(format!("Action: {}", group.name), before.doc.clone(), st.layer_target());
+            history.record(format!("Action: {}", group.name), before_doc, st.layer_target());
             history.add_current_visibility(&visibility);
             st.coalesce = None;
         }
