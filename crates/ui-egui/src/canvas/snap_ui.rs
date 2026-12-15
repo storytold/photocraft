@@ -63,7 +63,7 @@ fn moves_as_move_tool(app: &PhotocraftApp) -> bool {
         return app.canvas_tools.mover.has_active_press() || (idle && mods.cmd && !mods.alt && app.ui.transform.is_none());
     }
     // A stand-in press keeps the drag after Command is let go, so it still decides what the drag moves.
-    (mods.cmd || app.canvas_tools.mover.has_active_press()) && crate::canvas::tools::takes_command_stand_in(app.ui.tool)
+    (mods.cmd || app.canvas_tools.mover.has_active_press()) && crate::canvas::tools::command_stand_in_now(app)
 }
 
 fn moving_pixels(app: &PhotocraftApp) -> Option<bool> {
