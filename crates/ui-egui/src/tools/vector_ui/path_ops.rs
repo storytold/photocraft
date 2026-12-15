@@ -664,21 +664,41 @@ fn outline_snap(
     travel: craft::behavior::kurbo::Vec2,
     shape: Option<photocraft_doc::LayerId>,
 ) -> craft::behavior::kurbo::Vec2 {
-    use craft::behavior::geometry::{SNAP_PX, SnapKinds};
     use craft::behavior::kurbo::Vec2;
-    let (Some(idx), Some(reach)) = (app.session.active_index(), cx.space().map(|space| space.view.doc_len(SNAP_PX as f32))) else { return Vec2::ZERO };
+    let Some(space) = cx.space() else { return Vec2::ZERO };
+    let Some(snap) = outline_snap_targets(app, &space.view, cx.mods, moved, shape) else { return Vec2::ZERO };
+    if !snap.lines.is_empty() {
+        // Whole pixels, as `snapped_offset` moves the outline the preview shows and the release commits.
+        let at = path.transform(&Affine::translate((travel.x + snap.pull.x).round(), (travel.y + snap.pull.y).round()));
+        cx.add_snapped(snap.lines.into_iter().map(|line| meeting_line(&snap.targets, &at, line)));
+    }
+    snap.pull
+}
+
+/// One target calculation for the host and the pre-host presentation. Only the host publishes smart guides.
+struct OutlineSnap {
+    pull: craft::behavior::kurbo::Vec2,
+    targets: std::sync::Arc<craft::behavior::geometry::SnapTargets>,
+    lines: Vec<craft::behavior::geometry::SnapLine>,
+}
+
+fn outline_snap_targets(
+    app: &PhotocraftApp,
+    view: &craft::behavior::CanvasView,
+    mods: craft::keymap::Mods,
+    moved: craft::behavior::kurbo::Rect,
+    shape: Option<photocraft_doc::LayerId>,
+) -> Option<OutlineSnap> {
+    use craft::behavior::geometry::{SNAP_PX, SnapKinds};
+    let idx = app.session.active_index()?;
     let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
-    if !options.on || craft::ui::canvas::snap_suspended(cx.mods, craft::keymap::Platform::current(), options.suspend, false) {
-        return Vec2::ZERO;
+    if !options.on || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
+        return None;
     }
     let targets = crate::canvas::snap_ui::canvas_targets(app, idx, shape);
-    let (pull, lines) = targets.snap_rect_of(moved, reach, SnapKinds::ALL);
-    if shape.is_some() && options.smart_guides {
-        // Whole pixels, as `snapped_offset` moves the outline the preview shows and the release commits.
-        let at = path.transform(&Affine::translate((travel.x + pull.x).round(), (travel.y + pull.y).round()));
-        cx.add_snapped(lines.into_iter().map(|line| meeting_line(&targets, &at, line)));
-    }
-    pull
+    let (pull, lines) = targets.snap_rect_of(moved, view.doc_len(SNAP_PX as f32), SnapKinds::ALL);
+    let lines = if shape.is_some() && options.smart_guides { lines } else { Vec::new() };
+    Some(OutlineSnap { pull, targets, lines })
 }
 
 /// `line`, a smart guide of the snap of the moved outline `path`, reaching from the far end of its target to where
@@ -794,8 +814,18 @@ pub(crate) enum PathSelectionEvent {
     /// The release: the drag from `start` to `end`, pulled `snap` further by View › Snap To, with the
     /// press-time owner `drain` set (none when no owner was set).
     /// `shift` is Shift as held at the press: an empty click then keeps the selected layers.
-    /// `duplicate` for a press with ⌥ alone ([`duplicates`]).
-    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, owner: Option<super::VectorOwner>, duplicate: bool },
+    /// `duplicate` for a press with ⌥ alone ([`duplicates`]). `end` stays raw until the host drains
+    /// the press hit-test; `shift_now` and `on_selected` carry the open drag's release facts.
+    Release {
+        start: [f64; 2],
+        end: [f64; 2],
+        snap: [f64; 2],
+        shift: bool,
+        owner: Option<super::VectorOwner>,
+        duplicate: bool,
+        shift_now: bool,
+        on_selected: bool,
+    },
 }
 
 /// A Path Selection drag in progress.
@@ -807,10 +837,20 @@ pub(crate) struct PathSelectionDrag {
     pub last: [f64; 2],
     /// The modifiers held at the press; the cursor keeps them for the drag.
     pub mods: craft::keymap::Mods,
+    /// Shift held now, independently of its press-time selection meaning.
+    shift: bool,
+    /// Whether the press hit a component selected before that press.
+    on_selected: bool,
     /// What the press targeted; a drag whose owner is no longer valid shows and commits nothing.
     pub owner: Option<super::VectorOwner>,
     /// How far View › Snap To pulls the path at `last`, added to the pointer's travel (#19817).
     pub snap: [f64; 2],
+}
+
+impl PathSelectionDrag {
+    fn constrained(&self) -> bool {
+        self.on_selected && self.shift && !self.mods.shift && !duplicates(self.mods)
+    }
 }
 
 /// The state of the Path Selection tool (A), kept across passes: the drag in progress and the
@@ -833,6 +873,13 @@ impl PathSelectionTool {
     pub(crate) fn owned_by(&mut self, owner: super::VectorOwner) {
         if let Some(d) = &mut self.drag {
             d.owner = Some(owner);
+        }
+    }
+
+    /// Records the existing hit test's result without a second component lookup.
+    pub(crate) fn pressed_on_selected(&mut self, on_selected: bool) {
+        if let Some(drag) = &mut self.drag {
+            drag.on_selected = on_selected;
         }
     }
 
@@ -860,7 +907,7 @@ impl PathSelectionPass<'_> {
     /// ([`outline_snap`], which also hands the host its smart guides). Nothing for a click, an outline that does not
     /// snap or a drag whose owner changed.
     fn snap_at(&self, drag: &PathSelectionDrag, end: [f64; 2], cx: &mut craft::ui::canvas::ToolContext<'_>) -> [f64; 2] {
-        if path_selection_offset(drag.start, end).is_none() {
+        if drag.constrained() || path_selection_offset(drag.start, end).is_none() {
             return [0.0; 2];
         }
         let travel = craft::behavior::kurbo::Vec2::new(end[0] - drag.start[0], end[1] - drag.start[1]);
@@ -875,7 +922,7 @@ impl PathSelectionPass<'_> {
     }
 
     fn show_drag_readout(&self, drag: &PathSelectionDrag, cx: &mut craft::ui::canvas::ToolContext<'_>) {
-        let Some(offset) = snapped_offset(drag.start, drag.last, drag.snap).filter(|o| o.iter().all(|v| v.is_finite())) else { return };
+        let Some(offset) = selection_drag_offset(drag, drag.last).filter(|o| o.iter().all(|v| v.is_finite())) else { return };
         let can_move = self.scope.with_app(|app| {
             if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
                 return false;
@@ -895,6 +942,24 @@ impl PathSelectionPass<'_> {
 
 impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     fn each_pass(&mut self, cx: &mut craft::ui::canvas::ToolContext<'_>) {
+        let changed = if let Some(drag) = &mut self.tool.drag {
+            let changed = drag.shift != cx.mods.shift;
+            drag.shift = cx.mods.shift;
+            changed
+        } else {
+            false
+        };
+        if changed {
+            if let Some(drag) = &self.tool.drag {
+                let snap = self.snap_at(drag, drag.last, cx);
+                if let Some(drag) = &mut self.tool.drag {
+                    drag.snap = snap;
+                }
+            }
+            if let Some(drag) = &self.tool.drag {
+                self.show_drag_readout(drag, cx);
+            }
+        }
         if cx.gesture_id().is_some()
             && let Some(owner) = self.tool.drag.as_ref().and_then(|drag| drag.owner.as_ref())
             && !self.scope.with_app(|app| owner.valid(app))
@@ -906,14 +971,18 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 
     fn press(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) -> craft::ui::canvas::ToolAction {
         let Some(at) = doc_point(pointer, cx) else { return craft::ui::canvas::ToolAction::Ignored };
-        self.tool.drag = Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, owner: None, snap: [0.0; 2] });
-        self.tool.events.push(PathSelectionEvent::Press { at, shift: pointer.mods.shift });
+        // A coalesced release can cause ToolHost to begin and end the gesture in one pass.
+        // Its fallback press pointer carries the release modifiers; retain the actual button-down latch.
+        let mods = craft::ui::runtime::pointer::frame(self.scope.ctx()).press_mods.unwrap_or(pointer.mods);
+        self.tool.drag = Some(PathSelectionDrag { start: at, last: at, mods, shift: pointer.mods.shift, on_selected: false, owner: None, snap: [0.0; 2] });
+        self.tool.events.push(PathSelectionEvent::Press { at, shift: mods.shift });
         craft::ui::canvas::ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) {
         if let (Some(d), Some(at)) = (&mut self.tool.drag, doc_point(pointer, cx)) {
             d.last = at;
+            d.shift = pointer.mods.shift;
         }
         if let Some(d) = &self.tool.drag {
             let snap = self.snap_at(d, d.last, cx);
@@ -927,10 +996,20 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     }
 
     fn release(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) {
-        let Some(d) = self.tool.drag.take() else { return };
+        let Some(mut d) = self.tool.drag.take() else { return };
+        d.shift = pointer.mods.shift;
         let end = doc_point(pointer, cx).unwrap_or(d.last);
         let snap = self.snap_at(&d, end, cx);
-        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, shift: d.mods.shift, owner: d.owner, duplicate: duplicates(d.mods) });
+        self.tool.events.push(PathSelectionEvent::Release {
+            start: d.start,
+            end,
+            snap,
+            shift: d.mods.shift,
+            owner: d.owner,
+            duplicate: duplicates(d.mods),
+            shift_now: d.shift,
+            on_selected: d.on_selected,
+        });
     }
 
     fn cancel(&mut self, _reason: craft::behavior::CancelReason, _cx: &mut craft::ui::canvas::ToolContext<'_>) {
@@ -974,6 +1053,28 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     }
 }
 
+/// The shared axis/diagonal endpoint for Shift pressed after a selected-component press.
+/// Press-time Shift remains selection, and new/unselected or Alt-copy drags retain their route.
+/// Use the existing Line/anchor rule rather than fitting a new switch angle to two samples.
+fn path_selection_end(drag: &PathSelectionDrag, end: [f64; 2]) -> [f64; 2] {
+    if !drag.constrained() {
+        return end;
+    }
+    constrained_path_end(drag.start, end)
+}
+
+/// The one constraint endpoint, shared by the open outline/readout and the host's ordered release.
+pub(super) fn constrained_path_end(start: [f64; 2], end: [f64; 2]) -> [f64; 2] {
+    let end = craft::behavior::geometry::axis_or_diagonal(EditPoint::new(start[0], start[1]), EditPoint::new(end[0], end[1]));
+    [end.x, end.y]
+}
+
+/// View snapping cannot pull a constrained move away from its locked direction.
+fn selection_drag_offset(drag: &PathSelectionDrag, end: [f64; 2]) -> Option<[f64; 2]> {
+    let snap = if drag.constrained() { [0.0; 2] } else { drag.snap };
+    snapped_offset(drag.start, path_selection_end(drag, end), snap)
+}
+
 /// The path a Path Selection drag in progress shows moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MovedPath {
@@ -990,12 +1091,51 @@ pub(crate) enum MovedPath {
 /// The outline of a Path Selection drag, moved to the offset used by [`path_selection_finish`].
 /// The preview never edits the document. A vector mask keeps its ordinary outline during a plain drag; an ⌥-drag shows
 /// its copies.
+#[cfg(test)]
 pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Option<(MovedPath, Path)> {
+    path_selection_preview_with(app, doc, None)
+}
+
+/// Only a modifier transition needs a presentation copy. A stable paint reuses the host's accepted snap.
+fn presentation_drag<'a>(
+    app: &PhotocraftApp,
+    drag: &'a PathSelectionDrag,
+    view: &craft::behavior::CanvasView,
+    mods: craft::keymap::Mods,
+) -> std::borrow::Cow<'a, PathSelectionDrag> {
+    if mods.shift == drag.shift {
+        return std::borrow::Cow::Borrowed(drag);
+    }
+    let mut current = drag.clone();
+    current.shift = mods.shift;
+    current.snap = [0.0; 2];
+    if !current.constrained() && path_selection_offset(current.start, current.last).is_some() {
+        let travel = craft::behavior::kurbo::Vec2::new(current.last[0] - current.start[0], current.last[1] - current.start[1]);
+        if let Some((outline, _, shape)) = snapped_outline(app)
+            && let Some(snap) = outline_snap_targets(app, view, mods, outline + travel, shape)
+            && snap.pull.x.is_finite()
+            && snap.pull.y.is_finite()
+        {
+            current.snap = [snap.pull.x, snap.pull.y];
+        }
+    }
+    std::borrow::Cow::Owned(current)
+}
+
+/// The actual overlay draws before ToolHost::each_pass updates the drag. Use this pass's modifiers/view,
+/// without changing gesture state or rescanning snap targets while the stored presentation is already current.
+pub(super) fn path_selection_preview_with(
+    app: &PhotocraftApp,
+    doc: &Document,
+    presentation: Option<(&craft::behavior::CanvasView, craft::keymap::Mods)>,
+) -> Option<(MovedPath, Path)> {
     let d = app.canvas_tools.vector.path_selection.drag().filter(|d| d.owner.as_ref().is_some_and(|o| o.valid(app)))?;
     if app.session.active().is_none_or(|st| st.doc.id != doc.id) {
         return None;
     }
-    let [dx, dy] = snapped_offset(d.start, d.last, d.snap).filter(|o| o.iter().all(|v| v.is_finite()))?;
+    let d = presentation.map_or(std::borrow::Cow::Borrowed(d), |(view, mods)| presentation_drag(app, d, view, mods));
+    let d = d.as_ref();
+    let [dx, dy] = selection_drag_offset(d, d.last).filter(|o| o.iter().all(|v| v.is_finite()))?;
     if duplicates(d.mods)
         && let Some((r, path)) = crate::path_components::duplicated_selected(app, [dx, dy])
     {
@@ -1144,3 +1284,7 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
         PathRef::TypePath(_) | PathRef::Pen => return,
     };
 }
+
+#[cfg(test)]
+#[path = "../path_selection_shift_constrain_tests.rs"]
+mod path_selection_shift_constrain_tests;
