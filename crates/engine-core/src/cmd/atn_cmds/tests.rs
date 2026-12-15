@@ -189,6 +189,8 @@ fn deeply_nested_library_event_parameters_stay_a_kept_step_and_the_library_stays
 
 #[test]
 fn a_recorded_script_file_step_is_kept_in_strict_mode_and_nested_batches() {
+    // Portability reads the installed command registry; each test may run in a process of its own.
+    let _installed = crate::session();
     let action = Action::new("A", vec![ActionStep::new("file.scripts.browse", json!({"path": "/scripts/tidy.pcs"}))]);
     let (bytes, skipped) = export("S", &[&action], &[], false).unwrap();
     assert!(skipped.is_empty());
