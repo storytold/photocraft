@@ -14,28 +14,29 @@ const GRAPH: (Role, &str) = (Role::Group, "Pressure Curve");
 /// The page's controls by role and label, as the accessibility tree names them.
 const CONTROLS: &[(Role, &str)] = &[
     (Role::CheckBox, "Show tooltips"),
-    (Role::CheckBox, "Use shift key for tool switch"),
-    (Role::CheckBox, "Zoom clicked point to center"),
-    (Role::CheckBox, "Enable flick panning"),
-    (Role::CheckBox, "Vary round brush hardness on hud"),
+    (Role::CheckBox, "Use Shift Key for Tool Switch"),
+    (Role::CheckBox, "Zoom Clicked Point to Center"),
+    (Role::CheckBox, "Enable Flick Panning"),
+    (Role::CheckBox, "Vary Round Brush Hardness based on HUD vertical movement"),
     (Role::CheckBox, "Disable brush opacity based on HUD vertical movement"),
-    (Role::CheckBox, "Snap vector tools and transforms to pixel grid"),
-    (Role::CheckBox, "Show transformation values"),
+    (Role::CheckBox, "Snap Vector Tools and Transforms to Pixel Grid"),
+    (Role::ComboBox, "Show Transformation Values"),
     (Role::CheckBox, "Show Reference Point when using Transform"),
     (Role::CheckBox, "Show highlight on rollover"),
     (Role::CheckBox, "Overscroll"),
-    (Role::CheckBox, "Double click layer mask launches select and mask"),
+    (Role::CheckBox, "Double Click Layer Mask Launches Select and Mask Workspace"),
     (Role::ComboBox, "Right click with painting tools"),
     (Role::CheckBox, "Use tablet pressure"),
     (Role::CheckBox, "Use Paintbrush Tip to Erase While Using a Stylus Eraser"),
     #[cfg(target_os = "windows")]
-    (Role::ComboBox, "Tablet Input"),
+    (Role::CheckBox, "Use WinTab"),
     GRAPH,
     (Role::Button, "Linear"),
     (Role::Button, "Soft"),
     (Role::Button, "Hard"),
     (Role::CheckBox, "Bundle Arrow-Key Nudges"),
     (Role::SpinButton, "Nudge Bundle Pause (ms)"),
+    (Role::CheckBox, "Enable Gestures"),
 ];
 
 /// Where the pointer rests away from every control: outside the Preferences window.
