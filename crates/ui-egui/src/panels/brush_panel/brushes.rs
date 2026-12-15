@@ -9,11 +9,14 @@ use craft::behavior::{EditEvent, EditEvents, GesturePhase};
 use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked, bind_tracked};
+use craft::ui::dialog::Alert;
 use craft::ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::primitives::{ContentPainterCx, FacePaint};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Env;
+use craft::ui::text::RangeAlert;
+use craft::ui::value_drag::SliderScale;
 use egui::{ColorImage, Pos2, Rect, pos2};
 use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_key_cmds::panel_layout;
@@ -45,6 +48,80 @@ pub(crate) enum BrushKey {
 
 fn group_label(p: &BrushPreset) -> &str {
     if p.group.is_empty() { UNGROUPED } else { &p.group }
+}
+
+/// The display name of a built-in brush preset: its English name through the translation system.
+/// `None` for any other name (a user's preset). Only what is shown is translated: a preset is
+/// found, stored and exported by its English name (`BrushKey::Preset`, the `.abr` and preset files),
+/// so files stay portable between languages.
+pub(super) fn builtin_name(name: &str) -> Option<&str> {
+    Some(match name {
+        "Hard Round" => tl!("Hard Round"),
+        "Soft Round" => tl!("Soft Round"),
+        "Hard Round Fine" => tl!("Hard Round Fine"),
+        "Soft Round Large" => tl!("Soft Round Large"),
+        "Hard Round Pressure Size" => tl!("Hard Round Pressure Size"),
+        "Soft Round Pressure Size" => tl!("Soft Round Pressure Size"),
+        "Hard Round Pressure Opacity" => tl!("Hard Round Pressure Opacity"),
+        "Soft Round Pressure Opacity" => tl!("Soft Round Pressure Opacity"),
+        "Hard Round Pressure Opacity and Flow" => tl!("Hard Round Pressure Opacity and Flow"),
+        "Soft Round Pressure Opacity and Flow" => tl!("Soft Round Pressure Opacity and Flow"),
+        "Airbrush Soft" => tl!("Airbrush Soft"),
+        "Airbrush Pressure Flow" => tl!("Airbrush Pressure Flow"),
+        "Calligraphy Flat" => tl!("Calligraphy Flat"),
+        "Hard Pencil" => tl!("Hard Pencil"),
+        "Soft Pencil" => tl!("Soft Pencil"),
+        "Chalk" => tl!("Chalk"),
+        "Charcoal" => tl!("Charcoal"),
+        "Pastel" => tl!("Pastel"),
+        "Wax Crayon" => tl!("Wax Crayon"),
+        "Dry Bristle" => tl!("Dry Bristle"),
+        "Rake" => tl!("Rake"),
+        "Watercolor Wet Edges" => tl!("Watercolor Wet Edges"),
+        "Watercolor Wash" => tl!("Watercolor Wash"),
+        "Ink Pen" => tl!("Ink Pen"),
+        "Oil Bristle" => tl!("Oil Bristle"),
+        "Gouache Flat" => tl!("Gouache Flat"),
+        "Ink Wash Sponge" => tl!("Ink Wash Sponge"),
+        "Spatter" => tl!("Spatter"),
+        "Stipple" => tl!("Stipple"),
+        "Confetti" => tl!("Confetti"),
+        "Foliage" => tl!("Foliage"),
+        "Grass" => tl!("Grass"),
+        "Sparkle" => tl!("Sparkle"),
+        "Sponge Texture" => tl!("Sponge Texture"),
+        "Canvas Texture" => tl!("Canvas Texture"),
+        "Halftone Dots" => tl!("Halftone Dots"),
+        "Dual Grain" => tl!("Dual Grain"),
+        _ => return None,
+    })
+}
+
+/// The display name of a built-in preset group, as [`builtin_name`]; `None` for a user's group.
+pub(super) fn builtin_group(name: &str) -> Option<&str> {
+    Some(match name {
+        "General Brushes" => tl!("General Brushes"),
+        "Dry Media Brushes" => tl!("Dry Media Brushes"),
+        "Wet Media Brushes" => tl!("Wet Media Brushes"),
+        "Special Effects Brushes" => tl!("Special Effects Brushes"),
+        _ => return None,
+    })
+}
+
+/// What the panel shows for a preset: a built-in's translated name, any other name as it is.
+fn preset_label(p: &BrushPreset) -> &str {
+    if p.builtin { builtin_name(&p.name).unwrap_or(&p.name) } else { &p.name }
+}
+
+/// Does the group `label` hold a built-in preset? Only such a group is a built-in group; a user's
+/// group that happens to share a built-in group's name is shown as typed.
+pub(super) fn group_holds_builtin(presets: &[BrushPreset], label: &str) -> bool {
+    presets.iter().any(|p| p.builtin && group_label(p) == label)
+}
+
+/// What the panel shows for a group: a built-in group's translated name, any other as it is.
+fn group_display<'a>(presets: &[BrushPreset], label: &'a str) -> &'a str {
+    if group_holds_builtin(presets, label) { builtin_group(label).unwrap_or(label) } else { label }
 }
 
 /// The folder path of `p`, cut at the depth the engine keeps.
@@ -141,7 +218,7 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             raw = group_raw(presets, p);
             open.clear();
             let count = counts.get(&(label, &[][..])).copied().unwrap_or(0);
-            rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: Vec::new() }, label, 0).count(count));
+            rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: Vec::new() }, group_display(presets, label), 0).count(count));
         }
         let path = path_of(p);
         let common = open.iter().zip(path).take_while(|(a, b)| ***a == **b).count();
@@ -151,7 +228,15 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             let count = counts.get(&(label, &path[..=k])).copied().unwrap_or(0);
             rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: path[..=k].to_vec() }, name.as_str(), k + 1).count(count));
         }
-        rows.push(brush_row(BrushKey::Preset(p.name.clone()), p.name.clone(), path.len() + 1, f64::from(p.brush.size), parts, env, &paint_of(&p.brush)));
+        rows.push(brush_row(
+            BrushKey::Preset(p.name.clone()),
+            preset_label(p).to_string(),
+            path.len() + 1,
+            f64::from(p.brush.size),
+            parts,
+            env,
+            &paint_of(&p.brush),
+        ));
     }
     rows
 }
@@ -168,6 +253,8 @@ struct BrushesProps<'a> {
     presets: &'a Tracked<Arc<Vec<BrushPreset>>>,
     current: Option<BrushKey>,
     diameter: f64,
+    /// The current tool has a brush size; without one the Size row is greyed and empty.
+    sized: bool,
     state: &'a mut Tracked<PresetState<BrushKey>>,
     out: Outbox<'a, BrushesEvent>,
 }
@@ -178,6 +265,10 @@ enum BrushesEvent {
     Size(EditEvents<f64>),
     /// The picks, with every row's key in list order (a reorder is placed by them).
     Picks(Vec<BrushPick<BrushKey>>, Vec<BrushKey>),
+    /// A size typed past 1..5000 and clamped: the range alert.
+    OutOfRange(RangeAlert),
+    /// Size text that is not a number, refused on Enter: the invalid-number alert.
+    NotANumber,
 }
 
 /// The `brushes` registry body: the Size field over the presets, in a list or a grid. A memoized view: it runs when the
@@ -188,6 +279,7 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         presets: &app.session.tools.presets,
         current: current_key(&app.session.tools),
         diameter: f64::from(app.session.tools.brush.size),
+        sized: crate::paint_mouse::has_brush_picker(app.ui.tool),
         state: &mut app.ui.brushes_panel,
         out: Outbox::new(&mut sent),
     };
@@ -200,24 +292,84 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             BrushesEvent::Picks(picks, keys) => run_picks(app, picks, &keys),
+            BrushesEvent::OutOfRange(alert) => crate::tools::option_cells::range_alert(app, ui, &alert),
+            BrushesEvent::NotANumber => {
+                let _ = crate::dialogs::alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("The value entered is not a valid number.")));
+            }
         }
     }
 }
 
-/// The Brushes panel's view.
+/// The Brushes panel's view. As in the reference application, Delete and Backspace leave the presets alone and go on to
+/// the document (#17650): presets are deleted only through the row menu. A double click on a preset's or a group's
+/// name renames it in place (#17655).
 fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
     let source = brush_source(props.presets, parts_of(props.state.view));
-    let mut panel =
-        BrushesPanel::new(tl!("Brushes"), &source, bind_tracked!(props.state), Bind::bound(&mut props.diameter), f64::from(MAX_BRUSH_SIZE)).import(true);
+    let mut panel = BrushesPanel::new(tl!("Brushes"), &source, bind_tracked!(props.state), Bind::bound(&mut props.diameter), f64::from(MAX_BRUSH_SIZE))
+        .import(true)
+        .delete_keys(false)
+        .label_double_click_rename(true)
+        .size_available(props.sized)
+        .size_scale(SliderScale::custom(size_track_position, size_at_track))
+        .settings(true);
+
     if let Some(current) = props.current.clone() {
         panel = panel.selected(current);
     }
     let out = panel.show(ui);
     props.out.send(BrushesEvent::Size(out.diameter.events));
+    if let Some(alert) = out.size_out_of_range {
+        props.out.send(BrushesEvent::OutOfRange(alert));
+    }
+    if out.size_rejected {
+        props.out.send(BrushesEvent::NotANumber);
+    }
     if !out.picks.is_empty() {
         let keys = source.rows(ui.ctx(), &Env::of(ui)).iter().map(|row| row.key.clone()).collect();
         props.out.send(BrushesEvent::Picks(out.picks, keys));
     }
+}
+
+/// The Size slider's track as the reference application measures it: (track fraction, pixels), close to linear up to
+/// about 200 px at three quarters and steep only in the last quarter (#17651).
+const SIZE_TRACK: [(f64, f64); 6] = [(0.0, 1.0), (0.25, 51.0), (0.5, 100.0), (0.75, 197.0), (0.875, 437.0), (1.0, 5000.0)];
+
+/// Whether the measured track fits `min..=max`; another range keeps a log track.
+fn measured_track(min: f64, max: f64) -> bool {
+    min == SIZE_TRACK[0].1 && max == SIZE_TRACK[SIZE_TRACK.len() - 1].1
+}
+
+/// The size at `t` along the measured track: linear between its points, and evenly growing ratios in the last span so
+/// its steep end does not jump by hundreds of pixels per step.
+fn size_at_track(t: f64, min: f64, max: f64) -> f64 {
+    if !measured_track(min, max) {
+        return min * (max / min).powf(t);
+    }
+    let t = t.clamp(0.0, 1.0);
+    for (n, pair) in SIZE_TRACK.windows(2).enumerate() {
+        let ((t0, v0), (t1, v1)) = (pair[0], pair[1]);
+        if t <= t1 {
+            let f = (t - t0) / (t1 - t0);
+            return if n == SIZE_TRACK.len() - 2 { v0 * (v1 / v0).powf(f) } else { v0 + f * (v1 - v0) };
+        }
+    }
+    max
+}
+
+/// Where `size` sits along the measured track: the inverse of [`size_at_track`].
+fn size_track_position(size: f64, min: f64, max: f64) -> f64 {
+    if !measured_track(min, max) {
+        return (size / min).ln() / (max / min).ln();
+    }
+    let size = size.clamp(min, max);
+    for (n, pair) in SIZE_TRACK.windows(2).enumerate() {
+        let ((t0, v0), (t1, v1)) = (pair[0], pair[1]);
+        if size <= v1 {
+            let f = if n == SIZE_TRACK.len() - 2 { (size / v0).ln() / (v1 / v0).ln() } else { (size - v0) / (v1 - v0) };
+            return t0 + f * (t1 - t0);
+        }
+    }
+    1.0
 }
 
 /// One edit event of the Size field as a `tools.setBrush`: a gesture's events share a journal key,
@@ -244,7 +396,13 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
             BrushPick::Import => {
                 let _ = crate::preset_files_ui::import_brushes(app);
             }
-            BrushPick::OpenSettings => {}
+            BrushPick::OpenSettings => {
+                let ctx = app.ctx().clone();
+                if let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.brushSettings", serde_json::json!({"show": true})) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+            }
             _ => {}
         }
     }
@@ -487,3 +645,16 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
         }
     }
 }
+
+#[cfg(test)]
+#[path = "brushes_settings_tab_tests.rs"]
+mod brushes_settings_tab_tests;
+#[cfg(test)]
+#[path = "brushes_size_alert_tests.rs"]
+mod brushes_size_alert_tests;
+#[cfg(test)]
+#[path = "brushes_size_curve_tests.rs"]
+mod brushes_size_curve_tests;
+#[cfg(test)]
+#[path = "brushes_size_disabled_tests.rs"]
+mod brushes_size_disabled_tests;

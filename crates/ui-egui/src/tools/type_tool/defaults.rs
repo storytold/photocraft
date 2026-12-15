@@ -47,14 +47,11 @@ pub(crate) fn formatting_params(app: &PhotocraftApp) -> Option<serde_json::Value
     (!layers.is_empty()).then(|| json!({"layers": layers}))
 }
 
-/// Scale of the target layer's transform. Like Photoshop, sizes show and edit as the layer
-/// appears: a 12 pt layer scaled 200% (common in PSDs) reads 24 pt.
+/// Scale of the target layer's transform ([`TextLayer::shown_scale`]). Like Photoshop, sizes show
+/// and edit as the layer appears: a 12 pt layer scaled 200% (common in PSDs) reads 24 pt.
 pub(super) fn shown_scale(app: &PhotocraftApp) -> f32 {
     let Some((id, _)) = target(app) else { return 1.0 };
-    let Some(t) = app.session.active().and_then(|st| text_layer(&st.doc, LayerId(id))) else { return 1.0 };
-    let m = t.transform.m;
-    let k = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
-    if k.is_finite() && k > 1e-3 { k } else { 1.0 }
+    app.session.active().and_then(|st| text_layer(&st.doc, LayerId(id))).map_or(1.0, TextLayer::shown_scale)
 }
 
 /// The styles a new Type-tool layer will receive. Use the same command parameters for the
@@ -83,6 +80,14 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
         if photocraft_engine::type_cmds::apply_char_props(&mut c, &one) | photocraft_engine::type_cmds::apply_para_props(&mut para, &one) {
             p[key] = value.clone();
         }
+    }
+    // New text is in the interface language's language unless the tool or the saved default type styles set one
+    // (#20244). Only new layers and the panels' defaults read this: a layer that sets no language keeps none.
+    if p.get("language").is_none()
+        && app.session.type_defaults.as_ref().is_none_or(|(c, _)| c.language.is_none())
+        && let Some(tag) = super::values::locale_language(crate::i18n::current().code())
+    {
+        p["language"] = json!(tag);
     }
     p["font"] = json!(o.type_font);
     p["fontStyle"] = json!(o.type_style);
@@ -117,6 +122,13 @@ pub(super) fn mask_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
     }
     if !c.font_style.is_empty() {
         p["fontStyle"] = json!(c.font_style);
+    } else if let Some(name) = c.postscript_name.as_deref().filter(|name| !name.is_empty()) {
+        // The active face can be known by PostScript name alone. Replace the tool's
+        // style and pass the identity and attributes that shaping uses.
+        p["fontStyle"] = json!(super::fonts::selected_style(&c));
+        p["postscriptName"] = json!(name);
+        p["weight"] = json!(c.weight);
+        p["italic"] = json!(c.italic);
     }
     let size = c.size_pt * shown_scale(app);
     // Only inherit a size `type.create` would itself accept, asked through the engine's own
@@ -180,8 +192,12 @@ pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::Char
 
 /// Change tool defaults without creating a document edit. The engine owns the style schema;
 /// keep its property names rather than maintaining another style parser in the shell.
-pub(super) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
+/// An explicit size also becomes the active document's choice for new horizontal type.
+pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     let Some(props) = props.as_object() else { return };
+    if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+        super::options_bar::remember_size_choice(app, size as f32);
+    }
     let o = &mut app.ui.tool_options;
     for (key, value) in props {
         match key.as_str() {
@@ -255,10 +271,13 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    if app.run("type.setStyle", p).is_ok()
-        && let Some(kept) = kept
-    {
-        insertion_style::rebase(app, kept, &props);
+    if app.run("type.setStyle", p).is_ok() {
+        if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+            super::options_bar::remember_size_choice(app, size as f32);
+        }
+        if let Some(kept) = kept {
+            insertion_style::rebase(app, kept, &props);
+        }
     }
 }
 

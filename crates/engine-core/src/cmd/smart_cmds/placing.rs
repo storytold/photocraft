@@ -248,8 +248,9 @@ pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
     })
 }
 
-fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
-    let background = doc.is_background(l.id);
+/// The layer `l` as the contents of the smart object it converts to: what stays on the smart
+/// layer (visibility, opacity, clipping, locks, blend) is reset inside.
+fn smart_contents_layer(l: &Layer, background: bool) -> Layer {
     let mut inner = l.clone();
     inner.visible = true;
     inner.opacity = 1.0;
@@ -261,7 +262,25 @@ fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) ->
     if background {
         inner.name = "Layer 0".into();
     }
-    let mut out = build(inner)?;
+    inner
+}
+
+/// Whether converting `l` has any rendered contents, with the same masks, effects and
+/// fill opacity as [`layer_to_smart`]. Layer opacity, visibility and clipping stay outside
+/// the embedded contents and do not make a convertible layer empty.
+pub fn layer_has_smart_content(doc: &Document, l: &Layer) -> Result<bool> {
+    let (_, region, buf) = render_smart_contents(doc, &l.name, vec![smart_contents_layer(l, doc.is_background(l.id))]);
+    // The compositor refuses an oversized render with an empty-rect buffer. Keep the
+    // conversion's error in that case rather than treating an unrendered layer as empty.
+    if buf.rect != region {
+        return Err(other("the layer is empty, so there is nothing to convert"));
+    }
+    Ok(buf.px.iter().any(|p| p[3] > 0.0))
+}
+
+fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
+    let background = doc.is_background(l.id);
+    let mut out = build(smart_contents_layer(l, background))?;
     if background {
         out.name = "Layer 0".into();
     }
@@ -276,11 +295,7 @@ fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) ->
     Ok(out)
 }
 
-/// Builds a smart-object layer named `name` whose nested document holds `layers` (bottom to top)
-/// at its top level, as Photoshop does when several layers are converted: no wrapper group. The
-/// nested document is cropped to the rendered bounds and the cache is the exact composite (the
-/// same as the layers inside a pass-through group). The smart layer is visible, opaque and Normal.
-pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result<Layer> {
+fn render_smart_contents(doc: &Document, name: &str, layers: Vec<Layer>) -> (Document, Rect, photocraft_compose::Buffer) {
     let canvas = doc.bounds();
     let mut sub = Document::new(format!("{name}.pcraft"), doc.size, doc.mode, doc.depth);
     sub.resolution_dpi = doc.resolution_dpi;
@@ -298,6 +313,15 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     sub.layers = layers.into();
 
     let buf = photocraft_compose::render(&sub, region);
+    (sub, region, buf)
+}
+
+/// Builds a smart-object layer named `name` whose nested document holds `layers` (bottom to top)
+/// at its top level, as Photoshop does when several layers are converted: no wrapper group. The
+/// nested document is cropped to the rendered bounds and the cache is the exact composite (the
+/// same as the layers inside a pass-through group). The smart layer is visible, opaque and Normal.
+pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result<Layer> {
+    let (mut sub, region, buf) = render_smart_contents(doc, name, layers);
     let w = region.width() as usize;
     let mut b = Rect::EMPTY;
     for (i, p) in buf.px.iter().enumerate() {
@@ -332,6 +356,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         Some(id) => vec![id],
         None => crate::layer_multi_cmds::selected(s),
     };
+    refuse_open_contents(s, &ids)?;
     let new_id = s.edit("Convert to Smart Object", |doc, active| {
         let ids = crate::layer_multi_cmds::top_level(doc, &ids);
         let top = *ids.last().ok_or_else(|| other("no layer selected"))?;
@@ -357,6 +382,22 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     crate::layer_multi_cmds::reselect(s, vec![new_id], Some(new_id));
     Ok(json!({"layer": new_id.0}))
+}
+
+/// Refuses to nest a smart object whose Edit Contents document is open: saving that document writes back into
+/// the parent's instances ([`super::commit_child`]), which would then sit inside the new smart object's contents
+/// and no longer be found, so the edits could only be lost.
+fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
+    fn holds(l: &Layer, open: &[SmartContentsId]) -> bool {
+        matches!(&l.content, LayerContent::Smart(sm) if open.contains(&sm.contents_id)) || l.children().is_some_and(|c| c.iter().any(|l| holds(l, open)))
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let open: Vec<SmartContentsId> = s.smart_links.iter().filter(|l| l.parent == st.doc.id).map(|l| l.contents_id).collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    let roots = crate::layer_multi_cmds::top_level(&st.doc, ids);
+    if roots.iter().filter_map(|id| st.doc.layer(*id)).any(|l| holds(l, &open)) { Err(other(super::SMART_CONTENTS_OPEN)) } else { Ok(()) }
 }
 
 fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
@@ -387,6 +428,10 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         let mut copy = src.duplicate();
         copy.name = doc.copy_name(&src.name);
         if let LayerContent::Smart(sm) = &mut copy.content {
+            // The copy drops the PSD record that placed it: restate its placement in source pixels first (#10553).
+            if let Some((m, pixels)) = super::contents::psd_units_fit(doc, sm) {
+                super::contents::compose_fit(sm, &m, pixels);
+            }
             // Independent contents: resolve to embedded bytes and drop the shared PSD uuid.
             sm.contents_id = SmartContentsId::fresh();
             if let Some((file_name, bytes)) = source_bytes(&doc.metadata, &sm.source) {

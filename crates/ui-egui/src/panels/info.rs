@@ -1,11 +1,13 @@
-use craft::behavior::ColumnWidth;
-use craft::color_ui::ui::{InfoColor, InfoMeasure, InfoPanel, InfoReadings, InfoWords, SamplerReadout};
+use craft::behavior::{ColumnWidth, IconId};
+use craft::color_ui::ui::{InfoColor, InfoDocumentSizes, InfoMeasure, InfoPanel, InfoReadings, InfoWords, SamplerReadout};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Divider, Text};
+use craft::ui::buttons::{IconButton, PopupMark};
+use craft::ui::contract::{Entry, Gap, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::display::{Divider, Elide, Icon, Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::{CellAlign, GridFit};
-use craft::ui::layout_components::{Grid, Stack};
+use craft::ui::layout_components::{Grid, Row, Stack};
+use craft::ui::menu::Menu;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::runtime::env::{Env, Label};
 use egui::Ui;
@@ -18,6 +20,14 @@ use crate::canvas::document_display::CanvasHost;
 #[cfg(test)]
 #[path = "info_cmyk_values_tests.rs"]
 mod info_cmyk_values_tests;
+
+#[cfg(test)]
+#[path = "info_document_sizes_tests.rs"]
+mod info_document_sizes_tests;
+
+#[cfg(test)]
+#[path = "info_units_menu_tests.rs"]
+mod info_units_menu_tests;
 
 /// A missing Info readout value, as craft's Info panel draws it.
 const DASH: &str = "–";
@@ -334,21 +344,86 @@ pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Lab
         .collect()
 }
 
-/// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size.
+/// Whether the foreground or background Color Picker is open and samples the image (#19717). The system colour dialog
+/// that stands in for it (an external picker, #19868) never samples, so it does not count; the app's own picker shown
+/// when the system dialog cannot open does.
+pub(crate) fn tool_color_picker_open(app: &PhotocraftApp) -> bool {
+    use crate::color_picker_ui::PickTarget;
+    crate::color_picker_ui::find(app, |target| matches!(target, PickTarget::Foreground | PickTarget::Background))
+        .is_some_and(|(id, _)| app.framework.dialogs.get_by_id::<craft::color_ui::ui::ColorPickerDialog>(id).is_some_and(|picker| !picker.is_external()))
+}
+
+/// The Info panel's hint line: while the foreground or background Color Picker is open, a click on the image picks
+/// its new colour (#19717). The longer text the 32-bit picker first shows is not measured, so it is left out.
+pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
+    tool_color_picker_open(app).then(|| Label::from(tl!("Click image to choose new color")))
+}
+
+/// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size,
+/// and the hint line.
 pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let in_quick_mask = app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
     let samplers = sampler_rows(app);
     let readings = readings(app, &samplers);
+    let has_document = readings.document.is_some();
+    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(super::chrome_ui::fmt_bytes));
+    let units = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas, Unit::Percent];
+    let current = app.session.prefs().units_and_rulers.rulers;
     if in_quick_mask {
-        show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color));
+        let picked = show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color), sizes.as_ref(), &units, current);
+        apply_ruler_unit(app, picked, current);
     } else {
-        InfoPanel::new(tl!("Info"), &readings).show(ui);
+        let sizes = sizes.map(|[flat, layered]| InfoDocumentSizes::new(flat, layered));
+        let readings = readings.document_sizes(sizes);
+        let (_, picked) =
+            InfoPanel::new(tl!("Info"), &readings).show_with_ruler_units(ui, &units.map(crate::prefs::unit_kind), crate::prefs::unit_kind(current));
+        apply_ruler_unit(app, picked.and_then(|kind| units.into_iter().find(|&unit| crate::prefs::unit_kind(unit) == kind)), current);
     }
-    tool_hint(app, ui, readings.document.is_some());
+    if let Some(hint) = hint(app) {
+        Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
+    }
+    tool_hint(app, ui, has_document);
 }
+
+/// The temporary Move tool's hint while Ctrl is held over the Eyedropper (#17729).
+fn temporary_move_hint(mods: craft::keymap::Mods) -> [Option<&'static str>; 2] {
+    let mac = cfg!(target_os = "macos");
+    match (mods.alt, mods.shift) {
+        (true, false) => [Some(tl!("Drag to move the layer or a copy of the selection.")), Some(tl!("Shift constrains it to 45 degree steps."))],
+        (false, true) => [Some(tl!("Drag to move the layer or selection in 45 degree steps.")), None],
+        _ if mac => [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Option change the move options."))],
+        _ => [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Alt change the move options."))],
+    }
+}
+
+/// The hint of the Brush tool's Alt eyedropper (#17730): shorter than the Eyedropper's own.
+fn temporary_eyedropper_hint() -> &'static str {
+    tl!("Click to choose a new foreground color")
+}
+
+#[cfg(test)]
+#[path = "../info_eyedropper_tool_hint_tests.rs"]
+mod info_eyedropper_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_temporary_move_hint_tests.rs"]
+mod info_temporary_move_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_temporary_eyedropper_hint_tests.rs"]
+mod info_temporary_eyedropper_hint_tests;
 
 /// A name and its value, or `None` for a dash — same cell shape as craft's Info panel.
 type InfoCell = (Label, Option<Label>);
+
+fn apply_ruler_unit(app: &mut PhotocraftApp, picked: Option<Unit>, current: Unit) {
+    if let Some(unit) = picked
+        && unit != current
+        && let Err(error) = app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit.name()}))
+    {
+        app.ui.status = error;
+    }
+}
 
 fn info_number(value: Option<impl ToString>) -> Option<Label> {
     value.map(|value| Label::from(value.to_string()))
@@ -376,15 +451,59 @@ fn info_block(ui: &mut Ui, [left, right]: &[Vec<InfoCell>; 2]) {
     });
 }
 
+/// The coordinate block with the same ruler-unit picker used by the standard Info panel.
+fn info_block_with_ruler_units(ui: &mut Ui, [left, right]: &[Vec<InfoCell>; 2], label: &Label, units: &[Unit], current: Unit) -> Option<Unit> {
+    let kinds: Vec<_> = units.iter().copied().map(crate::prefs::unit_kind).collect();
+    let current_kind = crate::prefs::unit_kind(current);
+    let numbers = Env::of(ui).units();
+    let opener = Grid::new(&HALVES)
+        .fit(GridFit::Fixed)
+        .cells(CellAlign::Top)
+        .show(ui, |ui, _| {
+            let position = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                let opener = IconButton::new(IconId::new("sampler"))
+                    .label(label.clone())
+                    .popup(PopupKind::Menu)
+                    .popup_mark(PopupMark::Menu)
+                    .choice(numbers.name(current_kind))
+                    .show(ui);
+                info_half(ui, left);
+                opener.response
+            });
+            let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Icon::new(IconId::new("marquee_rect").into()).show(ui);
+                info_half(ui, right);
+            });
+            position.inner
+        })
+        .inner
+        .flatten()?;
+    let entries: Vec<_> = kinds.iter().map(|&kind| Entry::new(kind, numbers.name(kind).as_str().replace('&', "&&")).checked(kind == current_kind)).collect();
+    Menu::new(label.clone())
+        .values()
+        .opened_by(&opener, Trigger::Press)
+        .pick(ui, &entries)
+        .picked
+        .and_then(|kind| units.iter().copied().find(|&unit| crate::prefs::unit_kind(unit) == kind))
+}
+
 /// Info panel while Quick Mask is on: the first colour half is one K row (the mask under the pointer); the second
 /// half and the rest of the panel match today's layout.
-fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout: Option<FirstColorReadout>) {
+fn show_quick_mask_info(
+    ui: &mut Ui,
+    readings: &InfoReadings<'_>,
+    first_readout: Option<FirstColorReadout>,
+    sizes: Option<&[String; 2]>,
+    units: &[Unit],
+    current: Unit,
+) -> Option<Unit> {
     let words = Env::of(ui).words::<InfoWords>();
-    let Some([width, height]) = readings.document else {
+    if readings.document.is_none() {
         let _ = Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui);
-        return;
-    };
+        return None;
+    }
     let name = |label: &Label| label.clone();
+    let mut picked = None;
     let cmyk_names = [name(&words.c), name(&words.m), name(&words.y), name(&words.k)];
     let _ = Stack::new().label(Label::from(tl!("Info").to_owned())).show(ui, |ui, _| {
         let color = readings.color;
@@ -417,15 +536,22 @@ fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout:
             size.push((extent_name, extent.map(|size| size[axis].clone())));
         }
         blocks.push([at, size]);
+        let position_block = blocks.len() - 1;
         for (at, block) in blocks.iter().enumerate() {
             if at > 0 {
                 Divider::horizontal().show(ui);
             }
-            info_block(ui, block);
+            if at == position_block {
+                picked = info_block_with_ruler_units(ui, block, &words.ruler_units, units, current);
+            } else {
+                info_block(ui, block);
+            }
         }
-        let size = words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]);
-        Divider::horizontal().show(ui);
-        Text::new(Label::from(size)).show(ui);
+        if let Some([flat, layered]) = sizes {
+            let line = words.document_sizes.fill(&[("flattened", flat.as_str()), ("layered", layered.as_str())]);
+            Divider::horizontal().show(ui);
+            Text::new(Label::from(line)).show(ui);
+        }
         let rgb_names = [name(&words.r), name(&words.g), name(&words.b)];
         for (readout, position) in readings.samplers {
             Divider::horizontal().show(ui);
@@ -437,6 +563,7 @@ fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout:
             info_block(ui, &[rgb, cmyk]);
         }
     });
+    picked
 }
 
 /// What the Zoom tool's Info hint reads from the app rather than the pointer and keys: the options bar's direction,
@@ -511,12 +638,40 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     hint
 }
 
+/// The Info panel hint for the Type tool (#17908): the spacebar while it is idle, and how an open
+/// text edit ends while a type layer is being edited. The other type tools (vertical, mask) are not
+/// measured and keep today's behaviour of no hint line.
+fn type_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
+    let spacebar = tl!("The spacebar switches to the navigation tools.");
+    if let Some(edit) = app.ui.text_edit.as_ref() {
+        // Escape ends the open edit as a commit only when Preferences > Type > "Use Escape to
+        // Commit" is on (a Type Mask commits on Escape whatever it says, #12070). The editor reads
+        // that preference in type_tool::controls, so the hint promises no more than the editor does.
+        let esc_accepts = edit.mask || app.session.prefs().type_.use_esc_to_commit;
+        let commit = if esc_accepts {
+            if cfg!(target_os = "macos") {
+                tl!("Click outside the text, or press Escape, to accept it; Command and period discard the edit.")
+            } else {
+                tl!("Click outside the text, or press Escape, to accept it; Ctrl and period discard the edit.")
+            }
+        } else if cfg!(target_os = "macos") {
+            tl!("Click outside the text to accept it; Escape, or Command and period, discard the edit.")
+        } else {
+            tl!("Click outside the text to accept it; Escape, or Ctrl and period, discard the edit.")
+        };
+        [Some(commit), Some(spacebar)]
+    } else {
+        [Some(spacebar), None]
+    }
+}
+
 fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::contract::{Politeness, Show as _, announce};
     use craft::ui::display::{Divider, Text};
     use craft::ui::runtime::pointer;
 
     let zoom_hint_key = ui.scope_id().with("info-zoom-hint");
+    let mods = pointer::mods(ui.ctx());
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
@@ -528,11 +683,29 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             [Some(hint), None]
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
+        crate::state::Tool::Brush if !mods.shift && crate::canvas::cursor_policy::alt_samples(crate::state::Tool::Brush, mods) && !mods.cmd => {
+            [Some(temporary_eyedropper_hint()), None]
+        }
+        crate::state::Tool::Eyedropper => {
+            let on_sampler = app.hover_doc.and_then(|at| crate::analysis::sampler_at(app, at)).is_some();
+            let state = &app.canvas_tools.eyedropper;
+            // A plain Ctrl press on a colour sampler carries it (#11749); any other Ctrl press is the Move stand-in's.
+            let carries = state.carrying_sampler() || (mods == craft::keymap::Mods::CMD && on_sampler);
+            if carries {
+                [Some(crate::eyedropper_ui::sampler_carry_hint()), None]
+            } else if mods.cmd && crate::canvas::tools::takes_command_stand_in(crate::state::Tool::Eyedropper) {
+                temporary_move_hint(mods)
+            } else {
+                [Some(crate::eyedropper_ui::info_hint(mods, on_sampler, state.dragging_sampler())), None]
+            }
+        }
+        crate::state::Tool::PolygonLasso => [Some(polygon_lasso_hint()), None],
         crate::state::Tool::MagneticLasso => {
             let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
         }
         crate::state::Tool::Zoom => [zoom_hint(app, ui, zoom_hint_key), None],
+        crate::state::Tool::Type => type_hint(app),
         _ => [None, None],
     };
 
@@ -561,6 +734,15 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     }
 }
 
+/// The Polygonal Lasso's one-line hint: a click places a point, and the modifier keys add options.
+fn polygon_lasso_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Click to place the selection's points; Shift, Option and Command add options.")
+    } else {
+        tl!("Click to place the selection's points; Shift, Alt and Ctrl add options.")
+    }
+}
+
 #[cfg(test)]
 #[path = "../info_tool_hint_tests.rs"]
 mod info_tool_hint_tests;
@@ -568,6 +750,10 @@ mod info_tool_hint_tests;
 #[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
 mod info_brush_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_panel_polygonal_lasso_hint_tests.rs"]
+mod info_panel_polygonal_lasso_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_panel_magnetic_lasso_hint_tests.rs"]
@@ -584,6 +770,10 @@ mod info_zoom_hint_limits_tests;
 #[cfg(test)]
 #[path = "../info_temporary_hand_hint_tests.rs"]
 mod info_temporary_hand_hint_tests;
+
+#[cfg(test)]
+#[path = "info_type_hint_tests.rs"]
+mod info_type_hint_tests;
 
 /// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK) they were
 /// composited for.
@@ -709,6 +899,10 @@ mod info_unit_format_tests;
 #[cfg(test)]
 #[path = "info_color_samplers_toggle_tests.rs"]
 mod info_color_samplers_toggle_tests;
+
+#[cfg(test)]
+#[path = "info_color_picker_hint_tests.rs"]
+mod info_color_picker_hint_tests;
 
 #[cfg(test)]
 #[path = "info_quick_mask_tests.rs"]

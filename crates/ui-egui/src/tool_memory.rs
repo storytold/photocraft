@@ -37,18 +37,35 @@ pub(crate) type CmykRoles = [[Option<([f32; 3], [f32; 4])>; 2]; 2];
 
 /// Explicit choices override temporary pen and held-key tools, even when selecting the same tool.
 pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
+    if app.ui.tool != tool {
+        crate::panels::options_bar::fill::commit_bucket_mode(app);
+    }
+    // A held letter's or the pen eraser's tool chosen explicitly stands from now on.
+    let temporary = app.ui.spring.is_some() || app.stylus.tool_before_eraser.is_some();
     app.stylus.tool_before_eraser = None;
     app.ui.spring = None;
     if app.ui.tool == Tool::Frame && tool != Tool::Frame {
         crate::frame_tool::clear(app);
     }
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
+    if app.ui.tool != tool || temporary {
+        switch_stands(app, tool);
+    }
     if app.ui.tool != tool {
         crate::move_hover::tool_switched(app);
     }
     app.ui.tool = tool;
     ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);
+}
+
+/// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
+/// ends the Adjustment Brush's "Choose an object" unless `tool` is the Adjustment Brush itself
+/// (#20043). A held letter that springs back is no such switch, and neither is a new document.
+pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
+    if tool != Tool::AdjustmentBrush {
+        app.ui.tool_options.adjustment_brush_choose_object = false;
+    }
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
@@ -140,6 +157,9 @@ fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
     if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles }
 }
 
+const SWATCH_KEYS: [[&str; 2]; 2] = [["foreground", "background"], ["maskForeground", "maskBackground"]];
+const CMYK_PROFILES: [craft::cms::Builtin; 2] = [craft::cms::Builtin::CoatedCmyk, craft::cms::Builtin::CoatedFogra39];
+
 fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let now = colors(app);
     let roles = cmyk_roles(app);
@@ -149,7 +169,18 @@ fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.prefs_rt.tool_colors = Some(now);
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
-    let saved = color_value(now, &app.prefs_rt.tool_cmyk_picks, roles);
+    let mut saved = color_value(now, &app.prefs_rt.tool_cmyk_picks, roles);
+    // Keep stable built-in names only. Never copy arbitrary document ICC data into preferences.
+    for (keys, pair) in SWATCH_KEYS.into_iter().zip(roles) {
+        for (key, association) in keys.into_iter().zip(pair) {
+            let Some((rgb, inks)) = association else { continue };
+            if let Some((_, _, converter)) = app.tool_ink_converters.iter().rev().find(|(r, i, _)| *r == rgb && crate::color_picker_ui::same_inks(*i, inks))
+                && let Some(profile) = CMYK_PROFILES.into_iter().find(|p| converter.profile().same_bytes(p.profile()))
+            {
+                saved["cmykProfiles"][key] = json!(profile.id());
+            }
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let saved = {
         let mut saved = saved;
@@ -292,6 +323,17 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     }
 
     app.session.tools.cmyk_roles = if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles };
+    for (keys, pair) in SWATCH_KEYS.into_iter().zip(roles) {
+        for (key, association) in keys.into_iter().zip(pair) {
+            let Some((rgb, inks)) = association else { continue };
+            if let Some(id) = saved.get("cmykProfiles").and_then(|profiles| profiles.get(key)).and_then(Value::as_str)
+                && let Some(profile) = CMYK_PROFILES.into_iter().find(|p| p.id() == id)
+                && let Ok(converter) = craft::cms::convert::CmykConverter::new(std::sync::Arc::new(profile.profile().clone()))
+            {
+                crate::color_picker_ui::remember_converter(app, rgb, inks, converter);
+            }
+        }
+    }
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
     app.prefs_rt.tool_colors = Some(pairs);
@@ -431,25 +473,29 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.prefs_rt.selected_tool = Some(app.ui.tool);
     app.prefs_rt.group_tools = Some(app.ui.group_tools.clone());
     let mut saved = app.session.prefs().tool_options.clone();
-    upgrade(&mut saved);
-    if let Some(saved) = saved.as_object_mut()
-        && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
-    {
-        forget_reference_point(saved);
-        for (k, v) in saved.iter() {
-            let Some(old) = cur.get(k).cloned() else { continue };
-            cur.insert(k.clone(), v.clone());
-            if !reads_back(&cur, k) {
-                log::warn!("Preferences: ignoring the remembered tool option `{k}`: {v}");
-                cur.insert(k.clone(), old);
+    if !saved.is_null() {
+        upgrade(&mut saved);
+        if let Some(saved) = saved.as_object_mut() {
+            forget_reference_point(saved);
+            if !saved.is_empty()
+                && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
+            {
+                for (k, v) in saved {
+                    let Some(old) = cur.get(k).cloned() else { continue };
+                    cur.insert(k.clone(), v.clone());
+                    if !reads_back(&cur, k) {
+                        log::warn!("Preferences: ignoring the remembered tool option `{k}`: {v}");
+                        cur.insert(k.clone(), old);
+                    }
+                }
+                if let Ok(mut o) = serde_json::from_value(Value::Object(cur)) {
+                    sanitize(&mut o);
+                    *app.ui.tool_options = o;
+                }
             }
+        } else {
+            log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
         }
-        if let Ok(mut o) = serde_json::from_value(Value::Object(cur)) {
-            sanitize(&mut o);
-            *app.ui.tool_options = o;
-        }
-    } else if !saved.is_null() {
-        log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
     }
     app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
     restore_colors(app);
@@ -635,7 +681,8 @@ fn upgrade_transform(o: &mut Map<String, Value>) {
 /// The values Width and Height take under a marquee or Slice tool Style: a size in px for Fixed
 /// Size, else a ratio.
 pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
-    if style == "fixedSize" { 1.0..=ConstraintFields::SIZE_MAX as f32 } else { 0.001..=999.0 }
+    let ratio = ConstraintFields::RATIO_RANGE;
+    if style == "fixedSize" { 1.0..=ConstraintFields::SIZE_MAX as f32 } else { *ratio.start() as f32..=*ratio.end() as f32 }
 }
 
 /// Bring remembered options into the ranges their options-bar fields allow, so a hand-edited or
@@ -643,6 +690,7 @@ pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
 /// feather, a 0-sided polygon). A NaN (JSON can't hold one, but it costs nothing to rule out)
 /// takes the default.
 pub(crate) fn sanitize(o: &mut ToolOptions) {
+    o.selection_modes.retain(|id, mode| Tool::from_id(id).is_some_and(ToolOptions::has_selection_mode) && (1..=3).contains(mode));
     let d = ToolOptions::default();
     let fit = |v: &mut f32, lo: f32, hi: f32, def: f32| *v = if v.is_nan() { def } else { v.clamp(lo, hi) };
     fit(&mut o.tolerance, 0.0, 255.0, d.tolerance);
@@ -667,6 +715,13 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     let (lo, hi) = style_range(&o.marquee_style).into_inner();
     fit(&mut o.marquee_width, lo, hi, d.marquee_width);
     fit(&mut o.marquee_height, lo, hi, d.marquee_height);
+    // The pairs Fixed Ratio and Fixed Size keep while another Style is picked.
+    for (pair, style, def) in [(&mut o.marquee_ratio, "fixedRatio", d.marquee_ratio), (&mut o.marquee_size, "fixedSize", d.marquee_size)] {
+        let (lo, hi) = style_range(style).into_inner();
+        for (side, def) in pair.iter_mut().zip(def) {
+            fit(side, lo, hi, def);
+        }
+    }
     if !matches!(o.slice_style.as_str(), "normal" | "fixedRatio" | "fixedSize") {
         o.slice_style = d.slice_style.clone();
     }
@@ -680,6 +735,13 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
         *side = if side.is_nan() { 0.0 } else { side.clamp(0.0, f64::MAX) };
     }
     fit(&mut o.magic_eraser_opacity, 1.0, 100.0, d.magic_eraser_opacity);
+    // The Remove tool's Overlay options (#12549): its field allows 1-100 %, and a colour outside the
+    // channels the Color Picker answers (0..=1, which a value that is not a number fails) is dropped
+    // so the tool's own overlay shows.
+    fit(&mut o.remove_overlay_opacity, 1.0, 100.0, d.remove_overlay_opacity);
+    if o.remove_overlay_color.is_some_and(|c| !c.iter().all(|channel| (0.0..=1.0).contains(channel))) {
+        o.remove_overlay_color = d.remove_overlay_color;
+    }
     fit(&mut o.bg_tolerance, 0.0, 100.0, d.bg_tolerance);
     fit(&mut o.cr_tolerance, 0.0, 100.0, d.cr_tolerance);
     let (width_min, width_max) = MagneticSettings::WIDTH_RANGE;

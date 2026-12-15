@@ -300,15 +300,23 @@ fn rgba_region(surf: &Surface, area: Rect, len: usize) -> Vec<[f32; 4]> {
 /// An area above [`MAX_RAW_PIXELS`] is returned unchanged: the command rejects it with an
 /// error first, and this keeps the preview and Smart Filter paths from overflowing.
 pub fn camera_raw_surface(surf: &Surface, area: Rect, p: &CameraRaw, inputs: &camera_raw::DevelopInputs) -> Surface {
+    camera_raw_surface_until(surf, area, p, inputs, &|| false).unwrap_or_else(|| surf.clone())
+}
+
+/// [`camera_raw_surface`], asking `stop` between the develop's stages: `None` when it ended early (a preview whose
+/// settings are no longer wanted).
+pub fn camera_raw_surface_until(surf: &Surface, area: Rect, p: &CameraRaw, inputs: &camera_raw::DevelopInputs, stop: &dyn Fn() -> bool) -> Option<Surface> {
     let area = area.intersect(&surf.content_bounds().union(&area));
     if area.is_empty() || p.is_identity() {
-        return surf.clone();
+        return Some(surf.clone());
     }
-    let Some(len) = raw_pixels(area) else { return surf.clone() };
+    let Some(len) = raw_pixels(area) else { return Some(surf.clone()) };
     let fmt = surf.format();
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut px = rgba_region(surf, area, len);
-    camera_raw::develop(&mut px, w, h, p, inputs, fmt.sample == SampleType::F32);
+    if !camera_raw::develop_until(&mut px, w, h, p, inputs, fmt.sample == SampleType::F32, stop) {
+        return None;
+    }
     let n = fmt.channels();
     let orig = surf.read_region(area);
     let mut data = vec![0.0f32; w * h * n];
@@ -322,7 +330,133 @@ pub fn camera_raw_surface(surf: &Surface, area: Rect, p: &CameraRaw, inputs: &ca
     let mut out = surf.clone();
     out.write_region(area, &data);
     out.prune();
-    out
+    Some(out)
+}
+
+/// What [`camera_raw_region_until`] made.
+pub enum RegionDevelop {
+    /// The surface with the part developed.
+    Done(Surface),
+    /// `stop` ended it.
+    Stopped,
+    /// The part can't be developed on its own (the settings need the frame's measurements and none were given, or
+    /// the part lies outside the frame); the caller develops the whole frame.
+    Unsupported,
+}
+
+/// `part` of `frame` as the develop's region of that frame; `None` when it is empty or leaves the frame.
+fn develop_region(frame: Rect, part: Rect) -> Option<camera_raw::DevelopRegion> {
+    if part.is_empty() || !frame.contains_rect(&part) {
+        return None;
+    }
+    let at = |v: i32, from: i32| usize::try_from(i64::from(v) - i64::from(from)).ok();
+    Some(camera_raw::DevelopRegion {
+        frame_size: [frame.width() as usize, frame.height() as usize],
+        origin: [at(part.x0, frame.x0)?, at(part.y0, frame.y0)?],
+        size: [part.width() as usize, part.height() as usize],
+    })
+}
+
+/// The develop's output and input regions for `part` of `frame`, and the input as document pixels: `None` when the part
+/// can't be developed on its own (see [`camera_raw_region_until`]).
+fn region_read(
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+) -> Option<(camera_raw::DevelopRegion, camera_raw::DevelopRegion, Rect)> {
+    let output = develop_region(frame, part)?;
+    let input = match prepared {
+        Some(prepared) => prepared.required_input(output),
+        None if camera_raw::region_needs_frame(p) => None,
+        None => camera_raw::region_input(output, p, inputs),
+    }?;
+    // The region's offsets are within the frame, so they fit its i32 corners.
+    let read = Rect::new(
+        frame.x0 + input.origin[0] as i32,
+        frame.y0 + input.origin[1] as i32,
+        frame.x0 + (input.origin[0] + input.size[0]) as i32,
+        frame.y0 + (input.origin[1] + input.size[1]) as i32,
+    );
+    read.contains_rect(&part).then_some((output, input, read))
+}
+
+/// The pixels [`camera_raw_region_until`] reads to develop `part` of `frame`: the part and the reach of the filters
+/// around it. `None` when the part can't be developed on its own and the caller develops the whole frame.
+pub fn camera_raw_region_read(
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+) -> Option<Rect> {
+    region_read(frame, part, p, inputs, prepared).map(|(_, _, read)| read)
+}
+
+/// The measurements of `frame` of `surf` that parts of it developed with `p` need ([`camera_raw_region_until`]), as
+/// the whole develop of `frame` takes them: `None` when the settings need none, the frame is too large, or `stop`
+/// ended it.
+pub fn camera_raw_prepare_until(
+    surf: &Surface,
+    frame: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    stop: &dyn Fn() -> bool,
+) -> Option<camera_raw::PreparedRegion> {
+    if !camera_raw::region_needs_frame(p) || frame.is_empty() {
+        return None;
+    }
+    let len = raw_pixels(frame)?;
+    let px = rgba_region(surf, frame, len);
+    camera_raw::prepare_region_until(&px, [frame.width() as usize, frame.height() as usize], p, inputs, stop)
+}
+
+/// [`camera_raw_surface_until`] of `frame`, but only `part` of it is developed and written, with the whole develop's
+/// pixels there. It reads `part` and the reach of the filters around it; `prepared` holds the frame's measurements
+/// the settings need ([`camera_raw_prepare_until`], made with the same `surf`, `frame`, `p` and `inputs`).
+pub fn camera_raw_region_until(
+    surf: &Surface,
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+    stop: &dyn Fn() -> bool,
+) -> RegionDevelop {
+    if p.is_identity() {
+        return RegionDevelop::Done(surf.clone());
+    }
+    let Some((output, input, read)) = region_read(frame, part, p, inputs, prepared) else { return RegionDevelop::Unsupported };
+    let Some(len) = raw_pixels(read) else { return RegionDevelop::Unsupported };
+    let fmt = surf.format();
+    let float = fmt.sample == SampleType::F32;
+    let mut px = rgba_region(surf, read, len);
+    let developed = match prepared {
+        Some(prepared) => prepared.develop_until(&mut px, input, output, float, stop),
+        None => camera_raw::develop_region_until(&mut px, input, output, p, inputs, float, stop),
+    };
+    if !developed {
+        return if stop() { RegionDevelop::Stopped } else { RegionDevelop::Unsupported };
+    }
+    let n = fmt.channels();
+    let (w, read_w) = (part.width() as usize, read.width() as usize);
+    let (dx, dy) = ((part.x0 - read.x0) as usize, (part.y0 - read.y0) as usize);
+    let orig = surf.read_region(part);
+    let mut data = vec![0.0f32; w * part.height() as usize * n];
+    for (i, o) in data.chunks_exact_mut(n).enumerate() {
+        let (x, y) = (i % w, i / w);
+        let Some(q) = px.get((dy + y) * read_w + dx + x) else { return RegionDevelop::Unsupported };
+        from_rgba_into(&fmt, *q, o);
+        if fmt.alpha {
+            // Alpha is untouched.
+            o[n - 1] = orig[i * n + n - 1];
+        }
+    }
+    let mut out = surf.clone();
+    out.write_region(part, &data);
+    out.prune();
+    RegionDevelop::Done(out)
 }
 
 /// Mixes `new` over `old` by the selection's coverage.
@@ -389,8 +523,26 @@ fn filterable(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
+/// Lens Correction and Adaptive Wide Angle: a filterable layer, and not a targeted mask or channel,
+/// where Photoshop greys them out (#10457).
+fn lens_enabled(s: &Session) -> std::result::Result<(), String> {
     filterable(s)?;
+    if crate::channel_cmds::filters_target_a_channel(s) {
+        return Err("not available while a mask or channel is targeted".into());
+    }
+    Ok(())
+}
+
+fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
+    // A targeted alpha channel or Quick Mask is filtered instead of the layer (#10457).
+    if !crate::channel_cmds::edits_channel(s) {
+        filterable(s)?;
+    }
+    raw_mode(s)
+}
+
+/// RAW Develop Filter needs an RGB or Grayscale document, on a layer or a mask.
+pub(crate) fn raw_mode(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     match d.doc.mode {
         ColorMode::Rgb | ColorMode::Grayscale => Ok(()),
@@ -398,48 +550,108 @@ fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+/// What [`run_filter`]'s edit refuses, in its order: a missing layer, a pixel or full lock, a
+/// layer that is neither pixels nor a smart object.
+fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
+    let locks = doc.effective_locks(id);
+    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if locks.all || locks.pixels {
+        return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+    }
+    match l.content {
+        LayerContent::Smart(_) | LayerContent::Raster(_) => Ok(()),
+        _ => Err(EngineError::Other(format!("{label} needs a pixel layer"))),
+    }
+}
+
 /// Runs `f` on the target layer (pixel layer edited in place inside the selection; smart object
-/// gets a smart filter with `stored` params).
-fn run_filter(s: &mut Session, cmd: &str, label: &str, p: &Value, stored: Value, float_bg: bool, f: &dyn Fn(&Surface, Rect) -> Surface) -> Result<LayerId> {
-    let state = s.active().ok_or(EngineError::NoDocument)?;
-    let _working = photocraft_raster::memory::try_reserve_operation(state.doc.size.area().saturating_mul(64)).map_err(EngineError::Other)?;
+/// gets a smart filter with `stored` params). A background job when started with
+/// `Session::start` (#210): `f` runs on a worker against a copy of the document, with progress,
+/// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
+/// from the target and the milliseconds the filter itself took (on the worker for a job).
+#[allow(clippy::too_many_arguments)]
+fn run_filter(
+    s: &mut Session,
+    cmd: &str,
+    label: &str,
+    p: &Value,
+    stored: Value,
+    float_bg: bool,
+    f: impl FnOnce(&Surface, Rect) -> Surface + Send + 'static,
+    finish: impl FnOnce(LayerId, f64) -> Value + Send + 'static,
+) -> Result<Value> {
+    s.active().ok_or(EngineError::NoDocument)?;
     let id = target(s, p)?;
     let colors = crate::color_channels::target(s, p)?.is_some();
     let mut stored = stored;
     if let Value::Object(m) = &mut stored {
         m.remove("layer");
     }
-    s.edit(label, |doc: &mut Document, _| {
-        let canvas = doc.bounds();
-        let selection = doc.selection.clone();
-        let locks = doc.effective_locks(id);
-        let background = doc.is_background(id);
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        // A pixel or full lock refuses the smart filter too, as it does for other filters.
-        if locks.all || locks.pixels {
-            return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
-        }
-        if let LayerContent::Smart(_) = l.content {
-            let sf = SmartFilter { command: cmd.to_string(), params: stored.clone(), blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
-            return crate::smart_cmds::add_smart_filter(doc, id, sf, selection.as_ref());
-        }
-        // A Background layer gains transparency when the edge mode exposes it (as in Photoshop).
-        if float_bg && background && !colors {
-            l.locks.position = false;
-            l.locks.transparency = false;
-            l.name = "Layer 0".into();
-        }
-        let LayerContent::Raster(surf) = &mut l.content else {
-            return Err(EngineError::Other(format!("{label} needs a pixel layer")));
-        };
-        let out = f(surf, canvas);
-        *surf = match &selection {
-            Some(sel) => mix_by_selection(surf, &out, sel),
-            None => out,
-        };
-        Ok(())
-    })?;
-    Ok(id)
+    // A targeted layer mask, alpha channel or Quick Mask is filtered instead of the layer, as
+    // Photoshop's Camera Raw Filter does (#10457; Lens Correction and Adaptive Wide Angle are
+    // disabled then). A smart object's filter mask isn't filtered: Camera Raw adds a smart
+    // filter there, as from the menu (`follows_filter_mask`).
+    let channel = !matches!(crate::channel_cmds::target_of(&stored), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::FilterMask);
+    // Refused from `start`, not from the job; the edit checks again, since the document can
+    // change before the job runs.
+    if !channel {
+        check_target(&s.active().ok_or(EngineError::NoDocument)?.doc, id, label)?;
+    }
+    let (cmd, name) = (cmd.to_string(), label.to_string());
+    crate::jobs::edit_job(
+        s,
+        label,
+        move |doc, _, ctx| {
+            ctx.check()?;
+            // Reserved where the filter runs: waiting for memory held by other jobs must not
+            // block the UI thread.
+            let _working = photocraft_raster::memory::try_reserve_operation(doc.size.area().saturating_mul(64)).map_err(EngineError::Other)?;
+            let t0 = Stopwatch::start();
+            let canvas = doc.bounds();
+            let selection = doc.selection.clone();
+            if channel {
+                let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(id), &stored)? else { return Ok(t0.ms()) };
+                // The algorithms take no cancel yet: a cancelled job's result is discarded here.
+                let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas));
+                ctx.check()?;
+                *surf = match &selection {
+                    Some(sel) => mix_by_selection(surf, &out, sel),
+                    None => out,
+                };
+                return Ok(t0.ms());
+            }
+            let locks = doc.effective_locks(id);
+            let background = doc.is_background(id);
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            // A pixel or full lock refuses the smart filter too, as it does for other filters.
+            if locks.all || locks.pixels {
+                return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+            }
+            if let LayerContent::Smart(_) = l.content {
+                let sf = SmartFilter { command: cmd, params: stored, blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
+                crate::smart_cmds::add_smart_filter_in(doc, id, sf, selection.as_ref(), ctx)?;
+                return Ok(t0.ms());
+            }
+            // A Background layer gains transparency when the edge mode exposes it (as in Photoshop).
+            if float_bg && background && !colors {
+                l.locks.position = false;
+                l.locks.transparency = false;
+                l.name = "Layer 0".into();
+            }
+            let LayerContent::Raster(surf) = &mut l.content else {
+                return Err(EngineError::Other(format!("{name} needs a pixel layer")));
+            };
+            // The algorithms take no cancel yet: a cancelled job's result is discarded here.
+            let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas));
+            ctx.check()?;
+            *surf = match &selection {
+                Some(sel) => mix_by_selection(surf, &out, sel),
+                None => out,
+            };
+            Ok(t0.ms())
+        },
+        move |ms| finish(id, ms),
+    )
 }
 
 fn lens_correction(s: &mut Session, p: &Value) -> Result<Value> {
@@ -453,10 +665,17 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
     let lc = lens_params_with_profile(LENS, p, frame, info.as_ref(), resolved)?;
     let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, p, info.as_ref())? };
     let stored = resolved_lens_params(p, &lc, focal);
-    let t0 = Stopwatch::start();
-    let id =
-        run_filter(s, LENS, "Lens Correction", p, stored.clone(), matches!(lc.edge, EdgeMode::Transparency), &|surf, canvas| lens::correct(surf, canvas, &lc))?;
-    Ok(json!({"layer": id.0, "profile": lc.profile.as_ref().map(|p| p.name.clone()), "angle": lc.angle, "scale": lc.scale, "params": stored, "ms": t0.ms()}))
+    let (profile, angle, scale, float_bg) = (lc.profile.as_ref().map(|p| p.name.clone()), lc.angle, lc.scale, matches!(lc.edge, EdgeMode::Transparency));
+    run_filter(
+        s,
+        LENS,
+        "Lens Correction",
+        p,
+        stored.clone(),
+        float_bg,
+        move |surf, canvas| lens::correct(surf, canvas, &lc),
+        move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
+    )
 }
 
 fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
@@ -466,20 +685,14 @@ fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
     let wa = wide_params(WIDE, p, info.as_ref())?;
     let t0 = Stopwatch::start();
     let mesh = wideangle::solve(&wa, frame);
+    // The mesh is solved here (it is small); `ms` counts it with the warp.
+    let solve_ms = t0.ms();
     let cam = wideangle::Camera::new(&wa, frame);
     let mut stored = serde_json::to_value(&wa).unwrap_or(Value::Null);
     if let Some(l) = p.get("layer") {
         stored["layer"] = l.clone();
     }
     let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
-    let id = run_filter(s, WIDE, "Adaptive Wide Angle", p, stored.clone(), true, &|surf, canvas| {
-        let tris = mesh.triangles();
-        if canvas == frame {
-            photocraft_algo::warp::warp_triangles(surf, canvas, &mesh.verts, &tris, interp)
-        } else {
-            wideangle::apply(surf, canvas, &wa, interp)
-        }
-    })?;
     let model = match cam.model {
         wideangle::WideModel::Fisheye => "fisheye",
         wideangle::WideModel::Perspective => "perspective",
@@ -487,19 +700,39 @@ fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
         // The framework's lens model is `non_exhaustive`: a model it adds later reads as `auto`.
         _ => "auto",
     };
+    let (focal, constraints, curves, residual) = (cam.f, wa.constraints.len(), mesh.curves.clone(), mesh.residual);
+    let given = stored.clone();
     if let Some(m) = stored.as_object_mut() {
         m.remove("layer");
     }
-    Ok(json!({
-        "layer": id.0,
-        "model": model,
-        "focalPx": cam.f,
-        "constraints": wa.constraints.len(),
-        "curves": mesh.curves,
-        "residual": mesh.residual,
-        "params": stored,
-        "ms": t0.ms(),
-    }))
+    run_filter(
+        s,
+        WIDE,
+        "Adaptive Wide Angle",
+        p,
+        given,
+        true,
+        move |surf, canvas| {
+            let tris = mesh.triangles();
+            if canvas == frame {
+                photocraft_algo::warp::warp_triangles(surf, canvas, &mesh.verts, &tris, interp)
+            } else {
+                wideangle::apply(surf, canvas, &wa, interp)
+            }
+        },
+        move |id, ms| {
+            json!({
+                "layer": id.0,
+                "model": model,
+                "focalPx": focal,
+                "constraints": constraints,
+                "curves": curves,
+                "residual": residual,
+                "params": stored,
+                "ms": solve_ms + ms,
+            })
+        },
+    )
 }
 
 /// The transfer curve Camera Raw decodes `doc`'s values with ([`CameraRaw::encoding_gamma`]):
@@ -540,11 +773,17 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             ));
         }
     }
-    let t0 = Stopwatch::start();
-    let id = run_filter(s, RAW, "RAW Develop Filter", p, p.clone(), false, &|surf, canvas| {
-        camera_raw_surface(surf, canvas.union(&surf.content_bounds()), &cr, &camera_raw::DevelopInputs::default())
-    })?;
-    Ok(json!({"layer": id.0, "identity": cr.is_identity(), "ms": t0.ms()}))
+    let identity = cr.is_identity();
+    run_filter(
+        s,
+        RAW,
+        "RAW Develop Filter",
+        p,
+        p.clone(),
+        false,
+        move |surf, canvas| camera_raw_surface(surf, canvas.union(&surf.content_bounds()), &cr, &camera_raw::DevelopInputs::default()),
+        move |id, ms| json!({"layer": id.0, "identity": identity, "ms": ms}),
+    )
 }
 
 fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
@@ -611,7 +850,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Filter"],
             shortcut: Some("Cmd+Shift+R"),
             params: LENS_DOC,
-            enabled: filterable,
+            enabled: lens_enabled,
             run: lens_correction,
             journal: true,
         },
@@ -621,7 +860,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Filter"],
             shortcut: Some("Cmd+Alt+Shift+A"),
             params: r##"{"model":"auto|fisheye|perspective|fullSpherical","focalLength":0..200=0,"cropFactor":0.1..10=1,"scale":50..150=100,"constraints":[{"a":[x,y],"b":[x,y],"orientation":"free|horizontal|vertical"}]}"##,
-            enabled: filterable,
+            enabled: lens_enabled,
             run: adaptive_wide_angle,
             journal: true,
         },
@@ -630,7 +869,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "RAW Develop Filter…",
             menu: &["Filter"],
             shortcut: Some("Cmd+Shift+A"),
-            params: r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8],"hslSat":[8],"hslLum":[8],"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100 (the Calibration panel: Shadows tint and the primaries' hue and saturation),"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay","seed":u32=0,"encodingGamma":number? (the transfer curve of the document it was set on; filled in from the active document)}"##,
+            params: r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8],"hslSat":[8],"hslLum":[8],"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100 (the Calibration panel: Shadows tint and the primaries' hue and saturation),"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay","seed":u32=0,"encodingGamma":number? (the transfer curve of the document it was set on; filled in from the active document),"layer":id?}"##,
             enabled: raw_enabled,
             run: camera_raw_cmd,
             journal: true,

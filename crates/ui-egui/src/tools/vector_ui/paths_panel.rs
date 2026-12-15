@@ -1,6 +1,8 @@
 use craft::behavior::geometry::SelectionOperation;
 use craft::behavior::kurbo;
 use craft::draw::ui::paths::{PathKind, PathRow as FwRow, PathsCommands, PathsEvent, PathsFooterButton, PathsPanel};
+use craft::ui::contract::Entry;
+use craft::ui::menu::MenuRow;
 
 use super::shapes::hex;
 use super::{Document, LayerContent, Path, PhotocraftApp, Value, json};
@@ -29,6 +31,21 @@ pub struct PathEntry {
     pub vector_mask: bool,
 }
 
+/// The layer's own row ("<Layer> Shape Path" or "<Layer> Vector Mask") with its path, and whether it is the vector
+/// mask. A shape layer or a layer with a vector mask has one; other layers, type on a path included, have none.
+fn layer_row(l: &photocraft_doc::Layer) -> Option<(String, Path, bool)> {
+    match &l.content {
+        LayerContent::Shape(sh) => Some((format!("{} Shape Path", l.name), sh.path.clone(), false)),
+        _ => l.vector_mask.as_ref().map(|v| (format!("{} Vector Mask", l.name), v.path.clone(), true)),
+    }
+}
+
+/// Whether the active layer has its own row in the Paths panel, the row that `"layer"` names in the engine's commands.
+/// Mirrors `layer_row` without cloning the path; keep the two in step.
+pub(crate) fn has_layer_row(doc: &Document, active: Option<photocraft_doc::LayerId>) -> bool {
+    active.and_then(|id| doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)) || l.vector_mask.is_some())
+}
+
 /// The Paths panel's rows, top to bottom: saved paths, the work path, then the selected layer's
 /// shape path ("<Layer> Shape Path") or vector mask ("<Layer> Vector Mask"), like Photoshop.
 pub fn path_rows(doc: &Document, active: Option<photocraft_doc::LayerId>) -> Vec<PathEntry> {
@@ -37,14 +54,10 @@ pub fn path_rows(doc: &Document, active: Option<photocraft_doc::LayerId>) -> Vec
     if let Some(wp) = &doc.work_path {
         rows.push(PathEntry { name: "Work Path".into(), path: wp.clone(), kind: PathRow::Work, vector_mask: false });
     }
-    if let Some(l) = active.and_then(|id| doc.layer(id)) {
-        let layer_path = match &l.content {
-            LayerContent::Shape(sh) => Some((format!("{} Shape Path", l.name), sh.path.clone(), false)),
-            _ => l.vector_mask.as_ref().map(|v| (format!("{} Vector Mask", l.name), v.path.clone(), true)),
-        };
-        if let Some((name, path, vector_mask)) = layer_path {
-            rows.push(PathEntry { name, path, kind: PathRow::Layer, vector_mask });
-        }
+    if let Some(l) = active.and_then(|id| doc.layer(id))
+        && let Some((name, path, vector_mask)) = layer_row(l)
+    {
+        rows.push(PathEntry { name, path, kind: PathRow::Layer, vector_mask });
     }
     rows
 }
@@ -124,6 +137,30 @@ fn name_of(doc: &Document, key: &PathRef) -> Option<String> {
     }
 }
 
+/// The params that address a row's path: its `name`, plus `"saved": true` on a saved path called "layer", which the
+/// engine would otherwise read as the active layer's path (#21546). `extra` is an object of the command's other params.
+fn target(doc: &Document, key: &PathRef, extra: Value) -> Option<Value> {
+    let name = name_of(doc, key)?;
+    let mut params = json!({"name": name});
+    if is_saved_layer(doc, key) {
+        params["saved"] = json!(true);
+    }
+    Some(with_params(params, extra))
+}
+
+/// Is the row a saved path called "layer", which a bare name would send to the active layer's path (#21546)?
+fn is_saved_layer(doc: &Document, key: &PathRef) -> bool {
+    matches!(key, PathRef::Saved(_)) && name_of(doc, key).is_some_and(|name| name == "layer")
+}
+
+/// `params` with the members of the object `extra` added.
+fn with_params(mut params: Value, extra: Value) -> Value {
+    if let (Some(into), Some(from)) = (params.as_object_mut(), extra.as_object()) {
+        into.extend(from.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    params
+}
+
 /// The row an engine name stands for.
 fn key_of_name(doc: &Document, name: &str, active: Option<photocraft_doc::LayerId>) -> Option<PathRef> {
     match name {
@@ -131,6 +168,39 @@ fn key_of_name(doc: &Document, name: &str, active: Option<photocraft_doc::LayerI
         "layer" => active.map(|id| PathRef::Layer(id.0)),
         _ => doc.paths.iter().position(|p| p.name == name).map(PathRef::Saved),
     }
+}
+
+/// The engine command the row menu's Make Symmetry Path runs on its row's path (#17383).
+pub(crate) const MAKE_SYMMETRY_PATH: &str = "paint.symmetryFromPath";
+/// The engine command the row menu's Disable Symmetry Path runs.
+pub(crate) const DISABLE_SYMMETRY_PATH: &str = "paint.symmetryDisable";
+
+/// Whether the row `key` is the painting symmetry in force: the active symmetry path, or the work or
+/// layer path the symmetry was made from.
+fn is_active_symmetry(st: &photocraft_engine::DocState, key: &PathRef) -> bool {
+    match key {
+        PathRef::Saved(i) => st.doc.paths.get(*i).is_some_and(|p| photocraft_engine::symmetry_cmds::is_symmetry_of(st.symmetry.as_ref(), p)),
+        // A layer's path is the symmetry only on the layer it was taken from.
+        PathRef::Layer(id) => match st.symmetry.as_ref() {
+            Some(photocraft_engine::symmetry_cmds::PaintingSymmetry::Path(axis)) if axis.source == "layer" => {
+                axis.layer.or(st.active_layer) == Some(photocraft_doc::LayerId(*id))
+            }
+            _ => false,
+        },
+        _ => name_of(&st.doc, key).is_some_and(|name| st.symmetry.as_ref().and_then(|sym| sym.path_source()) == Some(name.as_str())),
+    }
+}
+
+/// The app's entries at the end of a row's menu, after a separator: Make Symmetry Path (greyed on the
+/// row that is already the active symmetry) and Disable Symmetry Path (greyed while no symmetry is on).
+pub(crate) fn symmetry_entries(app: &PhotocraftApp, key: &PathRef) -> Vec<MenuRow<String>> {
+    let Some(st) = app.session.active() else { return Vec::new() };
+    let named = name_of(&st.doc, key).is_some();
+    vec![
+        Entry::separator().into(),
+        Entry::new(MAKE_SYMMETRY_PATH.to_owned(), tl!("Make Symmetry Path").to_string()).enabled(named && !is_active_symmetry(st, key)).into(),
+        Entry::new(DISABLE_SYMMETRY_PATH.to_owned(), tl!("Disable Symmetry Path").to_string()).enabled(st.symmetry.is_some()).into(),
+    ]
 }
 
 /// Runs an engine command; an error goes to the status line.
@@ -159,7 +229,7 @@ fn delete_command(app: &PhotocraftApp, key: &PathRef, shape_deletes_layer: bool)
     } else if entry.kind == PathRow::Layer && shape_deletes_layer {
         Some(("layer.delete", json!({"layer": layer})))
     } else {
-        Some(("path.delete", json!({"name": name_of(&st.doc, key)?})))
+        Some(("path.delete", target(&st.doc, key, json!({}))?))
     }
 }
 
@@ -167,11 +237,11 @@ fn delete_command(app: &PhotocraftApp, key: &PathRef, shape_deletes_layer: bool)
 /// asks for its tool first. Rename Path has no command: the panel opens its in-place field itself.
 pub(crate) fn command_params(app: &PhotocraftApp, command: PathsCommands, path: &PathRef) -> Option<(&'static str, Value)> {
     let st = app.session.active()?;
-    let name = name_of(&st.doc, path)?;
+    let _ = name_of(&st.doc, path)?;
     match command {
-        PathsCommands::MakeSelection => Some(("path.toSelection", json!({"name": name}))),
-        PathsCommands::FillPath => Some(("path.fill", json!({"name": name}))),
-        PathsCommands::StrokePath => Some(("path.stroke", json!({"name": name}))),
+        PathsCommands::MakeSelection => Some(("path.toSelection", target(&st.doc, path, json!({}))?)),
+        PathsCommands::FillPath => Some(("path.fill", target(&st.doc, path, json!({}))?)),
+        PathsCommands::StrokePath => Some(("path.stroke", target(&st.doc, path, json!({}))?)),
         PathsCommands::SavePath => (*path == PathRef::Work).then(|| ("path.rename", json!({"name": "work", "to": free_path_name(&st.doc)}))),
         PathsCommands::DuplicatePath => {
             let entry = keyed_rows(&st.doc, st.active_layer).into_iter().find(|(k, _)| k == path).map(|(_, e)| e)?;
@@ -199,28 +269,35 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
     let Some(st) = app.session.active() else { return };
     let (doc, active) = (st.doc.clone(), st.active_layer);
     match event {
-        PathsEvent::Select(None) => app.ui.selected_path = None,
-        PathsEvent::Select(Some(key)) => {
+        PathsEvent::Select(key) => {
             // Selecting the Work Path ends the hide from Make Selection (#6079).
-            if key == PathRef::Work {
+            if key == Some(PathRef::Work) {
                 app.ui.hidden_work_path = None;
             }
-            app.ui.selected_path = name_of(&doc, &key);
+            let selected = key.and_then(|key| name_of(&doc, &key));
+            // Another target starts the anchor tools' two Escape presses again (#12745); the same one keeps the stage.
+            if selected != app.ui.selected_path {
+                app.ui.direct_selection.escape_hidden = None;
+            }
+            app.ui.selected_path = selected;
+            // A selection made here is no ↩ right after a Freeform Pen stroke (#12833).
+            app.ui.freeform_enter_ready = None;
+            crate::direct_select::clear_stale_escape(app);
         }
         PathsEvent::LoadSelection { key, operation, .. } => {
-            let Some(name) = name_of(&doc, &key) else { return };
             let mode = match operation {
                 SelectionOperation::Add => "add",
                 SelectionOperation::Subtract => "subtract",
                 SelectionOperation::Intersect => "intersect",
                 _ => "replace",
             };
-            run(app, "path.toSelection", json!({"name": name, "mode": mode}));
+            let Some(params) = target(&doc, &key, json!({"mode": mode})) else { return };
+            run(app, "path.toSelection", params);
         }
         PathsEvent::Rename { key, text, .. } => {
-            let Some(name) = name_of(&doc, &key) else { return };
+            let Some(params) = target(&doc, &key, json!({"to": text})) else { return };
             // The renamed (or just saved) path stays the panel's target.
-            if run(app, "path.rename", json!({"name": name, "to": text})).is_some() {
+            if run(app, "path.rename", params).is_some() {
                 app.ui.selected_path = Some(text);
             }
         }
@@ -230,35 +307,46 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             if command == PathsCommands::StrokePath {
                 // Stroke Path… asks for the tool first, as in Photoshop (#2978).
                 if let Some(name) = name_of(&doc, &target) {
-                    crate::canvas_tool_menu::pen_dialogs::open(app, "path.stroke", &name);
+                    crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &target));
                 }
             } else if let Some((cmd, params)) = command_params(app, command, &target) {
                 run(app, cmd, params);
+            }
+        }
+        PathsEvent::Menu { key, command, .. } => {
+            let params = match command.as_str() {
+                MAKE_SYMMETRY_PATH => name_of(&doc, &key).map(|name| json!({"name": name})),
+                DISABLE_SYMMETRY_PATH => Some(json!({})),
+                _ => None,
+            };
+            if let Some(params) = params {
+                run(app, &command, params);
             }
         }
         PathsEvent::Footer { button, rows, mods, .. } => {
             let selected =
                 rows.first().cloned().or_else(|| app.ui.selected_path.as_deref().and_then(|n| key_of_name(&doc, n, active))).unwrap_or(PathRef::Work);
             let name = name_of(&doc, &selected).unwrap_or_else(|| "work".into());
+            let base = target(&doc, &selected, json!({})).unwrap_or_else(|| json!({"name": "work"}));
             match button {
                 PathsFooterButton::Fill => {
-                    run(app, "path.fill", json!({"name": name, "color": hex(app.session.tools.foreground)}));
+                    run(app, "path.fill", with_params(base, json!({"color": hex(app.session.tools.foreground)})));
                 }
                 PathsFooterButton::Stroke if mods.alt => {
                     // Alt-click opens the Stroke Path dialog, as in Photoshop (#2978).
-                    crate::canvas_tool_menu::pen_dialogs::open(app, "path.stroke", &name);
+                    crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &selected));
                 }
                 PathsFooterButton::Stroke => {
-                    run(app, "path.stroke", json!({"name": name, "tool": "brush"}));
+                    run(app, "path.stroke", with_params(base, json!({"tool": "brush"})));
                 }
                 PathsFooterButton::Load => {
-                    run(app, "path.toSelection", json!({"name": name}));
+                    run(app, "path.toSelection", base);
                 }
                 PathsFooterButton::WorkPath => {
                     run(app, "select.toWorkPath", json!({"tolerance": 2.0}));
                 }
                 PathsFooterButton::VectorMask => {
-                    run(app, "layer.vectorMask.fromPath", json!({"name": name}));
+                    run(app, "layer.vectorMask.fromPath", base);
                 }
                 PathsFooterButton::New => {
                     run(app, "path.set", json!({"name": free_path_name(&doc), "path": {"subpaths": []}}));
@@ -273,8 +361,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         PathsEvent::FooterDrop { button, rows, .. } => match button {
             PathsFooterButton::Delete => delete_rows(app, &rows),
             PathsFooterButton::Load => {
-                if let Some(name) = rows.first().and_then(|k| name_of(&doc, k)) {
-                    run(app, "path.toSelection", json!({"name": name}));
+                if let Some(params) = rows.first().and_then(|k| target(&doc, k, json!({}))) {
+                    run(app, "path.toSelection", params);
                 }
             }
             PathsFooterButton::New => {
@@ -313,14 +401,18 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let kind = kind_of(&entry);
             let engine_name = name_of(&doc, &key);
             let name = if entry.kind == PathRow::Work { tl!("Work Path").to_string() } else { entry.name.clone() };
+            let symmetry = is_active_symmetry(st, &key);
             let mut row = FwRow::new(key, kind, name, outline(&entry.path));
             row.selected = selected.is_some() && selected == engine_name;
+            row.symmetry = symmetry;
             row
         })
         .collect();
     let size = kurbo::Size::new(doc.size.width.max(1) as f64, doc.size.height.max(1) as f64);
 
-    let events = PathsPanel::new(&rows, size).can_fill(can_fill).work_name(free_path_name(&doc)).show(ui).events;
+    let menu_app: &PhotocraftApp = app;
+    let events =
+        PathsPanel::new(&rows, size).can_fill(can_fill).work_name(free_path_name(&doc)).row_menu(|key| symmetry_entries(menu_app, key)).show(ui).events;
     for event in events {
         apply(app, event);
     }
