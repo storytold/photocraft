@@ -456,7 +456,15 @@ impl ColorState {
         if let Some(entry) = cached.as_ref().filter(|entry| entry.spec.as_deref() == spec && entry.stamp == stamp) {
             return entry.converter.clone();
         }
-        let converter = CmykConverter::new(self.working(ColorMode::Cmyk)).unwrap_or_else(|_| CmykConverter::coated().clone());
+        *cached = None;
+        let mode = ColorMode::Cmyk;
+        let profile = match spec {
+            Some(spec) => self.configured_working_profile(mode, spec),
+            None => Some(working_profile(mode)),
+        };
+        let Some(converter) = profile.and_then(|profile| CmykConverter::new(profile).ok()) else {
+            return CmykConverter::coated().clone();
+        };
         *cached = Some(WorkingCmyk { spec: spec.map(str::to_owned), stamp, converter: converter.clone() });
         converter
     }
@@ -464,15 +472,15 @@ impl ColorState {
     /// The working profile of a mode from Color Settings (the built-in default when the
     /// setting does not resolve or cannot be both an RGB source and editing destination).
     pub fn working(&self, mode: ColorMode) -> Arc<Profile> {
+        self.working_space_spec(mode).and_then(|spec| self.configured_working_profile(mode, spec)).unwrap_or_else(|| working_profile(mode))
+    }
+
+    fn configured_working_profile(&self, mode: ColorMode, spec: &str) -> Option<Arc<Profile>> {
         let space = mode_space(mode);
-        self.settings
-            .working_spec(space)
-            .and_then(|spec| resolve_profile(spec, None, Some(mode)).ok())
-            .filter(|p| {
-                p.color_space == space
-                    && (space != ColorSpace::Rgb || (p.pcs_to_device(self.settings.intent()).is_ok() && p.device_to_pcs(self.settings.intent()).is_ok()))
-            })
-            .unwrap_or_else(|| working_profile(mode))
+        resolve_profile(spec, None, Some(mode)).ok().filter(|p| {
+            p.color_space == space
+                && (space != ColorSpace::Rgb || (p.pcs_to_device(self.settings.intent()).is_ok() && p.device_to_pcs(self.settings.intent()).is_ok()))
+        })
     }
 
     /// The working RGB "Monitor Color" sets, with Monitor Profile at `monitor_profile`: that
