@@ -112,11 +112,75 @@ fn one_layer_plus_linked_partner_counts_as_two_for_enabled() {
 }
 
 #[test]
-fn without_links_the_results_are_unchanged() {
-    // One layer, no selection, no linked partner: aligns to the canvas (the old behaviour).
+fn a_position_locked_linked_layer_refuses_also_when_it_would_stay() {
     let mut s = session();
     let a = rect_layer(&mut s, Rect::new(20, 30, 60, 70));
+    // C's top is A's top already: Top Edges would leave it where it is.
+    let c = rect_layer(&mut s, Rect::new(250, 30, 280, 110));
+    link(&mut s, a, c);
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(c).unwrap().locks.position = true;
+        Ok(())
+    })
+    .unwrap();
     select(&mut s, &[a]);
+    assert!(!s.is_enabled("layer.align.topEdges"), "a position-locked linked layer greys the entry as a selected one does");
+    let states = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.align.topEdges", json!({})).is_err(), "the run is refused before anything moves");
+    assert_eq!(s.active().unwrap().history.past_len(), states, "no history state");
+}
+
+#[test]
+fn a_linked_layer_centre_rounds_a_half_pixel_down() {
+    let mut s = session();
+    let a = rect_layer(&mut s, Rect::new(20, 30, 60, 70));
+    // 81 px tall: centred on A's centre 50 it would sit at 9.5..90.5.
+    let c = rect_layer(&mut s, Rect::new(250, 150, 280, 231));
+    link(&mut s, a, c);
+    select(&mut s, &[a]);
+    s.execute("layer.align.verticalCenters", json!({})).unwrap();
+    assert_eq!(bounds(&s, a), Rect::new(20, 30, 60, 70), "A is the reference");
+    // A half pixel rounds towards +y, as for selected layers (#18282).
+    assert_eq!(bounds(&s, c), Rect::new(250, 10, 280, 91));
+}
+
+#[test]
+fn without_links_the_results_are_unchanged() {
+    let mut s = session();
+    let a = rect_layer(&mut s, Rect::new(20, 30, 60, 70));
+    let b = rect_layer(&mut s, Rect::new(150, 100, 211, 131));
+    // One layer, no selection, no link: refused and greyed (#18442).
+    select(&mut s, &[a]);
+    assert!(!s.is_enabled("layer.align.bottomEdges"), "one unlinked layer stays greyed");
+    assert!(s.execute("layer.align.bottomEdges", json!({})).is_err(), "one unlinked layer is refused");
+    // Two layers: the reference is their union.
+    select(&mut s, &[a, b]);
     s.execute("layer.align.bottomEdges", json!({})).unwrap();
-    assert_eq!(bounds(&s, a), Rect::new(20, 260, 60, 300), "one layer with no linked partner aligns to the canvas bottom");
+    assert_eq!(bounds(&s, a), Rect::new(20, 91, 60, 131));
+    assert_eq!(bounds(&s, b), Rect::new(150, 100, 211, 131));
+}
+
+#[test]
+fn with_a_pixel_selection_a_linked_layer_follows_its_partner() {
+    // Not measured: keeps today's behaviour.
+    let mut s = session();
+    let (a, b, c) = linked_doc(&mut s);
+    select(&mut s, &[a, b]);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 400, "height": 250})).unwrap();
+    s.execute("layer.align.bottomEdges", json!({})).unwrap();
+    assert_eq!(bounds(&s, a), Rect::new(20, 210, 60, 250));
+    assert_eq!(bounds(&s, c), Rect::new(250, 330, 280, 410), "C travels A's 180 px");
+}
+
+#[test]
+fn a_link_into_a_group_follows_its_partner() {
+    // Not measured: keeps today's behaviour.
+    let mut s = session();
+    let (a, b, c) = linked_doc(&mut s);
+    select(&mut s, &[c]);
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    select(&mut s, &[a, b]);
+    s.execute("layer.align.bottomEdges", json!({})).unwrap();
+    assert_eq!(bounds(&s, a), Rect::new(20, 91, 60, 131));
+    assert_eq!(bounds(&s, c), Rect::new(250, 211, 280, 291), "C travels A's 61 px");
 }

@@ -53,12 +53,14 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
     if sel.is_empty() {
         return Err("no layer selected".into());
     }
-    // A selected layer with Lock Position greys the entries (#18443).
-    if let Some(refusal) = position_locked(&d.doc, sel, false) {
+    // A selected layer with Lock Position greys the entries (#18443); so does a linked layer that joins the
+    // alignment, and one layer plus such a partner counts as two layers (#18445).
+    let partners = align::joining_partners(&d.doc, sel);
+    let held: Vec<LayerId> = sel.iter().chain(&partners).copied().collect();
+    if let Some(refusal) = position_locked(&d.doc, &held, false) {
         return Err(refusal);
     }
-    // One layer plus a linked partner counts as two layers (#18445).
-    match moves::with_links(d.doc.as_ref(), sel).len() {
+    match held.len() {
         n if n >= 2 => Ok(()),
         _ => {
             // One layer (or one group, or the Background): a pixel selection, an artboard to
@@ -69,7 +71,6 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
             let is_artboard = d.doc.layer(sel[0]).is_some_and(|l| l.artboard().is_some());
             if has_selection || in_artboard || is_artboard { Ok(()) } else { Err("select two or more layers or make a selection".into()) }
         }
-
     }
 }
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
