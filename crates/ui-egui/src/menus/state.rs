@@ -157,6 +157,9 @@ fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         crate::type_tool::insertion_style::PASTE_PLAIN => Some(crate::type_tool::insertion_style::plain_paste_enabled(app)),
         "type.pasteLoremIpsum" => Some(app.ui.text_edit.is_some() && app.session.is_enabled(id)),
         crate::dialogs::match_font_ui::COMMAND => Some(crate::dialogs::match_font_ui::enabled(app)),
+        // The reference greys Type > OpenType > Justification Alternates in every state measured, also with the
+        // feature on (#18313). The engine command stays available to the CLI and MCP.
+        "type.openType.justificationAlternates" => Some(false),
         _ => None,
     }
 }
@@ -237,11 +240,6 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     }
     if let Some(enabled) = crate::analysis::enabled(app, id) {
         return enabled;
-    }
-    // The reference greys Type > OpenType > Justification Alternates in every state measured, also
-    // with the feature on (#18313). The engine command stays available to the CLI and MCP.
-    if id == "type.openType.justificationAlternates" {
-        return false;
     }
     // The view command wrapper otherwise uses the engine's document-level availability.
     if let Some(enabled) = type_edit_enabled(app, id) {
