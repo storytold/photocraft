@@ -30,6 +30,47 @@ const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 /// The range of the Scale field, in percent (Photoshop's).
 const SCALE_RANGE: std::ops::RangeInclusive<f64> = 10.0..=150.0;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_GESTURE_TRACE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TEST_GESTURE_PHASE: std::cell::RefCell<&'static str> = const { std::cell::RefCell::new("unlabeled") };
+    static TEST_GESTURE_SCENARIO: std::cell::RefCell<&'static str> = const { std::cell::RefCell::new("unspecified") };
+    static TEST_GESTURE_TRACE_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn clear_test_gesture_trace() {
+    TEST_GESTURE_TRACE.with(|trace| trace.borrow_mut().clear());
+    TEST_GESTURE_TRACE_ENABLED.with(|enabled| enabled.set(true));
+}
+
+#[cfg(test)]
+pub(super) fn set_test_gesture_phase(phase: &'static str) {
+    TEST_GESTURE_PHASE.with(|current| *current.borrow_mut() = phase);
+}
+
+#[cfg(test)]
+pub(super) fn set_test_gesture_scenario(scenario: &'static str) {
+    TEST_GESTURE_SCENARIO.with(|current| *current.borrow_mut() = scenario);
+}
+
+#[cfg(test)]
+pub(super) fn take_test_gesture_trace() -> Vec<String> {
+    TEST_GESTURE_TRACE_ENABLED.with(|enabled| enabled.set(false));
+    TEST_GESTURE_TRACE.with(|trace| std::mem::take(&mut *trace.borrow_mut()))
+}
+
+#[cfg(test)]
+fn record_test_gesture_frame(frame: String) {
+    if TEST_GESTURE_TRACE_ENABLED.with(std::cell::Cell::get) {
+        TEST_GESTURE_SCENARIO.with(|scenario| {
+            TEST_GESTURE_PHASE.with(|phase| {
+                TEST_GESTURE_TRACE.with(|trace| trace.borrow_mut().push(format!("scenario={} phase={} {frame}", *scenario.borrow(), *phase.borrow())));
+            });
+        });
+    }
+}
+
 /// `events` of one field as events of the whole fill: each carried value is `base` with the field set by `set`.
 fn lift<T>(events: EditEvents<T>, base: &GradientFill, set: impl Fn(&mut GradientFill, T)) -> EditEvents<GradientFill> {
     events.map(|field| {
@@ -69,10 +110,15 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let mut events: Vec<EditEvent<GradientFill>> = Vec::new();
     let mut requested = None;
     let mut pick = None;
+    #[cfg(test)]
+    let mut stop_editor_events = Vec::new();
     let mut selection = held_selection(ui.ctx(), document, layer.id, &value.stops, revision);
+    #[cfg(test)]
+    let selection_before = selection.clone();
+    let properties_salt = egui::Id::unique(("gradient-properties", document, layer.id.0));
     with_env(
         ui,
-        |set| set.id_salt = Some(egui::Id::unique(("gradient-properties", document, layer.id.0))),
+        |set| set.id_salt = Some(properties_salt.clone()),
         |ui| {
             // The body can run twice in a pass; only the run that read the input has events, and they are kept.
             let _ = Section::new(tl!("Gradient").to_string()).show(ui, |ui, _| {
@@ -83,6 +129,19 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
                     editor = editor.sampled(color);
                 }
                 let stops_out = editor.show(ui);
+                #[cfg(test)]
+                stop_editor_events = stops_out
+                    .edit
+                    .events
+                    .iter()
+                    .map(|event| match event {
+                        EditEvent::Set { after, .. } => format!("Set(stops={})", after.color.len()),
+                        EditEvent::Update { value, .. } => format!("Update(stops={})", value.color.len()),
+                        EditEvent::Commit { after, .. } => format!("Commit(stops={})", after.color.len()),
+                        EditEvent::Cancel { .. } => "Cancel".to_owned(),
+                        _ => "Other".to_owned(),
+                    })
+                    .collect();
                 absorb(&mut pass, lift(stops_out.edit.events, &now, |fill, stops| fill.stops = stops));
                 if stops_out.color_requested.is_some() {
                     requested = stops_out.color_requested;
@@ -169,6 +228,8 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
             _ => {}
         }
     }
+    #[cfg(test)]
+    let color_requested = requested.is_some();
     if let Some(requested) = requested {
         app.gradient.panel = None;
         edit_stop_color(app, layer.id, requested.index);
@@ -176,6 +237,26 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     if let Some(gesture) = pick {
         crate::screen_picker::hold(app, ui.ctx(), owner, gesture);
     }
+
+    #[cfg(test)]
+    {
+        let (pointer, primary_down, modifiers) =
+            ui.ctx().input(|input| (input.pointer.interact_pos(), input.pointer.button_down(egui::PointerButton::Primary), input.modifiers));
+        let preview_stops = app
+            .gradient
+            .panel
+            .as_ref()
+            .filter(|(id, _)| *id == layer.id)
+            .and_then(|(_, params)| params.get("stops"))
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len);
+        let input_preview_stops = preview.as_ref().and_then(|(_, params)| params.get("stops")).and_then(serde_json::Value::as_array).map(Vec::len);
+        record_test_gesture_frame(format!(
+            "pointer={pointer:?} primary_down={primary_down} modifiers={modifiers:?} properties_salt={properties_salt:?} target=document:{document:?}/layer:{} origin=GradientEditor events={stop_editor_events:?} color_request={color_requested} selection_before={selection_before:?} selection_after={selection:?} input_preview_stop_count={input_preview_stops:?} output_preview_stop_count={preview_stops:?}",
+            layer.id.0,
+        ));
+    }
+
     let current_stops = displayed_stops(app, layer, &value.stops);
     let current_revision = app.session.active().map_or(revision, |state| state.revision);
     set_shared_selection(ui.ctx(), document, layer.id, selection, &current_stops, current_revision);

@@ -82,18 +82,25 @@ fn click_at(h: &mut Harness<Box<PhotocraftApp>>, pos: Pos2) {
 }
 
 fn drag_at(h: &mut Harness<Box<PhotocraftApp>>, from: Pos2, to: Pos2, modifiers: Modifiers, mut during: impl FnMut(&Harness<Box<PhotocraftApp>>)) {
+    super::super::properties_panel::set_test_gesture_phase("hover");
     h.event(egui::Event::PointerMoved(from));
     h.run_steps(1);
+    super::super::properties_panel::set_test_gesture_phase("press");
     h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers });
     h.run_steps(1);
+    super::super::properties_panel::set_test_gesture_phase("midpoint-held");
     h.event(egui::Event::PointerMoved(from + (to - from) * 0.5));
     h.run_steps(1);
     during(h);
+    super::super::properties_panel::set_test_gesture_phase("target-held");
     h.event(egui::Event::PointerMoved(to));
     h.run_steps(1);
     during(h);
+    super::super::properties_panel::set_test_gesture_phase("release");
     h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers });
-    h.run_steps(3);
+    h.run_steps(1);
+    super::super::properties_panel::set_test_gesture_phase("release-settle");
+    h.run_steps(2);
 }
 
 fn location_value(h: &Harness<Box<PhotocraftApp>>) -> String {
@@ -261,22 +268,25 @@ fn alt_dragging_a_properties_stop_keeps_the_preview_copy_selected() {
     let from = from_rect.center();
     let to = from + vec2(80.0, 0.0);
     let mut frames = Vec::new();
+    super::super::properties_panel::set_test_gesture_scenario("alt-copy");
+    super::super::properties_panel::clear_test_gesture_trace();
 
     drag_at(&mut h, from, to, Modifiers::ALT, |h| {
         frames.push((h.state().gradient.panel.clone(), selected(h.state(), layer), has_location(h)));
     });
+    let event_trace = super::super::properties_panel::take_test_gesture_trace();
     assert_eq!(frames.len(), 2, "both held-pointer frames were observed");
     assert_eq!(
         frames[1].1,
         Some(StopRef::Color(1)),
-        "Alt-drag selects its new preview stop from mounted marker {from_rect:?}, press {from:?}, target {to:?}; first frame: {:?}",
-        frames[0]
+        "Alt-drag selects its new preview stop from mounted marker {from_rect:?}, press {from:?}, target {to:?}; first frame: {:?}; editor trace: {event_trace:#?}",
+        frames[0],
     );
     assert_eq!(
         frames[1].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)),
         Some(Some(3)),
-        "Properties retains the copied-stop preview on the next frame; first frame: {:?}",
-        frames[0]
+        "Properties retains the copied-stop preview on the next frame; first frame: {:?}; editor trace: {event_trace:#?}",
+        frames[0],
     );
     assert!(frames[1].2, "Properties keeps showing fields for the selected preview stop");
 }
@@ -292,21 +302,24 @@ fn tearing_off_a_properties_stop_clears_the_preview_selection() {
     let from = from_rect.center();
     let to = from + vec2(0.0, 120.0);
     let mut frames = Vec::new();
+    super::super::properties_panel::set_test_gesture_scenario("tear-off");
+    super::super::properties_panel::clear_test_gesture_trace();
 
     drag_at(&mut h, from, to, Modifiers::NONE, |h| {
         frames.push((h.state().gradient.panel.clone(), selected(h.state(), layer), has_location(h)));
     });
+    let event_trace = super::super::properties_panel::take_test_gesture_trace();
     assert_eq!(frames.len(), 2, "both held-pointer frames were observed");
     assert_eq!(
         frames[1].1, None,
-        "tear-off clears its preview selection from mounted marker {from_rect:?}, press {from:?}, target {to:?}; first frame: {:?}",
-        frames[0]
+        "tear-off clears its preview selection from mounted marker {from_rect:?}, press {from:?}, target {to:?}; first frame: {:?}; editor trace: {event_trace:#?}",
+        frames[0],
     );
     assert_eq!(
         frames[1].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)),
         Some(Some(2)),
-        "Properties retains the tear-off preview on the next frame; first frame: {:?}",
-        frames[0]
+        "Properties retains the tear-off preview on the next frame; first frame: {:?}; editor trace: {event_trace:#?}",
+        frames[0],
     );
     assert!(!frames[1].2, "Properties shows no fields for the removed stop");
 }
