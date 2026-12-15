@@ -28,6 +28,13 @@ pub const REMOVE_LOCKED: &str = "Can't use the tool because the layer is locked.
 pub const INDEXED: &str = "Could not use the {tool} because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
 pub const BITMAP: &str = "Could not use the {tool} because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
+/// The kind of canvas press being checked for refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PressContext {
+    Stroke,
+    MixerAltLoad,
+}
+
 /// The tool's name in the colour-mode alerts, for the tools whose wording was measured: the Dodge,
 /// Burn, Sponge, Blur, Sharpen and Smudge tools. Kept apart from [`tool_name`]: the layer alerts
 /// aren't wired for all of them yet (#12685).
@@ -84,6 +91,10 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
 /// Pattern Stamp's layer alerts take priority over its colour-mode alert (#12886); that wording
 /// depends on its pattern too (#12887).
 pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
+    alert_for_press(app, tool, hidden, PressContext::Stroke)
+}
+
+pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, context: PressContext) -> Option<String> {
     // The Pattern Stamp's colour-mode alert depends on its pattern too (#12887), but a layer refusal
     // is the more specific reason the press cannot paint.
     if tool == Tool::PatternStamp {
@@ -270,7 +281,8 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         Tool::MixerBrush => app.session.active().is_some_and(crate::app::mixer_refuses_adjustment_content),
         _ => false,
     };
-    if !hidden && measured && adjustment_content_targeted(app) {
+    let mixer_alt_load = tool == Tool::MixerBrush && context == PressContext::MixerAltLoad;
+    if !hidden && measured && adjustment_content_targeted(app) && !mixer_alt_load {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
     let template = if hidden {

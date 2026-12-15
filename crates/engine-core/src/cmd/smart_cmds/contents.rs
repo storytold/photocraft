@@ -1,6 +1,6 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
-use super::rendering::{refresh, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
+use super::rendering::{preview_frame_box, refresh, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
     Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
@@ -40,6 +40,9 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
         let changed = instances(doc, contents_id);
         let mut warnings = std::collections::BTreeSet::new();
         for &instance in &changed {
+            if !keep_psd {
+                restate_psd_placement(doc, instance)?;
+            }
             // The frame the replaced contents filled, measured while they are still the source.
             let frame = if fit { contents_frame(doc, smart(doc, instance)?) } else { None };
             smart_mut(doc, instance)?.source = new.clone();
@@ -205,36 +208,71 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
     let (ow, oh, nw, nh) = (x1 - x0, y1 - y0, u1 - u0, v1 - v0);
     // The frame's shape against the contents': the fit is per-axis (a stretch) only when these differ.
     let shape = ((ow / oh) / (nw / nh) - 1.0).abs();
-    let warped = smart(doc, id)?.warp.clone();
-    // A fit this extreme leaves the warp's source space: keep the warp and say so, rather than
-    // leave it silently spanning the replaced contents' pixels.
-    let inverse = m.inverse();
-    let warp = match (&warped, inverse) {
-        (Some(w), Some(inv)) => fit_warp(w, &inv, new),
-        (Some(w), None) => Some(w.clone()),
-        (None, _) => None,
-    };
     let sm = smart_mut(doc, id)?;
-    match sm.perspective {
-        None => sm.transform = snap_affine(sm.transform.mul(&m)),
-        Some(_) => {
-            let h = placement(sm).mul(&affine_homography(&m));
-            set_placement(sm, h);
-        }
-    }
-    sm.warp = warp;
+    let warp_kept = compose_fit(sm, &m, new);
     let mut notes = Vec::new();
     if shape > SHAPE_SLACK {
         notes.push(format!(
             "layer \"{name}\": the new contents are {nw:.0} × {nh:.0} px and the frame they replace is {ow:.0} × {oh:.0} px, so they are stretched to fill the frame"
         ));
     }
-    if warped.is_some() && inverse.is_none() {
+    if warp_kept {
         notes.push(format!(
             "layer \"{name}\": its warp could not be rescaled with the fit, so it still spans the replaced contents' source pixels: check Edit ▸ Transform ▸ Warp"
         ));
     }
     Ok(notes)
+}
+
+/// Composes fit `m` (from the contents' box `new` onto the frame) under `sm`'s placement, and its
+/// warp with it ([`fit_warp`]). Returns true when the fit has no inverse, so the warp was kept as
+/// it was and still spans the old source space: the caller says so.
+pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, new: [f64; 4]) -> bool {
+    // A fit this extreme leaves the warp's source space: keep the warp and say so, rather than
+    // leave it silently spanning the replaced contents' pixels.
+    let inverse = m.inverse();
+    let warp = match (&sm.warp, inverse) {
+        (Some(w), Some(inv)) => fit_warp(w, &inv, new),
+        (Some(w), None) => Some(w.clone()),
+        (None, _) => None,
+    };
+    match sm.perspective {
+        None => sm.transform = snap_affine(sm.transform.mul(m)),
+        Some(_) => {
+            let h = placement(sm).mul(&affine_homography(m));
+            set_placement(sm, h);
+        }
+    }
+    let kept = sm.warp.is_some() && inverse.is_none();
+    sm.warp = warp;
+    kept
+}
+
+/// A placed layer opened from a PSD is placed by the size its `SoLd` record stores (`Sz  `), the
+/// box its corners frame, and that size need not be its contents' pixel size: while the record is
+/// kept, the file's own pixels show it. Once the record is dropped and the layer re-renders from
+/// its contents (Edit Contents saved, Replace Contents, a relink, a copy with contents of its own),
+/// the placement is first restated for the contents' pixels, so the art fills the frame the file
+/// showed it in instead of being scaled by the two sizes' ratio and shifted off it (#10553).
+///
+/// `None` when there is nothing to restate: no `SoLd` record, contents that can't be measured, or
+/// a stored size that already is the contents' pixel size (every file PhotoCraft writes), so the
+/// placement stays exactly as it was.
+pub(super) fn psd_units_fit(doc: &Document, sm: &SmartObject) -> Option<(Affine, [f64; 4])> {
+    let stored = placed_frame(sm)?;
+    // A native vector's preview frame is the exact (possibly fractional) size PhotoCraft stores;
+    // its rounded display canvas must not stand in for it.
+    let pixels = preview_frame_box(doc, sm).or_else(|| source_box(doc, sm))?;
+    let m = fit_map(stored, pixels)?;
+    (!already_fitted(&m) && m.inverse().is_some()).then_some((m, pixels))
+}
+
+/// [`psd_units_fit`] applied to smart object `id` of `doc`, before its PSD record is dropped.
+fn restate_psd_placement(doc: &mut Document, id: LayerId) -> Result<()> {
+    if let Some((m, pixels)) = psd_units_fit(doc, smart(doc, id)?) {
+        compose_fit(smart_mut(doc, id)?, &m, pixels);
+    }
+    Ok(())
 }
 
 pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
@@ -365,6 +403,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
             return Err(other("the smart object's instances were removed"));
         }
         for id in ids {
+            restate_psd_placement(doc, id)?;
             let sm = smart_mut(doc, id)?;
             let name = match &sm.source {
                 SmartSource::Embedded { file_name, .. } => file_name.as_str(),

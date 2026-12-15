@@ -380,7 +380,15 @@ fn replace_draft_handback(app: &mut PhotocraftApp, draft: &EditSubpath, solve: b
     }
     pen.draft = next.clone();
     let kept = pen.kept;
-    with_pen(app, |tool| tool.kept(kept).replace(&next))
+    let replaced = with_pen(app, |tool| tool.kept(kept).replace(&next));
+    // An edit of a live draft from the path overlay (Delete, an arrow key) is no event of the Pen's, so `drain` does not
+    // write it: it goes into the live shape layer or Work Path here as its own step, unless a press is still down (its
+    // release writes it).
+    if craft::ui::runtime::pointer::press_state(app.ctx()).buttons.is_empty() {
+        pen::sync_live_layer_from_draft(app);
+        pen::sync_live_path_from_draft(app);
+    }
+    replaced
 }
 
 /// Runs `f` on the Pen outside a pass and applies the events it raised.
