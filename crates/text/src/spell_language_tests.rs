@@ -16,6 +16,12 @@ fn layer(text: &str, spans: &[(usize, Option<&str>)]) -> TextLayer {
     }
 }
 
+fn listed_rank(dictionary: &Dictionary, spelling: &str) -> Option<u8> {
+    let lower = spelling.to_lowercase();
+    let forms = dictionary.by_lower.get(lower.as_str())?;
+    forms.iter().find(|form| form.spelling(&lower) == spelling).map(|form| form.rank)
+}
+
 #[test]
 fn supported_tags_choose_the_dictionary_and_display_name() {
     for tag in [None, Some("en"), Some("en-US"), Some("EN-us"), Some("en-Latn-US"), Some("en-US-u-co-phonebk"), Some("en-x-private")] {
@@ -35,9 +41,9 @@ fn german_ranked_format_preserves_literal_forms_and_priority() {
     let d = Dictionary::from_ranked_literals("10\tWelt\n50\tWelten\n10\t#bleich\n50\t#preis\n10\t leading\n50\ttrailing \ninvalid\n20\tignored\n10\t\n");
     assert_eq!(d.len(), 6);
     for (word, priority) in [("Welt", 10), ("Welten", 50), ("#bleich", 10), ("#preis", 50), (" leading", 10), ("trailing ", 50)] {
-        assert_eq!(d.words.get(word), Some(&priority), "{word:?}");
+        assert_eq!(listed_rank(&d, word), Some(priority), "{word:?}");
     }
-    assert!(!d.words.contains_key("leading") && !d.words.contains_key("trailing"));
+    assert_eq!((listed_rank(&d, "leading"), listed_rank(&d, "trailing")), (None, None));
     assert_eq!(d.suggest("Weltt", 1), ["Welt"]);
 }
 
@@ -46,10 +52,30 @@ fn german_bundle_keeps_the_full_export_including_historic_spellings() {
     let d = Dictionary::german();
     assert_eq!(d.len(), 552_751);
     for word in ["Hallo", "Welt", "daß", "muß", "#bleich", "#preis", "#scher", "#vertu"] {
-        assert!(d.words.contains_key(word), "{word}");
+        assert!(listed_rank(d, word).is_some(), "{word}");
     }
     assert!(d.check("Hallo", &HashSet::new()));
     assert_eq!(d.suggest("Weltt", 1), ["Welt"]);
+}
+
+#[test]
+fn german_checks_only_decode_characters_for_requested_suggestion_lengths() {
+    let d = Dictionary::from_ranked_literals("50\tWelt\n10\tWelt\n50\twelt\n10\tWELT\n50\tWort\n10\tFotografie\n");
+    let user = HashSet::new();
+    assert_eq!(d.len(), 5);
+    assert_eq!(listed_rank(&d, "Welt"), Some(50), "a duplicate keeps its original rank");
+    assert!(d.check("Welt", &user) && d.check("WELT", &user));
+    assert!(!d.check("Weltt", &user));
+    assert!(d.suggest("Weltt", 0).is_empty());
+    assert!(d.by_len.iter().all(|bucket| bucket.chars.get().is_none()));
+
+    let suggestions = d.suggest("weltt", 8);
+    assert_eq!(suggestions, ["welt", "Welt", "WELT"]);
+    assert_eq!(d.suggest("weltt", 8), suggestions);
+    assert!(d.by_len[4].chars.get().is_some());
+    assert!(d.by_len[10].chars.get().is_none());
+    assert_eq!(d.suggest("Fotografei", 8), ["Fotografie"]);
+    assert!(d.by_len[10].chars.get().is_some());
 }
 
 #[test]
