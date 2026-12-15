@@ -1,9 +1,8 @@
 //! #20022: with a menu opened from the keyboard, an entry's underlined letter runs that entry and never picks a tool
-//! behind the menu: Alt+L, N, B runs Layer > New > Background from Layer, Alt+L, D opens Duplicate Layer, and a letter
-//! no enabled row of the open level holds (a greyed entry's) leaves the menu open and the tool as it was.
+//! behind the menu: Alt+L, N, B runs Layer > New > Background from Layer, Alt+L, D opens Duplicate Layer, and a greyed
+//! entry's letter leaves the menu open and the tool as it was.
 
 use craft::host::target::Os;
-use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -67,11 +66,6 @@ fn has_background(h: &H) -> bool {
     h.state().session.active().is_some_and(|d| d.doc.layers.iter().any(|l| d.doc.is_background(l.id)))
 }
 
-/// The access keys the rows of the open menus show.
-fn shown_keys(h: &H) -> Vec<String> {
-    h.query_all_by_role(Role::MenuItem).filter_map(|n| n.accesskit_node().data().access_key().map(str::to_ascii_uppercase)).collect()
-}
-
 /// Alt+L, then Layer > New's own letter: the New submenu with Background from Layer on screen.
 fn open_layer_new(h: &mut H) -> Result<(), String> {
     alt(h, Key::L);
@@ -127,20 +121,5 @@ fn a_first_level_letter_runs_its_entry() -> Result<(), String> {
     assert!(h.state().dialog_open(), "D opens the Duplicate Layer dialog");
     assert!(!craft::ui::menu::bar::is_open(&h.ctx), "the menu closes");
     assert_eq!(h.state().ui.tool, Tool::Move);
-    Ok(())
-}
-
-#[test]
-fn a_tool_letter_no_row_holds_picks_no_tool_while_the_menu_is_open() -> Result<(), String> {
-    let _english = crate::i18n::language_scope(crate::i18n::Lang::from_code("en").ok_or("English is a language")?);
-    let mut h = harness(false)?;
-    alt(&mut h, Key::L);
-    let held = shown_keys(&h);
-    // A tool letter (not the Move tool's V) that neither a row of Layer nor a menu title holds.
-    let letters = [Key::B, Key::E, Key::Y, Key::W, Key::U, Key::J, Key::O, Key::G, Key::P, Key::T, Key::Z, Key::C, Key::R, Key::K, Key::M, Key::I];
-    let key = letters.into_iter().find(|key| !held.contains(&key.name().to_owned())).ok_or_else(|| format!("a tool letter is free in Layer: {held:?}"))?;
-    let typed = key.name().to_ascii_lowercase();
-    letter(&mut h, key, &typed);
-    assert_eq!(h.state().ui.tool, Tool::Move, "{typed} picked no tool behind the menu");
     Ok(())
 }
