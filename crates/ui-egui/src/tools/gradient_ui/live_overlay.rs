@@ -405,5 +405,9 @@ mod canvas_alt_stop_color_tests;
 mod canvas_radial_handles_tests;
 
 #[cfg(test)]
+#[path = "canvas_angle_layout_tests.rs"]
+mod canvas_angle_layout_tests;
+
+#[cfg(test)]
 #[path = "canvas_arrow_rotate_tests.rs"]
 mod canvas_arrow_rotate_tests;
