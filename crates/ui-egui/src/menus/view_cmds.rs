@@ -20,11 +20,30 @@ mod dispatch;
 mod options;
 
 pub(crate) use arrange::{document_area_laid_out, document_is_floating};
-pub(crate) use dialogs::{nest_artboard_export_options, strip_artboard_name_options, write_copy};
+pub(crate) use dialogs::{DATA_SETS, nest_artboard_export_options, nest_data_sets_compatibility, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
 pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_without_document, needs_document};
 pub use options::{persist, pixel_aspect_ratio, restore};
+
+/// Whether the active document has any guide. Every guide of a document is drawn by Canvas Guides alone; Artboard
+/// Guides draws nothing of its own.
+pub(super) fn document_has_guides(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|active| !active.doc.guides.vertical.is_empty() || !active.doc.guides.horizontal.is_empty())
+}
+
+pub(super) fn canvas_guides_only(app: &PhotocraftApp) -> bool {
+    let Some(active) = app.session.active() else { return false };
+    let guides = &active.doc.guides;
+    // Guides share one document list. As in Clear Selected Artboard Guides, a guide is
+    // associated with an artboard when its position falls strictly inside that board.
+    (!guides.vertical.is_empty() || !guides.horizontal.is_empty())
+        && !active.doc.layers.iter().filter_map(photocraft_doc::Layer::artboard).any(|board| {
+            let rect = board.rect;
+            guides.vertical.iter().any(|&x| f64::from(rect.x0) < x && x < f64::from(rect.x1))
+                || guides.horizontal.iter().any(|&y| f64::from(rect.y0) < y && y < f64::from(rect.y1))
+        })
+}
 
 /// View › Show flags (Photoshop defaults).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
@@ -223,6 +242,9 @@ mod calculations_remember_tests;
 #[path = "view_cmds/fit_image_sticky_tests.rs"]
 mod fit_image_sticky_tests;
 
+#[cfg(test)]
+#[path = "view_cmds/clut_grid_field_tests.rs"]
+mod clut_grid_field_tests;
 #[cfg(test)]
 #[path = "view_cmds/fit_image_layout_tests.rs"]
 mod fit_image_layout_tests;
