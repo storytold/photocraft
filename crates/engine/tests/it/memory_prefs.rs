@@ -22,6 +22,16 @@ fn old_preferences_keep_their_absolute_limit_when_read_leniently() {
     assert!(!saved.prefs.performance.memory_usage_auto, "the old limit stays a cap");
 }
 
+/// The same for a `config.toml` from before Auto, which the settings store reads.
+#[test]
+fn an_old_settings_file_keeps_its_absolute_limit_when_read_leniently() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "schema_version = 2\n[performance]\nmemoryUsageMb = 2048\nuseGpu = \"bad\"\n").unwrap();
+    let saved = photocraft_engine::prefs::read_saved(Some(dir.path()));
+    assert_eq!(saved.prefs.performance.memory_usage_mb, 2048);
+    assert!(!saved.prefs.performance.memory_usage_auto, "the old limit stays a cap");
+}
+
 #[test]
 fn memory_preferences_validate_and_can_restore_absolute_mode() {
     let mut p = Preferences::default();

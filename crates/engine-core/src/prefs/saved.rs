@@ -50,7 +50,7 @@ impl Serialize for SavedPrefs {
 
 impl craft::settings::Settings for SavedPrefs {
     const APP_ID: &'static str = "photocraft";
-    const SCHEMA_VERSION: u32 = 2;
+    const SCHEMA_VERSION: u32 = 3;
 
     fn migrate(from: u32, doc: &mut craft::settings::DocumentMut) -> Result<(), craft::settings::MigrateError> {
         if from == 1
@@ -64,6 +64,15 @@ impl craft::settings::Settings for SavedPrefs {
             {
                 doc["tools"]["showReferencePoint"] = legacy;
             }
+        }
+        // As [`migrate_memory_auto`] does for `preferences.json`: a file from before Auto keeps its limits as caps.
+        if from == 2
+            && let Some(performance) = doc.get_mut("performance").and_then(|v| v.as_table_like_mut())
+            && !performance.contains_key("memoryUsageAuto")
+            && let Ok(mut off) = "memoryUsageAuto = false".parse::<craft::settings::DocumentMut>()
+            && let Some(off) = off.remove("memoryUsageAuto")
+        {
+            performance.insert("memoryUsageAuto", off);
         }
         Ok(())
     }

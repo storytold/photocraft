@@ -113,13 +113,15 @@ pub fn refresh() -> Budgets {
 
 /// [`refresh`] without measuring the system again: the last measurement, moved by how much the
 /// process's heap grew or shrank since (exact and cheap with the application's counting
-/// allocator, see [`set_heap_counter`]; without one this only recomputes). The residency worker
-/// calls it every tick, so the tile budget follows a large buffer within about 100 ms instead of
-/// the next measurement two seconds later, and tiles move to the scratch disk before the system
-/// runs out.
+/// allocator, see [`set_heap_counter`]; without one the budget stays as it is, since the
+/// measured process memory would not follow the tiles loaded or moved out since). The residency
+/// worker calls it every tick, so the tile budget follows a large buffer within about 100 ms
+/// instead of the next measurement two seconds later, and tiles move to the scratch disk before
+/// the system runs out.
 pub fn refresh_fast() -> Budgets {
+    let Some(heap) = heap_bytes() else { return stats().1 };
     let (sample, heap0) = *SAMPLED.lock().unwrap_or_else(PoisonError::into_inner);
-    apply(live(sample, heap0, heap_bytes()))
+    apply(live(sample, heap0, Some(heap)))
 }
 
 /// `sample` moved by the heap's change since it was taken (`heap0` then, `heap` now).
