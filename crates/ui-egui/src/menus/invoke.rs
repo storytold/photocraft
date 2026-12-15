@@ -803,6 +803,8 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
                     !clip.bounds.intersect(&r).is_empty()
                 });
             let p = match app.session.active_index() {
+                // `viewportCenter` is the menu's default, not a chosen position, so a recorded
+                // step drops it and exports as a plain Paste.
                 Some(i) if !visible => json!({"viewportCenter": app.ui.views[i].center}),
                 _ => json!({}),
             };

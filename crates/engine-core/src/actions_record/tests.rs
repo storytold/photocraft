@@ -359,6 +359,17 @@ fn recorded_edit_targets_a_named_nonactive_type_layer_on_another_document() {
 }
 
 #[test]
+fn the_paste_menus_view_centre_default_is_not_recorded() {
+    let mut s = session();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("edit.paste", json!({"viewportCenter": [8, 8]})).unwrap();
+    assert_eq!(last(&s), &("edit.paste".into(), json!({})), "a default placement exports as a plain Paste");
+    s.execute("edit.paste", json!({"center": [8, 8]})).unwrap();
+    assert_eq!(last(&s), &("edit.paste".into(), json!({"center": [8, 8]})), "a chosen placement is kept");
+}
+
+#[test]
 fn liquify_on_pixels_records_no_target() {
     let s = session();
     let before = super::Before::capture(&s);

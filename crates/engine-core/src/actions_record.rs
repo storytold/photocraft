@@ -4,6 +4,7 @@
 //! The UI names the layer it clicked by id (`"layer": 7`); ids are per document, so a step kept
 //! that way replays only on the document it came from. Before an entry is journaled:
 //!
+//! - the Edit › Paste menu's view-centre default (`viewportCenter`) is dropped;
 //! - a `layer` that was the active (and only selected) layer when the command ran is dropped:
 //!   the step acts on the active layer, as Photoshop's "current layer" does;
 //! - any other `layer` id becomes the layer's name when the name is unique in the document, and
@@ -92,6 +93,13 @@ pub(crate) fn needs_source_layer(id: &str) -> bool {
 
 /// `params` with its `layer` id made portable (see the module doc).
 pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before) -> Value {
+    // The Edit › Paste menu centres a paste the view doesn't show on the view (`"viewportCenter"`).
+    // That is a default, not a placement the user chose, so the step doesn't keep it.
+    if id == "edit.paste"
+        && let Some(fields) = params.as_object_mut()
+    {
+        fields.remove("viewportCenter");
+    }
     if id == "document.activate"
         && let (Some(from), Some(to)) = (before.doc.as_ref().map(|doc| doc.id), s.active().map(|state| state.doc.id))
         && let Some(offset) = s.document_offset_between(from, to)
