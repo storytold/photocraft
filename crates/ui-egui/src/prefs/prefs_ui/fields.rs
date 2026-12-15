@@ -151,12 +151,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
-    // The artboard controls share two rows, with the inactive row gated by the checkbox in between.
+    // The artboard controls share two rows, with the inactive row gated by the checkbox in between. They stay ungrouped,
+    // like the Canvas guide rows: the page draws ungrouped rows first, so a named group would move them below the smart
+    // guide, grid and slice rows.
     use super::custom_rows::artboard_guides;
-    for key in ["guidesGridAndSlices.guideColor", "guidesGridAndSlices.guideStyle"] {
-        tweak(&mut rules, key, |r| r.group("Guides"));
-    }
-    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
+    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.custom_rows());
     for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
         tweak(&mut rules, key, |r| r.hidden());
     }
@@ -212,9 +211,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
-    // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
-    // whole-number row does not.
+    // RAW Defaults › Resolution handles typed commas and range alerts (#18027) and draws its unit
+    // selector alongside the number.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
+    tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
@@ -232,6 +232,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
+    // The Type checkbox has a hover tooltip, drawn by its own standard checkbox row.
+    tweak(&mut rules, "type.setDefaultFontSizeAutomatically", |r| r.label("Set default font size automatically").custom_rows());
     // The web build picks its backends from the page's query string and never reads the backend preference, so it has no
     // Graphics block to show.
     if cfg!(target_arch = "wasm32") {
