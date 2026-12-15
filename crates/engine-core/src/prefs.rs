@@ -1433,25 +1433,27 @@ impl Default for PlugIns {
     }
 }
 
+/// Preferences › Type. The page lists its rows in the order of these fields (#17392): the reference application's
+/// Type Options first, then the settings PhotoCraft adds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TypePrefs {
-    /// New horizontal type starts at a size computed from document resolution and view zoom.
-    pub set_default_font_size_automatically: bool,
     pub smart_quotes: bool,
     pub missing_glyph_protection: bool,
     pub show_font_names_in_english: bool,
     pub use_esc_to_commit: bool,
-    pub text_engine: TextEngine,
-    pub font_preview: FontPreview,
-    pub fill_new_type_layers_with_placeholder: bool,
-    pub recent_fonts: u32,
-    /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
-    /// they were added.
-    pub favorite_fonts: Vec<String>,
+    /// New horizontal type starts at a size computed from document resolution and view zoom.
+    pub set_default_font_size_automatically: bool,
     /// Selecting one character of a type layer with the mouse while editing shows a flyout of its glyph alternates
     /// (#17395). Off by default, as in the reference application.
     pub enable_glyph_alternates: bool,
+    pub fill_new_type_layers_with_placeholder: bool,
+    pub recent_fonts: u32,
+    pub text_engine: TextEngine,
+    pub font_preview: FontPreview,
+    /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
+    /// they were added.
+    pub favorite_fonts: Vec<String>,
 }
 
 impl Default for TypePrefs {
