@@ -26,6 +26,8 @@ fn typing_and_paste_keep_the_first_240_utf16_units_and_ok_stores_exactly_them() 
                 .with_size(egui::vec2(900.0, 700.0))
                 .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
             PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+            // The test fonts have no CJK face; the budget, not the glyphs, is under test.
+            h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
             let id = super::open(h.state_mut(), "edit.defineBrushPreset").unwrap();
             h.run_steps(3);
             h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name:").click();
