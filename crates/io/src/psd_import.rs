@@ -1322,7 +1322,7 @@ pub(crate) fn psd_to_document_decoded_integrity(
 /// rechecks the fresh measurement once admitted, so a refused file never waits behind an active
 /// decode and a memory drop during the wait is seen before any pixel is decoded.
 fn legacy_admission(est: &crate::psd_budget::PsdMemoryEstimate, ctl: &photocraft_raster::Interrupt) -> Result<crate::psd_gate::AdmissionGuard, crate::IoError> {
-    if crate::psd_gate::is_holding_admission() {
+    if crate::psd_gate::in_enclosing_attempt() {
         // Cancellation is checked before the charge and admission is reentrant here, so a
         // cancelled or refused nested conversion never spends its parent's allowance.
         ctl.check().map_err(|_| crate::IoError::Cancelled)?;

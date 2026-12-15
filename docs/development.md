@@ -1026,7 +1026,9 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   gate, an import on a pool worker decodes alongside it, after the same admission checks. Work
   stealing can start that import on a worker in the middle of a job of the holder's own parallel
   decode, and the holder cannot release the gate before that job returns, so waiting there
-  would stop both for good (#24782). Other threads still wait their turn.
+  would stop both for good (#24782). Other threads still wait their turn. Another import that such a worker picks up while it decodes is not nested in the
+  worker's own import: it runs its own memory checks and gets its own allowance, and the
+  worker's import gets its state back when it ends.
 
 Headless RPC and MCP report approval-required memory errors with byte counts (`required`,
 `softLimit`, `hardLimit`, and `availableRam` when known); here `availableRam` means available

@@ -36,6 +36,17 @@ fn get_gate() -> &'static (Mutex<GateState>, Condvar) {
 thread_local! {
     static NESTED_DEPTH: Cell<usize> = const { Cell::new(0) };
     static ATTEMPT_ALLOWANCE: Cell<Option<u64>> = const { Cell::new(None) };
+    /// Whether the admission this thread holds is one alongside another thread's hold of the
+    /// gate (a pool worker, see [`acquire_decode_admission`]), not the gate itself.
+    static ALONGSIDE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What an admission frame replaced on its thread: the frame of an import that this thread
+/// was decoding when it began another, independent one (a pool worker picks up other queued
+/// imports while it waits for its own parallel work).
+struct OuterFrame {
+    depth: usize,
+    allowance: Option<u64>,
 }
 
 /// RAII guard releasing decode admission when dropped.
@@ -44,6 +55,9 @@ pub(crate) struct AdmissionGuard {
     /// Whether this guard took the gate, so that dropping it frees the gate. Nested guards and
     /// a pool worker admitted alongside the holder never take it.
     owns_gate: bool,
+    /// The enclosing import's state when this guard began an independent import on a thread
+    /// admitted alongside the holder, put back when the guard is dropped.
+    outer: Option<OuterFrame>,
     _marker: PhantomData<*const ()>,
 }
 
@@ -56,6 +70,12 @@ impl Drop for AdmissionGuard {
         });
         if depth == 0 {
             ATTEMPT_ALLOWANCE.with(|a| a.set(None));
+            ALONGSIDE.with(|a| a.set(false));
+            if let Some(outer) = self.outer.take() {
+                NESTED_DEPTH.with(|d| d.set(outer.depth));
+                ATTEMPT_ALLOWANCE.with(|a| a.set(outer.allowance));
+                ALONGSIDE.with(|a| a.set(true));
+            }
             if !self.owns_gate {
                 return;
             }
@@ -71,6 +91,15 @@ impl Drop for AdmissionGuard {
 /// Returns whether the current thread currently holds decode admission.
 pub(crate) fn is_holding_admission() -> bool {
     NESTED_DEPTH.with(|d| d.get() > 0)
+}
+
+/// Returns whether an import starting on the current thread is nested in an attempt of its own
+/// thread, so that it shares that attempt's allowance and skips its own memory check.
+///
+/// A thread admitted alongside the holder is not one: it decodes one import, and any other
+/// import it picks up from the pool meanwhile is independent of it.
+pub(crate) fn in_enclosing_attempt() -> bool {
+    is_holding_admission() && !ALONGSIDE.with(|a| a.get())
 }
 
 /// Sets the remaining memory allowance for the active import attempt on the current thread.
@@ -118,23 +147,31 @@ pub(crate) fn active_attempt_remaining() -> Option<u64> {
 /// on a worker in the middle of a job of the holder's own parallel decode (a worker waiting for
 /// a job it split off runs other queued jobs meanwhile, such as a caller's next `par_iter`
 /// item), and the holder can neither finish nor release the gate until that job returns. The
-/// caller's memory admission still runs before and after this call.
+/// caller's memory admission still runs before and after this call. An import such a worker
+/// picks up while it decodes its own is independent: it starts its own attempt, and the guard
+/// puts the first import's state back when dropped.
 pub(crate) fn acquire_decode_admission(ctl: &photocraft_raster::Interrupt) -> Result<AdmissionGuard, IoError> {
     let current_thread = std::thread::current().id();
     let (mutex, _cvar) = get_gate();
     let mut state = mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    // This thread holds the gate, or was admitted alongside its holder.
-    if is_holding_admission() {
+    // Nested in an attempt of this thread, which holds the gate.
+    if in_enclosing_attempt() {
         ctl.check().map_err(|_| IoError::Cancelled)?;
         NESTED_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
-        return Ok(AdmissionGuard { owns_gate: false, _marker: PhantomData });
+        return Ok(AdmissionGuard { owns_gate: false, outer: None, _marker: PhantomData });
     }
+
+    // A thread admitted alongside the holder starts an independent import: its own import's
+    // allowance and depth wait, untouched, until this one ends.
+    let outer = is_holding_admission().then(|| OuterFrame { depth: NESTED_DEPTH.with(Cell::get), allowance: ATTEMPT_ALLOWANCE.with(Cell::get) });
 
     if state.active && rayon::current_thread_index().is_some() {
         ctl.check().map_err(|_| IoError::Cancelled)?;
         NESTED_DEPTH.with(|d| d.set(1));
-        return Ok(AdmissionGuard { owns_gate: false, _marker: PhantomData });
+        ATTEMPT_ALLOWANCE.with(|a| a.set(None));
+        ALONGSIDE.with(|a| a.set(true));
+        return Ok(AdmissionGuard { owns_gate: false, outer, _marker: PhantomData });
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -154,8 +191,10 @@ pub(crate) fn acquire_decode_admission(ctl: &photocraft_raster::Interrupt) -> Re
     state.active = true;
     state.owner = Some(current_thread);
     NESTED_DEPTH.with(|d| d.set(1));
+    ATTEMPT_ALLOWANCE.with(|a| a.set(None));
+    ALONGSIDE.with(|a| a.set(false));
 
-    Ok(AdmissionGuard { owns_gate: true, _marker: PhantomData })
+    Ok(AdmissionGuard { owns_gate: true, outer, _marker: PhantomData })
 }
 
 #[cfg(test)]
@@ -333,5 +372,43 @@ mod tests {
             nested
         });
         assert!(matches!(admitted, Ok(true)), "a worker running the holder's work waited at the gate: {admitted:?}");
+    }
+
+    /// A worker admitted alongside the holder can pick up another import from the pool while
+    /// it decodes its own. That import is not nested in the first: it gets its own attempt, and
+    /// the first one's allowance and depth are back when it ends.
+    #[test]
+    fn an_import_picked_up_by_an_admitted_pool_worker_is_not_nested_in_its_import() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let started = std::time::Instant::now();
+        let gave_up = || started.elapsed() > Duration::from_secs(10);
+        let seen = pool.install(|| {
+            let _holder = acquire_decode_admission(&photocraft_raster::Interrupt::NONE).unwrap();
+            let taken = AtomicBool::new(false);
+            let ((), seen) = rayon::join(
+                || {
+                    while !taken.load(Ordering::SeqCst) && !gave_up() {
+                        std::thread::yield_now();
+                    }
+                },
+                || {
+                    taken.store(true, Ordering::SeqCst);
+                    let interrupt = photocraft_raster::Interrupt::cancel_only(&gave_up);
+                    let first = acquire_decode_admission(&interrupt).unwrap();
+                    set_active_attempt_budget(7);
+                    let first_is_enclosing = in_enclosing_attempt();
+
+                    let second = acquire_decode_admission(&interrupt).unwrap();
+                    let second_allowance = active_attempt_remaining();
+                    set_active_attempt_budget(100);
+                    drop(second);
+                    let after_second = (is_holding_admission(), active_attempt_remaining());
+                    drop(first);
+                    (first_is_enclosing, second_allowance, after_second, is_holding_admission())
+                },
+            );
+            seen
+        });
+        assert_eq!(seen, (false, None, (true, Some(7)), false), "the picked-up import shared or reset the first import's attempt");
     }
 }
