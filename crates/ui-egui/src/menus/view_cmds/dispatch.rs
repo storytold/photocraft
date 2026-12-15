@@ -106,13 +106,21 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
         "view.rotateView" | "view.actualSize" => doc,
-        i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
-            let windows = &app.ui.document_windows;
-            // Every docked tab and every floating window's tab is a document window, a second window of a
-            // document included: 4-up and 6-up count these (#19909).
-            let views = windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).map(|group| group.documents.len()).sum();
-            command.arrangement().enabled_with_windows(app.session.documents().len(), views, windows.docked.len(), windows.floating.len())
-        }),
+        i if i.starts_with("window.arrange.") => {
+            let name = &i["window.arrange.".len()..];
+            arrange_command(name).is_some_and(|command| {
+                let windows = &app.ui.document_windows;
+                // Every docked tab and every floating window's tab is a document window, a second window of a
+                // document included: 4-up and 6-up count these (#19909).
+                let views: usize = windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).map(|group| group.documents.len()).sum();
+                let enabled = command.arrangement().enabled(app.session.documents().len(), windows.docked.len(), windows.floating.len());
+                match name {
+                    "fourUp" => enabled && views >= 4,
+                    "sixUp" => enabled && views >= 6,
+                    _ => enabled,
+                }
+            })
+        }
         // Embedded placement reads the picker's bytes on every platform. Linked placement keeps
         // the engine's native filesystem guard because its source must remain reachable.
         "file.placeEmbedded" => doc && app.services.files.is_some(),
