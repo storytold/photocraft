@@ -116,6 +116,59 @@ fn set_brush_keeps_name_only_first_match_and_accepts_an_explicit_occurrence() {
     assert_eq!(s.tools.current_preset_occurrence, 1);
 }
 
+/// Two presets whose names differ only in case, with distinct tips.
+fn duplicate_pair() -> Session {
+    let mut s = session(8);
+    s.execute("edit.defineBrushPreset", json!({"name": "Duplicate"})).unwrap();
+    set_source(&mut s, Rect::new(2, 1, 6, 3), 0.5);
+    s.execute("edit.defineBrushPreset", json!({"name": "DUPLICATE"})).unwrap();
+    s
+}
+
+#[test]
+fn set_current_accepts_an_explicit_occurrence() {
+    let mut s = duplicate_pair();
+    s.execute("brush.presets.setCurrent", json!({"name": "duplicate"})).unwrap();
+    assert_eq!(s.tools.current_preset_occurrence, 0);
+    s.execute("brush.presets.setCurrent", json!({"name": "duplicate", "occurrence": 1})).unwrap();
+    assert_eq!(s.tools.current_preset_occurrence, 1);
+    assert!(s.execute("brush.presets.setCurrent", json!({"name": "duplicate", "occurrence": 2})).is_err());
+    assert_eq!(s.tools.current_preset_occurrence, 1, "a refused pick leaves the selection");
+}
+
+#[test]
+fn rename_and_move_target_the_given_occurrence() {
+    let mut s = duplicate_pair();
+    s.execute("brush.presets.rename", json!({"name": "duplicate", "occurrence": 1, "newName": "Second"})).unwrap();
+    let names: Vec<&str> = s.tools.presets.iter().map(|p| p.name.as_str()).filter(|n| matches!(*n, "Duplicate" | "Second")).collect();
+    assert_eq!(names, ["Duplicate", "Second"], "only the second duplicate is renamed");
+
+    let mut s = duplicate_pair();
+    s.execute("brush.presets.move", json!({"name": "duplicate", "occurrence": 1, "group": "Moved"})).unwrap();
+    let moved: Vec<&str> = s.tools.presets.iter().filter(|p| p.group == "Moved").map(|p| p.name.as_str()).collect();
+    assert_eq!(moved, ["DUPLICATE"], "only the second duplicate is moved");
+    assert!(s.tools.presets.iter().any(|p| p.name == "Duplicate" && p.group.is_empty()));
+    assert!(s.execute("brush.presets.rename", json!({"name": "duplicate", "occurrence": 5, "newName": "X"})).is_err());
+}
+
+#[test]
+fn delete_removes_one_occurrence_or_every_match_without_one() {
+    let mut s = duplicate_pair();
+    let tip = s.tools.presets.iter().find(|p| p.name == "Duplicate").unwrap().brush.tip.clone();
+    s.execute("brush.presets.setCurrent", json!({"name": "duplicate", "occurrence": 1})).unwrap();
+    s.execute("brush.presets.delete", json!({"name": "duplicate", "occurrence": 1})).unwrap();
+    let left: Vec<_> = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case("duplicate")).collect();
+    assert_eq!(left.len(), 1, "the other duplicate stays");
+    assert_eq!(left[0].name, "Duplicate");
+    assert_eq!(left[0].brush.tip, tip);
+    assert_eq!(s.tools.current_preset, None, "the deleted current preset is forgotten");
+
+    let mut s = duplicate_pair();
+    s.execute("brush.presets.delete", json!({"name": "duplicate"})).unwrap();
+    assert!(!s.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case("duplicate")), "without an occurrence every match goes");
+    assert!(s.execute("brush.presets.delete", json!({"name": "duplicate", "occurrence": 0})).is_err());
+}
+
 #[test]
 fn unnamed_update_targets_the_newest_duplicate() {
     let mut s = session(8);

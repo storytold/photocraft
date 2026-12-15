@@ -72,8 +72,8 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         })
     });
     app.ui.brush_section = section;
-    if let Some(name) = reported.picked.take() {
-        super::brush_panel::run_or_status(app, "brush.presets.setCurrent", serde_json::json!({ "name": name }));
+    if let Some((name, occurrence)) = reported.picked.take() {
+        super::brush_panel::run_or_status(app, "brush.presets.setCurrent", serde_json::json!({ "name": name, "occurrence": occurrence }));
     }
     if let Some(mut out) = out.inner {
         // The bar controls effective Transfer while the toggle is on. Keep the stored checkbox

@@ -554,7 +554,7 @@ fn brushes_panel_events_run_their_commands() {
             PresetEvent::rename(folder("Kit", &["Inks"]), " Pens "),
             ("brush.presets.renameGroup", json!({"group": "Kit", "folder": ["Inks"], "newName": "Pens"})),
         ),
-        ("delete a preset", PresetEvent::Delete(preset("B1")), ("brush.presets.delete", json!({"name": "B1"}))),
+        ("delete a preset", PresetEvent::Delete(preset("B1")), ("brush.presets.delete", json!({"name": "B1", "occurrence": 0}))),
         ("delete a folder", PresetEvent::Delete(folder("Kit", &["Dry"])), ("brush.presets.deleteGroup", json!({"group": "Kit", "folder": ["Dry"]}))),
         (
             "move to a group",
@@ -636,6 +636,53 @@ fn picker_selects_each_same_named_tip_and_restores_its_row_after_tool_switch() {
         crate::paint_mouse::sync_tool_brush(&mut app);
         assert_eq!(super::brushes::current_key(&app.session.tools), Some(key), "the same row stays selected after switching away");
     }
+}
+
+/// Rename, move, delete and a reorder of a later same-named row name that row's occurrence, so they never act on
+/// the first preset of the name.
+#[test]
+fn row_commands_of_a_later_same_named_preset_carry_its_occurrence() {
+    let first = kit("Same name", "Alpha", &[]);
+    let second = kit("SAME NAME", "Beta", &[]);
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![first, second]);
+    let keys = vec![preset_occurrence("Same name", 0), preset_occurrence("SAME NAME", 1)];
+    let later = keys[1].clone();
+    let folder = |group: &str| BrushKey::Folder { group: group.into(), folder: Vec::new() };
+
+    apply_events(&mut app, vec![PresetEvent::rename(later.clone(), "Renamed")], &keys);
+    assert_eq!(last_journal(&app), Some(("brush.presets.rename".to_string(), json!({"name": "SAME NAME", "occurrence": 1, "newName": "Renamed"}))));
+    assert_eq!(app.session.tools.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Same name", "Renamed"]);
+
+    apply_events(&mut app, vec![PresetEvent::rename(preset_occurrence("Same name", 0), "First")], &keys);
+    assert_eq!(app.session.tools.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["First", "Renamed"]);
+
+    let mut app = app_with_two_same_named();
+    apply_events(&mut app, vec![PresetEvent::move_to(later.clone(), folder("Gamma"))], &keys);
+    assert_eq!(last_journal(&app), Some(("brush.presets.move".to_string(), json!({"name": "SAME NAME", "occurrence": 1, "group": "Gamma", "folder": []}))));
+    assert_eq!(app.session.tools.presets.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), ["Alpha", "Gamma"]);
+
+    // A drag of the later row into the first row's group is placed by the later row, not by the first match.
+    let mut app = app_with_two_same_named();
+    let rows = vec![folder("Alpha"), keys[0].clone(), folder("Beta"), later.clone()];
+    apply_events(&mut app, vec![reorder(later.clone(), 2, Some(folder("Alpha")))], &rows);
+    assert_eq!(last_journal(&app), Some(("brush.presets.move".to_string(), json!({"name": "SAME NAME", "occurrence": 1, "group": "Alpha", "folder": []}))));
+    assert_eq!(app.session.tools.presets.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), ["Alpha", "Alpha"]);
+
+    let mut app = app_with_two_same_named();
+    apply_events(&mut app, vec![PresetEvent::Delete(later.clone())], &keys);
+    assert_eq!(last_journal(&app), Some(("brush.presets.delete".to_string(), json!({"name": "SAME NAME", "occurrence": 1}))));
+    assert_eq!(app.session.tools.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Same name"], "the first stays");
+
+    let mut app = app_with_two_same_named();
+    apply_events(&mut app, vec![PresetEvent::Delete(preset_occurrence("Same name", 0))], &keys);
+    assert_eq!(app.session.tools.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["SAME NAME"], "the second stays");
+}
+
+fn app_with_two_same_named() -> Box<PhotocraftApp> {
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Same name", "Alpha", &[]), kit("SAME NAME", "Beta", &[])]);
+    app
 }
 
 /// A fresh session with the Brush tool: shortcuts, the options bar and the Brush Settings body,

@@ -89,7 +89,7 @@ fn index_of(presets: &[BrushPreset], name: &str) -> Option<usize> {
 /// A library edit can move, rename, or remove one of several equal names. Each tip's
 /// tracked source survives these operations. Capture it after making the library unique
 /// because cloning the library gives the cloned tips fresh sources.
-pub(crate) fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
+pub fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
     let parked_sources = capture_parked_tool_sources(s);
     // A restored selection belongs to the disk library. Edits can only affect the
     // currently loaded rows, even if a factory row happens to have its name.
@@ -190,6 +190,24 @@ fn find(s: &Session, p: &Value, k: &str, cmd: &str) -> Result<usize> {
     index_of(&s.tools.presets, &name).ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))
 }
 
+/// The preset `name` (case-insensitively) at the zero-based `occurrence` param among equal names,
+/// the first one without it. The panel names a later duplicate row this way.
+fn find_occurrence(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
+    let name = text(p, "name", cmd)?;
+    let occurrence = match p.get("occurrence") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`occurrence` must be a non-negative integer"))?,
+    };
+    s.tools
+        .presets
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x.name.eq_ignore_ascii_case(&name))
+        .nth(occurrence)
+        .map(|(i, _)| i)
+        .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}` at occurrence {occurrence}")))
+}
+
 /// Groups in panel order (first appearance).
 pub fn group_order(presets: &[BrushPreset]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -207,7 +225,7 @@ fn position_in_group(presets: &[BrushPreset], i: usize) -> usize {
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.rename";
-    let i = find(s, p, "name", cmd)?;
+    let i = find_occurrence(s, p, cmd)?;
     let new = text(p, "newName", cmd)?;
     preserve_selection(s, |s| rename_at(s, i, &new, cmd))?;
     Ok(json!({ "name": new }))
@@ -232,7 +250,7 @@ pub(crate) fn rename_at(s: &mut Session, i: usize, new: &str, cmd: &str) -> Resu
 
 fn move_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.move";
-    let i = find(s, p, "name", cmd)?;
+    let i = find_occurrence(s, p, cmd)?;
     let before = match p.get("before") {
         None | Some(Value::Null) => None,
         Some(_) => {
@@ -550,11 +568,16 @@ macro_rules! spec {
 /// Brush preset organisation specs.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        spec!("brush.presets.rename", "Rename Brush", r##"{"name":string,"newName":string} → {name}"##, rename),
+        spec!(
+            "brush.presets.rename",
+            "Rename Brush",
+            r##"{"name":string,"occurrence":integer?=0 (rename that zero-based case-insensitive name match; omitted renames the first),"newName":string} → {name}"##,
+            rename
+        ),
         spec!(
             "brush.presets.move",
             "Move Brush",
-            r##"{"name":string,"group":string?=its group ("" = ungrouped),"folder":[name]? (nested folder names in the group, outermost first; [] = the group itself)=before's folder, else its own if it stays in its group, else [],"before":name? (preset to land before, in that folder) | "index":n? (position in the group)=end of the folder} → {name, group, folder, index}"##,
+            r##"{"name":string,"occurrence":integer?=0 (move that zero-based case-insensitive name match; omitted moves the first),"group":string?=its group ("" = ungrouped),"folder":[name]? (nested folder names in the group, outermost first; [] = the group itself)=before's folder, else its own if it stays in its group, else [],"before":name? (preset to land before, in that folder) | "index":n? (position in the group)=end of the folder} → {name, group, folder, index}"##,
             |s, p| preserve_selection(s, |s| move_preset(s, p))
         ),
         spec!(

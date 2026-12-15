@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
 use crate::brush_defs::{sampled_brush, validate_brush};
+use crate::brush_preset_cmds::preserve_selection;
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
 use crate::preset_store::forget_deleted_preset;
@@ -1551,13 +1552,31 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
 fn presets_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.delete";
     let name = name_param(p, cmd)?;
-    let before = s.tools.presets.len();
-    std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| !x.name.eq_ignore_ascii_case(&name));
-    if s.tools.presets.len() == before {
-        return Err(bad(cmd, format!("no brush preset named `{name}`")));
-    }
-    forget_deleted_preset(s);
-    Ok(json!({ "count": s.tools.presets.len() }))
+    // With an `occurrence` only that one same-named preset goes (a later duplicate row of the panel);
+    // without it every preset of the name does, as scripts have always had it.
+    let occurrence = p
+        .get("occurrence")
+        .filter(|v| !v.is_null())
+        .map(|value| value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`occurrence` must be a non-negative integer")))
+        .transpose()?;
+    let missing = || bad(cmd, format!("no brush preset named `{name}`"));
+    let at = match occurrence {
+        Some(n) => Some(s.tools.presets.iter().enumerate().filter(|(_, x)| x.name.eq_ignore_ascii_case(&name)).nth(n).map(|(i, _)| i).ok_or_else(missing)?),
+        None => None,
+    };
+    preserve_selection(s, |s| {
+        let before = s.tools.presets.len();
+        let library = std::sync::Arc::make_mut(&mut *s.tools.presets);
+        match at {
+            Some(i) => drop(library.remove(i)),
+            None => library.retain(|x| !x.name.eq_ignore_ascii_case(&name)),
+        }
+        if s.tools.presets.len() == before {
+            return Err(missing());
+        }
+        forget_deleted_preset(s);
+        Ok(json!({ "count": s.tools.presets.len() }))
+    })
 }
 
 /// Overwrite an existing preset with the current brush (or the current brush plus a `brush`
@@ -1601,11 +1620,15 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
 fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.setCurrent";
     let name = name_param(p, cmd)?;
-    if !s.tools.presets.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
-        return Err(bad(cmd, format!("no brush preset named `{name}`")));
+    let occurrence = match p.get("occurrence") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`occurrence` must be a non-negative integer"))?,
+    };
+    if s.tools.presets.iter().filter(|x| x.name.eq_ignore_ascii_case(&name)).nth(occurrence).is_none() {
+        return Err(bad(cmd, format!("no brush preset named `{name}` at occurrence {occurrence}")));
     }
     s.tools.current_preset = Some(name.clone());
-    s.tools.current_preset_occurrence = 0;
+    s.tools.current_preset_occurrence = occurrence;
     s.tools.pending_preset_entry = None;
     s.tools.brush_changed();
     Ok(json!({ "name": name }))
@@ -2194,8 +2217,22 @@ pub fn specs() -> Vec<CommandSpec> {
             presets_update,
             true
         ),
-        spec!("brush.presets.delete", "Delete Brush Preset", r##"{"name":string}"##, always, presets_delete, true),
-        spec!("brush.presets.setCurrent", "Set Current Brush Preset", r##"{"name":string}"##, always, presets_set_current, true),
+        spec!(
+            "brush.presets.delete",
+            "Delete Brush Preset",
+            r##"{"name":string,"occurrence":integer? (delete only that zero-based case-insensitive name match; omitted deletes every match)}"##,
+            always,
+            presets_delete,
+            true
+        ),
+        spec!(
+            "brush.presets.setCurrent",
+            "Set Current Brush Preset",
+            r##"{"name":string,"occurrence":integer?=0 (select that zero-based case-insensitive name match; omitted selects the first)}"##,
+            always,
+            presets_set_current,
+            true
+        ),
         spec!("brush.defineFromSelection", "Define Brush Preset…", r##"{"name":string}"##, has_selection_and_pixels, define_from_selection, true),
         spec!("brush.get", "Get Brush", "{}", always, |s, _| Ok(brush_json(&s.tools.brush)), false),
         spec!(
