@@ -721,6 +721,41 @@ fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {
     assert_eq!(fields(&app, id)["format"], "same", "an opaque script can add saves, so its sibling PDF is not a unique intent");
 }
 
+/// Previewing another Batch File Type with ArrowDown and cancelling the Select with Escape keeps the inferred PDF.
+#[test]
+fn batch_file_type_escape_restores_the_inferred_pdf_choice() {
+    use egui::Key;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = app_with(0).0;
+    app.session.actions_mut().list.push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf"}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let ctx = app.ctx().clone();
+    let reply = menu(&mut app, &ctx, "file.automate.batch", json!({})).unwrap();
+    let dialog = opened(&app, &reply);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_max_steps(64)
+        .with_context(ctx.clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&harness.ctx, Default::default());
+    harness.run_steps(4);
+
+    let file_type = harness.get_by_role_and_label(Role::ComboBox, "File Type");
+    assert_eq!(file_type.accesskit_node().value().as_deref(), Some("PDF"));
+    file_type.click();
+    harness.run_steps(3);
+    harness.key_press(Key::ArrowDown);
+    harness.run_steps(2);
+    assert_ne!(harness.get_by_role_and_label(Role::ComboBox, "File Type").accesskit_node().value().as_deref(), Some("PDF"));
+    harness.key_press(Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(harness.get_by_role_and_label(Role::ComboBox, "File Type").accesskit_node().value().as_deref(), Some("PDF"));
+    assert_eq!(fields(harness.state(), dialog)["format"], "pdf", "Escape leaves the inferred form value untouched");
+}
+
 /// #14479 review: a literal "---" is a name like any other in the lists the user's own names fill, never a
 /// separator. An action and a set named "---" are offered in Batch and run when chosen; a layer and an alpha channel
 /// named "---" are offered in Apply Image and are its source when chosen.
