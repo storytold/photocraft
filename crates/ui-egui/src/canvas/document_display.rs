@@ -29,6 +29,9 @@ use photocraft_geom::Rect as DRect;
 #[path = "checkerboard_screen_pixels_tests.rs"]
 mod checkerboard_screen_pixels_tests;
 #[cfg(test)]
+#[path = "ctrl_shift_wheel_page_tests.rs"]
+mod ctrl_shift_wheel_page_tests;
+#[cfg(test)]
 #[path = "image_scroll_bounds_tests.rs"]
 mod image_scroll_bounds_tests;
 #[cfg(test)]
@@ -179,6 +182,8 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     let p = app.session.prefs();
     let mut options = NavigationOptions::default();
     options.wheel = if p.general.zoom_with_scroll_wheel { WheelScheme::Zoom } else { WheelScheme::Scroll };
+    // The framework limits this opt-in to discrete vertical Ctrl+Shift wheels on Windows/Linux.
+    options.ctrl_shift_wheel_pages = true;
     options.animated_zoom = p.general.animated_zoom;
     options.zoom_clicked_point_to_center = p.tools.zoom_clicked_point_to_center;
     options.flick_panning = p.tools.enable_flick_panning;
