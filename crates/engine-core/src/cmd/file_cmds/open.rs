@@ -407,7 +407,7 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::BadParams { cmd: "file.approveMemory".into(), msg: "expected boolean for \"approve\"".into() });
         }
     };
-    let _background = match p.get("background") {
+    let background = match p.get("background") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(b)) => *b,
         Some(_) => {
@@ -435,14 +435,19 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
         let free_memory = budget.refusal_free_memory(preflight.required);
         return Err(EngineError::PsdHardBudget { name: preflight.name, required: preflight.required, limit: budget.hard_limit, free_memory });
     }
-    let started = s.start_open_approved_with_background(
-        &preflight.name,
-        preflight.source,
-        preflight.confirm_damage,
-        Some(preflight.required),
-        Some(preflight.fingerprint),
-        _background,
-    )?;
+    // A file asked for by Open as Smart Object opens as one once approved (#12262).
+    let started = if preflight.smart_object {
+        super::open_as_smart_object::start_approved(s, preflight, background)?
+    } else {
+        s.start_open_approved_with_background(
+            &preflight.name,
+            preflight.source,
+            preflight.confirm_damage,
+            Some(preflight.required),
+            Some(preflight.fingerprint),
+            background,
+        )?
+    };
     match started {
         crate::jobs::Started::Done(v) => Ok(json!({"id": id, "approved": true, "result": v})),
         crate::jobs::Started::Job(job_id) => Ok(json!({"id": id, "approved": true, "job": job_id.0})),
