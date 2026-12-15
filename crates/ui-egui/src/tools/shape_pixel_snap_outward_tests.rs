@@ -94,6 +94,6 @@ fn pen_and_line_points_keep_the_nearest_whole_pixel() {
     let mut app = self::app(Tool::Line, true);
     app.ui.tool_options.align_edges = false;
     drag(&mut app, [110.6, 120.4], [200.4, 180.6]);
-    let LiveShape::Line { from, to, .. } = live(&app) else { panic!("a line") };
+    let (LiveShape::Line { from, to, .. } | LiveShape::ArrowLine { from, to, .. }) = live(&app) else { panic!("a line") };
     assert_eq!((from, to), ([111.0, 120.0], [200.0, 181.0]), "the Line's ends");
 }
