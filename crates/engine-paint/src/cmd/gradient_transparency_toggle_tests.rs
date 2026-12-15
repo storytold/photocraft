@@ -9,7 +9,7 @@ use crate::Session;
 
 /// An 800 × 600 document with an empty pixel layer (active) and a black foreground.
 fn session() -> (Session, LayerId) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
     s.execute("tools.setColors", json!({"foreground": "#000000"})).unwrap();
     let l = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
@@ -68,6 +68,7 @@ fn a_wrong_type_keeps_the_default_and_never_panics() {
 
 #[test]
 fn the_params_doc_lists_it() {
+    crate::install().unwrap();
     let spec = crate::command_specs().iter().find(|c| c.id == "paint.gradient").unwrap();
     assert!(spec.params.contains("\"useTransparency\":bool=true"), "{}", spec.params);
 }

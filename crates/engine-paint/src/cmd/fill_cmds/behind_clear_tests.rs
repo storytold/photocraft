@@ -16,7 +16,7 @@ fn near(got: [f32; 4], want: [u8; 4]) -> bool {
 /// 400 × 300 transparent: opaque red at 0,0–200,150, blue (0,128,255) at 50 % at 200,0–400,150, the
 /// lower half empty; foreground (200,30,30); 100,50–300,250 selected.
 fn document() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 150})).unwrap();
     s.execute(CMD, json!({"contents": "color", "color": "#ff0000"})).unwrap();
@@ -64,7 +64,7 @@ fn opacity_scales_behind_and_clear_between_untouched_and_full() {
 
 #[test]
 fn behind_and_clear_are_refused_without_transparency() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
     for mode in ["behind", "clear"] {
         assert!(s.execute(CMD, json!({"contents": "black", "mode": mode})).is_err(), "{mode} on the Background layer");
