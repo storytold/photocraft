@@ -219,6 +219,35 @@ fn a_mask_export_that_does_not_fit_the_memory_gate_is_refused() {
     assert!(written > 0);
 }
 
+/// #23913 review: the memory bound holds on native targets too, where the web headroom probe
+/// always passes. A mask held on 40,000 tiles reaches the 16-bit depth's 4 bytes per pixel:
+/// 40,000 * 256 * 256 * 4 = 10 GiB of output, past the dense budget, while the mask itself is
+/// built from one shared solid tile so the fixture costs almost nothing.
+#[test]
+fn a_dense_mask_past_the_native_dense_budget_is_refused() {
+    use photocraft_geom::{TILE_SIZE, TileCoord};
+    let mut s = session();
+    let tiles = 200i32; // 200 x 200 = 40,000 tiles; 51,200 x 51,200 px canvas.
+    let side = u32::try_from(tiles).unwrap() * TILE_SIZE as u32;
+    s.execute("file.new", json!({"width": side, "height": side, "background": "transparent", "depth": 16})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Dense"})).unwrap();
+    s.edit("channels", |doc, _| {
+        let l = doc.layers.iter_mut().find(|l| l.name == "Dense").expect("Dense");
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        let shared = mask.surface.solid_tile(&[0.5]);
+        let coords = (0..tiles).flat_map(|ty| (0..tiles).map(move |tx| TileCoord::new(tx, ty)));
+        mask.surface.put_tiles(coords.map(|c| (c, shared.clone())));
+        l.mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    let id = layer_id(&s, "Dense");
+    let error = export_layer_channels_with(&s, &json!({"layer": id, "kind": "mask"}), |_, _| Ok(()))
+        .expect_err("a mask past the dense budget is refused on native targets")
+        .to_string();
+    assert!(error.contains("working memory"), "{error}");
+}
+
 /// A Duotone document's inks are not applied to a mask export either.
 #[test]
 fn duotone_document_exports_the_mask_without_inks() {

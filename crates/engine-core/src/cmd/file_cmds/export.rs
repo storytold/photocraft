@@ -273,6 +273,9 @@ fn mask_export_surface(source: &Surface, fmt: PixelFormat, canvas: Rect) -> Resu
     let mut held: Vec<Rect> = source.tiles().map(|(coord, _)| coord.rect().intersect(&canvas)).filter(|r| !r.is_empty()).collect();
     held.sort_by_key(|r| (r.y0, r.x0));
     let need = photocraft_raster::stored_tiles_bytes(held.len() as u64, &fmt);
+    // A cap every target enforces (native included), then the web headroom probe: a dense mask
+    // whose output would be too big for a working set is refused before any tile is allocated.
+    crate::allocation::check_dense_bytes(need, "exporting the layer mask")?;
     crate::memory_gate::ensure("export the layer mask", need)?;
     let mut surf = Surface::with_default(fmt, &[default_value, 1.0]);
     let bpp = fmt.bytes_per_pixel();

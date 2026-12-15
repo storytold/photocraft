@@ -101,6 +101,20 @@ pub fn check_dense(area: photocraft_geom::Rect, bytes_per_px: u64, purpose: &str
     )))
 }
 
+/// Refuses, before anything is allocated, an operation that would hold `bytes` of dense working
+/// buffers at once, whatever their shape (tiles spread over the canvas, say). A cap every target
+/// enforces, unlike the web-only headroom probe.
+pub fn check_dense_bytes(bytes: u64, purpose: &str) -> Result<()> {
+    if bytes <= MAX_DENSE_BYTES {
+        return Ok(());
+    }
+    Err(EngineError::Other(format!(
+        "{purpose} would need {} MB of working memory (limit {} MB); the document was not changed",
+        bytes >> 20,
+        MAX_DENSE_BYTES >> 20
+    )))
+}
+
 pub fn error(purpose: &str, detail: &str) -> EngineError {
     EngineError::Other(format!("not enough memory for {purpose} ({detail}); the document was not changed"))
 }
