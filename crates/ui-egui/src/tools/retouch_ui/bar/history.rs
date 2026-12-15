@@ -4,7 +4,7 @@
 use craft::behavior::{IconId, NumberCodec};
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
+use craft::ui::contract::{Bind, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
@@ -155,7 +155,9 @@ fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32
     let range = -180.0..=180.0;
     let mut value = Some(f64::from(*angle));
     let shown = Field::new(tl!("Angle"))
-        .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
+        // An inside label draws a glyph only: `SideLabel::icon` decorates a text leaf that `FieldLayout::Inside` never
+        // shows, so the icon would get no slot to scrub from (#18226).
+        .side(SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside))
         .sizing(Sizing::Content)
         .show(ui, |ui, _| {
             NumberField::new(tl!("Angle"), Bind::bound(&mut value))
