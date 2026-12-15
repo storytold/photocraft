@@ -21,7 +21,7 @@ use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Me
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
-use super::{authorize_source, authorized_source_bytes, bad, decode_source, detach_psd, other, placement, shift_layer, smart};
+use super::{authorize_source, authorized_source_bytes, bad, decode_source, detach_psd, lock_all, other, placement, shift_layer, smart};
 use crate::commands::layer_param;
 use crate::{EngineError, Result, Session};
 
@@ -354,6 +354,11 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
             .collect();
         if smart_ids.is_empty() { vec![layer_param(s, p)?] } else { smart_ids }
     };
+    // Refused before anything changes: a smart object under Lock All keeps its contents
+    // and its smart filters, as in the reference application (#18460).
+    for id in &ids {
+        lock_all(s, *id)?;
+    }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
     let mut unpacked_layers = Vec::with_capacity(ids.len());
