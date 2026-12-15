@@ -82,14 +82,37 @@ fn portable_step(step: &Value) -> Option<(&str, Option<&Value>)> {
     }
 }
 
-pub(super) fn portable_native_contents(id: &str, params: &Value) -> bool {
+/// A portable Batch cannot smuggle a forbidden command into a nested Batch's parameters.
+fn portable_batch_step(step: &Value, depth: u8) -> bool {
+    let Some((id, params)) = portable_step(step) else { return false };
+    if !portable_native(id) {
+        return false;
+    }
     if id != "file.automate.batch" {
         return true;
+    }
+    if depth >= crate::actions_cmds::MAX_BATCH_DEPTH {
+        return false;
+    }
+    params.is_some_and(|params| portable_native_contents_at_depth(id, params, depth + 1))
+}
+
+pub(super) fn portable_native_contents(id: &str, params: &Value) -> bool {
+    // Runtime counts the root Batch as level one; at most MAX_BATCH_DEPTH total may execute.
+    portable_native_contents_at_depth(id, params, 1)
+}
+
+fn portable_native_contents_at_depth(id: &str, params: &Value, depth: u8) -> bool {
+    if id != "file.automate.batch" {
+        return true;
+    }
+    if !params.is_object() {
+        return false;
     }
     let steps = params.get("steps").or_else(|| params.get("action").filter(|action| action.is_array()));
     if let Some(steps) = steps {
         let Some(steps) = steps.as_array() else { return false };
-        if !steps.iter().all(|step| portable_step(step).is_some_and(|(id, _)| portable_native(id))) {
+        if !steps.iter().all(|step| portable_batch_step(step, depth)) {
             return false;
         }
     }
@@ -98,12 +121,10 @@ pub(super) fn portable_native_contents(id: &str, params: &Value) -> bool {
             return true;
         }
         let Some(called) = called.as_array() else { return false };
-        if !called.iter().all(|action| {
-            action
-                .get("steps")
-                .and_then(Value::as_array)
-                .is_some_and(|steps| steps.iter().all(|step| portable_step(step).is_some_and(|(id, _)| portable_native(id))))
-        }) {
+        if !called
+            .iter()
+            .all(|action| action.get("steps").and_then(Value::as_array).is_some_and(|steps| steps.iter().all(|step| portable_batch_step(step, depth))))
+        {
             return false;
         }
     }

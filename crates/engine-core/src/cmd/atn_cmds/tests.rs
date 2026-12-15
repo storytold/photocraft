@@ -148,6 +148,37 @@ fn portable_library_events_reject_non_replayable_nested_batch_steps() {
 }
 
 #[test]
+fn portable_library_events_check_nested_batch_parameters_recursively() {
+    let benign = json!({
+        "steps": [
+            ["future.command", {"nested": [1, true]}],
+            ["file.automate.batch", {"steps": [["select.inverse", {}]]}],
+        ],
+        "calledActions": [{"name": "Child", "steps": [["future.child", {}]]}],
+    });
+    assert!(super::convert::portable_native_contents("file.automate.batch", &benign));
+
+    let nested_forbidden = json!({
+        "steps": [["file.automate.batch", {
+            "calledActions": [{"name": "Nested", "steps": [["file.open", {"path": "ignored"}]]}],
+        }]],
+    });
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &nested_forbidden));
+
+    let missing_nested_parameters = json!({"steps": [["file.automate.batch"]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &missing_nested_parameters));
+
+    let mut exactly_at_limit = json!({"steps": [["select.inverse", {}]]});
+    for _ in 0..(crate::actions_cmds::MAX_BATCH_DEPTH - 1) {
+        exactly_at_limit = json!({"steps": [["file.automate.batch", exactly_at_limit]]});
+    }
+    assert!(super::convert::portable_native_contents("file.automate.batch", &exactly_at_limit));
+
+    let one_beyond_limit = json!({"steps": [["file.automate.batch", exactly_at_limit]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &one_beyond_limit));
+}
+
+#[test]
 fn a_kept_photoshop_step_cannot_wrap_invalid_photocraft_event_metadata() {
     let descriptor = desc("null").with("command", text("future.command")).with("params", text("{broken"));
     let action = Action::new(
