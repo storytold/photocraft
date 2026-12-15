@@ -79,11 +79,6 @@ fn any_text(s: &Session) -> std::result::Result<(), String> {
     if d.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) { Ok(()) } else { Err("the document has no type layers".into()) }
 }
 
-fn has_defaults(s: &Session) -> std::result::Result<(), String> {
-    has_format_target(s)?;
-    s.type_defaults.as_ref().map(|_| ()).ok_or_else(|| "no default type styles have been saved".into())
-}
-
 // ---------- helpers ----------
 
 /// Edits a type layer as one history step and re-renders it. `f` gets the document's resolution
@@ -1385,7 +1380,11 @@ fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn save_defaults(s: &mut Session) -> Result<Value> {
-    let t = active_text(s).map_err(EngineError::Other)?;
+    s.active().ok_or(EngineError::NoDocument)?;
+    // #18524: enabled with any open document; without a type layer active it is a no-op.
+    let Ok(t) = active_text(s) else {
+        return Ok(json!({"saved": false}));
+    };
     let c = t.char_runs().first().map(|r| r.style.clone()).unwrap_or_default();
     let pp = t.paragraph_runs().first().map(|r| r.style.clone()).unwrap_or_default();
     let out = json!({"font": c.font_family, "size": c.size_pt});
@@ -1394,6 +1393,13 @@ fn save_defaults(s: &mut Session) -> Result<Value> {
 }
 
 fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
+    s.active().ok_or(EngineError::NoDocument)?;
+    // #18524: enabled with any open document; with no type layer among the selected layers it
+    // is a no-op. Explicit `layer`/`layers`/`range` targets keep today's checks and errors.
+    let explicit = ["layer", "layers", "range"].iter().any(|k| p.get(k).is_some());
+    if !explicit && has_format_target(s).is_err() {
+        return Ok(json!({"loaded": false}));
+    }
     let (c, pp) = s.type_defaults.clone().ok_or(EngineError::Other("no default type styles have been saved".into()))?;
     with_text_targets(s, p, "Load Default Type Styles", |t, _| {
         let n = t.text.len();
@@ -1602,10 +1608,10 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Default Type Styles",
             &["Type"],
             "{} (from the active type layer; new type layers start from them)",
-            has_text,
+            has_doc,
             |s, _| save_defaults(s)
         ),
-        spec!("type.loadDefaultTypeStyles", "Load Default Type Styles", &["Type"], FP, has_defaults, load_defaults),
+        spec!("type.loadDefaultTypeStyles", "Load Default Type Styles", &["Type"], FP, has_doc, load_defaults),
         spec!(
             "type.resetCharacter",
             "Reset Character",
@@ -1666,3 +1672,7 @@ mod type_opentype_kana_italics_tests;
 #[cfg(test)]
 #[path = "type_opentype_japanese_forms_tests.rs"]
 mod type_opentype_japanese_forms_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_enabled_tests.rs"]
+mod default_styles_enabled_tests;
