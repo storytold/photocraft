@@ -137,7 +137,14 @@ impl Recovery {
                     s.max_snapshot >> 20
                 ));
             }
-            let info = RecoveryInfo { key: key.clone(), document_name: doc.name.clone(), original_path: path.map(str::to_string), update_file: None, saved_at, revision };
+            let info = RecoveryInfo {
+                key: key.clone(),
+                document_name: doc.name.clone(),
+                original_path: path.map(str::to_string),
+                update_file: None,
+                saved_at,
+                revision,
+            };
             let info = serde_json::to_vec(&info).map_err(|e| e.to_string())?;
             let mut batch = Files::new();
             batch.insert(bundle_name(&key), Some(bytes.into()));
