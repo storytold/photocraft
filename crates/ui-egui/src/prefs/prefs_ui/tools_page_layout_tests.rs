@@ -2,7 +2,7 @@
 //! check boxes, the Show Transformation Values dropdown below it (#18999), and PhotoCraft's own rows in a group after
 //! them. Enable Gestures edits the one touch gestures setting, and Use WinTab is a check box over the tablet input.
 
-use craft::ui::patterns::preferences::{PreferencesModel as _, RowKind, SettingsDocument};
+use craft::ui::patterns::preferences::{PreferencesModel, RowKind, SettingsDocument};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -99,14 +99,14 @@ fn show_transformation_values_stands_below_the_box_and_photocraft_rows_follow() 
 fn the_transformation_values_menu_lists_never_a_separator_then_the_corners() {
     let ctx = egui::Context::default();
     let doc = SettingsDocument::new(PrefPages::of(&prefs::Preferences::default())).expect("the pages serialize").rules(rules(&ctx));
-    let pages = doc.pages();
+    let pages = PreferencesModel::pages(&doc);
     let row = pages
         .iter()
         .flat_map(|page| page.groups.iter().flat_map(|group| group.rows.iter()))
         .find(|row| row.key == TRANSFORMATION_VALUES)
         .expect("the Show Transformation Values row");
     let RowKind::Choice { value, options, .. } = &row.kind else { panic!("a dropdown") };
-    assert_eq!(*value, "topRight", "Top Right by default");
+    assert_eq!(value.to_string(), "topRight", "Top Right by default");
     let shown: Vec<Option<String>> = options.iter().map(|option| option.value().map(|_| option.label().as_str().to_owned())).collect();
     let words = |names: &[&str]| names.iter().map(|name| Some(name.to_string())).collect::<Vec<_>>();
     assert_eq!(shown[..1], words(&["Never"]));

@@ -17,7 +17,7 @@ const SIZE: [u32; 2] = [200, 150];
 const CANVAS_X: [f32; 2] = [100.0, 300.0];
 
 /// An app with one horizontal guide at document y 50 in `style`, Extras and guides shown, rulers off.
-fn app_with_guide(style: GuideLineStyle) -> PhotocraftApp {
+fn app_with_guide(style: GuideLineStyle) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": SIZE[0], "height": SIZE[1], "background": "white"})).unwrap();
     app.run("view.newGuide", json!({"orientation": "horizontal", "position": 50})).unwrap();
@@ -83,7 +83,7 @@ fn dash_pixels(shapes: &[Shape]) -> BTreeMap<i32, Color32> {
 fn paints(shapes: &[Shape], color: Color32) -> bool {
     shapes.iter().any(|shape| match shape {
         Shape::LineSegment { stroke, .. } => stroke.color == color,
-        Shape::Path(path) => path.stroke.color == color || path.fill == color,
+        Shape::Path(path) => path.stroke.color == egui::epaint::ColorMode::Solid(color) || path.fill == color,
         Shape::Rect(rect) => rect.fill == color,
         Shape::Mesh(mesh) => mesh.vertices.iter().any(|v| v.color == color),
         _ => false,

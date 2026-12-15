@@ -11,7 +11,7 @@ use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
 /// A 400 × 300 document at 100 % in a large window, with a red square on a layer of its own and the Move tool.
-fn app_with_layer() -> PhotocraftApp {
+fn app_with_layer() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();

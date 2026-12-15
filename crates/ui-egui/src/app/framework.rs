@@ -19,6 +19,7 @@ use craft::i18n::Direction;
 use craft::keymap::Overrides;
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ModeChoice, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
 use craft::theme_store::{SelectionChange, SuiteClient};
+use craft::ui::canvas::ReadoutCorner;
 use craft::ui::contract::{MemoProps, Tracked};
 use craft::ui::dialog::DialogHost;
 use craft::ui::fonts::UiFonts;
@@ -32,7 +33,6 @@ use craft::ui::shell::embed;
 use craft::window::policy::Decision;
 // Tests run headless: the desktop pointer and mouse buttons Windows tells are those of the machine running them, not
 // the test's, so tests see no desktop services on any platform, as on Linux.
-use craft::ui::canvas::ReadoutCorner;
 #[cfg(test)]
 use craft::window::system::NoWindows as Desktop;
 #[cfg(not(test))]
