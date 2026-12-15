@@ -522,12 +522,14 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         a.rebuild(&st.doc, *top);
         a.hide_in(&mut pd.layers);
     }
-    // A clipping mask made or released while the box is open changes the group it previews with.
+    // A clipping mask made or released while the box is open changes the group it previews with,
+    // and a blend mode set that reaches the layers under the box is composited over them (#11588).
+    // `clip` is there only for a layer moving whole, the one case the composite previews.
     let mut bare = None;
     if let Some(c) = pv.clip.as_mut() {
         c.follow(&st.doc, LayerId(t.layer));
         c.hide_in(&mut pd);
-        if c.grouped() && pv.styled.is_none() {
+        if (c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, LayerId(t.layer))) && pv.styled.is_none() {
             pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
             bare = Some(c.frame());
         }
