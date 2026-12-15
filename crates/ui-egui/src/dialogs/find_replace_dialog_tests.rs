@@ -426,3 +426,80 @@ fn a_window_search_keeps_a_headless_round_and_its_layer_scope_together() {
     assert_eq!(command(&mut app, "find").unwrap()["found"], Value::Null);
     assert_eq!(app.run(COMMAND, headless).unwrap()["found"]["layer"], b, "the headless round goes on over both selected layers");
 }
+
+#[test]
+fn find_prompts_obey_the_dialog_backdrop_preference() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn backdrop(ctx: &egui::Context, kind: &str) -> Option<egui::Color32> {
+        let id = egui::Id::unique((CONTROL_ID, kind));
+        let layer = egui::LayerId::new(egui::Order::Foreground, id);
+        let screen = ctx.content_rect();
+        ctx.graphics(|graphics| {
+            graphics.get(layer)?.all_entries().find_map(|entry| match &entry.shape {
+                egui::Shape::Rect(rect) if rect.rect == screen => Some(rect.fill),
+                _ => None,
+            })
+        })
+    }
+
+    fn click_behind(h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>, pos: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+    }
+
+    for dim in [true, false] {
+        let mut app = app();
+        app.session.edit_prefs(|prefs| prefs.interface.dim_background_behind_dialogs = dim);
+        type_layer(&mut app, "cat");
+        let hidden = blocked_layer(&mut app, "Hidden", true);
+        let warning = Rc::new(Cell::new(None));
+        let end = Rc::new(Cell::new(None));
+        let behind = Rc::new(Cell::new(0));
+        let behind_pos = Rc::new(Cell::new(None));
+        let (w, e, b, pos) = (Rc::clone(&warning), Rc::clone(&end), Rc::clone(&behind), Rc::clone(&behind_pos));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(960.0, 660.0)).build_ui_state(
+            move |ui, app| {
+                let button = ui.button("Behind prompt");
+                pos.set(Some(button.rect.center()));
+                if button.clicked() {
+                    b.set(b.get() + 1);
+                }
+                super::show(app, ui.ctx());
+                w.set(backdrop(ui.ctx(), "layer-warning"));
+                e.set(backdrop(ui.ctx(), "end-message"));
+                escape(app, ui.ctx());
+            },
+            app,
+        );
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+        h.run_steps(3);
+        click_behind(&h, behind_pos.get().unwrap());
+        h.run_steps(3);
+        assert_eq!(behind.replace(0), 1, "the background button works without a modal");
+        open(h.state_mut()).unwrap();
+        set_field(h.state_mut(), "find", json!("cat")).unwrap();
+        set_field(h.state_mut(), "replace", json!("dog")).unwrap();
+        h.run_steps(4);
+        command(h.state_mut(), "changeAll").unwrap();
+        h.run_steps(5);
+        assert_eq!(inspect(h.state()).unwrap()["warning"]["layer"], hidden);
+        assert_eq!(warning.get().map(|color| color.a() > 0), Some(dim), "layer warning scrim");
+        click_behind(&h, behind_pos.get().unwrap());
+        h.run_steps(3);
+        assert_eq!(behind.get(), 0, "the warning blocks the window even when clear");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(5);
+        assert!(!inspect(h.state()).unwrap()["endMessage"].is_null());
+        assert_eq!(end.get().map(|color| color.a() > 0), Some(dim), "end message scrim");
+        click_behind(&h, behind_pos.get().unwrap());
+        h.run_steps(3);
+        assert_eq!(behind.get(), 0, "the end message blocks the window even when clear");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert!(inspect(h.state()).is_none(), "Enter answers the end message");
+    }
+}
