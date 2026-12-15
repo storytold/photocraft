@@ -722,6 +722,79 @@ fn darker_lighter_color_whole_levels_match_cpu() {
     }
 }
 
+/// Half-float accumulation reads a backdrop back up to one half-float step (0.125 level) off, which
+/// can move its luminosity across a half level and change the pick (#24444 review). Both bases sit
+/// next to a half level against grey 110: (153, 105, 15) is exactly 109.5, which rounds down to 109;
+/// (154, 104, 18) is 109.54, which rounds up to 110. So 8-bit Darker and Lighter Color stay on the
+/// CPU there, and the canvas matches the CPU render.
+#[test]
+fn darker_lighter_color_stay_on_the_cpu_with_half_float_accumulation() {
+    let Some(mut g) = gpu() else { return };
+    let half = half_float_compositor(&g);
+    let px = |c: [u8; 3]| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
+    for (mode, base_colour) in [BlendMode::DarkerColor, BlendMode::LighterColor].into_iter().flat_map(|m| [(m, [153, 105, 15]), (m, [154, 104, 18])]) {
+        let mut d = Document::new("half level", Size::new(2, 2), ColorMode::Rgb, SampleType::U8);
+        let mut base = Layer::raster("base", d.pixel_format());
+        base.surface_mut().unwrap().fill_rect(d.bounds(), &px(base_colour));
+        let mut top = Layer::raster("top", d.pixel_format());
+        top.surface_mut().unwrap().fill_rect(d.bounds(), &px([110, 110, 110]));
+        top.blend = mode;
+        // A masked layer is not batched with the one below (batch_runs), so it reads its backdrop
+        // from the half-float accumulator rather than in-register from the base's pixels.
+        top.mask = Some(LayerMask::reveal_all());
+        d.layers.push(base);
+        d.layers.push(top);
+        let e = half.supports(&d).expect_err("half-float accumulation must refuse an 8-bit Darker or Lighter Color compare");
+        assert!(e.to_string().contains(mode.label()), "{mode:?}: {e}");
+        // Full-float accumulation keeps them on the GPU, matching the CPU.
+        check(&mut g, &d, &format!("{mode:?} over {base_colour:?}"));
+    }
+}
+
+/// An undithered Gradient Fill layer or Gradient Overlay holds fractional colours. (79.4, 140.4,
+/// 201.4) compares as (79, 140, 201), a tie with grey 128 that keeps the base, as the Gradient tool
+/// paints it (#24444 review).
+#[test]
+fn fractional_gradient_layers_compare_as_bytes() {
+    let colour = Color::rgb(79.4 / 255.0, 140.4 / 255.0, 201.4 / 255.0);
+    let stops = vec![(0.0, colour), (1.0, colour)];
+    let mut fill = Document::new("fill", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    let mut base = Layer::raster("grey", fill.pixel_format());
+    let grey = 128.0 / 255.0;
+    base.surface_mut().unwrap().fill_rect(fill.bounds(), &[grey, grey, grey, 1.0]);
+    fill.layers.push(base);
+    let mut overlay = fill.clone();
+    let mut top = Layer::raster("gradient", fill.pixel_format());
+    top.content = LayerContent::Fill(Fill::Gradient {
+        stops: stops.clone(),
+        angle: 0.0,
+        scale: 1.0,
+        style: GradientStyle::Linear,
+        reverse: false,
+        opacity_stops: Vec::new(),
+        midpoints: Vec::new(),
+        offset: (0.0, 0.0),
+        dither: false,
+        align: true,
+        interpolation: None,
+    });
+    top.blend = BlendMode::LighterColor;
+    fill.layers.push(top);
+    overlay.layers[0].effects.items = vec![Effect::GradientOverlay {
+        common: FxCommon::new(BlendMode::LighterColor, 1.0),
+        gradient: Gradient { stops, ..Gradient::default() },
+        dither: false,
+        interpolation: None,
+    }];
+    for d in [&fill, &overlay] {
+        let px = photocraft_compose::render(d, d.bounds()).px[5];
+        assert!((px[0] - grey).abs() < 0.5 / 255.0, "{}: the tie keeps the base, got {px:?}", d.name);
+    }
+    let Some(mut g) = gpu() else { return };
+    check(&mut g, &fill, "fractional gradient fill");
+    check(&mut g, &overlay, "fractional gradient overlay");
+}
+
 /// Photoshop's special eight apply Fill inside the blend (psblend::composite_fill): the GPU's
 /// blend pass takes Fill separately and must match the CPU at low and middle Fill, with Opacity,
 /// over transparency and over an opaque backdrop.

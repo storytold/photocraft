@@ -136,6 +136,7 @@ choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } def
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
+choice!(RawResolutionUnit { PixelsPerInch = "in", PixelsPerCentimeter = "cm" } default PixelsPerInch);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
 choice!(RawSharpenAmount { Low = "low", Standard = "standard", High = "high" } default Standard);
 choice!(
@@ -1363,10 +1364,12 @@ pub struct RawDefaults {
     pub workflow_presets: Vec<RawWorkflowPreset>,
     pub color_space: RawColorSpace,
     pub bit_depth: RawDepth,
-    /// The pixels per inch a developed raw opens at: a whole number within [`Self::RESOLUTION`].
+    /// The resolution a developed raw opens at, in the selected unit: a whole number within [`Self::RESOLUTION`].
     /// A saved value outside it loads as the nearest one, a saved fraction rounded (#17773).
     #[serde(deserialize_with = "raw_resolution")]
     pub resolution: u32,
+    #[serde(default)]
+    pub resolution_unit: RawResolutionUnit,
     pub sharpen_for: RawSharpen,
     pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
@@ -1526,6 +1529,7 @@ impl Default for RawDefaults {
             color_space: RawColorSpace::default(),
             bit_depth: RawDepth::Sixteen,
             resolution: 300,
+            resolution_unit: RawResolutionUnit::default(),
             sharpen_for: RawSharpen::None,
             sharpen_amount: RawSharpenAmount::Standard,
             open_as_smart_object: false,
@@ -1550,6 +1554,9 @@ pub struct RawWorkflowPreset {
     pub bit_depth: RawDepth,
     #[serde(deserialize_with = "raw_resolution")]
     pub resolution: u32,
+    /// The unit for `resolution`; legacy presets stored the same number as pixels per inch.
+    #[serde(default)]
+    pub resolution_unit: RawResolutionUnit,
     pub sharpen_for: RawSharpen,
     pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
@@ -1563,6 +1570,7 @@ impl Default for RawWorkflowPreset {
             color_space: d.color_space,
             bit_depth: d.bit_depth,
             resolution: d.resolution,
+            resolution_unit: d.resolution_unit,
             sharpen_for: d.sharpen_for,
             sharpen_amount: d.sharpen_amount,
             open_as_smart_object: d.open_as_smart_object,
