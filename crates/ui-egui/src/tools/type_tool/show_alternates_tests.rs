@@ -35,7 +35,6 @@ fn editing() -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
     super::super::edit_active(&mut app, &ctx).unwrap();
     let mut h = Harness::builder().allow_missing_glyphs().with_step_dt(1.0 / 60.0).with_context(app.ctx().clone()).with_size(vec2(1200.0, 800.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
-            super::super::controls::CC[5].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
@@ -205,7 +204,6 @@ fn choosing_it_shows_the_alternates_under_the_text_and_a_pick_sets_that_glyph() 
         h.run_steps(1);
     }
     h.run_steps(4);
-    eprintln!("PROBE {} cc={:?} flyout={}", super::PROBE.load(std::sync::atomic::Ordering::Relaxed), super::super::controls::CC.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>(), h.state().canvas_tools.type_tool.glyph_flyout.flyout.is_some());
     assert!(popup(&h), "the popup shows at once, preference off");
     let shown = cells(&h);
     assert!(!shown.is_empty(), "the alternates of \"1\" are listed");
