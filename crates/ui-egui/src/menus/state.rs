@@ -150,6 +150,16 @@ fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
     }
 }
 
+/// The type-edit pastes: Paste without Formatting while editing with text on the clipboard (#18250), Paste Lorem Ipsum
+/// while editing.
+fn type_paste_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    match id {
+        crate::type_tool::insertion_style::PASTE_PLAIN => Some(crate::type_tool::insertion_style::plain_paste_enabled(app)),
+        "type.pasteLoremIpsum" => Some(app.ui.text_edit.is_some() && app.session.is_enabled(id)),
+        _ => None,
+    }
+}
+
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::perspective_crop_ui::blocks_menu(app, id) {
         return false;
@@ -228,11 +238,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         return enabled;
     }
     // The view command wrapper otherwise uses the engine's document-level availability.
-    if id == crate::type_tool::insertion_style::PASTE_PLAIN {
-        return crate::type_tool::insertion_style::plain_paste_enabled(app);
-    }
-    if id == "type.pasteLoremIpsum" {
-        return app.ui.text_edit.is_some() && app.session.is_enabled(id);
+    if let Some(enabled) = type_paste_enabled(app, id) {
+        return enabled;
     }
     if let Some(e) = crate::view_cmds::is_enabled(app, id) {
         return e;
