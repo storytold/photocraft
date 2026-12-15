@@ -35,7 +35,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use super::preset_panels::{
-    PresetUi, ToolPresetsListStyle, current_tool_only, remember_current_tool_only, remember_tool_presets_list_style, run, tool_preset_sets, tool_presets,
+    PickerView, PresetUi, ToolPresetsListStyle, current_tool_only, remember_current_tool_only, remember_tool_presets_list_style, run, tool_preset_sets, tool_presets,
     tool_presets_list_style,
 };
 use crate::PhotocraftApp;
@@ -1935,29 +1935,104 @@ enum GradientGear {
     New,
     Rename,
     Delete,
-    View(PresetView),
-    Load,
+    View(PickerView),
+    AppendDefaults,
+    Import,
+    Export,
 }
 
-/// The gradient picker's toolbar: the gear menu, then the New button. `selected`: a gradient is selected, which
-/// Rename and Delete act on.
-fn gradient_gear(ui: &mut egui::Ui, view: PresetView, selected: bool) -> Option<GradientGear> {
+/// The gradient picker's toolbar: the gear menu, then the New button (#18646). `selected`: a gradient is selected,
+/// which Rename, Delete and Export Selected Gradients act on.
+fn gradient_gear(ui: &mut egui::Ui, view: PickerView, selected: bool) -> Option<GradientGear> {
     let label = tl!("Gradient Options").to_string();
     let gear = IconButton::new(IconId::new("settings")).label(label.clone()).tooltip(label.clone()).popup(PopupKind::Menu).show(ui);
-    let new = tl!("New Gradient…").to_string();
-    let entries = [
+    let new = tl!("New Gradient Preset…").to_string();
+    let mut entries = vec![
         Entry::new(GradientGear::New, new.clone()),
-        Entry::new(GradientGear::Rename, tl!("Rename…").to_string()).enabled(selected),
-        Entry::new(GradientGear::Delete, tl!("Delete").to_string()).enabled(selected),
         Entry::separator(),
-        Entry::new(GradientGear::View(PresetView::Grid), tl!("Grid View").to_string()).checked(view == PresetView::Grid),
-        Entry::new(GradientGear::View(PresetView::List), tl!("List View").to_string()).checked(view == PresetView::List),
+        Entry::new(GradientGear::Rename, tl!("Rename Gradient…").to_string()).enabled(selected),
+        Entry::new(GradientGear::Delete, tl!("Delete Gradient…").to_string()).enabled(selected),
         Entry::separator(),
-        Entry::new(GradientGear::Load, tl!("Load Gradients…").to_string()),
     ];
+    entries.extend(PickerView::ALL.map(|each| Entry::new(GradientGear::View(each), tl!(each.label()).to_string()).checked(each == view)));
+    entries.extend([
+        Entry::separator(),
+        Entry::new(GradientGear::AppendDefaults, tl!("Append Default Gradients…").to_string()),
+        Entry::new(GradientGear::Import, tl!("Import Gradients…").to_string()),
+        Entry::new(GradientGear::Export, tl!("Export Selected Gradients…").to_string()).enabled(selected),
+    ]);
     let picked = Menu::new(label).opened_by(&gear, Trigger::Press).pick(ui, &entries).picked;
     let add = IconButton::new(IconId::new("plus")).label(new.clone()).tooltip(new).show(ui).clicked();
     picked.or(add.then_some(GradientGear::New))
+}
+
+/// How a gradient picker in `view` shows its presets: the browser's view, its thumbnail zoom and its list rows. Small
+/// Thumbnail is the browser's default zoom and Large Thumbnail twice it, as the reference's thumbnails are; the lists
+/// take the Tool Presets list's rows, from the theme's sizes.
+fn picker_look(view: PickerView, env: &Env) -> (PresetView, f64, PresetListStyle) {
+    let small = THUMB_RANGE.default_value();
+    let large = (2.0 * small).min(*THUMB_RANGE.range().end());
+    match view {
+        PickerView::TextOnly => (PresetView::List, small, PresetListStyle::TextOnly),
+        PickerView::SmallThumbnail => (PresetView::Grid, small, PresetListStyle::Zoom),
+        PickerView::LargeThumbnail => (PresetView::Grid, large, PresetListStyle::Zoom),
+        PickerView::SmallList => (PresetView::List, small, tool_presets_rows_style(ToolPresetsListStyle::SmallList, env)),
+        PickerView::LargeList => (PresetView::List, small, tool_presets_rows_style(ToolPresetsListStyle::LargeList, env)),
+    }
+}
+
+/// The prompt tag of Append Default Gradients….
+struct PendingAppendDefaultGradients;
+
+/// Append Default Gradients…: asks first, then appends the default library (`gradient.presets.reset {"append":true}`).
+fn ask_append_default_gradients(app: &mut PhotocraftApp) {
+    let prompt = StandardPrompt::custom(tl!("Add the default gradients to the end of the gradient presets?").to_owned())
+        .title(tl!("Append Default Gradients").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(PendingAppendDefaultGradients);
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then append the default gradients again."));
+    }
+}
+
+/// Handles the Append Default Gradients… prompt: OK appends, Cancel changes nothing.
+pub(crate) fn answer_append_default_gradients(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(PendingAppendDefaultGradients) = answer.take_tag::<PendingAppendDefaultGradients>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        let _ = run(app, "gradient.presets.reset", json!({"append": true}));
+    }
+    true
+}
+
+/// Export Selected Gradients…: `name`'s preset as a `.grd` (`gradient.presets.exportGrd`), written where the save
+/// dialog says, suggested under the preset's name.
+fn export_selected_gradient(app: &mut PhotocraftApp, name: &str) {
+    let Some(reply) = run(app, "gradient.presets.exportGrd", json!({"presets": [name]})) else { return };
+    let Some(bytes) = reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode) else {
+        crate::dialogs::alerts::report_error(app, tl!("The gradients could not be exported."));
+        return;
+    };
+    let count = reply["count"].as_u64().unwrap_or(1);
+    let stem: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let stem = if stem.trim().is_empty() { "Gradients" } else { stem.trim() };
+    let picked = app.pick_save(&format!("{stem}.grd"), move |app, path| {
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(
+            &crate::i18n::trn(crate::i18n::current(), count, "Exported {n} gradient to {file}", "Exported {n} gradients to {file}"),
+            &[("file", &crate::file_open::display_name(&path))],
+        );
+        Ok(json!({"path": path}))
+    });
+    if let Err(error) = picked
+        && error != "cancelled"
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
 }
 
 /// The gradient preset picker, open at screen point `at` while `open` holds; every close writes `false`. It shows the
@@ -1998,16 +2073,21 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         state.zoom = THUMB_RANGE.default_value();
         state
     });
-    let view = state.view;
+    // The gear menu's view sets the browser's view and zoom (#18646).
+    let picker_view = app.ui.presets_ui.picker_views.get(key).copied().unwrap_or_default();
+    let (view, zoom, list_style) = picker_look(picker_view, &Env::of(ui));
+    state.view = view;
+    state.zoom = zoom;
     let mut gear = None;
     let out = PresetPicker::new(tl!("Gradients"), Bind::bound(&mut value), &source, Bind::bound(&mut state))
         .cell_shape(CellShape::ratio(32, 18))
         .view(view)
+        .list_style(list_style)
         .default_open(DefaultOpen::First)
         .thumb_range(THUMB_RANGE)
         .toolbar(true)
         .search(false)
-        .tools(|ui: &mut egui::Ui| gear = gradient_gear(ui, view, selected.is_some()).or(gear))
+        .tools(|ui: &mut egui::Ui| gear = gradient_gear(ui, picker_view, selected.is_some()).or(gear))
         .browser_id(browser)
         .keep_open()
         .open_at(at, Bind::bound(open))
@@ -2079,8 +2159,24 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
             (Some(_), _) => {}
             (None, _) => apply(app, &ctx, GRADIENTS, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]),
         },
-        Some(GradientGear::View(view)) => app.ui.presets_ui.browsers.entry(key.to_string()).or_default().view = view,
-        Some(GradientGear::Load) => {
+        Some(GradientGear::View(view)) => {
+            let (shown, zoom, _) = picker_look(view, &Env::of(ui));
+            let state = app.ui.presets_ui.browsers.entry(key.to_string()).or_default();
+            state.view = shown;
+            state.zoom = zoom;
+            if view == PickerView::default() {
+                app.ui.presets_ui.picker_views.remove(key);
+            } else {
+                app.ui.presets_ui.picker_views.insert(key.to_string(), view);
+            }
+        }
+        Some(GradientGear::AppendDefaults) => ask_append_default_gradients(app),
+        Some(GradientGear::Export) => {
+            if let Some(PresetKey::Item(name)) = selected {
+                export_selected_gradient(app, &name);
+            }
+        }
+        Some(GradientGear::Import) => {
             let loaded = app.pick_file_bytes_filtered(&["grd"], |app, name, bytes| match crate::preset_files_ui::open(app, &name, &bytes) {
                 Some(result) => result.map(|()| Value::Null),
                 None => Err(crate::i18n::fmt(tl!("{file} is not a gradient library (.grd)"), &[("file", &crate::file_open::display_name(&name))])),
