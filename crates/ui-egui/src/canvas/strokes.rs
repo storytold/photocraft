@@ -991,6 +991,15 @@ pub fn paint_target(app: &PhotocraftApp) -> serde_json::Value {
 
 /// The same target policy for a live document that is not necessarily the active tab.
 pub(crate) fn paint_target_for_document(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> serde_json::Value {
+    paint_target_for_document_with_mixer_load(app, st, false)
+}
+
+/// The Mixer Brush's Alt-click load uses the selected target, including an adjustment layer's mask.
+pub(crate) fn mixer_alt_load_target(app: &PhotocraftApp) -> serde_json::Value {
+    app.session.active().map_or_else(|| json!("pixels"), |st| paint_target_for_document_with_mixer_load(app, st, true))
+}
+
+fn paint_target_for_document_with_mixer_load(app: &PhotocraftApp, st: &photocraft_engine::DocState, mixer_alt_load: bool) -> serde_json::Value {
     use photocraft_engine::channel_cmds::ChannelTarget;
     // A targeted alpha channel (Channels panel) or Quick Mask mode wins over the layer.
     match st.channel_view.target {
@@ -1021,11 +1030,12 @@ pub(crate) fn paint_target_for_document(app: &PhotocraftApp, st: &photocraft_eng
     // An adjustment layer usually has no pixels, so paint falls back to its mask (#4298). The Mixer
     // Brush with the content targeted does not: it refuses instead of painting the mask (#17750).
     let adjustment_mask = crate::adjustment_layer_active(st)
-        && !(app.ui.tool == crate::state::Tool::MixerBrush
-            && crate::app::mixer_refuses_adjustment_content(st)
-            && !app.ui.mask_target
-            && st.channel_view.target != ChannelTarget::LayerMask
-            && photocraft_engine::mask_view_cmds::current(st).is_none());
+        && (mixer_alt_load
+            || !(app.ui.tool == crate::state::Tool::MixerBrush
+                && crate::app::mixer_refuses_adjustment_content(st)
+                && !app.ui.mask_target
+                && st.channel_view.target != ChannelTarget::LayerMask
+                && photocraft_engine::mask_view_cmds::current(st).is_none()));
     let mask = app.ui.mask_target || viewing || adjustment_mask;
     json!(if mask && has_mask { "mask" } else { "pixels" })
 }
