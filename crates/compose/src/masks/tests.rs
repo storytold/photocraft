@@ -350,7 +350,7 @@ fn a_dab_into_a_cached_feathered_mask_matches_a_fresh_build() {
     assert!(edge > 0.05 && edge < 0.95, "a soft edge at the dab's side: {edge}");
     assert!(cached.sample_channel(dab.x1 + 8, 60, 0) < 0.99, "the feather reaches past the dab");
     let reach = pixel_feather_reach(&layer);
-    assert_eq!(reach, photocraft_vector::feather::reach(feather_sigma(10.0)));
+    assert_eq!(reach, photocraft_vector::feather::grow_margin(feather_sigma(10.0)));
     assert!((cached.sample_channel(dab.x1 + reach, 60, 0) - 1.0).abs() < 1e-4, "nothing changes past the reach");
     layer.mask.as_mut().unwrap().feather = 0.0;
     assert_eq!(pixel_feather_reach(&layer), 0);

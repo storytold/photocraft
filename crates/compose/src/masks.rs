@@ -195,7 +195,7 @@ pub fn has_feather(layer: &Layer) -> bool {
 /// feathered pixel mask. A brush dab's own rect misses this halo, so redraws must add it (#11351).
 pub fn pixel_feather_reach(layer: &Layer) -> i32 {
     match &layer.mask {
-        Some(m) if m.enabled && feather_sigma(m.feather) > 0.0 => photocraft_vector::feather::reach(feather_sigma(m.feather)),
+        Some(m) if m.enabled && feather_sigma(m.feather) > 0.0 => photocraft_vector::feather::grow_margin(feather_sigma(m.feather)),
         _ => 0,
     }
 }
