@@ -665,10 +665,10 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         }
         if k == "none" {
             // Every Show item off; rulers stay. Extras master switch is not measured (#18527).
-            if let Some(doc) = app.session.active().map(|d| d.doc.id) {
-                if !app.ui.view.tile_bounds_hidden.contains(&doc) {
-                    app.ui.view.tile_bounds_hidden.push(doc);
-                }
+            if let Some(doc) = app.session.active().map(|d| d.doc.id)
+                && !app.ui.view.tile_bounds_hidden.contains(&doc)
+            {
+                app.ui.view.tile_bounds_hidden.push(doc);
             }
             app.ui.view.show = Show {
                 layer_edges: false,

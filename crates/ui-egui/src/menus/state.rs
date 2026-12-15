@@ -167,30 +167,39 @@ fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
 }
 
-pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+/// The first rules of [`is_enabled`], ahead of the history and layer rules: a pending Perspective Crop, the shortcut-only
+/// and tool ids, and the items whose own state decides.
+fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if crate::perspective_crop_ui::blocks_menu(app, id) {
-        return false;
+        return Some(false);
     }
     if id == "type.convertTextShape" {
-        return type_convert_slot(app).1;
+        return Some(type_convert_slot(app).1);
     }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
-        return app.session.active().is_some() && !app.brush_resize.active();
+        return Some(app.session.active().is_some() && !app.brush_resize.active());
     }
     if crate::tool_shortcuts::tool(id).is_some() {
-        return true;
+        return Some(true);
     }
     // Fit Artboard on Screen needs a board to fit (the bridged view command carries no engine rule).
     if id == "view.fitArtboardOnScreen" {
-        return app.session.active().is_some_and(|d| d.doc.has_artboards());
+        return Some(app.session.active().is_some_and(|d| d.doc.has_artboards()));
     }
     if id == "ui.symmetryTransform" {
-        return crate::symmetry_ui::can_transform(app);
+        return Some(crate::symmetry_ui::can_transform(app));
     }
     // Share only works on some systems; the item stays in the menu but is greyed.
     if id == "file.export.shareJpg" && !crate::export_dialog::share_supported() {
-        return false;
+        return Some(false);
+    }
+    None
+}
+
+pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    if let Some(on) = leading_rule(app, id) {
+        return on;
     }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
