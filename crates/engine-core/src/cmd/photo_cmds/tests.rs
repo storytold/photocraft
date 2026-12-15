@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "merge_hdr_name_tests.rs"]
+mod merge_hdr_name_tests;
+
 /// A textured RGB scene (deterministic blobs on a gradient).
 fn scene(w: usize, h: usize, seed: u64) -> Vec<[f32; 4]> {
     let mut z = seed;
