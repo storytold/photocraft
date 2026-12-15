@@ -205,12 +205,15 @@ fn list_file_paths_tree_limited(
         // Pushed in reverse so the stack pops them in name order.
         for (name, sub) in subs.into_iter().rev() {
             let c = canon(&sub)?;
-            if skip.as_ref() == Some(&c) || !seen.insert(c) {
+            if skip.as_ref() == Some(&c) {
                 continue;
             }
-            // Keep the ordinary canonicalization and deduplication, but never enumerate
-            // generated format folders or count their files as source images.
+            // Check eligibility before reserving the identity. Generated format
+            // folders are not source inputs and cannot consume a dedup entry.
             if skip_formats && ["JPEG", "PSD", "TIFF"].iter().any(|format| name.to_string_lossy().eq_ignore_ascii_case(format)) {
+                continue;
+            }
+            if !seen.insert(c) {
                 continue;
             }
             stack.push((sub, rel.join(name), depth + 1));
@@ -2294,7 +2297,7 @@ mod action_history_tests {
 #[test]
 fn image_processor_location_tests_reserved_folders_do_not_count_as_inputs() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
-    let input = root.path().join("original");
+    let input = root.path().join("JPEG originals");
     let excluded = input.join("jPeG").join("child");
     std::fs::create_dir_all(&excluded)?;
     std::fs::write(input.join("source.ppm"), [])?;
@@ -2302,6 +2305,6 @@ fn image_processor_location_tests_reserved_folders_do_not_count_as_inputs() -> s
 
     let files = list_file_paths_tree_limited(root.path(), None, "file.scripts.imageProcessor", false, 1, true)?;
     assert!(list_file_paths_tree_limited(root.path(), None, "file.automate.batch", false, 1, false).is_err());
-    assert_eq!(files, [(input.join("source.ppm"), PathBuf::from("original"))]);
+    assert_eq!(files, [(input.join("source.ppm"), PathBuf::from("JPEG originals"))]);
     Ok(())
 }
