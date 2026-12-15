@@ -2,6 +2,7 @@
 
 import json
 import os
+import plistlib
 import secrets
 import shutil
 import signal
@@ -84,8 +85,9 @@ def wait_for_document(control, name=None):
         if not state["dialogs"]:
             if name is None and document is None:
                 return state
+            canvas = f"canvas.{state['session']['active']}"
             if (document and document["historySource"]["name"] == name
-                    and state["rects"].get("canvas.0")):
+                    and state["rects"].get(canvas)):
                 return state
         time.sleep(0.08)
     raise Invalid(f"desktop did not show {name or 'an empty workspace'}")
@@ -96,7 +98,8 @@ def observe(control, state, fixture, centers, evidence_path):
     pixels = [control.engine("document.pixel", x=x, y=y) for x, y in centers]
     size = [document["width"], document["height"]]
     write_json(evidence_path, {"size": size, "sample_points": centers, "rgba": pixels,
-                               "canvas": state["rects"]["canvas.0"], "history": document["history"]})
+                               "canvas": state["rects"][f"canvas.{state['session']['active']}"],
+                               "history": document["history"]})
     require(size == [fixture["width"], fixture["height"]], "document size changed")
     return pixels
 
@@ -105,6 +108,17 @@ def expect_marker(marked, empty):
     red, green, blue, alpha = marked
     require(alpha > 0.95 and red > green + 0.4 and red > blue + 0.4 and empty[3] < 0.05,
             f"expected an opaque red marker and transparent background, got {marked} and {empty}")
+
+
+def wait_for_transform_commit(control, centers):
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        old, new = [control.engine("document.pixel", x=x, y=y) for x, y in centers]
+        if old[3] < 0.05 and new[3] > 0.95:
+            expect_marker(new, old)
+            return
+        time.sleep(0.04)
+    raise Invalid("the Free Transform job did not commit the moved marker")
 
 
 @contextmanager
@@ -152,9 +166,8 @@ def exercise(executable, fixture, work, evidence, verdict):
             wait_for_document(control)
             control.call("app.open", path=psd)
             wait_for_document(control, psd)
-            control.call("ui.set", zoom=4.0)
+            control.call("ui.set", zoom=3.0)
             control.call("ui.menu.invoke", id="edit.freeTransform")
-            control.call("ui.focus")
             # Grab the interior, away from the transform handles and reference point.
             grab_x = (left + center_x) // 2
             events = [("down", grab_x), ("move", grab_x + offset // 2),
@@ -164,7 +177,12 @@ def exercise(executable, fixture, work, evidence, verdict):
             ])
             # The pointer RPC enqueues input. Allow the paced gesture to reach the canvas.
             time.sleep(0.35)
-            control.call("ui.key", key="Enter")
+            # A click on the pasteboard confirms the transform without taking OS keyboard focus.
+            control.call("ui.pointer", events=[
+                {"kind": kind, "x": -4, "y": center_y, "wait": 0.05} for kind in ("down", "up")
+            ])
+            # The commit is a background job. Save as soon as its pixels are committed.
+            wait_for_transform_commit(control, centers)
             control.call("app.save")
             state = wait_for_document(control, psd)
             old, new = observe(control, state, fixture, centers, evidence / "transformed.json")
@@ -190,7 +208,10 @@ def main(work, scenario=exercise):
     signal.signal(signal.SIGTERM, interrupted)
     try:
         bundle = Path(os.environ["CRAFT_REGRESSION_BUNDLE"]).resolve(strict=True)
-        executable = file_within(bundle, bundle / "Contents/MacOS/photocraft", "desktop executable")
+        plist = file_within(bundle, bundle / "Contents/Info.plist", "bundle metadata")
+        name = plistlib.loads(plist.read_bytes())["CFBundleExecutable"]
+        require(isinstance(name, str) and name == Path(name).name, "invalid bundle executable name")
+        executable = file_within(bundle, bundle / "Contents/MacOS" / name, "desktop executable")
         source = Path(os.environ["CRAFT_REGRESSION_FIXTURE"])
         scenario(executable, json.loads(source.read_bytes()), work, evidence, verdict)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
