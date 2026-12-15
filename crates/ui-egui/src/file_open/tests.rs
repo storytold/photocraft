@@ -112,6 +112,7 @@ fn tx_texture_does_not_acquire_its_path() {
         let st = app.session.active().unwrap();
         assert!(st.source_read_only, "automation: {automation}");
         assert!(st.path.is_none(), "automation: {automation}");
+        assert!(st.source_filename.is_none(), "automation: {automation}");
         assert_eq!(menus::invoke(&mut app, &egui::Context::default(), "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
     }
     // The same bytes under a TIFF name keep their path, as before.
@@ -138,6 +139,7 @@ fn affinity_preview_does_not_acquire_the_source_path_even_when_renamed() {
             // Save asks for a new file (cancelled here) instead of writing over the source.
             let ctx = app.ctx().clone();
             assert_eq!(menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
+            files.answer(Picked::Cancelled).unwrap();
             answer(&mut app);
             assert!(written.borrow().is_empty());
         }
@@ -151,6 +153,7 @@ fn file_open_dialog_sets_path_so_save_writes_in_place() {
     let (mut app, written) = app_with(vec![chosen(&paths)]);
     let ctx = app.ctx().clone();
     assert_eq!(menus::invoke(&mut app, &ctx, "file.open", json!({})).unwrap(), json!({"fileDialog": "open"}));
+    files.answer(Picked::Cancelled).unwrap();
     answer(&mut app);
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.name, "cat.psd");
@@ -200,6 +203,55 @@ fn the_web_hands_over_contents_rather_than_paths() {
     answer(&mut app);
     let st = app.session.active().unwrap();
     assert_eq!((st.doc.name.as_str(), st.path.as_deref()), ("cat.png", None));
+}
+
+#[test]
+fn pathless_import_save_uses_source_filename_without_using_a_new_document_title() {
+    let image = photocraft_codecs::Image::from_u8(4, 4, photocraft_codecs::ChannelLayout::Rgb, vec![120; 4 * 4 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&image, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
+    let tiff = photocraft_codecs::encode(&image, photocraft_codecs::Format::Tiff, &Default::default()).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut app, written) = app_over(files.clone());
+    app.services.import =
+        Some(Box::new(|name, bytes, opts| photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())));
+
+    for (name, bytes) in [("photo.jpg", jpeg.as_slice()), ("scan.tiff", tiff.as_slice())] {
+        app.open_bytes(name, bytes).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path, None);
+        assert_eq!(st.source_filename.as_deref(), Some(name));
+        for command in ["file.save", "file.saveAs"] {
+            menus::invoke(&mut app, &egui::Context::default(), command, json!({})).unwrap();
+            let request = files.requests().pop().expect("save picker request");
+            assert_eq!(request.file_name.as_deref(), Some(name), "{command} for {name}");
+            files.answer(Picked::Cancelled).unwrap();
+            answer(&mut app);
+        }
+    }
+
+    let psdt = photocraft_io::export(&app.session.active().unwrap().doc, "poster.psb", &Default::default()).unwrap().bytes;
+    app.open_bytes("poster.psdt", &psdt).unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename, None, "templates stay untitled for save suggestions");
+
+    let psb_doc = app.session.active().unwrap().doc.clone();
+    let psb = photocraft_io::export(&psb_doc, "poster.psb", &Default::default()).unwrap().bytes;
+    app.open_bytes("poster.psb", &psb).unwrap();
+    for command in ["file.save", "file.saveAs"] {
+        menus::invoke(&mut app, &egui::Context::default(), command, json!({})).unwrap();
+        let request = files.requests().pop().expect("save picker request");
+        assert_eq!(request.file_name.as_deref(), Some("poster.psb"), "{command}");
+        files.answer(Picked::Cancelled).unwrap();
+        answer(&mut app);
+    }
+
+    app.run("file.new", json!({"width": 4, "height": 4, "name": "mockup.v4"})).unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename, None);
+    menus::invoke(&mut app, &egui::Context::default(), "file.saveAs", json!({})).unwrap();
+    let request = files.requests().pop().expect("save picker request");
+    assert_eq!(request.file_name.as_deref(), Some("mockup.psd"));
+    files.answer(Picked::Cancelled).unwrap();
+    answer(&mut app);
+    assert!(written.borrow().is_empty(), "cancelled picker does not write");
 }
 
 #[test]

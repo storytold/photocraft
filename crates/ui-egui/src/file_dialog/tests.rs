@@ -180,24 +180,6 @@ fn pdn_save_requests_a_native_copy_without_overwriting_the_source() {
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/pics/layers.pcraft"));
 }
 
-#[test]
-fn pathless_imports_suggest_their_safe_source_format_but_titles_do_not() {
-    for (name, expected) in [("scan.tiff", "scan.tiff"), ("poster.psb", "poster.psb"), ("photo.jpg", "photo.jpg")] {
-        let (mut app, files, _) = app();
-        let document = app.active_doc_id().unwrap();
-        crate::jobs_ui::after_open(&mut app, document, name, None, &[], None).unwrap();
-        let ctx = app.ctx().clone();
-        menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
-        assert_eq!(asked_save(&files), expected, "{name}");
-    }
-
-    let (mut app, files, _) = app();
-    app.session.active_mut().unwrap().doc.name = "mockup.v4".into();
-    let ctx = app.ctx().clone();
-    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
-    assert_eq!(asked_save(&files), "mockup.psd");
-}
-
 /// A real flat JPEG import, optionally edited to contain another layer. A filename without a
 /// path is the web/download case; desktop opens also retain their source location.
 fn jpeg_app(path: Option<&str>, layered: bool) -> (Box<PhotocraftApp>, Arc<ScriptedFiles>, Written) {

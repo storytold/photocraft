@@ -986,10 +986,11 @@ pub(crate) fn after_open(
     // A browser or host-opened byte document has no filesystem path, but its admitted source
     // filename still guides Save/Save As. Keep this transient and out of document/history data.
     if path.is_none()
+        && !photocraft_engine::file_cmds::is_template(name)
         && let Some(st) = app.session.document_mut(document)
         && !st.source_read_only
     {
-        st.source_filename = Some(name.to_string());
+        st.source_filename = Some(std::path::Path::new(name).file_name().map_or_else(|| name.to_string(), |name| name.to_string_lossy().into_owned()));
     }
     if let Some(p) = path {
         app.opened_from(p);
