@@ -5,6 +5,7 @@ use craft::automation::actions::{Action, ActionStep};
 use craft::automation::ui::actions::ActionSelection;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog, ParamKind};
+use craft::ui::runtime::memory::{SaveKey, set_saved_value};
 use photocraft_engine::actions_cmds::ActionsExt;
 
 #[path = "print_size_whole_ppi_tests.rs"]
@@ -633,6 +634,37 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     assert!(open_pdf.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "sibling source mode keeps Batch's ordinary PDF spot-plate default");
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "pdf", "the explicit setter choice survives another open");
+    cancel(&mut app, &ctx, id);
+}
+
+/// A custom File Type row carries a valid choice from the generic remembered fields used by older versions,
+/// then a successful newer choice takes precedence over that legacy value on the next opening.
+#[test]
+fn batch_form_restores_a_legacy_file_type_until_a_confirmed_choice_replaces_it() {
+    let (mut app, ctx) = app_with(0);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("in");
+    std::fs::create_dir(&source).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    app.run("file.saveACopy", json!({"path": source.join("source.psd").to_string_lossy()})).unwrap();
+    app.session.actions_mut().list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    app.sync_views();
+
+    let legacy_key = SaveKey::named(crate::dialogs::params::memory_scope("file.automate.batch"));
+    set_saved_value(&ctx, &legacy_key, Some(json!({"format": "png"})));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "png", "an old valid remembered value initializes the custom row");
+
+    let output = dir.path().join("out");
+    set(&mut app, &ctx, id, "format", json!("jpg"));
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    assert!(output.join("source.jpg").is_file(), "the confirmed File Type is used for the output");
+
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "jpg", "the current typed value wins over the untouched legacy value");
     cancel(&mut app, &ctx, id);
 }
 

@@ -1073,7 +1073,16 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     let remembered: Option<Value> = saved_value(app.ctx(), &SaveKey::named(crate::dialogs::params::memory_scope("file.automate.batch")));
     let remembered_explicit = remembered.as_ref().and_then(|value| value.get(BATCH_FORMAT_EXPLICIT)).and_then(Value::as_bool);
     let stored_explicit = saved_value::<Option<bool>>(app.ctx(), &BATCH_FORMAT_EXPLICIT_MEMORY);
-    let stored_format = saved_value::<Option<String>>(app.ctx(), &BATCH_FORMAT_VALUE_MEMORY);
+    let stored_format = saved_value::<Option<String>>(app.ctx(), &BATCH_FORMAT_VALUE_MEMORY).filter(|format| valid_batch_format(format));
+    // Before File Type was a custom row, ParamDialog remembered its value under the generic form key.
+    // Custom rows are not part of ParamDialog's remembered fields, so carry a valid old value into
+    // the new row until a successful form run stores the dedicated typed value.
+    let legacy_format = if stored_format.is_none() && recorded.is_none() {
+        remembered.as_ref().and_then(|value| value.get("format")).and_then(Value::as_str).filter(|format| valid_batch_format(format)).map(str::to_owned)
+    } else {
+        None
+    };
+    let stored_format = stored_format.or(legacy_format);
     let explicit_format = recorded.is_some()
         || remembered_explicit == Some(true)
         || stored_explicit == Some(true)
@@ -1276,13 +1285,17 @@ fn batch_format_row(pdf_actions: HashMap<(String, String), Option<Value>>) -> Pa
     .opens_with(FieldValue::Text("same".into()))
     .on_set(|fields, key, value| {
         let Value::String(format) = value else { return Err("format must be text".to_string()) };
-        if !matches!(format.as_str(), "same" | "png" | "jpg" | "psd" | "tiff" | "webp" | "pdf") {
+        if !valid_batch_format(&format) {
             return Err(format!("unsupported Batch File Type `{format}`"));
         }
         fields.set(key, FieldValue::Text(format));
         fields.set(BATCH_FORMAT_EXPLICIT, FieldValue::Bool(true));
         Ok(())
     })
+}
+
+fn valid_batch_format(format: &str) -> bool {
+    matches!(format, "same" | "png" | "jpg" | "psd" | "tiff" | "webp" | "pdf")
 }
 
 /// `carried` are recorded keys with no row of their own: this row holds them, untouched, beside its own.
