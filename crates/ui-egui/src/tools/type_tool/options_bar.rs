@@ -38,6 +38,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // The "?" well still opens the Color Picker (Text Color); its OK changes nothing (`open_color_picker`, #12081).
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
     }
+    if let Some(entry) = out.size_invalid_entry.take() {
+        // The size typed with the other decimal mark (#19767): the field kept the number in front of it.
+        crate::tools::option_cells::invalid_entry_alert(app, ui, &entry);
+    }
     let ctx = ui.ctx().clone();
     for (pressed, command) in [(out.warp, "type.warpText"), (out.panels, "window.panel.character")] {
         if pressed && let Err(e) = crate::menus::invoke(app, &ctx, command, json!({})) {
