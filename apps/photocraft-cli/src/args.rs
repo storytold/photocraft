@@ -153,7 +153,8 @@ pub(crate) struct InfoArgs {
 ///
 /// Prints each command's JSON result. Give <FILE> or --new, and at least one --cmd or --out.
 /// Photomerge and Merge to HDR Pro can start the command list with their own input paths.
-/// An --out that is an input file is refused unless --in-place is given.
+/// When <FILE> is edited with --cmd and --out is omitted, --in-place saves the result back to
+/// <FILE>. An --out that is an input file is refused unless --in-place is given.
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["file", "new"])))]
 #[command(group(ArgGroup::new("work").args(["cmd", "out"]).required(true).multiple(true)))]
@@ -172,8 +173,8 @@ pub(crate) struct RunArgs {
     /// Save the result to this file
     #[arg(long, value_name = "FILE")]
     pub(crate) out: Option<PathBuf>,
-    /// Allow --out to replace an input file
-    #[arg(long)]
+    /// Save back to <FILE> when --out is omitted, or allow --out to replace an input file
+    #[arg(long, conflicts_with = "new", requires = "file")]
     pub(crate) in_place: bool,
     /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget
     #[arg(long)]
