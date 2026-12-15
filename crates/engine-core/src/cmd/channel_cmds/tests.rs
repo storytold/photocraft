@@ -2,6 +2,9 @@ use super::*;
 use crate::color_cmds::ColorExt;
 use photocraft_color::SampleType;
 
+#[path = "calculations_new_channel_view_tests.rs"]
+mod calculations_new_channel_view_tests;
+
 fn session_depth(depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 20, "depth": depth})).unwrap();
