@@ -213,6 +213,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let tool = app.ui.tool;
     let mut bound = shown.clone();
     let mut guides = Guides::new("Guides", host.canvas_id(), Bind::bound(&mut bound))
+        // Dashed Lines, as measured in the reference application: one screen pixel on, one off; the gaps show the
+        // image on the canvas and are black on the pasteboard (#18989).
+        .pixel_dash_gap((page, Color32::BLACK))
         .interactive(takes && tool == Tool::Move)
         // PLAN: the sheet makes the selection tools `interactive`; they take guides only with ⌘ held, as
         // `command_guide_at` had it, so a plain marquee drag over a guide still draws a marquee.
@@ -338,6 +341,9 @@ mod grid_styles_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod guide_dashed_style_tests;
 
 #[cfg(test)]
 #[path = "guide_alt_click_flip_tests.rs"]
