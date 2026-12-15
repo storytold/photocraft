@@ -331,7 +331,8 @@ fn other_group_selections_keep_todays_refusal() {
         assert_eq!(st.history.past_len(), before, "{name}: no history state");
         assert_eq!(masked(&s), masks, "{name}: no mask added");
         assert_eq!(layer_count(&s), states, "{name}: no layer added");
-        assert!(!s.is_enabled("edit.autoAlignLayers"), "{name}: Auto-Align stays as it was");
+        let two_selected = s.active().unwrap().selected_layers().len() >= 2;
+        assert_eq!(s.is_enabled("edit.autoAlignLayers"), two_selected, "{name}: Auto-Align is available with two or more layers selected (#14198)");
     }
 }
 
@@ -366,15 +367,14 @@ fn a_faded_or_blended_group_still_lends_its_pixels() {
     }
 }
 
-/// Auto-Align's selection rule is unchanged: a group and a pixel layer is still too few pixel
-/// layers, while two pixel layers are enough.
+/// Auto-Align's selection rule: a group and a pixel layer are enough since #14198 (the group's pixel
+/// layers are what it aligns), and two pixel layers still are.
 #[test]
 fn auto_align_still_counts_only_pixel_layers() {
     let (mut s, left, right) = issue_document();
     let group = group_of(&mut s, right, "G");
     select(&mut s, &[left, group]);
-    assert!(!s.is_enabled("edit.autoAlignLayers"), "a group is not a pixel layer here");
-    assert!(s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).is_err(), "and still refused");
+    assert!(s.is_enabled("edit.autoAlignLayers"), "a group's pixel layers count");
     select(&mut s, &[left, right]);
     assert!(s.is_enabled("edit.autoAlignLayers"), "two pixel layers still pass");
 }

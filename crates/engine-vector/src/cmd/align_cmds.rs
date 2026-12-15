@@ -43,12 +43,6 @@ fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
 
-/// The selected raster layers, bottom to top.
-fn selected_pixel_layers(s: &Session) -> Vec<LayerId> {
-    let Some(st) = s.active() else { return Vec::new() };
-    st.selected_layers().iter().copied().filter(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))).collect()
-}
-
 /// Whether a lock keeps the layer `id` from being moved or warped: lock all, position or pixels.
 /// The Background's own position lock doesn't count: like Free Transform, Auto-Align turns the
 /// Background into a normal layer when it has to move it (Photoshop).
@@ -70,9 +64,48 @@ fn background_reference(doc: &Document, ids: &[LayerId]) -> Option<LayerId> {
     ids.iter().filter(|id| pinned(doc, **id)).all(|id| position_locked_only(doc, *id)).then_some(bg)
 }
 
-fn two_layers(s: &Session) -> std::result::Result<(), String> {
-    s.active().ok_or("no document open")?;
-    if selected_pixel_layers(s).len() < 2 { Err("select two or more pixel layers in the Layers panel".into()) } else { Ok(()) }
+fn push_unique_raster(id: LayerId, out: &mut Vec<LayerId>) {
+    if !out.contains(&id) {
+        out.push(id);
+    }
+}
+
+fn collect_group_rasters(layers: &[Layer], out: &mut Vec<LayerId>) {
+    for l in layers {
+        match &l.content {
+            LayerContent::Raster(_) => push_unique_raster(l.id, out),
+            LayerContent::Group(g) => collect_group_rasters(&g.children, out),
+            _ => {}
+        }
+    }
+}
+
+fn alignable_pixel_layers(doc: &Document, selected: &[LayerId]) -> Vec<LayerId> {
+    let mut out = Vec::new();
+    for id in selected {
+        let Some(l) = doc.layer(*id) else { continue };
+        match &l.content {
+            LayerContent::Raster(_) => push_unique_raster(l.id, &mut out),
+            LayerContent::Group(g) => collect_group_rasters(&g.children, &mut out),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn auto_align_enabled(s: &Session) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document open")?;
+    let sel = st.selected_layers();
+    if sel.len() < 2 {
+        return Err("select two or more layers in the Layers panel".into());
+    }
+    let all_allowed = sel
+        .iter()
+        .all(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_) | LayerContent::Adjustment(_))));
+    if !all_allowed {
+        return Err("Auto-Align Layers is not available for the selected layer types".into());
+    }
+    Ok(())
 }
 
 /// Auto-Blend's message when a type layer or a smart object is among the selected layers (#14204).
@@ -91,8 +124,8 @@ fn blend_enabled(s: &Session) -> std::result::Result<(), String> {
         return Err(BLEND_UNAVAILABLE.into());
     }
     s.active().ok_or("no document open")?;
-    // Auto-Blend counts what [`blend_layers`] collects, which is more than `two_layers` sees when a
-    // group is selected (#14206).
+    // Auto-Blend counts what [`blend_layers`] collects, which is more than the selected pixel layers
+    // when a group is selected (#14206).
     if blend_layers(s).0.len() < 2 { Err("select two or more pixel layers in the Layers panel".into()) } else { Ok(()) }
 }
 
@@ -175,7 +208,11 @@ fn blend_donor(doc: &Document, selected: &[LayerId]) -> Option<(LayerId, LayerId
 
 fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.autoAlignLayers";
-    let ids = selected_pixel_layers(s);
+    auto_align_enabled(s).map_err(|msg| bad(cmd, msg))?;
+    let ids = {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        alignable_pixel_layers(&st.doc, st.selected_layers())
+    };
     if ids.len() < 2 {
         return Err(bad(cmd, "select two or more pixel layers"));
     }
@@ -875,7 +912,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.autoAlignLayers",
             "Auto-Align Layers…",
             r##"{"projection":"auto|perspective|cylindrical|spherical|collage|reposition","reference":layer id?=the locked selected layer, else the bottom selected layer,"geometricCorrection":bool=false,"vignetteRemoval":bool=false (ignored with collage and reposition),"interpolation":"bicubic|bilinear|nearest","registration":"auto|features|intensity"}"##,
-            two_layers,
+            auto_align_enabled,
             auto_align
         ),
         spec!(
@@ -888,6 +925,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod auto_align_enabled_tests;
 #[cfg(test)]
 mod tests;
 
