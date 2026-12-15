@@ -636,6 +636,8 @@ pub struct SmartObject {
     pub contents_id: SmartContentsId,
     /// Embedded source file bytes (PSD, PNG, …) or linked path.
     pub source: SmartSource,
+    /// Canvas size recorded when a linked source was placed or updated.
+    pub source_size: Option<Size>,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
     pub transform: Affine,
@@ -672,6 +674,7 @@ impl SmartObject {
         Self {
             contents_id: SmartContentsId::fresh(),
             source,
+            source_size: None,
             vector_preview: None,
             transform,
             smart_filters: Vec::new(),
@@ -915,8 +918,7 @@ impl Layer {
 pub struct Guides {
     pub horizontal: Vec<f64>,
     pub vertical: Vec<f64>,
-    /// Guides given their own colour (View › Guides › New Guide… › Color). The rest use
-    /// Preferences › Guides, Grid & Slices › Guide colour.
+    /// Stored guide colours. Older files without a colour entry use the current guide preference.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colors: Vec<GuideColor>,
 }
@@ -936,6 +938,18 @@ impl Guides {
     /// The guide's own colour, if it has one.
     pub fn color(&self, vertical: bool, position: f64) -> Option<[u8; 3]> {
         self.colors.iter().find(|c| c.vertical == vertical && c.position == position).map(|c| c.rgb)
+    }
+
+    /// Build one lookup for callers enumerating many guides during a canvas pass.
+    pub fn color_lookup(&self) -> impl Fn(bool, f64) -> Option<[u8; 3]> {
+        let key = |vertical, position: f64| (vertical, if position == 0.0 { 0 } else { position.to_bits() });
+        let mut colors = std::collections::HashMap::with_capacity(self.colors.len());
+        for color in &self.colors {
+            if !color.position.is_nan() {
+                colors.entry(key(color.vertical, color.position)).or_insert(color.rgb);
+            }
+        }
+        move |vertical, position| colors.get(&key(vertical, position)).copied()
     }
 
     /// Give the guide at `position` its own colour (`None` returns it to the preference colour).

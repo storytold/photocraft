@@ -149,6 +149,10 @@ pub(crate) mod params {
         ParamFamily::new(crate::tools::symmetry_ui::owns_segments, crate::tools::symmetry_ui::run_segments),
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
+        ParamFamily {
+            document: Some(super::manage_missing_fonts::document),
+            ..ParamFamily::new(super::manage_missing_fonts::owns, super::manage_missing_fonts::run)
+        },
         ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run),
@@ -596,6 +600,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     live_shape_prompt::answer,
     full_screen_notice::answer,
     video_transform_prompt::answer,
+    crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
     move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
@@ -607,6 +612,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
+    crate::panels::preset_browser::answer_append_default_gradients,
     crate::panels::preset_panels::new_tool_preset::answer,
     crate::panels::preset_panels::tool_preset_sets::answer,
     crate::prefs_ui::shortcuts::answer,
@@ -1066,6 +1072,7 @@ pub mod layer_style;
 pub(crate) mod lens_batch_ui;
 pub mod liquify_ui;
 pub mod live_shape_prompt;
+pub(crate) mod manage_missing_fonts;
 pub mod mask_trash_prompt;
 pub(crate) mod match_font_ui;
 pub mod merge_channels_ui;

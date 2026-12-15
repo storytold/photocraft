@@ -50,6 +50,48 @@ pub struct PresetUi {
     /// like `groupOrder`: a panel's entry that no longer parses is dropped, not the whole saved UI state.
     #[serde(deserialize_with = "lenient_browsers", skip_serializing_if = "BTreeMap::is_empty")]
     pub browsers: BTreeMap<String, craft::ui::patterns::presets::PresetState<super::preset_browser::PresetKey>>,
+    /// The view a gradient preset picker's gear menu chose, by picker key (#18646); a picker with no entry shows Small
+    /// Thumbnail. Read leniently like `browsers`.
+    #[serde(rename = "pickerViews", deserialize_with = "lenient_picker_views", skip_serializing_if = "BTreeMap::is_empty")]
+    pub picker_views: BTreeMap<String, PickerView>,
+}
+
+/// The five views of a gradient preset picker, chosen in its gear menu (#18646).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PickerView {
+    /// Names alone.
+    TextOnly,
+    /// A grid of small thumbnails, the view the picker opens in.
+    #[default]
+    SmallThumbnail,
+    /// A grid of thumbnails twice as large.
+    LargeThumbnail,
+    /// A small thumbnail beside each name.
+    SmallList,
+    /// A larger thumbnail beside each name, in taller rows.
+    LargeList,
+}
+
+impl PickerView {
+    /// The views in the gear menu's order.
+    pub(crate) const ALL: [Self; 5] = [Self::TextOnly, Self::SmallThumbnail, Self::LargeThumbnail, Self::SmallList, Self::LargeList];
+
+    /// The gear menu's label, in English.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::TextOnly => "Text Only",
+            Self::SmallThumbnail => "Small Thumbnail",
+            Self::LargeThumbnail => "Large Thumbnail",
+            Self::SmallList => "Small List",
+            Self::LargeList => "Large List",
+        }
+    }
+}
+
+fn lenient_picker_views<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, PickerView>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_object().into_iter().flatten().filter_map(|(picker, view)| Some((picker.clone(), serde_json::from_value(view.clone()).ok()?))).collect())
 }
 
 /// Read `groupOrder` keeping what makes sense: non-object values, non-list entries and non-string
