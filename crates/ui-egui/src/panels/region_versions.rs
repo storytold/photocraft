@@ -240,6 +240,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.session.active_job().is_some(),
                 // Its Transform fields only read while a transform box is open (#17887).
                 app.ui.transform.is_some(),
+                // A type layer's changed Free Transform box greys the Transform fields and shows its bounds (#20037).
+                crate::layer_props_ui::changed_type_box_key(app),
             ),
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
@@ -459,8 +461,8 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let ui = &app.ui;
     let documents: Vec<(u64, u64, bool)> = app.session.documents().iter().map(|st| (st.doc.id.0, st.revision, st.is_dirty())).collect();
-    let views: Vec<_> = ui.views.iter().chain(ui.window_views.values()).map(view_key).collect();
-    let windows = serialized(&(&ui.view, &ui.panels, &ui.windows, &ui.document_windows, &ui.split_at));
+    let views: Vec<_> = ui.views.iter().chain(ui.extra_views.iter().map(|(_, v)| v)).map(view_key).collect();
+    let windows = serialized(&(&ui.view, &ui.panels, &ui.windows, &ui.document_windows, &ui.split_at, &ui.extra_views));
     let tools = serialized(&(
         &ui.brush_tool,
         &ui.cam_transform,
@@ -584,7 +586,16 @@ mod tests {
         let sample = moved(&mut app, &|app| app.ui.tool_options.eyedropper.size = craft::color_ui::ui::SampleSize::Avg5);
         assert_eq!(sample, ["info", "optionsBar"], "the Sample Size the canvas menu picks");
         app.ui.tool = Tool::Type;
-        let edit = |caret| crate::state::TextEdit { layer: 1, document: None, caret, anchor: 0, session: String::new(), created: false, mask: false };
+        let edit = |caret| crate::state::TextEdit {
+            layer: 1,
+            document: None,
+            caret,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        };
         app.ui.text_edit = Some(edit(0));
         let caret = moved(&mut app, &|app| app.ui.text_edit = Some(edit(2)));
         assert_eq!(caret, ["properties", "character", "paragraph", "glyphs", "optionsBar"], "the caret moved in the type being edited");

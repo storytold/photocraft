@@ -35,8 +35,8 @@ pub use analysis::{CountGroup, Measurement, MeasurementScale, Note, Ruler};
 pub use blend_if::{BlendIf, BlendRange};
 pub use comps::{Artboard, ArtboardBackground, CompAppearance, CompLayerState, LayerComp};
 pub use effects::{
-    Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, Contour, Effect, FxCommon, FxPaint, GlobalLight, Glow, GlowSource, GlowTechnique, Gradient,
-    GradientStyle, Satin, Shadow, StrokeFx, StrokePosition,
+    Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, CANONICAL_KINDS, Contour, Effect, FxCommon, FxPaint, GlobalLight, Glow, GlowSource,
+    GlowTechnique, Gradient, GradientStyle, Satin, Shadow, StrokeFx, StrokePosition, sort_effects_canonical,
 };
 pub use frame::Frame;
 pub use mode::{ColorIndices, ColorTable, Duotone, DuotoneInk, StackMode};
@@ -295,7 +295,9 @@ impl LayerMask {
     }
 }
 
-/// Layer styles. Parsed PSD effect data is kept raw until the effects engine lands (M9).
+/// Layer styles. `items` is kept in Photoshop's canonical kind order ([`crate::CANONICAL_KINDS`])
+/// whatever order the effects were added in; parsed PSD effect data is additionally kept raw
+/// (`psd_raw`) for a byte-identical re-export.
 #[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct Effects {
     pub enabled: bool,
@@ -626,6 +628,8 @@ pub struct SmartObject {
     pub source: SmartSource,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
+    /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
+    pub svgz_as_vector: bool,
     pub transform: Affine,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
@@ -661,6 +665,7 @@ impl SmartObject {
             contents_id: SmartContentsId::fresh(),
             source,
             vector_preview: None,
+            svgz_as_vector: false,
             transform,
             smart_filters: Vec::new(),
             cache,

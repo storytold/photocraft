@@ -75,6 +75,23 @@ fn a_finished_run_says_so_with_the_destination_on_a_second_line() {
     assert_eq!(lines.get(1), Some(&dir.path().to_string_lossy().as_ref()), "{message}");
 }
 
+#[test]
+fn a_finished_run_only_notes_an_omitted_profile_when_it_was_requested() {
+    for include in [true, false] {
+        let (mut app, ctx) = app();
+        app.run("image.mode.cmyk", json!({})).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dialog = open(&mut app, &ctx);
+        set(&mut app, &ctx, dialog, "dir", json!(dir.path()));
+        set(&mut app, &ctx, dialog, "includeIcc", json!(include));
+        press_run(&mut app, &ctx, dialog);
+        assert!(!is_open(&app, dialog));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let message = alert_message(&app);
+        assert_eq!(message.lines().nth(2), include.then_some("The document's ICC profile could not be embedded in the PDF."), "{message}");
+    }
+}
+
 /// Off Windows a Destination ending in a backslash is part of each file name, so the dialog checks the folder the
 /// files go to, as the engine does, and runs.
 #[cfg(unix)]

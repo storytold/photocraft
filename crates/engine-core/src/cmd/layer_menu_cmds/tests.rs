@@ -468,6 +468,45 @@ fn create_layer_splits_effects_and_keeps_the_look() {
 }
 
 #[test]
+fn create_layer_stacks_the_generated_layers_in_paint_order() {
+    let mut s = session(8, "rgb");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint(&mut s, |x, y| if (10..30).contains(&x) && (8..22).contains(&y) { [0.2, 0.5, 0.9, 1.0] } else { [0.0; 4] });
+    // Added out of canonical order; storage normalises to [innerShadow, colorOverlay, outerGlow,
+    // dropShadow], but the generated stack must follow the compositor's paint stages instead.
+    s.execute("layer.layerStyle.dropShadow", json!({"blend": "normal", "distance": 4, "size": 2, "opacity": 60})).unwrap();
+    s.execute("layer.layerStyle.outerGlow", json!({"blend": "normal", "color": "#ffffff", "size": 4, "opacity": 80})).unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff8000", "opacity": 50, "add": true})).unwrap();
+    s.execute("layer.layerStyle.innerShadow", json!({"blend": "normal", "distance": 2, "size": 2, "opacity": 60})).unwrap();
+    let id = active(&s).id;
+    let before = photocraft_compose::flatten(doc(&s));
+    let n0 = doc(&s).layers.len();
+    let r = s.execute("layer.layerStyle.createLayer", json!({})).unwrap();
+    assert_eq!(r["layers"], json!(4));
+    let d = doc(&s);
+    assert_eq!(d.layers.len(), n0 + 4);
+    let i = d.layers.iter().position(|l| l.id == id).unwrap();
+    // Exterior effects below the source, drop shadow at the bottom and the glow above it, as
+    // paint_exterior paints shadows first and glows over them.
+    assert!(d.layers[i - 2].name.ends_with("Drop Shadow") && !d.layers[i - 2].clipped);
+    assert!(d.layers[i - 1].name.ends_with("Outer Glow") && !d.layers[i - 1].clipped);
+    // Interior effects above the source, clipped, colour overlay nearest the source and the inner
+    // shadow on top, as paint_interior paints overlays first and inner shadows last.
+    assert!(d.layers[i + 1].name.ends_with("Color Overlay") && d.layers[i + 1].clipped);
+    assert!(d.layers[i + 2].name.ends_with("Inner Shadow") && d.layers[i + 2].clipped);
+    let after = photocraft_compose::flatten(d);
+    // Straight alpha: compare premultiplied colour plus alpha, so a pixel's colour under zero
+    // alpha (invisible on any backdrop) does not count as a difference.
+    let worst = before
+        .px
+        .iter()
+        .zip(&after.px)
+        .map(|(a, b)| (0..3).map(|c| (a[c] * a[3] - b[c] * b[3]).abs()).fold(0.0, f32::max).max((a[3] - b[3]).abs()))
+        .fold(0.0, f32::max);
+    assert!(worst < 6.0 / 255.0, "composite changed by {}", worst * 255.0);
+}
+
+#[test]
 fn content_options_reports_the_editor() {
     let mut s = session(8, "rgb");
     assert!(!s.is_enabled("layer.layerContentOptions"));
@@ -871,15 +910,16 @@ fn a_dropped_effect_adds_an_instance_of_a_kind_that_allows_several() {
     let effects = |s: &Session, id| s.active().unwrap().doc.layer(id).unwrap().effects.items.clone();
     let (src, before) = (effects(&s, a), effects(&s, b));
 
-    // Alt-drag of A's Color Overlay row: B keeps its own overlay and gains A's (#16909).
-    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 0, "copy": true})).unwrap();
-    assert_eq!(effects(&s, b), [before.clone(), vec![src[0].clone()]].concat());
+    // Alt-drag of A's Color Overlay row (row 1 of the canonical list): B keeps its own overlay and
+    // gains A's (#16909).
+    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 1, "copy": true})).unwrap();
+    assert_eq!(effects(&s, b), [before[0].clone(), before[1].clone(), src[1].clone()]);
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(effects(&s, b), before);
 
-    // A kind a layer has one of (Satin) still replaces the target's.
-    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 1, "copy": true})).unwrap();
-    assert_eq!(effects(&s, b), [before[0].clone(), src[1].clone()]);
+    // A kind a layer has one of (Satin, row 0) still replaces the target's.
+    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 0, "copy": true})).unwrap();
+    assert_eq!(effects(&s, b), [src[0].clone(), before[1].clone()]);
 
     // A layer with the most strokes refuses another, and nothing changes.
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
@@ -891,7 +931,8 @@ fn a_dropped_effect_adds_an_instance_of_a_kind_that_allows_several() {
     s.execute("layer.layerStyle.stroke", json!({})).unwrap();
     let full = effects(&s, b);
     let steps = s.active().unwrap().history.past_len();
-    assert!(s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 2, "copy": true})).is_err());
+    // A's stroke is row 0 of the canonical list (stroke sits above satin and the overlay).
+    assert!(s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 0, "copy": true})).is_err());
     assert_eq!(effects(&s, b), full);
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
@@ -984,6 +1025,77 @@ fn decontamination_alpha_shares_solid_source_tiles() {
     let b = photocraft_geom::TileCoord::new(3, 2);
     assert!(std::sync::Arc::ptr_eq(alpha.tile(a).unwrap(), alpha.tile(b).unwrap()));
     assert_eq!(alpha.sample_channel(20, 20, 0), source.sample_channel(20, 20, 3));
+}
+
+/// #14968 review: a group export with many children must not scan every reach rectangle for every
+/// clear pixel. 1995 children reach over a 1024 × 1024 export, their boxes overlapping, touching the
+/// export edge, reaching past it and leaving gaps: every clear pixel inside a box keeps its colour,
+/// every clear pixel in a gap turns white. No time bound: a wall-clock limit fails on a slow
+/// runner, not on a wrong file (AGENTS.md rule 28).
+#[test]
+fn group_whitening_masks_the_reach_boxes_once() {
+    const W: usize = 1024;
+    const WASH: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+    let fmt = photocraft_color::PixelFormat::RGBA8;
+    let leaf = |name: String, r: Rect, q: [f32; 4]| {
+        let mut l = Layer::raster(&name, fmt);
+        l.surface_mut().unwrap().fill_rect(r, &q);
+        l
+    };
+    let mut kids = vec![
+        leaf("a".to_string(), Rect::new(2, 2, 10, 10), [1.0, 0.0, 0.0, 1.0]),
+        leaf("b".to_string(), Rect::new(6, 6, 14, 14), [0.0, 1.0, 0.0, 1.0]),
+        leaf("c".to_string(), Rect::new(0, 18, 8, 20), [0.0, 0.0, 1.0, 1.0]),
+        // Painted with clear ink: its pixels reach, but the composite there is transparent.
+        leaf("d".to_string(), Rect::new(20, 2, 26, 6), [0.2, 0.3, 0.4, 0.0]),
+    ];
+    for i in 0..1990i32 {
+        let (x, y) = ((i % 64) * 16, 64 + (i / 64) * 16);
+        kids.push(leaf(format!("f{i}"), Rect::new(x, y, x + 8, y + 4), [0.2, 0.3, 0.4, 0.0]));
+    }
+    // A nested board that reaches past the exported bounds: the reach is cut off at the edge.
+    let board = photocraft_doc::Group {
+        children: Vec::new(),
+        expanded: true,
+        artboard: Some(photocraft_doc::Artboard::new(Rect::new(1016, 1016, 1030, 1030))),
+        frame_stroke: None,
+    };
+    kids.push(Layer::new("board", LayerContent::Group(board)));
+    let group = Layer::new("g", LayerContent::Group(photocraft_doc::Group { children: kids, expanded: true, artboard: None, frame_stroke: None }));
+    let mut px = vec![[0.0f32; 4]; W * W];
+    let at = |x: i32, y: i32| (y as usize) * W + (x as usize);
+    for (x, y, q) in [
+        (3, 3, [1.0, 0.0, 0.0, 1.0]),       // opaque, inside a
+        (7, 7, [0.0, 0.0, 1.0, 0.0]),       // clear, inside a AND b
+        (13, 13, [0.5, 0.0, 0.5, 0.0]),     // clear, inside b only
+        (0, 18, [0.25, 0.75, 0.25, 0.0]),   // clear, inside c, against the left export edge
+        (25, 5, [0.2, 0.3, 0.4, 0.0]),      // clear, inside d
+        (7, 67, [0.6, 0.2, 0.1, 0.0]),      // clear, inside the first 8 × 4 box
+        (1023, 1023, [0.4, 0.6, 0.8, 0.0]), // clear, inside the board, against the far edge
+    ] {
+        px[at(x, y)] = q;
+    }
+    never_painted_to_white(&mut px, W, Rect::from_xywh(0, 0, W as u32, W as u32), Rect::from_xywh(0, 0, W as u32, W as u32), &group);
+    for (x, y, want) in [
+        (3, 3, [1.0, 0.0, 0.0, 1.0]),
+        (7, 7, [0.0, 0.0, 1.0, 0.0]),
+        (13, 13, [0.5, 0.0, 0.5, 0.0]),
+        (0, 18, [0.25, 0.75, 0.25, 0.0]),
+        (25, 5, [0.2, 0.3, 0.4, 0.0]),
+        (7, 67, [0.6, 0.2, 0.1, 0.0]),
+        (1023, 1023, [0.4, 0.6, 0.8, 0.0]),
+        (16, 16, WASH),     // gap between a, b and d
+        (26, 5, WASH),      // one pixel past d's right edge
+        (0, 21, WASH),      // two rows below c, still on the export edge
+        (8, 67, WASH),      // one pixel past the first box
+        (1015, 1015, WASH), // one pixel left of the board
+        (1023, 1015, WASH), // one row above the board, at the far edge
+        (511, 511, WASH),
+    ] {
+        assert_eq!(px[at(x, y)], want, "pixel {x},{y}");
+    }
+    // 1995 boxes: 1990 × 32 px, a ∪ b = 112, c = 16, d = 24, the board cut to 8 × 8 = 64.
+    assert_eq!(px.iter().filter(|q| **q == WASH).count(), W * W - (1990 * 32 + 112 + 16 + 24 + 64));
 }
 
 #[test]
