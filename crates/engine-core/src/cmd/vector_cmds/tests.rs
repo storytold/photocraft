@@ -89,20 +89,31 @@ fn gradient_stroke_round_trips_every_gradient_field() {
     let id = s.execute("shape.create", json!({"rect": [20, 20, 50, 30], "stroke": {"width": 6}})).unwrap()["layer"].as_u64().unwrap();
     let gradient = json!({"gradient": {
         "stops": [[0.0, [0.25, 0.5, 0.75, 1.0]], [1.0, [1.0, 0.125, 0.0, 0.5]]],
-        "angle": 30.0, "scale": 50.0, "style": "radial", "reverse": true,
+        "angle": 30.0, "scale": 50.0, "aspectRatio": 2.0, "style": "radial", "reverse": true,
         "opacityStops": [[1.0, 0.25], [0.0, 1.0]], "midpoints": [0.25], "offset": [0.125, -0.25], "dither": true, "align": false,
     }});
     let r = s.execute("shape.edit", json!({"layer": id, "stroke": {"color": gradient}})).unwrap();
-    let Some(Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ }) =
+    let Some(Fill::Gradient { aspect_ratio, stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ }) =
         shape(&s, id).stroke.map(|st| st.paint)
     else {
         panic!("a gradient stroke")
     };
     assert_eq!(stops, vec![(0.0, Color::rgba(0.25, 0.5, 0.75, 1.0)), (1.0, Color::rgba(1.0, 0.125, 0.0, 0.5))]);
     assert_eq!((angle, scale, style, reverse), (30.0, 0.5, GradientStyle::Radial, true));
+    assert_eq!(aspect_ratio, 2.0);
     assert_eq!(opacity_stops, vec![(0.0, 1.0), (1.0, 0.25)], "opacity stops are sorted");
     assert_eq!((midpoints, offset, dither, align), (vec![0.25], (0.125, -0.25), true, false));
     let g = &r["stroke"]["fill"]["gradient"];
+    assert_eq!(g["aspectRatio"], 2.0);
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    for ratio in [f64::from_bits(1.0f64.to_bits() - 1), f64::from_bits(20.0f64.to_bits() + 1)] {
+        assert!(
+            s.execute("shape.edit", json!({"layer":id,"stroke":{"color":{"gradient":{"stops":[[0,"#000000"],[1,"#ffffff"]],"aspectRatio":ratio}}}})).is_err()
+        );
+        assert_eq!(*s.active().unwrap().doc, *before);
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
     assert_eq!((g["style"].as_str(), g["midpoints"].clone(), g["align"].as_bool()), (Some("radial"), json!([0.25]), Some(false)));
     // A partial gradient keeps the defaults it always had.
     s.execute("shape.edit", json!({"layer": id, "stroke": {"color": {"gradient": {"stops": [[0, "#000000"], [1, "#ffffff"]]}}}})).unwrap();

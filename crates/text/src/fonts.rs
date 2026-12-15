@@ -657,20 +657,63 @@ impl FontDb {
     /// regular face can lack a feature that its italic or bold sibling has (or vice versa).
     pub(crate) fn selected_face_has_feature(&mut self, family: &str, weight: u16, italic: bool, feature: Tag) -> bool {
         let family = if family.is_empty() || !self.has_family(family) { DEFAULT_FAMILY } else { family };
-        let Some(info) = self.fcx.collection.family_by_name(family) else {
+        let Some((blob, index)) = self.matched_face(family, weight, italic) else {
             return false;
         };
-        let style = if italic { FontStyle::Italic } else { FontStyle::Normal };
-        let Some(font) = info.match_font(FontWidth::default(), style, FontWeight::new(weight.clamp(1, 1000) as f32), true) else {
-            return false;
-        };
-        let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else {
-            return false;
-        };
-        let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
+        let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), index) else {
             return false;
         };
         Self::has_gsub_feature(&font, feature)
+    }
+
+    /// The data and collection index of the face of `family` that CSS weight and slant select.
+    fn matched_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<(Blob<u8>, u32)> {
+        let info = self.fcx.collection.family_by_name(family)?;
+        let style = if italic { FontStyle::Italic } else { FontStyle::Normal };
+        let font = info.match_font(FontWidth::default(), style, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
+        let blob = font.load(Some(&mut self.fcx.source_cache))?;
+        Some((blob, font.index()))
+    }
+
+    /// The OpenType features the face of the character run at character `ci` of `layer` offers to that run: the
+    /// face's features for the run's script and language, falling back to the script's default language system, or
+    /// every feature the face lists for a run with no language (#18314). Past the end it reads the last run. The face
+    /// is the one layout draws the run with. `None` when the run's family is not available (a missing font) or its
+    /// face can't be read: what the face offers is unknown then.
+    pub fn opentype_features_at(&mut self, layer: &photocraft_doc::TextLayer, ci: usize) -> Option<crate::opentype_features::AvailableFeatures> {
+        let at = crate::byte_index(&layer.text, ci);
+        let mut start = 0usize;
+        let mut found = None;
+        for run in layer.char_runs() {
+            let end = start.saturating_add(run.len);
+            let inside = at < end;
+            found = Some((start, end, run.style));
+            if inside {
+                break;
+            }
+            start = end;
+        }
+        let (start, end, mut style) = found?;
+        if style.font_family.is_empty() {
+            style.font_family = DEFAULT_FAMILY.to_owned();
+        }
+        if !self.has_family(&style.font_family) {
+            return None;
+        }
+        self.select_named_face(&mut style);
+        let (blob, index) = self.matched_face(&style.font_family, style.weight, style.italic)?;
+        let font = skrifa::FontRef::from_index(blob.as_ref(), index).ok()?;
+        let text = layer.text.get(start..end).unwrap_or_default();
+        Some(crate::opentype_features::features_for(&font, text, style.language.as_deref()))
+    }
+
+    /// Whether the face a character style selects has the OpenType GSUB feature `tag` (four ASCII
+    /// characters, e.g. `"expt"`); `false` for any other tag.
+    pub fn style_has_feature(&mut self, style: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
+        let Ok(bytes) = <[u8; 4]>::try_from(tag.as_bytes()) else {
+            return false;
+        };
+        tag.is_ascii() && self.selected_face_has_feature(&style.font_family, style.weight, style.italic, Tag::new(&bytes))
     }
 
     fn has_gsub_feature(font: &skrifa::FontRef<'_>, feature: Tag) -> bool {

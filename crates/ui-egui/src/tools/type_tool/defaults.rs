@@ -124,7 +124,7 @@ pub(super) fn mask_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
     }
     let size = c.size_pt * shown_scale(app);
     // Only inherit a size `type.create` would itself accept, asked through the engine's own
-    // `check_size_tracking` so the range stays single-sourced (0.1-1296 pt today). `json!` turns
+    // `check_size_tracking` so the range stays single-sourced (0.01–1296 pt). `json!` turns
     // a non-finite product into `null`, which the check refuses; a FINITE shown size can leave
     // the range too: an 800 pt layer under a 2x transform shows 1600 pt, and a corrupt document
     // can carry a 0 pt run. A refused parameter fails the whole create, and the click would make

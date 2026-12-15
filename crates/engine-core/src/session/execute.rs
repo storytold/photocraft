@@ -222,6 +222,11 @@ impl Session {
         if let Some(r) = crate::distort_cmds::named_layer_enabled(spec.id, self, params) {
             return r;
         }
+        // Kana and Roman Italics listing their `layers` are judged on those layers, not on the
+        // selection the menu reads (#18312).
+        if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
+            return r;
+        }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
         // the named layer itself, so an enablement query (no temporary activation) sees the same
         // target as the call; the menu (no params) checks every selected layer (#18487).

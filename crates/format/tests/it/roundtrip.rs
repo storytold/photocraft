@@ -11,6 +11,24 @@ use photocraft_raster::Rgba8Image;
 
 const MODES: [ColorMode; 4] = [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab];
 
+#[test]
+fn elliptical_gradient_native_round_trip_and_omitted_legacy_ratio() {
+    use photocraft_doc::{Color, Fill, GradientStyle};
+    let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 0.5, GradientStyle::Radial, false);
+    let mut legacy = serde_json::to_value(&fill).unwrap();
+    legacy["Gradient"].as_object_mut().unwrap().remove("aspect_ratio");
+    assert_eq!(serde_json::from_value::<Fill>(legacy).unwrap(), fill, "older JSON defaults to circular geometry");
+    for ratio in [200.0 / 151.0, 20.0] {
+        if let Fill::Gradient { aspect_ratio, .. } = &mut fill {
+            *aspect_ratio = ratio;
+        }
+        let mut doc = Document::new("Elliptical fill", photocraft_geom::Size::new(800, 600), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("Gradient", LayerContent::Fill(fill.clone())));
+        let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+        assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+    }
+}
+
 /// Create inert historical conversion metadata with one native target and a separately stored original attachment.
 fn conversion_report() -> photocraft_doc::import_conversion::ImportConversion {
     use photocraft_doc::import_conversion::*;

@@ -349,7 +349,9 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     let contents: Vec<SmartContentsId> = ids.iter().map(|id| smart(doc, *id).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
     s.edit("Embed All Linked Smart Objects", |doc, _| {
         for (id, src) in ids.iter().zip(sources) {
-            smart_mut(doc, *id)?.source = src;
+            let sm = smart_mut(doc, *id)?;
+            sm.source = src;
+            sm.source_size = None;
             refresh_or_fail(doc, *id)?;
         }
         Ok(())
@@ -424,7 +426,7 @@ pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement,
 use placing::{convert, reset_transform, shift_layer, via_copy};
 pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, placed_box, placement};
 pub use rendering::WarningRenderSources;
-use rendering::refresh_or_fail;
+pub(crate) use rendering::refresh_modified;
 pub use rendering::render_with_warnings_using;
 #[cfg(test)]
 use rendering::{NativeDigests, blend_surfaces, place, render_in};
@@ -434,6 +436,7 @@ pub use rendering::{
     apply_smart_filters, object_bounds, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image,
     with_source_context,
 };
+use rendering::{refresh_link_or_fail, refresh_or_fail};
 pub(crate) use rendering::{render_with_warnings, source_box};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
@@ -526,7 +529,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |s| unmixed(s).and_then(|_| has_linked(s)),
             |s, p| {
                 let id = layer_param(s, p)?;
-                s.edit("Update Modified Smart Object", |doc, _| refresh_or_fail(doc, id))?;
+                s.edit("Update Modified Smart Object", |doc, _| refresh_link_or_fail(doc, id, true))?;
                 Ok(json!({"layer": id.0}))
             }
         ),
@@ -691,3 +694,5 @@ mod psd_embedded_kind_tests;
 mod reset_transform_enabled_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod update_modified_size_tests;

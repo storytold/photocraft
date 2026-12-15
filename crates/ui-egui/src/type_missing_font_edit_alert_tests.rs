@@ -1,0 +1,229 @@
+//! #21057: a Type tool click into type set in a font that is not installed asks first. Replace, an edit and a commit
+//! give one history step named "Edit Type Layer", as in the reference application; Manage opens the Manage Missing
+//! Fonts dialog, and Escape there changes nothing. Cancel (the default, for Enter and Escape) changes nothing, type in
+//! installed fonts edits without asking, and the engine commands never ask.
+
+use craft::ui::dialog::{DialogId, StackDialog, StandardPrompt};
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use egui::Modifiers;
+use photocraft_doc::{LayerContent, LayerId};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::testing::{ToolEvent, tool_event};
+use crate::dialogs::alerts;
+use crate::dialogs::manage_missing_fonts::{self as manage, ALL, KEEP, USE};
+use crate::tools::type_tool::missing_font_alert::MissingFontEdit;
+
+const MISSING: &str = "No Such Font Family";
+const OTHER_MISSING: &str = "Another Absent Family";
+/// A point on the glyphs of the first layer.
+const ON_FIRST: (f64, f64) = (50.0, 95.0);
+
+/// Two type layers set in fonts that are not installed (`MISSING` on the first, `OTHER_MISSING` on the second, which
+/// is the active one), the Type tool picked.
+fn app() -> (Box<PhotocraftApp>, LayerId, LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.sync_views();
+    let mut make = |text: &str, y: u32, font: &str| {
+        let id = app.run("type.create", json!({"text": text, "size": 24, "x": 40, "y": y})).unwrap()["layer"].as_u64().unwrap();
+        app.run("type.setStyle", json!({"layer": id, "font": font})).unwrap();
+        LayerId(id)
+    };
+    let first = make("Hello", 100, MISSING);
+    let second = make("World", 180, OTHER_MISSING);
+    app.ui.tool = crate::state::Tool::Type;
+    assert_eq!(crate::type_tool::hit_layer(&mut app, ON_FIRST.0, ON_FIRST.1), Some(first), "the click lands on the first layer");
+    (app, first, second)
+}
+
+/// A press and release of the primary button through the canvas's tool events.
+fn click(app: &mut PhotocraftApp, (x, y): (f64, f64)) {
+    tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(app, ToolEvent::Up { x, y }, Modifiers::NONE);
+}
+
+/// The family of the first character of layer `id`.
+fn family(app: &PhotocraftApp, id: LayerId) -> String {
+    let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("not a type layer") };
+    t.char_runs().first().map(|r| r.style.font_family.clone()).unwrap()
+}
+
+fn history(app: &PhotocraftApp) -> Vec<String> {
+    app.session.active().unwrap().history.entries()
+}
+
+/// The open missing-font question.
+fn question(app: &PhotocraftApp) -> Option<DialogId> {
+    alerts::prompt_tagged::<MissingFontEdit>(app)
+}
+
+/// Answers the open question with `choice` (`proceed` is Replace, `alternate` Manage) as automation would.
+fn answer(app: &mut PhotocraftApp, choice: &str) {
+    let ctx = app.ctx().clone();
+    let id = question(app).expect("the question is open");
+    app.framework.dialogs.set_json_field(&ctx, id, "choice", json!(choice)).unwrap();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+}
+
+/// The open Manage Missing Fonts dialog.
+fn manage_dialog(app: &PhotocraftApp) -> Option<DialogId> {
+    let dialogs = &app.framework.dialogs;
+    dialogs.stack().ids().find(|id| dialogs.get_by_id::<HostedParamDialog>(*id).and_then(StackDialog::key) == Some(manage::KEY))
+}
+
+/// The dialog row of `family`: rows come sorted by family name.
+fn row_of(family: &str) -> String {
+    let mut families = [MISSING, OTHER_MISSING];
+    families.sort();
+    manage::row_key(families.iter().position(|f| *f == family).unwrap())
+}
+
+#[test]
+fn the_question_defaults_to_cancel_and_holds_the_edit_back() {
+    let (mut app, first, _) = app();
+    let before = history(&app);
+    click(&mut app, ON_FIRST);
+    assert!(question(&app).is_some(), "a click into type with a missing font asks");
+    assert!(app.ui.text_edit.is_none(), "no edit starts while it is open");
+    let fields = app.framework.dialogs.get::<StandardPrompt>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["choice"], json!("cancel"), "Cancel is the default button");
+    assert_eq!(history(&app), before);
+    assert_eq!(family(&app, first), MISSING);
+}
+
+#[test]
+fn enter_and_escape_cancel_without_a_change() {
+    for escape in [false, true] {
+        let (mut app, first, second) = app();
+        let before = history(&app);
+        click(&mut app, ON_FIRST);
+        let ctx = app.ctx().clone();
+        let id = question(&app).unwrap();
+        if escape {
+            crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+        } else {
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        }
+        assert!(question(&app).is_none(), "the question closes");
+        assert!(app.ui.text_edit.is_none(), "no edit");
+        assert_eq!(history(&app), before, "no history step");
+        assert_eq!(family(&app, first), MISSING, "the font is kept");
+        assert_eq!(app.session.active().unwrap().active_layer, Some(second), "the selection stays where it was");
+    }
+}
+
+/// Done when: Replace, an edit and a commit give one history step named "Edit Type Layer".
+#[test]
+fn replace_an_edit_and_a_commit_give_one_edit_type_layer_step() {
+    let (mut app, first, second) = app();
+    let at = crate::type_tool::offset_at(&mut app, first, ON_FIRST.0, ON_FIRST.1);
+    let before = history(&app);
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "proceed");
+    let edit = app.ui.text_edit.clone().expect("Replace starts editing");
+    assert_eq!(edit.layer, first.0, "the clicked layer is edited");
+    assert_eq!((edit.caret, edit.anchor), (at, at), "a bare caret where the click landed");
+    assert_eq!(app.session.active().unwrap().active_layer, Some(first), "the clicked layer is selected");
+    assert_ne!(family(&app, first), MISSING, "this layer's missing font is replaced");
+    assert_eq!(family(&app, second), OTHER_MISSING, "another layer keeps its missing font");
+    // Typing, as the editor sends it, then the commit.
+    app.run("type.edit", json!({"layer": first.0, "replace": {"start": 0, "end": 0, "text": "!"}, "coalesce": edit.session})).unwrap();
+    crate::type_tool::commit(&mut app);
+    let after = history(&app);
+    assert_eq!(after.len(), before.len() + 1, "one history step, in {after:?}");
+    assert_eq!(after.last().map(String::as_str), Some("Edit Type Layer"));
+    // One undo takes the replacement back with the typing.
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(family(&app, first), MISSING);
+}
+
+/// Done when: Manage opens the Manage Missing Fonts dialog, and pressing Escape there changes nothing.
+#[test]
+fn manage_opens_manage_missing_fonts_and_escape_there_changes_nothing() {
+    let (mut app, first, second) = app();
+    let before = history(&app);
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    assert!(app.ui.text_edit.is_none(), "Manage starts no edit");
+    let id = manage_dialog(&app).expect("Manage opens the dialog");
+    crate::dialogs::testing::show(&mut app);
+    let fields = crate::new_layer_ui::testing::fields(&app, id);
+    for family in [MISSING, OTHER_MISSING] {
+        assert_eq!(fields.text(&row_of(family)), Some(KEEP), "{family}: every missing family of the document has a row at Don't Replace");
+    }
+    assert_eq!(fields.bool(ALL), Some(false), "the check box opens unticked");
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    assert!(manage_dialog(&app).is_none(), "Escape closes the dialog");
+    assert_eq!(history(&app), before, "no history step");
+    assert_eq!((family(&app, first), family(&app, second)), (MISSING.to_owned(), OTHER_MISSING.to_owned()), "no font changed");
+}
+
+#[test]
+fn manage_ok_replaces_only_the_chosen_family_in_one_step() {
+    let (mut app, first, second) = app();
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    let id = manage_dialog(&app).unwrap();
+    let before = history(&app);
+    let default = photocraft_text::fonts::DEFAULT_FAMILY;
+    crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}{default}"))).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(history(&app).len(), before.len() + 1, "one history step");
+    assert_eq!(family(&app, first), default, "the chosen family is replaced");
+    assert_eq!(family(&app, second), OTHER_MISSING, "a family left at Don't Replace is kept");
+}
+
+#[test]
+fn manage_ok_with_nothing_chosen_changes_nothing_and_the_box_replaces_everything() {
+    let (mut app, first, second) = app();
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    let id = manage_dialog(&app).unwrap();
+    let before = history(&app);
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(history(&app), before, "every row at Don't Replace: no history step");
+    assert_eq!(family(&app, first), MISSING);
+
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    let id = manage_dialog(&app).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    assert_eq!(crate::new_layer_ui::testing::fields(&app, id).bool(ALL), Some(false), "the box is unticked again on the next open");
+    crate::new_layer_ui::testing::set(&mut app, id, ALL, json!(true)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(history(&app).len(), before.len() + 1, "one history step");
+    let default = photocraft_text::fonts::DEFAULT_FAMILY;
+    assert_eq!((family(&app, first), family(&app, second)), (default.to_owned(), default.to_owned()), "every missing font is replaced");
+}
+
+#[test]
+fn installed_fonts_edit_without_asking() {
+    let (mut app, first, _) = app();
+    app.run("type.setStyle", json!({"layer": first.0, "font": photocraft_text::fonts::DEFAULT_FAMILY})).unwrap();
+    click(&mut app, ON_FIRST);
+    assert!(question(&app).is_none());
+    assert_eq!(app.ui.text_edit.as_ref().map(|e| e.layer), Some(first.0));
+}
+
+#[test]
+fn engine_commands_never_ask() {
+    let (mut app, first, _) = app();
+    app.run("type.edit", json!({"layer": first.0, "text": "Changed"})).unwrap();
+    assert!(question(&app).is_none());
+    assert!(manage_dialog(&app).is_none());
+}
+
+#[test]
+fn replace_on_a_layer_locked_meanwhile_starts_no_edit() {
+    let (mut app, first, _) = app();
+    click(&mut app, ON_FIRST);
+    let _ = app.session.select_layer(first);
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let before = history(&app);
+    answer(&mut app, "proceed");
+    assert!(app.ui.text_edit.is_none(), "no edit of a locked layer");
+    assert_eq!(history(&app), before);
+    assert_eq!(family(&app, first), MISSING);
+}
