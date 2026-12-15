@@ -161,6 +161,8 @@ mod export_submenu_separator_tests;
 
 #[cfg(test)]
 mod smart_objects_separator_tests;
+
+#[cfg(test)]
 mod view_show_extras_dash_tests;
 
 #[cfg(test)]

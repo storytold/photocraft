@@ -289,10 +289,9 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let on = *show_slot(&mut s, k)?;
         // Greyed, these show no check; the flag is kept for when they have something to show again.
         let unmarked = matches!(k, "selectionEdges" | "count" | "notes") && app.session.active().is_some() && !show_enabled(app, k);
-        // The Show item's state (#18536): on, or off with Extras on, keep their check item; an off
-        // item shows nothing while Extras is off. An on item that Extras hides draws the dash
-        // (`show_dashed`).
-        return if on && !unmarked { Some(true) } else { o.extras.then_some(false) };
+        // An off item stays a clear check item with Extras on or off (nothing drawn, still read as
+        // "not checked"); an on item that Extras hides draws the dash, `show_dashed` (#18536).
+        return Some(on && !unmarked);
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         let mut s = o.snap_to;

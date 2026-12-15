@@ -63,11 +63,10 @@ fn show_item_mark_is_a_dash_when_on_but_hidden_by_extras() {
     // Extras off, item off: nothing, and not mixed.
     let mut app = app_with(false, false);
     let ctx = app.ctx().clone();
-    assert_ne!(kind(&app), Some(ItemKind::Mixed), "extras off, item off: no dash");
-    assert_ne!(kind(&app), Some(ItemKind::Check(true)), "extras off, item off: no check");
+    assert_eq!(kind(&app), Some(ItemKind::Check(false)), "extras off, item off: a clear check item, no dash");
     let off = listed(&mut app, &ctx);
     assert!(off.get("mixed").is_none(), "extras off, item off: not listed as a dash");
-    assert_ne!(off["checked"], json!(true), "extras off, item off: not listed as checked");
+    assert_eq!(off["checked"], json!(false), "extras off, item off: listed as unchecked");
 }
 
 /// The toggled state the open View › Show submenu gives Layer Edges' menu item.
