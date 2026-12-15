@@ -172,9 +172,6 @@ fn has_linked(s: &Session) -> std::result::Result<(), String> {
 fn is_smart(l: &Layer) -> bool {
     matches!(l.content, LayerContent::Smart(_))
 }
-fn is_linked(l: &Layer) -> bool {
-    matches!(&l.content, LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Linked { .. }))
-}
 /// The selected layers, bottom to top, for the Smart Objects items that follow the whole layer
 /// selection (#18459). `None` when a selected group holds a smart object at any depth: that
 /// selection was not measured, so the active layer alone decides there, as before.
@@ -242,7 +239,7 @@ fn only_smart_selected(s: &Session) -> std::result::Result<(), String> {
 /// active-layer check `alone`.
 fn top_selected_is(
     s: &Session,
-    fits: fn(&Layer) -> bool,
+    fits: impl Fn(&Layer) -> bool,
     what: &str,
     alone: fn(&Session) -> std::result::Result<(), String>,
 ) -> std::result::Result<(), String> {
@@ -258,8 +255,10 @@ fn top_selected_is(
 fn top_selected_smart(s: &Session) -> std::result::Result<(), String> {
     top_selected_is(s, is_smart, "a smart object", has_smart)
 }
+/// A PSD placed layer whose file is embedded in the PSD counts as embedded, as `has_linked` says.
 fn top_selected_linked(s: &Session) -> std::result::Result<(), String> {
-    top_selected_is(s, is_linked, "a linked smart object", has_linked)
+    let meta = &s.active().ok_or("no document open")?.doc.metadata;
+    top_selected_is(s, |l| is_linked_outside(meta, l), "a linked smart object", has_linked)
 }
 /// The layer New Smart Object via Copy copies.
 fn via_copy_target(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
@@ -293,18 +292,25 @@ fn selected_linked(s: &Session, p: &Value) -> Option<Vec<LayerId>> {
     if p.get("layer").is_some_and(|v| !v.is_null()) {
         return None;
     }
+    let meta = &s.active()?.doc.metadata;
     let layers = selected_layers(s).ok()??;
-    let ids: Vec<LayerId> = layers.iter().rev().filter(|l| is_linked(l)).map(|l| l.id).collect();
+    let ids: Vec<LayerId> = layers.iter().rev().filter(|l| is_linked_outside(meta, l)).map(|l| l.id).collect();
     (layers.len() > 1 && !ids.is_empty()).then_some(ids)
+}
+/// Embed Linked's one layer when `layer` is not given (see `selected_target`): a smart object
+/// linked to a file outside the document.
+fn selected_linked_target(s: &Session, p: &Value) -> Value {
+    let Some(d) = s.active() else { return p.clone() };
+    selected_target(s, p, |l| is_linked_outside(&d.doc.metadata, l))
 }
 /// The layer a command that is enabled by the selection runs on when `layer` is not given: the
 /// active layer when it is one (`fits`), else the top-most selected layer that is.
-fn selected_target(s: &Session, p: &Value, fits: fn(&Layer) -> bool) -> Value {
+fn selected_target(s: &Session, p: &Value, fits: impl Fn(&Layer) -> bool) -> Value {
     if p.get("layer").is_some_and(|v| !v.is_null()) {
         return p.clone();
     }
     let Some(d) = s.active() else { return p.clone() };
-    if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(fits) {
+    if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(&fits) {
         return p.clone();
     }
     let Ok(Some(layers)) = selected_layers(s) else { return p.clone() };
@@ -554,7 +560,7 @@ pub fn specs() -> Vec<CommandSpec> {
             top_selected_linked,
             |s, p| match selected_linked(s, p) {
                 Some(ids) => convert_to_embedded_layers(s, &ids),
-                None => convert_to_embedded(s, &selected_target(s, p, is_linked)),
+                None => convert_to_embedded(s, &selected_linked_target(s, p)),
             }
         ),
         spec!(
