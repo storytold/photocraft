@@ -1,6 +1,6 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
-use super::rendering::{refresh, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
+use super::rendering::{preview_frame_box, refresh, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
     Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
@@ -260,7 +260,9 @@ pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, new: [f64; 4]) -> bo
 /// placement stays exactly as it was.
 pub(super) fn psd_units_fit(doc: &Document, sm: &SmartObject) -> Option<(Affine, [f64; 4])> {
     let stored = placed_frame(sm)?;
-    let pixels = source_box(doc, sm)?;
+    // A native vector's preview frame is the exact (possibly fractional) size PhotoCraft stores;
+    // its rounded display canvas must not stand in for it.
+    let pixels = preview_frame_box(doc, sm).or_else(|| source_box(doc, sm))?;
     let m = fit_map(stored, pixels)?;
     (!already_fitted(&m) && m.inverse().is_some()).then_some((m, pixels))
 }
