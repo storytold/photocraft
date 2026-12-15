@@ -185,10 +185,9 @@ fn classic_history_gradient(mode: &str, record: bool) -> Session {
 
 #[test]
 fn explicit_classic_zero_record_does_not_add_a_history_property_change() {
-    for (params, label) in [
-        (json!({"stops":[[0,"#336699"],[1,"#ffffff"]]}), "Change color stop color"),
-        (json!({"transparency":[[0,35],[1,100]]}), "Change opacity stop opacity"),
-    ] {
+    for (params, label) in
+        [(json!({"stops":[[0,"#336699"],[1,"#ffffff"]]}), "Change color stop color"), (json!({"transparency":[[0,35],[1,100]]}), "Change opacity stop opacity")]
+    {
         let mut s = classic_history_gradient("rgb", true);
         roundtrip(&mut s, SET, params, label);
         let id = s.active().unwrap().active_layer.unwrap();

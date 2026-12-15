@@ -491,22 +491,14 @@ fn edit_history_label(before: &Fill, after: &Fill, style_only: Option<&Fill>) ->
         return EDIT_HISTORY;
     };
     if old_style != new_style {
-        return if style_only.is_some_and(|expected| equivalent_history_view(history_view(expected), after)) {
-            "Change gradient style"
-        } else {
-            EDIT_HISTORY
-        };
+        return if style_only.is_some_and(|expected| equivalent_history_view(history_view(expected), after)) { "Change gradient style" } else { EDIT_HISTORY };
     }
     if old_reverse != new_reverse {
         let enabled = *new_reverse;
         if let Fill::Gradient { reverse, .. } = &mut before {
             *reverse = enabled;
         }
-        return if equivalent_history_view(before, after) {
-            if enabled { "Gradient reverse on" } else { "Gradient reverse off" }
-        } else {
-            EDIT_HISTORY
-        };
+        return if equivalent_history_view(before, after) { if enabled { "Gradient reverse on" } else { "Gradient reverse off" } } else { EDIT_HISTORY };
     }
     stop_history_label(before, after)
 }

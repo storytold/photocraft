@@ -60,9 +60,7 @@ fn restored_step(h: &mut UiHarness, before: Arc<Document>, past: usize, label: &
 #[test]
 fn options_bar_radial_and_both_reverse_clicks_name_and_restore_the_edit() {
     let mut h = bar();
-    for (control, label) in
-        [("Radial", "Change gradient style"), ("Reverse", "Gradient reverse on"), ("Reverse", "Gradient reverse off")]
-    {
+    for (control, label) in [("Radial", "Change gradient style"), ("Reverse", "Gradient reverse on"), ("Reverse", "Gradient reverse off")] {
         let before = doc(&h);
         let past = steps(&h);
         click(&mut h, control);
@@ -74,9 +72,7 @@ fn options_bar_radial_and_both_reverse_clicks_name_and_restore_the_edit() {
 fn properties_radial_and_both_reverse_clicks_name_and_restore_the_edit() {
     // This existing fixture renders the very same Properties rows used by the selected layer.
     let mut h = super::editor_tests::editor(true);
-    for (control, label) in
-        [("Radial", "Change gradient style"), ("Reverse", "Gradient reverse on"), ("Reverse", "Gradient reverse off")]
-    {
+    for (control, label) in [("Radial", "Change gradient style"), ("Reverse", "Gradient reverse on"), ("Reverse", "Gradient reverse off")] {
         let before = doc(&h);
         let past = steps(&h);
         click(&mut h, control);
