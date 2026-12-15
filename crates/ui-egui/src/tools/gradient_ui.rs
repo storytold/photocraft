@@ -119,21 +119,27 @@ pub(crate) fn show_picker(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     }
 }
 
-/// Whether a right-click on the canvas with the Gradient tool opens the gradient preset picker (#12013): over a shown
-/// pixel layer with no lock of its own (the Background's built-in locks aside), in an 8-bit RGB document, in both
-/// Gradient and Classic gradient mode. A gradient fill layer opens nothing (the tool edits it live). Hidden, locked,
-/// type, smart object and group layers, and other colour modes and bit depths, were not measured and keep opening
+/// Whether a right-click on the canvas (or the pasteboard around it) with the Gradient tool opens the gradient preset
+/// picker, in both Gradient and Classic gradient mode, in an 8-bit RGB document: whatever the active layer is (pixel
+/// layer, Background, group, hidden or locked layer, type, smart object, fill layer, #17508), except a live gradient
+/// fill layer, which the tool edits instead and which opens nothing. Not measured, so they keep #12013's rule (only
+/// a shown pixel layer with no lock of its own, the Background's built-in locks aside): a layer or vector mask, the
+/// Quick Mask or an alpha channel as the target, and a layer on an artboard. Other colour modes and bit depths open
 /// nothing.
 pub(crate) fn right_click_picks_preset(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let doc = &st.doc;
+    if doc.mode != photocraft_color::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
+        return false;
+    }
     let Some(l) = st.active_layer.and_then(|id| doc.layer(id)) else { return false };
     let Some(path) = doc.path_of(l.id) else { return false };
-    matches!(l.content, LayerContent::Raster(_))
-        && doc.shown_at(&path)
-        && (doc.is_background(l.id) || !doc.locks_at(&path).any())
-        && doc.mode == photocraft_color::ColorMode::Rgb
-        && doc.depth == photocraft_color::SampleType::U8
+    let measured =
+        crate::canvas::paint_target(app).as_str() == Some("pixels") && !app.vector_mask_targeted() && doc.artboard_of(l.id).is_none();
+    if measured {
+        return !fill_layer_active(app);
+    }
+    matches!(l.content, LayerContent::Raster(_)) && doc.shown_at(&path) && (doc.is_background(l.id) || !doc.locks_at(&path).any())
 }
 
 /// The active layer when it is a gradient fill layer: (layer, its frame, the canvas).
