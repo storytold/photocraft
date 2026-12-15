@@ -408,12 +408,19 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             .session
             .active()
             .is_some_and(|st| text_layer(&st.doc, layer).is_some_and(|text| photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text)));
-    if projects_glyphs
-        && let Err(error) = app.run(
-            "type.createSelection",
-            json!({"layer": pending.layer, "removeLayer": true, "operation": "new", "coalesce": pending.session.as_str(), "fillGlyphs": true}),
-        )
+    let projection = projects_glyphs.then(|| {
+        json!({"layer": pending.layer, "removeLayer": true, "operation": "new", "coalesce": pending.session.as_str(), "fillGlyphs": true})
+    });
+    let projected = projection.map(|params| app.run("type.createSelection", params));
+    // The engine paints only a single shown, unlocked image layer (#17918); otherwise the commit
+    // is the selection alone, which the status line says instead of passing it off as painted.
+    if let Some(Ok(result)) = &projected
+        && result.get("filled") == Some(&json!(false))
     {
+        app.ui.status = tl!("The text was selected but not painted: the image layer is hidden or locked, or there is more than one.").into();
+        app.ui.status_error = false;
+    }
+    if let Some(Err(error)) = projected {
         app.ui.status = error;
         app.ui.status_error = true;
         // Only a commit the user makes in place keeps the editor for an explicit retry. After a
@@ -874,6 +881,7 @@ mod indexed_commit_tests {
             assert!(app.ui.text_edit.is_none(), "{mode}: the edit finished");
             assert!(app.session.active().unwrap().doc.layers == before.layers, "{mode}: no extra layer or pixel edit");
             assert!(selection(&app).is_some_and(|bounds| !bounds.is_empty()), "{mode}: the glyphs are selected");
+            assert!(app.ui.status.contains("not painted") && !app.ui.status_error, "{mode}: the status line says the glyphs were not painted");
             assert_eq!(states(&app), history + 1, "{mode}: one history step");
         }
     }
@@ -913,7 +921,7 @@ mod indexed_commit_tests {
 
     /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     /// Type tool still clicks, types and shows its text on a working layer there; the commit then
-    /// does what it did before (a selection in Indexed Color and Bitmap) or, in Multichannel, makes
+    /// paints and selects the glyphs in Indexed Color and Bitmap (#17918) or, in Multichannel, makes
     /// the selection and prints the glyphs into the active inks (#17919).
     #[test]
     fn the_type_tool_still_types_where_new_type_layer_is_refused() {

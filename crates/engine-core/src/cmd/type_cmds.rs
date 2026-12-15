@@ -1128,7 +1128,8 @@ pub const NEW_TYPE_LAYER_LABEL: &str = "New Type Layer";
 
 /// Whether committing Type-tool text `t` in colour mode `mode` leaves no type layer, but a
 /// selection in the shape of its glyphs, as Photoshop does in its Indexed Color and Bitmap
-/// documents (#12041).
+/// documents (#12041), with the glyphs also painted into the image layer (#17918: the tool runs
+/// `type.createSelection` with `fillGlyphs`).
 ///
 /// Both halves of the answer come from the issue:
 /// - the modes: Indexed Color and Bitmap are the two documents that keep no type layer;
