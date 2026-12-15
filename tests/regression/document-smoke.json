@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "app": "photocraft",
+  "targets": {
+    "macos-arm64": {"host_os": "macos", "host_arch": "arm64"}
+  },
+  "interactions": {
+    "file.open": {"desktop-control": ["macos-arm64"]},
+    "edit.free-transform": {"desktop-control": ["macos-arm64"]},
+    "file.save": {"desktop-control": ["macos-arm64"]}
+  },
+  "fixtures": {
+    "transform-marker": {
+      "path": "tests/regression/fixtures/transform-marker.json",
+      "sha256": "37a3b4945b2d226bd5ae4a6e761cdea325ea63658006a2dd86817b9f255d5a5f"
+    }
+  },
+  "scenarios": {
+    "document-save-smoke": {
+      "profiles": ["quick"],
+      "targets": ["macos-arm64"],
+      "covers": [
+        {"interaction": "file.open", "entry_point": "desktop-control"},
+        {"interaction": "edit.free-transform", "entry_point": "desktop-control"},
+        {"interaction": "file.save", "entry_point": "desktop-control"}
+      ],
+      "fixtures": ["transform-marker"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": [
+        "packaged-image-opens",
+        "free-transform-moves-marker",
+        "saved-transform-survives-reopen"
+      ],
+      "adapter_files": ["document_smoke.py"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "{python}", "-B", "tests/regression/document_smoke.py", "{work}"
+      ],
+      "timeout_seconds": 100
+    }
+  }
+}
