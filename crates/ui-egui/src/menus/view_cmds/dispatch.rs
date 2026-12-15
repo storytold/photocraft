@@ -129,6 +129,8 @@ fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
         "mesh" => pin_warp(),
         "editPins" => blur_with_pins(app).is_some(),
         "all" => !all_on(app),
+        // None is greyed when every Show item is already off (#18527).
+        "none" => !show_all_off(app),
         "showExtrasOptions" => !session(),
         _ => true,
     }
@@ -241,8 +243,6 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
             let s = app.ui.view.snap_to;
             s.guides || s.grid || s.layers || s.slices || s.document_bounds
         }
-        // None is greyed when every Show item is already off (#18527).
-        "view.show.none" => !show_all_off(app),
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
             // Every docked tab and every floating window's tab is a document window, a second window of a
@@ -651,8 +651,11 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         }
         if k == "none" {
             // Every Show item off; rulers stay. Extras master switch is not measured (#18527).
-            let active = app.session.active().map(|d| d.doc.id);
-            app.ui.view.tile_bounds_hidden.retain(|d| Some(*d) != active);
+            if let Some(doc) = app.session.active().map(|d| d.doc.id) {
+                if !app.ui.view.tile_bounds_hidden.contains(&doc) {
+                    app.ui.view.tile_bounds_hidden.push(doc);
+                }
+            }
             app.ui.view.show = Show {
                 layer_edges: false,
                 selection_edges: false,
