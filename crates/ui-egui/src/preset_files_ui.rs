@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn import_brushes_imports_a_small_native_abr_through_its_selected_path() {
         use craft::host::{PickKind, Picked, ScriptedFiles};
-        use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+        use craft_psd::abr::{AbrSample, LegacyBrush, LegacyTip, write_v12};
 
         let dir = tempfile::tempdir().unwrap();
         let small = dir.path().join("Small.abr");
@@ -287,7 +287,7 @@ mod tests {
             name: "Tip".into(),
             spacing: 25,
             anti_alias: true,
-            tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 },
+            tip: LegacyTip::Sampled(AbrSample { id: String::new(), width: 2, height: 2, depth: 8, data: vec![0, 64, 128, 255] }),
         };
         std::fs::write(&small, write_v12(2, &[brush], true).unwrap()).unwrap();
         let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![small.clone()])]));
@@ -295,7 +295,11 @@ mod tests {
         import_brushes(&mut app).unwrap();
         assert_eq!(files.requests().last().map(|request| request.kind), Some(PickKind::Open));
         app.poll_file_dialog();
-        assert!(app.session.tools.presets.iter().any(|preset| preset.group == "Small" && preset.name == "Tip"));
+        let preset = app.session.tools.presets.iter().find(|preset| preset.group == "Small" && preset.name == "Tip").expect("sampled ABR preset");
+        let tip = preset.brush.tip.bitmap().expect("imported sampled tip");
+        assert_eq!((tip.width, tip.height), (2, 2));
+        assert_eq!(tip.data.len(), 4);
+        assert!(tip.data.contains(&0) && tip.data.contains(&65535), "the imported samples reach the stored tip");
     }
 
     /// The same prompt guards a gradient group: `Fire.grd` again asks, Cancel imports nothing,
