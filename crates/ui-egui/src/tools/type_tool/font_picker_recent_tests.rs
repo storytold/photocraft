@@ -37,7 +37,7 @@ fn open(h: &mut H) {
 /// The rows of the open popup, top to bottom: family rows, and the style rows a search lists.
 fn rows(h: &H) -> Vec<String> {
     let nodes = h.query_all_by_role(Role::TreeItem).chain(h.query_all_by_role(Role::ListBoxOption));
-    let mut rows: Vec<(f32, String)> = nodes.filter_map(|n| n.label().map(|l| (n.rect().top(), l.to_string()))).collect();
+    let mut rows: Vec<(f32, String)> = nodes.filter_map(|n| n.accesskit_node().label().map(|l| (n.rect().top(), l.to_string()))).collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     rows.into_iter().map(|(_, l)| l).collect()
 }
@@ -57,7 +57,7 @@ fn pick(h: &mut H, family: &str, how: &str) {
             h.key_press(egui::Key::Enter);
         }
         _ => {
-            let row = h.query_all_by_role(Role::TreeItem).find(|n| n.label().as_deref() == Some(family)).expect("the family row");
+            let row = h.query_all_by_role(Role::TreeItem).find(|n| n.accesskit_node().label().as_deref() == Some(family)).expect("the family row");
             if how == "right" { row.click_secondary() } else { row.click() }
         }
     }
