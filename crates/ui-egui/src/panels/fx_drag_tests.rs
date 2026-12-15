@@ -34,14 +34,15 @@ fn effects(h: &Harness<'_, Box<PhotocraftApp>>, id: LayerId) -> Vec<&'static str
 #[test]
 fn alt_dragging_an_effect_row_onto_a_layer_copies_it() {
     let (mut h, a, b) = harness();
-    assert_eq!(effects(&h, a), ["Drop Shadow", "Color Overlay"]);
+    // Stored in Photoshop's canonical list order whatever the add order: the overlay above the shadow.
+    assert_eq!(effects(&h, a), ["Color Overlay", "Drop Shadow"]);
     let steps = h.state().session.active().unwrap().history.past_len();
 
     // ⌥-drag one effect row onto `b`: just that effect is copied.
     let from = row(&h, "Color Overlay").center();
     let to = row(&h, "b").center();
     drag(&mut h, from, to, Modifiers::ALT);
-    assert_eq!(effects(&h, a), ["Drop Shadow", "Color Overlay"]);
+    assert_eq!(effects(&h, a), ["Color Overlay", "Drop Shadow"]);
     assert_eq!(effects(&h, b), ["Color Overlay"]);
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1, "one history step");
 }

@@ -348,6 +348,34 @@ fn transform_presets_are_exact() {
     assert_eq!(pixel(&s, 10, 10), vec![0.0, 1.0, 0.0, 1.0]);
 }
 
+#[test]
+fn flip_vertical_rejects_unknown_layer_selector_without_flipping_pixels() {
+    let mut s = session(8);
+    let named = active(&s).name.clone();
+    let explicit = active(&s).id.0;
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    paint_square(&mut s, Rect::new(10, 10, 20, 14), [1.0, 0.0, 0.0, 1.0]);
+    paint_square(&mut s, Rect::new(10, 10, 11, 11), green);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let other = active(&s).id.0;
+    paint_square(&mut s, Rect::new(10, 10, 20, 14), blue);
+    paint_square(&mut s, Rect::new(10, 10, 11, 11), green);
+    let past = s.active().unwrap().history.past_len();
+    let err = s.execute("edit.transform.flipVertical", json!({"layre": explicit})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `layre`"), "{err}");
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    assert_eq!(pixel(&s, 10, 10), green);
+    assert_eq!(pixel(&s, 10, 13), blue);
+
+    s.execute("edit.transform.flipVertical", json!({"layer": {"name": named}})).unwrap();
+    assert_eq!(layer_of(&s, explicit).surface().unwrap().pixel(10, 13), green);
+    assert_eq!(layer_of(&s, other).surface().unwrap().pixel(10, 13), blue);
+
+    s.execute("edit.transform.flipVertical", json!({"layer": explicit})).unwrap();
+    assert_eq!(layer_of(&s, explicit).surface().unwrap().pixel(10, 10), green);
+}
+
 /// #6928: with a selection, the presets flip and turn about the selection's own bounds, as
 /// in Photoshop: Select All mirrors across the canvas, a marquee across its own centre.
 /// Without a selection they keep turning about the content (above).
@@ -1121,4 +1149,29 @@ fn rasterize_with_nothing_to_convert_changes_nothing() {
     assert_eq!(s.active().unwrap().revision, revision);
     assert_eq!(s.active().unwrap().history.past_len(), steps);
     assert!(!s.active().unwrap().is_dirty());
+}
+
+/// A pasted style sits in Photoshop's canonical list order whatever order the clipboard held
+/// (drop shadow last), as every other effects edit stores it.
+#[test]
+fn pasted_layer_style_lands_in_canonical_order() {
+    let mut s = session(8);
+    // Added shadow-first, overlay-last: the reverse of the canonical list.
+    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff8000"})).unwrap();
+    s.execute("layer.layerStyle.copyLayerStyle", json!({})).unwrap();
+    // Copy takes the source layer's list, which `set_effect` already stored in canonical order.
+    // A client can write the public style clipboard directly, so reverse it: the paste's own
+    // sort is then what puts the order right, and this test fails if that sort goes away.
+    let clip = s.style_clipboard.as_mut().expect("copied");
+    clip.effects.items.reverse();
+    assert_eq!(
+        clip.effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(),
+        ["Drop Shadow", "Color Overlay"],
+        "the clipboard holds the noncanonical order the paste has to sort"
+    );
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let target = active(&s).id;
+    s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": target.0})).unwrap();
+    assert_eq!(layer_of(&s, target.0).effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
 }

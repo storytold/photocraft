@@ -1241,6 +1241,25 @@ fn the_automatic_clean_empties_the_reservoir() {
     assert_eq!((s.tools.mixer.reservoir, s.tools.mixer.amount, s.tools.mixer.pickup), (Some([0.0, 0.0, 1.0, 1.0]), 1.0, None));
 }
 
+/// #15327: with both automatic options on, a stroke after Clean Brush loaded the foreground again.
+#[test]
+fn clean_brush_stays_clean_after_a_stroke_with_the_automatic_load_and_clean_on() {
+    let mut s = mixer_over_red();
+    s.execute("tools.setBrush", json!({"brush": {"mixer": {"loadAfterStroke": true, "cleanAfterStroke": true}}})).unwrap();
+    s.execute("brush.mixer.load", json!({})).unwrap();
+    s.execute("brush.mixer.clean", json!({})).unwrap();
+    assert_eq!(s.tools.mixer.next_load(s.tools.foreground), None);
+    for y in [5, 15] {
+        let c = mixer_row(&mut s, y);
+        assert!(c[3] > 0.1 && c[2] < 0.01, "the clean brush lays down no blue: {c:?}");
+        assert_eq!(s.tools.mixer.next_load(s.tools.foreground), None, "the swatch stays empty after the stroke");
+    }
+    // Load Brush brings the automatic Load back.
+    s.execute("brush.mixer.load", json!({})).unwrap();
+    assert!(mixer_row(&mut s, 25)[2] > 0.2);
+    assert_eq!(s.tools.mixer.next_load(s.tools.foreground), Some([0.0, 0.0, 1.0, 1.0]));
+}
+
 #[test]
 fn load_brush_after_a_clean_paints_the_foreground_again() {
     let mut s = mixer_over_red();
@@ -1753,6 +1772,26 @@ fn mixer_load_fills_the_reservoir_from_the_canvas_and_keeps_the_foreground() {
     assert_eq!(s.active().unwrap().revision, revision);
 }
 
+/// The review on #9644: a soft 2048 px stroke along the diagonal whose input points pass the point
+/// estimate (6956 x 6956 px) but whose dab rectangles render over 8192 x 8192 px (a soft tip reaches
+/// further than half its size), which `apply_dab_stroke` would read and clone whole. That is still
+/// inside the paint crate's own 4 GiB working-copy budget, so only the pixel budget refuses it. Color
+/// Replacement and the Background Eraser refuse it up front, document untouched; a stroke that fits
+/// still paints.
+#[test]
+fn color_replacement_and_background_eraser_refuse_a_stroke_whose_dabs_render_too_large() {
+    let mut s = session(64, 64);
+    let points: Vec<[u32; 2]> = (0..=4900).step_by(500).chain([4900]).map(|v| [v, v]).collect();
+    for cmd in ["paint.colorReplacement", "paint.backgroundEraser"] {
+        let steps = s.active().unwrap().history.past_len();
+        let params = json!({"points": points, "size": 2048, "hardness": 0});
+        let err = s.execute(cmd, params).unwrap_err().to_string();
+        assert!(err.contains("stroke too large"), "{cmd}: {err}");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{cmd} leaves History alone");
+        s.execute(cmd, json!({"points": [[8, 8], [40, 40]], "size": 8, "hardness": 50})).unwrap_or_else(|e| panic!("{cmd}: a normal stroke must paint: {e}"));
+    }
+}
+
 /// Picking a preset whose stored tip file can no longer be read fails with the tip's name and
 /// leaves the current brush as it was.
 #[test]
@@ -1851,6 +1890,32 @@ fn invalid_object_pressure_presence_rejects_the_whole_stroke_without_document_ch
             assert_eq!(s.journal.len(), journal, "rejected metadata must not enter replay");
         }
     }
+}
+
+#[test]
+fn light_pressure_brush_clear_matches_across_committed_and_live_symmetry() {
+    let mut s = session(128, 64);
+    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [64, 32]})).unwrap();
+
+    let mut params = json!({
+        "points": [[24.5, 12.5, 0.01]], "size": 13, "mode": "clear", "smoothing": 0.0,
+        "brush": {"hardness": 1.0, "pressureSize": true}, "seed": 7
+    });
+    let mut live = LiveStroke::begin(&s, &params).unwrap();
+    live.push(&[StrokePoint::new(24.5, 52.5, 0.01)]).unwrap();
+    params["points"] = json!([[24.5, 12.5, 0.01], [24.5, 52.5, 0.01]]);
+    s.execute("paint.stroke", params).unwrap();
+
+    let committed = surface(&s);
+    let preview = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
+    let original = committed.rgba(24, 32)[3];
+    assert!(original < 0.75, "the original Clear stroke must reduce alpha at light pressure");
+    let mirrored = committed.rgba(103, 32)[3];
+    let alpha_step = 1.0 / 255.0 + f32::EPSILON;
+    assert!((mirrored - original).abs() <= alpha_step, "the mirrored Clear stroke left alpha {mirrored}, painted side {original}");
+    assert_eq!(committed.rgba(64, 32)[3], 1.0);
+    assert!(same_pixels(&committed, preview, Rect::new(0, 0, 128, 64)), "the standalone commit must match the live preview");
 }
 
 #[test]
