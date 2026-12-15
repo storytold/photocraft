@@ -612,8 +612,9 @@ fn warp_keeps_the_placement_of_a_smart_object_under_any_transform() {
         let mesh = BezierMesh::fit(&|u, v| [b[0] + u * (b[2] - b[0]) + 8.0 * v * (1.0 - v), b[1] + v * (b[3] - b[1])], vec![0.0, 1.0], vec![0.0, 1.0]);
         let cylinder = Warp::cylinder(&[b[0], b[3], b[2], b[1], 0.3, 0.3, 0.5], b).unwrap();
         for w in [Warp::custom(mesh, b), cylinder] {
-            let mut committed = layer.clone();
-            warp_layer(None, Locks::default(), &mut committed, &w, rect, Interp::Bicubic, None, &Interrupt::NONE).unwrap();
+            s.execute("layer.smartObjects.warp", json!({"warp": w, "rect": [rect.x0, rect.y0, rect.x1, rect.y1]})).unwrap();
+            let committed = s.active().unwrap().doc.layer(id).unwrap().clone();
+            s.execute("edit.undo", json!({})).unwrap();
             let LayerContent::Smart(csm) = &committed.content else { panic!("smart") };
             let stored = csm.warp.as_ref().unwrap();
             for (u, v) in [(0.2, 0.2), (0.5, 0.5), (0.8, 0.3), (0.3, 0.9), (0.9, 0.9)] {
