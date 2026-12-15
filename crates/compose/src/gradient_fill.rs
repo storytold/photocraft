@@ -205,21 +205,27 @@ pub fn render_prepared_into(f: &Fill, ramp: &Ramp, rect: Rect, frame: Rect, quan
 /// Native CMYK solid/gradient pixels at document depth; patterns return `None`.
 /// Use the same samples for rendering and PSD caches to avoid a lossy RGB separation.
 pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_color::SampleType) -> Option<photocraft_raster::Surface> {
-    let native = |c: photocraft_doc::Color| {
-        let c = c.in_mode(photocraft_color::ColorMode::Cmyk);
-        [c.c[0], c.c[1], c.c[2], c.c[3], c.alpha]
-    };
     let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Cmyk, depth, true));
     match f {
-        Fill::Solid(c) => surface.fill_rect(rect, &native(*c)),
-        Fill::Gradient { .. } => {
-            let px = render_ramp(f, rect, frame, Ramp::with_colors(f, native), None);
-            surface.write_region(rect, px.as_flattened());
-        }
+        Fill::Solid(c) => surface.fill_rect(rect, &native_cmyk(*c)),
+        Fill::Gradient { .. } => surface.write_region(rect, render_cmyk_gradient(f, rect, frame)?.as_flattened()),
         Fill::Pattern { .. } => return None,
     }
     surface.prune();
     Some(surface)
+}
+
+/// The native CMYK samples (C, M, Y, K, alpha per pixel, row-major) of gradient `f` over `rect`,
+/// as [`render_cmyk_fill`] writes them; `None` for a solid colour or a pattern. For callers that
+/// write the samples into their own surface with a fallible write.
+pub fn render_cmyk_gradient(f: &Fill, rect: Rect, frame: Rect) -> Option<Vec<[f32; 5]>> {
+    let Fill::Gradient { .. } = f else { return None };
+    Some(render_ramp(f, rect, frame, Ramp::with_colors(f, native_cmyk), None))
+}
+
+fn native_cmyk(c: photocraft_doc::Color) -> [f32; 5] {
+    let c = c.in_mode(photocraft_color::ColorMode::Cmyk);
+    [c.c[0], c.c[1], c.c[2], c.c[3], c.alpha]
 }
 
 fn render_ramp<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>) -> Vec<[f32; N]> {

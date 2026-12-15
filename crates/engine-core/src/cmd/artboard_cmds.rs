@@ -941,8 +941,7 @@ pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>
     };
     let mut group = l.clone();
     group.visible = true;
-    crate::commands::translate_layer(doc, &mut group, dx, dy);
-    crate::vector_cmds::translate_vectors(doc, &mut group, f64::from(dx), f64::from(dy));
+    shift_for_export(doc, &mut group, dx, dy);
     let mut one = doc.clone();
     one.name = l.name.clone();
     one.size = Size::new(r.width(), r.height());
@@ -962,23 +961,38 @@ pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>
     Ok(Some(one))
 }
 
-/// Include Overlapping Areas: each visible artboard stacked above board `id` that overlaps it, as
-/// the reference application writes it into the board's file: a plain group (no longer an
-/// artboard) holding its layers over a new pixel layer "Background for <board>" filled with the
-/// board's background where the two boards overlap, in source coordinates and bottom to top. A
-/// group whose layers reach past its own board (effects, pixels outside the board, adjustments)
-/// gets a hard mask to its board, which the artboard clipped them to.
+/// Include Overlapping Areas: what the document stacks above board `id` (at `rect`) that shows on
+/// it, for the board's file, in source coordinates and bottom to top:
+/// - each visible artboard above it that overlaps it, as the reference application writes it into
+///   the board's file: a plain group (no longer an artboard) holding its layers over a new pixel
+///   layer "Background for <board>" filled with the board's background where the two boards
+///   overlap. A group whose layers reach past its own board (effects, pixels outside the board,
+///   adjustments) gets a hard mask to its board, which the artboard clipped them to.
+/// - each visible loose layer (in no artboard) above it that changes pixels on it, as
+///   [`loose_layer`] keeps it (#22400): the document composites an adjustment or fill layer over
+///   all boards, or a picture laid across them, over the board too.
 ///
 /// The artboard painted its background beneath the group and then composited the group (its
 /// blend mode, opacity, effects and masks) over it. A board with any of those keeps them on a
 /// group of its own inside the plain group, above the background, so they still apply to its
 /// layers only and its own mask keeps its feather and Layer Mask Hides Effects setting; the plain
 /// group then carries nothing but the board clip.
-fn overlapping_boards(doc: &Document, id: LayerId, rect: Rect) -> Vec<Layer> {
+fn overlapping_layers(doc: &Document, id: LayerId, rect: Rect) -> Result<Vec<Layer>> {
     let above = doc.layers.iter().skip_while(|l| l.id != id).skip(1);
     let mut out = Vec::new();
-    for l in above.filter(|l| l.visible) {
-        let Some(ab) = l.artboard().cloned() else { continue };
+    // Whether the base a clipped loose layer clips to is in the file: at first the exported board
+    // itself, which stays an artboard there. A board above never is: as a plain group over its
+    // added background it would clip the layer to more than its layers.
+    let mut base_kept = true;
+    for l in above {
+        let Some(ab) = l.artboard().cloned() else {
+            out.extend(loose_layer(doc, l, rect, &mut base_kept)?);
+            continue;
+        };
+        base_kept = false;
+        if !l.visible {
+            continue;
+        }
         let overlap = ab.rect.intersect(&rect);
         if overlap.is_empty() {
             continue;
@@ -1017,7 +1031,142 @@ fn overlapping_boards(doc: &Document, id: LayerId, rect: Rect) -> Vec<Layer> {
         }
         out.push(group);
     }
-    out
+    Ok(out)
+}
+
+/// Loose layer `l` (a top-level layer in no artboard, above the exported board at `board`) for
+/// the board's file, its pixels cut to the board, or `None` when the file leaves it out: hidden,
+/// changing nothing on the board, or clipped to a base the file leaves out. `base_kept` says
+/// whether the clip base below is in the file; an unclipped layer sets it for the layers clipped
+/// to it. The file is the board's size, so nothing the layer does outside the board shows there.
+/// Fails when there is not enough memory to keep a fill's layout ([`keep_fill_layout`]).
+fn loose_layer(doc: &Document, l: &Layer, board: Rect, base_kept: &mut bool) -> Result<Option<Layer>> {
+    if l.clipped {
+        // A clipped layer only ever paints inside its base.
+        if !*base_kept || !l.visible {
+            return Ok(None);
+        }
+    } else {
+        // `None`: an adjustment layer, or a pass-through group holding one, reaches everything
+        // beneath it.
+        *base_kept = l.visible && photocraft_compose::change_bounds(l, board).is_none_or(|r| !r.is_empty());
+        if !*base_kept {
+            return Ok(None);
+        }
+    }
+    let mut layer = l.clone();
+    cut_pixels(std::slice::from_mut(&mut layer), board, 0);
+    keep_fill_layout(doc, &mut layer, board, 0)?;
+    Ok(Some(layer))
+}
+
+/// A loose fill layer's gradient or pattern (in `l` or in its groups) as the document lays it
+/// out: on the canvas, or on the bounds of the layer's masks there. The board's file is the
+/// board's size and would lay it out again on the board, so the fill keeps its rendering over
+/// `board` in source coordinates as its cache, as a fill from a PSD keeps the pixels the file
+/// stored, and the cache moves with the layer ([`shift_for_export`]). A solid colour looks the
+/// same in any frame, and a fill whose cache is valid keeps it.
+///
+/// The effects of the fill and of the groups holding it are built from its pixels around the
+/// board too, so the cache also covers the reach of those effects past the board (`reach`: the
+/// reach of the groups above `l`): an edge where the cache ends would otherwise give an Inner
+/// Shadow or a Stroke along the board's edge, which the canvas does not have. Fails when there is
+/// not enough memory for the cache, rather than writing a file that lays the fill out again.
+fn keep_fill_layout(doc: &Document, l: &mut Layer, board: Rect, reach: i32) -> Result<()> {
+    let reach = if photocraft_compose::effects::has_effects(l) { reach.saturating_add(photocraft_compose::effects::margin(l)) } else { reach };
+    if let LayerContent::Group(g) = &mut l.content {
+        for c in &mut g.children {
+            keep_fill_layout(doc, c, board, reach)?;
+        }
+        return Ok(());
+    }
+    let LayerContent::Fill(f) = &l.content else { return Ok(()) };
+    let f = f.clone();
+    if matches!(f, photocraft_doc::Fill::Solid(_)) || l.fill_cache.as_ref().is_some_and(|c| c.fill == f) {
+        return Ok(());
+    }
+    let canvas = doc.bounds();
+    // Past the canvas only as far as the effects reach: the compositor renders the fill there
+    // for them, while the canvas itself shows nothing past its edge.
+    let r = board.inflate(reach).intersect(&canvas.inflate(reach));
+    if r.is_empty() {
+        return Ok(());
+    }
+    let frame = photocraft_compose::fill_frame(l, canvas);
+    // A CMYK document's colours are separated through its own profile, as the compositor reads the
+    // cache back; the built-in profile would shift the colours of a document tagged with another.
+    let space = photocraft_compose::cmyk_space(doc);
+    let surface = photocraft_color::convert::with_cmyk_space(space.as_ref(), || -> Result<Surface> {
+        let fmt = doc.pixel_format();
+        // Native CMYK samples, as the compositor and a PSD save render a CMYK document's fill
+        // (`render_cmyk_fill`), written with the same fallible write as the other fills.
+        let cmyk = if doc.mode == ColorMode::Cmyk { photocraft_compose::gradient_fill::render_cmyk_gradient(&f, r, frame) } else { None };
+        let (vals, prune): (Vec<f32>, bool) = match cmyk {
+            Some(px) => (px.into_flattened(), true),
+            None => {
+                let px = match &f {
+                    // Dithered to the document's depth, as the compositor renders it.
+                    photocraft_doc::Fill::Gradient { .. } => {
+                        photocraft_compose::gradient_fill::render_quantized(&f, r, frame, photocraft_compose::adjustment_quantum(doc.depth))
+                    }
+                    _ => pattern_pixels(doc, l, &f, r),
+                };
+                (px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)).collect(), false)
+            }
+        };
+        let mut s = Surface::new(fmt);
+        s.try_write_region(r, &vals).map_err(|e| {
+            EngineError::Other(format!("not enough memory to keep the layout of fill layer “{}” in an artboard's file ({e}); no file was written", l.name))
+        })?;
+        if prune {
+            s.prune();
+        }
+        Ok(s)
+    })?;
+    l.fill_cache = Some(photocraft_doc::FillCache { fill: f, surface });
+    Ok(())
+}
+
+/// Pattern fill `f` of layer `l` over `r` (row-major RGBA), laid out as the document lays it out
+/// (on the canvas, as a PSD save stores a fill layer's pixels), rendered over `r` alone.
+fn pattern_pixels(doc: &Document, l: &Layer, f: &photocraft_doc::Fill, r: Rect) -> Vec<[f32; 4]> {
+    let space = photocraft_compose::pattern::PatternSpace::of_pixels(doc);
+    photocraft_compose::render_fill_content_over(l, f, r, doc.bounds(), &doc.patterns, space).into_px()
+}
+
+/// Moves layer `l` of `doc` by whole pixels into a board's file, where the whole canvas moves:
+/// what the Move tool moves ([`crate::commands::translate_layer`],
+/// [`crate::vector_cmds::translate_vectors`]), and what stays put there because it is in
+/// document coordinates: masks whose link is off and fill layers' cached rendering, in groups too.
+/// Each shape keeps the pixels it had, moved with it ([`keep_shape_pixels`]).
+fn shift_for_export(doc: &Document, l: &mut Layer, dx: i32, dy: i32) {
+    let old = l.clone();
+    crate::commands::translate_layer(doc, l, dx, dy);
+    crate::vector_cmds::translate_vectors(doc, l, f64::from(dx), f64::from(dy));
+    shift_unmoved(l, dx, dy);
+    keep_shape_pixels(&old, l, dx, dy);
+}
+
+/// The part of [`shift_for_export`] the Move tool leaves in place.
+fn shift_unmoved(l: &mut Layer, dx: i32, dy: i32) {
+    if let Some(m) = &mut l.mask
+        && !m.linked
+    {
+        m.surface = crate::layer_multi_cmds::shift_surface(&m.surface, dx, dy);
+    }
+    if let Some(vm) = &mut l.vector_mask
+        && !vm.linked
+    {
+        vm.path = vm.path.transform(&Affine::translate(f64::from(dx), f64::from(dy)));
+    }
+    if let Some(fc) = &mut l.fill_cache {
+        fc.surface = crate::layer_multi_cmds::shift_surface(&fc.surface, dx, dy);
+    }
+    if let LayerContent::Group(g) = &mut l.content {
+        for c in &mut g.children {
+            shift_unmoved(c, dx, dy);
+        }
+    }
 }
 
 /// Whether artboard `board` (already a plain group) composites over its background exactly as
@@ -1069,7 +1218,8 @@ fn cut_pixels(layers: &mut [Layer], keep: Rect, depth: usize) {
 
 /// [`artboard_document`] for each chosen board, all built before any file is written so a
 /// board that can't be exported fails the export without leaving a partial set behind. With
-/// `overlapping`, each file also holds the boards above that overlap it ([`overlapping_boards`]).
+/// `overlapping`, each file also holds the boards and loose layers above that show on it
+/// ([`overlapping_layers`]).
 fn chosen_documents(doc: &Document, p: &Value, overlapping: bool) -> Result<Vec<Document>> {
     Ok(chosen_board_documents(doc, p, overlapping)?.into_iter().map(|(_, one)| one).collect())
 }
@@ -1082,9 +1232,8 @@ fn chosen_board_documents(doc: &Document, p: &Value, overlapping: bool) -> Resul
         if overlapping && let Some(r) = doc.layer(id).and_then(|l| l.artboard()).map(|a| a.rect) {
             // `artboard_document` has checked that the board's origin negates.
             let (dx, dy) = (r.x0.saturating_neg(), r.y0.saturating_neg());
-            for mut group in overlapping_boards(doc, id, r) {
-                crate::commands::translate_layer(doc, &mut group, dx, dy);
-                crate::vector_cmds::translate_vectors(doc, &mut group, f64::from(dx), f64::from(dy));
+            for mut group in overlapping_layers(doc, id, r)? {
+                shift_for_export(doc, &mut group, dx, dy);
                 one.layers.push(group);
             }
         }
@@ -1169,8 +1318,30 @@ fn name_border_width(w: u32, h: u32) -> u32 {
     ((f64::from(w) + f64::from(h)) / 20.0).round() as u32
 }
 
+/// Part of [`shift_for_export`] by whole pixels: each shape in `l` keeps the pixels it had (`old`,
+/// the layer before the move), moved with it. The move renders a shape that reaches the edge of
+/// the canvas again over the canvas it came from: into a board's file, a gradient laid out on the
+/// canvas would then start again at the file's edge, and within the file (the name border) the
+/// shape would be cut at the file's old size, cutting off the part of a loose shape (#22400) or of
+/// the board's own shape that the larger file shows.
+fn keep_shape_pixels(old: &Layer, l: &mut Layer, dx: i32, dy: i32) {
+    match (&old.content, &mut l.content) {
+        (LayerContent::Shape(was), LayerContent::Shape(sh)) => {
+            if let Some(c) = &was.cache {
+                sh.cache = Some(crate::layer_multi_cmds::shift_surface(c, dx, dy));
+            }
+        }
+        (LayerContent::Group(was), LayerContent::Group(g)) => {
+            for (o, c) in was.children.iter().zip(g.children.iter_mut()) {
+                keep_shape_pixels(o, c, dx, dy);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Include Artboard Name: extends `one` on all four sides by [`name_border_width`], fills the new
-/// border with the Canvas Extension colour (a bottom layer, so the board keeps its own pixels)
+/// border with the Canvas Extension colour (a layer above the board's, which covers only the border)
 /// and draws the board's name in the top border, its ink left-aligned with the board's left edge
 /// and centred in the border's height.
 fn add_name_border(one: &mut Document, o: &NameBorder, cmd: &str) -> Result<()> {
@@ -1182,8 +1353,7 @@ fn add_name_border(one: &mut Document, o: &NameBorder, cmd: &str) -> Result<()> 
     };
     let before = one.clone();
     for l in &mut one.layers {
-        crate::commands::translate_layer(&before, l, bi, bi);
-        crate::vector_cmds::translate_vectors(&before, l, f64::from(bi), f64::from(bi));
+        shift_for_export(&before, l, bi, bi);
     }
     crate::canvas_geom::transform_doc_marks(one, &Affine::translate(f64::from(bi), f64::from(bi)));
     one.size = Size::new(nw, nh);
@@ -1198,7 +1368,19 @@ fn add_name_border(one: &mut Document, o: &NameBorder, cmd: &str) -> Result<()> 
             }
         }
     }
-    one.layers.insert(0, ring);
+    // The border is the Canvas Extension colour alone. The ring sits above the board's layers, not
+    // beneath them, so a loose adjustment or fill layer over the board (#22400), which reaches past
+    // it, cannot tint the border; where the colour is not opaque the ring cannot hide them, so
+    // they are clipped to the board in a group of their own (the file is flat).
+    if o.extension[3] < 1.0 {
+        let mut clip = Layer::group(one.name.clone(), std::mem::take(&mut *one.layers));
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface = Surface::with_default(PixelFormat::GRAY8, &[0.0]);
+        mask.surface.fill_rect(Rect::new(bi, bi, nwi - bi, nhi - bi), &[1.0]);
+        clip.mask = Some(mask);
+        one.layers = vec![clip].into();
+    }
+    one.layers.push(ring);
     let mut style = photocraft_doc::text::CharStyle::default();
     crate::type_cmds::apply_char_props(&mut style, &o.style);
     let mut t = photocraft_doc::TextLayer { text: one.name.clone(), ..Default::default() };
@@ -1807,7 +1989,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.artboardsToFiles",
             "Artboards to Files…",
             &["File", "Export"],
-            r##"{"dir":folder,"format":"png|png24|png8|jpg|bmp|tga|tiff|psd|pdf|…"="png" (png24 = truecolour .png, png8 = indexed .png, tga = Targa; pdf = one multi-page <prefix>.pdf, bottom artboard first, pages at 72 ppi),"prefix":str=document name ("" = none),"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's file also shows the visible boards above it where they overlap it, each as a plain group with a \"Background for <board>\" layer; artboard: Artboard Content Only),"artboards":[id]? (default all),"quality":0..12? (JPEG, and the PDF pages),"iccProfile":bool=true,"bmpBits":24|32? (16 unsupported),"tgaBits":24|32?,"tiffCompression":"none|lzw|zip"="none" ("jpeg" unsupported),"pngInterlaced":bool=false (PNG, PNG-24),"transparency":bool=true (PNG, PNG-8, PNG-24; false: over white, no alpha),"includeBackground":bool=true (false: each board's white fill is left out of PNG, PNG-24, TIFF and WebP files, so they come out transparent where the board's layers have no pixels; an empty board, other fills, documents other than 8-bit RGB, PSD, PNG-8, PDF and formats without alpha keep it),"maximizeCompatibility":bool? (PSD),"preserveArtboard":bool=true (PSD; false: a plain group),"includeName":bool=false (Include Artboard Name: a border of (w + h) / 20 px on each side, the name in the top one; psd and pdf keep their layers),"font":family="Arial","fontStyle":"Regular|Italic|Bold|Bold Italic|Black"="Regular","fontSize":pt|numeric str=12 (else an error),"extension":"white|black|other"|"#rrggbb"|[r,g,b]="white" (Canvas Extension; "other" takes extensionColor),"extensionColor":"#rrggbb"|[r,g,b]? (used when extension is "other"),"textColor":"#rrggbb"|[r,g,b]=black} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>"; one "<prefix><artboard name>.<extension>" per board, no separator or index added: spaces become "-" in PNG, JPEG, BMP, Targa and TIFF and stay in PSD and other formats, characters a file name can't hold become "_", and a name an earlier board already took, ignoring case, gets "-2", "-3"…)"##,
+            r##"{"dir":folder,"format":"png|png24|png8|jpg|bmp|tga|tiff|psd|pdf|…"="png" (png24 = truecolour .png, png8 = indexed .png, tga = Targa; pdf = one multi-page <prefix>.pdf, bottom artboard first, pages at 72 ppi),"prefix":str=document name ("" = none),"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's file also shows the visible boards above it where they overlap it, each as a plain group with a \"Background for <board>\" layer, and the visible layers in no artboard above it that change it, such as an adjustment layer over all boards; artboard: Artboard Content Only),"artboards":[id]? (default all),"quality":0..12? (JPEG, and the PDF pages),"iccProfile":bool=true,"bmpBits":24|32? (16 unsupported),"tgaBits":24|32?,"tiffCompression":"none|lzw|zip"="none" ("jpeg" unsupported),"pngInterlaced":bool=false (PNG, PNG-24),"transparency":bool=true (PNG, PNG-8, PNG-24; false: over white, no alpha),"includeBackground":bool=true (false: each board's white fill is left out of PNG, PNG-24, TIFF and WebP files, so they come out transparent where the board's layers have no pixels; an empty board, other fills, documents other than 8-bit RGB, PSD, PNG-8, PDF and formats without alpha keep it),"maximizeCompatibility":bool? (PSD),"preserveArtboard":bool=true (PSD; false: a plain group),"includeName":bool=false (Include Artboard Name: a border of (w + h) / 20 px on each side, the name in the top one; psd and pdf keep their layers),"font":family="Arial","fontStyle":"Regular|Italic|Bold|Bold Italic|Black"="Regular","fontSize":pt|numeric str=12 (else an error),"extension":"white|black|other"|"#rrggbb"|[r,g,b]="white" (Canvas Extension; "other" takes extensionColor),"extensionColor":"#rrggbb"|[r,g,b]? (used when extension is "other"),"textColor":"#rrggbb"|[r,g,b]=black} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>"; one "<prefix><artboard name>.<extension>" per board, no separator or index added: spaces become "-" in PNG, JPEG, BMP, Targa and TIFF and stay in PSD and other formats, characters a file name can't hold become "_", and a name an earlier board already took, ignoring case, gets "-2", "-3"…)"##,
             export_artboards,
             artboards_to_files
         ),
@@ -1815,7 +1997,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.artboardsToPdf",
             "Artboards to PDF…",
             &["File", "Export"],
-            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path; the folder written to must exist, it is not created),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=8 (quality 12 writes the colour without chroma subsampling),"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files} (one raster page per board, bottom artboard of the Layers panel first)"##,
+            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path; the folder written to must exist, it is not created),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it, and the visible layers in no artboard above it that change it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=8 (quality 12 writes the colour without chroma subsampling),"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files} (one raster page per board, bottom artboard of the Layers panel first)"##,
             export_artboards,
             artboards_to_pdf
         ),
@@ -1878,6 +2060,9 @@ mod from_group_nested_tests;
 #[path = "artboard_cmds/from_group_empty_placement_tests.rs"]
 mod from_group_empty_placement_tests;
 
+#[cfg(test)]
+#[path = "artboard_cmds/loose_layers_tests.rs"]
+mod loose_layers_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/overlapping_areas_tests.rs"]
 mod overlapping_areas_tests;
