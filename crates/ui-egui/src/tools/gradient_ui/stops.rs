@@ -331,7 +331,8 @@ mod tests {
     }
 
     /// A color-well edit through the mounted Gradient Editor keeps imported opaque opacity stops
-    /// through GRD export, while an explicit opacity deletion and an ordinary opaque preset stay empty.
+    /// through GRD export. Explicit deletion and ordinary opaque presets stay empty in app state.
+    /// The GRD writer encodes opaque ramps with two default 100% endpoint stops.
     #[test]
     fn mounted_editor_color_edit_preserves_imported_opaque_opacity_through_export() {
         use craft::color_ui::ui::ColorPickerDialog;
@@ -396,13 +397,21 @@ mod tests {
         h.run_steps(4);
         color_edit(&mut h, "#0000aa");
         assert!(h.state().session.presets().gradient.opacity.is_empty(), "a later color edit does not restore deleted stops");
-        assert!(exported_gradient(&mut h, "After Delete").opacity.is_empty(), "the re-export stays opaque after deletion");
+        assert_eq!(
+            exported_gradient(&mut h, "After Delete").opacity,
+            vec![(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)],
+            "the GRD writer encodes an opaque ramp with default endpoint stops"
+        );
 
         let ordinary = GradientPreset::new("Ordinary", &["#ff0000", "#0000ff"]);
         let mut h = mount(ordinary);
         color_edit(&mut h, "#00aa00");
         assert!(h.state().session.presets().gradient.opacity.is_empty(), "ordinary opaque presets keep their empty representation");
-        assert!(exported_gradient(&mut h, "Ordinary Edited").opacity.is_empty(), "ordinary opaque presets export without opacity stops");
+        assert_eq!(
+            exported_gradient(&mut h, "Ordinary Edited").opacity,
+            vec![(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)],
+            "ordinary opaque presets use the same GRD wire defaults"
+        );
     }
 
     /// A gradient fill as PSD import leaves a Photoshop gradient with Smoothness 100: three stops kept, rendered as
