@@ -73,6 +73,7 @@ struct Cells {
 /// Runs after the text editor each pass: arms the flyout when the editor's drag ended on one selected character, drops
 /// it when the selection moved off that character, and shows it once the wait is over.
 pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::CanvasView, id: LayerId, editor: &egui::Response) {
+    PROBE.fetch_add(1000, std::sync::atomic::Ordering::Relaxed);
     let dragging = editor.dragged_by(egui::PointerButton::Primary);
     let drag_ended = std::mem::replace(&mut app.canvas_tools.type_tool.glyph_flyout.dragging, dragging) && !dragging;
     // The preference gates the drag's flyout only; the menu's popup shows because the menu was asked (#19579).
@@ -219,7 +220,9 @@ fn below_character(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, 
 
 /// The flyout: a grid of the alternates, [`COLUMNS`] to a row, hung under the character. With `picks` (the menu's
 /// popup) a click on a cell closes it and returns that cell's index.
+pub(super) static PROBE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn show(ui: &mut egui::Ui, cells: &Cells, at: egui::Pos2, open: &mut bool, picks: bool) -> Option<usize> {
+    PROBE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let source = Alternates(cells.clone());
     let family = if cells.style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY } else { &cells.style.font_family };
     // The pictures are cached by family, style and cell: the style names the character too, so the alternates of

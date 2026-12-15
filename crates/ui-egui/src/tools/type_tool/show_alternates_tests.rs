@@ -199,7 +199,7 @@ fn choosing_it_shows_the_alternates_under_the_text_and_a_pick_sets_that_glyph() 
     choose_row(&mut h);
     h.run_steps(60);
     let dump: Vec<String> = format!("{:#?}", h.root()).lines().filter(|l| l.contains("lyph") || l.contains("lternate") || l.contains("opover")).map(str::to_owned).collect();
-    assert!(popup(&h), "the popup shows at once, preference off; flyout={:?} tree={dump:?}", h.state().canvas_tools.type_tool.glyph_flyout);
+    assert!(popup(&h), "the popup shows at once, preference off; probe={} flyout={:?} tree={dump:?}", super::PROBE.load(std::sync::atomic::Ordering::Relaxed), h.state().canvas_tools.type_tool.glyph_flyout);
     let shown = cells(&h);
     assert!(!shown.is_empty(), "the alternates of \"1\" are listed");
     let under = glyph(&mut h, id, 3, 0.5).y;
