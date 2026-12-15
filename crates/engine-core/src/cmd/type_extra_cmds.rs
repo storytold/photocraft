@@ -1086,13 +1086,14 @@ fn feature_byte_range(t: &TextLayer, p: &Value) -> (usize, usize) {
     }
 }
 
-/// The Japanese toggles: `hkna` / `ital` go on the Japanese runs of the target only, so a layer or
-/// selection that also holds another language keeps its own forms (#18312). The toggle direction
-/// reads the first Japanese run the write would touch.
-fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+/// Is the Japanese OpenType toggle `tag` on in the run a Kana / Roman Italics call with params `p`
+/// reads for its direction: the first Japanese run, in target order, of the range each target is
+/// written over? `None` when the targets hold no Japanese run there. The Type menu's checkmark
+/// reads this with the params its click sends, so the row shows what the click turns off (#18312).
+pub fn japanese_feature_current(s: &Session, p: &Value, tag: &str) -> Result<Option<bool>> {
     let ids = format_targets(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let cur = ids.iter().find_map(|id| {
+    Ok(ids.iter().find_map(|id| {
         st.doc.layer(*id).and_then(|l| match &l.content {
             LayerContent::Text(t) => {
                 let (a, b) = feature_byte_range(t, p);
@@ -1100,7 +1101,14 @@ fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Res
             }
             _ => None,
         })
-    });
+    }))
+}
+
+/// The Japanese toggles: `hkna` / `ital` go on the Japanese runs of the target only, so a layer or
+/// selection that also holds another language keeps its own forms (#18312). The toggle direction
+/// reads the first Japanese run the write would touch.
+fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+    let cur = japanese_feature_current(s, p, tag)?;
     let on = p.get("on").and_then(Value::as_bool).unwrap_or_else(|| !cur.unwrap_or(false));
     with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|style| {

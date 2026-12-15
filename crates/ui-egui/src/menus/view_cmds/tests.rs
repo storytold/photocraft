@@ -1195,3 +1195,27 @@ fn japanese_opentype_checkmark_matches_the_toggle_run() {
     menu(&mut app, &ctx, kana, json!({})).unwrap();
     assert_eq!(checked(&app, kana), Some(true), "bare caret on a target whose first run is English: the checkmark reads the first Japanese run");
 }
+
+/// #18312 review: outside an inline edit the click writes every selected type layer, so the
+/// checkmark reads the run the click reads, not only the active layer: an English active layer
+/// with a selected Japanese layer whose Kana is on shows checked, and the click turns it off.
+#[test]
+fn japanese_opentype_checkmark_reads_every_selected_type_layer() {
+    let (mut app, ctx) = app_with(1);
+    let kana = "type.openType.kana";
+    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "kana", "size": 24, "language": "ja", "font": kana_italics_font()})).unwrap();
+    let ja = r["layer"].as_u64().unwrap();
+    app.run(kana, json!({"layer": ja, "on": true})).unwrap();
+    let r = app.run("type.create", json!({"x": 10, "y": 90, "text": "abc", "size": 24, "language": "en-US", "font": kana_italics_font()})).unwrap();
+    let en = r["layer"].as_u64().unwrap();
+    app.run("select.allLayers", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer.map(|id| id.0), Some(en), "the English layer is the active one");
+    assert!(st.selected_layers().iter().any(|id| id.0 == ja), "the Japanese layer is selected too");
+    assert!(crate::menus::is_enabled(&app, kana));
+    assert_eq!(checked(&app, kana), Some(true), "checked: the selected Japanese layer has Kana on");
+    menu(&mut app, &ctx, kana, json!({})).unwrap();
+    assert_eq!(checked(&app, kana), Some(false), "the click turned it off, and the row says so");
+    menu(&mut app, &ctx, kana, json!({})).unwrap();
+    assert_eq!(checked(&app, kana), Some(true), "and the next click back on");
+}
