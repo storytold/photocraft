@@ -8,7 +8,11 @@ use serde_json::{Value, json};
 const ROLES: [(&str, usize, usize); 4] = [("foreground", 0, 0), ("background", 0, 1), ("maskForeground", 1, 0), ("maskBackground", 1, 1)];
 
 pub(super) fn rgb_key(rgb: [f32; 3]) -> String {
-    rgb.map(|v| format!("{:08x}", if v == 0.0 { 0 } else { v.to_bits() })).join("-")
+    channel_key(rgb)
+}
+
+fn channel_key<const N: usize>(channels: [f32; N]) -> String {
+    channels.map(|v| format!("{:08x}", if v == 0.0 { 0 } else { v.to_bits() })).join("-")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -62,13 +66,21 @@ pub(super) fn encode(value: &Value) -> Value {
         let inks = explicit
             .or_else(|| (!value.get("cmykRoles").is_some_and(Value::is_array)).then(legacy).flatten())
             .and_then(|v| serde_json::from_value::<[f32; 4]>(v).ok())
-            .filter(|v| v.iter().all(|n| (0.0..=1.0).contains(n)))
-            .map(|v| json!(v))
-            .unwrap_or_else(|| json!([]));
+            .filter(|v| v.iter().all(|n| (0.0..=1.0).contains(n)));
         let association_key = rgb_key(rgb.unwrap_or_default());
         let mut links = value.get("savedRoleInks").and_then(|v| v.get(key)).and_then(Value::as_object).cloned().unwrap_or_default();
-        links.insert(association_key, inks);
-        selections.insert(key.into(), json!({"color":rgba.map(|v| json!(v)).unwrap_or_else(|| defaults[key].clone()), "inks":links}));
+        // A different instance can save another swatch between reading and writing.
+        // Key its profile by both the RGB stand-in and the actual separation so a
+        // field-level merge cannot attach a stale profile to the winning selection.
+        let profile_key = inks.map(|k| format!("{association_key}-{}", channel_key(k)));
+        links.insert(association_key, inks.map(|v| json!(v)).unwrap_or_else(|| json!([])));
+        let mut selection = json!({"color":rgba.map(|v| json!(v)).unwrap_or_else(|| defaults[key].clone()), "inks":links});
+        if let Some(profile_key) = profile_key
+            && let Some(id) = value.get("cmykProfiles").and_then(|profiles| profiles.get(key)).and_then(Value::as_str)
+        {
+            selection["profiles"][profile_key] = json!(id);
+        }
+        selections.insert(key.into(), selection);
     }
     // Retain the keys read from disk for SettingsStore's known-key deletion bookkeeping.
     // A fresh tool choice writes a bounded map, so older keys are removed rather than treated as unknown.
@@ -109,6 +121,10 @@ pub(super) fn decode(value: Value) -> Value {
             .filter(|v| v.iter().all(|n| n.is_finite() && (0.0..=1.0).contains(n)))
         {
             roles[pair][role] = json!([[rgba[0], rgba[1], rgba[2]], inks]);
+            let profile_key = format!("{}-{}", rgb_key([rgba[0], rgba[1], rgba[2]]), channel_key(inks));
+            if let Some(id) = selection.get("profiles").and_then(|v| v.get(profile_key)).and_then(Value::as_str) {
+                decoded["cmykProfiles"][key] = json!(id);
+            }
         }
     }
     decoded["cmykRoles"] = json!(roles);
@@ -153,6 +169,26 @@ mod tests {
         let mut doc = document::new_document(1);
         document::merge_into(&mut doc, &prefs).unwrap();
         doc
+    }
+
+    #[test]
+    fn desktop_profile_follows_the_winning_swatch() {
+        let mut base = crate::ToolState::saved_colors([crate::ToolState::PIXEL_COLORS, crate::ToolState::MASK_COLORS], &[]);
+        base["cmykRoles"] = json!([[[[0., 0., 0.], [0., 0., 0., 1.]], null], [null, null]]);
+        base["cmykProfiles"]["foreground"] = json!("coated-cmyk");
+        let mut remote = base.clone();
+        remote["foreground"] = json!([0.2, 0.4, 0.6, 1.]);
+        remote["cmykRoles"][0][0] = json!([[0.2, 0.4, 0.6], [0., 1., 0., 0.]]);
+        remote["cmykProfiles"]["foreground"] = json!("coated-fogra39");
+        let mut local = base.clone();
+        local["foreground"] = json!([0.25, 0.5, 0.75, 1.]);
+        local["cmykRoles"][0][0] = json!([[0.25, 0.5, 0.75], [1., 0., 0., 0.]]);
+        let mut disk = document(remote);
+        document::merge_changes::<SavedPrefs>(&document(base), &document(local.clone()), &mut disk);
+        let (merged, errors) = document::deserialize_sections::<SavedPrefs>(&disk);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(merged.prefs.tool_colors["cmykRoles"][0][0], local["cmykRoles"][0][0]);
+        assert_eq!(merged.prefs.tool_colors["cmykProfiles"]["foreground"], local["cmykProfiles"]["foreground"]);
     }
 
     #[test]

@@ -393,6 +393,33 @@ fn paths_set_rename_delete_list() {
     assert!(s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[0, 0], [1]]}]}})).is_err());
 }
 
+/// A saved path called "layer" is reachable with `"saved": true`; a bare `"layer"` still means the active layer's path (#21546).
+#[test]
+fn saved_path_named_layer_is_told_apart_from_the_layer_path() {
+    let mut s = session(100, 100, 8);
+    let tri = json!({"subpaths": [{"knots": [[10, 10], [90, 10], [50, 90]]}]});
+    s.execute("path.set", json!({"name": "layer", "saved": true, "path": tri})).unwrap();
+    assert_eq!(doc(&s).paths[0].name, "layer");
+    // The Background has no shape path or vector mask, so a bare "layer" has nothing to act on.
+    assert!(s.execute("path.info", json!({"name": "layer"})).is_err());
+    assert!(s.execute("path.toSelection", json!({"name": "layer"})).is_err());
+    let info = s.execute("path.info", json!({"name": "layer", "saved": true})).unwrap();
+    assert_eq!(info["path"]["subpaths"][0]["knots"].as_array().map(Vec::len), Some(3));
+    s.execute("path.toSelection", json!({"name": "layer", "saved": true})).unwrap();
+    assert!(doc(&s).selection.is_some(), "Make Selection used the saved path");
+    let before = doc(&s).paths[0].path.clone();
+    s.execute("path.transform", json!({"name": "layer", "saved": true, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap();
+    assert_ne!(doc(&s).paths[0].path, before, "Transform edited the saved path");
+    // Painting symmetry cannot be taken from it (the engine names the layer's path "layer"), and deleting it
+    // leaves the symmetry another path gives alone.
+    assert!(s.execute("paint.symmetryFromPath", json!({"name": "layer", "saved": true})).is_err());
+    s.execute("path.set", json!({"name": "axis", "path": {"subpaths": [{"knots": [[50, 0], [50, 100]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "axis"})).unwrap();
+    s.execute("path.delete", json!({"name": "layer", "saved": true})).unwrap();
+    assert!(doc(&s).paths.iter().all(|p| p.name != "layer"));
+    assert!(s.active().unwrap().symmetry.is_some(), "deleting a path the symmetry was not taken from leaves it on");
+}
+
 #[test]
 fn path_set_rejects_a_misspelled_append_operation_before_replacing_the_work_path() {
     let mut s = session(100, 100, 8);
@@ -1408,7 +1435,7 @@ fn combine_shapes_merges_the_selected_shape_layers_into_the_top_one() {
 }
 
 #[test]
-fn combine_shapes_keeps_the_single_layer_behaviour() {
+fn combine_shapes_keeps_explicit_single_layer_edits() {
     let (mut s, a, b) = two_selected_rects(8);
     // An explicit layer narrows it to that layer's components, as before.
     s.execute("shape.create", json!({"addTo": b, "rect": [50, 50, 10, 10]})).unwrap();
@@ -1417,24 +1444,48 @@ fn combine_shapes_keeps_the_single_layer_behaviour() {
     assert!(d.layer(LayerId(a)).is_some());
     assert_eq!(shape(&s, b).path.subpaths[1].op, PathOp::Subtract);
     assert!((alpha_sum(&shape(&s, b)) - 1500.0).abs() < 2.0);
-    // One selected shape layer: the operation applies to its own components.
+    // A lone selected shape needs an explicit target too.
     s.execute("layer.select", json!({"layer": b})).unwrap();
-    s.execute("layer.combineShapes.unite", json!({})).unwrap();
+    let before = doc(&s).clone();
+    assert!(s.execute("layer.combineShapes.unite", json!({})).is_err());
+    assert!(*doc(&s) == before);
+    s.execute("layer.combineShapes.unite", json!({"layer": b})).unwrap();
     assert!(doc(&s).layer(LayerId(a)).is_some());
     assert!((alpha_sum(&shape(&s, b)) - 1600.0).abs() < 2.0);
 }
 
 #[test]
-fn combine_shapes_ignores_selected_non_shape_layers() {
+fn combine_shapes_refuses_a_selection_with_a_non_shape_layer() {
+    // #18450: the menu greys two shapes plus the Background, so the command refuses it too.
     let (mut s, a, b) = two_selected_rects(8);
     let bg = doc(&s).walk()[0].2.id;
     s.execute("layer.select", json!({"layer": bg.0, "mode": "add"})).unwrap();
     assert_eq!(s.active().unwrap().selected_layers().len(), 3);
-    s.execute("layer.combineShapes.unite", json!({})).unwrap();
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.combineShapes.unite", json!({})).is_err());
+    assert!(*doc(&s) == before, "nothing merged");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    // Narrowed to one layer, the same call still works.
+    s.execute("layer.combineShapes.unite", json!({"layer": b})).unwrap();
     let d = doc(&s);
-    assert!(d.layer(bg).is_some(), "the Background is left alone");
-    assert!(d.layer(LayerId(a)).is_none());
-    assert!((alpha_sum(&shape(&s, b)) - 2800.0).abs() < 2.0);
+    assert!(d.layer(bg).is_some() && d.layer(LayerId(a)).is_some());
+}
+
+#[test]
+fn a_refused_combine_shapes_leaves_a_floating_selection_floating() {
+    // #18450 review: the refusal came after the floating piece had been dropped into its layer.
+    let (mut s, _, _) = two_selected_rects(8);
+    let bg = doc(&s).walk()[0].2.id;
+    s.execute("layer.select", json!({"layer": bg.0})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 15})).unwrap();
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.combineShapes.unite", json!({})).is_err());
+    assert!(*doc(&s) == before, "the piece was not dropped");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the selection still floats");
 }
 
 #[test]
@@ -1669,4 +1720,81 @@ fn headless_diagonal_arrow_preserves_geometry_after_nonuniform_scale() {
     let info = s.execute("shape.info", json!({"layer": id})).unwrap();
 
     assert_eq!(info["path"], transformed["path"]);
+}
+
+/// #13291: `path.delete` with `"name": "layer"` and a `layer` deletes that layer's vector mask in
+/// one "Delete Path" step.
+#[test]
+fn path_delete_layer_form_deletes_the_vector_mask() {
+    let mut s = session(100, 100, 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    assert!(doc(&s).layer(id).unwrap().vector_mask.is_some());
+    let (layers, steps) = (doc(&s).layers.len(), s.active().unwrap().history.past_len());
+    s.execute("path.delete", json!({"name": "layer", "layer": id.0})).unwrap();
+    assert!(doc(&s).layer(id).unwrap().vector_mask.is_none());
+    assert_eq!(doc(&s).layers.len(), layers);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Delete Path"));
+    s.undo();
+    assert!(doc(&s).layer(id).unwrap().vector_mask.is_some());
+}
+
+#[test]
+fn deleting_the_active_symmetry_vector_mask_turns_symmetry_off_and_undo_restores_it() {
+    let mut s = session(100, 100, 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    // A reveal-all mask has no segments to mirror across, so the mask needs a real path.
+    s.execute("layer.vectorMask.add", json!({"path": {"subpaths": [{"knots": [[0, 0], [50, 0], [50, 50]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "layer"})).unwrap();
+    assert!(s.active().unwrap().symmetry.is_some());
+    s.execute("path.delete", json!({"name": "layer", "layer": id.0})).unwrap();
+    assert!(s.active().unwrap().symmetry.is_none());
+    assert!(s.undo());
+    assert!(s.active().unwrap().symmetry.is_some());
+    assert!(s.redo());
+    assert!(s.active().unwrap().symmetry.is_none());
+}
+
+#[test]
+fn deleting_a_shape_layers_mask_keeps_symmetry_on_its_shape_path() {
+    let mut s = session(100, 100, 8);
+    s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40]})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    // The commands refuse a vector mask on a shape layer, so put one on the document directly.
+    let mask = parse_path(&json!({"subpaths": [{"knots": [[0, 0], [50, 0], [50, 50]]}]})).unwrap();
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap().vector_mask = Some(VectorMask::new(mask));
+    s.execute("paint.symmetryFromPath", json!({"name": "layer"})).unwrap();
+    s.execute("path.delete", json!({"name": "layer", "layer": id.0})).unwrap();
+    assert!(doc(&s).layer(id).unwrap().vector_mask.is_none());
+    assert!(s.active().unwrap().symmetry.is_some(), "the shape path is still the symmetry source");
+}
+
+#[test]
+fn path_delete_layer_form_refuses_without_a_vector_mask_and_adds_no_step() {
+    let mut s = session(100, 100, 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let plain = s.active().unwrap().active_layer.unwrap();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40]})).unwrap();
+    let shape = s.active().unwrap().active_layer.unwrap();
+    let shape_before = doc(&s).layer(shape).unwrap().clone();
+    let steps = s.active().unwrap().history.past_len();
+    for layer in [json!(plain.0), json!(shape.0), json!("x"), json!(1.5), json!(-1), json!(999_999)] {
+        assert!(s.execute("path.delete", json!({"name": "layer", "layer": layer})).is_err(), "{layer}");
+    }
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_eq!(doc(&s).layer(shape).unwrap(), &shape_before, "the shape layer's path is untouched");
+}
+
+#[test]
+fn path_delete_named_layer_without_a_layer_key_is_a_saved_path() {
+    let mut s = session(100, 100, 8);
+    // `path.set` reads "layer" as the active layer's path; a saved path gets that name by renaming.
+    s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"knots": [[0, 0], [50, 0], [50, 50]]}]}})).unwrap();
+    s.execute("path.rename", json!({"name": "Path 1", "to": "layer"})).unwrap();
+    assert!(doc(&s).paths.iter().any(|p| p.name == "layer"));
+    s.execute("path.delete", json!({"name": "layer"})).unwrap();
+    assert!(doc(&s).paths.iter().all(|p| p.name != "layer"));
 }
