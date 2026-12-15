@@ -1180,7 +1180,7 @@ pub fn commits_as_ink_fill(st: &crate::DocState, layer: LayerId) -> bool {
 
 /// Name the step the Type tool's commit made in such a document (#12041). The commit runs the Type
 /// Mask tools' `type.createSelection` with `removeLayer` - the same conversion, coalesced into the
-/// one step of the typing session - and that command names the step "Type Mask", while Photoshop's
+/// one step of the typing session - and that command names the step "Type Mask Tool", while Photoshop's
 /// history state here is the type layer's own name.
 ///
 /// An edit that does not carry the session's `coalesce` key (the Alt+arrow kerning step, which is

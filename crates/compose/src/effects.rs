@@ -47,7 +47,8 @@ pub use blur::{size_one_kernel, tent_kernel};
 pub(crate) use composite::stroke_shape_bounds;
 pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, map_count, stroke_frame_from_bounds};
 pub use composite::{
-    build_maps, composite_with_effects, groups_interior, outline_share, premerges_layer, shadow_see_through, stroke_under_interior, stroke_widths,
+    build_maps, composite_with_effects, estimates_edge, groups_interior, outline_share, premerges_layer, shadow_see_through, stroke_under_interior,
+    stroke_widths,
 };
 pub use distance::{FieldKind, STROKE_CHAMFER_MAX, bevel_distance_fields, distance_field, stroke_outside_exact};
 #[cfg(test)]
@@ -398,6 +399,9 @@ pub struct FxArrays {
     vdout: Option<Vec<f32>>,
     /// Shape layers: exact Euclidean distance outside the vector outline (from local coverage).
     vdout_exact: Option<Vec<f32>>,
+    /// Shape layers: the vector outline's coverage of each edge pixel, estimated from its
+    /// neighbours (the share of an edge pixel an outside stroke fills beneath the line).
+    vcov: Option<Vec<f32>>,
     /// `shape` joins the alpha with a filled shape's outline (`crate::effect_outline`).
     outline: bool,
     /// Frames of gradient strokes by outside width (bits): see [`stroke_frame`]. Absolute, so
@@ -464,6 +468,7 @@ impl FxMaps {
             && opt(&a.dout_exact, &b.dout_exact)
             && opt(&a.vdout, &b.vdout)
             && opt(&a.vdout_exact, &b.vdout_exact)
+            && opt(&a.vcov, &b.vcov)
             && a.outline == b.outline
             && a.frames == b.frames
     }
@@ -489,7 +494,8 @@ impl FxMaps {
             + usize::from(self.dout.is_some())
             + usize::from(self.dout_exact.is_some())
             + usize::from(self.vdout.is_some())
-            + usize::from(self.vdout_exact.is_some()))
+            + usize::from(self.vdout_exact.is_some())
+            + usize::from(self.vcov.is_some()))
             * n
             + map_pixels)
             * 4

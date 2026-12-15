@@ -4434,6 +4434,7 @@ fn approve_memory_cancels_and_removes_pending_preflight() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
     let res = s.execute("file.approveMemory", json!({"id": id, "approve": false})).unwrap();
@@ -4462,6 +4463,7 @@ fn approve_memory_refuses_when_source_changes_before_confirmation() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
@@ -4489,6 +4491,7 @@ fn approve_memory_refuses_when_available_ram_decreases() {
             hard_limit: 9 * gb,
             available_ram: Some(12 * gb),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
@@ -4517,6 +4520,7 @@ fn pending_preflights_cap_fails_closed() {
                 hard_limit: 2000,
                 available_ram: Some(4000),
                 confirm_damage: true,
+                smart_object: false,
             })
             .is_ok()
         );
@@ -4532,6 +4536,7 @@ fn pending_preflights_cap_fails_closed() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .is_err()
     );
@@ -4550,6 +4555,7 @@ fn memory_preflight(name: &str, source: crate::jobs::OpenSource) -> crate::jobs:
         hard_limit: 2000,
         available_ram: Some(4000),
         confirm_damage: true,
+        smart_object: false,
     }
 }
 

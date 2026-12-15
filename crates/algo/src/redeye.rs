@@ -1,6 +1,6 @@
 //! Click-local red-eye correction: replace a red pupil around a click with a dark neutral grey.
 //!
-//! The kernel never scans a full document. Callers pass the search window ([`SEARCH_RADIUS`]
+//! The kernel never scans a full document. Callers pass the search window ([`search_radius`]
 //! around the click) plus a [`halo_radius`] margin. Pupil Size sets how wide the dark core is and
 //! Darken Amount how dark it gets; neither changes how far the click searches. The pupil edge is
 //! soft because the darkening fades out towards it, not because the mask is blurred: a blurred
@@ -10,11 +10,10 @@
 pub const MAX_WINDOW: u32 = 512;
 /// Clicks one command may apply in a single history step.
 pub const MAX_POINTS: usize = 64;
-/// How far from the click the pupil is searched, in document pixels (any Pupil Size).
+/// Default half-width for callers without document dimensions. Also provides context for measuring small pupils.
 pub const SEARCH_RADIUS: f32 = 64.0;
 
-/// How far outside the search window the engine reads: a 1 px margin. Nothing in the kernel
-/// filters the mask, so no pixel outside the search circle affects the result.
+/// Margin beyond the pupil measurement area, in pixels.
 pub fn halo_radius() -> i32 {
     1
 }
@@ -72,8 +71,7 @@ fn idx(x: usize, y: usize, w: usize) -> Option<usize> {
 }
 
 fn within_search(dx: i32, dy: i32, radius: f32) -> bool {
-    let d = (dx as f32).hypot(dy as f32);
-    d.is_finite() && d <= radius
+    dx.unsigned_abs().max(dy.unsigned_abs()) as f32 <= radius
 }
 
 fn nearest_seed(mask: &[bool], w: usize, h: usize, origin: (i32, i32), click: (i32, i32), radius: f32) -> Option<usize> {
@@ -139,14 +137,7 @@ fn flood_keep(mask: &mut [bool], w: usize, h: usize, seed: usize) {
     }
 }
 
-/// Whether the flood-filled red region `mask` is shaped like a pupil: a compact blob that stays
-/// inside the search circle (no pixel within 1 px of its edge), with a bounding box at most 3:1 and
-/// at least a quarter filled. The skin around an eye is red too, but it always runs out to the
-/// search circle, so a click whose nearest red is the skin (a repeat click on a corrected pupil, or
-/// a click on the iris) changes nothing. A pupil reaching past the circle is not corrected either.
-/// A region touching the edge of the window is rejected too: the window reaches past the search
-/// circle unless the engine clipped it to the canvas, so such a region runs on past the canvas edge
-/// and is not known to be a whole pupil (skin filling a small canvas, #16148 review).
+/// Reject an incomplete region at the measurement or canvas edge, a thin streak or a sparse mask.
 fn is_pupil_shaped(mask: &[bool], w: usize, h: usize, origin: (i32, i32), click: (i32, i32), radius: f32) -> bool {
     let (mut n, mut x0, mut y0, mut x1, mut y1) = (0usize, usize::MAX, usize::MAX, 0usize, 0usize);
     for (i, on) in mask.iter().enumerate() {
@@ -210,22 +201,58 @@ fn measure(px: &[[f32; 4]], mask: &[bool], w: usize) -> Option<Pupil> {
     [centre.0, centre.1, radius, redness].iter().all(|v| v.is_finite()).then_some(Pupil { centre, radius, redness })
 }
 
-/// Correct red-eye in `px` (row-major RGBA, including the [`halo_radius`] border).
-///
-/// `origin` is the document coordinate of `px[0]`. Returns how many pixels changed. The pupil is
-/// the red region connected to the red pixel nearest the click within [`SEARCH_RADIUS`]; pixels
-/// farther than that from `click` are left untouched. Each pupil pixel becomes a neutral grey at
-/// its own luminance (`0.2126 R + 0.7874 (G+B)/2`), darkened by a radial profile around the pupil's
-/// centroid whose core width follows `pupil_size` (1..=100) and depth `darken` (0..=100). When that
-/// red region is not shaped like a pupil (see [`is_pupil_shaped`]), nothing changes: on a corrected
-/// eye the nearest red is the skin around it, so a second click is a no-op wherever it lands. A
-/// click on a fully transparent pixel changes nothing.
-pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, click: (i32, i32), origin: (i32, i32), pupil_size: f32, darken: f32) -> u32 {
-    let n = w.saturating_mul(h);
-    if w == 0 || h == 0 || px.len() < n {
+/// Half-width of the click square (#12568). Leave space for both halo pixels and the centre.
+pub fn search_radius(width: u32, height: u32) -> f32 {
+    let limit = (MAX_WINDOW - 1) / 2 - halo_radius() as u32;
+    (width.min(height) / 8).min(limit) as f32
+}
+
+// A warm, weak red can be nearer than the pupil. Keep saturated reds and orange in the pupil mask.
+fn skin_tone(p: [f32; 4]) -> bool {
+    p[1] > p[2] && p[0] - p[1] <= 0.25
+}
+
+/// On plain skin the reference gently removes chroma around the click, regardless of the sliders.
+/// Leave tiny windows alone: there is too little room to fade to the edge without a visible step.
+fn soften_skin(px: &mut [[f32; 4]], w: usize, origin: (i32, i32), click: (i32, i32), radius: f32) -> u32 {
+    if radius < 12.0 {
         return 0;
     }
-    let radius = SEARCH_RADIUS;
+    let mut changed = 0u32;
+    for (i, p) in px.iter_mut().enumerate() {
+        let dx = origin.0.saturating_add((i % w) as i32).saturating_sub(click.0);
+        let dy = origin.1.saturating_add((i / w) as i32).saturating_sub(click.1);
+        let t = (dx as f32).hypot(dy as f32) / radius;
+        if t >= 1.0 {
+            continue;
+        }
+        // The measured row still changes by about three levels near the edge, even at 8 bits.
+        let weight = (-2.5 * t * t).exp();
+        // Blend towards Rec. 601 luma to match the measured skin centre (#12568).
+        let grey = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+        for c in p.iter_mut().take(3) {
+            *c += ((grey - *c) * 0.78).clamp(-40.0 / 255.0, 40.0 / 255.0) * weight;
+        }
+        changed = changed.saturating_add(1);
+    }
+    changed
+}
+
+/// Correct a fixed-size window for callers without document dimensions.
+pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, click: (i32, i32), origin: (i32, i32), pupil_size: f32, darken: f32) -> u32 {
+    apply_in_window(px, (w, h), click, origin, SEARCH_RADIUS, pupil_size, darken)
+}
+
+/// Search a square around the click in document coordinates. Only the nearest pupil is corrected.
+/// A buffer wider than the search area lets us measure a pupil spanning a small box without
+/// writing outside it. Return the number of changed pixels.
+pub fn apply_in_window(px: &mut [[f32; 4]], (w, h): (usize, usize), click: (i32, i32), origin: (i32, i32), radius: f32, pupil_size: f32, darken: f32) -> u32 {
+    let n = w.saturating_mul(h);
+    let Some(px) = px.get_mut(..n) else { return 0 };
+    if w == 0 || h == 0 || !radius.is_finite() || radius < 0.0 {
+        return 0;
+    }
+    let context = radius.max(SEARCH_RADIUS);
     let t_amt = if darken.is_finite() { (darken.clamp(0.0, 100.0) / 100.0).clamp(0.0, 1.0) } else { 0.5 };
     // Darken Amount 0 changes no pixel, as in the reference (#12573).
     if t_amt <= 0.0 {
@@ -244,25 +271,40 @@ pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, click: (i32, i32), origin:
     }
     let s_pupil = if pupil_size.is_finite() { pupil_size.clamp(1.0, 100.0) / 100.0 } else { 0.5 };
     let mut hard = vec![false; n];
+    // A canvas-clipped patch does not establish that the full search box is skin.
+    let fits = |pos: i32, start: i32, len: usize| {
+        let offset = pos.saturating_sub(start) as f32;
+        offset >= radius && offset + radius < len as f32
+    };
+    let mut plain_skin = fits(click.0, origin.0, w) && fits(click.1, origin.1, h);
     for y in 0..h {
         for x in 0..w {
             let Some(i) = idx(x, y, w) else { continue };
             let Some(p) = px.get(i).copied() else { continue };
             let dx = origin.0.saturating_add(x as i32).saturating_sub(click.0);
             let dy = origin.1.saturating_add(y as i32).saturating_sub(click.1);
-            if within_search(dx, dy, radius)
-                && is_red_eye(p)
+            let red = is_red_eye(p);
+            let skin = red && skin_tone(p);
+            if within_search(dx, dy, radius) && !skin {
+                plain_skin = false;
+            }
+            if within_search(dx, dy, context)
+                && red
+                && !skin
                 && let Some(slot) = hard.get_mut(i)
             {
                 *slot = true;
             }
         }
     }
+    if plain_skin {
+        return soften_skin(px, w, origin, click, radius);
+    }
     let Some(seed) = nearest_seed(&hard, w, h, origin, click, radius) else {
         return 0;
     };
     flood_keep(&mut hard, w, h, seed);
-    if !is_pupil_shaped(&hard, w, h, origin, click, radius) {
+    if !is_pupil_shaped(&hard, w, h, origin, click, context) {
         return 0;
     }
     let Some(pupil) = measure(px, &hard, w) else {
@@ -275,8 +317,11 @@ pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, click: (i32, i32), origin:
     for y in 0..h {
         for x in 0..w {
             let Some(i) = idx(x, y, w) else { continue };
-            // The mask holds only red pixels inside the search circle, so the highlight (luma ≥ 0.92),
-            // sclera and skin around the pupil are never touched.
+            let dx = origin.0.saturating_add(x as i32).saturating_sub(click.0);
+            let dy = origin.1.saturating_add(y as i32).saturating_sub(click.1);
+            if !within_search(dx, dy, radius) {
+                continue;
+            }
             if !hard.get(i).copied().unwrap_or(false) {
                 continue;
             }
@@ -452,3 +497,7 @@ mod tests {
 #[cfg(test)]
 #[path = "redeye_neutral_result_tests.rs"]
 mod neutral_result_tests;
+
+#[cfg(test)]
+#[path = "redeye_search_area_tests.rs"]
+mod search_area_tests;
