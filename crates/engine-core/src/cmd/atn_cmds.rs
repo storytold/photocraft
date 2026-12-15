@@ -236,6 +236,9 @@ mod frame_section_tests;
 mod recorded_tools_tests;
 
 #[cfg(test)]
+mod default_gradient_fill_step_tests;
+
+#[cfg(test)]
 mod mode_change_tests;
 
 #[cfg(test)]
