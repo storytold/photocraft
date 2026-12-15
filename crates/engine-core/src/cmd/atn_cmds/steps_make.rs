@@ -232,16 +232,22 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         ));
     }
     let default_trns = vec![json!([0, 100]), json!([1, 100])];
-    let trns: Option<Vec<D>> = p
+    let trns: Option<Vec<(f64, D)>> = p
         .get("transparency")
         .and_then(Value::as_array)
         .unwrap_or(&default_trns)
         .iter()
         .map(|s| {
             let [at, o] = s.as_array()?.as_slice() else { return None };
-            Some(D::Descriptor(desc("TrnS").with("Opct", pct(o.as_f64()?)).with("Lctn", location(at)?).with("Mdpn", long(50.0))))
+            Some((at.as_f64()?, D::Descriptor(desc("TrnS").with("Opct", pct(o.as_f64()?)).with("Lctn", location(at)?).with("Mdpn", long(50.0)))))
         })
         .collect();
+    // Playback sorts the transparency stops by location and reading refuses them out of order, so
+    // they are written in order (#24795); a stable sort keeps stops at one location as given.
+    let trns = trns.map(|mut t| {
+        t.sort_by(|a, b| a.0.total_cmp(&b.0));
+        t.into_iter().map(|(_, d)| d).collect::<Vec<_>>()
+    });
     let grad = desc("Grdn")
         .with("Nm  ", text("Custom"))
         .with("GrdF", enm("GrdF", "CstS"))
