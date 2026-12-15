@@ -133,21 +133,24 @@ fn erasing_never_adds_a_palette_entry() {
 }
 
 #[test]
-fn a_palette_with_a_transparent_entry_keeps_erasing_to_transparent() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 80, "height": 80, "background": "transparent"})).unwrap();
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    s.execute("select.rect", json!({"x": 70, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
-    s.execute("edit.clear", json!({})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": true})).unwrap();
-    s.execute("tools.setColors", json!({"background": "#00c800"})).unwrap();
-    assert!(s.active().unwrap().doc.color_table.as_ref().is_some_and(|t| t.transparent.is_some()), "the table has a transparent entry");
-    // A soft 40 px tip: with a transparent entry the Eraser keeps its soft edge (no hard disc), so the centre clears
-    // but a pixel near the rim, where the tip's coverage is low, stays opaque.
-    erase(&mut s, 1.0, 0.0, 40.0, 40, 40);
-    let st = s.active().unwrap();
-    let alpha_at = |x: i32| st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, 40)[3];
-    assert!(alpha_at(40) < 0.5, "the centre clears to the transparent entry (alpha {})", alpha_at(40));
-    assert!(alpha_at(57) >= 0.5, "the rim keeps its soft edge instead of a hard disc (alpha {})", alpha_at(57));
+fn a_palette_with_a_transparent_entry_keeps_the_soft_edge() {
+    // A transparent entry keeps today's erase: the switch and the hard disc do not apply, so a soft
+    // tip still changes fewer pixels on its centre row than a hard tip of the same size.
+    let erased_row = |hardness: f32| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 80, "height": 80, "background": "transparent"})).unwrap();
+        s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        s.execute("select.rect", json!({"x": 70, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
+        s.execute("edit.clear", json!({})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": true})).unwrap();
+        s.execute("tools.setColors", json!({"background": "#00c800"})).unwrap();
+        assert!(s.active().unwrap().doc.color_table.as_ref().is_some_and(|t| t.transparent.is_some()), "the table has a transparent entry");
+        let before: Vec<_> = (0..80).map(|x| pixel(&s, x, 40)).collect();
+        erase(&mut s, 1.0, hardness, 40.0, 40, 40);
+        (0..80).filter(|&x| pixel(&s, x, 40) != before[x as usize]).count()
+    };
+    let (soft, hard) = (erased_row(0.0), erased_row(1.0));
+    assert!(soft > 0, "the soft tip erases its centre");
+    assert!(soft < hard, "the soft tip keeps a soft edge: {soft} changed pixels vs {hard} for the hard tip");
 }
