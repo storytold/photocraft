@@ -884,8 +884,10 @@ differences that do not change what a step does.
 - A recorded New Fill Layer > Gradient keeps the colours it used, as the application records them
   (#24779): the default Foreground to Transparent becomes two stops of the foreground colour with
   transparency 100 % to 0 % (the application writes both as `UsrS` stops with that colour), and a
-  missing `from` or `to` becomes the toolbox colour it used. The step then saves and plays the same
-  fill whatever the toolbox colours are when it plays.
+  missing `from` or `to` becomes the toolbox colour it used. The step then plays the same fill
+  whatever the toolbox colours are when it plays. Each colour is kept at the precision it was used
+  with (`#rrggbb` when that is exact, else `[r, g, b, a]`); Save writes an opaque one as 8-bit
+  values and refuses a translucent one, as a stop of the event has no alpha.
 - Blend If (`Blnd` in a layer Set) loads as `layer.layerStyle.blendingOptions`. With only the
   Blending Options dialog's keys (`Opct`, `fillOpacity`, `Md  `, `Blnd`, the Advanced checkboxes, and
   the `Lefx` = {`Scl `} its OK records on a layer without effects) the Set is one step and saves back

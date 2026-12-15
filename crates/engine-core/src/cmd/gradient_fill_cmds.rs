@@ -71,9 +71,11 @@ pub(crate) fn angle_param(cmd: &str, p: &Value, default: f32) -> Result<f32> {
 /// with, as the reference application records them (#24779). A step without `from` or `to`
 /// keeps the toolbox colours it used, and the Foreground to Transparent default becomes two stops
 /// of that colour fading out, so it plays the same fill whatever the toolbox colours are then and
-/// saves as an `.atn` step. Colours the step gives stay exactly as given; a toolbox colour with
-/// alpha leaves the step as it is.
+/// saves as an `.atn` step. Each colour is the one the command used, at its precision: a given
+/// hex string as given, else `#rrggbb` when that is exact and opaque, else `[r, g, b, a]` (the
+/// `.atn` writer rounds that to 8 bits, and refuses one with alpha).
 pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
+    const ID: &str = "layer.newFillLayer.gradient";
     let mut o = match p {
         Value::Null => serde_json::Map::new(),
         Value::Object(o) => o,
@@ -84,19 +86,23 @@ pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
     }
     // The command reads a null as absent; the `.atn` writer would refuse it.
     o.retain(|k, v| !(v.is_null() && matches!(k.as_str(), "from" | "to" | "stops" | "transparency")));
-    // A colour the command reads as given (a hex string or 3-4 numbers), else the toolbox one.
-    let colour = |key: &str, toolbox: [f32; 4]| match o.get(key) {
-        Some(v @ Value::String(h)) if crate::cmd::parse_hex(h).is_some() => Some(v.clone()),
-        Some(v @ Value::Array(a)) if (3..=4).contains(&a.len()) && a.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)) => Some(v.clone()),
-        _ => (toolbox[3] == 1.0).then(|| json!(crate::adjust_params::hex([toolbox[0], toolbox[1], toolbox[2]]))),
+    let given = Value::Object(o.clone());
+    let colour = |key: &str, toolbox: [f32; 4]| -> Option<Value> {
+        if let Some(v @ Value::String(h)) = given.get(key)
+            && crate::cmd::parse_hex(h).is_some()
+        {
+            return Some(v.clone());
+        }
+        let c = crate::cmd::color_param(ID, &given, key, toolbox).ok()?;
+        let byte = |v: f32| (v * 255.0).round() / 255.0 == v;
+        Some(if c[3] == 1.0 && c[..3].iter().all(|v| byte(*v)) { json!(crate::adjust_params::hex([c[0], c[1], c[2]])) } else { json!(c) })
     };
-    let Some(from) = colour("from", s.tools.foreground) else { return Value::Object(o) };
+    let (Some(from), Some(to)) = (colour("from", s.tools.foreground), colour("to", s.tools.background)) else { return given };
     if !o.contains_key("to") && !o.contains_key("transparency") {
         o.remove("from");
         o.insert("stops".into(), json!([[0, from.clone()], [1, from]]));
         o.insert("transparency".into(), json!([[0, 100], [1, 0]]));
     } else {
-        let Some(to) = colour("to", s.tools.background) else { return Value::Object(o) };
         o.insert("from".into(), from);
         o.insert("to".into(), to);
     }

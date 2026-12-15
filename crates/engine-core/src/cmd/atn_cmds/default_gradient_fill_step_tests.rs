@@ -23,8 +23,13 @@ fn active_stops(s: &Session) -> Stops {
 
 /// Records `params` with one set of toolbox colours: the session and the stops it made.
 fn record(params: &Value) -> (Session, Stops) {
+    record_with(json!({"foreground": "#cc3311", "background": "#1188ee"}), params)
+}
+
+/// Records `params` with the toolbox colours `colors` (`tools.setColors`).
+fn record_with(colors: Value, params: &Value) -> (Session, Stops) {
     let mut s = crate::session();
-    s.execute("tools.setColors", json!({"foreground": "#cc3311", "background": "#1188ee"})).unwrap();
+    s.execute("tools.setColors", colors).unwrap();
     s.execute("file.new", json!({"width": 16, "height": 12})).unwrap();
     s.execute("actions.record", json!({"name": "A"})).unwrap();
     s.execute("layer.newFillLayer.gradient", params.clone()).unwrap();
@@ -65,11 +70,32 @@ fn default_gradient_fill_steps_save_load_and_play_their_recorded_colours() {
     }
 }
 
-/// A colour the step gives is recorded as given, not rounded to 8 bits.
+/// The colours the command used are recorded at its precision, not rounded to 8 bits: given
+/// ones read as the command reads them, and fractional or translucent toolbox colours.
 #[test]
-fn given_gradient_fill_colours_play_unrounded() {
-    for params in [json!({"from": [0.5, 0.5, 0.5], "to": "#ffffff"}), json!({"from": [0.5, 0.25, 0.75]})] {
-        let (mut s, made) = record(&params);
-        assert_eq!(play(&mut s), made, "{params}");
+fn gradient_fill_colours_play_at_the_precision_they_were_used() {
+    let toolbox = json!({"foreground": "#cc3311", "background": "#1188ee"});
+    for (colors, params) in [
+        (toolbox.clone(), json!({"from": [0.5, 0.5, 0.5], "to": "#ffffff"})),
+        (toolbox.clone(), json!({"from": [0.5, 0.25, 0.75]})),
+        (toolbox.clone(), json!({"from": [1, 0, 0, 1, 42], "to": "#ffffff"})),
+        (toolbox, json!({"from": [1, null, 0], "to": "#ffffff"})),
+        (json!({"foreground": [0.5, 0.25, 0.75], "background": [0.1, 0.2, 0.3]}), json!({})),
+        (json!({"foreground": [0.5, 0.25, 0.75], "background": [0.1, 0.2, 0.3]}), json!({"transparency": [[0, 100], [1, 40]]})),
+        (json!({"foreground": [1, 0, 0, 0.5]}), json!({})),
+    ] {
+        let (mut s, made) = record_with(colors.clone(), &params);
+        assert_eq!(play(&mut s), made, "{colors} {params}");
     }
+}
+
+/// An opaque fractional colour saves rounded to 8 bits; a translucent one, which a stop of the
+/// event cannot hold, is refused rather than saved as another colour.
+#[test]
+fn gradient_fill_colours_save_rounded_and_translucent_ones_are_refused() {
+    let (mut s, _) = record_with(json!({"foreground": [0.5, 0.25, 0.75]}), &json!({}));
+    let saved = s.execute("actions.save", json!({"action": "A"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]), "{saved}");
+    let (mut s, _) = record_with(json!({"foreground": [1, 0, 0, 0.5]}), &json!({}));
+    assert!(s.execute("actions.save", json!({"action": "A"})).is_err());
 }
