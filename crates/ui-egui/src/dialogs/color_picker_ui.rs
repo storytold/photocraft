@@ -248,7 +248,7 @@ pub(crate) fn remember_converter(app: &mut PhotocraftApp, rgb: [f32; 3], inks: [
     });
     app.tool_ink_converters.push((rgb, inks, converter));
     if profile_changed {
-        app.prefs_rt.tool_cmyk_profiles = None;
+        app.prefs_rt.tool_cmyk_profiles_dirty = true;
     }
 }
 

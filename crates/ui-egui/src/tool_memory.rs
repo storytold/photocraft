@@ -171,9 +171,10 @@ fn cmyk_profile_snapshot(app: &PhotocraftApp, roles: CmykRoles) -> Value {
                         |(_, _, converter)| CMYK_PROFILES.into_iter().find(|p| converter.profile().same_bytes(p.profile())).map(|p| p.id().to_owned()),
                     )
                 });
-                (key.to_owned(), id.map(Value::String).unwrap_or(Value::Null))
+                id.map(|id| (key.to_owned(), Value::String(id)))
             })
         })
+        .flatten()
         .collect::<serde_json::Map<String, Value>>();
     Value::Object(profiles)
 }
@@ -183,7 +184,7 @@ fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.prefs_rt.tool_colors == Some(now)
         && app.prefs_rt.tool_cmyk_picks == app.session.tools.cmyk_picks
         && app.prefs_rt.tool_cmyk_roles == Some(roles)
-        && app.prefs_rt.tool_cmyk_profiles.is_some()
+        && !app.prefs_rt.tool_cmyk_profiles_dirty
     {
         return;
     }
@@ -191,10 +192,12 @@ fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.prefs_rt.tool_colors = Some(now);
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
-    app.prefs_rt.tool_cmyk_profiles = Some(profiles);
+    app.prefs_rt.tool_cmyk_profiles_dirty = false;
     let mut saved = color_value(now, &app.prefs_rt.tool_cmyk_picks, roles);
     // Keep stable built-in names only. Never copy arbitrary document ICC data into preferences.
-    saved["cmykProfiles"] = profiles;
+    if profiles.as_object().is_some_and(|profiles| !profiles.is_empty()) {
+        saved["cmykProfiles"] = profiles;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let saved = {
         let mut saved = saved;
@@ -350,7 +353,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     }
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
-    app.prefs_rt.tool_cmyk_profiles = Some(cmyk_profile_snapshot(app, roles));
+    app.prefs_rt.tool_cmyk_profiles_dirty = false;
     app.prefs_rt.tool_colors = Some(pairs);
     app.session.tools.quick_mask(quick_mask);
 }

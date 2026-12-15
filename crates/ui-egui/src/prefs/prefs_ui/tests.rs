@@ -1888,6 +1888,7 @@ fn tool_colors_persist_profile_only_cmyk_role_changes_across_restart() {
         .expect("the swatch profile association is restored");
     assert!(converter.profile().same_bytes(Builtin::CoatedFogra39.profile()));
 }
+#[test]
 fn tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask() {
     let (mut app, store) = app_with_store();
     let cyan = [1.0, 0.0, 0.0, 0.0];
