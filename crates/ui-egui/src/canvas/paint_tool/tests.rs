@@ -190,7 +190,10 @@ fn mixer_drag_shows_actual_mixed_paint_before_release_and_alt_never_paints() {
     tool_event(&mut app, ToolEvent::Up { x: 35.0, y: 30.0 }, M);
     assert!(!testing::in_gesture(&app));
     assert!(app.session.tools.mixer.spatial.is_some());
-    assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+    // The ⌥-click keeps the pixels and adds one "Mixer Brush" state (#11954).
+    assert!(*before == *app.session.active().unwrap().doc);
+    assert_eq!(app.session.active().unwrap().history.past_len(), count + 1);
+    let (before, count) = (app.session.active().unwrap().doc.clone(), count + 1);
     app.run("brush.mixer.load", json!({})).unwrap();
     tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 30.0, pressure: 1.0 }, M);
     tool_event(&mut app, ToolEvent::Move { x: 70.0, y: 30.0, pressure: 0.6 }, M);
@@ -499,7 +502,8 @@ fn painting_a_group_is_refused_at_the_press_with_a_message() {
         let seen = errors(&app).len();
         app.ui.tool = tool;
         tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 10.0, pressure: 1.0 }, M);
-        // Brush, Classic gradient, Magic Eraser and Paint Bucket use the measured alerts (#11898, #12017, #12020, #12537).
+        // Brush, Classic gradient, Magic Eraser, Paint Bucket and Red Eye use the measured alerts (#11898, #12017,
+        // #12020, #12537, #12574).
         let want = match tool {
             Tool::Brush => "Could not use the brush tool because the pixels in a group cannot be edited without merging the group.".to_string(),
             Tool::MagicEraser => "Could not use the magic eraser because the pixels in a group cannot be edited without merging the group.".to_string(),
@@ -507,6 +511,8 @@ fn painting_a_group_is_refused_at_the_press_with_a_message() {
             Tool::PaintBucket => "Could not use the paint bucket because the pixels in a group cannot be edited without merging the group.".to_string(),
             // The Clone Stamp's own text with Sample: Current Layer (#12608).
             Tool::CloneStamp => "Could not use the clone stamp tool because the source is a group.".to_string(),
+            // The Red Eye tool's measured alert (#12574).
+            Tool::RedEye => "Could not use the red eye removal tool because the pixels in a group cannot be edited without merging the group.".to_string(),
             _ => format!("Could not use the {} because the target layer is a group.", tool.label()),
         };
         assert_eq!(errors(&app)[seen..], [want], "{tool:?}");

@@ -51,6 +51,7 @@ craft-xcf = { workspace = true }
 craft-pdn = { workspace = true }
 craft-svg = { workspace = true }
 craft-tiff = { workspace = true }
+craft-metadata = { workspace = true }
 craft-crs = { workspace = true }
 craft-xml = { workspace = true }
 thiserror = { workspace = true }
@@ -67,9 +68,16 @@ png = "0.18"
 # pdf_import.rs keys an inline image as craft-pdf's interpreter does (SipHash-1-3, 128 bits); the
 # siphasher 1 that interpreter already links, so naming it adds no crate to the graph.
 siphasher = "1"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The SVG fallback font search keeps each font file's character map (already in the tree through usvg).
 ttf-parser = { version = "0.25", default-features = false }
+# EPS import (eps_import.rs): craft-ps runs the PostScript and writes a PDF for the PDF importer.
+craft-ps = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# Already in Cargo.lock. Read the physical file ID from the decoder's handle.
+winapi-util = "0.1"
 
 [dev-dependencies]
 lopdf = { version = "0.38", default-features = false }

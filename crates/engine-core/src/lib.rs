@@ -13,7 +13,7 @@ pub mod adjust_params;
 pub mod allocation;
 pub mod brush_defs;
 pub mod build_info;
-mod canvas_geom;
+pub mod canvas_geom;
 mod channel_clip;
 mod clip_group;
 pub mod color_channels;
@@ -40,7 +40,7 @@ pub mod memory;
 pub mod memory_gate;
 pub mod new_layer;
 mod param_check;
-pub use param_check::is_incomplete;
+pub use param_check::{check_command_parameter_keys, is_incomplete};
 pub mod param_schema;
 pub mod pixel_fill;
 mod pixels;
@@ -58,8 +58,8 @@ mod slots;
 pub mod snap;
 mod state;
 pub use variables_cmds::{
-    DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DataSetsExportReport, StoppedDataSet, data_set_preview, export_data_sets_report_with, export_data_sets_with,
-    import_data_sets_text,
+    DATA_SET_ENCODINGS, DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DATA_SET_PARSE_FAILED, DataSetsExportReport, ImportProblem, StoppedDataSet,
+    data_set_preview, data_sets_problem, decode_data_sets, export_data_sets_report_with, export_data_sets_with, import_data_sets_text,
 };
 pub use video_cmds::render_video_with;
 
@@ -153,6 +153,7 @@ pub use cmd::symmetry_cmds;
 pub use cmd::timeline_cmds;
 pub use cmd::transform_cmds;
 pub use cmd::type_cmds;
+pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
@@ -249,11 +250,18 @@ pub struct Session {
     action_history: Option<action_history::ActionHistory>,
     /// Weak leases expire when every copy of a suspended continuation is abandoned.
     paused_action_history: Vec<std::sync::Weak<()>>,
+    /// The document whose working samples an open Liquify dialog has captured.
+    profile_conversion_owner: Option<(photocraft_doc::DocId, std::sync::Weak<()>)>,
     /// Tests observe the actual scratch-session boundary without retaining it or changing output.
     #[cfg(test)]
     batch_history_observer: Option<fn(&Session)>,
     /// Pixels copied with Edit › Copy / Cut (shared by all documents, like Photoshop).
     pub clipboard: craft_tracked::Tracked<Option<state::Clip>>,
+    /// The image the next `filter.vanishingPoint` pastes in place of [`Self::clipboard`] for a
+    /// paste with no `layer` (a workspace given back after a cancelled commit keeps the image it
+    /// showed, though the clipboard changed meanwhile). The command takes it; `None` reads the
+    /// clipboard.
+    pub vanishing_paste: Option<photocraft_raster::Surface>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
     /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
@@ -383,5 +391,7 @@ mod tests;
 
 #[cfg(test)]
 mod dense_budget_tests;
+#[cfg(test)]
+mod new_layer_cmyk_neutral_tests;
 
 pub mod command_hints;

@@ -2162,6 +2162,8 @@ fn image_document(name: &str, placed: &Placed) -> Option<Document> {
 
 mod artboards;
 pub use artboards::import;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use artboards::import_transparent;
 
 #[cfg(test)]
 mod tests;

@@ -26,6 +26,9 @@ pub type Manifest = craft_pcraft_format::Manifest<DocM>;
 pub struct DocM {
     pub id: u64,
     pub name: String,
+    /// Recovery metadata committed with this snapshot in an updated editor's private profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) committed_recovery: Option<serde_json::Value>,
     pub size: Size,
     pub resolution_dpi: f32,
     pub mode: ColorMode,
@@ -236,6 +239,9 @@ pub struct LayerM {
     /// (4-char key as hex, blob)
     pub psd_blocks: Vec<(String, Hash)>,
     pub psd_id: Option<u32>,
+    /// The PSD layer record's rect (missing in older files = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psd_rect: Option<photocraft_doc::Rect>,
     pub fill_cache: Option<FillCacheM>,
     /// Link Layers group (`None` = not linked).
     #[serde(default)]
@@ -286,6 +292,8 @@ pub enum ContentM {
         color: Color,
         transform: Affine,
         cache: Option<SurfaceM>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_from_file: Option<bool>,
         psd_raw: Option<Hash>,
         #[serde(default)]
         runs: Vec<text::TextRun>,
@@ -336,6 +344,8 @@ pub enum ContentM {
         source: SmartSourceM,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_preview: Option<VectorPreviewM>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        svgz_as_vector: bool,
         transform: Affine,
         smart_filters: Vec<SmartFilter>,
         cache: Option<SurfaceM>,
@@ -365,6 +375,10 @@ pub struct VectorPreviewM {
 
 fn full_density() -> f32 {
     1.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn yes() -> bool {

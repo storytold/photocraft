@@ -20,7 +20,7 @@ pub(crate) struct AlertOnce {
 
 struct ResetWarningDialogs;
 
-/// The title every alert of the app carries.
+/// The default title for app alerts.
 const TITLE: &str = "PhotoCraft";
 
 /// Shows `alert` on the host. One alert is open at a time, and the same message opened again while it
@@ -47,24 +47,31 @@ pub fn alert(app: &mut PhotocraftApp, message: impl Into<String>) -> DialogId {
 ///
 /// Escape answers OK (the prompt has no Cancel), so a ticked box is kept on OK and on Escape.
 pub fn alert_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str) -> Option<DialogId> {
-    alert_once_under(app, message, pref, None)
+    alert_once_under(app, TITLE, message, pref, None)
+}
+
+/// The dismissible alert for callers whose prompt is explicitly titled Warning.
+pub(crate) fn warning_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str) -> Option<DialogId> {
+    alert_once_under(app, tl!("Warning"), message, pref, None)
 }
 
 /// [`alert_once`] opened as a child of the dialog `parent`: the host waits for the child's answer
 /// before an OK aimed at the parent goes through, and closes the child when the parent is cancelled.
 /// The Batch Override message is a child of the form whose box was ticked (#13668).
 pub(crate) fn alert_once_in(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str, parent: DialogId) -> Option<DialogId> {
-    alert_once_under(app, message, pref, Some(parent))
+    alert_once_under(app, TITLE, message, pref, Some(parent))
 }
 
-/// The body of [`alert_once`] and [`alert_once_in`]: the same prompt and the same "Don't show again"
-/// preference, opened plain or under `parent`.
-fn alert_once_under(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str, parent: Option<DialogId>) -> Option<DialogId> {
+/// Builds the dismissible prompt with the requested title and opens it plain or under `parent`.
+fn alert_once_under(app: &mut PhotocraftApp, title: &str, message: impl Into<String>, pref: &'static str, parent: Option<DialogId>) -> Option<DialogId> {
     if dismissed(app, pref) {
         return None;
     }
-    let prompt =
-        StandardPrompt::custom(message.into()).title(TITLE).button(PromptChoice::Proceed, tl!("OK").to_owned()).dont_show_again().tag(AlertOnce { pref });
+    let prompt = StandardPrompt::custom(message.into())
+        .title(title.to_owned())
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .dont_show_again()
+        .tag(AlertOnce { pref });
     open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
