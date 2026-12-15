@@ -408,9 +408,8 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             .session
             .active()
             .is_some_and(|st| text_layer(&st.doc, layer).is_some_and(|text| photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text)));
-    let projection = projects_glyphs.then(|| {
-        json!({"layer": pending.layer, "removeLayer": true, "operation": "new", "coalesce": pending.session.as_str(), "fillGlyphs": true})
-    });
+    let projection = projects_glyphs
+        .then(|| json!({"layer": pending.layer, "removeLayer": true, "operation": "new", "coalesce": pending.session.as_str(), "fillGlyphs": true}));
     let projected = projection.map(|params| app.run("type.createSelection", params));
     // The engine paints only a single shown, unlocked image layer (#17918); otherwise the commit
     // is the selection alone, which the status line says instead of passing it off as painted.
