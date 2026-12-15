@@ -509,15 +509,6 @@ fn special_effects(base: &BrushSettings) -> Vec<BrushPreset> {
     ]
 }
 
-impl Texture {
-    fn with_pattern_size(mut self, n: u32) -> Self {
-        if let Pattern::Procedural { size, .. } = &mut self.pattern {
-            *size = n;
-        }
-        self
-    }
-}
-
 #[cfg(test)]
 static BUILTIN_INITIALIZATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
