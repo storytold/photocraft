@@ -360,6 +360,24 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     {
         p["addTo"] = json!(id.0);
         p["op"] = json!(op);
+        // `shape.create` gives every subpath of an arrow the operation, and the rasterizer applies
+        // them one at a time, so an intersect would cut the layer with the shaft and then the heads.
+        // The arrow goes in as one component, so it intersects as the union of its parts.
+        if op == "intersect" && kind == ShapeKind::Line {
+            let rule = app.session.active().and_then(|st| match &st.doc.layer(id)?.content {
+                photocraft_doc::LayerContent::Shape(sh) => Some(sh.path.fill_rule),
+                _ => None,
+            });
+            if let (Some(rule), Some(outline)) = (rule, outline_of(app, kind, &geometry, mods.shift))
+                && outline.subpaths.len() > 1
+            {
+                let Some(one) = as_one_component(&outline, rule) else {
+                    return report(app, tl!("This line can't be intersected with the shape layer as one piece: choose New Layer").into());
+                };
+                p["kind"] = json!("path");
+                p["path"] = photocraft_engine::vector_cmds::path_json(&one);
+            }
+        }
         // The press's operation is the Polygon tool's own step (#13320); the options bar's stays Add Shape.
         if kind == ShapeKind::Polygon && press_path_op(app, kind, press).is_some() {
             p["addHistoryName"] = json!("Polygon Tool");

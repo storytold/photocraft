@@ -84,3 +84,19 @@ fn modifiers_held_only_during_a_line_drag_do_not_add_to_the_active_shape() {
         assert_eq!((to[1] - from[1]).abs() < 1.0, rest.shift, "Shift still snaps the line while dragging");
     }
 }
+
+#[test]
+fn shift_alt_press_keeps_the_overlap_with_an_arrow_line() {
+    let mut app = setup();
+    app.ui.tool_options.arrow_end = true;
+    app.ui.tool_options.arrow_width = 24.0;
+    app.ui.tool_options.arrow_length = 30.0;
+    let history = app.session.active().unwrap().history.past_len();
+    drag(&mut app, [300.0, 60.0], [300.0, 140.0], Modifiers::SHIFT | Modifiers::ALT, Modifiers::SHIFT);
+    let state = app.session.active().unwrap();
+    assert_eq!(state.history.past_len(), history + 1);
+    assert_eq!(state.history.undo_label(), Some("Line Tool"));
+    let path = &active_shape(&app).path;
+    // The shaft crosses the old line, so that part stays; the rest of the layer goes.
+    assert_eq!([(200, 100), (300, 100), (300, 125)].map(|(x, y)| covered(path, x, y)), [false, true, false]);
+}
