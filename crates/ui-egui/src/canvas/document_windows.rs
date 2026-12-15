@@ -630,7 +630,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let edited = egui::Panel::bottom(egui::IdSalt::new(("floating document status", id)))
                 .resizable(false)
                 .frame(egui::Frame::NONE)
-                .show(ui, |ui| crate::panels::document_window_status(app, ui, doc, shown))
+                .show(ui, |ui| crate::panels::document_window_status(app, ui, host, shown))
                 .inner;
             if let Some(edited) = edited {
                 // The window's own scale, which its canvas builds its view with: it may sit on another display.

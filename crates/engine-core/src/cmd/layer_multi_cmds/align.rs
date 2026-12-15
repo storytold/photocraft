@@ -105,9 +105,17 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                     reference = Some(m);
                     m.content_bounds()
                 }
-                // One layer with no selection aligns to the canvas (otherwise it would align to
-                // itself), or to the artboard it sits in, as in Photoshop (#7945).
-                (None, 1) if to == "auto" => items.first().map_or_else(|| doc.bounds(), |(id, _)| board_or_canvas(doc, *id)),
+                // One layer with no selection aligns to the artboard it sits in, as in Photoshop
+                // (#7945); an artboard itself aligns to the canvas; otherwise, two layers or a
+                // selection are needed (#18442).
+                (None, 1) if to == "auto" => {
+                    let id = sel[0];
+                    match doc.artboard_of(id) {
+                        Some(b) if b != id => board_or_canvas(doc, id),
+                        Some(_) => doc.bounds(),
+                        None => return Err(EngineError::Other("select two or more layers or make a selection to align to".into())),
+                    }
+                }
                 _ => items.iter().fold(Rect::EMPTY, |a, (_, b)| a.union(b)),
             },
             other => return Err(bad(&cmd, format!("`to` must be auto|layers|selection|canvas, not `{other}`"))),

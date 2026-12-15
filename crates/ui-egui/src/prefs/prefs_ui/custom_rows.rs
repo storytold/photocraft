@@ -161,7 +161,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
-            "type.setDefaultFontSizeAutomatically" => auto_type_size_row(ui, draft),
+            super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
@@ -192,18 +192,16 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     }
 }
 
-/// A draft-only Type preference with its localized hover explanation.
-fn auto_type_size_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let key = "type.setDefaultFontSizeAutomatically";
-    let mut on = draft.get(key).unwrap_or(true);
-    let was = on;
-    Checkbox::new(Bind::bound(&mut on))
-        .label(tl!("Set default font size automatically"))
-        .tooltip(tl!("Calculate and set the default font size based on document resolution and zoom factor"))
+/// Preferences › Type's note about the text engine (#17392): an info glyph and a sentence in the Text Engine group, with
+/// no control, so it takes no focus and writes nothing.
+fn type_engine_note(ui: &mut egui::Ui) {
+    Row::new().show(ui, |ui, _| {
+        Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("Text Engine")).show(ui);
+        Text::new(tl!(
+            "PhotoCraft sets every type layer with one text engine: it shapes complex scripts and mixes right-to-left with left-to-right text on the same line."
+        ))
         .show(ui);
-    if on != was {
-        draft.set(key, &on);
-    }
+    });
 }
 
 /// Enable quiet mode (#17390): off by default, no description line. Turning it on or off changes only its own key:
@@ -420,8 +418,14 @@ fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         // This field drops grouping periods even when they precede fewer than three digits.
         codec = codec.parse_with(move |text| reader.read(&text.replace('.', ""), Some(f64::from(stored))).ok());
     }
-    let label = Word::keyed("setting.type.recentFonts", "Recent fonts");
-    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    let label = Word::keyed("setting.type.recentFonts", "Number of Recent Fonts to Display");
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored))))
+        .range(lo..=hi)
+        .step(1.0)
+        .codec(codec)
+        .whole_only(true)
+        .tooltip(tl!("How many of the fonts you used last the font menu lists at its top."))
+        .show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten()
         && next as u32 != stored
     {
@@ -1229,3 +1233,7 @@ mod raw_resolution_alert_tests;
 #[cfg(test)]
 #[path = "recent_fonts_range_tests.rs"]
 mod recent_fonts_range_tests;
+
+#[cfg(test)]
+#[path = "type_page_labels_tests.rs"]
+mod type_page_labels_tests;
