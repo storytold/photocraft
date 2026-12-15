@@ -95,8 +95,6 @@ pub(super) enum PickerEvent {
     Open(bool),
     /// A row was picked: apply the preset of this name.
     Apply(String),
-    /// Up with no row selected: select the first preset without applying it (#19790).
-    Highlight(String),
     /// The list's empty part was clicked: clear the picker's selected preset, applying nothing (#19788).
     Deselect,
     /// Current Tool Only was turned on or off.
@@ -110,6 +108,12 @@ pub(super) enum PickerEvent {
     Size(egui::Vec2),
 }
 
+/// Where the picker keeps, between passes, what its keys need: its popover's layer and its controls' ids from the
+/// last pass, and a preset to scroll into view.
+fn keys_id() -> egui::Id {
+    egui::Id::new("photocraft.tool-preset-picker.keys")
+}
+
 /// What the picker keeps between passes for its keys: its popover's id, to tell whether it is the top layer, the
 /// controls whose own keys it leaves alone, and a preset to scroll into view.
 #[derive(Clone, Debug, Default)]
@@ -119,52 +123,76 @@ struct KeyState {
     reveal: Option<String>,
 }
 
-/// What the keys of a pass asked of the picker (#19790).
-#[derive(Default)]
-struct Keys {
-    /// Up (`false`) or Down (`true`).
-    step: Option<bool>,
-    /// A letter went on to the app: the picker closes.
-    letter: bool,
-    /// Home, End and Page Down, taken out before the list could read them and put back after it.
-    passed: Vec<egui::Event>,
+/// Whether `key` is a letter or a digit key.
+fn key_is(key: egui::Key, letter: bool) -> bool {
+    let name = key.name();
+    name.len() == 1 && name.chars().all(|c| if letter { c.is_ascii_alphabetic() } else { c.is_ascii_digit() })
 }
 
-/// The keys the list would take that go on to the document instead (#19790).
-const PASSED_KEYS: [egui::Key; 3] = [egui::Key::Home, egui::Key::End, egui::Key::PageDown];
-
-/// Reads and takes the picker's keys of this pass while it is the top layer. `on_control` is whether the focus is on
-/// one of its buttons or its check box, which keep Space.
-fn read_keys(ctx: &egui::Context, on_control: bool) -> Keys {
-    let mut keys = Keys::default();
-    ctx.input_mut(|i| {
-        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
-            keys.step = Some(true);
+/// The picker's keys (#19790), on the frame's raw input before the list's key focus could take them, while the picker
+/// is open and the layer the keys go to (not while its gear or row menu, or a dialog it opened, is over it). Up and Down
+/// select and apply the previous and next preset; Space (unless a button or the check box has the focus) and digits do
+/// nothing; a letter goes on to the app and closes the picker; Home, End and Page Down go on to the document, the
+/// list's focus given up for them. Enter and Escape stay with the picker, which closes on them.
+pub(crate) fn raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if !app.ui.tool_preset_picker {
+        return;
+    }
+    let mut kept: KeyState = ctx.data(|d| d.get_temp(keys_id())).unwrap_or_default();
+    let Some(popover) = kept.popover else { return };
+    use craft::ui::runtime::overlay::{self, OpenFilter};
+    // The picker is the top layer, or at least no menu, list or dialog is open but it.
+    let on_top = overlay::top(ctx) == Some(popover)
+        || (!overlay::any_open(ctx, OpenFilter::AnyModal) && overlay::open_popups(ctx).iter().all(|(id, ..)| *id == popover));
+    if !on_top {
+        return;
+    }
+    let focused = ctx.memory(|m| m.focused());
+    let on_control = focused.is_some_and(|id| kept.controls.contains(&id));
+    let plain = |modifiers: &egui::Modifiers| !modifiers.command && !modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd;
+    let mut steps = Vec::new();
+    let mut letter = false;
+    let mut passed = false;
+    raw.events.retain(|event| match event {
+        egui::Event::Key { key: key @ (egui::Key::ArrowDown | egui::Key::ArrowUp), pressed, modifiers, .. } if modifiers.is_none() => {
+            if *pressed {
+                steps.push(*key == egui::Key::ArrowDown);
+            }
+            false
         }
-        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-            keys.step = Some(false);
+        egui::Event::Key { key: egui::Key::Space, modifiers, .. } if modifiers.is_none() && !on_control => false,
+        egui::Event::Key { key, modifiers, .. } if key_is(*key, false) && plain(modifiers) => false,
+        egui::Event::Key { key, pressed, modifiers, .. } if key_is(*key, true) && plain(modifiers) => {
+            letter |= *pressed;
+            true
         }
-        if !on_control {
-            let _ = i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+        egui::Event::Key { key: egui::Key::Home | egui::Key::End | egui::Key::PageDown, pressed: true, modifiers, .. } if modifiers.is_none() => {
+            passed = true;
+            true
         }
-        keys.letter = i.events.iter().any(|event| {
-            matches!(event, egui::Event::Key { key, pressed: true, modifiers, .. }
-                if key.name().len() == 1 && key.name().chars().all(|c| c.is_ascii_alphabetic()) && !modifiers.command && !modifiers.ctrl && !modifiers.alt)
-        });
         // Typing finds nothing in the picker: digits and Space do nothing, and a letter is the app's.
-        i.events.retain(|event| match event {
-            egui::Event::Text(text) => !text.chars().all(|c| c.is_ascii_alphanumeric() || (c == ' ' && !on_control)),
-            _ => true,
-        });
-        let digit = |key: &egui::Key| key.name().len() == 1 && key.name().chars().all(|c| c.is_ascii_digit());
-        i.events.retain(|event| !matches!(event, egui::Event::Key { key, modifiers, .. } if digit(key) && modifiers.is_none()));
-        let (passed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events)
-            .into_iter()
-            .partition(|event| matches!(event, egui::Event::Key { key, modifiers, .. } if PASSED_KEYS.contains(key) && modifiers.is_none()));
-        i.events = kept;
-        keys.passed = passed;
+        egui::Event::Text(text) => !text.chars().all(|c| c.is_ascii_alphanumeric() || (c == ' ' && !on_control)),
+        _ => true,
     });
-    keys
+    for down in steps {
+        let presets = tool_presets::listed(app);
+        let selected = app.ui.presets_ui.selected.get("toolPresets").cloned();
+        let Some((name, apply)) = stepped(&presets, selected.as_deref(), down) else { continue };
+        kept.reveal = Some(name.clone());
+        if apply {
+            tool_presets::pick(app, &name);
+        } else {
+            app.ui.presets_ui.selected.insert("toolPresets".into(), name);
+        }
+    }
+    if passed && let Some(id) = focused.filter(|id| !kept.controls.contains(id)) {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+    if letter {
+        app.ui.tool_preset_picker = false;
+    }
+    ctx.data_mut(|d| d.insert_temp(keys_id(), kept));
+    ctx.request_repaint();
 }
 
 /// The preset Up (`down` false) or Down selects from `selected` among `presets`, and whether it applies: the next or
@@ -188,28 +216,12 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
     if clicked(opener) {
         open = !open;
     }
-    let keys_key = opener.id.with("tool-preset-picker-keys");
-    let mut kept: KeyState = ui.ctx().data(|d| d.get_temp(keys_key)).unwrap_or_default();
+    let mut kept: KeyState = ui.ctx().data(|d| d.get_temp(keys_id())).unwrap_or_default();
     if open && !props.open {
         // The props list no presets while the picker is closed: report the opening and draw it once they are listed.
         craft::ui::runtime::frame::request_repaint(ui.ctx());
         kept.reveal = props.selected.clone();
     } else if open {
-        // The picker's keys, while it is the layer the keys go to: not while its gear or row menu, or a dialog it
-        // opened, is over it.
-        let on_top = kept.popover.is_some() && craft::ui::runtime::overlay::top(ui.ctx()) == kept.popover;
-        let mut keys = Keys::default();
-        if on_top {
-            let focused = ui.ctx().memory(|m| m.focused());
-            keys = read_keys(ui.ctx(), focused.is_some_and(|id| kept.controls.contains(&id)));
-        }
-        let mut stepped_to = None;
-        if let Some(down) = keys.step
-            && let Some((name, apply)) = stepped(&props.presets, props.selected.as_deref(), down)
-        {
-            kept.reveal = Some(name.clone());
-            stepped_to = Some(if apply { PickerEvent::Apply(name) } else { PickerEvent::Highlight(name) });
-        }
         let mut only = props.only;
         let source = PresetSource::new(props.presets.as_slice(), PresetFns::new(tool_preset_rows));
         // The list's view state (its open groups, search and zoom) lives with the opener for the session.
@@ -221,6 +233,10 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         let reveal = kept.reveal.take();
         // The popover's layer, for its size: the size `ui.inspect` reports.
         let layer = std::cell::Cell::new(None);
+        // The room the popover's frame takes round its body, measured in the last pass.
+        let inset_id = keys_id().with("inset");
+        let inset: egui::Vec2 = ui.ctx().data(|d| d.get_temp(inset_id)).unwrap_or_default();
+        let body_rect = std::cell::Cell::new(None);
         let (bounds, side, most) = room(ui.ctx(), opener.rect);
         let mut controls = Vec::new();
         // The popover's layer as the overlay stack names it, read inside its body.
@@ -245,6 +261,9 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
             })
             .show(ui, |ui, body| {
                 layer.set(Some(ui.layer_id()));
+                // The popover opens at its default size, not at its content's (#19786): the body takes that size less
+                // the popover's own frame, as the last pass measured it.
+                ui.set_min_size((DEFAULT_SIZE - inset).max(egui::Vec2::ZERO));
                 popover_layer.set(craft::ui::runtime::overlay::drawing_parent(ui.ctx()));
                 let mut command = None;
                 let mut gear_ids = Vec::new();
@@ -322,15 +341,17 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                         _ => {}
                     }
                 }
+                body_rect.set(Some(ui.min_rect()));
                 (applied, deselect, command, row_menu)
             });
         ui.ctx().data_mut(|d| d.insert_temp(key, state));
         kept.popover = popover_layer.get();
         kept.controls = controls;
-        if !keys.passed.is_empty() {
-            ui.ctx().input_mut(|i| i.events.extend(keys.passed));
+        let area = layer.get().and_then(|layer| ui.ctx().memory(|m| m.area_rect(layer.id)));
+        if let (Some(area), Some(body)) = (area, body_rect.get()) {
+            ui.ctx().data_mut(|d| d.insert_temp(inset_id, (area.size() - body.size()).max(egui::Vec2::ZERO)));
         }
-        let size = layer.get().and_then(|layer| ui.ctx().memory(|m| m.area_rect(layer.id))).map(|rect| rect.size());
+        let size = area.map(|rect| rect.size());
         if let Some(size) = size.filter(|_| shown.output.open)
             && props.size != Some(size)
         {
@@ -339,8 +360,6 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         let (applied, deselect, command, row_menu) = shown.inner.unwrap_or((None, false, None, None));
         if let Some(name) = applied {
             events.push(PickerEvent::Apply(name));
-        } else if let Some(step) = stepped_to {
-            events.push(step);
         } else if deselect {
             events.push(PickerEvent::Deselect);
         }
@@ -353,14 +372,11 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         if let Some((name, command)) = row_menu {
             events.push(PickerEvent::RowMenu(name, command));
         }
-        if keys.letter {
-            open = false;
-        }
     }
     if !open {
         kept = KeyState::default();
     }
-    ui.ctx().data_mut(|d| d.insert_temp(keys_key, kept));
+    ui.ctx().data_mut(|d| d.insert_temp(keys_id(), kept));
     if open != props.open {
         events.push(PickerEvent::Open(open));
     }
@@ -457,9 +473,6 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, event: PickerE
     match event {
         PickerEvent::Open(open) => app.ui.tool_preset_picker = open,
         PickerEvent::Apply(name) => tool_presets::pick(app, &name),
-        PickerEvent::Highlight(name) => {
-            app.ui.presets_ui.selected.insert("toolPresets".into(), name);
-        }
         // No preset is applied and the picker stays open; only its highlight goes (#19788).
         PickerEvent::Deselect => {
             app.ui.presets_ui.selected.remove("toolPresets");
