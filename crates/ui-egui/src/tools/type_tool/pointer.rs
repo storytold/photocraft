@@ -16,7 +16,7 @@ use craft::ui::style::DataColor;
 
 use super::defaults::{default_style_params, mask_style_from_active_layer, type_style_from_active_layer};
 use super::editing::begin_edit;
-use super::layout::{hit_pick, offset_at};
+use super::layout::{HoverLayouts, hit_pick, hover_hit_layer, offset_at};
 
 use super::{LayerId, MaskSelectionMode, PARAGRAPH_PLACEHOLDER, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
 use crate::canvas::document_display::{CanvasHost, CanvasPick};
@@ -45,8 +45,6 @@ pub(crate) struct TypeState {
     /// Shift-only click can place new point text above the selection, and with a Type Mask tool it adds the mask's
     /// glyphs to the selection at its commit (#12508).
     press_shift: bool,
-    /// Only the new paragraph drag reads the snap-suspend modifiers from its press.
-    press_snap_mods: Mods,
     /// Whether ⇧ and ⌥ were held together at the press of the running gesture. Set with `press`, taken by its
     /// release: a Type Mask started so is not measured and keeps replacing the selection (#12508).
     press_shift_alt: bool,
@@ -63,6 +61,8 @@ pub(crate) struct TypeState {
     /// Where a secondary press on the text editor was released and the modifiers held then, taken once by the canvas
     /// body for the canvas menu (the editor's part takes the press, so the host never reports it).
     pub(super) context: Option<(egui::Pos2, Mods)>,
+    /// Cache the last hover hit and its type layouts across canvas passes.
+    hover_layouts: std::cell::RefCell<HoverLayouts>,
     /// The glyph alternates flyout of a one-character mouse selection (`glyph_alternates`), from the drag that made
     /// the selection until the selection changes or the flyout closes.
     pub(super) glyph_flyout: super::glyph_alternates::FlyoutState,
@@ -128,7 +128,6 @@ pub(crate) fn drain(state: &mut TypeState, in_gesture: bool) {
         state.shift_after_commit = false;
         state.shift_after_commit_moved = false;
         state.press_shift = false;
-        state.press_snap_mods = Mods::NONE;
         state.press_shift_alt = false;
     }
 }
@@ -247,23 +246,55 @@ fn path_at(app: &PhotocraftApp, x: f64, y: f64, zoom: f64) -> Option<PathClick> 
     None
 }
 
-/// Only lay out text when it could take a click away from a path. A held press
-/// already passed that check; its path preview follows the same decision as release.
 impl TypeTool<'_> {
-    fn hover_path_target(&self, app: &mut PhotocraftApp, view: &CanvasView, pos: egui::Pos2, shift: bool) -> Option<PathClick> {
+    /// A held press has already passed the edit check. Preview the path release would
+    /// use until the gesture grows into a paragraph box.
+    fn hover_cursor(&self, app: &mut PhotocraftApp, view: &CanvasView, pos: egui::Pos2, shift: bool, pressing: bool) -> (Option<PathClick>, bool) {
         if app.ui.text_edit.is_some() {
-            return None;
+            return (None, false);
         }
-        if let Some(press) = self.state.press {
-            if press.host != self.host || press.gesture(view, pos).makes_box() {
-                return None;
-            }
-            return path_at(app, press.point.x, press.point.y, press.zoom);
+        if let Some(press) = self.state.press.filter(|_| pressing) {
+            let target =
+                (press.host == self.host && !press.gesture(view, pos).makes_box()).then(|| path_at(app, press.point.x, press.point.y, press.zoom)).flatten();
+            return (target, true);
         }
         let pick = self.host.pick(app, pos, view.to_doc(pos), view.zoom);
-        let target = path_at(app, pick.at.x, pick.at.y, pick.zoom)?;
-        (shift || hit_pick(app, &pick).is_none()).then_some(target)
+        let target = path_at(app, pick.at.x, pick.at.y, pick.zoom);
+        let checks_text = target.is_some() || app.ui.tool == crate::state::Tool::Type;
+        if checks_text && !shift && hover_hit_layer(app, &mut self.state.hover_layouts.borrow_mut(), &pick).is_some() {
+            return (None, false);
+        }
+        (target, true)
     }
+}
+
+/// The Horizontal Type tool's new-text pointer (#12060): an upright I-beam with a tick across its stem at the
+/// baseline, inside a dotted box, as strokes around the hotspot, which sits on the I-beam's baseline point.
+pub(crate) fn new_text_rings() -> Vec<Vec<egui::Pos2>> {
+    use egui::pos2;
+    // The I-beam: 14 points tall, 3 above the hotspot's baseline below it, serifs 6 wide.
+    let mut rings = vec![
+        vec![pos2(-3.0, -10.0), pos2(3.0, -10.0)],
+        vec![pos2(0.0, -10.0), pos2(0.0, 4.0)],
+        vec![pos2(-3.0, 4.0), pos2(3.0, 4.0)],
+        vec![pos2(-2.0, 0.0), pos2(2.0, 0.0)],
+    ];
+    // The box, clear of the serifs, as dashes 2 points long with 1 point gaps.
+    let (x0, y0, x1, y1) = (-9.0f32, -13.0f32, 9.0f32, 7.0f32);
+    let mut dashes = |a: egui::Pos2, b: egui::Pos2| {
+        let len = (b - a).length();
+        let dir = (b - a) / len;
+        let mut t = 0.0;
+        while t < len {
+            rings.push(vec![a + dir * t, a + dir * (t + 2.0).min(len)]);
+            t += 3.0;
+        }
+    };
+    dashes(pos2(x0, y0), pos2(x1, y0));
+    dashes(pos2(x1, y0), pos2(x1, y1));
+    dashes(pos2(x1, y1), pos2(x0, y1));
+    dashes(pos2(x0, y1), pos2(x0, y0));
+    rings
 }
 
 struct BoxDrag {
@@ -272,9 +303,10 @@ struct BoxDrag {
     lines: Vec<SnapLine>,
 }
 
-/// The raw motion decides if there is a box. Snap only its moving corner, using the modifiers
-/// held at press. The preview keeps the raw press point. A snapped axis saves both corners
-/// exactly. Round an unsnapped axis unless that would collapse its span to zero.
+/// The raw motion decides if there is a box. Snap only its moving corner, using the live
+/// modifiers (Control suspends snapping while held). The preview keeps the raw press point. A
+/// snapped axis saves both corners exactly. Round an unsnapped axis unless that would collapse its
+/// span to zero.
 fn box_drag(app: &PhotocraftApp, gesture: &Gesture, alt: bool, mods: Mods, snap: Option<&Snap>) -> Option<BoxDrag> {
     if !gesture.makes_box() {
         return None;
@@ -303,11 +335,14 @@ fn box_drag(app: &PhotocraftApp, gesture: &Gesture, alt: bool, mods: Mods, snap:
     Some(BoxDrag { corners: [start, end], params, lines })
 }
 
-/// A press at document `(x, y)`: edits the type under it, or answers `Claimed` for a press that makes new text on
-/// release. With a session open the press is not the tool's (the editor, the frame or the move zone had it first).
+/// A press on the painted picture edits the type under it, or claims a press that makes new text on release.
+/// With no session open a ⌘ press belongs to the Move stand-in.
 fn press_at(app: &mut PhotocraftApp, ctx: &egui::Context, pick: &CanvasPick, mods: Mods) -> ToolAction {
     if app.ui.text_edit.is_some() {
         return ToolAction::Done;
+    }
+    if mods.cmd {
+        return ToolAction::Ignored;
     }
     app.ui.type_insertion_style = None;
     // A ⇧-click starts new text over old, as in Photoshop. A Type Mask click on a text layer's
@@ -564,7 +599,7 @@ impl TypeTool<'_> {
         let gesture = press.gesture(&space.view, cx.pointer?.pos);
         // Shift drags after committing text keep the ordinary outline.
         let snap = self.snap.as_ref().filter(|_| !self.state.shift_after_commit);
-        self.scope.with_app(|app| box_drag(app, &gesture, self.state.press_alt, self.state.press_snap_mods, snap))
+        self.scope.with_app(|app| box_drag(app, &gesture, self.state.press_alt, cx.mods, snap))
     }
 }
 
@@ -591,7 +626,6 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press = (action == ToolAction::Claimed).then_some(press);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         self.state.press_shift = action == ToolAction::Claimed && pointer.mods.shift && !pointer.mods.alt && !pointer.mods.cmd && !pointer.mods.ctrl;
-        self.state.press_snap_mods = if action == ToolAction::Claimed { pointer.mods } else { Mods::NONE };
         self.state.press_shift_alt = action == ToolAction::Claimed && pointer.mods.shift && pointer.mods.alt;
         action
     }
@@ -640,7 +674,6 @@ impl CanvasTool for TypeTool<'_> {
         let dragged = std::mem::take(&mut self.state.shift_after_commit_moved);
         let shift_alt = std::mem::take(&mut self.state.press_shift_alt);
         let shift = std::mem::take(&mut self.state.press_shift);
-        let mods = std::mem::take(&mut self.state.press_snap_mods);
         let Some(space) = cx.space() else { return };
         let gesture = start.gesture(&space.view, pointer.pos);
         let ctx = self.scope.ctx().clone();
@@ -651,7 +684,7 @@ impl CanvasTool for TypeTool<'_> {
             if after_commit && (dragged || gesture.moved()) {
                 return;
             }
-            let bounds = box_drag(app, &gesture, alt, mods, self.snap.as_ref()).map(|drag| drag.params);
+            let bounds = box_drag(app, &gesture, alt, pointer.mods, self.snap.as_ref()).map(|drag| drag.params);
             create_text(app, start, gesture, bounds, PressKeys { alt, shift, shift_alt }, zoom);
             // The new session's editor takes the keyboard from the pass it opens, as an edit of existing text does.
             if app.ui.text_edit.is_some() {
@@ -664,7 +697,6 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press = None;
         self.state.press_alt = false;
         self.state.press_shift = false;
-        self.state.press_snap_mods = Mods::NONE;
         self.state.press_shift_alt = false;
         self.state.began_with_session = false;
         self.state.shift_after_commit = false;
@@ -683,20 +715,24 @@ impl CanvasTool for TypeTool<'_> {
         draw.dashed(&closed, draw.dashes(), StrokeWidth::Thin, StrokeColor::Data(DataColor::new(egui::Color32::BLACK)));
     }
 
-    /// The I-beam (turned in vertical type) and the path cursor over what a click would start text on or in. The type
-    /// transform's box (the move cursor in its move reach just outside the text being typed) and the text frame set
-    /// their own cursors over their parts. Type is not among the Other Cursors tools production swaps for the precise
-    /// cursor (cw.C9).
+    /// The I-beam (turned in vertical type) and the path cursor over what a click would start text on or in. The
+    /// Horizontal Type tool's I-beam sits in a dotted box where a click starts new text, and is plain over type a click
+    /// would edit (#12060). The type transform's box (the move cursor in its move reach just outside the text being
+    /// typed) and the text frame set their own cursors over their parts. Type is not among the Other Cursors tools
+    /// production swaps for the precise cursor (cw.C9).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let (Some(pointer), Some(space)) = (cx.pointer, cx.space()) else { return Cursor::System(CursorIcon::Text) };
-        self.scope.with_app(|app| match self.hover_path_target(app, &space.view, pointer.pos, cx.mods.shift) {
-            Some(PathClick::Area { .. }) => Cursor::from(PaintedCursor::type_on(false)),
-            Some(PathClick::OnPath { .. }) => Cursor::from(PaintedCursor::type_on(true)),
-            // The Vertical Type tool's I-beam lies on its side inside a dotted box, over text too; the
-            // Vertical Type Mask tool's has no box (#12063).
-            None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::strokes(super::vertical_cursor::rings())),
-            None if app.ui.tool.is_vertical_type() => Cursor::System(CursorIcon::VerticalText),
-            None => Cursor::System(CursorIcon::Text),
+        self.scope.with_app(|app| {
+            let (path, new_text) = self.hover_cursor(app, &space.view, pointer.pos, cx.mods.shift, cx.gesture_id().is_some());
+            match path {
+                Some(PathClick::Area { .. }) => Cursor::from(PaintedCursor::type_on(false)),
+                Some(PathClick::OnPath { .. }) => Cursor::from(PaintedCursor::type_on(true)),
+                // Only the Vertical Type tool has a dotted box over existing type (#12063).
+                None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::strokes(super::vertical_cursor::rings())),
+                None if app.ui.tool.is_vertical_type() => Cursor::System(CursorIcon::VerticalText),
+                None if app.ui.tool == crate::state::Tool::Type && new_text => Cursor::from(PaintedCursor::strokes(new_text_rings())),
+                None => Cursor::System(CursorIcon::Text),
+            }
         })
     }
 
@@ -728,3 +764,7 @@ mod new_text_active_style_tests;
 #[cfg(test)]
 #[path = "new_text_topmost_selected_tests.rs"]
 mod new_text_topmost_selected_tests;
+
+#[cfg(test)]
+#[path = "../../canvas/type_cursor_tests.rs"]
+mod type_cursor_tests;

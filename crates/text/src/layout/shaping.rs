@@ -231,6 +231,114 @@ impl VerticalPiece<'_> {
     }
 }
 
+/// Line breaks before an ideographic space (U+3000), see [`ideographic_space_break`].
+static IDEOGRAPHIC_SPACE_BREAKS: &parley::LineBreakOverrideFn = &(ideographic_space_break as fn(parley::LineBreakContext) -> Option<bool>);
+
+/// An ideographic space is set as a full-width character, not as a word space: a line may end
+/// before it, so at a wrap it starts the next line or column and the character before it stays
+/// where it was, as the reference application sets it (#11111). Unicode's rules forbid that break
+/// (LB21), which carried the character before the spaces along with them. A line still never ends
+/// on an opening mark, on a character made to stop a break after it, or on our direction mark.
+fn ideographic_space_break(cx: parley::LineBreakContext) -> Option<bool> {
+    let keeps = is_opening_punctuation(cx.before) || is_no_break_glue(cx.before) || cx.before.is_control() || matches!(cx.before, '\u{200E}' | '\u{200F}');
+    (cx.after == '\u{3000}' && !keeps).then_some(true)
+}
+
+/// Opening punctuation by Unicode's line-break class OP: no line may end on it. Wider than
+/// `is_opening`, which lists only the brackets that get mojikumi spacing.
+pub(super) fn is_opening_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '(' | '['
+            | '{'
+            | '\u{A1}'
+            | '\u{BF}'
+            | '\u{F3A}'
+            | '\u{F3C}'
+            | '\u{169B}'
+            | '\u{201A}'
+            | '\u{201E}'
+            | '\u{2045}'
+            | '\u{207D}'
+            | '\u{208D}'
+            | '\u{2308}'
+            | '\u{230A}'
+            | '\u{2329}'
+            | '\u{2768}'
+            | '\u{276A}'
+            | '\u{276C}'
+            | '\u{276E}'
+            | '\u{2770}'
+            | '\u{2772}'
+            | '\u{2774}'
+            | '\u{27C5}'
+            | '\u{27E6}'
+            | '\u{27E8}'
+            | '\u{27EA}'
+            | '\u{27EC}'
+            | '\u{27EE}'
+            | '\u{2983}'
+            | '\u{2985}'
+            | '\u{2987}'
+            | '\u{2989}'
+            | '\u{298B}'
+            | '\u{298D}'
+            | '\u{298F}'
+            | '\u{2991}'
+            | '\u{2993}'
+            | '\u{2995}'
+            | '\u{2997}'
+            | '\u{29D8}'
+            | '\u{29DA}'
+            | '\u{29FC}'
+            | '\u{2E18}'
+            | '\u{2E22}'
+            | '\u{2E24}'
+            | '\u{2E26}'
+            | '\u{2E28}'
+            | '\u{2E42}'
+            | '\u{2E55}'
+            | '\u{2E57}'
+            | '\u{2E59}'
+            | '\u{2E5B}'
+            | '\u{3008}'
+            | '\u{300A}'
+            | '\u{300C}'
+            | '\u{300E}'
+            | '\u{3010}'
+            | '\u{3014}'
+            | '\u{3016}'
+            | '\u{3018}'
+            | '\u{301A}'
+            | '\u{301D}'
+            | '\u{FD3F}'
+            | '\u{FE17}'
+            | '\u{FE35}'
+            | '\u{FE37}'
+            | '\u{FE39}'
+            | '\u{FE3B}'
+            | '\u{FE3D}'
+            | '\u{FE3F}'
+            | '\u{FE41}'
+            | '\u{FE43}'
+            | '\u{FE47}'
+            | '\u{FE59}'
+            | '\u{FE5B}'
+            | '\u{FE5D}'
+            | '\u{FF08}'
+            | '\u{FF3B}'
+            | '\u{FF5B}'
+            | '\u{FF5F}'
+            | '\u{FF62}'
+    )
+}
+
+/// Characters whose purpose is to stop a break after them: the word joiner and zero-width
+/// no-break space (class WJ), the zero-width joiner (ZWJ), and the no-break spaces and hyphen (GL).
+pub(super) fn is_no_break_glue(c: char) -> bool {
+    matches!(c, '\u{A0}' | '\u{F08}' | '\u{F0C}' | '\u{F12}' | '\u{180E}' | '\u{200D}' | '\u{2007}' | '\u{2011}' | '\u{202F}' | '\u{2060}' | '\u{FEFF}')
+}
+
 /// What line placement needs of one paragraph: its text, styles, indents and the extents its lines
 /// break at.
 pub(super) struct Para<'a> {
@@ -394,6 +502,7 @@ impl<'a> Para<'a> {
         if env.is_box {
             b.push_default(StyleProperty::OverflowWrap(parley::style::OverflowWrap::BreakWord));
         }
+        b.set_line_break_override(Some(IDEOGRAPHIC_SPACE_BREAKS));
         for ri in self.si0..self.si_end {
             self.push_run_piece(&mut b, ri);
         }

@@ -1248,6 +1248,14 @@ pub fn query_threads_for_tests() -> usize {
     QUERY_THREADS.load(Ordering::Acquire)
 }
 
+/// Drive a bounded sweep to zero resident bytes for a small scratch fixture. The active budget
+/// is not changed, so the session's background memory refresh cannot cancel the sweep.
+#[cfg(feature = "testgen")]
+#[doc(hidden)]
+pub fn evict_all_for_tests() {
+    M.sweep(0, 1 << 16);
+}
+
 /// Evict down to the budget now, on this thread (tests, and before a measurement).
 pub fn settle() {
     let budget = M.budget.load(Ordering::Relaxed);
@@ -1267,7 +1275,7 @@ fn log_error(msg: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1485,8 +1493,9 @@ mod tests {
     }
 
     /// Held by tests that make a tile unreadable: the process-wide failure count they assert on
-    /// must not see another such test's tile.
-    static READ_FAILURES: Mutex<()> = Mutex::new(());
+    /// must not see another such test's tile. Tests elsewhere in the crate that need
+    /// [`any_failed`] to stay false (the solid-selection proof) take it too (#24481).
+    pub(crate) static READ_FAILURES: Mutex<()> = Mutex::new(());
 
     #[test]
     fn failed_read_retains_backing_and_blocks_commit_until_repaired() {

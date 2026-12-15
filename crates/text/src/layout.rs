@@ -545,4 +545,22 @@ mod tests {
         assert_eq!(synthetic, SmallCapsMode::Synthetic);
         assert!(!feature_list(&style, synthetic).iter().any(|feature| feature == "\"smcp\" 1"));
     }
+
+    #[test]
+    fn opening_marks_outside_the_spacing_list_are_still_opening_punctuation() {
+        for c in ['「', '（', '〝', '〚', '｟', '｢', '(', '['] {
+            assert!(super::shaping::is_opening_punctuation(c), "{c:?}");
+        }
+        for c in ['君', '。', '」', '\u{3000}', '〞'] {
+            assert!(!super::shaping::is_opening_punctuation(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn glue_characters_keep_the_line_from_ending_on_them() {
+        for c in ['\u{2060}', '\u{FEFF}', '\u{A0}', '\u{202F}', '\u{2011}', '\u{200D}'] {
+            assert!(super::shaping::is_no_break_glue(c), "{c:?}");
+        }
+        assert!(!super::shaping::is_no_break_glue(' '));
+    }
 }

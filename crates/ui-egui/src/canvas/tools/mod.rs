@@ -242,17 +242,25 @@ pub(crate) fn family(tool: Tool) -> Family {
 }
 
 /// Whether holding ⌘ (Ctrl off the Mac) over `tool` makes the Move tool take the press: every tool but the ones ⌘ means
-/// something else to (Hand, Rotate View, the crops, Slice, the path and shape tools, the Type tools) and the Edit
-/// Toolbar pseudo-tool, which does nothing on the canvas. The Zoom tool is not one of them (#9931): ⌘ alone means
-/// nothing to it, and ⌘Space is the momentary Zoom's key, which wins. Rotate View hands off
-/// only drags, so it keeps the ordinary press behavior around guides and other controls. Perspective Crop hands off
-/// only while nothing is pending (`perspective_crop_ui::hands_command_to_move`), so `run` reads its state. The
-/// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
-/// `run` installs the Command stand-in by it. Snapping also considers the Rotate View and Perspective Crop handoffs.
+/// something else to (Hand, Rotate View, the crops, Slice, the path and shape tools) and the Edit Toolbar
+/// pseudo-tool, which does nothing on the canvas. The Zoom tool is not one of them (#9931): ⌘ alone means
+/// nothing to it, and ⌘Space is the momentary Zoom's key, which wins. Rotate View hands off only drags, so it
+/// keeps the ordinary press behavior around guides and other controls. Perspective Crop hands off only while
+/// nothing is pending (`perspective_crop_ui::hands_command_to_move`), so `run` reads its state. The selection
+/// tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer,
+/// and so do the Type tools once the text is committed; while type is being edited ⌘ is the type box's
+/// ([`command_stand_in_now`]). `run` installs the Command stand-in by it. Snapping also considers the Rotate
+/// View and Perspective Crop handoffs.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
-    !tool.is_type()
-        && !matches!(family(tool), Family::Move | Family::Hand | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert)
+    !matches!(family(tool), Family::Move | Family::Hand | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert)
         && family(tool) != Family::Vector
+}
+
+/// [`takes_command_stand_in`] for the selected tool as the app stands: a Type tool keeps ⌘ while its type box is open.
+/// As in the reference app an open box is being edited whatever is in it (a new, empty box, or one clicked into with nothing
+/// typed yet), so ⌘↵ commits and ⌘ still held then moves the text layer (#9994).
+pub(crate) fn command_stand_in_now(app: &PhotocraftApp) -> bool {
+    takes_command_stand_in(app.ui.tool) && !(app.ui.tool.is_type() && app.ui.text_edit.is_some())
 }
 
 /// The app for one tool method at a time. A tool in the pass holds the scope instead of `&mut PhotocraftApp`, so the
@@ -305,12 +313,12 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
 /// The press-time refusals: a hidden target layer, and for the tools with an alert in `brush_refusal` a locked layer or
 /// a group's pixels. Those tools say why in an alert; the other tools say a hidden target in the status bar. True when
 /// the press is refused.
-fn press_refused(app: &mut PhotocraftApp, tool: Tool) -> bool {
+fn press_refused(app: &mut PhotocraftApp, tool: Tool, context: crate::brush_refusal::PressContext) -> bool {
     if crate::eraser_ui::background_eraser_blocked(app, tool) {
         return true;
     }
     let hidden = hidden_target(app, tool);
-    if let Some(message) = crate::brush_refusal::alert(app, tool, hidden.is_some()) {
+    if let Some(message) = crate::brush_refusal::alert_for_press(app, tool, hidden.is_some(), context) {
         let _ = crate::dialogs::alerts::alert(app, message);
         return true;
     }
@@ -548,6 +556,11 @@ impl Preflight<'_, '_> {
         let tool = self.tool;
         let pressure = pointer.sample.pressure;
         let mods = pointer.mods;
+        let context = if pointer.button == PointerButton::Primary && super::cursor_policy::alt_loads_mixer(tool, mods) && !mods.cmd {
+            crate::brush_refusal::PressContext::MixerAltLoad
+        } else {
+            crate::brush_refusal::PressContext::Stroke
+        };
         self.scope.with_app(|app| {
             // The Adjustment Brush paints a new layer's mask whatever the active layer is (hidden, locked, a group or
             // type): only Indexed Color refuses it (#12519).
@@ -561,7 +574,7 @@ impl Preflight<'_, '_> {
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
             let refused = crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
-                || (!picks && press_refused(app, tool))
+                || (!picks && press_refused(app, tool, context))
                 || crate::rasterize_prompt::intercept(app, tool, at[0], at[1], pressure)
                 || refuse_group(app, tool)
                 || crate::retouch_ui::clone_stamp_without_source(app, tool);
@@ -643,7 +656,7 @@ fn with_rig<R>(
     // No stand-in at all while anything is pending: the tool answers a press off its quad `Ignored`, and the host hands
     // an ignored press to the stand-in of a held key.
     let perspective_idle = fam == Family::PerspectiveCrop && crate::perspective_crop_ui::hands_command_to_move(&tools.perspective);
-    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || takes_command_stand_in(tool));
+    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || command_stand_in_now(app));
     let alt_wanted = stand_ins && !transform_open && (super::cursor_policy::alt_eyedropper(tool) || crate::adjustment_brush::choosing(app, tool));
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 

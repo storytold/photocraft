@@ -391,9 +391,11 @@ mod tests {
                 let session = session_of(&app);
                 let before = source.proxy.as_ref().clone();
                 let pf = source.geometry.proxy_rect;
-                let (preview, _) =
-                    preview_surface(&before, &proxy_params(&session, source.geometry.frame, source.geometry.scale), pf, &source.target, None).unwrap();
                 source.state().run(&session).unwrap();
+                // Inspect the native channels with the same mesh the preview job solved.
+                let mesh = source.mesh().expect("the preview job solved the warp");
+                let params = proxy_params(&session, source.geometry.frame, source.geometry.scale);
+                let (preview, _) = preview_surface(&before, &params, pf, &source.target, Some(mesh)).unwrap();
                 crate::distort_ui::component_tests::protected(&before, &preview, pf);
                 assert_ne!(preview.read_region(pf), before.read_region(pf));
                 app.run("channel.target", json!({"channel":{"color":1}})).unwrap();

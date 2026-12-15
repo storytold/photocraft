@@ -17,6 +17,8 @@ use crate::PhotocraftApp;
 use crate::mask_thumbs_ui::MaskKind;
 
 type Action = (String, Value);
+const COMMIT_FILTERED_PROPERTIES: &str = "ui.commitFilteredLayerProperties";
+const UPDATE_FILTERED_PROPERTIES: &str = "ui.updateFilteredLayerProperties";
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -273,7 +275,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             let prefix = if part == LayerPart::VectorMask { "layer.vectorMask" } else { "layer.layerMask" };
             actions.push((format!("{prefix}.linked"), json!({"layer": id.0, "linked": linked})));
         }
-        LayersEvent::Properties(edit) => properties(app, &targets, edit, actions),
+        LayersEvent::Properties(edit) => actions.extend(properties(app, &targets, edit)),
         LayersEvent::Drop(edit) => {
             let Some(drop) = landed(edit) else { return };
             app.reorder_preview = None;
@@ -540,26 +542,30 @@ fn activate(
     }
 }
 
-fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyEdit, actions: &mut Vec<Action>) {
+fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyEdit) -> Option<Action> {
     if targets.is_empty() {
-        return;
+        return None;
     }
     let p = targets_param(targets);
+    let filtered = app.ui.layer_filter.active();
     let is_opacity = matches!(edit, LayerPropertyEdit::Opacity(_));
     match edit {
-        LayerPropertyEdit::Blend(e) => match e {
-            EditEvent::Update { value, .. } => crate::blend_preview::hover(app, targets, layers_tree::blend_of(&value)),
-            EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
-                crate::blend_preview::hover(app, targets, None);
-                if let Some(m) = layers_tree::blend_of(&after) {
+        LayerPropertyEdit::Blend(e) => {
+            match e {
+                EditEvent::Update { value, .. } => crate::blend_preview::hover(app, targets, layers_tree::blend_of(&value)),
+                EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
+                    crate::blend_preview::hover(app, targets, None);
+                    let m = layers_tree::blend_of(&after)?;
                     let mut p = p;
                     p["blend"] = json!(m.label());
-                    actions.push(("layer.setProps".into(), p));
+                    let id = if filtered { COMMIT_FILTERED_PROPERTIES } else { "layer.setProps" };
+                    return Some((id.into(), p));
                 }
+                EditEvent::Cancel { .. } => crate::blend_preview::hover(app, targets, None),
+                _ => {}
             }
-            EditEvent::Cancel { .. } => crate::blend_preview::hover(app, targets, None),
-            _ => {}
-        },
+            None
+        }
         LayerPropertyEdit::Opacity(e) | LayerPropertyEdit::Fill(e) => {
             let key = if is_opacity { "opacity" } else { "fill" };
             let coalesce = match (&e, targets) {
@@ -568,15 +574,15 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
                 // Scrubs and slider drags keep their own gesture boundaries.
                 _ => crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e),
             };
-            let value = match e {
-                EditEvent::Update { value, .. } => Some(value),
-                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after),
-                EditEvent::Cancel { before: Some(Mixed::Same(v)), .. } => Some(v),
-                _ => None,
-            };
-            if let Some(value) = value {
-                actions.push(super::options_bar::pct_action(&p, key, value as f32, coalesce));
+            let value = *e.landed()?;
+            let (mut id, p) = super::options_bar::pct_action(&p, key, value as f32, coalesce);
+            if filtered {
+                id = match e {
+                    EditEvent::Set { .. } | EditEvent::Commit { .. } => COMMIT_FILTERED_PROPERTIES.into(),
+                    _ => UPDATE_FILTERED_PROPERTIES.into(),
+                };
             }
+            Some((id, p))
         }
         LayerPropertyEdit::Lock { kind, on, .. } => {
             let key = match kind {
@@ -588,15 +594,15 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             };
             let mut p = p;
             p["locks"] = json!({ key: on });
-            actions.push(("layer.setProps".into(), p));
             // Locking an artboard from the panel makes the Artboard tool current, as in the reference application
             // (#18158). A lock set by a command or an action step keeps the tool.
             let board = app.session.active().is_some_and(|st| targets.iter().any(|id| st.doc.layer(*id).is_some_and(|l| l.artboard().is_some())));
             if on && board {
                 crate::tool_memory::select(app, crate::state::Tool::Artboard);
             }
+            Some(("layer.setProps".into(), p))
         }
-        _ => {}
+        _ => None,
     }
 }
 
@@ -792,23 +798,71 @@ pub(crate) fn selection_actions(change: SelectionChange<LayerId>, selected: &[La
     }
 }
 
-/// The layer ids a `layer.select` payload names: the single `layer`, or every id of the `layers`
-/// list a multi-row selection carries.
-fn select_param_ids(p: &Value) -> Vec<u64> {
+/// The layer ids in the single `layer` or multiple `layers` parameters.
+fn param_layer_ids(p: &Value) -> Vec<u64> {
     match p.get("layer").and_then(Value::as_u64) {
         Some(id) => vec![id],
         None => p.get("layers").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_u64).collect()).unwrap_or_default(),
     }
 }
 
+fn changes_layer_properties(doc: &photocraft_doc::Document, p: &Value) -> bool {
+    let opacity = p["opacity"].as_f64().map(|v| v as f32);
+    let fill = p["fill"].as_f64().map(|v| v as f32);
+    let blend = p["blend"].as_str().and_then(layers_tree::blend_of);
+    param_layer_ids(p)
+        .into_iter()
+        .filter_map(|id| doc.layer(LayerId(id)))
+        .any(|layer| opacity.is_some_and(|v| v != layer.opacity) || fill.is_some_and(|v| v != layer.fill_opacity) || blend.is_some_and(|v| v != layer.blend))
+}
+
+fn commit_filtered_properties(app: &mut PhotocraftApp, p: Value) {
+    let Some(st) = app.session.active() else { return };
+    // Compare with the document the scrub began on, which can differ from its predecessor in
+    // non-linear History. The live document says whether the scrub still needs a write.
+    let previous = p["coalesce"].as_str().filter(|key| st.coalesce.as_deref() == Some(*key)).and_then(|_| st.history.recorded_before());
+    let changed = changes_layer_properties(previous.as_deref().unwrap_or(&st.doc), &p);
+    let needs_apply = changed || (previous.is_some() && changes_layer_properties(&st.doc, &p));
+    if needs_apply && run_with_field(app, "layer.setProps", p) && changed {
+        // A refused deselection (an automation policy) leaves the selection as it is.
+        let _ = super::layer_filter_ui::deselect_hidden(app);
+    }
+}
+
+/// Runs the command, resolving a typed field's pending history key first. Whether it ran.
+fn run_with_field(app: &mut PhotocraftApp, id: &str, mut p: Value) -> bool {
+    let field = p
+        .get("coalesce")
+        .and_then(Value::as_str)
+        .and_then(|pending| crate::history_keys::layer_field(&app.session, pending, app.ui.layer_field_commit.as_ref()));
+    if let Some(key) = &field {
+        p["coalesce"] = json!(key);
+    }
+    let ran = app.run(id, p).is_ok();
+    if let Some(key) = field {
+        app.ui.layer_field_commit = ran.then(|| app.session.active().map(|st| (key, st.revision))).flatten();
+    }
+    ran
+}
+
 /// Runs the actions in order: a type session commits before a select, the mask targets switch,
 /// `Value::Null` params (and the fill layers that open a dialog) run as the menu item does.
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
-    for (id, mut p) in actions {
+    for (id, p) in actions {
+        if id == COMMIT_FILTERED_PROPERTIES {
+            commit_filtered_properties(app, p);
+            continue;
+        }
+        if id == UPDATE_FILTERED_PROPERTIES {
+            if app.session.active().is_some_and(|st| changes_layer_properties(&st.doc, &p)) {
+                run_with_field(app, "layer.setProps", p);
+            }
+            continue;
+        }
         // A row click commits even when it selects the layer already being edited (#5584); a
         // multi-row selection that leaves the edited layer out is a layer switch (#6483).
         if id == "layer.select" && app.ui.text_edit.is_some() {
-            crate::type_tool::commit_before_selecting(app, &select_param_ids(&p));
+            crate::type_tool::commit_before_selecting(app, &param_layer_ids(&p));
         }
         if id == LOAD_BLANK_VIDEO_SELECTION {
             if app.run("select.loadSelection", p).is_ok_and(|result| result["selected"] == false) {
@@ -878,17 +932,7 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             }
             continue;
         }
-        let field = p
-            .get("coalesce")
-            .and_then(Value::as_str)
-            .and_then(|pending| crate::history_keys::layer_field(&app.session, pending, app.ui.layer_field_commit.as_ref()));
-        if let Some(key) = &field {
-            p["coalesce"] = json!(key);
-        }
-        let ran = app.run(&id, p).is_ok();
-        if let Some(key) = field {
-            app.ui.layer_field_commit = ran.then(|| app.session.active().map(|st| (key, st.revision))).flatten();
-        }
+        run_with_field(app, &id, p);
     }
 }
 
