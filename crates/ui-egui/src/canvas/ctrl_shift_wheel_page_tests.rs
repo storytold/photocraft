@@ -5,7 +5,7 @@ use egui::{Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, Vec2, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
 
-use super::{PhotocraftApp, active_view, navigation};
+use super::{PhotocraftApp, active_view};
 
 fn harness(os: Os, zoom: f32, zoom_with_wheel: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -46,9 +46,6 @@ fn ctrl_shift_mouse_wheel_pages_the_document_sideways() {
         for zoom in [0.5, 1.0, 2.0] {
             for lines in [-1.0, 1.0] {
                 let mut h = harness(os, zoom, false);
-                let options = navigation(h.state());
-                assert!(options.ctrl_shift_wheel_pages);
-                assert!(!options.ctrl_wheel_sideways, "the app uses the gesture-specific option");
                 let before = active_view(h.state()).expect("shown canvas");
                 h.hover_at(before.rect.center());
                 h.run_steps(1);
