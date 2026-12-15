@@ -1186,7 +1186,7 @@ fn batch_action_pdf_save(action: &photocraft_engine::actions_cmds::Action) -> Op
         return None;
     }
     let mut saves = action.enabled_steps().filter(|(_, step)| matches!(step.command.as_str(), "file.save" | "file.saveAs" | "file.saveACopy"));
-    let Some((_, step)) = saves.next() else { return None };
+    let (_, step) = saves.next()?;
     if saves.next().is_some() || step.command != "file.saveAs" {
         return None;
     }
@@ -1228,7 +1228,7 @@ fn batch_format_row(pdf_actions: HashMap<(String, String), Option<Value>>) -> Pa
         Entry::new("pdf".to_owned(), tl!("PDF")),
     ];
     let label = tl!("File Type");
-    Param::custom("format", label.clone(), move |ui, fields, _cx| {
+    Param::custom("format", label, move |ui, fields, _cx| {
         let key = (fields.text("set").unwrap_or_default().to_owned(), fields.text("action").unwrap_or_default().to_owned());
         let folder_source = fields.text("source").unwrap_or("folder") == "folder";
         let eligible = folder_source && pdf_actions.contains_key(&key);
@@ -1239,7 +1239,7 @@ fn batch_format_row(pdf_actions: HashMap<(String, String), Option<Value>>) -> Pa
             }
         }
         let selected = fields.text("format").unwrap_or("same").to_owned();
-        let picked = Select::new(label.clone(), Bind::given(selected), &entries).show(ui);
+        let picked = Select::new(label, Bind::given(selected), &entries).show(ui);
         if let Some(value) = picked.value().cloned() {
             fields.set("format", FieldValue::Text(value));
             fields.set(BATCH_FORMAT_EXPLICIT, FieldValue::Bool(true));
