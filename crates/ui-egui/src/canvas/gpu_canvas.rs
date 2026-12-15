@@ -177,7 +177,7 @@ pub struct GpuCanvas {
     cpu_prefix: std::sync::Arc<photocraft_compose::PrefixCache>,
 }
 
-/// Whether `regenerate_mips` builds each level in a scratch texture and copies it back: on
+/// Whether `regenerate_mips` builds each level in a scratch texture and draws it back: on
 /// Intel adapters under DX12 only, where some drivers corrupt reduced previews when a pass
 /// samples one mip level and renders into another of the same texture (#892, Intel UHD 620).
 /// Everywhere else it renders straight into the level: on an NVIDIA DX12 adapter the scratch
@@ -266,6 +266,7 @@ impl GpuCanvas {
         if self.rs.adapter.get_info().device_type != wgpu::DeviceType::Cpu && std::env::var_os("PHOTOCRAFT_CPU_COMPOSE").is_none() {
             compositor_build::start(
                 &self.rs.device,
+                self.rs.adapter.get_info().backend,
                 photocraft_gpu::Compositor::preferred_acc_format(&self.rs.adapter),
                 ctx,
                 &self.compositor_build,
@@ -1110,6 +1111,8 @@ impl GpuCanvas {
         res.luts.retain(|k, _| live.contains(&k.0));
         res.residency.retain(|d| live.contains(&d));
         res.display_lut_signatures.retain(|k, _| live.contains(&k.0));
+        // The view uniforms of canvases that stopped drawing (a closed view's tab, pane or window).
+        resources::age_views(&mut res.views, |view| &mut view.idle);
     }
 
     pub(crate) fn display_lut_signature(&self, doc: u64, output: u32) -> Option<(u64, u8)> {

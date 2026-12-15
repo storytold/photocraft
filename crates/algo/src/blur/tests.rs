@@ -2,6 +2,26 @@ use super::*;
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
 
+#[test]
+fn convolution_rows_match_explicit_zero_padding() {
+    let out = Rect::new(-5, 2, 8, 11);
+    let inner = Rect::new(-3, 4, 6, 9);
+    let k = gaussian_kernel(1.0);
+    for ch in [1, 4, 6] {
+        let mut image = Image::new(inner, ch);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = (i % 13) as f32 / 8.0;
+        }
+        let padded_rect = out.inflate((k.len() / 2) as i32);
+        let padded = Image { rect: padded_rect, ch, data: image.crop(padded_rect) };
+        for alpha in [false, true] {
+            let expected = conv_sep(&padded, out, &k, &k, alpha);
+            let actual = conv_sep(&image, out, &k, &k, alpha);
+            assert_eq!(actual, expected, "channels={ch}, alpha={alpha}");
+        }
+    }
+}
+
 /// #8544, rendered: Gaussian Blur at 0.1–0.3 px through the filter itself (the direct-kernel
 /// path) visibly softens a hard edge, more with each step, as the kernel predicts.
 #[test]
@@ -111,8 +131,8 @@ fn radial_blur_samples_large_arcs_beyond_64_intervals() {
         }
     };
     let actual = radial(&img, out, &ctx, 100.0, RadialMethod::Spin, RadialQuality::Good, (0.5, 0.5))[0];
-    let expected = average_samples(&img, out, &ctx, |x, y, pts| sample_path(x, y, pts, 8192))[0];
-    let coarse = average_samples(&img, out, &ctx, |x, y, pts| sample_path(x, y, pts, 64))[0];
+    let expected = average_samples(&img, out, &ctx, (Edge::Repeat, ctx.bounds), |x, y, pts| sample_path(x, y, pts, 8192))[0];
+    let coarse = average_samples(&img, out, &ctx, (Edge::Repeat, ctx.bounds), |x, y, pts| sample_path(x, y, pts, 64))[0];
 
     assert!(actual > 0.001, "dense radial samples should resolve the bright patch, got {actual}");
     assert!((actual - expected).abs() < 0.0015, "radial result {actual} differs from dense reference {expected}");
@@ -278,6 +298,24 @@ fn layer_box_blurs_match_direct_convolution_at_any_radius() {
     }
 }
 
+/// Both outer strips and the last row task are partial. The horizontal rows kept for
+/// each strip can outnumber the output rows (halo) or fall short (repeated edges).
+#[test]
+fn box_passes_keep_partial_strips_aligned_when_the_row_count_changes() {
+    let out = Rect::new(-7, -3, STRIP + 5, 16);
+    let boxes = boxes_for_gauss(5.0, 3);
+    let reach = boxes.iter().map(|w| (w / 2) as i32).sum();
+    for src in [out.inflate(reach), Rect::new(-2, 0, STRIP, 11)] {
+        let surface = noisy(PixelFormat::RGBA32F, src, 1637);
+        let got = box_passes(&Image::read(&surface, src), out, true, &boxes);
+        let want = direct_boxes(&Image::read_clamped(&surface, out.inflate(reach), src), out, &boxes, true);
+        assert_eq!(got.len(), want.len());
+        for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+            assert!((a - b).abs() < 2e-5, "sample {i} from {src:?}: {a} vs {b}");
+        }
+    }
+}
+
 #[test]
 fn layer_box_blurs_mix_by_the_selection_and_stop_when_cancelled() {
     let canvas = Rect::new(0, 0, 37, 23);
@@ -356,7 +394,7 @@ fn motion_kernel_matches_the_per_pixel_samples() {
         for (angle, distance) in [(0.0, 1.0), (0.0, 9.0), (30.0, 7.0), (90.0, 12.0), (-45.0, 20.0), (137.0, 33.5), (200.0, 40.0)] {
             let fast = motion(&img, out, &ctx, angle, distance);
             let offs = motion_offsets(angle, distance);
-            let slow = average_samples(&img, out, &ctx, |x, y, pts| pts.extend(offs.iter().map(|&(dx, dy)| (x + dx, y + dy))));
+            let slow = average_samples(&img, out, &ctx, (Edge::Transparent, img.rect), |x, y, pts| pts.extend(offs.iter().map(|&(dx, dy)| (x + dx, y + dy))));
             let err = slow.iter().zip(&fast).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
             assert!(err < 1e-5, "alpha {alpha} angle {angle} distance {distance}: max error {err}");
         }

@@ -129,6 +129,17 @@ impl SelectionTools {
         }
     }
 
+    /// Whether the selected tool is drawing a new marquee or lasso outline.
+    pub(super) fn creating(&self, tool: Tool, mods: Mods) -> bool {
+        match which(tool) {
+            Which::Marquee => matches!(self.marquee.phase(), SelectPhase::Marquee { .. }),
+            Which::Lasso => matches!(self.lasso.phase(), SelectPhase::Outline { .. }),
+            Which::Magnetic => matches!(self.magnetic.phase(), SelectPhase::Outline { .. }),
+            Which::Polygon => mods.alt && matches!(self.polygon.phase(), SelectPhase::Outline { .. }),
+            Which::Wand => false,
+        }
+    }
+
     /// The whole-pixel offset of the selection drag in progress, from the tool that runs it.
     pub(crate) fn drag_offset(&self) -> Option<(i32, i32)> {
         [self.marquee.phase(), self.lasso.phase(), self.polygon.phase(), self.magnetic.phase(), self.wand.drag.phase()].into_iter().find_map(drag_delta)
@@ -685,15 +696,27 @@ impl CanvasTool for SelectionPass<'_> {
         self.with(|t| t.autoscrolls())
     }
 
+    /// The Magnetic Lasso traces with no button down, so while its outline is open a hover near the canvas edge scrolls
+    /// toward it, as the Polygonal Lasso's does (#17239). craft-libs' Magnetic Lasso does not ask for it yet; this goes
+    /// once it does.
     fn autoscrolls_on_hover(&self) -> bool {
-        self.with(|t| t.autoscrolls_on_hover())
+        let magnetic_open = self.which == Which::Magnetic && matches!(self.state.borrow().magnetic.phase(), SelectPhase::Outline { .. });
+        magnetic_open || self.with(|t| t.autoscrolls_on_hover())
     }
 
     fn view_only(&self) -> bool {
         self.with(|t| t.view_only())
     }
 
+    /// While a line press may still deselect as a click, every move counts: a drag past the click
+    /// slop and back within one host pass must not read as a click.
     fn takes_every_move(&self) -> bool {
+        {
+            let state = self.state.borrow();
+            if state.line_click_deselect && state.line_press.is_some() {
+                return true;
+            }
+        }
         self.with(|t| t.takes_every_move())
     }
 
@@ -810,6 +833,28 @@ fn piece_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
     app.session.active().and_then(photocraft_engine::float_cmds::floating).map(|f| f.offset)
 }
 
+/// A Fixed Size box moved inside the `width` x `height` canvas at full size, as the reference application places one
+/// clicked or released near the edge (#18143); on an axis where it is larger than the canvas it covers the canvas.
+/// The origin and size are rounded to whole pixels first, so the fitted box is the one the engine selects: rounding
+/// after the fit could push a fractional box's far edge a pixel past the canvas.
+fn inside_canvas(rect: Rect, width: u32, height: u32) -> Rect {
+    let fit = |lo: f64, hi: f64, size: f64| {
+        let (lo, hi) = (lo.round(), lo.round() + (hi - lo).round());
+        if hi - lo >= size {
+            (0.0, size)
+        } else if lo < 0.0 {
+            (0.0, hi - lo)
+        } else if hi > size {
+            (size - (hi - lo), size)
+        } else {
+            (lo, hi)
+        }
+    };
+    let (x0, x1) = fit(rect.x0, rect.x1, f64::from(width));
+    let (y0, y1) = fit(rect.y0, rect.y1, f64::from(height));
+    Rect::new(x0, y0, x1, y1)
+}
+
 /// The engine command of a selection a tool made: the one `SelectEvent::Commit` mapping. `tool` names the History
 /// step (Single Row, Polygonal Lasso, Patch Tool) and picks the options the bar has for it.
 pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionShape, op: SelectionOperation) {
@@ -827,6 +872,11 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
     let r = |v: f64| v.round() as i64;
     match shape {
         SelectionShape::Rectangle(rect) | SelectionShape::Ellipse(rect) => {
+            let rect = if tool == Tool::RectMarquee && app.ui.tool_options.marquee_style == "fixedSize" {
+                app.session.active().map_or(rect, |st| inside_canvas(rect, st.doc.size.width, st.doc.size.height))
+            } else {
+                rect
+            };
             let ellipse = tool == Tool::EllipseMarquee;
             let mut params = json!({"x": r(rect.x0), "y": r(rect.y0), "width": r(rect.x1 - rect.x0), "height": r(rect.y1 - rect.y0), "mode": mode, "ellipse": ellipse, "antiAlias": anti_alias, "feather": feather});
             // `line` names the History step after the tool; a line has no anti-aliasing.
@@ -937,9 +987,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
             && matches!(events.peek(), Some(SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }))
         {
             apply(app, &mut state.lock_prompted, marquee, event);
-            let _ = events.next();
-            if state.line_press.is_some() {
-                deselect(app);
+            if let Some(commit) = events.next()
+                && state.line_press.is_some()
+            {
+                deselect_or_apply(app, &mut state.lock_prompted, marquee, state.marquee.marquee_kind(), commit);
             }
             state.line_click_deselect = false;
             state.line_press = None;
@@ -950,7 +1001,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
         // dismissed drag before it. A click still deselects; a drag commits its line as before.
         if state.line_click_deselect && matches!(&event, SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }) {
             if state.line_press.is_some() {
-                deselect(app);
+                deselect_or_apply(app, &mut state.lock_prompted, marquee, state.marquee.marquee_kind(), event);
             } else {
                 apply(app, &mut state.lock_prompted, marquee, event);
             }
@@ -977,9 +1028,27 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
     magnetic_lasso_ui::store(app, &state.magnetic);
 }
 
+/// A click's line Commit deselects when it lands on the selected line. A click that snapped to
+/// another line, say a guide's, selects that line as the commit says.
+fn deselect_or_apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, kind: MarqueeKind, commit: SelectEvent) {
+    let on_selected = match &commit {
+        SelectEvent::Commit { shape: SelectionShape::Rectangle(rect), .. } => selected_line(&PcSelection::of(app), kind, rect.center()),
+        _ => false,
+    };
+    if on_selected {
+        deselect(app);
+    } else {
+        apply(app, prompted, tool, commit);
+    }
+}
+
 #[cfg(test)]
 #[path = "../../single_line_marquee_click_deselect_tests.rs"]
 mod single_line_marquee_click_deselect_tests;
+
+#[cfg(test)]
+#[path = "marquee_fixed_size_edge_tests.rs"]
+mod marquee_fixed_size_edge_tests;
 
 fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: SelectEvent) {
     match event {
@@ -1014,7 +1083,7 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
     match app.run("select.magicWand", params) {
         // A click that leaves nothing selected says so, as the reference does (#11781); the command itself only reports it.
         Ok(r) if r["selected"] == json!(false) => {
-            let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), WAND_NO_PIXELS_PREF);
+            let _ = crate::dialogs::alerts::warning_once(app, tl!("No pixels are selected."), WAND_NO_PIXELS_PREF);
         }
         Ok(_) => {}
         Err(e) if e == photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR => {

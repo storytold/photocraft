@@ -3,12 +3,12 @@
 //! Shape, or a tool bar's Size field.
 //!
 //! While a slider/scrub/ellipse drag runs — or briefly after a discrete step (keyboard arrow,
-//! track click, typed value) — the active canvas paints the brush tip's actual outline at the
-//! canvas's current zoom, rotation, flip and pixel aspect ratio, using the same contour rules and
-//! outline weight as [`crate::brush_cursor`]. Beside a Brush Preset picker popover it sits on the
-//! open canvas right next to the picker's head (preferring the left side when there is canvas
-//! room, else the right) so the picker never hides the tip; from docked panels or tool bars it
-//! sits at the centre of the active canvas.
+//! track click, typed value, Flip X/Y toggle) — the active canvas paints the brush tip's actual
+//! outline at the canvas's current displayed zoom, rotation, flip and pixel aspect ratio, using
+//! the same contour rules and outline weight as [`crate::brush_cursor`]. Beside a Brush Preset
+//! picker popover it sits on the wider side of the open canvas next to the picker's head
+//! (preferring the left when equal) so the picker never hides the tip whenever either side fits;
+//! from docked panels or tool bars it sits at the centre of the active canvas.
 //!
 //! Painting happens onto the active canvas's layer after the options bar, document area and docked
 //! panels have all run for the pass, clipped to the canvas body (`body.rect`): zero-frame lag from
@@ -31,12 +31,8 @@ use crate::state::Tool;
 /// in seconds.
 pub(crate) const PULSE_SECONDS: f64 = 0.65;
 /// Safety timeout for a drag whose `Commit`/`Cancel` was never delivered (for example a panel
-/// hidden mid-wheel-run), only checked once no pointer button is held.
-const DRAG_IDLE_TIMEOUT: f64 = 1.0;
-/// Preferred horizontal canvas room to the left of a popover before choosing the right side.
-/// Wide enough to comfortably display a medium-to-large brush tip without hugging the left toolbar
-/// (for example under the options bar Brush Preset chip, which sits near the canvas's left edge).
-const MIN_SIDE_ROOM: f32 = 160.0;
+/// hidden mid-drag or mid-wheel-run), only checked once no pointer button is held.
+pub(crate) const DRAG_IDLE_TIMEOUT: f64 = 1.0;
 /// Vertical offset from a popover's top edge to the middle of its Size / tip head.
 const HEAD_CENTER_OFFSET: f32 = 56.0;
 /// Two mapped tip axes are equal and perpendicular within this share of their squared length.
@@ -75,6 +71,7 @@ pub(crate) struct CanvasTarget {
     pub(crate) rect: Rect,
     pub(crate) layer: LayerId,
     pub(crate) viewport: ViewportId,
+    pub(crate) pass: (u64, ViewportId),
     pub(crate) ppp: f32,
 }
 
@@ -217,7 +214,11 @@ pub(crate) fn anchor_centre(canvas: Rect, anchor: PreviewAnchor, half_extents: V
         }
         return canvas.center();
     }
-    let place_left = left_room >= MIN_SIDE_ROOM || left_room >= right_room;
+    // Pick the wider open strip beside the popover (preferring the left on a tie). Because this
+    // depends only on `canvas` and `popover`, the chosen side never jumps while dragging Size, yet
+    // whenever either side can hold the full outline inside `canvas` and clear of `popover`, the
+    // wider side always does.
+    let place_left = left_room >= right_room;
     let cx = if place_left {
         let strip_mid = canvas.left() + left_room * 0.5;
         (popover.left() - gap - half.x).max(strip_mid)
@@ -426,9 +427,13 @@ pub(crate) fn paint(app: &mut PhotocraftApp, ui: &egui::Ui) {
             craft::ui::runtime::frame::request_repaint_after(ctx, (until - now).max(1.0 / 60.0));
         }
         PreviewKind::Drag { last_at, .. } => {
-            if !ctx.input(|i| i.pointer.any_down()) && now - last_at > DRAG_IDLE_TIMEOUT {
-                app.brush_size_preview.active = None;
-                return;
+            if !ctx.input(|i| i.pointer.any_down()) {
+                let elapsed = now - last_at;
+                if elapsed >= DRAG_IDLE_TIMEOUT {
+                    app.brush_size_preview.active = None;
+                    return;
+                }
+                craft::ui::runtime::frame::request_repaint_after(ctx, (DRAG_IDLE_TIMEOUT - elapsed).max(1.0 / 60.0));
             }
         }
     }
@@ -438,10 +443,14 @@ pub(crate) fn paint(app: &mut PhotocraftApp, ui: &egui::Ui) {
     if target.doc_id != st.doc.id || target.viewport != ctx.viewport_id() || !target.rect.is_positive() {
         return;
     }
-    // Refresh the CanvasView from the stored View in case the canvas MemoView replayed this pass.
-    if let Some(view) = app.ui.views.get(active_idx) {
-        let aspect = app.ui.view.display_aspect();
-        target.view = view.canvas_view(target.rect, target.ppp, app.ui.view.flip_horizontal, aspect);
+    // Preserve the displayed CanvasView recorded by `document_display::show` (including animated
+    // zoom intermediate frames). When the canvas MemoView replayed without running
+    // `document_display::show`, recover its last displayed transform rather than rebuilding from
+    // the stored zoom target in `app.ui.views`.
+    if target.pass != pass
+        && let Some(shown) = crate::canvas::document_display::active_view(app)
+    {
+        target.view = shown;
     }
 
     crate::brush_cursor::sync_tip(app);

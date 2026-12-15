@@ -62,6 +62,139 @@ fn center(r: Rect) -> [f64; 2] {
     [(f64::from(r.x0) + f64::from(r.x1)) / 2.0, (f64::from(r.y0) + f64::from(r.y1)) / 2.0]
 }
 
+/// The part of `l`'s pixels its layer masks show: what Photoshop centres a pasted layer on (#9681).
+/// A layer with an enabled pixel or vector mask is cropped to the pixels where its effective mask
+/// (as the compositor applies it: density, feather, the path's own coverage) and its ink are both
+/// above zero; a group's ink is where its children show theirs. One below 100 % density hides
+/// nothing completely and crops nothing; without a mask the layer's (or children's) bounds stand.
+pub fn shown_bounds(l: &Layer) -> Option<Rect> {
+    let masked = l.mask.as_ref().is_some_and(|m| m.enabled) || l.vector_mask.as_ref().is_some_and(|v| v.enabled);
+    if !masked {
+        return match &l.content {
+            LayerContent::Group(g) => Some(g.children.iter().filter_map(shown_bounds).fold(Rect::EMPTY, |a, b| a.union(&b))).filter(|r| !r.is_empty()),
+            _ => crate::layer_multi_cmds::layer_bounds(l),
+        };
+    }
+    let shown = Shown::new(l)?;
+    let b = shown.bounds;
+    // Rows one at a time, so a large sparse layer never needs its whole rectangle in memory.
+    let mut row = vec![false; b.width() as usize];
+    let mut r = Rect::EMPTY;
+    for y in b.y0..b.y1 {
+        shown.row(y, b.x0, &mut row);
+        if let (Some(a), Some(z)) = (row.iter().position(|h| *h), row.iter().rposition(|h| *h)) {
+            let (a, z) = (b.x0.saturating_add(a as i32), b.x0.saturating_add(z as i32));
+            r = r.union(&Rect::new(a, y, z.saturating_add(1), y.saturating_add(1)));
+        }
+    }
+    (!r.is_empty()).then_some(r)
+}
+
+/// Where a layer shows ink, sampled a row at a time for [`shown_bounds`].
+struct Shown<'a> {
+    /// Where it can show anything: its pixels' bounds, or its children's.
+    bounds: Rect,
+    ink: Ink<'a>,
+    mask: Option<ShownMask<'a>>,
+}
+
+enum Ink<'a> {
+    /// Everywhere in the bounds: no alpha, or effects that reach past it.
+    All,
+    Alpha(&'a photocraft_raster::Surface),
+    /// A group's: where its children show theirs.
+    Children(Vec<Shown<'a>>),
+}
+
+enum ShownMask<'a> {
+    /// An unfeathered pixel mask alone, read as it is (with its density).
+    Pixel(&'a photocraft_doc::LayerMask),
+    /// Pixel × vector mask, each feathered, as the compositor applies them.
+    Combined(photocraft_raster::Surface),
+}
+
+impl<'a> Shown<'a> {
+    fn new(l: &'a Layer) -> Option<Self> {
+        let fx = photocraft_compose::effects::has_effects(l);
+        let (bounds, ink) = match &l.content {
+            LayerContent::Group(g) if !fx => {
+                let kids: Vec<_> = shown_children(&g.children).filter_map(Shown::new).collect();
+                (kids.iter().fold(Rect::EMPTY, |a, k| a.union(&k.bounds)), Ink::Children(kids))
+            }
+            _ => (crate::layer_multi_cmds::layer_bounds(l)?, l.surface().filter(|s| s.format().alpha && !fx).map_or(Ink::All, Ink::Alpha)),
+        };
+        if bounds.is_empty() {
+            return None;
+        }
+        // Everything that can reach into the bounds through either enabled mask's feather.
+        let sigma = |f: f32| photocraft_compose::masks::feather_sigma(f);
+        let pixel = l.mask.iter().filter(|m| m.enabled).map(|m| sigma(m.feather));
+        let reach = pixel.chain(l.vector_mask.iter().filter(|v| v.enabled).map(|v| sigma(v.feather))).fold(0.0, f32::max);
+        // The combined mask is built dense over its area, and compose falls back to a constant mask past its working
+        // budget (three f32 planes in 512 MB), which would read as hidden everywhere: a layer that large is measured
+        // without it, by its pixel mask alone or its bounds, as before #9681.
+        const COMBINED_MASK_BUDGET: u64 = 512 << 20;
+        let area = photocraft_vector::feather::grow(bounds, reach);
+        let working = u64::from(area.width()).saturating_mul(u64::from(area.height())).saturating_mul(3 * 4);
+        let combined = (working <= COMBINED_MASK_BUDGET).then(|| photocraft_compose::masks::combined_mask(l, area)).flatten();
+        let mask = combined.map(ShownMask::Combined).or_else(|| l.mask.as_ref().filter(|m| m.enabled).map(ShownMask::Pixel));
+        Some(Self { bounds, ink, mask })
+    }
+
+    /// Whether each pixel of row `y` from x `x0` (as many as `out` holds) shows ink, into `out`.
+    fn row(&self, y: i32, x0: i32, out: &mut [bool]) {
+        out.fill(false);
+        let row = Rect::new(x0, y, x0.saturating_add(out.len() as i32), y.saturating_add(1)).intersect(&self.bounds);
+        if row.is_empty() {
+            return;
+        }
+        let Some(out) = out.get_mut((row.x0 - x0) as usize..(row.x1 - x0) as usize) else { return };
+        let mut buf = Vec::new();
+        match &self.ink {
+            Ink::All => out.fill(true),
+            Ink::Alpha(s) => {
+                s.read_region_into(row, &mut buf);
+                let n = s.channels();
+                for (o, px) in out.iter_mut().zip(buf.chunks_exact(n)) {
+                    *o = px[n - 1] > 0.0;
+                }
+            }
+            Ink::Children(kids) => {
+                let mut kid = vec![false; out.len()];
+                for k in kids {
+                    k.row(y, row.x0, &mut kid);
+                    out.iter_mut().zip(&kid).for_each(|(o, h)| *o |= *h);
+                }
+            }
+        }
+        match &self.mask {
+            Some(ShownMask::Pixel(m)) => m.values_into(row, &mut buf),
+            Some(ShownMask::Combined(c)) => c.read_region_into(row, &mut buf),
+            None => return,
+        }
+        out.iter_mut().zip(&buf).for_each(|(o, v)| *o &= *v > 0.0);
+    }
+}
+
+/// The children whose ink a group shows, stacked as the compositor stacks them (bottom to top, a
+/// clipped layer clipping to the nearest unclipped one below): the visible ones, less those clipped
+/// to a base. Hidden layers are skipped, and a clipped layer shows only within its base's alpha,
+/// which the base's own measure already covers, or nothing over a hidden base. Over a fill or an
+/// adjustment layer, which has no ink of its own measured here, a clipped layer counts as its own.
+fn shown_children(children: &[Layer]) -> impl Iterator<Item = &Layer> {
+    let mut base: Option<&Layer> = None;
+    children.iter().filter(move |c| {
+        let shows = match base.filter(|_| c.clipped) {
+            Some(b) => b.visible && c.visible && matches!(b.content, LayerContent::Fill(_) | LayerContent::Adjustment(_)),
+            None => c.visible,
+        };
+        if !c.clipped {
+            base = Some(c);
+        }
+        shows
+    })
+}
+
 /// Restore missing shape caches, or refresh every shape for a changed canvas, including groups.
 fn prepare_shapes(layers: &mut [Layer], doc: &Document, new_canvas: bool) {
     for layer in layers {
@@ -76,12 +209,56 @@ fn prepare_shapes(layers: &mut [Layer], doc: &Document, new_canvas: bool) {
 /// Readies `copies` (a scratch document of the source's colour holding duplicated layers) for
 /// landing in `dest`: smart objects get fresh contents ids, keeping only the sharing within the
 /// batch (contents ids belong to a document, so the copies never join objects already in `dest`,
-/// including another opening of the same file), and the pixels convert to `dest`'s profile and
-/// bit depth.
+/// including another opening of the same file), the pixels convert to `dest`'s profile and
+/// bit depth, and the type points at `dest`'s text styles.
 pub(crate) fn adapt_copies(s: &Session, copies: &mut Document, dest: &Document) -> Result<()> {
-    // Link-group IDs are scoped to a document. Two independently linked pairs can both
-    // use group 1; copying one must not link it to the other's existing layers (#3045).
-    // Remap each imported group once so links within the copied batch stay intact.
+    let color = CopyColor::new(s, copies, dest);
+    adapt_copies_with(copies, dest, &color)?;
+    adopt_text_styles(copies, &dest.text_styles)
+}
+
+/// How the copies' pixels convert, read from the session before the work starts so it can run on
+/// a worker: both sides as the session reads them (an untagged document, source or destination,
+/// is taken in its working space, #14224, so the copies keep their look on the destination's
+/// canvas instead of landing as raw numbers), with Color Settings' intent and black point
+/// compensation.
+struct CopyColor {
+    untagged: std::sync::Arc<craft_cms::Profile>,
+    dest: std::sync::Arc<craft_cms::Profile>,
+    intent: craft_cms::Intent,
+    bpc: bool,
+}
+
+impl CopyColor {
+    fn new(s: &Session, source: &Document, dest: &Document) -> Self {
+        let color = s.color();
+        Self { untagged: color.untagged_profile(source), dest: color.document_profile(dest), intent: color.settings.intent(), bpc: color.settings.bpc }
+    }
+}
+
+/// [`adapt_copies`] with the colour conversion read beforehand ([`CopyColor`]), so it can run on
+/// a worker, and without the text styles: a copy made as a job adopts those as it lands, against
+/// the destination's styles as they are then.
+fn adapt_copies_with(copies: &mut Document, dest: &Document, color: &CopyColor) -> Result<()> {
+    remap_link_groups(copies, dest)?;
+    let mut contents = HashMap::new();
+    let smart_ids: Vec<_> = copies.walk().into_iter().filter_map(|(_, _, l)| matches!(l.content, LayerContent::Smart(_)).then_some(l.id)).collect();
+    for id in smart_ids {
+        if let Some(l) = copies.layer_mut(id)
+            && let LayerContent::Smart(sm) = &mut l.content
+        {
+            sm.contents_id = *contents.entry(sm.contents_id).or_insert_with(SmartContentsId::fresh);
+        }
+    }
+    convert_copies(copies, dest, color)
+}
+
+/// Give the copies' link groups IDs `dest` doesn't use. Link-group IDs are scoped to a document:
+/// two independently linked pairs can both use group 1, and copying one must not link it to the
+/// other's existing layers (#3045). Each imported group is remapped once, so links within the
+/// copied batch stay intact. A copy made as a job remaps again as it lands, against the
+/// destination as it is then: it may have linked layers of its own meanwhile.
+fn remap_link_groups(copies: &mut Document, dest: &Document) -> Result<()> {
     let mut used: HashSet<u64> = dest.walk().into_iter().filter_map(|(_, _, l)| l.link_group).collect();
     let mut next_group = dest.unused_link_group().ok_or_else(|| EngineError::Other("no free linked-layer group id".into()))?;
     let groups: Vec<_> = copies.walk().into_iter().filter_map(|(_, _, l)| l.link_group.map(|group| (l.id, group))).collect();
@@ -102,22 +279,14 @@ pub(crate) fn adapt_copies(s: &Session, copies: &mut Document, dest: &Document) 
             layer.link_group = remapped.get(&group).copied();
         }
     }
-    let mut contents = HashMap::new();
-    let smart_ids: Vec<_> = copies.walk().into_iter().filter_map(|(_, _, l)| matches!(l.content, LayerContent::Smart(_)).then_some(l.id)).collect();
-    for id in smart_ids {
-        if let Some(l) = copies.layer_mut(id)
-            && let LayerContent::Smart(sm) = &mut l.content
-        {
-            sm.contents_id = *contents.entry(sm.contents_id).or_insert_with(SmartContentsId::fresh);
-        }
-    }
+    Ok(())
+}
+
+/// The copies' pixels in `dest`'s colour profile and bit depth, type at its resolution, and their
+/// shapes made ready for it (the rest of [`adapt_copies_with`]).
+fn convert_copies(copies: &mut Document, dest: &Document, color: &CopyColor) -> Result<()> {
     if (copies.mode, &copies.icc_profile) != (dest.mode, &dest.icc_profile) {
-        // Both sides are read as the session reads them: an untagged document, source or
-        // destination, is taken in its working space (#14224), so the copies keep their look on
-        // the destination's canvas instead of landing as raw numbers.
-        let untagged = s.color().untagged_profile(copies);
-        let profile = s.color().document_profile(dest);
-        crate::color_cmds::convert_document_from(copies, &untagged, &profile, s.color().settings.intent(), s.color().settings.bpc)?;
+        crate::color_cmds::convert_document_from(copies, &color.untagged, &color.dest, color.intent, color.bpc)?;
     }
     if copies.depth != dest.depth {
         crate::image_cmds::for_each_surface(&mut copies.layers, true, &mut |surf, _| {
@@ -129,7 +298,6 @@ pub(crate) fn adapt_copies(s: &Session, copies: &mut Document, dest: &Document) 
     // application (24 pt at 72 ppi becomes 5.76 pt at 300 ppi, with no transform). Left at the
     // source's, a copy re-laid out at the destination's resolution on its next edit (#9560).
     crate::canvas_geom::retarget_type_resolution(copies, dest.resolution_dpi);
-    adopt_text_styles(copies, &dest.text_styles)?;
     let new_canvas = copies.bounds() != dest.bounds();
     prepare_shapes(&mut copies.layers, dest, new_canvas);
     Ok(())
@@ -290,6 +458,9 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         }
         copies.layers.push(l);
     }
+    // A smart object imported from a PSD names its contents in the source's `lnk` blocks: they
+    // travel with it, or it can no longer be opened or re-rendered there (#16933).
+    crate::edit_cmds::copy_linked_sources(&sdoc, &mut copies)?;
     // A name other than the copy's own was typed (#9023).
     let mut typed = None;
     if let (Some(name), [l]) = (p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()), copies.layers.as_mut_slice()) {
@@ -301,12 +472,40 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Measure in source space: destination refresh may clip a shape before it is moved.
     // Missing caches must participate too, including shapes nested inside groups.
     prepare_shapes(&mut copies.layers, &sdoc, false);
-    let bounds = copies.layers.iter().filter_map(crate::layer_multi_cmds::layer_bounds).fold(Rect::EMPTY, |a, b| a.union(&b));
-    let content = if bounds.is_empty() { sdoc.bounds() } else { bounds };
-    adapt_copies(s, &mut copies, &ddoc)?;
+    // What a centred or dropped copy is centred on, and what `centerOutside` falls back to when no copy has pixel
+    // bounds; the default offset placement doesn't measure.
+    let flag = |key: &str| p.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let content = if flag("center") || flag("centerOutside") || p.get("at").is_some() {
+        let bounds = copies.layers.iter().filter_map(shown_bounds).fold(Rect::EMPTY, |a, b| a.union(&b));
+        if bounds.is_empty() { sdoc.bounds() } else { bounds }
+    } else {
+        Rect::EMPTY
+    };
     // Placement: centred on the destination's canvas, centred on a point, or offset from where
     // the layers are in the source (default: the same canvas position).
-    let (dx, dy) = if p.get("center").and_then(Value::as_bool).unwrap_or(false) {
+    // `centerOutside`: copies that would land wholly off the destination's canvas are centred on it, the rest keep
+    // their place, as Duplicate Layer does (#14606); a half pixel rounds towards the top left.
+    // A shape's cache is clipped to the source canvas, so one lying wholly outside it has no pixel bounds: its place
+    // comes from its geometry, as Align and Distribute measure it (CodeRabbit on #16086).
+    // Measured only when `centerOutside` is asked for: it can render a shape again. The group is centred only when
+    // every copy lies wholly off the destination, by the joint bounds of the copies; if any copy meets the canvas,
+    // all keep their place (CodeRabbit on #16086).
+    let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
+    let (placed, outside) = if center_outside {
+        let sample = sdoc.pixel_format().sample;
+        let each: Vec<Rect> = copies.layers.iter().filter_map(|l| crate::damage::align_bounds(l, sdoc.bounds(), sample)).collect();
+        let joint = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
+        let placed = if joint.is_empty() { content } else { joint };
+        let dest = ddoc.bounds();
+        let all_off = if each.is_empty() { placed.intersect(&dest).is_empty() } else { each.iter().all(|r| r.intersect(&dest).is_empty()) };
+        (placed, all_off)
+    } else {
+        (content, false)
+    };
+    let (dx, dy) = if outside {
+        let (c, d) = (center(placed), center(ddoc.bounds()));
+        ((d[0] - c[0]).floor(), (d[1] - c[1]).floor())
+    } else if p.get("center").and_then(Value::as_bool).unwrap_or(false) {
         let (c, d) = (center(content), center(ddoc.bounds()));
         (d[0] - c[0], d[1] - c[1])
     } else if let Some(at) = point(p, "at")? {
@@ -316,15 +515,72 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         point(p, "offset")?.map_or((0.0, 0.0), |o| (o[0], o[1]))
     };
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
-    translate_copies(&mut copies, &ddoc, dx, dy);
-    let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !ddoc.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
-    let styles = std::mem::take(&mut copies.text_styles);
-    s.set_active(dest);
+    let color = CopyColor::new(s, &sdoc, &ddoc);
     // One layer or several, the step is "Duplicate Layer" (#14611).
     let label = "Duplicate Layer";
+    // Converting the copies to the destination's profile and depth and shifting them into place
+    // touch every pixel: a large layer took 0.7 s on the UI thread. As a job they are made on a
+    // worker (the source stays locked) and land as one history step in the destination.
+    let work_dest = ddoc.clone();
+    crate::jobs::run(
+        s,
+        label,
+        true,
+        move |ctx| {
+            ctx.progress(0.0, "Converting layers");
+            adapt_copies_with(&mut copies, &work_dest, &color)?;
+            ctx.check()?;
+            ctx.progress(0.5, "Placing layers");
+            translate_copies(&mut copies, &work_dest, dx, dy);
+            Ok(copies)
+        },
+        move |s, copies| land_copies(s, src, &sdoc, &ddoc, copies, typed, label, (dx, dy)),
+    )
+}
+
+/// The second half of [`copy_to_document`], once the copies are converted and placed: insert them
+/// in the destination as one history step and select them there.
+#[allow(clippy::too_many_arguments)]
+fn land_copies(
+    s: &mut Session,
+    src: usize,
+    sdoc: &Document,
+    ddoc: &Document,
+    mut copies: Document,
+    typed: Option<String>,
+    label: &str,
+    (dx, dy): (i32, i32),
+) -> Result<Value> {
+    // The documents may have moved in the tab list while the job ran: find them again by id.
+    let find = |s: &Session, id: photocraft_doc::DocId| s.documents().iter().position(|d| d.doc.id == id);
+    let src = find(s, sdoc.id).unwrap_or(src);
+    let dest = find(s, ddoc.id).ok_or_else(|| bad("the destination document was closed"))?;
+    let live = &s.documents()[dest].doc;
+    // The copies were converted for the destination as the job began: they no longer fit it if
+    // its mode, bit depth or profile changed meanwhile.
+    if (live.mode, live.depth, &live.icc_profile) != (ddoc.mode, ddoc.depth, &ddoc.icc_profile) {
+        return Err(bad("the destination's mode, bit depth or colour profile changed while the layers were copied; copy them again"));
+    }
+    // Type takes the destination's resolution and styles as they are now: either may have
+    // changed while the job ran, and a style id taken from the job's snapshot could already be
+    // one the destination has added since.
+    crate::canvas_geom::retarget_type_resolution(&mut copies, live.resolution_dpi);
+    adopt_text_styles(&mut copies, &live.text_styles)?;
+    // Shape caches are clipped to the canvas they were rendered for: a canvas resized meanwhile
+    // gets them rendered again for its size, or a shape beyond the old edge would stay hidden.
+    if live.bounds() != ddoc.bounds() {
+        prepare_shapes(&mut copies.layers, live, true);
+    }
+    // Link groups the destination took meanwhile stay its own.
+    remap_link_groups(&mut copies, live)?;
+    let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !live.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
+    let linked = crate::edit_cmds::linked_to_land(live, &copies, "copy")?;
+    let styles = std::mem::take(&mut copies.text_styles);
+    s.set_active(dest);
     let edited = s.edit(label, |doc, active| {
         doc.patterns.extend(patterns);
         land_text_styles(doc, styles);
+        doc.metadata.psd_global_blocks.extend(linked);
         let mut above = *active;
         let mut new = Vec::with_capacity(copies.layers.len());
         // The first copy goes where a new layer would; the rest stack above it.
@@ -401,6 +657,8 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
         }
         nd.layers.push(l);
     }
+    // The new document holds the `lnk` records its smart objects name (#16933).
+    crate::edit_cmds::copy_linked_sources(&sdoc, &mut nd)?;
     // Contents ids belong to a document: fresh ones keep the copies independent of the
     // source while preserving sharing within the batch (as `adapt_copies` does).
     let mut contents = HashMap::new();
@@ -447,7 +705,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Copy Layers to Document",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name)}"##,
+        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name)}"##,
         enabled,
         run: copy_to_document,
         journal: true,

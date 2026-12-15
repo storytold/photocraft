@@ -414,25 +414,198 @@ fn keyboard_arrow_on_size_slider_pulses_preview_and_expires() {
 #[test]
 fn popover_placement_is_continuous_and_never_jumps_sides_as_brush_grows() {
     let canvas = Rect::from_min_max(pos2(40.0, 60.0), pos2(1040.0, 860.0));
-    // Popover with room on the left (like right-clicking in the middle/right of the canvas).
-    let popover_right = Rect::from_min_max(pos2(300.0, 350.0), pos2(620.0, 720.0));
+    let gap = 16.0;
+
+    // Popover with wider room on the left (like right-clicking in the middle/right of the canvas).
+    let popover_right = Rect::from_min_max(pos2(540.0, 350.0), pos2(860.0, 720.0));
+    let left_room = popover_right.left() - canvas.left();
     let mut prev_x = f32::INFINITY;
-    for r in [2.0, 13.0, 40.0, 90.0, 150.0, 400.0, 1500.0] {
-        let p = anchor_centre(canvas, PreviewAnchor::Popover(popover_right), vec2(r, r), 16.0);
+    for r in [2.0, 13.0, 40.0, 90.0, 150.0, 240.0, 400.0, 1500.0] {
+        let p = anchor_centre(canvas, PreviewAnchor::Popover(popover_right), vec2(r, r), gap);
         assert!(canvas.contains(p), "radius {r}: centre {p:?} stays inside canvas");
         assert!(p.x < popover_right.left(), "radius {r}: stays on left side of popover");
         assert!(p.x <= prev_x, "radius {r}: moves monotonically left without jumping ({} <= {prev_x})", p.x);
+        if 2.0 * r <= left_room {
+            assert!(p.x - r >= canvas.left(), "radius {r}: left outline edge stays inside canvas");
+            assert!(p.x + r <= popover_right.left(), "radius {r}: right outline edge stays clear of popover");
+        }
+        if 2.0 * r <= canvas.height() {
+            assert!(p.y - r >= canvas.top() && p.y + r <= canvas.bottom(), "radius {r}: vertical outline stays inside canvas");
+        }
+        prev_x = p.x;
+    }
+
+    // Popover left of canvas centre where the right strip fits a 150 pt radius (420 pt) but the left (260 pt) does not.
+    let popover_mid_left = Rect::from_min_max(pos2(300.0, 350.0), pos2(620.0, 720.0));
+    let right_room = canvas.right() - popover_mid_left.right();
+    let mut prev_x = f32::NEG_INFINITY;
+    for r in [2.0, 13.0, 40.0, 90.0, 150.0, 200.0, 400.0] {
+        let p = anchor_centre(canvas, PreviewAnchor::Popover(popover_mid_left), vec2(r, r), gap);
+        assert!(canvas.contains(p), "radius {r}: centre {p:?} stays inside canvas");
+        assert!(p.x > popover_mid_left.right(), "radius {r}: chooses the wider right side");
+        assert!(p.x >= prev_x, "radius {r}: moves monotonically right without jumping ({} >= {prev_x})", p.x);
+        if 2.0 * r <= right_room {
+            assert!(p.x - r >= popover_mid_left.right(), "radius {r}: outline stays clear of popover");
+            assert!(p.x + r <= canvas.right(), "radius {r}: outline stays inside canvas");
+        }
         prev_x = p.x;
     }
 
     // Popover near the left edge of the canvas (like Options bar Brush Preset picker).
     let popover_left = Rect::from_min_max(pos2(50.0, 64.0), pos2(370.0, 460.0));
+    let right_room = canvas.right() - popover_left.right();
     let mut prev_x = f32::NEG_INFINITY;
     for r in [2.0, 13.0, 40.0, 150.0, 400.0, 1500.0] {
-        let p = anchor_centre(canvas, PreviewAnchor::Popover(popover_left), vec2(r, r), 16.0);
+        let p = anchor_centre(canvas, PreviewAnchor::Popover(popover_left), vec2(r, r), gap);
         assert!(canvas.contains(p), "radius {r}: centre {p:?} stays inside canvas");
         assert!(p.x > popover_left.right(), "radius {r}: stays on right side of popover");
         assert!(p.x >= prev_x, "radius {r}: moves monotonically right without jumping ({} >= {prev_x})", p.x);
+        if 2.0 * r <= right_room {
+            assert!(p.x - r >= popover_left.right(), "radius {r}: outline stays clear of popover");
+            assert!(p.x + r <= canvas.right(), "radius {r}: outline stays inside canvas");
+        }
         prev_x = p.x;
     }
+}
+
+#[test]
+fn closing_brush_settings_mid_drag_schedules_idle_clear() {
+    let mut h = harness(Tool::Brush);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.brushSettings", json!({"show": true})).unwrap();
+    h.state_mut().ui.brush_section = 0;
+    h.run_steps(6);
+
+    let slider = size_slider(&h);
+    let from = pos2(slider.left() + slider.width() * 0.25, slider.center().y);
+    h.event(Event::PointerMoved(from));
+    h.run_steps(1);
+    press(&mut h, from, true);
+    h.run_steps(1);
+    let moved = from + vec2(12.0, 0.0);
+    h.event(Event::PointerMoved(moved));
+    h.run_steps(1);
+    assert!(h.state().brush_size_preview.active(), "drag arms preview");
+
+    // Hide Brush Settings mid-drag (like pressing F5), then release the pointer with no panel left to emit Commit.
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.brushSettings", json!({"show": false})).unwrap();
+    h.run_steps(2);
+    press(&mut h, moved, false);
+    h.run_steps(1);
+
+    // Before DRAG_IDLE_TIMEOUT expires, the preview schedules a repaint so it won't freeze on screen.
+    assert!(h.state().brush_size_preview.active(), "drag waits out idle timeout right after release");
+    let repaint_after = h.output().viewport_output.get(&ViewportId::ROOT).map_or(std::time::Duration::MAX, |v| v.repaint_delay);
+    assert!(repaint_after.as_secs_f64() <= DRAG_IDLE_TIMEOUT + 0.05, "scheduled a repaint to clear orphaned drag: {repaint_after:?}");
+
+    let steps = ((DRAG_IDLE_TIMEOUT * 60.0).ceil() as usize) + 4;
+    h.run_steps(steps);
+    assert!(!h.state().brush_size_preview.active(), "orphaned drag cleared after idle timeout");
+    assert!(h.state().brush_size_preview.last_centre().is_none(), "no outline painted after idle timeout");
+}
+
+#[test]
+fn flip_x_and_flip_y_pulse_preview_while_spacing_does_not() {
+    let mut h = harness(Tool::Brush);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.brushSettings", json!({"show": true})).unwrap();
+    h.state_mut().ui.brush_section = 0;
+    h.run_steps(6);
+
+    let click_checkbox = |h: &mut H, label: &str| {
+        let rect = h
+            .query_all_by_role(Role::CheckBox)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l == label))
+            .unwrap_or_else(|| panic!("checkbox {label:?} shown"))
+            .rect();
+        h.event(Event::PointerMoved(rect.center()));
+        h.run_steps(1);
+        press(h, rect.center(), true);
+        h.run_steps(1);
+        press(h, rect.center(), false);
+        h.run_steps(1);
+    };
+
+    let expire = ((PULSE_SECONDS * 60.0).ceil() as usize) + 4;
+
+    click_checkbox(&mut h, "Flip X");
+    assert!(h.state().brush_size_preview.active(), "Flip X pulses the preview");
+    assert!(h.state().brush_size_preview.last_centre().is_some(), "Flip X paints on canvas");
+    h.run_steps(expire);
+    assert!(!h.state().brush_size_preview.active(), "Flip X pulse expires");
+
+    click_checkbox(&mut h, "Flip Y");
+    assert!(h.state().brush_size_preview.active(), "Flip Y pulses the preview");
+    assert!(h.state().brush_size_preview.last_centre().is_some(), "Flip Y paints on canvas");
+    h.run_steps(expire);
+    assert!(!h.state().brush_size_preview.active(), "Flip Y pulse expires");
+
+    click_checkbox(&mut h, "Spacing");
+    assert!(!h.state().brush_size_preview.active(), "Spacing toggle must not arm the tip preview");
+    assert!(h.state().brush_size_preview.last_centre().is_none(), "Spacing toggle paints no preview");
+}
+
+#[test]
+fn animated_zoom_preview_follows_displayed_zoom_not_target_zoom() {
+    let mut h = harness(Tool::Brush);
+    // `egui_kittest::Harness` sets `animation_time` to zero, turning motion off; the zoom ease needs it on.
+    h.ctx.all_styles_mut(|style| style.animation_time = egui::Style::default().animation_time);
+    h.state_mut().run("prefs.set", json!({"values": {"general.animatedZoom": true}})).unwrap();
+    h.state_mut().run("tools.setBrush", json!({"brush": {"size": 60, "hardness": 1.0, "roundness": 1.0, "angle": 0.0}})).unwrap();
+    let c = h.state().last_canvas_rect.center();
+    crate::brush_picker::open(h.state_mut(), [c.x + 80.0, c.y]);
+    h.run_steps(4);
+
+    let slider = size_slider(&h);
+    let at = pos2(slider.left() + slider.width() * 0.35, slider.center().y);
+    h.event(Event::PointerMoved(at));
+    h.run_steps(1);
+    press(&mut h, at, true);
+    h.run_steps(1);
+    h.event(Event::PointerMoved(at + vec2(4.0, 0.0)));
+    h.run_steps(1);
+    let c1 = h.state().brush_size_preview.last_centre().expect("preview paints at 100%");
+    let r_100 = circles_at(&h, c1).into_iter().map(|(r, _)| r).fold(0.0f32, f32::max);
+    assert!(r_100 > 0.0, "100% radius is positive");
+
+    // Start an animated zoom to 200 %: while easing, the outline tracks intermediate displayed zoom rather than jumping straight to 200 %.
+    {
+        let v = &mut h.state_mut().ui.views[0];
+        v.request_zoom_animation(true);
+        v.zoom = 2.0;
+    }
+    let mut seen = Vec::new();
+    let midway = (0..30).any(|_| {
+        h.run_steps(1);
+        let Some(centre) = h.state().brush_size_preview.last_centre() else { return false };
+        let r = circles_at(&h, centre).into_iter().map(|(r, _)| r).fold(0.0f32, f32::max);
+        seen.push(r);
+        r > r_100 * 1.05 && r < r_100 * 1.85
+    });
+    assert!(midway, "preview radius follows the eased displayed zoom between {r_100} and ~{}: {seen:?}", r_100 * 2.0);
+
+    press(&mut h, at + vec2(4.0, 0.0), false);
+    h.run_steps(1);
+}
+
+#[test]
+fn flat_tip_resize_rebuilds_traced_contour_when_minimum_thickness_changes() {
+    let mut h = harness(Tool::Brush);
+    h.state_mut().run("tools.setBrush", json!({"brush": {"size": 10, "hardness": 1.0, "roundness": 0.01, "angle": 0.0}})).unwrap();
+    crate::brush_cursor::sync_tip(h.state_mut());
+
+    // Growing a 1 % roundness brush from 10 px to 100 px drops the 0.5 px minimum-thickness floor from 10 % to 1 %.
+    h.state_mut().run("tools.setBrush", json!({"brush": {"size": 100, "hardness": 1.0, "roundness": 0.01, "angle": 0.0}})).unwrap();
+    crate::brush_cursor::sync_tip(h.state_mut());
+
+    let (_, tip) = h.state().brush_tip.as_ref().expect("traced tip cached");
+    let BrushTipOutline::Traced { normal, .. } = &tip.outline else {
+        panic!("flattened tip uses a traced outline");
+    };
+    let max_y = normal.rings().iter().flatten().fold(0.0f32, |m, p| m.max(p[1].abs()));
+    let half_height_px = max_y * (tip.diameter as f32 / 2.0);
+    assert!(
+        half_height_px < 1.5,
+        "100 px brush at 1 % roundness should rebuild contour to ~0.5 px half-height, not scale stale 10 px floor (got {half_height_px})"
+    );
 }
