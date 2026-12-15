@@ -288,6 +288,8 @@ struct Look<'a> {
     flat: bool,
     /// How the list view shows its rows, when the panel sets it instead of the thumbnail size slider.
     list_style: Option<PresetListStyle>,
+    /// The cell width and gap of the columns the list view's rows flow into once the list is as wide as two cells.
+    list_columns: Option<(f32, f32)>,
     /// The panel's own rows of a row's right-click menu, after Rename and Delete; they report `PresetEvent::Menu`.
     row_items: Option<RowItems<'a>>,
     /// A number that changes whenever `row_items` would answer differently.
@@ -332,6 +334,9 @@ fn show(
     }
     if let Some(style) = look.list_style {
         browser = browser.list_style(style);
+    }
+    if let Some((cell, gap)) = look.list_columns {
+        browser = browser.list_columns(cell, gap);
     }
     if let Some(text) = look.empty {
         browser = browser.empty(text.to_owned());
@@ -1074,7 +1079,8 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         flag.set(on);
     };
     let zone = canvas_zone(app);
-    let list_style = tool_presets_rows_style(tool_presets_list_style(app), &Env::of(ui));
+    let style = tool_presets_list_style(app);
+    let list_style = tool_presets_rows_style(style, &Env::of(ui));
     let mut version = DefaultHasher::new();
     presets.hash(&mut version);
     let look = Look {
@@ -1083,6 +1089,7 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         empty: Some(if only { tl!("No tool presets are defined for the current tool.") } else { tl!("No tool presets.") }),
         leading: Some(Box::new(leading)),
         list_style: Some(list_style),
+        list_columns: Some(tool_presets_columns(style)),
         row_items: Some(Box::new(|key: &PresetKey| tool_preset_row_items(&presets, key))),
         host_version: Some(version.finish()),
         // A right-click below the rows opens nothing, as in the reference application (#19815).
@@ -1148,6 +1155,17 @@ pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Co
     true
 }
 
+/// The cell width and the gap between columns of the Tool Presets list under `style`, as the reference application
+/// measures them (#19844). Once the list is as wide as two cells and the gap, its rows keep the cell width and fill a
+/// column as tall as the list shows before the next one to the right; a narrower list keeps one column across its width.
+fn tool_presets_columns(style: ToolPresetsListStyle) -> (f32, f32) {
+    match style {
+        ToolPresetsListStyle::TextOnly => (175.0, 1.0),
+        ToolPresetsListStyle::SmallList => (191.0, 1.0),
+        ToolPresetsListStyle::LargeList => (245.0, 2.0),
+    }
+}
+
 /// How the Tool Presets list shows its rows under `style`: names alone, or the tool icon in rows a picked row's height
 /// (Small List) or a small fitted thumbnail with a tight gap above and below (Large List) high, from the theme's sizes.
 fn tool_presets_rows_style(style: ToolPresetsListStyle, env: &Env) -> PresetListStyle {
@@ -1209,6 +1227,9 @@ pub(crate) enum ToolPresetsCommand {
     /// Ask to save the list, then put a chosen file's tool presets in its place.
     #[command(label = "Replace Tool Presets…")]
     ReplacePresets,
+    /// Ask, then make brush presets of the tool presets that can become one (#19840); enabled even when none can.
+    #[command(label = "Convert All to Brush Presets…")]
+    ConvertAll,
     /// Ask to replace the list with the bundled print-size set, or append it.
     #[command(label = "Print Size Presets")]
     PrintSizeSet,
@@ -1231,7 +1252,7 @@ fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
 /// under its file name.
 pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     use ToolPresetsCommand as C;
-    let groups: [&[ToolPresetsCommand]; 8] = [
+    let groups: [&[ToolPresetsCommand]; 9] = [
         &[C::New],
         &[C::Rename, C::Delete],
         &[C::ShowAll, C::ShowCurrent],
@@ -1239,6 +1260,7 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         &[C::ResetTool, C::ResetAllTools],
         &[C::PresetManager],
         &[C::ResetPresets, C::LoadPresets, C::SavePresets, C::ReplacePresets],
+        &[C::ConvertAll],
         &[C::PrintSizeSet, C::TypeSet],
     ];
     let mut rows = Vec::new();
@@ -1378,6 +1400,7 @@ fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
         C::LoadPresets => tl!("Load Tool Presets…"),
         C::SavePresets => tl!("Save Tool Presets…"),
         C::ReplacePresets => tl!("Replace Tool Presets…"),
+        C::ConvertAll => tl!("Convert All to Brush Presets…"),
         C::PrintSizeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::PRINT_SIZE_SET),
         C::TypeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::TYPE_SET),
         C::SavedSet => tl!("Saved Tool Preset Set"),
@@ -1419,6 +1442,9 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         ToolPresetsCommand::LoadPresets => tool_preset_sets::load(app, "append"),
         ToolPresetsCommand::SavePresets => tool_preset_sets::save(app, None),
         ToolPresetsCommand::ReplacePresets => tool_preset_sets::ask_save(app, tool_preset_sets::Then::LoadInstead),
+        ToolPresetsCommand::ConvertAll => {
+            crate::dialogs::convert_tool_presets_dialog::open(app);
+        }
         ToolPresetsCommand::PrintSizeSet => {
             tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::PRINT_SIZE_SET));
         }
@@ -2063,12 +2089,20 @@ mod tool_presets_row_tooltip_tests;
 mod tool_presets_row_icon_tests;
 
 #[cfg(test)]
+#[path = "tool_presets_columns_tests.rs"]
+mod tool_presets_columns_tests;
+
+#[cfg(test)]
 #[path = "preset_panels/tool_presets_highlight_tests.rs"]
 mod tool_presets_highlight_tests;
 
 #[cfg(test)]
 #[path = "preset_panels/tool_presets_new_dialog_tests.rs"]
 mod tool_presets_new_dialog_tests;
+
+#[cfg(test)]
+#[path = "preset_panels/tool_presets_prompt_yes_tests.rs"]
+mod tool_presets_prompt_yes_tests;
 
 #[cfg(test)]
 #[path = "preset_panels/tool_preset_sets_tests.rs"]

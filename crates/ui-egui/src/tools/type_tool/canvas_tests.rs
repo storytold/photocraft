@@ -1627,9 +1627,9 @@ mod multi_layer_formatting {
         let mut h = controls(app, false);
         h.get_by_role_and_label(Role::ComboBox, "Font family").click();
         h.run();
-        h.event(egui::Event::Text("JetBrains".into()));
-        h.run();
-        h.key_press(egui::Key::ArrowDown);
+        // The whole family name typed and Enter: the family alone. A face row picked from the search would set
+        // its style too (#17345).
+        h.event(egui::Event::Text("JetBrains Mono".into()));
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();

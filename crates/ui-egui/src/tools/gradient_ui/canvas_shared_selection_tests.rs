@@ -84,9 +84,10 @@ fn selecting_a_canvas_stop_selects_it_in_properties() {
     let layer = fill_layer(&app);
     set_shared_selection(layer, None);
 
-    // End/start handles outrank the colour stops at the same points, so select via a middle stop on the line.
-    let on_line = [20.0 + 160.0 / 3.0, 60.0];
-    click(&mut app, on_line, Modifiers::NONE);
+    // End/start handles outrank the colour stops at the same points, so select via a middle stop, added by a click
+    // beside the line (#17497).
+    let beside = crate::gradient_ui::testing::above(&mut app, [20.0 + 160.0 / 3.0, 60.0], 15.0);
+    click(&mut app, beside, Modifiers::NONE);
     assert_eq!(shared_selection(layer), Some(StopRef::Color(1)), "the canvas selects the new middle stop");
 
     let h = props(app);
