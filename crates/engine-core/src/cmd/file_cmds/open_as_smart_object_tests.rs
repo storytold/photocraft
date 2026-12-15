@@ -365,3 +365,44 @@ fn the_reply_names_the_document_as_admitted() {
     assert_eq!(names(&s), ["photo-1"], "{r}");
     assert_eq!(r["name"], "photo-1", "the reply carries the name the document was admitted under: {r}");
 }
+
+/// #12262: a PSD over the soft memory limit gets File › Open's memory prompt when an interactive
+/// caller opens it as a smart object, and approving it opens it as one; a headless caller keeps
+/// the typed refusal and nothing waits.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_psd_over_the_soft_memory_limit_waits_for_approval_and_then_opens_as_a_smart_object() {
+    let gb = 1u64 << 30;
+    let dir = tmp("memory");
+    let path = join(&dir, "large.psd");
+    std::fs::write(&path, crate::jobs::psd_open_fixture::make_psd(false)).unwrap();
+    // Known 8 GiB: the soft limit is 4 GiB and the hard one 6 GiB; the test charge puts the
+    // estimate just over the soft limit, as File › Open's approval tests do.
+    let snapshot = photocraft_io::memory::MemorySnapshot { available_ram: Some(8 * gb), swap_free: None, commit_headroom: None };
+    photocraft_io::memory::with_mock_memory(snapshot, || {
+        photocraft_io::psd_budget::with_test_estimate_charge(4 * gb + 1, || {
+            let mut s = crate::session();
+            s.execute("edit.colorSettings", json!({"askOnMismatch": false})).unwrap();
+
+            let err = s.execute("file.openAsSmartObject", json!({"path": path})).unwrap_err();
+            assert!(matches!(err, EngineError::PsdApprovalRequired { .. }), "a headless caller keeps the typed refusal: {err:?}");
+            assert_eq!(s.pending_preflight_bytes().unwrap(), 0, "no prompt waits for a headless caller");
+
+            let v = s.execute("file.openAsSmartObject", json!({"path": path, "confirmDamage": true})).unwrap();
+            let id = v["pendingPreflight"].as_u64().unwrap_or_else(|| panic!("expected File › Open's memory prompt: {v}"));
+            assert!(v["estimated"].as_u64().unwrap() > 4 * gb, "{v}");
+            assert!(s.documents().is_empty(), "nothing opens before the answer");
+
+            let r = s.execute("file.approveMemory", json!({"id": id, "approve": true, "background": false})).unwrap();
+            assert_eq!(r["approved"], true, "{r}");
+            assert_eq!(r["result"]["smartObject"], true, "the approved open is Open as Smart Object's: {r}");
+            assert_eq!(names(&s), ["large-1"], "an untitled document named after the file: {r}");
+            let (layer, file, bytes) = embedded(&s);
+            assert_eq!((layer.as_str(), file.as_str()), ("large", "large.psd"));
+            assert_eq!(bytes.as_slice(), std::fs::read(&path).unwrap().as_slice(), "the file read is the embedded source");
+            assert!(s.active().unwrap().path.is_none(), "untitled, so Save asks where to save");
+            assert_eq!(s.active().unwrap().history.entries(), ["Open As Smart Object"]);
+            assert_eq!(s.pending_preflight_bytes().unwrap(), 0, "approval releases the held bytes");
+        });
+    });
+}

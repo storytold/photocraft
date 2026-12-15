@@ -313,8 +313,8 @@ const ROWS: &[Case] = &[
     row("hand with Space held", Tool::Hand, NO, Place::Image, Setup::Plain, Held::Space, Want::Menu("View")),
     row("brush with Cmd+Space held", Tool::Brush, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("Layers")),
     row("brush with Alt+Space held", Tool::Brush, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Nothing),
-    row("hand with Cmd+Space held", Tool::Hand, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("Layers")),
-    row("hand with Alt+Space held", Tool::Hand, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Nothing),
+    row("hand with Cmd+Space held", Tool::Hand, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("View")),
+    row("hand with Alt+Space held", Tool::Hand, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Menu("View")),
     row("brush: picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker),
     row("eraser: picker", Tool::Eraser, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker),
     row("brush outside the image opens the pasteboard menu", Tool::Brush, NO, Place::Pasteboard, Setup::Plain, Held::Nothing, Want::Menu("Pasteboard")),
@@ -453,6 +453,8 @@ fn context_popup_table() {
                 assert_eq!(got, kind, "{}", row.name);
                 if got == "Tool" {
                     assert_eq!(tool, row.tool, "{}: the menu is the tool's", row.name);
+                } else if row.tool == Tool::Hand && matches!(row.held, Held::CmdSpace | Held::AltSpace) {
+                    assert_eq!(tool, Tool::Zoom, "{}: the menu is the held Zoom's", row.name);
                 }
             }
         }
@@ -594,7 +596,7 @@ fn type_edit_menu_lists_spelling_suggestions_for_the_word_under_the_pointer() {
     app.run("type.insertText", json!({"layer": id, "text": " Zqx"})).unwrap();
     assert!(open_here(&mut app, Tool::Type, [600.0, 15.0]));
     let menu = app.ui.canvas_tool_menu.clone().unwrap();
-    assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s) } if s.word == "Zqx"));
+    assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s), .. } if s.word == "Zqx"));
     choose(&mut app, &ctx, SPELLING_ADD);
     assert!(app.session.prefs().user_dictionary.iter().any(|w| w == "Zqx"));
 }
@@ -863,3 +865,6 @@ fn crop_menu_rows_act_like_the_options_bar() {
     assert_eq!(frame_of(&app), None);
     assert_eq!(app.session.active().unwrap().doc.size, size);
 }
+
+#[path = "../pasteboard_menu_screen_mode_tests.rs"]
+mod pasteboard_menu_screen_mode_tests;
