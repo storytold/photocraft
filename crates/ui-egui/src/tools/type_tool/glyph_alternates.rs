@@ -135,6 +135,8 @@ pub(crate) fn show_for_selection(app: &mut PhotocraftApp) -> Result<(), String> 
     let revision = app.session.active().map_or(0, |st| st.revision);
     let flyout = Flyout { session, layer, at, range, from_menu: true, revision, since: 0.0, cells: Some(cells), open: true };
     app.canvas_tools.type_tool.glyph_flyout.flyout = Some(flyout);
+    // The popup shows in the canvas pass after the editor; ask for one, as the drag's wait does.
+    app.ctx().request_repaint();
     Ok(())
 }
 
