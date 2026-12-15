@@ -860,6 +860,16 @@ impl PhotocraftApp {
     /// headless mode writes.
     pub fn layer_export_automation(&mut self, path: &str, params: Value) -> Result<Value, String> {
         let doc = self.session.active().ok_or("no document")?.doc.id;
+        // A pending Free Transform preview holds the layer's committed pixels at their old
+        // position: exporting now would write stale pixels. Refuse until it is committed or
+        // canceled (same rule as the other document exports).
+        if self.ui.transform.is_some() && self.transform_preview.as_ref().is_none_or(|pv| pv.doc.id == doc) {
+            return Err(if crate::transform_tool::committing(self).is_some() {
+                "Free Transform is still being applied; try again when it has finished.".into()
+            } else {
+                "Commit or cancel the transform first".into()
+            });
+        }
         // Where the request path lands on disk: the workspace writer resolves relative paths
         // beneath its write root, while a document's or save job's path is as stored on disk.
         let target: String = self.services.automation_write_location.as_ref().and_then(|locate| locate(path)).unwrap_or_else(|| path.to_string());

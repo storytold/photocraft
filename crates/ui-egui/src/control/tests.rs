@@ -2564,3 +2564,26 @@ fn layer_export_refuses_bad_param_types_and_compares_the_workspace_destination()
     assert_eq!(other_st.path, None, "the tab bound to the same on-disk path is detached");
     assert!(other_st.is_dirty(), "the detached tab is marked unsaved");
 }
+
+/// #23913 review: a pending Free Transform preview exports nothing (the committed pixels are
+/// at their old position); once the transform is canceled the export runs.
+#[test]
+fn layer_export_refuses_while_a_transform_preview_is_open() {
+    let (mut app, ctx) = app_with_document();
+    let layer = app.session.active().unwrap().doc.layers[0].id.0;
+    let written: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    let record = written.clone();
+    app.services.automation_write_image = Some(Box::new(move |path: &str, _bytes: &[u8]| {
+        record.borrow_mut().push(path.to_string());
+        Ok(())
+    }));
+    crate::transform_tool::begin(&mut app, &ctx).expect("a transform starts");
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "out.png"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("Commit or cancel the transform"), "{r}");
+    assert!(written.borrow().is_empty(), "nothing was written while the transform preview is open");
+    crate::transform_tool::cancel(&mut app);
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "out.png"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(*written.borrow(), vec!["out.png".to_string()]);
+}
