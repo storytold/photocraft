@@ -12,6 +12,7 @@ use crate::PhotocraftApp;
 
 const DELETE: &str = "view.pixelAspectRatio.delete";
 const CUSTOM: &str = "view.pixelAspectRatio.custom";
+const RESET: &str = "view.pixelAspectRatio.reset";
 const PATH: [&str; 2] = ["View", "Pixel Aspect Ratio"];
 
 type H = Harness<'static, Box<PhotocraftApp>>;
@@ -33,9 +34,9 @@ fn submenu(app: &PhotocraftApp) -> Vec<String> {
     crate::menus::menu_rows(app).into_iter().filter(|r| r.path == PATH && r.label != "---").map(|r| r.command.id).collect()
 }
 
-/// The submenu's ratio entries: every item but Custom… and Delete….
+/// The submenu's ratio entries: every item but Custom…, Delete… and Reset….
 fn entries(app: &PhotocraftApp) -> Vec<String> {
-    submenu(app).into_iter().filter(|id| id != CUSTOM && id != DELETE).collect()
+    submenu(app).into_iter().filter(|id| id != CUSTOM && id != DELETE && id != RESET).collect()
 }
 
 fn row(app: &PhotocraftApp, id: &str) -> craft::menu::Row {
