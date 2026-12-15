@@ -519,8 +519,28 @@ fn session_step_key(app: &mut PhotocraftApp, session: &str) -> String {
 /// that undoes nothing. A state left by an *earlier* session carries that session's key, so a
 /// later unchanged edit of the same layer still records its own (#12050).
 fn session_recorded(app: &PhotocraftApp, ed: &TextEdit) -> bool {
+    app.session.active().is_some_and(|st| recorded_in(st, ed))
+}
+
+/// [`session_recorded`] for the document `st`.
+fn recorded_in(st: &photocraft_engine::DocState, ed: &TextEdit) -> bool {
     let pressed = format!("{}-", ed.session);
-    app.session.active().is_some_and(|st| st.coalesce.as_deref().is_some_and(|k| k == ed.session || k.starts_with(pressed.as_str())))
+    st.coalesce.as_deref().is_some_and(|k| k == ed.session || k.starts_with(pressed.as_str()))
+}
+
+/// #13097: how many of the newest History states of `st` a Type Mask being typed holds: the state
+/// that made its hidden working layer, every later state of the session (its ⇧⌘ character toggles,
+/// #12089) and the current one. The reference application lists none of them while the mask is
+/// typed; its commit is the one "Type Mask Tool" state, and a cancel leaves nothing. These are the
+/// states [`undo_session`] takes back on a cancel. Anything else: 0.
+pub(crate) fn typing_mask_rows(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> usize {
+    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return 0 };
+    let layer = LayerId(ed.layer);
+    if ed.document.is_some_and(|d| d != st.doc.id.0) || !recorded_in(st, ed) || text_layer(&st.doc, layer).is_none() {
+        return 0;
+    }
+    let h = &st.history;
+    1 + (0..h.past_len()).rev().take_while(|&i| h.state(i).is_some_and(|d| text_layer(&d, layer).is_some())).count()
 }
 
 /// Is a Type tool still the tool holding this session? The frame commits the edit when a tool
