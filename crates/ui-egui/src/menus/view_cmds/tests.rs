@@ -515,6 +515,117 @@ fn batch_menu_runs_the_action_chosen_in_the_form() {
     assert!(!cancelled.exists());
 }
 
+/// A fresh Batch form follows one unambiguous recorded PDF save until the user chooses a File Type.
+#[test]
+fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
+    let (mut app, ctx) = app_with(0);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("in");
+    std::fs::create_dir(&source).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    app.run("channel.newSpot", json!({"name": "Underbase", "color": "#ffffff"})).unwrap();
+    app.run("file.saveAs", json!({"path": source.join("source.psd").to_string_lossy()})).unwrap();
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
+        .unwrap();
+    app.session.actions_mut().list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+
+    let first_output = dir.path().join("pdf-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "pdf", "the only Save As is an explicit PDF destination");
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(first_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    let bytes = std::fs::read(first_output.join("source.pdf")).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "the inferred format selects PDF encoding");
+    assert!(!bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "recorded PDF options reach Batch");
+
+    // Changing to Opened Files and confirming without another frame recalculates the untouched
+    // default and does not carry Folder-only PDF options into the sibling mode.
+    let open_output = dir.path().join("open-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("open"));
+    set(&mut app, &ctx, id, "output", json!(open_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    assert!(std::fs::read(open_output.join("source.psd")).unwrap().starts_with(b"8BPS"), "Opened Files retains Same as Source");
+
+    let second_output = dir.path().join("same-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "pdf", "the untouched inferred default remains recognizable");
+    set(&mut app, &ctx, id, "format", json!("same"));
+    set(&mut app, &ctx, id, "action", json!("Rotate"));
+    set(&mut app, &ctx, id, "action", json!("Export PDF"));
+    assert_eq!(fields(&app, id)["format"], "same", "an explicit choice survives action reselection");
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(second_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    assert!(std::fs::read(second_output.join("source.psd")).unwrap().starts_with(b"8BPS"), "explicit Same as Source keeps the PSD bytes");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "the programmatic explicit choice is remembered");
+    cancel(&mut app, &ctx, id);
+
+    let open_pdf_output = dir.path().join("open-pdf-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("open"));
+    set(&mut app, &ctx, id, "format", json!("pdf"));
+    set(&mut app, &ctx, id, "output", json!(open_pdf_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    let open_pdf = std::fs::read(open_pdf_output.join("source.pdf")).unwrap();
+    assert!(open_pdf.starts_with(b"%PDF-"));
+    assert!(open_pdf.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "sibling source mode keeps Batch's ordinary PDF spot-plate default");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "pdf", "the explicit setter choice survives another open");
+    cancel(&mut app, &ctx, id);
+}
+
+/// A fresh form leaves the documented `same` default when an action has multiple save points.
+#[test]
+fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {
+    let (mut app, ctx) = app_with(0);
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "Two Saves",
+            vec![ActionStep::new("file.saveAs", json!({"path": "first.pdf"})), ActionStep::new("file.saveAs", json!({"path": "second.png"}))],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "multiple save intents are ambiguous");
+
+    app.session.actions_mut().list.push(Action::new("Nested PDF Save", vec![ActionStep::new("file.saveAs", json!({"path": "nested.pdf"}))])).unwrap();
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "PDF Plus Nested Save",
+            vec![ActionStep::new("actions.play", json!({"action": "Nested PDF Save"})), ActionStep::new("file.saveAs", json!({"path": "direct.pdf"}))],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(2));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "nested save execution makes the direct PDF save ambiguous");
+
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "PDF Plus Conditional Save",
+            vec![
+                ActionStep::new("actions.conditional", json!({"if": "always", "then": "Nested PDF Save", "else": "Nested PDF Save"})),
+                ActionStep::new("file.saveAs", json!({"path": "direct.pdf"})),
+            ],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(3));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "conditional save execution also makes the direct PDF save ambiguous");
+}
+
 /// #14479 review: a literal "---" is a name like any other in the lists the user's own names fill, never a
 /// separator. An action and a set named "---" are offered in Batch and run when chosen; a layer and an alpha channel
 /// named "---" are offered in Apply Image and are its source when chosen.

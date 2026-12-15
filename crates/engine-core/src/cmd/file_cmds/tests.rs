@@ -3134,6 +3134,72 @@ fn batch_save_points_answer_to_the_authorization_gate() {
     assert!(!std::path::Path::new(&join(&out, "a.png")).exists());
 }
 
+/// Folder Batch redirects the sole recorded PDF Save As to its output folder, keeps its PDF
+/// options, and still honors an explicit Batch File Type choice.
+#[test]
+fn batch_recorded_pdf_save_as_writes_valid_pdf_and_keeps_explicit_format_override() {
+    let dir = tmp("batch-recorded-pdf-save-as");
+    let input = join(&dir, "in");
+    let manual = join(&dir, "manual");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::create_dir_all(&manual).unwrap();
+    let source = join(&input, "source.psd");
+    let recorded = join(&manual, "recorded.pdf");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    s.execute("channel.newSpot", json!({"name": "Underbase", "color": "#ffffff"})).unwrap();
+    s.execute("file.saveAs", json!({"path": source})).unwrap();
+    s.actions_mut()
+        .list
+        .push(crate::actions_cmds::Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": recorded, "pdfSpotPlates": false}))]))
+        .unwrap();
+
+    // Manual playback executes the recorded path and PDF settings.
+    s.execute("actions.play", json!({"action": "Export PDF"})).unwrap();
+    let manual_bytes = std::fs::read(&recorded).unwrap();
+    assert!(manual_bytes.starts_with(b"%PDF-"));
+    let manual_doc = photocraft_io::import("recorded.pdf", &manual_bytes).unwrap().document;
+    assert_eq!((manual_doc.size.width, manual_doc.size.height), (8, 6));
+
+    // This is the parameter set submitted by a fresh Batch form with its untouched Action-derived PDF default.
+    let output = join(&dir, "batch-pdf");
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "action": "Export PDF", "input": input, "output": output, "format": "pdf",
+                "pdfSpotPlates": false, "overrideSaveAs": true,
+            }),
+        )
+        .unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    assert_eq!(result["files"], json!([join(&output, "source.pdf")]));
+    let batch_bytes = std::fs::read(join(&output, "source.pdf")).unwrap();
+    assert!(batch_bytes.starts_with(b"%PDF-"), "the extension must contain PDF bytes");
+    let batch_doc = photocraft_io::import("source.pdf", &batch_bytes).unwrap().document;
+    assert_eq!((batch_doc.size.width, batch_doc.size.height), (8, 6));
+    let has_spot_plate = |bytes: &[u8]| bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation");
+    assert!(!has_spot_plate(&batch_bytes), "the Action's PDF option is retained by Batch");
+
+    // An explicitly selected Batch File Type continues to override the Action's format.
+    let output = join(&dir, "batch-explicit-png");
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "action": "Export PDF", "input": input, "output": output, "format": "png",
+                "overrideSaveAs": true,
+            }),
+        )
+        .unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    assert_eq!(result["files"], json!([join(&output, "source.png")]));
+    let png_bytes = std::fs::read(join(&output, "source.png")).unwrap();
+    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let png_doc = photocraft_io::import("source.png", &png_bytes).unwrap().document;
+    assert_eq!((png_doc.size.width, png_doc.size.height), (8, 6));
+}
+
 #[test]
 fn load_files_into_stack_and_image_processor_and_batch() {
     let dir = tmp("batch");
