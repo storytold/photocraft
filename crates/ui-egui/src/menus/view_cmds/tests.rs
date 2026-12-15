@@ -721,7 +721,7 @@ fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {
     assert_eq!(fields(&app, id)["format"], "same", "an opaque script can add saves, so its sibling PDF is not a unique intent");
 }
 
-/// Previewing another Batch File Type with ArrowDown and cancelling the Select with Escape keeps the inferred PDF.
+/// Previewing another Batch File Type with ArrowUp and cancelling the Select with Escape keeps the inferred PDF.
 #[test]
 fn batch_file_type_escape_restores_the_inferred_pdf_choice() {
     use egui::Key;
@@ -731,6 +731,7 @@ fn batch_file_type_escape_restores_the_inferred_pdf_choice() {
 
     let mut app = app_with(0).0;
     app.session.actions_mut().list.push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf"}))])).unwrap();
+    app.session.actions_mut().list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
     let ctx = app.ctx().clone();
     let reply = menu(&mut app, &ctx, "file.automate.batch", json!({})).unwrap();
@@ -747,13 +748,17 @@ fn batch_file_type_escape_restores_the_inferred_pdf_choice() {
     assert_eq!(file_type.accesskit_node().value().as_deref(), Some("PDF"));
     file_type.click();
     harness.run_steps(3);
-    harness.key_press(Key::ArrowDown);
+    harness.key_press(Key::ArrowUp);
     harness.run_steps(2);
     assert_ne!(harness.get_by_role_and_label(Role::ComboBox, "File Type").accesskit_node().value().as_deref(), Some("PDF"));
     harness.key_press(Key::Escape);
     harness.run_steps(3);
     assert_eq!(harness.get_by_role_and_label(Role::ComboBox, "File Type").accesskit_node().value().as_deref(), Some("PDF"));
     assert_eq!(fields(harness.state(), dialog)["format"], "pdf", "Escape leaves the inferred form value untouched");
+
+    set(harness.state(), &ctx, dialog, "action", json!("Rotate"));
+    harness.run_steps(3);
+    assert_eq!(fields(harness.state(), dialog)["format"], "same", "a cancelled preview does not set the explicit-choice marker");
 }
 
 /// #14479 review: a literal "---" is a name like any other in the lists the user's own names fill, never a
