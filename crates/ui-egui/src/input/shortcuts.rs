@@ -141,6 +141,10 @@ const CLIPBOARD_REPEAT_GAP: f64 = 0.1;
 /// same: two gaps this close, in seconds, after the hold's first repeat are a hold's, not a hand's.
 const CLIPBOARD_RHYTHM_TOLERANCE: f64 = 0.05;
 
+/// A hold's initial delay is longer than its repeat period by at least this factor; taps at a steady
+/// pace by hand have a first gap as long as the others and are never read as a slow hold.
+const CLIPBOARD_DELAY_RATIO: f64 = 1.25;
+
 /// The clipboard key of the last clipboard event, until a key event ends its hold (#21320).
 #[derive(Clone, Copy)]
 struct ClipboardHold {
@@ -153,6 +157,8 @@ struct ClipboardHold {
     lates: u8,
     /// The gap before the last late event.
     gap: f64,
+    /// The gap before the first late event: a hold's initial delay.
+    delay: f64,
     /// The pace of a slow hold, once two late gaps in a row matched.
     period: Option<f64>,
 }
@@ -162,7 +168,7 @@ impl ClipboardHold {
     /// the last of its key to be sure it is a repeat, so it waits. `before_call` is the time of the
     /// call before this frame's.
     fn follow(same: Option<Self>, key: Key, held: Modifiers, now: f64, before_call: Option<f64>) -> (Self, bool) {
-        let fresh = Self { key, at: now, waiting: None, lates: 0, gap: 0.0, period: None };
+        let fresh = Self { key, at: now, waiting: None, lates: 0, gap: 0.0, delay: 0.0, period: None };
         let Some(h) = same else { return (fresh, false) };
         let gap = now - h.at;
         // Quick enough to be a repeat, or in the frame right after an event that was waiting
@@ -171,15 +177,18 @@ impl ClipboardHold {
             return (fresh, false);
         }
         // A slow hold's pace: the gap matches the one before it (the hold's first gap is its
-        // initial delay, no pace), or follows within one and a half of the pace found.
+        // initial delay, no pace) and is clearly shorter than that delay, or follows within one and
+        // a half of the pace found. Taps at one steady pace, the first gap as long as the rest, are
+        // a hand's, not a hold's.
         let slow = match h.period {
             Some(p) => gap < p * 1.5,
-            None => h.lates >= 2 && (gap - h.gap).abs() <= CLIPBOARD_RHYTHM_TOLERANCE,
+            None => h.lates >= 2 && (gap - h.gap).abs() <= CLIPBOARD_RHYTHM_TOLERANCE && h.delay > gap * CLIPBOARD_DELAY_RATIO,
         };
         if slow {
             return (Self { gap, period: Some(gap), ..fresh }, false);
         }
-        (Self { waiting: Some(held), lates: h.lates.saturating_add(1), gap, ..fresh }, true)
+        let delay = if h.lates == 0 { gap } else { h.delay };
+        (Self { waiting: Some(held), lates: h.lates.saturating_add(1), gap, delay, ..fresh }, true)
     }
 }
 
@@ -233,7 +242,8 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 /// frame time says. And a system that repeats slower than that gap still repeats steadily: after a hold's
 /// first repeat, a gap that matches the one before it is a repeat, and so is each one after it that
 /// follows within one and a half such gaps. The hold's first repeats still run, since a tap can look
-/// the same; only a steady rhythm is dropped.
+/// the same; only a steady rhythm is dropped, and only when the hold's initial delay was clearly
+/// longer than that pace, so taps at one steady pace all paste.
 pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInput) {
     let text_selected = label_text_selected(ctx);
     let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };

@@ -237,6 +237,12 @@ fn a_second_tap_after_a_pause_pastes_again() {
     // ⌘ let go right after a tap: the tap still pastes.
     let tap = frame(11.0, paste()) + frame(11.02, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
     assert_eq!(tap + frame(12.0, vec![]), 1, "releasing the modifier keeps the tap");
+    // Steady taps with ⌘ held, one pace all through, each paste.
+    frame(13.0, vec![egui::Event::ModifiersChanged(Modifiers::COMMAND)]);
+    for i in 0..8 {
+        let time = 14.0 + f64::from(i) * 0.3;
+        assert_eq!(frame(time, paste()) + frame(time + 0.15, vec![]), 1, "the steady tap {i} pastes once");
+    }
 }
 
 /// #21320: a system that repeats slower than ten times a second, or a frame that takes longer than
