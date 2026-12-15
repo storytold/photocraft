@@ -431,3 +431,17 @@ fn stepping_to_an_entry_without_some_values_shows_their_defaults() {
     assert_eq!((fields.text(TIME), fields.text(F_STOP), fields.text(ISO)), (Some("1/60"), Some(DEFAULT_F_STOP), Some(DEFAULT_ISO)));
     assert_eq!(evs_by_position(&fields, 2), Some(before), "the step does not change what OK merges");
 }
+
+/// An EV-mode entry without its EV is EV 0 for OK as for the fields that show it, before and after stepping to it.
+#[test]
+fn an_ev_entry_without_its_ev_reads_as_zero_wherever_it_is_read() {
+    let mut fields = DialogFields::new();
+    fields.set(AT, FieldValue::Int(0));
+    fields.set(SEEN, FieldValue::Json(json!([true, false])));
+    fields.set(SET, FieldValue::Json(json!([Value::Null, Value::Null])));
+    set_image(&mut fields, SET, json!([{BY: EV_MODE, EV: 2.0}, {BY: EV_MODE}])).unwrap();
+    assert_eq!(evs_by_position(&fields, 2), Some(vec![2.0, 0.0]), "before the step");
+    go(&mut fields, 1, 2);
+    assert_eq!(fields.number(EV), Some(0.0));
+    assert_eq!(evs_by_position(&fields, 2), Some(vec![2.0, 0.0]), "after the step");
+}

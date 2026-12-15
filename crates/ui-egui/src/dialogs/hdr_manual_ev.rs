@@ -209,7 +209,7 @@ pub fn evs_by_position(fields: &DialogFields, count: usize) -> Option<Vec<f64>> 
         .map(|i| {
             let values = set.get(i).filter(|v| !v.is_null())?;
             let mut one = DialogFields::new();
-            load_values(&mut one, values);
+            load_entry(&mut one, values);
             current_ev(&one)
         })
         .collect()
