@@ -160,23 +160,20 @@ fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
 const SWATCH_KEYS: [[&str; 2]; 2] = [["foreground", "background"], ["maskForeground", "maskBackground"]];
 const CMYK_PROFILES: [craft::cms::Builtin; 2] = [craft::cms::Builtin::CoatedCmyk, craft::cms::Builtin::CoatedFogra39];
 
-fn cmyk_profile_snapshot(app: &PhotocraftApp, roles: CmykRoles) -> Value {
-    let profiles = SWATCH_KEYS
-        .into_iter()
-        .zip(roles)
-        .flat_map(|(keys, pair)| {
-            keys.into_iter().zip(pair).map(|(key, association)| {
-                let id = association.and_then(|(rgb, inks)| {
-                    app.tool_ink_converters.iter().rev().find(|(r, i, _)| *r == rgb && crate::color_picker_ui::same_inks(*i, inks)).and_then(
-                        |(_, _, converter)| CMYK_PROFILES.into_iter().find(|p| converter.profile().same_bytes(p.profile())).map(|p| p.id().to_owned()),
-                    )
-                });
-                id.map(|id| (key.to_owned(), Value::String(id)))
-            })
-        })
-        .flatten()
-        .collect::<serde_json::Map<String, Value>>();
-    Value::Object(profiles)
+fn cmyk_profile_snapshot(app: &PhotocraftApp, roles: CmykRoles) -> serde_json::Map<String, Value> {
+    let mut profiles = serde_json::Map::new();
+    for (keys, pair) in SWATCH_KEYS.into_iter().zip(roles) {
+        for (key, association) in keys.into_iter().zip(pair) {
+            let Some((rgb, inks)) = association else { continue };
+            let Some((_, _, converter)) = app.tool_ink_converters.iter().rev().find(|(r, i, _)| *r == rgb && crate::color_picker_ui::same_inks(*i, inks))
+            else {
+                continue;
+            };
+            let Some(profile) = CMYK_PROFILES.into_iter().find(|p| converter.profile().same_bytes(p.profile())) else { continue };
+            profiles.insert(key.to_owned(), Value::String(profile.id().to_owned()));
+        }
+    }
+    profiles
 }
 fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let now = colors(app);
@@ -195,8 +192,8 @@ fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.prefs_rt.tool_cmyk_profiles_dirty = false;
     let mut saved = color_value(now, &app.prefs_rt.tool_cmyk_picks, roles);
     // Keep stable built-in names only. Never copy arbitrary document ICC data into preferences.
-    if profiles.as_object().is_some_and(|profiles| !profiles.is_empty()) {
-        saved["cmykProfiles"] = profiles;
+    if !profiles.is_empty() {
+        saved["cmykProfiles"] = Value::Object(profiles);
     }
     #[cfg(not(target_arch = "wasm32"))]
     let saved = {
