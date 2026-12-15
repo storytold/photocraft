@@ -270,15 +270,24 @@ fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
 }
 
 // What Darker Color and Lighter Color compare: `lum`, or on 8-bit documents
-// photocraft_color::blend::level_lum (the 8-bit pixel's whole level, a half rounding down; integer
-// arithmetic, as float division is not exact).
+// photocraft_color::blend::level_lum, with the same arithmetic: the luminosity is rounded once to
+// a whole level, a half rounding down (#24420). Integers, as float division is not exact. Half-float
+// accumulation leaves these 8-bit compares to the CPU (Compositor::check_accumulation).
 fn color_lum(c: vec3<f32>) -> f32 {
+    if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
+    let s = clamp(c, vec3(0.0), vec3(1.0)) * 255.0;
+    let sixteenths = u32(floor(dot(s, vec3(30.0, 59.0, 11.0)) * 16.0 + 0.5));
+    return f32((sixteenths + 799u) / 1600u);
+}
+
+// color_lum of a source: on 8-bit documents, of the 8-bit pixel nearest it, as
+// photocraft_color::blend::blend_rgb_8bit (only the backdrop keeps its fractions).
+fn source_lum(c: vec3<f32>) -> f32 {
     if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
     // floor plus the fraction's own test, like the CPU's round(): adding 0.5 first rounds a
     // value just below a half level up in f32.
     let s = clamp(c, vec3(0.0), vec3(1.0)) * 255.0;
-    let q = vec3<u32>(floor(s) + select(vec3(0.0), vec3(1.0), fract(s) >= vec3(0.5)));
-    return f32((30u * q.r + 59u * q.g + 11u * q.b + 49u) / 100u);
+    return color_lum((floor(s) + select(vec3(0.0), vec3(1.0), fract(s) >= vec3(0.5))) / 255.0);
 }
 
 fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
@@ -289,8 +298,8 @@ fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
         case 25: { return set_lum(set_sat(cb, sat(cs)), lum(cb), top); } // Saturation
         case 26: { return set_lum(cs, lum(cb), top); }                  // Color
         case 27: { return set_lum(cb, lum(cs), top); }                  // Luminosity
-        case 7: { return select(cb, cs, color_lum(cs) < color_lum(cb)); }  // DarkerColor
-        case 12: { return select(cb, cs, color_lum(cs) > color_lum(cb)); } // LighterColor
+        case 7: { return select(cb, cs, source_lum(cs) < color_lum(cb)); }  // DarkerColor
+        case 12: { return select(cb, cs, source_lum(cs) > color_lum(cb)); } // LighterColor
         default: {
             return vec3(blend_channel(mode, cb.r, cs.r), blend_channel(mode, cb.g, cs.g), blend_channel(mode, cb.b, cs.b));
         }
