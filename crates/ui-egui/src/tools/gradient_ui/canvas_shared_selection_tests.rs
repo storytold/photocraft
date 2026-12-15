@@ -117,8 +117,9 @@ fn adding_a_stop_on_the_canvas_keeps_both_on_the_new_stop() {
     let mut app = make_fill_app();
     let layer = fill_layer(&app);
 
-    let on_line = [20.0 + 160.0 / 3.0, 60.0];
-    click(&mut app, on_line, Modifiers::NONE);
+    // A click beside the line adds a stop (#17497).
+    let beside = crate::gradient_ui::testing::above(&mut app, [20.0 + 160.0 / 3.0, 60.0], 15.0);
+    click(&mut app, beside, Modifiers::NONE);
 
     let stops = app.run(cmds::GET, json!({})).unwrap();
     assert_eq!(stops["stops"].as_array().unwrap().len(), 3, "a stop was added");
@@ -136,8 +137,10 @@ fn deleting_and_undo_keep_both_on_the_same_stop_or_none() {
     let layer = fill_layer(&app);
     let before = past(&app);
 
+    // A click beside the line adds the stop (#17497); a click on the stop, on the line, selects it again.
     let on_line = [20.0 + 160.0 / 3.0, 60.0];
-    click(&mut app, on_line, Modifiers::NONE);
+    let beside = crate::gradient_ui::testing::above(&mut app, on_line, 15.0);
+    click(&mut app, beside, Modifiers::NONE);
     assert_eq!(shared_selection(layer), Some(StopRef::Color(1)));
 
     for _ in 0..60 {

@@ -193,8 +193,9 @@ fn with_opacity_stops_on_a_click_on_the_canvas_line_adds_an_opacity_stop() {
     h.state_mut().ui.gradient_opacity_stops = true;
     h.run_steps(2);
     let view = crate::canvas::testing::view(h.state()).unwrap();
-    // A third of the way along: half-way is a midpoint diamond's place in colour mode.
-    let at = view.to_screen(craft::behavior::kurbo::Point::new(200.0 + 400.0 / 3.0, 300.0));
+    // A third of the way along: half-way is a midpoint diamond's place in colour mode. 15 points beside the line, in
+    // the band where a click adds a stop (#17497).
+    let at = view.to_screen(craft::behavior::kurbo::Point::new(200.0 + 400.0 / 3.0, 300.0)) - egui::vec2(0.0, 15.0);
     press_and_release(&mut h, at);
     let (colors, opacities) = stops(&h, id);
     assert_eq!((colors.len(), opacities.len()), (2, 3), "an opacity stop is added, no colour stop: {colors:?} {opacities:?}");
