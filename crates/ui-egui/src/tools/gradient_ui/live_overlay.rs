@@ -12,12 +12,13 @@
 use std::cell::RefCell;
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{EditEvent, Mixed};
+use craft::behavior::{CursorIcon, CursorPriority, EditEvent, Mixed, PaintedCursor, PointerGlyph};
 use craft::color_ui::gradient::{StopRows, StopRules};
 use craft::color_ui::ui::gradient::{ColorStop, GradientStops, OpacityStop, StopRef, StopRow};
 use craft::draw::ui::gradient::{GradientLine, GradientOverlay, GradientStyle as OverlayStyle, LineGradient, LinePart};
 use craft::theme::Srgba;
 use craft::ui::contract::{Bind, Show as _};
+use craft::ui::runtime::cursor;
 use egui::{Rect, Ui};
 use photocraft_doc::{DocId, Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
@@ -238,6 +239,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     }
     let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
+    if !ui.input(|i| i.pointer.any_down()) {
+        let hover = match out.hovered {
+            Some(LinePart::Line) => Some(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)).into()),
+            Some(LinePart::Start | LinePart::End | LinePart::Stop(_) | LinePart::Midpoint(_)) => Some(CursorIcon::Default.into()),
+            _ => None,
+        };
+        if let Some(hover) = hover {
+            // Replace the resolved part's hover cursor with PhotoCraft's. The arena still owns hit testing.
+            cursor::request(ui.ctx(), hover, CursorPriority::Part);
+        }
+    }
     // A selection the opacity line did not change keeps the shared one, also a colour stop it cannot show.
     let selection = match (opacity, selection == shown_selection) {
         (true, true) => held,
