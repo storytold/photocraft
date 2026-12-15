@@ -140,10 +140,11 @@ pub(super) fn shape_transform_open(app: &PhotocraftApp) -> bool {
         && !transform.selection
         && transform.target.is_none()
         && transform.path.is_none()
-        && st
-            .doc
-            .layer(photocraft_doc::LayerId(transform.layer))
-            .is_some_and(|layer| matches!(&layer.content, photocraft_doc::LayerContent::Shape(shape) if shape.live.is_some()))
+        && (if transform.layers.is_empty() { std::slice::from_ref(&transform.layer) } else { &transform.layers }).iter().any(|&id| {
+            st.doc
+                .layer(photocraft_doc::LayerId(id))
+                .is_some_and(|layer| matches!(&layer.content, photocraft_doc::LayerContent::Shape(shape) if shape.live.is_some()))
+        })
 }
 
 /// Arrow keys held after a press on the Layers panel, until a pass of the panel has taken the press.
