@@ -65,6 +65,10 @@ fn check_changed_size(command: &str, size: Size, expected: Rect) {
     }
 
     let refreshed = smart(&session, id);
+    // The document records the file it just read, so a save and reopen doesn't show it out of date (#18180).
+    let SmartSource::Linked { path: linked } = &refreshed.source else { panic!("expected a linked source") };
+    let read = (std::fs::metadata(&path).unwrap().len(), Duration::from_secs(1_000_000_000).as_nanos());
+    assert_eq!(session.active().unwrap().doc.metadata.linked_stamps.get(linked), Some(&read), "{command}");
     let cache = refreshed.cache.as_ref().unwrap();
     assert_eq!(cache.content_bounds(), expected, "{command}");
     assert_eq!(cache.rgba(200, 150), [0.0, 0.0, 1.0, 1.0]);
