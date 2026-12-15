@@ -1143,9 +1143,7 @@ pub(crate) fn batch_playback_params(app: &PhotocraftApp, fields: &DialogFields, 
     }
     if folder && let Some(params) = pdf_save {
         map.insert("overrideSaveAs".into(), json!(true));
-        if map.get("format").and_then(Value::as_str) == Some("pdf")
-            && let Some(spot_plates) = params.get("pdfSpotPlates")
-        {
+        if let Some(spot_plates) = params.get("pdfSpotPlates") {
             map.insert("pdfSpotPlates".into(), spot_plates.clone());
         }
     }

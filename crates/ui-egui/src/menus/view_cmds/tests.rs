@@ -563,9 +563,14 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
         .push(Action::new("Export PDF Default", vec![ActionStep::new("file.saveAs", json!({"path": default_pdf.to_string_lossy()}))]))
         .unwrap();
     app.run("actions.play", json!({"action": "Export PDF Default"})).unwrap();
-    let default_bytes = std::fs::read(default_pdf).unwrap();
+    let default_bytes = std::fs::read(&default_pdf).unwrap();
     assert!(default_bytes.starts_with(b"%PDF-"));
     assert!(default_bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "an omitted PDF option keeps spot plates");
+    let pdf_source = dir.path().join("pdf-in");
+    std::fs::create_dir(&pdf_source).unwrap();
+    let pdf_input = pdf_source.join("source.pdf");
+    std::fs::copy(&default_pdf, &pdf_input).unwrap();
+    assert!(std::fs::read(&pdf_input).unwrap().windows(b"/Separation".len()).any(|window| window == b"/Separation"));
 
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "pdf", "the only Save As is an explicit PDF destination");
@@ -614,6 +619,18 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "same", "the programmatic explicit choice is remembered");
     cancel(&mut app, &ctx, id);
+
+    let same_pdf_output = dir.path().join("same-pdf-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("folder"));
+    set(&mut app, &ctx, id, "format", json!("same"));
+    set(&mut app, &ctx, id, "action", json!("Export PDF"));
+    set(&mut app, &ctx, id, "input", json!(pdf_source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(same_pdf_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    let same_pdf = std::fs::read(same_pdf_output.join("source.pdf")).unwrap();
+    assert!(same_pdf.starts_with(b"%PDF-"), "explicit Same keeps a PDF source's format");
+    assert!(!same_pdf.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "the recorded option applies when Same resolves to PDF");
 
     reopen_source(&mut app);
     let open_pdf_output = dir.path().join("open-pdf-output");
