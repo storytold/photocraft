@@ -1216,8 +1216,10 @@ fn save_defaults(s: &mut Session) -> Result<Value> {
 
 fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
     s.active().ok_or(EngineError::NoDocument)?;
-    // #18524: enabled with any open document; without a type layer active it is a no-op.
-    if has_text(s).is_err() {
+    // #18524: enabled with any open document; with no type layer among the selected layers it
+    // is a no-op. Explicit `layer`/`layers`/`range` targets keep today's checks and errors.
+    let explicit = ["layer", "layers", "range"].iter().any(|k| p.get(k).is_some());
+    if !explicit && has_format_target(s).is_err() {
         return Ok(json!({"loaded": false}));
     }
     let (c, pp) = s.type_defaults.clone().ok_or(EngineError::Other("no default type styles have been saved".into()))?;

@@ -119,3 +119,28 @@ fn load_is_a_no_op_without_a_type_layer() {
     assert!(fresh.type_defaults.is_none());
     assert!(fresh.execute("type.loadDefaultTypeStyles", json!({})).is_err(), "no stored defaults");
 }
+
+/// Load still reaches every type layer it reached before: a type layer selected next to an
+/// active pixel layer, and a type layer named with `layer`, both get the stored defaults.
+#[test]
+fn load_still_applies_to_selected_and_named_type_layers() {
+    let (mut s, text) = pixel_layer_active();
+    s.execute("layer.select", json!({"layer": text})).unwrap();
+    s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
+    let style = char_style(&s, text);
+    s.execute("type.setStyle", json!({"size": 71})).unwrap();
+    let pixel = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    // The type layer selected too, the pixel layer active.
+    s.execute("layer.select", json!({"layer": text})).unwrap();
+    s.execute("layer.select", json!({"layer": pixel, "mode": "add"})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(LayerId(pixel)));
+    assert_ne!(char_style(&s, text), style, "changed before the load");
+    s.execute("type.loadDefaultTypeStyles", json!({})).unwrap();
+    assert_eq!(char_style(&s, text), style, "the selected type layer gets the defaults");
+    // Only the pixel layer selected, the type layer named explicitly.
+    s.execute("layer.select", json!({"layer": text})).unwrap();
+    s.execute("type.setStyle", json!({"size": 71})).unwrap();
+    s.execute("layer.select", json!({"layer": pixel})).unwrap();
+    s.execute("type.loadDefaultTypeStyles", json!({"layer": text})).unwrap();
+    assert_eq!(char_style(&s, text), style, "the named type layer gets the defaults");
+}
