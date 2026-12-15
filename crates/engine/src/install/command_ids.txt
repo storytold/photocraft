@@ -528,6 +528,9 @@ type.openType.titlingAlternates
 type.openType.ornaments
 type.openType.ordinals
 type.openType.fractions
+type.openType.proportionalMetrics
+type.openType.kana
+type.openType.romanItalics
 type.openType.japanese78
 type.openType.japaneseExpert
 type.openType.japaneseTraditional

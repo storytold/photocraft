@@ -443,6 +443,11 @@ impl LayerTree for PhotoLayers {
             Some(_) => l.children().and_then(<[Layer]>::first).and_then(thumb_badge),
             None => thumb_badge(l),
         };
+        // A type layer set in a font that is not installed: a warning triangle on its T thumbnail, which the row's
+        // description names as well (#18326).
+        if info.thumb_badge.is_none() && self.missing_fonts.contains(id) {
+            info.thumb_badge = Some(ThumbBadge::MissingFont);
+        }
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
             info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
