@@ -523,6 +523,7 @@ struct ToolSet {
     eyedropper_ring: Option<bool>,
     cam_transform_on_drop: Option<bool>,
     move_show_transform: Option<bool>,
+    rotate_all_windows: Option<bool>,
     object_show_all_objects: Option<bool>,
     tile_grid: Option<bool>,
     layer_filter: Option<craft::layers::ui::filter::LayerFilter>,
@@ -555,6 +556,7 @@ impl ToolSet {
             // Content-Aware Move's Transform On Drop checkbox.
             cam_transform_on_drop: bool_field(p, "camTransformOnDrop")?,
             move_show_transform: bool_field(p, "moveShowTransform")?,
+            rotate_all_windows: bool_field(p, "rotateAllWindows")?,
             // Object Selection's Show all objects toggle (#18430).
             object_show_all_objects: bool_field(p, "objectShowAllObjects")?,
             // Developer overlay of the active layer's storage tiles (tile_overlay.rs).
@@ -633,6 +635,9 @@ impl ToolSet {
         }
         if let Some(on) = self.move_show_transform {
             app.ui.tool_options.move_show_transform = on;
+        }
+        if let Some(on) = self.rotate_all_windows {
+            app.ui.tool_options.rotate_all_windows = on;
         }
         if let Some(on) = self.object_show_all_objects {
             app.ui.tool_options.object_show_all_objects = on;
@@ -1428,6 +1433,13 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     if req.method == "ui.pointer" {
         return Some(pointer(app, ctx, &req.params));
     }
+    if req.method == "ui.key" && pastes_typed_text(app, ctx, &req.params) {
+        // Asks the window for the clipboard text, as `shortcuts::clipboard_keys` does for a real ⌘V press while typing;
+        // it arrives as a Paste event next frame and goes in at the caret. Queued as a key, the press would reach the
+        // focused editor as a paste with no text, which pastes nothing (#18254).
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
+        return Some(ok(json!({"text": true, "pending": true})));
+    }
     let view = crate::canvas::document_display::active_view(app);
     let map = move |_page: usize, at: egui::Pos2| view.as_ref().map(|view| view.to_screen(Point::new(f64::from(at.x), f64::from(at.y))));
     let host = WindowHost::of(ctx);
@@ -1439,6 +1451,16 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         }
         Err(e) => err(e),
     })
+}
+
+/// Whether `ui.key` `params` is a ⌘V (Ctrl+V off the Mac) press, without ⇧ or ⌥ and not held, while a text field or
+/// the type editor has the keys: the press a text field pastes the clipboard text on. Only with no injected input still
+/// queued, so the paste cannot overtake keys sent before it.
+fn pastes_typed_text(app: &PhotocraftApp, ctx: &egui::Context, params: &Value) -> bool {
+    let Ok(press) = craft::automation::synthetic::KeyPress::from_params(params) else { return false };
+    let command = press.mods.cmd || (press.mods.ctrl && !cfg!(target_os = "macos"));
+    let typing = ctx.text_edit_focused() || app.ui.text_edit.is_some();
+    press.key == Key::V && command && !press.mods.alt && !press.mods.shift && !press.hold && typing && WindowHost::of(ctx).injected_idle()
 }
 
 /// What one `ui.pointer` event does.
