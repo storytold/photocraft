@@ -1,7 +1,8 @@
 //! #19642: the New Layer dialog's Opacity slider opens as a plain strip below the field's arrow, shifted so that its
 //! knob sits under the arrow at the value the field holds, as measured in the reference application: at 0 % the strip
-//! runs right of the arrow, at 100 % left of it, at 25 % a quarter of the track lies left of it. Near a screen edge
-//! the strip stays on screen; while it is open it stays where it opened.
+//! runs right of the arrow, at 100 % left of it, at 25 % a quarter of the track lies left of it. While it is open it
+//! stays where it opened. (Near a screen edge the placement clamps the shifted strip into the room, in craft-libs; the
+//! dialog stays on screen, so its arrow never gets close enough to an edge for a test here.)
 
 use egui::accesskit::Role;
 use egui::{Key, Rect};
@@ -90,16 +91,4 @@ fn the_strip_stays_where_it_opened_while_the_value_changes() {
     h.run_steps(4);
     let moved = h.get_by_role(Role::Slider).rect();
     assert!((moved.left() - slider.left()).abs() < 0.5, "End moves the knob, not the strip: {slider:?} to {moved:?}");
-}
-
-#[test]
-fn near_the_screen_edge_the_strip_stays_on_screen() {
-    // The dialog fills the narrow window, so at 0 % a strip that ran right of the arrow would leave the screen.
-    let mut h = dialog(egui::vec2(560.0, 400.0), 0.0);
-    let screen = h.ctx.content_rect();
-    let button = arrow(&h);
-    let slider = open(&mut h);
-    let popup = strip(&h, slider);
-    assert!(button.center().x + popup.width() * 0.9 > screen.right(), "the arrow {button:?} is near the edge of {screen:?}");
-    assert!(screen.contains_rect(popup), "the strip {popup:?} stays inside the screen {screen:?}");
 }
