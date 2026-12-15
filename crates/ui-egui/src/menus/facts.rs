@@ -149,6 +149,7 @@ struct ShownFacts<'a> {
     /// Transform menu ticks can change without changing the document or opening a box.
     last_transform_mode: Option<String>,
     move_transform_controls: bool,
+    point_controls: Option<(u64, bool, bool)>,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
     artboard_names_hidden: bool,
@@ -190,6 +191,7 @@ impl<'a> MenuFacts<'a> {
             shown: ShownFacts {
                 last_transform_mode: super::state::last_transform_mode(app),
                 move_transform_controls: ui.tool_options.move_show_transform,
+                point_controls: crate::canvas::PointBoxMemo::menu_state(app),
                 extras: ui.extras,
                 view: &ui.view,
                 artboard_names_hidden: prefs.artboard_names_hidden,

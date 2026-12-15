@@ -430,7 +430,13 @@ fn transform_controls_reuse_point_type_until_an_edit() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 600, "height": 120, "background": "transparent"})).unwrap();
     app.session.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello", "size": 36})).unwrap();
-    app.sync_views();
+    let reopen = |app: &mut PhotocraftApp| {
+        let closed = app.session.close(0).unwrap();
+        app.session.add_document((*closed.doc).clone(), None);
+        app.session.set_active_layer(closed.active_layer);
+        app.sync_views();
+    };
+    reopen(&mut app);
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_show_transform = true;
 
@@ -440,7 +446,12 @@ fn transform_controls_reuse_point_type_until_an_edit() {
         [b.x0, b.y0, b.x1, b.y1].map(f64::from)
     };
     let first = expected(&app);
-    let busy_frame = |app: &PhotocraftApp| {
+    let checked = |app: &mut PhotocraftApp| {
+        let ctx = app.ctx().clone();
+        let model = crate::menus::model(app, &ctx);
+        crate::menus::row(model.rows(), "edit.freeTransform").unwrap().kind.checked()
+    };
+    let busy_frame = |app: &mut PhotocraftApp| {
         let (ready, locked) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel();
         let render = std::thread::spawn(move || {
@@ -451,7 +462,9 @@ fn transform_controls_reuse_point_type_until_an_edit() {
         });
         locked.recv().unwrap();
         let shown = frame(app).map(corners);
+        let tick = checked(app);
         let _ = release.send(());
+        assert_eq!(tick, Some(shown.is_some()));
         assert!(render.join().unwrap().is_ok(), "Move controls waited on the render");
         shown
     };
@@ -466,16 +479,23 @@ fn transform_controls_reuse_point_type_until_an_edit() {
             std::thread::yield_now();
         }
     };
-    assert_eq!(busy_frame(&app), None, "defer a cold measurement");
+    assert_eq!(busy_frame(&mut app), None, "defer a cold measurement");
     assert_eq!(repaint(&app), first);
-    assert_eq!(busy_frame(&app), Some(first), "reuse the measured box");
+    assert_eq!(checked(&mut app), Some(true), "the cached menu follows the recovered handles");
+    assert_eq!(busy_frame(&mut app), Some(first), "reuse the measured box");
     app.session.execute("type.edit", json!({"text": "Hello again"})).unwrap();
     let edited = expected(&app);
     assert!(edited[2] > first[2]);
-    assert_eq!(busy_frame(&app), None, "never show stale handles");
+    // Reopening resets the revision while preserving both saved IDs.
+    reopen(&mut app);
+    assert_eq!(busy_frame(&mut app), None, "never show stale handles after reopening");
     assert_eq!(repaint(&app), edited);
+
+    app.session.execute("type.edit", json!({"text": "An ordinary edit"})).unwrap();
+    assert_eq!(busy_frame(&mut app), None, "never show stale handles after an edit");
+    assert_eq!(repaint(&app), expected(&app));
 
     // Skewed type uses ink bounds and needs no measurement, even on a cold frame.
     app.session.execute("type.edit", json!({"transform": [1, 0, 0.2, 1, 20, 60]})).unwrap();
-    assert_eq!(busy_frame(&app), Some(expected(&app)));
+    assert_eq!(busy_frame(&mut app), Some(expected(&app)));
 }

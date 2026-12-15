@@ -137,20 +137,37 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
 /// without editing the document.
 #[derive(Clone, Copy)]
 pub(crate) struct PointBoxMemo {
-    key: (photocraft_doc::DocId, u64, photocraft_doc::LayerId, u64, bool),
+    key: (u64, u64, photocraft_doc::LayerId, u64, bool),
     bounds: photocraft_geom::Rect,
 }
 
+impl PointBoxMemo {
+    /// A deferred measurement can finish without any change to the document.
+    /// Include readiness in the menu facts so Free Transform follows the handles.
+    pub(crate) fn menu_state(app: &PhotocraftApp) -> Option<(u64, bool, bool)> {
+        if app.ui.tool != Tool::Move || !app.ui.tool_options.move_show_transform {
+            return None;
+        }
+        let st = app.session.active_tracked()?;
+        let [layer] = st.selected_layers() else { return None };
+        let fonts = photocraft_text::fonts::shared_generation();
+        let protection = app.session.prefs().type_.missing_glyph_protection();
+        let measured = app.point_box_memo.get().is_some_and(|memo| memo.key == (st.source(), st.revision, *layer, fonts, protection));
+        Some((fonts, protection, measured))
+    }
+}
+
 fn point_controls(app: &PhotocraftApp, layer: &photocraft_doc::Layer) -> Option<photocraft_geom::Rect> {
-    let st = app.session.active()?;
+    let st = app.session.active_tracked()?;
     let fonts = photocraft_text::fonts::shared_generation();
     let protection = app.session.prefs().type_.missing_glyph_protection();
-    let key = (st.doc.id, st.revision, layer.id, fonts, protection);
+    // Reopening a saved document can reuse both IDs and the initial revision.
+    let key = (st.source(), st.revision, layer.id, fonts, protection);
     if let Some(memo) = app.point_box_memo.get().filter(|memo| memo.key == key) {
         return Some(memo.bounds);
     }
     let Some(bounds) = photocraft_engine::transform_cmds::try_point_type_frame(&st.doc, layer) else {
-        app.ctx().request_repaint();
+        app.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         return None;
     };
     app.point_box_memo.set(Some(PointBoxMemo { key, bounds }));
