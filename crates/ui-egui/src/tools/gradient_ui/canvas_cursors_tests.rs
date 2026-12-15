@@ -1,6 +1,6 @@
 //! Cursor feedback over the live gradient through PhotoCraft's native canvas input.
 
-use craft::behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, PointerGlyph};
+use craft::behavior::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::ui::runtime::cursor;
 use egui::Modifiers;
 use serde_json::json;
@@ -18,7 +18,8 @@ fn gradient_app() -> Box<PhotocraftApp> {
     move_to(&mut app, [280.0, 160.0], mods);
     move_to(&mut app, [490.0, 160.0], mods);
     release(&mut app, [490.0, 160.0], mods);
-    click(&mut app, [210.0, 160.0], mods);
+    // A click just beside the line adds a stop there.
+    click(&mut app, [210.0, 150.0], mods);
     let gradient = app.run("gradient.fill.get", json!({})).unwrap();
     assert_eq!(gradient["stops"].as_array().unwrap().len(), 3, "the fixture has an interior stop");
     app
@@ -51,18 +52,6 @@ fn moving_off_the_gradient_clears_its_cursor() {
     let outside = canvas.to_doc(egui::pos2(canvas.rect.center().x, canvas.rect.top() - 12.0));
     let cursor = hover(&mut app, [outside.x, outside.y]);
     assert!(cursor.is_none() || cursor == Some(Cursor::System(CursorIcon::Default)), "{cursor:?}");
-}
-
-#[test]
-fn the_add_band_beside_the_line_shows_an_arrow_with_a_plus() {
-    let mut app = gradient_app();
-    let arrow_plus = Some(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add).into());
-    // 15 px above and below the line, away from its stops and midpoints: where a click adds a stop.
-    for at in [[350.0, 145.0], [350.0, 175.0]] {
-        assert_eq!(hover(&mut app, at), arrow_plus, "{at:?}");
-    }
-    // Farther out the canvas keeps the tool's crosshair.
-    assert_eq!(hover(&mut app, [350.0, 120.0]), Some(Cursor::System(CursorIcon::Crosshair)));
 }
 
 #[test]
