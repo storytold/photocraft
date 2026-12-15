@@ -181,3 +181,7 @@ mod character_panel_range_alert_tests;
 #[cfg(test)]
 #[path = "character_panel_invalid_entry_tests.rs"]
 mod character_panel_invalid_entry_tests;
+
+#[cfg(test)]
+#[path = "character_panel_leading_auto_tests.rs"]
+mod character_panel_leading_auto_tests;
