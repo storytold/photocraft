@@ -5,7 +5,7 @@
 //! convert any colour model / bit depth to RGBA first (as `Image › Adjustments` does for the
 //! per-pixel adjustments). Formulas are documented approximations of Photoshop's behaviour,
 //! derived from its manual and observation, not from its implementation; Shadows/Highlights is
-//! measured on Photoshop (see [`shadows_highlights`]).
+//! measured on Photoshop (see [`shadows_highlights()`]).
 
 use photocraft_color::convert::{lab_to_srgb, srgb_to_lab};
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,35 @@ pub fn replace_color(px: &mut [[f32; 4]], color: [f32; 3], fuzziness: f32, hue: 
     let mask = crate::selection::color_range(px, color, fuzziness);
     replace_color_masked(px, &mask, hue, saturation, lightness);
     mask
+}
+
+/// Replace Color's Result swatch: `color` after the hue (±180°), saturation and lightness (±100)
+/// shift, as a fully matched pixel of that colour becomes.
+pub fn replace_color_result(color: [f32; 3], hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
+    let mut px = [[color[0], color[1], color[2], 1.0]];
+    replace_color_masked(&mut px, &[1.0], hue, saturation, lightness);
+    [px[0][0], px[0][1], px[0][2]]
+}
+
+/// The hue (±180°), saturation and lightness (±100) shift that turns `from` into `to`, as
+/// Photoshop's Result Color Picker sets the sliders. A shift the sliders can't reach (a grey has
+/// no hue to turn, black or white no saturation to give) goes as far as they do.
+pub fn replace_color_shift(from: [f32; 3], to: [f32; 3]) -> (f32, f32, f32) {
+    let [fh, fs, fl] = rgb_to_hsl(from);
+    let [th, ts, tl] = rgb_to_hsl(to);
+    // Hue turns the short way round; a grey target keeps the hue where it is.
+    let hue = if ts <= 0.0 { 0.0 } else { ((th - fh + 0.5).rem_euclid(1.0) - 0.5) * 360.0 };
+    // Inverse of the shift in `replace_color_masked`: up moves toward 1, down toward 0.
+    let amount = |from: f32, to: f32| {
+        if to >= from {
+            if from >= 1.0 { 0.0 } else { (to - from) / (1.0 - from) * 100.0 }
+        } else if from <= 0.0 {
+            0.0
+        } else {
+            (to / from - 1.0) * 100.0
+        }
+    };
+    (hue.clamp(-180.0, 180.0), amount(fs, ts).clamp(-100.0, 100.0), amount(fl, tl).clamp(-100.0, 100.0))
 }
 
 /// Replace Color's hue, saturation and lightness shift, applied to each pixel as far as `mask`
@@ -170,7 +199,7 @@ pub struct HdrToning {
     pub radius: f32,
     /// Edge glow strength 0.1..=4.
     pub strength: f32,
-    /// 0.1..=2 (1 = neutral; lower = more contrast).
+    /// 0.01..=9.99 (1 = neutral; lower = more contrast).
     pub gamma: f32,
     /// -5..=5 stops.
     pub exposure: f32,
@@ -181,15 +210,19 @@ pub struct HdrToning {
     /// -100..=100.
     pub vibrance: f32,
     pub saturation: f32,
-    /// Toning curve on luminance, (input, output) in 0..=1; empty = identity.
-    pub curve: Vec<(f32, f32)>,
+    /// Toning curve on luminance; empty = identity.
+    pub curve: Vec<HdrCurvePoint>,
 }
+
+pub mod auto_levels;
+pub mod checked_hdr;
 
 impl Default for HdrToning {
     fn default() -> Self {
         HdrToning {
-            radius: 30.0,
-            strength: 0.5,
+            // The reference application's factory defaults (#14720).
+            radius: 7.68,
+            strength: 0.5296,
             gamma: 1.0,
             exposure: 0.0,
             detail: 30.0,
@@ -202,27 +235,115 @@ impl Default for HdrToning {
     }
 }
 
-fn curve_eval(pts: &[(f32, f32)], x: f32) -> f32 {
-    if pts.len() < 2 {
-        return x;
-    }
-    if x <= pts[0].0 {
-        return pts[0].1;
-    }
-    for w in pts.windows(2) {
-        if x <= w[1].0 {
-            let span = (w[1].0 - w[0].0).max(1e-6);
-            return w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / span;
+/// A luminance curve point with normalized input and output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SerializedHdrCurvePoint", into = "SerializedHdrCurvePoint")]
+pub struct HdrCurvePoint {
+    pub input: f32,
+    pub output: f32,
+    /// Use the segment's own slope on each side of a corner.
+    pub corner: bool,
+}
+
+/// Existing HDR Toning payloads store pairs and use linear segments. A third value preserves a smooth point.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum SerializedHdrCurvePoint {
+    WithFlag(f32, f32, bool),
+    Legacy(f32, f32),
+}
+
+impl From<SerializedHdrCurvePoint> for HdrCurvePoint {
+    fn from(point: SerializedHdrCurvePoint) -> Self {
+        match point {
+            SerializedHdrCurvePoint::WithFlag(input, output, corner) => Self { input, output, corner },
+            SerializedHdrCurvePoint::Legacy(input, output) => Self { input, output, corner: true },
         }
     }
-    pts[pts.len() - 1].1
+}
+
+impl From<HdrCurvePoint> for SerializedHdrCurvePoint {
+    fn from(HdrCurvePoint { input, output, corner }: HdrCurvePoint) -> Self {
+        if corner { Self::Legacy(input, output) } else { Self::WithFlag(input, output, corner) }
+    }
+}
+
+fn curve_eval(pts: &[HdrCurvePoint], x: f32) -> f32 {
+    let n = pts.len();
+    if n < 2 {
+        return x;
+    }
+    if x <= pts[0].input {
+        return pts[0].output;
+    }
+    let index = pts[1..].partition_point(|point| point.input < x);
+    if index == n - 1 {
+        return pts[index].output;
+    }
+
+    let (a, b) = (pts[index], pts[index + 1]);
+    let span = b.input - a.input;
+    let rise = b.output - a.output;
+    let smooth_left = index > 0 && !a.corner;
+    let smooth_right = index + 2 < n && !b.corner;
+    if !smooth_left && !smooth_right {
+        // Keep the former piecewise-linear arithmetic for corner segments.
+        return a.output + rise * (x - a.input) / span.max(1e-6);
+    }
+
+    // Cubic Hermite through a and b. Smooth knots share their centered slope
+    // across both segments; corners and endpoints use the local secant.
+    let scaled_slope = |lo: HdrCurvePoint, hi: HdrCurvePoint| (hi.output - lo.output) * span / (hi.input - lo.input).max(1e-6);
+    let m0 = if smooth_left { scaled_slope(pts[index - 1], b) } else { rise };
+    let m1 = if smooth_right { scaled_slope(a, pts[index + 2]) } else { rise };
+    let t = (x - a.input) / span;
+    let s = 1.0 - t;
+    let linear = a.output * s + b.output * t;
+    (linear + t * s * (s * (m0 - rise) - t * (m1 - rise))).clamp(0.0, 1.0)
+}
+
+/// The tone of a sample whose f32 exposure, gamma and shadow/highlight arithmetic overflowed (a
+/// low Gamma or a strong local contrast): the same curve evaluated in f64. A cap beyond every
+/// control's polynomial crossover keeps cubing finite; those values saturate at the display
+/// clamp. Both HDR Toning paths use it, so they stay equal.
+pub(crate) fn wide_range_tone(new_log: f32, exposure: f32, gamma: f32, shadow: f32, highlight: f32) -> f32 {
+    let log_value = (f64::from(new_log) + f64::from(exposure) * std::f64::consts::LN_2) / f64::from(gamma);
+    let value = log_value.exp().min(1e100);
+    let shadow = f64::from(shadow) / 200.;
+    let highlight = f64::from(highlight) / 200.;
+    let mapped = ((-(shadow + highlight) * value + 3. * shadow) * value + (1. - 3. * shadow)) * value + shadow;
+    mapped.clamp(0., 1.) as f32
 }
 
 /// Local adaptation tone mapping (Durand–Dorsey style base/detail split in log luminance): the
-/// blurred log luminance (radius) is the base layer, compressed toward its mean by `strength`;
-/// detail is boosted; then exposure, gamma, shadow/highlight lift, the toning curve, and
-/// vibrance/saturation. Like Photoshop the result is a flattened, low-dynamic-range image.
+/// blurred log luminance (radius) is the base layer, compressed by `strength` toward its brightest
+/// value, which becomes white, so an ordinary image is stretched to the full range and its dark
+/// tones are lifted (#14723); the detail (log luminance less the base, boosted by `detail`) is
+/// compressed with it, so a darker tone never comes out brighter on a smooth gradient; then
+/// exposure, gamma, shadow/highlight lift, the toning curve, and vibrance/saturation. Like
+/// Photoshop the result is a flattened, low-dynamic-range image.
 pub fn hdr_toning(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning) {
+    local_adaptation(px, w, h, p, Anchor::White);
+}
+
+/// Merge to HDR Pro's Local Adaptation until the merge moves to the reference's radiance and
+/// [`hdr_toning`] (#14023, #14021): the base is compressed toward its mean, which stays put, and
+/// the detail is not compressed. On today's merge radiance this is closer to the reference than
+/// the white-anchored map (#14723).
+pub(crate) fn hdr_toning_mean_anchored(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning) {
+    local_adaptation(px, w, h, p, Anchor::Mean);
+}
+
+/// The log luminance a Local Adaptation base is compressed toward.
+#[derive(Clone, Copy)]
+enum Anchor {
+    /// The brightest visible base, which becomes white.
+    White,
+    /// The mean visible base, which stays put.
+    Mean,
+}
+
+fn local_adaptation(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, anchor: Anchor) {
     if px.is_empty() {
         return;
     }
@@ -233,14 +354,23 @@ pub fn hdr_toning(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning) {
     });
     let mut base = logl.clone();
     gauss_blur_n(&mut base, w, h, 1, p.radius.max(1.0) / 2.0);
-    let n = px.iter().filter(|q| q[3] > 0.0).count().max(1) as f32;
-    let mean = base.iter().zip(px.iter()).filter(|(_, q)| q[3] > 0.0).map(|(b, _)| *b).sum::<f32>() / n;
-    let compress = 1.0 / (1.0 + p.strength.max(0.0));
+    // Only visible pixels are toned, so only they set the anchor.
+    let visible = || base.iter().zip(px.iter()).filter(|(_, q)| q[3] > 0.0).map(|(b, _)| *b);
+    let (anchor_log, compress) = match anchor {
+        // Fitted to the reference application's samples (#14723): Strength 0.5296 compresses the
+        // base's log range to about 0.39 of its span.
+        Anchor::White => (visible().fold(f32::NEG_INFINITY, f32::max), 1.0 / (1.0 + 3.0 * p.strength.max(0.0))),
+        Anchor::Mean => {
+            let n = visible().count().max(1) as f64;
+            // Match the checked path: narrow sums lose log-luminance samples on large scenes.
+            ((visible().map(f64::from).sum::<f64>() / n) as f32, 1.0 / (1.0 + p.strength.max(0.0)))
+        }
+    };
     let detail = 1.0 + p.detail / 100.0;
     let exposure = 2f32.powf(p.exposure);
-    let gamma = p.gamma.clamp(0.1, 4.0);
+    let gamma = p.gamma.clamp(0.01, 9.99);
     let mut sorted = p.curve.clone();
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sorted.sort_by(|a, b| a.input.total_cmp(&b.input));
     // Per-pixel tone map: embarrassingly parallel (base/logl read by index).
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
@@ -250,11 +380,17 @@ pub fn hdr_toning(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning) {
             }
             let c = [q[0], q[1], q[2]];
             let l0 = luma(c).max(0.0) + EPS;
-            let new_log = mean + (base[i] - mean) * compress + (logl[i] - base[i]) * detail;
+            let new_log = match anchor {
+                Anchor::White => ((base[i] - anchor_log) + (logl[i] - base[i]) * detail) * compress,
+                Anchor::Mean => anchor_log + (base[i] - anchor_log) * compress + (logl[i] - base[i]) * detail,
+            };
             // The contract is "lower = more contrast", i.e. gamma is the divisor of
             // the exponent, matching the crate's other gamma controls (hdr.rs, proof_sim.rs).
             let mut l1 = (new_log.exp() * exposure).max(0.0).powf(1.0 / gamma);
             l1 += p.shadow / 100.0 * (1.0 - l1).powi(3) * 0.5 - p.highlight / 100.0 * l1.powi(3) * 0.5;
+            if !l1.is_finite() {
+                l1 = wide_range_tone(new_log, p.exposure, gamma, p.shadow, p.highlight);
+            }
             l1 = curve_eval(&sorted, l1.clamp(0.0, 1.0));
             let ratio = l1 / l0;
             let mut out = c.map(|v| v * ratio);
@@ -276,6 +412,28 @@ pub fn hdr_toning(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #6278: the Result swatch is the sampled colour after the shift, and a picked Result sets
+    /// the sliders that give it.
+    #[test]
+    fn replace_color_result_and_shift_round_trip() {
+        let from = [0.8, 0.2, 0.2];
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3);
+        assert!(near(replace_color_result(from, 0.0, 0.0, 0.0), from), "no shift, no change");
+        for to in [[0.2, 0.3, 0.9], [0.9, 0.85, 0.1], [0.4, 0.1, 0.1], [0.95, 0.6, 0.6], [0.1, 0.6, 0.3]] {
+            let (h, s, l) = replace_color_shift(from, to);
+            assert!((-180.0..=180.0).contains(&h) && (-100.0..=100.0).contains(&s) && (-100.0..=100.0).contains(&l));
+            assert!(near(replace_color_result(from, h, s, l), to), "{to:?}: ({h}, {s}, {l}) gives {:?}", replace_color_result(from, h, s, l));
+        }
+        // Red to blue turns the short way (−120°, not +240°).
+        assert!((replace_color_shift([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).0 + 120.0).abs() < 0.5);
+        // A grey target: saturation all the way down, the hue left alone.
+        let (h, s, _) = replace_color_shift(from, [0.5, 0.5, 0.5]);
+        assert_eq!((h, s), (0.0, -100.0));
+        // Black has no saturation to raise: the slider stays put rather than dividing by zero.
+        let (h, s, l) = replace_color_shift([0.0, 0.0, 0.0], [0.2, 0.6, 0.3]);
+        assert!(h.is_finite() && s.is_finite() && l > 0.0);
+    }
 
     fn ramp(w: usize, h: usize) -> Vec<[f32; 4]> {
         (0..w * h)
@@ -315,6 +473,57 @@ mod tests {
     }
 
     #[test]
+    fn hdr_toning_keeps_legacy_serialized_pairs_linear() -> serde_json::Result<()> {
+        let mut payload = serde_json::to_value(HdrToning::default())?;
+        payload["curve"] = serde_json::json!([[0.0, 0.0], [0.25, 0.5], [1.0, 1.0]]);
+        let legacy: HdrToning = serde_json::from_value(payload.clone())?;
+        assert!(legacy.curve.iter().all(|point| point.corner));
+        assert_eq!(serde_json::to_value(&legacy)?, payload);
+
+        payload["curve"][1] = serde_json::json!([0.25, 0.5, false]);
+        let mixed: HdrToning = serde_json::from_value(payload.clone())?;
+        assert!(!mixed.curve[1].corner);
+        assert_ne!(curve_eval(&legacy.curve, 0.5), curve_eval(&mixed.curve, 0.5));
+        assert_eq!(serde_json::to_value(&mixed)?, payload);
+
+        payload["curve"][1] = serde_json::json!([0.25, 0.5, "false"]);
+        assert!(serde_json::from_value::<HdrToning>(payload).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn hdr_curve_corner_segments_keep_the_previous_linear_result() {
+        let positions: [(f32, f32); 5] = [(0.0, 0.0), (0.25, 0.25), (0.5, 0.78), (0.500_000_2, 0.8), (1.0, 1.0)];
+        let corners = positions.map(|(input, output)| HdrCurvePoint { input, output, corner: true });
+        for x in (0..=512).map(|i| i as f32 / 512.0).chain([0.500_000_1, 0.500_000_2]) {
+            let end = positions.windows(2).find(|w| x <= w[1].0);
+            let expected = end.map_or(1.0, |w| w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / (w[1].0 - w[0].0).max(1e-6));
+            assert_eq!(curve_eval(&corners, x), expected, "x = {x}");
+        }
+    }
+
+    #[test]
+    fn hdr_curve_corner_breaks_the_slope_only_at_the_marked_point() {
+        let smooth = [(0.0, 0.0), (0.25, 0.25), (0.5, 0.78), (1.0, 1.0)].map(|(input, output)| HdrCurvePoint { input, output, corner: false });
+        let mut mixed = smooth;
+        mixed[1].corner = true;
+        for pt in smooth {
+            assert_eq!(curve_eval(&smooth, pt.input), pt.output);
+            assert_eq!(curve_eval(&mixed, pt.input), pt.output);
+        }
+        let slopes = |curve: &[HdrCurvePoint], x| {
+            let y = curve_eval(curve, x);
+            ((y - curve_eval(curve, x - 0.0001)) / 0.0001, (curve_eval(curve, x + 0.0001) - y) / 0.0001)
+        };
+        let (a, b) = slopes(&smooth, 0.25);
+        assert!((a - b).abs() < 0.01, "smooth slopes: {a} {b}");
+        let (a, b) = slopes(&mixed, 0.25);
+        assert!((a - b).abs() > 0.5, "corner slopes: {a} {b}");
+        let (a, b) = slopes(&mixed, 0.5);
+        assert!((a - b).abs() < 0.01, "remaining smooth slopes: {a} {b}");
+    }
+
+    #[test]
     fn hdr_toning_compresses_range_and_keeps_bounds() {
         let mut px = ramp(40, 10);
         hdr_toning(&mut px, 40, 10, &HdrToning { strength: 2.0, detail: 0.0, saturation: 0.0, ..Default::default() });
@@ -324,7 +533,21 @@ mod tests {
         assert!(px.iter().all(|q| q[..3].iter().all(|v| (0.0..=1.0).contains(v))));
         // A toning curve that inverts luminance flips the order.
         let mut px = ramp(40, 10);
-        hdr_toning(&mut px, 40, 10, &HdrToning { strength: 0.0, detail: 0.0, saturation: 0.0, curve: vec![(0.0, 1.0), (1.0, 0.0)], ..Default::default() });
+        hdr_toning(
+            &mut px,
+            40,
+            10,
+            &HdrToning {
+                strength: 0.0,
+                detail: 0.0,
+                saturation: 0.0,
+                curve: vec![HdrCurvePoint { input: 0.0, output: 1.0, corner: false }, HdrCurvePoint { input: 1.0, output: 0.0, corner: false }],
+                ..Default::default()
+            },
+        );
         assert!(luma([px[2][0], px[2][1], px[2][2]]) > luma([px[38][0], px[38][1], px[38][2]]));
     }
 }
+
+#[cfg(test)]
+mod hdr_toning_range_tests;

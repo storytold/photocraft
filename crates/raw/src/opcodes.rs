@@ -1,9 +1,4 @@
-//! DNG opcode lists (DNG 1.7, chapter 7 "Opcode List Processing").
-//!
-//! An opcode list is big-endian whatever the file's byte order: a count, then
-//! per opcode its ID, DNG version, flags (bit 0 = optional), parameter size
-//! and parameters. Only GainMap (ID 9), the lens-shading correction phones
-//! write in OpcodeList2, is applied; other opcodes are reported.
+//! Format-neutral DNG correction data used by PhotoCraft's develop pipeline.
 
 /// One GainMap opcode: a grid of gains, bilinearly interpolated, applied to
 /// the pixels of an area (in active-area coordinates) at a row / column pitch.
@@ -58,6 +53,27 @@ impl GainMap {
         a + (b - a) * t
     }
 
+    /// Bilinearly interpolates the gain at image-relative row `rv` and column `rh` for map
+    /// plane `mp`, touching only the four surrounding grid points. This avoids building the
+    /// whole `points_h`-wide row per image row, which made development work proportional to
+    /// image height times horizontal map size even when each output row needs few values.
+    #[inline]
+    pub fn at_rv(&self, rv: f64, mp: usize, rh: f64) -> f32 {
+        let mp = mp.min(self.map_planes.saturating_sub(1));
+        let fv = ((rv - self.origin_v) / self.spacing_v).clamp(0.0, (self.points_v - 1) as f64);
+        let i0 = (fv.floor() as usize).min(self.points_v - 1);
+        let i1 = (i0 + 1).min(self.points_v - 1);
+        let tv = (fv - i0 as f64) as f32;
+        let fh = ((rh - self.origin_h) / self.spacing_h).clamp(0.0, (self.points_h - 1) as f64);
+        let j0 = (fh.floor() as usize).min(self.points_h - 1);
+        let j1 = (j0 + 1).min(self.points_h - 1);
+        let th = (fh - j0 as f64) as f32;
+        let g = |i: usize, j: usize| self.gains.get((i * self.points_h + j) * self.map_planes + mp).copied().unwrap_or(1.0);
+        let top = g(i0, j0) + (g(i0, j1) - g(i0, j0)) * th;
+        let bot = g(i1, j0) + (g(i1, j1) - g(i1, j0)) * th;
+        top + (bot - top) * tv
+    }
+
     /// `true` if the map covers active-area pixel (`ax`, `ay`).
     #[inline]
     pub fn covers(&self, ax: usize, ay: usize) -> bool {
@@ -70,150 +86,202 @@ impl GainMap {
     }
 }
 
-/// Opcode names (DNG 1.7 table) for warnings.
-fn name(id: u32) -> String {
-    match id {
-        1 => "WarpRectilinear".into(),
-        2 => "WarpFisheye".into(),
-        3 => "FixVignetteRadial".into(),
-        4 => "FixBadPixelsConstant".into(),
-        5 => "FixBadPixelsList".into(),
-        6 => "TrimBounds".into(),
-        7 => "MapTable".into(),
-        8 => "MapPolynomial".into(),
-        9 => "GainMap".into(),
-        10 => "DeltaPerRow".into(),
-        11 => "DeltaPerColumn".into(),
-        12 => "ScalePerRow".into(),
-        13 => "ScalePerColumn".into(),
-        14 => "WarpRectilinear2".into(),
-        id => format!("opcode {id}"),
+/// One MapPolynomial opcode: `out = Σ cᵢ · inⁱ` on the linear reference values (0..1, after the
+/// black and white levels) of an area, in active-area coordinates, and a plane range, at a row /
+/// column pitch. Input and output are clipped to 0..1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapPolynomial {
+    pub top: usize,
+    pub left: usize,
+    pub bottom: usize,
+    pub right: usize,
+    pub plane: usize,
+    pub planes: usize,
+    pub row_pitch: usize,
+    pub col_pitch: usize,
+    /// `c₀ … c_degree` (degree at most 8).
+    pub coefficients: Vec<f64>,
+}
+
+impl MapPolynomial {
+    /// The polynomial at `x`, both clipped to 0..1.
+    #[inline]
+    pub fn eval(&self, x: f64) -> f64 {
+        let x = x.clamp(0.0, 1.0);
+        let y = self.coefficients.iter().rev().fold(0.0, |acc, c| acc * x + c);
+        if y.is_finite() { y.clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// `true` if the opcode covers active-area pixel (`ax`, `ay`) in sample `s`.
+    #[inline]
+    pub(crate) fn covers(&self, ax: usize, ay: usize, s: usize) -> bool {
+        s >= self.plane
+            && s - self.plane < self.planes
+            && ay >= self.top
+            && ay < self.bottom
+            && ax >= self.left
+            && ax < self.right
+            && (ay - self.top).is_multiple_of(self.row_pitch)
+            && (ax - self.left).is_multiple_of(self.col_pitch)
     }
 }
 
-fn be32(b: &[u8], at: usize) -> Option<u32> {
-    let s: [u8; 4] = b.get(at..at.checked_add(4)?)?.try_into().ok()?;
-    Some(u32::from_be_bytes(s))
+/// Most `WarpRectilinear` passes one develop applies. Each is a full-frame resample; real files
+/// carry one (two at most), and a hostile list may repeat it thousands of times. The rest are
+/// left out and reported.
+pub(crate) const MAX_WARPS: usize = 8;
+
+/// One `WarpRectilinear` opcode (DNG 1.7, chapter 7, opcode ID 1; `OpcodeList3`): the lens
+/// distortion correction, applied to the demosaiced image of the active area.
+///
+/// For every destination pixel the source position is, about the optical centre
+/// `(cx, cy)` and with `m` the distance from it to the farthest image corner,
+/// `Δx = (x - cx) / m`, `Δy = (y - cy) / m`, `r² = Δx² + Δy²`,
+/// `f = kr0 + kr1·r² + kr2·r⁴ + kr3·r⁶`,
+/// `x' = cx + m·(f·Δx + kt0·2ΔxΔy + kt1·(r² + 2Δx²))`,
+/// `y' = cy + m·(f·Δy + kt1·2ΔxΔy + kt0·(r² + 2Δy²))`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WarpRectilinear {
+    /// `[kr0, kr1, kr2, kr3, kt0, kt1]` per plane; a single set applies to every plane.
+    pub planes: Vec<[f64; 6]>,
+    /// Optical centre relative to the image: (0, 0) is the top-left pixel, (1, 1) the bottom-right.
+    pub center: [f64; 2],
 }
 
-fn be64f(b: &[u8], at: usize) -> Option<f64> {
-    let s: [u8; 8] = b.get(at..at.checked_add(8)?)?.try_into().ok()?;
-    Some(f64::from_be_bytes(s)).filter(|v| v.is_finite())
-}
-
-fn gain_map(p: &[u8]) -> Option<GainMap> {
-    let u = |i: usize| be32(p, 4 * i).map(|v| v as usize);
-    let (top, left, bottom, right) = (u(0)?, u(1)?, u(2)?, u(3)?);
-    let (plane, planes, row_pitch, col_pitch) = (u(4)?, u(5)?, u(6)?, u(7)?);
-    let (points_v, points_h) = (u(8)?, u(9)?);
-    let (spacing_v, spacing_h, origin_v, origin_h) = (be64f(p, 40)?, be64f(p, 48)?, be64f(p, 56)?, be64f(p, 64)?);
-    let map_planes = u(18)?;
-    let n = points_v.checked_mul(points_h)?.checked_mul(map_planes)?;
-    if n == 0 || n > 1 << 20 || row_pitch == 0 || col_pitch == 0 || spacing_v <= 0.0 || spacing_h <= 0.0 || bottom <= top || right <= left {
-        return None;
+impl WarpRectilinear {
+    /// The coefficients for `plane`, falling back to the first set.
+    fn coefficients(&self, plane: usize) -> Option<&[f64; 6]> {
+        self.planes.get(plane).or_else(|| self.planes.first())
     }
-    let gains = (0..n).map(|i| be32(p, 76 + 4 * i).map(f32::from_bits).filter(|g| g.is_finite())).collect::<Option<Vec<f32>>>()?;
-    Some(GainMap {
-        top,
-        left,
-        bottom,
-        right,
-        plane,
-        planes,
-        row_pitch,
-        col_pitch,
-        points_v,
-        points_h,
-        spacing_v,
-        spacing_h,
-        origin_v,
-        origin_h,
-        map_planes,
-        gains,
-    })
-}
 
-/// Parses an opcode list: the gain maps, and the names of opcodes not applied.
-pub(crate) fn parse(list: &[u8]) -> (Vec<GainMap>, Vec<String>) {
-    let mut maps = Vec::new();
-    let mut skipped = Vec::new();
-    let Some(count) = be32(list, 0) else { return (maps, skipped) };
-    let mut at = 4usize;
-    for _ in 0..count.min(4096) {
-        let (Some(id), Some(size)) = (be32(list, at), be32(list, at.saturating_add(12))) else { break };
-        let start = at.saturating_add(16);
-        let Some(params) = list.get(start..start.saturating_add(size as usize)) else { break };
-        match (id, gain_map(params)) {
-            (9, Some(m)) => maps.push(m),
-            _ => {
-                let n = name(id);
-                if !skipped.contains(&n) {
-                    skipped.push(n);
+    /// Source position, in image pixel coordinates, of destination pixel (`x`, `y`) for the
+    /// coefficients `k`, about centre (`cx`, `cy`) at radius `m`. `None` when not finite.
+    #[inline]
+    fn source(k: &[f64; 6], cx: f64, cy: f64, m: f64, x: f64, y: f64) -> Option<(f64, f64)> {
+        let [kr0, kr1, kr2, kr3, kt0, kt1] = *k;
+        let dx = (x - cx) / m;
+        let dy = (y - cy) / m;
+        let r2 = dx * dx + dy * dy;
+        let f = kr0 + r2 * (kr1 + r2 * (kr2 + r2 * kr3));
+        let sx = cx + m * (f * dx + kt0 * 2.0 * dx * dy + kt1 * (r2 + 2.0 * dx * dx));
+        let sy = cy + m * (f * dy + kt1 * 2.0 * dx * dy + kt0 * (r2 + 2.0 * dy * dy));
+        (sx.is_finite() && sy.is_finite()).then_some((sx, sy))
+    }
+
+    /// Warps an interleaved RGB frame of `w × h` pixels (3 samples a pixel, linear), the opcode's
+    /// whole image. Sources outside the frame read its nearest edge; a source that is not finite
+    /// keeps the pixel in place. `None` (nothing to warp) for an empty or short frame, no
+    /// coefficients or a radius that is zero or not finite.
+    pub(crate) fn apply(&self, src: &[f32], w: usize, h: usize) -> Option<Vec<f32>> {
+        let len = w.checked_mul(h)?.checked_mul(3)?;
+        if w == 0 || h == 0 || src.len() < len || self.planes.is_empty() {
+            return None;
+        }
+        let (x1, y1) = ((w - 1) as f64, (h - 1) as f64);
+        let (cx, cy) = (self.center[0] * x1, self.center[1] * y1);
+        let (mx, my) = (cx.abs().max((x1 - cx).abs()), cy.abs().max((y1 - cy).abs()));
+        let m = mx.hypot(my);
+        if !(m.is_finite() && m > 0.0 && cx.is_finite() && cy.is_finite()) {
+            return None;
+        }
+        let ks: [&[f64; 6]; 3] = [self.coefficients(0)?, self.coefficients(1)?, self.coefficients(2)?];
+        let shared = ks[0] == ks[1] && ks[1] == ks[2];
+        // Bilinear sample of channel `c` at (`fx`, `fy`), clamped to the frame.
+        let sample = |fx: f64, fy: f64, c: usize| -> f32 {
+            let (fx, fy) = (fx.clamp(0.0, x1), fy.clamp(0.0, y1));
+            let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+            let (xa, ya) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+            let (tx, ty) = ((fx - x0 as f64) as f32, (fy - y0 as f64) as f32);
+            let at = |x: usize, y: usize| src.get((y * w + x) * 3 + c).copied().unwrap_or(0.0);
+            let top = at(x0, y0) + (at(xa, y0) - at(x0, y0)) * tx;
+            let bottom = at(x0, ya) + (at(xa, ya) - at(x0, ya)) * tx;
+            top + (bottom - top) * ty
+        };
+        let band = crate::par::band_rows(w * 3);
+        let mut out = vec![0f32; len];
+        crate::par::chunks_mut(&mut out, band * w * 3, |b, chunk| {
+            for (r, row) in chunk.chunks_exact_mut(w * 3).enumerate() {
+                let y = (b * band + r) as f64;
+                for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    let x = x as f64;
+                    let at = |k: &[f64; 6]| Self::source(k, cx, cy, m, x, y).unwrap_or((x, y));
+                    if shared {
+                        let (fx, fy) = at(ks[0]);
+                        for (c, v) in px.iter_mut().enumerate() {
+                            *v = sample(fx, fy, c);
+                        }
+                    } else {
+                        for (c, v) in px.iter_mut().enumerate() {
+                            let (fx, fy) = at(ks[c]);
+                            *v = sample(fx, fy, c);
+                        }
+                    }
                 }
             }
-        }
-        at = at.saturating_add(16).saturating_add(size as usize);
+        });
+        Some(out)
     }
-    (maps, skipped)
 }
 
 #[cfg(test)]
-mod tests {
+mod warp_tests {
     use super::*;
 
-    fn list(ops: &[(u32, Vec<u8>)]) -> Vec<u8> {
-        let mut b = (ops.len() as u32).to_be_bytes().to_vec();
-        for (id, p) in ops {
-            b.extend_from_slice(&id.to_be_bytes());
-            b.extend_from_slice(&0x0103_0000u32.to_be_bytes());
-            b.extend_from_slice(&1u32.to_be_bytes());
-            b.extend_from_slice(&(p.len() as u32).to_be_bytes());
-            b.extend_from_slice(p);
-        }
-        b
+    fn near(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
     }
 
-    pub(crate) fn gain_map_params(area: [u32; 4], pitch: u32, gains: &[[f32; 2]; 2]) -> Vec<u8> {
-        let mut p = Vec::new();
-        for v in [area[0], area[1], area[2], area[3], 0, 1, pitch, pitch, 2, 2] {
-            p.extend_from_slice(&v.to_be_bytes());
-        }
-        for v in [1.0f64, 1.0, 0.0, 0.0] {
-            p.extend_from_slice(&v.to_be_bytes());
-        }
-        p.extend_from_slice(&1u32.to_be_bytes());
-        for row in gains {
-            for g in row {
-                p.extend_from_slice(&g.to_bits().to_be_bytes());
-            }
-        }
-        p
+    /// A frame whose red channel is the column, green the row, blue constant.
+    fn coords(w: usize, h: usize) -> Vec<f32> {
+        (0..w * h).flat_map(|i| [(i % w) as f32, (i / w) as f32, 7.0]).collect()
     }
 
     #[test]
-    fn parses_gain_maps_and_names_others() {
-        let b = list(&[(9, gain_map_params([0, 0, 10, 10], 1, &[[1.0, 2.0], [3.0, 4.0]])), (1, vec![0; 8])]);
-        let (maps, skipped) = parse(&b);
-        assert_eq!(maps.len(), 1);
-        assert_eq!(skipped, vec!["WarpRectilinear".to_string()]);
-        let m = &maps[0];
-        // Bilinear: centre of the 2×2 grid.
-        let row = m.row(0.5, 0);
-        assert!((m.at(&row, 0.5) - 2.5).abs() < 1e-6);
-        assert!((m.at(&m.row(0.0, 0), 0.0) - 1.0).abs() < 1e-6);
-        assert!((m.at(&m.row(1.0, 0), 1.0) - 4.0).abs() < 1e-6);
-        // Outside the grid clamps.
-        assert!((m.at(&m.row(-3.0, 0), 9.0) - 2.0).abs() < 1e-6);
+    fn identity_keeps_every_pixel() {
+        let src = coords(9, 7);
+        let warp = WarpRectilinear { planes: vec![[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]], center: [0.3, 0.6] };
+        let out = warp.apply(&src, 9, 7).unwrap();
+        assert!(out.iter().zip(&src).all(|(a, b)| (a - b).abs() < 1e-4), "within float rounding");
+    }
+
+    /// Per-plane coefficients move each channel by its own scale (lateral chromatic aberration).
+    #[test]
+    fn each_plane_takes_its_own_coefficients() {
+        let src = coords(9, 9);
+        let warp = WarpRectilinear {
+            planes: vec![[0.5, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            center: [0.5, 0.5],
+        };
+        let out = warp.apply(&src, 9, 9).unwrap();
+        // Destination (8, 4): red reads column 4 + 0.5·4 = 6, green stays at row 4.
+        assert!(near(&out[(4 * 9 + 8) * 3..][..3], &[6.0, 4.0, 7.0]));
+        // Between pixels the sample is bilinear: destination (7, 4) reads column 5.5.
+        assert!(near(&out[(4 * 9 + 7) * 3..][..1], &[5.5]));
+    }
+
+    /// Sources past the frame read its edge.
+    #[test]
+    fn sources_outside_the_frame_read_the_edge() {
+        let src = coords(9, 9);
+        let warp = WarpRectilinear { planes: vec![[2.0, 0.0, 0.0, 0.0, 0.0, 0.0]], center: [0.5, 0.5] };
+        let out = warp.apply(&src, 9, 9).unwrap();
+        assert!(near(&out[(4 * 9 + 8) * 3..][..3], &[8.0, 4.0, 7.0]));
+        assert!(near(&out[(4 * 9) * 3..][..3], &[0.0, 4.0, 7.0]));
     }
 
     #[test]
-    fn hostile_lists_do_not_panic() {
-        let b = list(&[(9, gain_map_params([0, 0, 10, 10], 2, &[[1.0, 2.0], [3.0, 4.0]]))]);
-        for n in 0..b.len() {
-            let _ = parse(&b[..n]);
-        }
-        let mut huge = b.clone();
-        huge[4 + 16 + 32..4 + 16 + 40].copy_from_slice(&[0xFF; 8]); // points
-        assert!(parse(&huge).0.is_empty());
+    fn degenerate_inputs_are_not_warped() {
+        let warp = WarpRectilinear { planes: vec![[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]], center: [0.5, 0.5] };
+        assert_eq!(warp.apply(&[1.0, 2.0, 3.0], 1, 1), None, "zero radius");
+        assert_eq!(warp.apply(&[], 0, 0), None, "empty frame");
+        assert_eq!(warp.apply(&[1.0, 2.0], 4, 4), None, "short buffer");
+        assert_eq!(warp.apply(&coords(4, 4), usize::MAX, 2), None, "overflowing size");
+        let empty = WarpRectilinear { planes: Vec::new(), center: [0.5, 0.5] };
+        assert_eq!(empty.apply(&coords(4, 4), 4, 4), None);
+        let far = WarpRectilinear { planes: vec![[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]], center: [f64::MAX, 0.5] };
+        assert_eq!(far.apply(&coords(4, 4), 4, 4), None, "infinite radius");
+        let wild = WarpRectilinear { planes: vec![[1e300, 1e300, 1e300, 1e300, 1e300, 1e300]], center: [0.5, 0.5] };
+        let src = coords(4, 4);
+        assert_eq!(wild.apply(&src, 4, 4).map(|o| o.len()), Some(src.len()));
     }
 }
