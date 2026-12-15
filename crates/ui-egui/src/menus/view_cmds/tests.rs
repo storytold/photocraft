@@ -658,6 +658,34 @@ fn batch_pdf_save_option_is_forwarded_for_same_folder_format_only() {
     assert!(!opened_params.contains_key("overrideSaveAs"), "Opened Files does not redirect recorded Save As");
 }
 
+#[test]
+fn batch_programmatic_format_change_is_remembered_only_after_confirmation() {
+    let (mut app, ctx) = app_with(0);
+    app.session.actions_mut().list.push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf"}))])).unwrap();
+
+    let cancelled = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, cancelled)["format"], "pdf");
+    set(&mut app, &ctx, cancelled, "format", json!("same"));
+    cancel(&mut app, &ctx, cancelled);
+    let reopened = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, reopened)["format"], "pdf", "a cancelled programmatic edit keeps inferred PDF");
+    cancel(&mut app, &ctx, reopened);
+
+    let confirmed = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, confirmed, "format", json!("same"));
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in");
+    let output = dir.path().join("out");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::create_dir(&output).unwrap();
+    set(&mut app, &ctx, confirmed, "input", json!(input.to_string_lossy()));
+    set(&mut app, &ctx, confirmed, "output", json!(output.to_string_lossy()));
+    confirm(&mut app, &ctx, confirmed).unwrap();
+    let reopened = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, reopened)["format"], "same", "a confirmed programmatic edit remains explicit");
+    cancel(&mut app, &ctx, reopened);
+}
+
 /// A fresh form leaves the documented `same` default when an action has multiple save points.
 #[test]
 fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {

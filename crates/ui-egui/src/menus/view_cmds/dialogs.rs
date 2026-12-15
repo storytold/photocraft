@@ -1129,6 +1129,9 @@ pub(crate) fn batch_playback_params(app: &PhotocraftApp, fields: &DialogFields, 
     if fields.bool(BATCH_RECORDED_FORMAT).unwrap_or(false) {
         return;
     }
+    if fields.bool(BATCH_FORMAT_EXPLICIT) == Some(true) {
+        set_saved_value(app.ctx(), &BATCH_FORMAT_EXPLICIT_MEMORY, Some(true));
+    }
     let set = fields.text("set").unwrap_or_default();
     let action_name = map.get("action").and_then(Value::as_str);
     let Some(action) = action_name
