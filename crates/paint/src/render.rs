@@ -398,9 +398,7 @@ impl BrushContext {
     /// hotspot: the reference's half-size filter (#18235, [`Mips::half`]). Other reduced sizes
     /// were not measured and keep the mip pyramid.
     fn uses_half_tip(&self, m: &Mips, d: &Dab, dual: bool) -> bool {
-        m.half.is_some()
-            && self.measured_sampled_dab(m, d, dual)
-            && m.levels.first().is_some_and(|(w, h, _)| (4.0 * d.radius - *w.max(h) as f32).abs() < 1e-3)
+        m.half.is_some() && self.measured_sampled_dab(m, d, dual) && m.levels.first().is_some_and(|(w, h, _)| (4.0 * d.radius - *w.max(h) as f32).abs() < 1e-3)
     }
 
     /// The tip-to-texel mapping of a sampled dab: `(half, tw, th, inv_scale, hot_x, hot_y)`, the
