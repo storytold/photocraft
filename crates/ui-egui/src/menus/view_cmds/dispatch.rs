@@ -178,6 +178,9 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
     {
         return Some(show_enabled(app, key));
     }
+    if let Some(offered) = opentype_offered(app, id) {
+        return Some(offered && engine_enabled());
+    }
     if !handles(id) && !wraps(id) {
         return None;
     }
@@ -335,7 +338,13 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let want = photocraft_engine::type_extra_cmds::NumeralsStyle::from_id(key)?;
         return Some(photocraft_engine::type_extra_cmds::numerals_style_at(t, start) == Some(want));
     }
-    let tag = match id.strip_prefix("type.openType.")? {
+    let tag = opentype_tag(id.strip_prefix("type.openType.")?)?;
+    Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
+}
+
+/// The OpenType tag a Type › OpenType toggle row (the part of its id after `type.openType.`) turns on.
+fn opentype_tag(key: &str) -> Option<&'static str> {
+    Some(match key {
         "standardLigatures" => "liga",
         "contextualAlternates" => "calt",
         "discretionaryLigatures" => "dlig",
@@ -347,8 +356,41 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "ordinals" => "ordn",
         "fractions" => "frac",
         set => stylistic_set_tag(set.strip_prefix("stylisticSets.set")?)?,
+    })
+}
+
+/// The tags of the Type › OpenType toggle rows besides the Numerals and Stylistic Sets ones, with `clig`, which
+/// Standard Ligatures also stands for.
+const OPENTYPE_ROW_TAGS: [&str; 11] = ["liga", "clig", "calt", "dlig", "swsh", "onum", "salt", "titl", "ornm", "ordn", "frac"];
+
+/// Whether a Type › OpenType row is available for the run its checkmark reads (the selection start while editing,
+/// else the layer's first run), when that run has a language: the run's face must offer the row's feature for the
+/// run's script and language (#18314). A face that offers no feature any row sets for that language greys every
+/// row, so the submenu is greyed as a whole; Numerals › Default stays available otherwise. `None` leaves the row to
+/// the engine: other ids, no type layer, a run with no language, a missing font, or while the font scan still runs.
+fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    use photocraft_engine::type_extra_cmds::{NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
+    let key = id.strip_prefix("type.openType.")?;
+    // `Some(None)`: a toggle row; `None`: not a row of the OpenType submenu.
+    let numerals = match key.strip_prefix("numerals.") {
+        Some(style) => NumeralsStyle::from_id(style).map(Some),
+        None => opentype_tag(key).map(|_| None),
+    }?;
+    let t = crate::type_tool::target_text(app)?;
+    let start = crate::type_tool::target(app).and_then(|(_, range)| range).map_or(0, |r| r[0]);
+    let engine = photocraft_text::try_shared()?;
+    let offered = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.opentype_features_at(t, start)?;
+    // A run with no language keeps today's rows: the font-only result is not looked at here.
+    if !offered.by_language() {
+        return None;
+    }
+    let any_row = OPENTYPE_ROW_TAGS.iter().chain(&NUMERAL_FEATURE_TAGS).chain(&STYLISTIC_SET_TAGS).any(|tag| offered.contains(tag));
+    let row = match (numerals, key) {
+        (Some(style), _) => style.tags().iter().all(|tag| offered.contains(tag)),
+        (None, "standardLigatures") => offered.contains("liga") || offered.contains("clig"),
+        (None, key) => opentype_tag(key).is_some_and(|tag| offered.contains(tag)),
     };
-    Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
+    Some(any_row && row)
 }
 
 /// `ss01`..`ss20` for the digits of a Stylistic Sets item id (`1`..`20`, no leading zeros).
