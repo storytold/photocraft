@@ -151,6 +151,45 @@ fn cancel_keeps_nothing() {
 }
 
 #[test]
+fn a_disabled_ok_keeps_the_last_enabled_preserve_choice() {
+    let mut app = app();
+    let d = open(&mut app);
+    set(&mut app, d, json!({"preserveTransparency": true, "opacity": 60}));
+    ok(&mut app, d);
+
+    // Cancel on a target where the checkbox is disabled must leave both saved choices alone.
+    run(&mut app, "layer.select", json!({"name": "Background"}));
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    assert_eq!(f["preserveTransparency"], json!(false), "a disabled target opens unchecked");
+    set(&mut app, d, json!({"opacity": 30}));
+    cancel(&mut app, d);
+    run(&mut app, "layer.select", json!({"name": "Top"}));
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    assert_eq!(f["preserveTransparency"], json!(true), "Cancel keeps the last accepted tick");
+    assert_eq!(opacity(&f), Some(60.0), "Cancel keeps the last accepted opacity");
+    cancel(&mut app, d);
+
+    // OK still sends the disabled value for this operation, while retaining the earlier enabled preference.
+    run(&mut app, "layer.select", json!({"name": "Background"}));
+    let d = open(&mut app);
+    assert_eq!(shown(&app, d)["preserveTransparency"], json!(false), "the disabled command value stays off");
+    set(&mut app, d, json!({"opacity": 30}));
+    ok(&mut app, d);
+
+    run(&mut app, "layer.select", json!({"name": "Top"}));
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    assert_eq!(f["preserveTransparency"], json!(true), "the prior enabled choice is restored");
+    assert_eq!(opacity(&f), Some(30.0), "other accepted fields still update");
+    set(&mut app, d, json!({"preserveTransparency": false}));
+    ok(&mut app, d);
+    let d = open(&mut app);
+    assert_eq!(shown(&app, d)["preserveTransparency"], json!(false), "an enabled uncheck is remembered");
+    cancel(&mut app, d);
+}
+#[test]
 fn a_run_with_params_changes_nothing_the_dialog_shows() {
     let mut app = app();
     let d = open(&mut app);
