@@ -1717,7 +1717,10 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
             return None;
         }
         let profile = craft_cms::Profile::parse(bytes).ok()?;
-        describes_rgb(&profile).then_some(PdfRgbProfile { bytes, version: profile.version })
+        // F32 page samples are linear, even for older documents tagged with an encoded profile.
+        // This writer quantizes the existing samples; do not tag them with an unproven transfer.
+        let describes_samples = doc.depth != SampleType::F32 || crate::display_color::is_linear_rgb(&profile);
+        (describes_samples && describes_rgb(&profile)).then_some(PdfRgbProfile { bytes, version: profile.version })
     });
     let background = p.get("includeBackground").and_then(Value::as_bool).unwrap_or(true);
     // Reverse Page Order (#13644): the default page order the other way round.

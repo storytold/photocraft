@@ -6,7 +6,7 @@
 use super::{PdfRgbProfile, Session, raster_pdf_masked};
 use crate::Result;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{io::Read as _, sync::Arc};
 
 use craft_cms::Builtin;
 
@@ -273,6 +273,51 @@ fn pdf_header_and_reply_follow_the_actually_embedded_icc_version() {
             assert!(found.iter().all(|(_, bytes)| bytes == expected.as_ref()), "{tag}");
         } else {
             assert!(pages(&pdf).iter().all(|page| !page.contains("/ColorSpace")), "{tag}");
+        }
+    }
+}
+
+#[test]
+fn float_rgb_keeps_zip_samples_but_embeds_only_a_linear_profile() {
+    use photocraft_geom::Rect;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("float-board.pdf");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "depth": 32, "resolution": 72})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Synthetic midpoint"})).unwrap();
+    let state = s.active_mut().unwrap();
+    let id = state.active_layer.unwrap();
+    let doc = Arc::make_mut(state.doc_mut());
+    let pixels = [0.25, 0.5, 0.75, 1.0].repeat(64);
+    doc.layer_mut(id).unwrap().surface_mut().unwrap().write_region(Rect::new(0, 0, 8, 8), &pixels);
+    s.execute("layer.new.artboardFromLayers", json!({"name":"Float Board"})).unwrap();
+
+    let mut preceding_samples = None;
+    for (builtin, expected_embedded, header) in [(Builtin::Srgb, false, b"%PDF-1.4\n"), (Builtin::LinearSrgb, true, b"%PDF-2.0\n")] {
+        let profile = builtin.profile().to_bytes();
+        Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = Some(profile.clone());
+        let result = s.execute("file.export.artboardsToPdf", json!({"path":path,"encoding":"zip","includeIcc":true})).unwrap();
+        let pdf = std::fs::read(&path).unwrap();
+        assert_eq!(result["iccEmbedded"], expected_embedded);
+        assert!(pdf.starts_with(header));
+        if expected_embedded {
+            let found = default_rgb_profiles(&pdf);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].1.as_slice(), profile.as_slice());
+        } else {
+            assert!(pages(&pdf).iter().all(|page| !page.contains("/ICCBased")));
+        }
+        let image = object(&pdf, 5);
+        let start = image.windows(8).position(|w| w == b"\nstream\n").unwrap();
+        let dict = String::from_utf8_lossy(&image[..start]);
+        assert!(dict.contains("/FlateDecode"), "{dict}");
+        let length: usize = dict.split("/Length ").nth(1).unwrap().split_ascii_whitespace().next().unwrap().parse().unwrap();
+        let mut samples = Vec::new();
+        flate2::read::ZlibDecoder::new(&image[start + 8..start + 8 + length]).read_to_end(&mut samples).unwrap();
+        assert_eq!(&samples[(4 * 8 + 4) * 3..(4 * 8 + 5) * 3], &[64, 128, 191], "linear samples are quantized, not re-encoded");
+        if let Some(previous) = preceding_samples.replace(samples) {
+            assert_eq!(preceding_samples.as_ref(), Some(&previous), "tag selection changes no ZIP samples");
         }
     }
 }
