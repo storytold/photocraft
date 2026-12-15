@@ -469,6 +469,7 @@ fn selected_shape_gradient_and_full_picker_edit_the_layer() {
 
 fn test_gradient() -> photocraft_doc::Fill {
     photocraft_doc::Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, photocraft_doc::Color::rgba(0.123456, 0.5, 0.75, 1.0)), (1.0, photocraft_doc::Color::rgba(0.9, 0.2, 0.1, 0.6))],
         angle: 30.0,
         scale: 0.5,

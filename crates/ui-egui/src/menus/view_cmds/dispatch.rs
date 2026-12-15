@@ -56,7 +56,7 @@ fn is_options_bar(id: &str) -> bool {
 /// Ids handled here (live menu items).
 pub fn handles(id: &str) -> bool {
     if let Some(k) = id.strip_prefix("view.show.") {
-        return show_slot(&mut Show::default(), k).is_some() || k == "all" || id == TILE_BOUNDS;
+        return show_slot(&mut Show::default(), k).is_some() || k == "all" || k == "none" || id == TILE_BOUNDS;
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         return snap_slot(&mut SnapTo::default(), k).is_some() || k == "all" || k == "none";
@@ -129,6 +129,8 @@ fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
         "mesh" => pin_warp(),
         "editPins" => blur_with_pins(app).is_some(),
         "all" => !all_on(app),
+        // None is greyed when every Show item is already off (#18527).
+        "none" => !show_all_off(app),
         "showExtrasOptions" => !session(),
         _ => true,
     }
@@ -203,6 +205,9 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
     if let Some(on) = japanese_rows_enabled(app, id) {
         return Some(on);
     }
+    if let Some(offered) = opentype_offered(app, id) {
+        return Some(offered && engine_enabled());
+    }
     if !handles(id) && !wraps(id) {
         return None;
     }
@@ -258,6 +263,29 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
     })
 }
 
+/// Whether every View › Show flag is already off (including Grid and Guides in `extras`, and Artboard Names).
+fn show_all_off(app: &PhotocraftApp) -> bool {
+    let mut show = app.ui.view.show;
+    let show_off = [
+        "layerEdges",
+        "selectionEdges",
+        "targetPath",
+        "pixelGrid",
+        "smartGuides",
+        "brushPreview",
+        "slices",
+        "notes",
+        "mesh",
+        "editPins",
+        "count",
+        "canvasGuides",
+        "artboardGuides",
+    ]
+    .iter()
+    .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
+    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden
+}
+
 /// A full screen mode with no document left (the last one closed) goes back to Standard Screen
 /// Mode, rather than showing the start screen on the full screen pasteboard (#9349). The shell
 /// brings the window to the mode it binds.
@@ -286,6 +314,8 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let on = *show_slot(&mut s, k)?;
         // Greyed, these show no check; the flag is kept for when they have something to show again.
         let unmarked = matches!(k, "selectionEdges" | "count" | "notes") && app.session.active().is_some() && !show_enabled(app, k);
+        // An off item stays a clear check item with Extras on or off (nothing drawn, still read as
+        // "not checked"); an on item that Extras hides draws the dash, `show_dashed` (#18536).
         return Some(on && !unmarked);
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
@@ -335,6 +365,14 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     })
 }
 
+/// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
+/// Extras being off hides it. Guides and Pattern Preview Tile Bounds, which Show Extras Options
+/// does not list, keep their check: the reference keeps Tile Bounds' check with Extras off, and
+/// Guides is not measured.
+pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
+    id.starts_with("view.show.") && !matches!(id, "view.show.guides" | TILE_BOUNDS) && !app.ui.view.extras && checked(app, id) == Some(true)
+}
+
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
 /// options bar and Properties show: the one being edited, else the active or a selected type layer.
 /// Anti-aliasing and orientation stay check items (`Some(false)`) without a type layer: a native
@@ -346,6 +384,11 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     if let Some(k) = id.strip_prefix("type.orientation.") {
         return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
+    }
+    // The reference shows Justification Alternates unchecked in every state measured, also with
+    // `jalt` on (#18313).
+    if id == "type.openType.justificationAlternates" {
+        return Some(false);
     }
     // Proportional Metrics reads checked in every state measured, with no document open too: the
     // text is always set proportionally, and the row is greyed (#18312).
@@ -363,7 +406,27 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if let Some(form) = id.strip_prefix("type.openType.").and_then(photocraft_engine::type_extra_cmds::JapaneseForm::from_id) {
         return Some(photocraft_engine::type_extra_cmds::japanese_form_at(t, start) == form);
     }
-    let tag = match id.strip_prefix("type.openType.")? {
+    let tag = opentype_tag(id.strip_prefix("type.openType.")?)?;
+    // Kana and Roman Italics write only Japanese runs, and the command's direction reads the first
+    // Japanese run of the range it writes. The row reads that same run, so a mixed-language
+    // selection, or a bare caret on a layer whose first run is English, can't show a state the
+    // click then contradicts (#18312 review). Outside an inline edit the click writes every selected
+    // type layer, so the row asks the engine with the params the click sends: the first Japanese run
+    // in target order, not only the active layer's.
+    if matches!(id, "type.openType.kana" | "type.openType.romanItalics") {
+        if app.ui.text_edit.is_none() {
+            let params = crate::type_tool::formatting_params(app)?;
+            return Some(photocraft_engine::type_extra_cmds::japanese_feature_current(&app.session, &params, tag).ok().flatten().unwrap_or(false));
+        }
+        let [a, b] = crate::type_tool::target(app).and_then(|(_, range)| range).unwrap_or([0, t.text.chars().count()]);
+        return Some(photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag).unwrap_or(false));
+    }
+    Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
+}
+
+/// The OpenType tag a Type › OpenType toggle row (the part of its id after `type.openType.`) turns on.
+fn opentype_tag(key: &str) -> Option<&'static str> {
+    Some(match key {
         "standardLigatures" => "liga",
         "contextualAlternates" => "calt",
         "discretionaryLigatures" => "dlig",
@@ -377,16 +440,60 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "kana" => photocraft_engine::type_extra_cmds::KANA_FEATURE_TAG,
         "romanItalics" => photocraft_engine::type_extra_cmds::ROMAN_ITALIC_FEATURE_TAG,
         set => stylistic_set_tag(set.strip_prefix("stylisticSets.set")?)?,
-    };
-    // Kana and Roman Italics write only Japanese runs, and the command's direction reads the first
-    // Japanese run of the range it writes. The row reads that same run, so a mixed-language
-    // selection, or a bare caret on a layer whose first run is English, can't show a state the
-    // click then contradicts (#18312 review).
-    if matches!(id, "type.openType.kana" | "type.openType.romanItalics") {
-        let [a, b] = crate::type_tool::target(app).and_then(|(_, range)| range).unwrap_or([0, t.text.chars().count()]);
-        return Some(photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag).unwrap_or(false));
+    })
+}
+
+/// The tags of the Type › OpenType toggle rows besides the Numerals, Stylistic Sets and Japanese form ones, with
+/// `clig`, which Standard Ligatures also stands for.
+const OPENTYPE_ROW_TAGS: [&str; 13] = [
+    "liga",
+    "clig",
+    "calt",
+    "dlig",
+    "swsh",
+    "onum",
+    "salt",
+    "titl",
+    "ornm",
+    "ordn",
+    "frac",
+    photocraft_engine::type_extra_cmds::KANA_FEATURE_TAG,
+    photocraft_engine::type_extra_cmds::ROMAN_ITALIC_FEATURE_TAG,
+];
+
+/// Whether a Type › OpenType row is available for the run its checkmark reads (the selection start while editing,
+/// else the layer's first run), when that run has a language: the run's face must offer the row's feature for the
+/// run's script and language (#18314). A face that offers no feature any row sets for that language greys every
+/// row, so the submenu is greyed as a whole; Numerals › Default stays available otherwise. `None` leaves the row to
+/// the engine: other ids, Kana and Roman Italics, no type layer, a run with no language, a missing font, or while the
+/// font scan still runs.
+fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
+    let key = id.strip_prefix("type.openType.")?;
+    // Kana and Roman Italics write only Japanese runs and keep their own rule over the selected layers (#18312).
+    if matches!(key, "kana" | "romanItalics") {
+        return None;
     }
-    Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
+    // `Some(None)`: a toggle row; `None`: not a row of the OpenType submenu.
+    let numerals = match key.strip_prefix("numerals.") {
+        Some(style) => NumeralsStyle::from_id(style).map(Some),
+        None => opentype_tag(key).map(|_| None),
+    }?;
+    let t = crate::type_tool::target_text(app)?;
+    let start = crate::type_tool::target(app).and_then(|(_, range)| range).map_or(0, |r| r[0]);
+    let engine = photocraft_text::try_shared()?;
+    let offered = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.opentype_features_at(t, start)?;
+    // A run with no language keeps today's rows: the font-only result is not looked at here.
+    if !offered.by_language() {
+        return None;
+    }
+    let any_row = OPENTYPE_ROW_TAGS.iter().chain(&NUMERAL_FEATURE_TAGS).chain(&STYLISTIC_SET_TAGS).chain(&JAPANESE_FORM_TAGS).any(|tag| offered.contains(tag));
+    let row = match (numerals, key) {
+        (Some(style), _) => style.tags().iter().all(|tag| offered.contains(tag)),
+        (None, "standardLigatures") => offered.contains("liga") || offered.contains("clig"),
+        (None, key) => opentype_tag(key).is_some_and(|tag| offered.contains(tag)),
+    };
+    Some(any_row && row)
 }
 
 /// Type › OpenType's Japanese 78 / Expert / Traditional rows: enabled only when the font where the
@@ -550,6 +657,37 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             app.ui.document_show.defaults.canvas_guides = true;
             app.ui.document_show.defaults.artboard_guides = true;
             app.session.prefs.edit(|prefs| prefs.artboard_names_hidden = false);
+            return Ok(json!(true));
+        }
+        if k == "none" {
+            // Every Show item off; rulers stay. Extras master switch is not measured (#18527).
+            if let Some(doc) = app.session.active().map(|d| d.doc.id) {
+                if !app.ui.view.tile_bounds_hidden.contains(&doc) {
+                    app.ui.view.tile_bounds_hidden.push(doc);
+                }
+            }
+            app.ui.view.show = Show {
+                layer_edges: false,
+                selection_edges: false,
+                target_path: false,
+                pixel_grid: false,
+                smart_guides: false,
+                brush_preview: false,
+                slices: false,
+                notes: false,
+                mesh: false,
+                edit_pins: false,
+                count: false,
+                canvas_guides: false,
+                artboard_guides: false,
+            };
+            app.ui.extras.grid = false;
+            app.ui.extras.guides = false;
+            app.ui.document_show.defaults.grid = false;
+            app.ui.document_show.defaults.smart_guides = false;
+            app.ui.document_show.defaults.canvas_guides = false;
+            app.ui.document_show.defaults.artboard_guides = false;
+            app.session.prefs.edit(|prefs| prefs.artboard_names_hidden = true);
             return Ok(json!(true));
         }
         let slot = show_slot(&mut app.ui.view.show, k).ok_or("unknown Show item")?;
