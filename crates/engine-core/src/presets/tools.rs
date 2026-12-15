@@ -576,9 +576,8 @@ fn convertible(t: &ToolPreset) -> bool {
     CONVERTIBLE.contains(&norm(&t.tool).as_str())
 }
 
-fn any_convertible(s: &Session) -> std::result::Result<(), String> {
-    if s.presets().tool_presets.iter().any(convertible) { Ok(()) } else { Err("there is no tool preset of a brush tool".into()) }
-}
+/// What Convert All answers when no tool preset can become a brush preset; the Tool Presets panel shows it in its alert.
+pub const NOTHING_TO_CONVERT: &str = "No tool preset can become a brush preset, so nothing was converted.";
 
 /// Deep-merge `patch` into `base` (objects merge key by key; anything else replaces). Mirrors
 /// `merge` in engine-paint's `brush_cmds.rs`, which `tool.presets.select` applies through.
@@ -713,9 +712,20 @@ fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) 
 /// order and with their names, appended in a new group at the end of the brush list. The tool
 /// presets stay. Brush preset names stay unique across the library (agents and the preset store
 /// address brush presets by name), so a name already taken gets ` 2`, ` 3`…
-fn convert_all(s: &mut Session, _: &Value) -> Result<Value> {
+///
+/// `remove` then deletes the converted tool presets, and only those (#19840). With no tool preset to convert it is
+/// refused with [`NOTHING_TO_CONVERT`] and changes nothing; the command itself stays enabled, as in the reference.
+fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.convertAll";
+    let remove = match p.get("remove") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(CMD, "`remove` must be true or false")),
+    };
     let sources: Vec<ToolPreset> = s.presets().tool_presets.iter().filter(|t| convertible(t)).cloned().collect();
+    if sources.is_empty() {
+        return Err(bad(CMD, NOTHING_TO_CONVERT));
+    }
     let group = super::unique_name_by(CONVERTED_GROUP, |g| s.tools.presets.iter().any(|p| p.group == g));
     let mut taken: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
     let mut made = Vec::with_capacity(sources.len());
@@ -727,7 +737,22 @@ fn convert_all(s: &mut Session, _: &Value) -> Result<Value> {
     let names: Vec<String> = made.iter().map(|p| p.name.clone()).collect();
     std::sync::Arc::make_mut(&mut *s.tools.presets).extend(made);
     s.brush_presets_changed();
-    Ok(json!({"group": group, "converted": names, "count": names.len()}))
+    let removed: Vec<String> = if remove {
+        let st = &mut **s.presets_mut();
+        let mut gone = Vec::with_capacity(sources.len());
+        st.tool_presets.retain(|t| {
+            let converted = sources.contains(t);
+            if converted {
+                gone.push(t.name.clone());
+            }
+            !converted
+        });
+        presets_changed(s);
+        gone
+    } else {
+        Vec::new()
+    };
+    Ok(json!({"group": group, "converted": names, "count": names.len(), "removed": removed}))
 }
 
 /// Whether a preset of `tool` converts to a brush preset: the tools Convert All takes (#19841, #17817).
@@ -872,8 +897,8 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Convert All to Brush Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {group,converted:[names],count} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; a taken brush preset name gets " 2", " 3"…; the tool presets stay)"##,
-            enabled: any_convertible,
+            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; a taken brush preset name gets " 2", " 3"…; the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
+            enabled: always,
             run: convert_all,
             journal: true,
         },
@@ -915,6 +940,10 @@ mod tool_presets_default_set_tests;
 #[cfg(test)]
 #[path = "tool_presets_convert_all_group_tests.rs"]
 mod tool_presets_convert_all_group_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_convert_all_confirm_tests.rs"]
+mod tool_presets_convert_all_confirm_tests;
 
 #[cfg(test)]
 #[path = "tool_preset_sets_tests.rs"]
