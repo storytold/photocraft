@@ -1798,6 +1798,10 @@ impl OpenedBatch {
     /// unsaved changes are not a reason to keep the tab. A failed step or write, a document with no
     /// file of its own and a document no longer at the revision that copy holds all keep their tabs.
     fn finish(self, s: &mut Session, stopped: Option<String>) -> Value {
+        // A Save As completed while Stop for Errors was waiting can make a live document claim the
+        // error-log path. A later successful turn may close that document below, so retain its path
+        // for the final log guard before closing any documents.
+        let live_document_paths: Vec<String> = s.documents().iter().filter_map(|state| state.path.clone()).collect();
         // Closing waits for the end of the run: a step that picks a tab by index still sees the tabs
         // it was recorded against, and a step that closed the document itself leaves nothing to close.
         for (id, revision) in &self.closed {
@@ -1824,7 +1828,7 @@ impl OpenedBatch {
         }
         let log_failure = validate_error_log(
             &self.policy,
-            self.originals.iter().map(|(_, _, path)| path.clone()).chain(s.documents().iter().filter_map(|state| state.path.clone())),
+            self.originals.iter().map(|(_, _, path)| path.clone()).chain(live_document_paths),
             self.planned.iter().flat_map(|paths| paths.iter().cloned()),
         )
         .err()
