@@ -529,6 +529,12 @@ type.openType.ornaments
 type.openType.ordinals
 type.openType.fractions
 type.openType.justificationAlternates
+type.openType.proportionalMetrics
+type.openType.kana
+type.openType.romanItalics
+type.openType.japanese78
+type.openType.japaneseExpert
+type.openType.japaneseTraditional
 type.openType.numerals.default
 type.openType.numerals.lining
 type.openType.numerals.oldstyle
