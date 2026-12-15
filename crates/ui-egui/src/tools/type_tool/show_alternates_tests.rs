@@ -197,9 +197,6 @@ fn choosing_it_shows_the_alternates_under_the_text_and_a_pick_sets_that_glyph() 
     h.run_steps(120);
     assert!(!popup(&h), "with the preference off the drag shows no flyout");
     choose_row(&mut h);
-    eprintln!("DBG status={:?} err={} flyout={:?} sel={:?}", h.state().ui.status, h.state().ui.status_error, h.state().canvas_tools.type_tool.glyph_flyout.flyout, crate::type_tool::selected_range(h.state()));
-    h.run_steps(1);
-    eprintln!("DBG1 flyout={:?} sel={:?} rev={:?} edit={:?}", h.state().canvas_tools.type_tool.glyph_flyout.flyout.is_some(), crate::type_tool::selected_range(h.state()), h.state().session.active().map(|s| s.revision), h.state().ui.text_edit.as_ref().map(|e| e.session.clone()));
     h.run_steps(4);
     assert!(popup(&h), "the popup shows at once, preference off");
     let shown = cells(&h);
