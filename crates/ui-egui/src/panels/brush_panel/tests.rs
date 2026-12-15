@@ -1075,7 +1075,7 @@ fn builtin_brush_names_are_translatable_and_rows_keep_the_english_key() {
     let keys: Vec<String> = rows_of(app, PresetView::List)
         .into_iter()
         .filter_map(|r| match r.key {
-            BrushKey::Preset(name) => Some(name),
+            BrushKey::Preset(name) | BrushKey::PresetOccurrence { name, .. } => Some(name),
             BrushKey::Folder { .. } => None,
         })
         .collect();
