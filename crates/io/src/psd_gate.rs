@@ -1,16 +1,18 @@
 //! Process-wide serialization gate for PSD/PSB pixel decoding.
 //!
-//! Prevents concurrent PSD imports from spending the same headroom at the same time,
-//! using cancellation-aware waiting outside the UI thread. Reentrant/nested decodes on
-//! the same thread are admitted without deadlocking and share the enclosing attempt's
-//! budget. Approval prompts never hold this lock.
+//! Prevents concurrent PSD imports from spending the same headroom at the same time (a rayon
+//! worker is the exception, see below), using cancellation-aware waiting outside the UI
+//! thread. Reentrant/nested decodes on the same thread are admitted without deadlocking and
+//! share the enclosing attempt's budget. Approval prompts never hold this lock.
 //!
 //! Nested callers check cancellation and take the reentrant guard before calling
 //! `consume_attempt_allowance`, so a cancelled or refused nested import never spends its
 //! parent's remaining allowance; a failed charge deducts nothing.
 //!
 //! A thread of a rayon pool never waits for the gate: while another thread holds it, the
-//! worker decodes alongside the holder (see [`acquire_decode_admission`]).
+//! worker decodes alongside the holder (see [`acquire_decode_admission`]). Such an import is
+//! not kept apart from the holder's: each runs its own memory checks against the memory free
+//! at that moment, so the two can count the same headroom.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -376,37 +378,39 @@ mod tests {
 
     /// A worker admitted alongside the holder can pick up another import from the pool while
     /// it decodes its own. That import is not nested in the first: it gets its own attempt, and
-    /// the first one's allowance and depth are back when it ends.
+    /// the first one's allowance and depth are back when it ends. The holder is a thread outside
+    /// the pool that keeps the gate until the worker is done, so the worker is admitted
+    /// alongside it even when another test held the gate first.
     #[test]
     fn an_import_picked_up_by_an_admitted_pool_worker_is_not_nested_in_its_import() {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
         let started = std::time::Instant::now();
         let gave_up = || started.elapsed() > Duration::from_secs(10);
-        let seen = pool.install(|| {
-            let _holder = acquire_decode_admission(&photocraft_raster::Interrupt::NONE).unwrap();
-            let taken = AtomicBool::new(false);
-            let ((), seen) = rayon::join(
-                || {
-                    while !taken.load(Ordering::SeqCst) && !gave_up() {
-                        std::thread::yield_now();
-                    }
-                },
-                || {
-                    taken.store(true, Ordering::SeqCst);
-                    let interrupt = photocraft_raster::Interrupt::cancel_only(&gave_up);
-                    let first = acquire_decode_admission(&interrupt).unwrap();
-                    set_active_attempt_budget(7);
-                    let first_is_enclosing = in_enclosing_attempt();
+        let (held, gate_held) = std::sync::mpsc::channel::<()>();
+        let (done, worker_done) = std::sync::mpsc::channel::<()>();
+        let seen = std::thread::scope(move |scope| {
+            scope.spawn(move || {
+                let _holder = acquire_decode_admission(&photocraft_raster::Interrupt::NONE).unwrap();
+                held.send(()).unwrap();
+                // Keeps the gate until the worker's side is over and drops its sender.
+                let _ = worker_done.recv();
+            });
+            gate_held.recv().unwrap();
+            let seen = pool.install(|| {
+                let interrupt = photocraft_raster::Interrupt::cancel_only(&gave_up);
+                let first = acquire_decode_admission(&interrupt).unwrap();
+                set_active_attempt_budget(7);
+                let first_is_enclosing = in_enclosing_attempt();
 
-                    let second = acquire_decode_admission(&interrupt).unwrap();
-                    let second_allowance = active_attempt_remaining();
-                    set_active_attempt_budget(100);
-                    drop(second);
-                    let after_second = (is_holding_admission(), active_attempt_remaining());
-                    drop(first);
-                    (first_is_enclosing, second_allowance, after_second, is_holding_admission())
-                },
-            );
+                let second = acquire_decode_admission(&interrupt).unwrap();
+                let second_allowance = active_attempt_remaining();
+                set_active_attempt_budget(100);
+                drop(second);
+                let after_second = (is_holding_admission(), active_attempt_remaining());
+                drop(first);
+                (first_is_enclosing, second_allowance, after_second, is_holding_admission())
+            });
+            drop(done);
             seen
         });
         assert_eq!(seen, (false, None, (true, Some(7)), false), "the picked-up import shared or reset the first import's attempt");
