@@ -72,7 +72,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let mut selection = held_selection(ui.ctx(), document, layer.id, &value.stops, revision);
     with_env(
         ui,
-        |set| set.id_salt = Some(egui::Id::new(("gradient-properties", document, layer.id.0))),
+        |set| set.id_salt = Some(egui::Id::unique(("gradient-properties", document, layer.id.0))),
         |ui| {
             // The body can run twice in a pass; only the run that read the input has events, and they are kept.
             let _ = Section::new(tl!("Gradient").to_string()).show(ui, |ui, _| {
