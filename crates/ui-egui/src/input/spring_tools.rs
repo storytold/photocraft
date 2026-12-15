@@ -108,9 +108,10 @@ pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool,
         }
         return;
     }
-    // The current group's own key cycles it (or keeps it), as a tap always has.
+    // H also records a hold when Hand is selected: the canvas needs its press order for Bird's Eye View.
     let tool = app.ui.tool;
-    app.ui.spring = (crate::tool_shortcuts::letter(app, before) != Some(letter)).then(|| Spring {
+    let hand_overview = tool == Tool::Hand && letter == 'H';
+    app.ui.spring = (crate::tool_shortcuts::letter(app, before) != Some(letter) || hand_overview).then(|| Spring {
         previous: before,
         tool,
         keys: vec![letter],
