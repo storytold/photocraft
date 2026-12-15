@@ -92,6 +92,18 @@ impl Transfer {
     }
 }
 
+/// Where Exposure's encode in RGB documents turns from the 2.2 power into a straight line, and
+/// that line's slope, which meets the power at the turn. Fitted on Photoshop's 8-bit Exposure
+/// ramps (#14635), not derived: a pure power is up to 2 levels off in the darkest results.
+const EXPOSURE_TOE: f32 = 2.44e-4;
+const EXPOSURE_TOE_SLOPE: f32 = 93.4;
+
+/// Linear light → an RGB document's tone, for Exposure only: `x ^ (1/2.2)` with a linear toe
+/// below [`EXPOSURE_TOE`]. compose.wgsl's `exposure_encode` does the same.
+fn exposure_encode(v: f32) -> f32 {
+    if v < EXPOSURE_TOE { v.max(0.0) * EXPOSURE_TOE_SLOPE } else { v.powf(1.0 / 2.2) }
+}
+
 /// Applies an adjustment assuming an sRGB document.
 pub fn apply(adj: &Adjustment, buf: &mut Buffer) {
     apply_with(adj, buf, Transfer::Srgb);
@@ -143,8 +155,13 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             // through the document tone curve (fitted on the corpus).
             let m = 2f32.powf(*exposure);
             let g = gamma.max(0.01);
-            let transfer = transfer.for_exposure();
             let hdr = depth == Some(SampleType::F32);
+            // The toe would darken inputs 1..4 of an identity Exposure, which Photoshop leaves as they are.
+            if !hdr && m == 1.0 && *offset == 0.0 && g == 1.0 {
+                return;
+            }
+            let transfer = transfer.for_exposure();
+            let toe = transfer == Transfer::Gamma(2.2);
             map_rgb(buf, |c| {
                 c.map(|v| {
                     if hdr {
@@ -155,7 +172,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     }
                     let lin = (transfer.decode(v) * m + offset).max(0.0);
                     let lin = if g == 1.0 { lin } else { lin.powf(1.0 / g) };
-                    transfer.encode(lin).clamp(0.0, 1.0)
+                    if toe { exposure_encode(lin) } else { transfer.encode(lin) }.clamp(0.0, 1.0)
                 })
             })
         }
@@ -409,6 +426,31 @@ mod lookup_tests {
             let g = grey as f32 / 255.0;
             let got = selective_color([g; 3], false, &adj)[0] * 255.0;
             assert!((got - want as f32).abs() <= 1.5, "range {range} cyan {cyan} grey {grey}: {got} vs {want}");
+        }
+    }
+
+    /// Photoshop 22.4.3, measured (#13448): amounts other than ±50 %, an ink combined with Black,
+    /// and relative changes beyond 100 %. Absolute changes are clamped to the ink's room, Black
+    /// compounds with the ink (a + k + a·k), and relative changes are clamped per range.
+    #[test]
+    fn selective_color_matches_photoshop_away_from_half() {
+        // (relative, range index, [cyan, magenta, yellow, black] %, input, Photoshop's output)
+        let measured = [
+            (false, 7, [100.0f32, 0.0, 0.0, 0.0], [128u8, 143, 16], [64u8, 143, 16]),
+            (false, 7, [-100.0, 0.0, 0.0, 0.0], [128, 0, 0], [191, 0, 0]),
+            (false, 7, [25.0, 0.0, 0.0, 0.0], [64, 128, 64], [16, 128, 64]),
+            (false, 7, [50.0, 0.0, 0.0, 50.0], [128, 143, 16], [64, 79, 8]),
+            (false, 0, [100.0, 0.0, 0.0, 0.0], [128, 0, 0], [64, 0, 0]),
+            (true, 7, [100.0, 0.0, 0.0, 0.0], [80, 112, 0], [45, 112, 0]),
+            (true, 0, [0.0, -100.0, 0.0, -100.0], [128, 0, 0], [192, 128, 128]),
+        ];
+        for (relative, range, inks, input, want) in measured {
+            let mut adj = [[0.0f32; 4]; 9];
+            adj[range] = inks;
+            let got = selective_color(input.map(|v| v as f32 / 255.0), relative, &adj).map(|v| v * 255.0);
+            for i in 0..3 {
+                assert!((got[i] - want[i] as f32).abs() <= 1.5, "relative {relative} range {range} {inks:?} on {input:?}: {got:?} vs {want:?}");
+            }
         }
     }
 

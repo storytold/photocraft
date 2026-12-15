@@ -12,11 +12,12 @@ use photocraft_text::TextLayout;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::state::TextEdit;
+use crate::state::{MaskSelectionMode, TextEdit};
 
 pub(crate) mod character_menu_ui;
 mod controls;
 mod defaults;
+pub mod edit_steps;
 mod editing;
 mod fonts;
 mod glyph_alternates;
@@ -24,13 +25,16 @@ mod host;
 mod insertion_style;
 mod layout;
 mod options_bar;
+#[cfg(test)]
+pub(crate) use defaults::apply_defaults;
+pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;
 pub mod task_bar;
 mod values;
 mod vertical_cursor;
 
-pub(crate) use controls::{canvas_controls, mask_tint};
+pub(crate) use controls::{canvas_controls, mask_tint_of};
 #[cfg(test)]
 pub(crate) use craft::text::ui::editor::CharToggle;
 #[cfg(test)]
@@ -41,7 +45,8 @@ pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, target, target_text};
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
-    active_edit, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, name_edit_history, paste_from_menu, step_bare_caret_size,
+    active_edit, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, name_edit_history, paste_from_menu,
+    step_bare_caret_size,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
@@ -133,6 +138,9 @@ mod panels_toggle_tests;
 mod paragraph_mixed_alignment_tests;
 
 #[cfg(test)]
+mod hit_nearest_layer_tests;
+
+#[cfg(test)]
 mod tab_key_tests;
 
 #[cfg(test)]
@@ -140,6 +148,9 @@ mod tests;
 
 #[cfg(test)]
 mod mask_replace_selection_tests;
+
+#[cfg(test)]
+mod mask_start_modifiers_tests;
 
 #[cfg(test)]
 mod commit_tests;
@@ -165,6 +176,9 @@ mod shift_click_while_editing_tests;
 #[cfg(test)]
 mod special_modes_overlay_tests;
 
+#[cfg(test)]
+mod mixed_colour_swatch_tests;
+
 /// Enter Type mode with the byte range returned by the engine selected. A search is a view
 /// operation, so opening the selection does not re-render an imported type layer or add history.
 pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std::ops::Range<usize>) -> Option<(String, usize, usize)> {
@@ -189,7 +203,8 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     let vertical = text.orientation == photocraft_doc::text::Orientation::Vertical;
     let previous_tool = app.ui.tool;
     let session = session_key(app);
-    app.ui.text_edit = Some(TextEdit { layer: id.0, document: Some(document.0), caret, anchor, session: session.clone(), created: false, mask: false });
+    app.ui.text_edit =
+        Some(TextEdit { layer: id.0, document: Some(document.0), caret, anchor, session: session.clone(), created: false, mask: false, mask_start_mode: None });
     app.ui.text_edit_return_tool = (!previous_tool.is_type()).then_some(previous_tool);
     app.ui.type_insertion_style = None;
     app.ui.tool = if vertical { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };

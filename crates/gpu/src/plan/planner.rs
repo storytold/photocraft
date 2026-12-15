@@ -72,6 +72,8 @@ struct EffectState<'a> {
     l: Slot,
     clip: Rect,
     sb: Rect,
+    /// The Gradient Overlay box (`photocraft_compose::gradient_overlay_frame_in`).
+    gb: Rect,
     anchor: (f64, f64),
     outline: bool,
     relative: bool,
@@ -1278,6 +1280,7 @@ impl<'a> Planner<'a> {
         let canvas = self.cx.canvas;
         let region = bounds::effect_region(layer, canvas);
         let sb = photocraft_compose::paint_bounds(layer).unwrap_or_else(|| bounds::layer_bounds(layer, canvas));
+        let gb = photocraft_compose::gradient_overlay_frame_in(layer, sb);
         let clip = if bounds::transparent_outside(layer) { region } else { canvas };
         // A stroked shape's vector stroke goes above its clipped layers and interior effects
         // (compose::split_parts): the fill and the stroke unmasked, the masks applied after.
@@ -1379,6 +1382,7 @@ impl<'a> Planner<'a> {
             l: lay_src,
             clip,
             sb,
+            gb,
             anchor,
             outline,
             relative,
@@ -1452,7 +1456,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::OuterGlow(g) = e {
-                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g), anchor);
+                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g), anchor, false);
                 // Match CPU exterior knockout: a see-through fill must not reveal the
                 // glow through its own shape. The shader applies m × (1 − alpha × k).
                 let see_through = 1.0 - layer.fill_opacity.clamp(0.0, 1.0);
@@ -1536,7 +1540,17 @@ impl<'a> Planner<'a> {
         }
         for &(_, e) in &rev {
             if let Effect::GradientOverlay { common, gradient, dither, .. } = e {
-                l = self.paint(l, content, Cov::One, &Paint::Gradient(gradient, *dither), common.blend, common.opacity, F_GATE, clip, sb);
+                l = self.paint(
+                    l,
+                    content,
+                    Cov::One,
+                    &Paint::OverlayGradient(gradient, *dither),
+                    common.blend,
+                    common.opacity,
+                    F_GATE,
+                    clip,
+                    photocraft_compose::gradient_overlay_box(gradient, (sb, work.gb)),
+                );
             }
         }
         for &(_, e) in &rev {
@@ -1551,7 +1565,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::InnerGlow(g) = e {
-                let paint = self.glow_paint(g, 0.0, anchor);
+                let paint = self.glow_paint(g, 0.0, anchor, true);
                 l = self.paint(l, content, Cov::Map(map(i, 0), 0.0), &paint, g.common.blend, g.common.opacity, F_REL, clip, sb);
             }
         }
@@ -1854,10 +1868,11 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// A glow's paint; `jitter` is Outer Glow's Jitter (0 for Inner Glow, as `effects::paint_glow`).
-    fn glow_paint(&self, g: &'a Glow, jitter: f32, anchor: (f64, f64)) -> Paint<'a> {
+    /// A glow's paint; `jitter` is Outer Glow's Jitter (0 for Inner Glow, as `effects::paint_glow`) and
+    /// `inner` makes the gradient colour the whole shape.
+    fn glow_paint(&self, g: &'a Glow, jitter: f32, anchor: (f64, f64), inner: bool) -> Paint<'a> {
         match &g.paint {
-            FxPaint::Gradient(gradient) => Paint::GlowGradient(gradient, photocraft_compose::effects::glow_gradient_gain(g.range), jitter),
+            FxPaint::Gradient(gradient) => Paint::GlowGradient(gradient, photocraft_compose::effects::glow_gradient_gain(g.range), jitter, inner),
             p => self.fx_paint(p, anchor),
         }
     }
@@ -1892,10 +1907,15 @@ impl<'a> Planner<'a> {
         match paint {
             Paint::None => {}
             Paint::Color(c) => p.color = [c[0], c[1], c[2], 1.0],
-            Paint::Gradient(g, dither) => {
-                // effects::paint_gradient: whole-pixel end points (fill_layout::gradient_layout).
-                let (angle, scale, offset) = photocraft_compose::fill_layout::gradient_layout(g.style, g.angle, g.scale, g.offset, sb);
-                p.params[0] = [angle, scale, if g.reverse { 1.0 } else { 0.0 }, style_index(g.style)];
+            Paint::Gradient(g, dither) | Paint::OverlayGradient(g, dither) => {
+                // effects::paint_gradient: whole-pixel end points (fill_layout::gradient_layout); an
+                // overlay on an even-sized frame is laid out and sampled the overlay way (style + 8
+                // in the shader), as effects::paint_gradient_overlay decides.
+                let overlay = matches!(paint, Paint::OverlayGradient(..)) && photocraft_compose::fill_layout::overlay_centres_on_corner(sb);
+                let layout = if overlay { photocraft_compose::fill_layout::overlay_gradient_layout } else { photocraft_compose::fill_layout::gradient_layout };
+                let (angle, scale, offset) = layout(g.style, g.angle, g.scale, g.offset, sb);
+                let style = style_index(g.style) + if overlay { 8.0 } else { 0.0 };
+                p.params[0] = [angle, scale, if g.reverse { 1.0 } else { 0.0 }, style];
                 p.params[1] = [sb.x0 as f32, sb.y0 as f32, sb.width() as f32, sb.height() as f32];
                 p.params[2][0] = offset.0;
                 p.params[2][1] = offset.1;
@@ -1906,10 +1926,11 @@ impl<'a> Planner<'a> {
                 p.params[3][1] = photocraft_compose::adjustment_quantum(self.cx.depth).unwrap_or(0.0);
                 p.lut = Some(gradient_rows(g));
             }
-            Paint::GlowGradient(g, gain, jitter) => {
+            Paint::GlowGradient(g, gain, jitter, whole_shape) => {
                 // effects::paint_glow: the gradient at 1 - strength, opaque from 1 / gain, moved by
-                // Jitter.
+                // Jitter, or over the whole shape (p0.y = 1) for an inner glow.
                 p.params[0][0] = *gain;
+                p.params[0][1] = if *whole_shape { 1.0 } else { 0.0 };
                 p.params[0][2] = if jitter.is_finite() { jitter.clamp(0.0, 1.0) } else { 0.0 };
                 p.params[2][2] = 4.0;
                 p.lut = Some(gradient_rows(g));
