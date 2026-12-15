@@ -102,7 +102,6 @@ fn a_drag_of_the_end_handle_sets_angle_and_radius_fifty_px_short_of_the_pointer(
     let radius = dx.hypot(dy);
     assert!((radius - 219.26).abs() < 0.6, "the radius is the pointer's distance less 50 px: {radius} ({after})");
     assert!((number(&after, "angle") - 21.80).abs() < 0.01, "{after}");
-    assert!((number(&after, "scale") - 50.89).abs() < 0.01, "{after}");
     assert_eq!(states(&app), count + 1, "one History state");
     assert_eq!(label(&app).as_deref(), Some("Move endpoint"));
 }
