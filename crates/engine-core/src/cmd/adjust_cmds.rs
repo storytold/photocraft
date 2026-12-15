@@ -533,6 +533,10 @@ pub(crate) fn color_balance_enabled_with(s: &Session, p: &Value) -> Option<std::
 /// Refuse before any edit/history publication; emptiness concerns the whole layer, not just
 /// the current selection, whose empty-region behavior was not measured.
 pub(crate) fn color_balance_refusal(s: &Session, p: &Value) -> Result<()> {
+    color_balance_refusal_on_landing(s, p, None)
+}
+
+pub(crate) fn color_balance_refusal_on_landing(s: &Session, p: &Value, landed: Option<&Surface>) -> Result<()> {
     if let Some(Err(why)) = color_balance_enabled_with(s, p) {
         return Err(EngineError::Disabled(COLOR_BALANCE_ID.into(), why));
     }
@@ -543,7 +547,7 @@ pub(crate) fn color_balance_refusal(s: &Session, p: &Value) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if let LayerContent::Raster(surface) = &layer.content
-        && !has_visible_pixels(surface, d.doc.bounds())?
+        && !has_visible_pixels(landed.unwrap_or(surface), d.doc.bounds())?
     {
         return Err(EngineError::Other(COLOR_BALANCE_EMPTY.into()));
     }

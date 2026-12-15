@@ -337,3 +337,48 @@ fn color_balance_on_the_floating_layer_still_adjusts_the_landed_pixels() {
     assert_eq!(landed[3], origin[3]);
     assert_ne!(landed, origin, "the adjustment reached the moved selection");
 }
+
+#[test]
+fn color_balance_refuses_empty_floating_pixels_without_settling_explicit_or_implicit_owner() {
+    for explicit in [false, true] {
+        let mut s = session();
+        s.execute("layer.new.layer", json!({"name": "Empty owner"})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+        let offset = (8, 2);
+        s.execute("select.float", json!({"dx": offset.0, "dy": offset.1})).unwrap();
+        let before = s.active().unwrap();
+        let doc = before.doc.clone();
+        let revision = before.revision;
+        let history = before.history.past_len();
+        let parts = crate::float_cmds::floating(before).unwrap().parts.clone();
+        let mut p = params();
+        if explicit {
+            p["layer"] = json!(id.0);
+        }
+        assert_eq!(s.execute(CB, p).unwrap_err().to_string(), COLOR_BALANCE_EMPTY);
+        let after = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&doc, &after.doc), "unchanged pixels and selection");
+        assert_eq!(after.history.past_len(), history);
+        assert_eq!(after.revision, revision);
+        assert_eq!(after.active_layer, Some(id));
+        let floating = crate::float_cmds::floating(after).unwrap();
+        assert_eq!((floating.layer, floating.offset), (id, offset));
+        assert!(std::sync::Arc::ptr_eq(&parts, &floating.parts));
+    }
+}
+
+#[test]
+fn an_empty_piece_on_a_populated_owner_can_settle_and_undo() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 10, "y": 8, "width": 3, "height": 3})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let history = steps(&s);
+    s.execute("select.float", json!({"dx": 2, "dy": -2})).unwrap();
+    s.execute(CB, params()).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_none());
+    assert_eq!(steps(&s), history + 2);
+    assert!(s.undo());
+    assert!(s.undo());
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+}

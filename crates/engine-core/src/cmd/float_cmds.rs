@@ -115,7 +115,18 @@ impl CutParts {
         Ok(d)
     }
 
-    /// Put the piece, moved by (dx, dy), over the cut-out layer (or mask) of `doc`.
+    /// The exact raster used when dropping a pixel piece, sharing the unaffected tiles.
+    fn raster_landing(&self, dx: i32, dy: i32) -> std::borrow::Cow<'_, Surface> {
+        if self.piece_bounds.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.rest);
+        }
+        let mut out = self.rest.clone();
+        let piece = self.piece.translated(dx, dy, self.piece_bounds);
+        crate::transform_cmds::composite_over(&mut out, &piece);
+        std::borrow::Cow::Owned(out)
+    }
+
+    /// Put the moved piece over the cut-out layer or mask.
     fn place(&self, doc: &mut Document, dx: i32, dy: i32) -> Result<()> {
         let l = doc.layer_mut(self.layer).ok_or(EngineError::NoLayer(self.layer))?;
         let surf = if self.mask {
@@ -123,18 +134,16 @@ impl CutParts {
         } else {
             l.surface_mut().ok_or_else(|| EngineError::Other("the layer has no pixels to move".into()))?
         };
-        if self.piece_bounds.is_empty() {
-            *surf = self.rest.clone();
-            return Ok(());
-        }
-        let mut out = self.rest.clone();
-        let piece = self.piece.translated(dx, dy, self.piece_bounds);
         if self.mask {
-            crate::pixel_fill::composite_over(&mut out, &piece, self.piece_bounds.translate(dx, dy), None)?;
+            let mut out = self.rest.clone();
+            if !self.piece_bounds.is_empty() {
+                let piece = self.piece.translated(dx, dy, self.piece_bounds);
+                crate::pixel_fill::composite_over(&mut out, &piece, self.piece_bounds.translate(dx, dy), None)?;
+            }
+            *surf = out;
         } else {
-            crate::transform_cmds::composite_over(&mut out, &piece);
+            *surf = self.raster_landing(dx, dy).into_owned();
         }
-        *surf = out;
         Ok(())
     }
 }
@@ -508,16 +517,18 @@ pub(crate) fn before_command(s: &mut Session, id: &str) -> Result<Option<Value>>
 pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, params: &Value) -> Result<Option<Value>> {
     if drops_for(s, id) {
         let run_params = s.admit(id, spec, params)?;
-        // A drop only changes the floating piece's layer and the selection. Check an explicitly
-        // named different pixel layer before the drop can add History. The normal command still
-        // checks its destination after the drop, especially if the float lands on that layer.
+        // Check Color Balance's whole target before a refused command can settle
+        // the piece. Only a moved pixel piece on that target changes its raster.
         if id == crate::adjust_cmds::COLOR_BALANCE_ID
             && crate::channel_cmds::target_of(&run_params) == crate::channel_cmds::Target::Pixels
-            && run_params.get("layer").is_some_and(|layer| !layer.is_null())
             && let Ok(layer) = crate::commands::layer_param(s, &run_params)
-            && s.active().and_then(floating).is_some_and(|piece| piece.layer != layer)
         {
-            crate::adjust_cmds::color_balance_refusal(s, &run_params)?;
+            let landed = s
+                .active()
+                .and_then(floating)
+                .filter(|piece| piece.layer == layer && !piece.parts.is_mask() && piece.offset != (0, 0))
+                .map(|piece| piece.parts.raster_landing(piece.offset.0, piece.offset.1));
+            crate::adjust_cmds::color_balance_refusal_on_landing(s, &run_params, landed.as_deref())?;
         }
     }
     before_command(s, id)
