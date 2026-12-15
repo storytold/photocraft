@@ -275,27 +275,36 @@ pub(crate) fn restore_colors_after_merge(app: &mut PhotocraftApp, previous: &Val
                     continue;
                 }
                 let Some((rgb, inks)) = association else { continue };
-                let aliased_role_changed = SWATCH_KEYS.into_iter().zip(roles).enumerate().any(|(other_pair, (other_keys, other_roles))| {
-                    other_keys.into_iter().zip(other_roles).enumerate().any(|(other_role, (other_key, other_association))| {
-                        (other_pair != pair_index || other_role != role_index)
-                            && other_association.is_some_and(|(other_rgb, other_inks)| other_rgb == rgb && crate::color_picker_ui::same_inks(other_inks, inks))
-                            && !stored_role_unchanged(previous, merged, other_key, other_pair, other_role)
-                    })
-                });
-                if aliased_role_changed {
-                    continue;
-                }
                 if let Some((_, _, converter)) = app.tool_ink_converters.iter().rev().find(|(r, i, _)| *r == rgb && crate::color_picker_ui::same_inks(*i, inks))
                 {
-                    pending.push((rgb, inks, converter.clone()));
+                    pending.push((pair_index, role_index, rgb, inks, converter.clone()));
                 }
             }
         }
     }
     restore_colors(app);
-    for (rgb, inks, converter) in pending {
-        crate::color_picker_ui::remember_converter(app, rgb, inks, converter);
+    // Resolve alias conflicts against the roles that actually won the merge. This includes
+    // legacy roles reconstructed by restore_colors and avoids letting a local alias overwrite
+    // an incoming role's profile.
+    let merged_roles = cmyk_roles(app);
+    let merged = &app.session.prefs().tool_colors.0;
+    for (pair_index, role_index, rgb, inks, converter) in pending {
+        let aliased_role_changed = SWATCH_KEYS.into_iter().zip(merged_roles).enumerate().any(|(other_pair, (other_keys, other_roles))| {
+            other_keys.into_iter().zip(other_roles).enumerate().any(|(other_role, (other_key, other_association))| {
+                (other_pair != pair_index || other_role != role_index)
+                    && other_association.is_some_and(|(other_rgb, other_inks)| other_rgb == rgb && crate::color_picker_ui::same_inks(other_inks, inks))
+                    && !stored_role_unchanged(previous, merged, other_key, other_pair, other_role)
+            })
+        });
+        if !aliased_role_changed {
+            crate::color_picker_ui::remember_converter(app, rgb, inks, converter);
+        }
     }
+    // restore_colors resets the runtime dirty bit, while remember_converter only raises it when
+    // the cache changes. A cached converter can still be absent from persisted preferences.
+    let desired = cmyk_profile_snapshot(app, cmyk_roles(app));
+    let persisted = app.session.prefs().tool_colors.0.get("cmykProfiles").and_then(Value::as_object);
+    app.prefs_rt.tool_cmyk_profiles_dirty = desired.iter().any(|(key, profile)| persisted.and_then(|profiles| profiles.get(key)) != Some(profile));
 }
 pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     // The stored pairs are the ones outside Quick Mask.
