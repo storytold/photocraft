@@ -1725,6 +1725,10 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         if !include_icc || doc.mode != ColorMode::Rgb {
             return None;
         }
+        // ICC.1:2022 §7.2.2: the declared profile size includes the header, tag
+        // table and profile-owned padding. Do not validate or embed container bytes beyond it.
+        let size = usize::try_from(u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?)).ok()?;
+        let bytes = bytes.get(..size).filter(|profile| profile.len() >= 132)?;
         // ICC.1 §7.2.7: page profiles declare XYZ or Lab in the original header.
         // The CMS parse normalizes an unrecognized signature to XYZ.
         if !matches!(bytes.get(20..24), Some(b"XYZ " | b"Lab ")) {

@@ -277,7 +277,9 @@ fn pdf_header_and_reply_follow_the_actually_embedded_icc_version() {
         if let Some(expected) = expected {
             let found = default_rgb_profiles(&pdf);
             assert_eq!(found.len(), 2, "{tag}");
-            assert!(found.iter().all(|(_, bytes)| bytes == expected.as_ref()), "{tag}");
+            let declared = u32::from_be_bytes(expected[..4].try_into().unwrap()) as usize;
+            assert_eq!(declared, expected.len(), "the generated fixture is a complete ICC profile");
+            assert!(found.iter().all(|(_, bytes)| bytes.len() == declared && bytes == expected.as_ref()), "{tag}");
         } else {
             assert!(pages(&pdf).iter().all(|page| !page.contains("/ColorSpace")), "{tag}");
         }
