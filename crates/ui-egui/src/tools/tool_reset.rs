@@ -17,7 +17,7 @@
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
-//! others), keeping the colours. Tools without options (Rotate View, Ruler, Note, …) have
+//! others), keeping the colours. Tools without options (Ruler, Note, …) have
 //! nothing to reset.
 
 use craft::behavior::IconId;
@@ -346,6 +346,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         }
         Tool::Zoom => reset!(zoom_scrubby, zoom_in, zoom_all_windows),
         Tool::Hand => reset!(hand_scroll_all),
+        Tool::RotateView => reset!(rotate_all_windows),
         Tool::SpotHealing => reset!(spot_type),
         Tool::Healing => reset!(healing_aligned, clone_sample, healing_replace),
         Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
@@ -456,7 +457,6 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         | Tool::Ruler
         | Tool::Note
         | Tool::Count
-        | Tool::RotateView
         | Tool::HistoryBrush
         | Tool::DirectSelection
         | Tool::SliceSelect
