@@ -104,7 +104,8 @@ fn the_picker_opens_on_every_layer_kind_in_both_modes() {
 
 #[test]
 fn the_picker_opens_inside_and_outside_a_selection() {
-    for (case, rect) in [("inside", json!({"x": 150, "y": 100, "width": 100, "height": 100})), ("outside", json!({"x": 0, "y": 0, "width": 50, "height": 50}))] {
+    for (case, rect) in [("inside", json!({"x": 150, "y": 100, "width": 100, "height": 100})), ("outside", json!({"x": 0, "y": 0, "width": 50, "height": 50}))]
+    {
         let mut h = gradient_harness(false, |app| {
             app.run("select.rect", rect).unwrap();
         });
