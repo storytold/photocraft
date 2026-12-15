@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::Session;
 
 fn session() -> (Session, LayerId) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
     let id = LayerId(s.execute("type.create", json!({"x": 40, "y": 100, "text": "Hello", "size": 20})).unwrap()["layer"].as_u64().unwrap());
     (s, id)
