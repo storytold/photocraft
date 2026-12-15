@@ -554,6 +554,8 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
 
     let second_output = dir.path().join("same-output");
     let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("folder"));
+    frame(&mut app, &ctx);
     assert_eq!(fields(&app, id)["format"], "pdf", "the untouched inferred default remains recognizable");
     set(&mut app, &ctx, id, "format", json!("same"));
     set(&mut app, &ctx, id, "action", json!("Rotate"));
