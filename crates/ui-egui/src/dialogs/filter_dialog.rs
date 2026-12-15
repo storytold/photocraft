@@ -1902,6 +1902,9 @@ pub(super) fn finish(
         crate::tool_memory::select(app, crate::state::Tool::Artboard);
     }
     if outcome.is_ok() {
+        if cmd == "file.automate.batch" {
+            crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
+        }
         if cmd == "edit.defineBrushPreset" && token.is_none() && app.ui.tool == crate::state::Tool::Eraser && app.ui.tool_options.eraser_mode == "block" {
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");

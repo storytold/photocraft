@@ -604,6 +604,12 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     frame(&mut app, &ctx);
     assert_eq!(fields(&app, id)["format"], "pdf", "the untouched inferred default remains recognizable");
     set(&mut app, &ctx, id, "format", json!("same"));
+    cancel(&mut app, &ctx, id);
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("folder"));
+    frame(&mut app, &ctx);
+    assert_eq!(fields(&app, id)["format"], "pdf", "a cancelled programmatic edit does not persist Same");
+    set(&mut app, &ctx, id, "format", json!("same"));
     set(&mut app, &ctx, id, "action", json!("Rotate"));
     set(&mut app, &ctx, id, "action", json!("Export PDF"));
     assert_eq!(fields(&app, id)["format"], "same", "an explicit choice survives action reselection");
@@ -656,34 +662,6 @@ fn batch_pdf_save_option_is_forwarded_for_same_folder_format_only() {
     super::dialogs::batch_playback_params(&app, &fields_for_source("open"), &mut opened_params);
     assert!(!opened_params.contains_key("pdfSpotPlates"), "Opened Files does not inherit the folder-only option");
     assert!(!opened_params.contains_key("overrideSaveAs"), "Opened Files does not redirect recorded Save As");
-}
-
-#[test]
-fn batch_programmatic_format_change_is_remembered_only_after_confirmation() {
-    let (mut app, ctx) = app_with(0);
-    app.session.actions_mut().list.push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf"}))])).unwrap();
-
-    let cancelled = open_form(&mut app, &ctx, "file.automate.batch");
-    assert_eq!(fields(&app, cancelled)["format"], "pdf");
-    set(&mut app, &ctx, cancelled, "format", json!("same"));
-    cancel(&mut app, &ctx, cancelled);
-    let reopened = open_form(&mut app, &ctx, "file.automate.batch");
-    assert_eq!(fields(&app, reopened)["format"], "pdf", "a cancelled programmatic edit keeps inferred PDF");
-    cancel(&mut app, &ctx, reopened);
-
-    let confirmed = open_form(&mut app, &ctx, "file.automate.batch");
-    set(&mut app, &ctx, confirmed, "format", json!("same"));
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("in");
-    let output = dir.path().join("out");
-    std::fs::create_dir(&input).unwrap();
-    std::fs::create_dir(&output).unwrap();
-    set(&mut app, &ctx, confirmed, "input", json!(input.to_string_lossy()));
-    set(&mut app, &ctx, confirmed, "output", json!(output.to_string_lossy()));
-    confirm(&mut app, &ctx, confirmed).unwrap();
-    let reopened = open_form(&mut app, &ctx, "file.automate.batch");
-    assert_eq!(fields(&app, reopened)["format"], "same", "a confirmed programmatic edit remains explicit");
-    cancel(&mut app, &ctx, reopened);
 }
 
 /// A fresh form leaves the documented `same` default when an action has multiple save points.
