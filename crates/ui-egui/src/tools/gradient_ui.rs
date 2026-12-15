@@ -32,6 +32,8 @@ pub(crate) use bar::{bar, reset_greyed_mode};
 #[cfg(test)]
 mod canvas_add_stop_tests;
 #[cfg(test)]
+mod canvas_cursors_tests;
+#[cfg(test)]
 mod canvas_history_names_tests;
 #[cfg(test)]
 mod canvas_hit_zones_tests;
