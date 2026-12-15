@@ -908,7 +908,7 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
-        if key == "edit.definePattern" {
+        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
         if let Some(canvas) = canvas {
@@ -1073,7 +1073,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     let params = params(app, command, spec.params);
     let fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
-    let params = if command == "edit.defineBrushPreset" { brush_name_row(&fields, params) } else { params };
+    let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
     } else if command == rows::LENS_BLUR {
@@ -1088,6 +1088,8 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         Label::from(tl!("Scale Layer Effects"))
     } else if command == "edit.definePattern" {
         Label::from(tl!("Pattern Name"))
+    } else if command == super::define_brush_dialog::COMMAND {
+        Label::from(tl!("Brush Name"))
     } else {
         dialog_title(command, spec.label)
     };
@@ -1114,13 +1116,15 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
 
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
 /// at once (#14278), as Define Pattern's does.
-fn brush_name_row(fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
+fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
     use craft::ui::contract::{Props as _, ShowContainer as _};
+    let preview = super::define_brush_dialog::Preview::new(app);
     let initial = fields.text("name").unwrap_or_default().to_owned();
     let name = Param::custom("name", Label::Empty, move |ui, fields, cx| {
         let name = fields.text("name").unwrap_or_default().to_owned();
         craft::ui::layout_components::Row::new()
             .show(ui, |ui, _| {
+                preview.show(ui);
                 craft::ui::form::Field::new(tl!("Name:")).show(ui, |ui, _| {
                     let shown =
                         craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone())).width_chars(24).default_stop().select_on_focus().show(ui);

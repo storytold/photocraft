@@ -141,7 +141,6 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             SCRATCH_DISKS => scratch_disks_row(ui, draft),
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
-            "tools.tabletInput" => tablet_input_row(ui, draft),
             // The Notifications page's intro line (#17388): one caption, no control and no second
             // label, and the same translate-then-draw path as every other line in this file, so a
             // non-English interface shows its own words instead of the English literal.
@@ -966,25 +965,6 @@ fn pressure_curve_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if let Some(next) = events.value() {
         draft.set("tools.pressureCurve", next);
     }
-}
-
-/// The tablet input choice, with the WinTab note; Windows only.
-fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    if !cfg!(target_os = "windows") {
-        return;
-    }
-    let current: String = draft.get("tools.tabletInput").unwrap_or_default();
-    let tip = tl!("Whether Windows Ink or the tablet driver's WinTab supplies pen input. Takes effect after PhotoCraft restarts.");
-    if let Some(next) = choose_with_tip(ui, tl!("Tablet Input"), "tablet-input", current, &choices_of("tools.tabletInput"), Some(tip)) {
-        draft.set("tools.tabletInput", &next);
-    }
-    help(
-        ui,
-        tl!(
-            "WinTab reads pressure, tilt, rotation and the eraser end from the tablet driver. Turn off Windows Ink in your tablet's software utility (for example Wacom Center) before using it."
-        ),
-    );
-    help(ui, tl!("Applies at next launch."));
 }
 
 const CURSOR_PAINTING: &str = "cursors.painting";

@@ -1219,6 +1219,16 @@ pub fn specs() -> Vec<CommandSpec> {
             transfer_effects
         ),
         CommandSpec {
+            id: blend_into_scene::ID,
+            label: "AI Blend into Scene",
+            menu: &["Layer"],
+            shortcut: None,
+            params: "{} (blends the active layer into the layers below it through the shared AI layer's image.harmonize capability; fails, leaving the document unchanged, while no AI service is set up for it)",
+            enabled: blend_into_scene::enabled,
+            run: blend_into_scene::run,
+            journal: true,
+        },
+        CommandSpec {
             id: "layer.layerContentOptions",
             label: "Layer Content Options…",
             menu: &["Layer"],
@@ -1246,6 +1256,8 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+pub mod blend_into_scene;
 
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]
