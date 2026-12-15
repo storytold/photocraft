@@ -483,6 +483,7 @@ pub(crate) fn feed_dropped(app: &mut PhotocraftApp, ctx: &egui::Context, files: 
     let mut merged = app.framework.dialogs.get_by_id::<HostedParamDialog>(open.id).map(|dialog| entries(dialog.fields())).unwrap_or_default();
     let mut folders = 0usize;
     let mut unreadable_names = 0usize;
+    let mut accepted: Vec<String> = Vec::new();
     for file in files {
         let Some(path) = file.path.as_deref().filter(|path| path.is_absolute()) else { continue };
         if crate::file_open::folder_error(path).is_some() {
@@ -495,8 +496,12 @@ pub(crate) fn feed_dropped(app: &mut PhotocraftApp, ctx: &egui::Context, files: 
             unreadable_names += 1;
             continue;
         };
-        append(&mut merged, [Source::Path(path)]);
+        accepted.push(path);
     }
+    // Files dropped together join in name order, as a drop of pages opens in name order
+    // (#12806): the OS's own order is not the arrangement the user meant.
+    accepted.sort_by(|a, b| crate::file_open::natural_cmp(&file_name(std::path::Path::new(a)), &file_name(std::path::Path::new(b))));
+    append(&mut merged, accepted.into_iter().map(Source::Path));
     if folders > 0 || unreadable_names > 0 {
         app.ui.status = match (folders, unreadable_names) {
             (0, _) => tl!("Files skipped: their names are not valid Unicode").to_string(),
