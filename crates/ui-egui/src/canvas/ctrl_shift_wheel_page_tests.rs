@@ -86,9 +86,22 @@ fn enabling_wheel_zoom_keeps_ctrl_zoom_and_ctrl_shift_ladder_steps() {
 }
 
 #[test]
-fn mac_horizontal_and_trackpad_ctrl_wheels_keep_zooming() {
+fn mac_cmd_shift_wheel_does_not_page() {
+    // The Mac was not measured: it keeps today's Cmd+Shift wheel, whatever that does, but never the page.
+    let mut h = harness(Os::Mac, 1.0, false);
+    let before = active_view(h.state()).expect("shown canvas");
+    h.hover_at(before.rect.center());
+    h.run_steps(1);
+    wheel(&mut h, vec2(0.0, 1.0), MouseWheelUnit::Line, MouseWheelSource::Unknown, ctrl(Os::Mac, true));
+    let after = active_view(h.state()).expect("shown canvas");
+    let moved = ((after.center.x - before.center.x) * before.zoom).abs();
+    assert!(moved < f64::from(before.rect.width() - 16.0) / 2.0, "the Mac pages sideways: {moved}");
+    assert_eq!(h.state().session.active().expect("active document").history.past_len(), 0);
+}
+
+#[test]
+fn horizontal_and_trackpad_ctrl_wheels_keep_zooming() {
     for (os, delta, unit, source) in [
-        (Os::Mac, vec2(0.0, 1.0), MouseWheelUnit::Line, MouseWheelSource::Unknown),
         (Os::Windows, vec2(1.0, 0.0), MouseWheelUnit::Line, MouseWheelSource::Wheel),
         (Os::Linux, vec2(1.0, 0.0), MouseWheelUnit::Line, MouseWheelSource::Unknown),
         (Os::Windows, vec2(0.0, 1.0), MouseWheelUnit::Line, MouseWheelSource::Trackpad),
