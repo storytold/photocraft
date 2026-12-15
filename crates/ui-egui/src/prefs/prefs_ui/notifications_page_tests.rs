@@ -22,24 +22,24 @@ use crate::app::framework::BuildApp as _;
 
 // --- helpers (the idiom of `prefs_ui::tests`) ----------------------------------------------------
 
-const DIR: &str = "/memory/photocraft-notifications";
+pub(super) const DIR: &str = "/memory/photocraft-notifications";
 
-fn services_on(files: &Arc<MemoryFiles>) -> crate::Services {
+pub(super) fn services_on(files: &Arc<MemoryFiles>) -> crate::Services {
     let options = OpenOptions::new(Location::Dir(DIR.into())).debounce(Duration::ZERO).files(files.clone());
     crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() }
 }
 
-fn config_path() -> std::path::PathBuf {
+pub(super) fn config_path() -> std::path::PathBuf {
     std::path::Path::new(DIR).join("config.toml")
 }
 
 /// An app whose preferences live in `files`.
-fn app_on(files: &Arc<MemoryFiles>) -> Box<PhotocraftApp> {
+pub(super) fn app_on(files: &Arc<MemoryFiles>) -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), services_on(files))
 }
 
 /// An app that starts on a settings file holding `saved`, at the current schema version.
-fn app_with_json(saved: &Value) -> (Box<PhotocraftApp>, Arc<MemoryFiles>) {
+pub(super) fn app_with_json(saved: &Value) -> (Box<PhotocraftApp>, Arc<MemoryFiles>) {
     let files = Arc::new(MemoryFiles::new());
     let mut seeded = saved.clone();
     if let Some(map) = seeded.as_object_mut() {
@@ -50,7 +50,7 @@ fn app_with_json(saved: &Value) -> (Box<PhotocraftApp>, Arc<MemoryFiles>) {
 }
 
 /// Opens Preferences on `section` and runs the app in a kittest harness.
-fn prefs_harness(files: &Arc<MemoryFiles>, section: &'static str) -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn prefs_harness(files: &Arc<MemoryFiles>, section: &'static str) -> Harness<'static, Box<PhotocraftApp>> {
     let files = files.clone();
     let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -63,20 +63,20 @@ fn prefs_harness(files: &Arc<MemoryFiles>, section: &'static str) -> Harness<'st
 }
 
 /// The page the open window shows, as `ui.inspect` reads it.
-fn shown_page(app: &PhotocraftApp) -> String {
+pub(super) fn shown_page(app: &PhotocraftApp) -> String {
     use craft::ui::dialog::StackDialog as _;
     let dialog = app.framework.dialogs.get::<PrefsDialog>().expect("Preferences is open");
     dialog.json_fields().and_then(|fields| fields["page"].as_str().map(str::to_string)).unwrap_or_default()
 }
 
 /// A value of the open window's draft, as its rows read it.
-fn draft(app: &PhotocraftApp, key: &str) -> Option<Value> {
+pub(super) fn draft(app: &PhotocraftApp, key: &str) -> Option<Value> {
     let dialog = app.framework.dialogs.get::<PrefsDialog>().expect("Preferences is open");
     dialog.doc.as_ref().expect("the window's document").draft().get::<Value>(key)
 }
 
 /// Runs `read` on the pages the open window lists, in its order.
-fn read_pages<T>(app: &PhotocraftApp, read: impl FnOnce(&[craft::ui::patterns::preferences::PageSpec<'_>]) -> Vec<T>) -> Vec<T> {
+pub(super) fn read_pages<T>(app: &PhotocraftApp, read: impl FnOnce(&[craft::ui::patterns::preferences::PageSpec<'_>]) -> Vec<T>) -> Vec<T> {
     let dialog = app.framework.dialogs.get::<PrefsDialog>().expect("Preferences is open");
     let doc = dialog.doc.as_ref().expect("the window's document");
     read(&doc.pages())
@@ -88,7 +88,7 @@ fn page_ids(app: &PhotocraftApp) -> Vec<String> {
 }
 
 /// The visible rows of one page: label, and its help line when it has one.
-fn visible_rows(app: &PhotocraftApp, page: &str) -> Vec<(String, Option<String>)> {
+pub(super) fn visible_rows(app: &PhotocraftApp, page: &str) -> Vec<(String, Option<String>)> {
     read_pages(app, |pages| {
         pages
             .iter()
@@ -103,7 +103,7 @@ fn visible_rows(app: &PhotocraftApp, page: &str) -> Vec<(String, Option<String>)
 
 /// The texts a viewer actually SEES in the last frame: painted with a non-empty galley and lying
 /// fully inside their clip rect. A shape that is painted but clipped away is not on screen.
-fn visible_texts(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, egui::Rect)> {
+pub(super) fn visible_texts(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, egui::Rect)> {
     fn collect(clip: egui::Rect, shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match shape {
             egui::Shape::Text(text) => {
@@ -277,8 +277,9 @@ fn the_intro_line_follows_the_interface_language() {
     assert_eq!(painted.iter().filter(|text| text.as_str() == OTHER).count(), 1, "the intro line paints once in the page's language: {painted:?}");
 }
 
-/// The System alerts row carries no control: the page holds exactly one check box, Tooltips, and
-/// neither info line renders as an entry box (the window's own search field aside).
+/// The System alerts row carries no control: the page's check boxes are Tooltips, Enable quiet mode and
+/// Rich Tooltips (#17389, #17390), and neither info line renders as an entry box (the window's own
+/// search field aside).
 #[test]
 fn the_system_alerts_row_has_no_control() {
     let (app, files) = app_with_json(&json!({}));
@@ -286,7 +287,7 @@ fn the_system_alerts_row_has_no_control() {
     let mut h = prefs_harness(&files, "notifications");
     h.run_steps(1);
     let boxes: Vec<String> = h.query_all_by_role(Role::CheckBox).map(|node| node.accesskit_node().label().unwrap_or_default().to_string()).collect();
-    assert_eq!(boxes, ["Tooltips"], "the page holds one check box");
+    assert_eq!(boxes, ["Tooltips", "Enable quiet mode", "Rich Tooltips"], "the info lines carry no check box");
     let fields: Vec<String> = h
         .query_all_by_role(Role::TextInput)
         .filter(|n| !n.accesskit_node().is_hidden())
@@ -323,20 +324,20 @@ fn the_system_alerts_row_shows_the_info_glyph() {
     assert!(!focused.iter().any(|label| label.starts_with("Image:")), "the glyph is never a tab stop: {focused:?}");
 }
 
-/// Quiet mode and its three children come with their own items: the page has no row for them, and no
-/// placeholder.
+/// Enable quiet mode and Rich Tooltips follow Tooltips (#17389, #17390). What's new and Feature
+/// Onboarding switch nothing the app shows yet, so the page has no row for them.
 #[test]
-fn the_page_holds_no_quiet_mode_rows() {
+fn the_page_lists_quiet_mode_and_rich_tooltips_after_tooltips() {
     let (mut app, _) = app_with_json(&json!({}));
     open_preferences(&mut app, "notifications");
     let rows = visible_rows(&app, "notifications");
     let labels: Vec<&str> = rows.iter().map(|(label, _)| label.as_str()).collect();
-    assert_eq!(labels, ["Set your notification preferences.", "System alerts (always active)", "Tooltips"], "{labels:?}");
+    assert_eq!(labels, ["Set your notification preferences.", "System alerts (always active)", "Tooltips", "Enable quiet mode", "Rich Tooltips"], "{labels:?}");
     for (label, help) in &rows {
-        for word in ["quiet", "what", "onboarding", "rich"] {
+        for word in ["what", "onboarding"] {
             assert!(
                 !label.to_lowercase().contains(word) && !help.as_deref().is_some_and(|text| text.to_lowercase().contains(word)),
-                "{label} names a later item"
+                "{label} names a setting nothing reads"
             );
         }
     }
@@ -416,7 +417,7 @@ fn ok_writes_the_one_setting_and_the_readers_follow() {
     let (app, files) = app_with_json(&json!({}));
     drop(app);
     let mut h = prefs_harness(&files, "notifications");
-    h.get_by_label("Tooltips").click();
+    h.get_by_role_and_label(Role::CheckBox, "Tooltips").click();
     h.run_steps(2);
     assert_eq!(draft(h.state(), "notifications.showTooltips"), Some(json!(false)), "the row changed in the draft");
     h.get_by_label("OK").click();
@@ -433,7 +434,7 @@ fn cancel_discards_the_tooltips_change() {
     let (app, files) = app_with_json(&json!({}));
     drop(app);
     let mut h = prefs_harness(&files, "notifications");
-    h.get_by_label("Tooltips").click();
+    h.get_by_role_and_label(Role::CheckBox, "Tooltips").click();
     h.run_steps(2);
     h.get_by_label("Cancel").click();
     h.run_steps(4);
@@ -595,7 +596,7 @@ fn searching_for_tooltips_lists_the_row_on_the_notifications_page() {
         }
         out
     });
-    assert_eq!(found, ["pages:1", "notifications", "row:Tooltips", "shown:true"], "{found:?}");
+    assert_eq!(found, ["pages:1", "notifications", "row:Tooltips", "row:Rich Tooltips", "shown:true"], "{found:?}");
 }
 
 /// Searching for the page's own word lists the page with all its rows, as the fourth page.
