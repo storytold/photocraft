@@ -1,6 +1,6 @@
-//! #24132: one layer row whose PackBits run overflows the row no longer empties the layer: the
-//! channel is decoded again by the recovery decoder, that row clipped, and the import says so.
-//! A run cut short still empties the layer, as before.
+//! #24132: one layer row whose PackBits run overflows the row no longer empties the layer: its
+//! rows are decoded again by the recovery decoder, that row clipped, and the import says so.
+//! A row cut short still empties the layer, as before.
 
 use craft_psd::compression::packbits;
 use craft_psd::{ChannelData, Compression, PsdFile};
@@ -85,6 +85,16 @@ fn a_run_cut_short_still_empties_the_layer() {
 }
 
 #[test]
+fn a_row_whose_packets_end_short_still_empties_the_layer() {
+    let value = 200u8;
+    // Row 2: one complete literal of 1 byte in a row of 8.
+    let bytes = psd_with_red_rows(|r| if r == 2 { vec![0, value] } else { packbits::encode_vec(&[value; W]) });
+    let imp = import("x.psd", &bytes).expect("import");
+    assert!(red_rows(&imp.document).is_empty(), "a short row is not padded into a layer");
+    assert!(imp.warnings.iter().any(|w| w.contains("\"art\"") && w.contains("could not be decoded")), "{:?}", imp.warnings);
+}
+
+#[test]
 fn a_row_with_no_data_still_empties_the_layer() {
     let value = 200u8;
     // Row 2 has a byte count of zero: its data is missing, not overflowing.
@@ -105,7 +115,7 @@ fn a_row_of_only_no_op_packets_still_empties_the_layer() {
 }
 
 /// eliets2 on #24170: a layer that starts below the top of the document, off a tile boundary,
-/// keeps its rows: the recovered plane is read by the layer's own rows.
+/// keeps its rows: the recovered rows are counted from the layer's first row.
 #[test]
 fn a_layer_below_the_top_keeps_its_rows_when_one_is_clipped() {
     let value = 200u8;
