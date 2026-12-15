@@ -307,3 +307,30 @@ fn the_guide_options_reach_nothing_on_a_cylinder_warp_canvas() {
         assert!((after[i] - before[i]).abs() < 1e-6, "its shape stayed: {before:?} -> {after:?}");
     }
 }
+
+/// How many shapes one pass of [`show_warp`] over `app`'s open Warp paints.
+fn shapes_painted(app: &PhotocraftApp) -> usize {
+    let (Some(t), Some(pv)) = (app.ui.transform.as_ref(), app.transform_preview.as_ref()) else { panic!("Warp is open") };
+    let w = t.session.warp().expect("the Warp phase");
+    let mut out = Shown::default();
+    let output = egui::Context::default().run_ui(Default::default(), |ui| {
+        let rect = ui.max_rect();
+        show_warp(app, t, pv, w, ui, rect, &mut out);
+    });
+    output.shapes.len()
+}
+
+/// The canvas hands the grid the stored guide options: with Never Show Guides the thin lines are
+/// not painted, so the same grid at the same density paints fewer shapes than with Always.
+#[test]
+fn the_canvas_grid_is_drawn_with_the_stored_guide_options() {
+    let mut app = app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560));
+    let ctx = app.ctx().clone();
+    begin_warp(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    app.ui.tool_options.warp_guides = WarpGuideOptions { density: 10.0, show: WarpGuideShow::Always, ..WarpGuideOptions::default() };
+    let always = shapes_painted(&app);
+    app.ui.tool_options.warp_guides.show = WarpGuideShow::Never;
+    let never = shapes_painted(&app);
+    assert!(never < always, "Never Show Guides paints fewer shapes than Always: {never} vs {always}");
+}
