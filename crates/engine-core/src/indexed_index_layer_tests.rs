@@ -63,7 +63,7 @@ fn transparent_index_session() -> crate::Session {
     s.edit("setup", |doc, active| {
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
         let fmt = surf.format();
-        surf.write_region(photocraft_geom::Rect::new(1, 1, 3, 3), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        surf.fill_rect(photocraft_geom::Rect::new(1, 1, 3, 3), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
         Ok(())
     })
     .unwrap();
