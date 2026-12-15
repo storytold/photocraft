@@ -595,7 +595,7 @@ fn pen_command_click_on_the_last_anchor_selects_it_for_a_following_shift_gesture
 fn pen_endpoint_press_belongs_to_the_frontmost_surface() {
     use egui::{Event, PointerButton, vec2};
     use egui_kittest::Harness;
-    for covered in [true, false] {
+    for (covered, quick) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut app = app(Tool::Pen);
         app.ui.tool_options.vector_mode = VectorMode::Path;
         drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
@@ -621,8 +621,13 @@ fn pen_endpoint_press_belongs_to_the_frontmost_surface() {
         h.event(Event::PointerMoved(pos));
         h.run_steps(2);
         assert!(h.state().ui.direct_selection.anchors.is_empty());
-        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::COMMAND });
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND };
+        h.input_mut().events.push(button(true));
+        if quick {
+            h.input_mut().events.push(button(false));
+        }
         h.run_steps(1);
-        assert_eq!(h.state().ui.direct_selection.anchors.is_empty(), covered);
+        let expected = if covered { vec![] } else { vec![[0, 1]] };
+        assert_eq!(h.state().ui.direct_selection.anchors, expected, "covered={covered}, quick={quick}");
     }
 }

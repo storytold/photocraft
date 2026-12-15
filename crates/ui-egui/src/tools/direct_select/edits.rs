@@ -45,7 +45,9 @@ pub(crate) fn select_pressed_pen_endpoint(
 ) {
     use craft::draw::ui::pen::HandlesShown;
     // The viewport also reports presses taken by floating panels above this anchor.
-    if !craft::ui::contract::pressed(&shown.output.edit.response) {
+    // A quick click can also finish in the pass that delivered the press.
+    let response = &shown.output.edit.response;
+    if !craft::ui::contract::pressed(response) && !craft::ui::contract::clicked(response) {
         return;
     }
     let Some(implicit) = shown.implicit.as_ref().filter(|_| shown.output.select.is_none()) else { return };
