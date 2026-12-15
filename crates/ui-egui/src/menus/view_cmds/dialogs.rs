@@ -493,7 +493,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             // Include ICC Profile and the chosen type's options, each type with its own settings (#13949). Their Quality
             // rows are plain rows, so the dialog remembers them with the others (#13954).
             rows.extend(layer_comps_export_options::rows());
-            // The reference application's help line under the rows; it doesn't change with the file type (#13951).
+            // The reference application's help line under the rows; it doesn't change with the file type (#13951). The
+            // section end keeps it out of the last type's options, which hide with that type.
+            rows.push(Param::section_end("helpEnd"));
             rows.push(
                 Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer comp as a file.")))
                     .full_width(),

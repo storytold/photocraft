@@ -266,3 +266,35 @@ fn the_options_reach_the_written_file() {
     crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
     assert!(!written(t.path()).windows(4).any(|w| w == b"iCCP"));
 }
+
+/// Types `text` into the shown Quality row's number field and commits it with Tab; a range alert a value past an end
+/// opens is closed.
+fn type_quality(h: &mut H, text: &str) {
+    h.get_by_role_and_label(Role::SpinButton, "Quality").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::SpinButton, "Quality").type_text(text);
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let alerts: Vec<DialogId> = h.state().framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert")).map(|d| d.id).collect();
+    for alert in alerts {
+        crate::dialogs::cancel(h.state_mut(), &ctx, alert).unwrap();
+        h.run_steps(4);
+    }
+}
+
+/// CodeRabbit on #22334: typed into the field, as a person does, 99 lands on 12 and a non-number keeps the value.
+#[test]
+fn a_typed_quality_past_the_top_is_12_and_a_non_number_keeps_the_value() {
+    let mut h = harness();
+    let (_t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "jpg");
+    type_quality(&mut h, "5");
+    assert_eq!(sent(&h, dialog)["quality"], json!(5.0));
+    type_quality(&mut h, "abc");
+    assert_eq!(sent(&h, dialog)["quality"], json!(5.0), "a non-number keeps the value");
+    type_quality(&mut h, "99");
+    assert_eq!(sent(&h, dialog)["quality"], json!(12.0), "past the top lands on 12");
+}
