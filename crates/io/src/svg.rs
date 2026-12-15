@@ -87,6 +87,17 @@ pub const MAX_INFLATED_BYTES: u64 = 128 << 20;
 pub(crate) const PSD_VECTOR_SVGZ: [u8; 4] = *b"pcVz";
 pub(crate) const PSD_VECTOR_SVGZ_V1: [u8; 4] = 1_u32.to_be_bytes();
 
+/// Private PSD layer block for a Smart Object whose anti-aliasing is off
+/// (`SmartObject::anti_alias`); a Smart Object without it is anti-aliased.
+pub(crate) const PSD_SMART_ALIASED: [u8; 4] = *b"pcAa";
+pub(crate) const PSD_SMART_ALIASED_V1: [u8; 4] = 1_u32.to_be_bytes();
+
+/// Overrides every element's own rendering hints, in nested SVG images too, so no shape, text
+/// outline or scaled image is smoothed: a drawing that asks for `geometricPrecision` would
+/// otherwise keep its soft edges.
+const HARD_EDGES_CSS: &str =
+    "* { shape-rendering: crispEdges !important; text-rendering: optimizeSpeed !important; image-rendering: optimizeSpeed !important }";
+
 /// Does this look like an SVG document (plain XML; `.svgz` is recognised by its extension)?
 pub fn is_svg(bytes: &[u8]) -> bool {
     craft_svg::sniff::is_svg(bytes)
@@ -398,10 +409,17 @@ fn parse_checked_svg(
     text: &str,
     resolver: &craft_svg::tree::ValidatedImageResolver,
     load_fonts: fn() -> Arc<usvg::fontdb::Database>,
+    hard_edges: bool,
 ) -> Result<(usvg::Tree, bool), IoError> {
     let checked = craft_svg::tree::preflight(text, &resolver.limits()).map_err(svg_parse_error)?;
     let loaded = OnceLock::new();
-    let options = usvg::Options { resources_dir: None, font_resolver: font_resolver(&loaded, load_fonts), ..usvg::Options::default() };
+    let mut options = usvg::Options { resources_dir: None, font_resolver: font_resolver(&loaded, load_fonts), ..usvg::Options::default() };
+    if hard_edges {
+        options.shape_rendering = usvg::ShapeRendering::CrispEdges;
+        options.text_rendering = usvg::TextRendering::OptimizeSpeed;
+        options.image_rendering = usvg::ImageRendering::OptimizeSpeed;
+        options.style_sheet = Some(HARD_EDGES_CSS.to_owned());
+    }
     let tree = resolver.parse_preflight(checked, options).map_err(svg_parse_error)?;
     let fontless_text = loaded.get().is_some_and(|db| db.faces().next().is_none());
     Ok((tree, fontless_text))
@@ -470,7 +488,7 @@ fn parse_with_image_limit(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Databas
     let limits = tree_limits(MAX_XML_DEPTH, max_image_pixels);
     let image_resolver = craft_svg::tree::ValidatedImageResolver::new(limits);
     parse_at_depth(depth, || {
-        let (tree, fontless_text) = guarded_parse(|| parse_checked_svg(text, &image_resolver, fonts))??;
+        let (tree, fontless_text) = guarded_parse(|| parse_checked_svg(text, &image_resolver, fonts, false))??;
         // Ordinary Open retains usable artwork and discloses optional omissions.
         // Strict stored previews enforce completeness in their separate path.
         Ok(Parsed { tree, fontless_text, image_usage: image_resolver.usage() })
@@ -520,6 +538,8 @@ struct ImageBudget {
     /// An embedded image that can't be read fails the drawing instead of being left out. A
     /// stored display preview must draw completely, or it isn't used.
     strict: bool,
+    /// Draw without anti-aliasing ([`HARD_EDGES_CSS`]).
+    hard_edges: bool,
     error: Option<String>,
     resolver: Arc<craft_svg::tree::ValidatedImageResolver>,
 }
@@ -553,10 +573,13 @@ fn parse_image_bounded_with(
         return Err(IoError::Svg(format!("elements are nested more than {MAX_XML_DEPTH} levels deep")));
     }
     parse_at_depth(depth, || {
-        let resolver = Arc::clone(&budget.lock().unwrap_or_else(PoisonError::into_inner).resolver);
+        let (resolver, hard_edges) = {
+            let budget = budget.lock().unwrap_or_else(PoisonError::into_inner);
+            (Arc::clone(&budget.resolver), budget.hard_edges)
+        };
         let text = std::str::from_utf8(&xml).map_err(|_| IoError::Svg("the SVG is not valid UTF-8".into()))?;
         let (tree, fontless_text) =
-            guarded_parse(|| parse_checked_svg(text, &resolver, fonts)).inspect_err(|error| image_error(&budget, error.to_string()))??;
+            guarded_parse(|| parse_checked_svg(text, &resolver, fonts, hard_edges)).inspect_err(|error| image_error(&budget, error.to_string()))??;
         let mut counter = budget.lock().unwrap_or_else(PoisonError::into_inner);
         counter.fontless_text |= fontless_text;
         let usage = counter.resolver.usage();
@@ -658,7 +681,7 @@ fn parse_bounded(bytes: &[u8], max_pixels: u64) -> Result<Parsed, IoError> {
 }
 
 fn parse_bounded_with_source_limit(bytes: &[u8], max_pixels: u64, source_limit: u64) -> Result<Parsed, IoError> {
-    let work = parse_bounded_work_with_source_limit(bytes, max_pixels, false, fonts, source_limit)?;
+    let work = parse_bounded_work_with_source_limit(bytes, max_pixels, false, fonts, source_limit, false)?;
     let area = canvas(&work.parsed.tree, &mut Vec::new()).size.area();
     check_scratch_surfaces(area, work.svg_chain, max_pixels)?;
     Ok(work.parsed)
@@ -688,7 +711,7 @@ fn check_scratch_surfaces(area: u64, chain: u64, max_pixels: u64) -> Result<(), 
 
 /// The decoder's charged pixels, including raster images inside nested SVG images.
 fn parse_bounded_work_with(bytes: &[u8], max_pixels: u64, strict: bool, fonts: fn() -> Arc<usvg::fontdb::Database>) -> Result<ParsedWork, IoError> {
-    parse_bounded_work_with_source_limit(bytes, max_pixels, strict, fonts, MAX_BOUNDED_SVG_BYTES)
+    parse_bounded_work_with_source_limit(bytes, max_pixels, strict, fonts, MAX_BOUNDED_SVG_BYTES, false)
 }
 
 fn parse_bounded_work_with_source_limit(
@@ -697,6 +720,7 @@ fn parse_bounded_work_with_source_limit(
     strict: bool,
     fonts: fn() -> Arc<usvg::fontdb::Database>,
     source_limit: u64,
+    hard_edges: bool,
 ) -> Result<ParsedWork, IoError> {
     let budget = Arc::new(Mutex::new(ImageBudget {
         pixels: max_pixels.min(MAX_RASTER_PIXELS),
@@ -708,6 +732,7 @@ fn parse_bounded_work_with_source_limit(
         repeatable_svg: false,
         fontless_text: false,
         strict,
+        hard_edges,
         error: None,
         resolver: Arc::new(craft_svg::tree::ValidatedImageResolver::new(tree_limits(MAX_XML_DEPTH, max_pixels.min(MAX_RASTER_PIXELS)))),
     }));
@@ -1145,19 +1170,47 @@ pub fn rasterize(bytes: &[u8], scale: f32) -> Result<photocraft_compose::Buffer,
 
 /// Render untrusted embedded SVG with intrinsic raster-image and aggregate decode budgets.
 pub fn rasterize_bounded(bytes: &[u8], scale: f32, max_decoded_pixels: u64) -> Result<photocraft_compose::Buffer, IoError> {
-    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, true).map(|(pixels, _)| pixels)
+    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, true, false).map(|(pixels, _)| pixels)
+}
+
+/// [`rasterize_bounded`] without anti-aliasing: every pixel is wholly inside or outside each
+/// shape, so flat artwork renders in its own colours only. The drawing's own rendering hints are
+/// overridden, in embedded SVG images too; what it blends by design (gradients, opacity, blurs,
+/// masks) still blends.
+pub fn rasterize_bounded_hard_edged(bytes: &[u8], scale: f32, max_decoded_pixels: u64) -> Result<photocraft_compose::Buffer, IoError> {
+    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, true, true).map(|(pixels, _)| pixels)
+}
+
+/// [`rasterize_bounded_with_warnings`] without anti-aliasing, as [`rasterize_bounded_hard_edged`].
+pub fn rasterize_bounded_hard_edged_with_warnings(
+    bytes: &[u8],
+    scale: f32,
+    max_decoded_pixels: u64,
+) -> Result<(photocraft_compose::Buffer, Vec<String>), IoError> {
+    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, false, true)
 }
 
 /// Bounded rendering for commands that report omissions to the user. Unlike the warningless
 /// APIs, this preserves the readable drawing and returns a bounded, count-only warning.
 /// Callers must surface the warnings and must not cache these pixels in strict render caches.
 pub fn rasterize_bounded_with_warnings(bytes: &[u8], scale: f32, max_decoded_pixels: u64) -> Result<(photocraft_compose::Buffer, Vec<String>), IoError> {
-    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, false)
+    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, false, false)
 }
 
-fn rasterize_bounded_mode(bytes: &[u8], scale: f32, max_decoded_pixels: u64, strict: bool) -> Result<(photocraft_compose::Buffer, Vec<String>), IoError> {
+fn rasterize_bounded_mode(
+    bytes: &[u8],
+    scale: f32,
+    max_decoded_pixels: u64,
+    strict: bool,
+    hard_edges: bool,
+) -> Result<(photocraft_compose::Buffer, Vec<String>), IoError> {
     on_svg_stack(|| {
-        let (parsed, chain) = parse_bounded_inner(bytes, max_decoded_pixels)?;
+        let (parsed, chain) = if hard_edges {
+            let work = parse_bounded_work_with_source_limit(bytes, max_decoded_pixels, false, fonts, MAX_BOUNDED_SVG_BYTES, true)?;
+            (work.parsed, work.svg_chain)
+        } else {
+            parse_bounded_inner(bytes, max_decoded_pixels)?
+        };
         let warnings = omitted_image_warning(parsed.image_usage).into_iter().collect();
         let tree = if strict { complete_raster_tree(parsed)? } else { parsed.tree };
         if chain != 0 {

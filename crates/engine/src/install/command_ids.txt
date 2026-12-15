@@ -601,6 +601,7 @@ layer.smartObjects.newSmartObjectViaCopy
 layer.smartObjects.rasterize
 layer.smartObjects.editContents
 layer.smartObjects.resetTransform
+layer.smartObjects.antiAlias
 layer.smartObjects.saveContents
 layer.smartObjects.replaceContents
 layer.smartObjects.exportContents

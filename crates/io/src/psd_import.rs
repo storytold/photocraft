@@ -770,6 +770,8 @@ impl Ctx<'_> {
             warp,
             stack_mode: None,
             interpolation: None,
+            // Any `pcAa` block may be the marker, as for `pcVz`.
+            anti_alias: !rec.blocks.iter().any(|b| b.key == crate::svg::PSD_SMART_ALIASED && b.data.as_slice() == crate::svg::PSD_SMART_ALIASED_V1),
             perspective,
         };
         crate::smart_map::pin_puppet_meshes(&mut sm);

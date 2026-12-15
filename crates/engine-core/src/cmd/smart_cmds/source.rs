@@ -309,14 +309,23 @@ fn convert_source(src: &Document, fmt: PixelFormat, raster: impl FnOnce(PixelFor
 /// An SVG source rendered at `scale` times its own size (cached per scale), so a vector smart
 /// object stays sharp however it is placed.
 pub fn svg_source_image(bytes: &[u8], fmt: PixelFormat, scale: f64) -> Result<SourceImage> {
+    svg_source_image_edged(bytes, fmt, scale, true)
+}
+
+/// [`svg_source_image`], with hard shape edges when `anti_alias` is off (cached apart).
+pub(super) fn svg_source_image_edged(bytes: &[u8], fmt: PixelFormat, scale: f64, anti_alias: bool) -> Result<SourceImage> {
     let mut h = blake3::Hasher::new();
+    if !anti_alias {
+        h.update(b"svg-hard-edges\0");
+    }
     h.update(bytes);
     h.update(&scale.to_bits().to_le_bytes());
     let key = (*h.finalize().as_bytes(), fmt, None);
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
-    let buf = photocraft_io::svg::rasterize_bounded(bytes, scale as f32, 24_000_000).map_err(|e| other(format!("can't render the SVG smart object: {e}")))?;
+    let rasterize = if anti_alias { photocraft_io::svg::rasterize_bounded } else { photocraft_io::svg::rasterize_bounded_hard_edged };
+    let buf = rasterize(bytes, scale as f32, 24_000_000).map_err(|e| other(format!("can't render the SVG smart object: {e}")))?;
     let img = SourceImage { surface: Arc::new(buffer_to_surface(&buf, fmt)), bounds: buf.rect };
     cache_put(key, img.clone());
     Ok(img)
@@ -324,7 +333,7 @@ pub fn svg_source_image(bytes: &[u8], fmt: PixelFormat, scale: f64) -> Result<So
 
 /// Render SVG's sRGB colours into the destination profile before placement. The profile is
 /// part of the source cache key, so assigning a different profile cannot reuse old colours.
-pub(super) fn svg_source_image_in(bytes: &[u8], doc: &Document, scale: f64) -> Result<SourceImage> {
+pub(super) fn svg_source_image_in(bytes: &[u8], doc: &Document, scale: f64, anti_alias: bool) -> Result<SourceImage> {
     use photocraft_color::{ColorMode, SampleType};
 
     let fmt = doc.pixel_format();
@@ -332,9 +341,12 @@ pub(super) fn svg_source_image_in(bytes: &[u8], doc: &Document, scale: f64) -> R
     // An exact built-in sRGB destination needs no CMS conversion. Keep the direct render
     // path (and its depth-specific cache) without approximating custom profile equality.
     if doc.mode == ColorMode::Rgb && profile.to_bytes().as_ref() == craft_cms::Builtin::Srgb.profile().to_bytes().as_ref() {
-        return svg_source_image(bytes, fmt, scale);
+        return svg_source_image_edged(bytes, fmt, scale, anti_alias);
     }
     let mut h = blake3::Hasher::new();
+    if !anti_alias {
+        h.update(b"svg-hard-edges\0");
+    }
     h.update(b"svg-icc\0");
     h.update(bytes);
     h.update(&scale.to_bits().to_le_bytes());
@@ -343,7 +355,7 @@ pub(super) fn svg_source_image_in(bytes: &[u8], doc: &Document, scale: f64) -> R
     if let Some(image) = cache_get(&key) {
         return Ok(image);
     }
-    let source = svg_source_image(bytes, PixelFormat::new(ColorMode::Rgb, SampleType::F32, true), scale)?;
+    let source = svg_source_image_edged(bytes, PixelFormat::new(ColorMode::Rgb, SampleType::F32, true), scale, anti_alias)?;
     let image = convert_svg_source(source, doc)?;
     cache_put(key, image.clone());
     Ok(image)

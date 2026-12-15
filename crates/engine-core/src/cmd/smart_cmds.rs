@@ -248,7 +248,7 @@ pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_pain
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
 pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
-use placing::{convert, reset_transform, shift_layer, via_copy};
+use placing::{convert, reset_transform, set_anti_alias, shift_layer, via_copy};
 pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, placed_box, placement};
 pub use rendering::WarningRenderSources;
 use rendering::refresh_or_fail;
@@ -261,7 +261,7 @@ pub use rendering::{
     apply_smart_filters, object_bounds, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image,
     with_source_context,
 };
-pub(crate) use rendering::{render_with_warnings, source_box};
+pub(crate) use rendering::{file_draws_as_vector, render_with_warnings, source_box};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
 #[cfg(test)]
@@ -308,6 +308,14 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?} (the placement returns to 100 % of the current contents' own size with rotation, skew, Distort, Perspective and the Warp cleared, centred on the average of the placement's four corners; the smart filters stay; refused with nothing changed when the object can't be re-rendered (a visible filter PhotoCraft doesn't have, or contents that can't be read); one undo step)"##,
             can_reset_transform,
             reset_transform
+        ),
+        spec!(
+            "layer.smartObjects.antiAlias",
+            "Smart Object Anti-alias",
+            &[],
+            r##"{"layer":id?,"antiAlias":bool} → {layer,antiAlias} (false: the object's SVG contents are drawn with hard edges, every pixel wholly inside or outside each shape, and placed with Nearest Neighbor whatever interpolation a transform chose, so flat artwork keeps only its own colours; what the drawing blends by design (gradients, opacity, blurs, masks) still blends. true, the default: smoothed edges. Saved in .pcraft and PSD. Refused with nothing changed for contents that are not an SVG drawing or have a Stack Mode, and when the object can't be re-rendered; one undo step, none when the value is unchanged)"##,
+            has_smart,
+            set_anti_alias
         ),
         spec!("layer.smartObjects.saveContents", "Save Contents", &[], "{} (in an Edit Contents document)", is_smart_child, |s, _| {
             let i = s.active_index().ok_or(EngineError::NoDocument)?;

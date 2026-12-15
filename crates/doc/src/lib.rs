@@ -652,6 +652,11 @@ pub struct SmartObject {
     /// Explicit resampling choice for the placement. An imported PSD has no saved sampler,
     /// so its original filter cache can be reused until a sampler is chosen.
     pub interpolation: Option<photocraft_geom::Interpolation>,
+    /// Off: vector contents (an SVG) are drawn with hard shape edges, every pixel wholly inside or
+    /// outside a shape, and the placement is sampled with Nearest Neighbor whatever
+    /// `interpolation` says, so flat artwork keeps only its own colours (screen-print
+    /// separations). On, the default: edges are smoothed.
+    pub anti_alias: bool,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
     /// `transform`, which then holds its affine approximation at the source origin.
@@ -675,12 +680,18 @@ impl SmartObject {
             warp: None,
             stack_mode: None,
             interpolation: None,
+            anti_alias: true,
             perspective: None,
         }
     }
 
     /// Resampling used to render the placement, including imported PSDs with no known sampler.
+    /// Anti-aliasing off always samples with Nearest Neighbor: any other filter would blend the
+    /// hard edges again.
     pub fn sampling(&self) -> photocraft_geom::Interpolation {
+        if !self.anti_alias {
+            return photocraft_geom::Interpolation::Nearest;
+        }
         self.interpolation.unwrap_or_default()
     }
 

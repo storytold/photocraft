@@ -158,6 +158,10 @@ fn layer_sel(
                     .collect(),
             );
             v["smartFiltersEnabled"] = json!(sm.filters_enabled);
+            // Only when off (`layer.smartObjects.antiAlias`): hard-edged vector contents.
+            if !sm.anti_alias {
+                v["smartAntiAlias"] = json!(false);
+            }
             // Where the contents come from. A PSD placed layer (embedded or linked in Photoshop) is
             // `linked` to the `Idnt` uuid of its file, which its duplicates share; when the file
             // is embedded in the PSD (a `liFD` item) it is reported as embedded, with that uuid.

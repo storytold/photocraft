@@ -164,6 +164,45 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// `layer.smartObjects.antiAlias`: whether a smart object's vector contents are drawn with
+/// smoothed edges. Off is for artwork that must keep its own flat colours (a screen-print
+/// separation): the SVG is drawn with hard edges and placed with Nearest Neighbor
+/// (`SmartObject::anti_alias`). Only vector contents can turn it off, so the command never
+/// reports hard edges it can't draw; the object is re-rendered in the same undo step.
+pub(super) fn set_anti_alias(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "layer.smartObjects.antiAlias";
+    let on = match p.get("antiAlias") {
+        Some(Value::Bool(on)) => *on,
+        _ => return Err(EngineError::BadParams { cmd: CMD.into(), msg: "expected boolean for \"antiAlias\"".into() }),
+    };
+    let id = layer_param(s, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let LayerContent::Smart(sm) = &layer.content else {
+        return Err(other("the layer is not a smart object"));
+    };
+    if sm.anti_alias == on {
+        return Ok(json!({"layer": id.0, "antiAlias": on}));
+    }
+    if st.doc.effective_locks(id).all {
+        return Err(other(format!("layer \"{}\" is locked", layer.name)));
+    }
+    if !on && !super::rendering::draws_as_vector(&st.doc, sm) {
+        return Err(other("anti-aliasing can be turned off only for a smart object whose contents are an SVG drawing without a Stack Mode"));
+    }
+    // As Reset Transform: the step is the re-render, so a stack that can't be rendered refuses it.
+    if let Some(name) = unapplied_filters(sm).first() {
+        return Err(other(format!("the {name} smart filter is not supported, so the smart object can't be re-rendered")));
+    }
+    s.edit("Smart Object Anti-alias", |doc, _| {
+        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            sm.anti_alias = on;
+        }
+        refresh_or_fail(doc, id)?;
+        Ok(json!({"layer": id.0, "antiAlias": on}))
+    })
+}
+
 /// Forget PSD placed-layer data that no longer describes the smart object (its source changed):
 /// PSD export then writes fresh placed-layer blocks and embeds the new source.
 pub fn detach_psd(l: &mut Layer) {
