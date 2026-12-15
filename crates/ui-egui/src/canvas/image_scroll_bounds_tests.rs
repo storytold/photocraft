@@ -1,12 +1,45 @@
 //! PhotoCraft selects image pasteboard bounds for its canvas and scrollbars (#16776, #17789).
 
+use craft::behavior::CanvasView;
+use craft::behavior::kurbo::{Point, Size};
+use craft::ui::canvas::CoveredEdges;
 use egui::accesskit::Role;
 use egui::{Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
-use super::{PhotocraftApp, active_view};
+use super::{PhotocraftApp, active_view, autoscroll_view};
+
+#[test]
+fn tool_autoscroll_exposes_the_last_pixels_above_the_scrollbars() {
+    let rect = Rect::from_min_size(Pos2::new(20.0, 40.0), vec2(640.0, 480.0));
+    let size = Size::new(996.0, 996.0);
+    let bottom_right = Point::new(size.width, size.height);
+    let last_pixel = Point::new(size.width - 0.5, size.height - 0.5);
+    let step = vec2(10_000.0, 10_000.0);
+
+    for covered in [CoveredEdges::default(), CoveredEdges::new(0.0, 0.0, 16.0, 16.0)] {
+        let visible = covered.uncovered(rect);
+        for zoom in [4.0, 8.0] {
+            let mut view = CanvasView::new(rect, Point::new(498.0, 498.0), zoom);
+            assert!(autoscroll_view(&mut view, step, size, covered));
+            assert_eq!(view.rect, rect);
+            assert_eq!(view.to_screen(bottom_right), visible.max);
+            assert!(visible.contains(view.to_screen(last_pixel)));
+            assert!(!autoscroll_view(&mut view, step, size, covered));
+            assert!(autoscroll_view(&mut view, -step, size, covered));
+            assert_eq!(view.to_screen(Point::ORIGIN), visible.min);
+        }
+    }
+
+    let size = Size::new(70.0, 60.0);
+    let covered = CoveredEdges::new(0.0, 0.0, 16.0, 16.0);
+    let mut fitting = CanvasView::new(rect, Point::new(35.0, 30.0), 1.0);
+    let before = fitting;
+    assert!(!autoscroll_view(&mut fitting, step, size, covered));
+    assert_eq!(fitting, before);
+}
 
 fn harness(size: [u32; 2]) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

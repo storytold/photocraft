@@ -48,9 +48,8 @@ fn scratch_pixels_history_and_failed_save_are_transactional() {
     assert_eq!(session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().pixel(1, 1), vec![1.0, 0.0, 0.0, 1.0]);
     spill::settle();
 
-    // Force all tiles to disk, including the tile the failed edit will touch.
-    spill::configure_for_tests(&dir, 1).unwrap();
-    spill::settle();
+    // Force the fixture to disk without fighting the session's resident-memory budget.
+    spill::evict_all_for_tests();
     assert_eq!(spill::stats().resident_bytes, 0);
     // Damage only this test's scratch file; retain its exact contents to restore the backing.
     let mut file = spill::scratch_handle_for_tests().unwrap();
