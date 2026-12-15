@@ -31,7 +31,9 @@ fn document(mode: &str, depth: u8) -> Session {
 #[test]
 fn gradient_uses_the_measured_half_opacity_step_only_on_deep_rgb_and_cmyk_pixels() {
     for (mode, depth, uses_step) in [("rgb", 8, false), ("rgb", 16, true), ("rgb", 32, true), ("cmyk", 8, false), ("cmyk", 16, true), ("gray", 16, false)] {
-        for blend in [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen] {
+        // RGB 32-bit refuses Screen (#17531), so it takes Lighten there.
+        let third = if (mode, depth) == ("rgb", 32) { BlendMode::Lighten } else { BlendMode::Screen };
+        for blend in [BlendMode::Normal, BlendMode::Multiply, third] {
             for (percent, coverage) in [(50.0, if uses_step { 128.0 / 255.0 } else { 0.5 }), (23.5, 0.235)] {
                 let mut s = document(mode, depth);
                 let mut wanted = active_surface(&s).clone();
