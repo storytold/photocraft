@@ -4,7 +4,7 @@
 
 use egui::{Pos2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use super::PhotocraftApp;
@@ -28,7 +28,9 @@ fn leaf_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
 fn toolbar(prefs: serde_json::Value) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
-    app.run("prefs.set", json!({"values": prefs})).unwrap();
+    if prefs.as_object().is_some_and(|values| !values.is_empty()) {
+        app.run("prefs.set", json!({"values": prefs})).unwrap();
+    }
     let mut h = Harness::builder().with_size(vec2(400.0, 1800.0)).with_step_dt(1.0 / 60.0).build_app(|ui, app| crate::panels::toolbar(app, ui), app);
     h.run_steps(4);
     h
@@ -36,7 +38,12 @@ fn toolbar(prefs: serde_json::Value) -> H {
 
 /// The texts drawn outside the Brush button after the pointer rested on it.
 fn hover_brush(h: &mut H) -> Vec<String> {
-    let brush = h.query_all_by_label_contains("Brush Tool").next().expect("the Brush slot is visible").rect();
+    // The Brush slot's own button, not Selection Brush's.
+    let brush = h
+        .query_all_by_label_contains("Brush Tool")
+        .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("Brush Tool")))
+        .expect("the Brush slot is visible")
+        .rect();
     h.hover_at(Pos2::new(380.0, 1780.0));
     h.run_steps(45);
     h.hover_at(brush.center());

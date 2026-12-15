@@ -417,7 +417,7 @@ fn ok_writes_the_one_setting_and_the_readers_follow() {
     let (app, files) = app_with_json(&json!({}));
     drop(app);
     let mut h = prefs_harness(&files, "notifications");
-    h.get_by_label("Tooltips").click();
+    h.get_by_role_and_label(Role::CheckBox, "Tooltips").click();
     h.run_steps(2);
     assert_eq!(draft(h.state(), "notifications.showTooltips"), Some(json!(false)), "the row changed in the draft");
     h.get_by_label("OK").click();
@@ -434,7 +434,7 @@ fn cancel_discards_the_tooltips_change() {
     let (app, files) = app_with_json(&json!({}));
     drop(app);
     let mut h = prefs_harness(&files, "notifications");
-    h.get_by_label("Tooltips").click();
+    h.get_by_role_and_label(Role::CheckBox, "Tooltips").click();
     h.run_steps(2);
     h.get_by_label("Cancel").click();
     h.run_steps(4);
