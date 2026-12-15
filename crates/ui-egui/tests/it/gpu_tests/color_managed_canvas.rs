@@ -66,6 +66,7 @@ fn render(
     // "no GPU adapter" (#760).
     let hex = format!("#{:02x}{:02x}{:02x}", (rgb[0] * 255.0).round() as u8, (rgb[1] * 255.0).round() as u8, (rgb[2] * 255.0).round() as u8);
     let app = harness.state_mut();
+    let previous_doc = app.session.active().map(|state| state.doc.id);
     app.ui.view.flip_horizontal = false;
     app.run("file.new", json!({"width": 512, "height": 512, "mode": "rgb", "depth": 8})).expect("new");
     app.run("edit.assignProfile", json!({"profile": profile})).expect("assign");
@@ -73,6 +74,11 @@ fn render(
     // Native loading starts at revision one; preserve that collision in the reopen case.
     if reopen {
         app.session.active_mut().expect("active document").revision = 1;
+    }
+    let doc_id = app.session.active().expect("new active document").doc.id;
+    if profile == "srgb" {
+        assert_ne!(previous_doc, Some(doc_id), "sRGB must render a new document after P3");
+        assert!(!observer.has(doc_id.0, [512, 512]), "the new sRGB canvas has not been uploaded yet");
     }
     let sample = |harness: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>| {
         harness.run_steps(6);
@@ -90,6 +96,23 @@ fn render(
         px[px.len() / 2]
     };
     let gpu = sample(harness);
+    if profile == "srgb" {
+        let app = harness.state();
+        assert_eq!(app.session.active().expect("sRGB remains active").doc.id, doc_id);
+        let current = photocraft_ui_egui::render_path::inspect(app)["current"].clone();
+        // A software wgpu adapter still draws the GPU canvas; a view/compositor fallback does not.
+        assert!(current.is_null() || current["kind"] == "softwareAdapter", "sRGB screenshot used a fallback: {current}");
+        let (format, size, texels) = observer.read_texels(doc_id.0).expect("fresh sRGB GPU canvas after unflipping the view");
+        // The 8-bit display texture stores premultiplied, sRGB-encoded RGBA; this fill is opaque.
+        assert_eq!(format, eframe::wgpu::TextureFormat::Rgba8Unorm);
+        assert_eq!(size, [512, 512]);
+        let pixel = texels[256 * 512 + 256];
+        assert_eq!(pixel[3], 1.0);
+        for (got, value) in pixel[..3].iter().zip(rgb) {
+            let expected = (value * 255.0).round();
+            assert!((got * 255.0 - expected).abs() <= 1.0, "sRGB GPU canvas texel: {pixel:?}, input {rgb:?}");
+        }
+    }
     if reopen {
         let doc = harness.state().session.active().expect("active document").doc.clone();
         let id = doc.id;
