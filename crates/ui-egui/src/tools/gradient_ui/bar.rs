@@ -238,7 +238,10 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         labelled(ui, tl!("Method:"), |ui| {
             Select::new(tl!("Method:").to_owned(), Bind::bound(&mut method), &methods).show(ui);
         });
-        app.ui.tool_options.gradient_method = method;
+        // Only a pick writes: every write moves the tool options' revision, which an idle bar must leave alone.
+        if method != app.ui.tool_options.gradient_method {
+            app.ui.tool_options.gradient_method = method;
+        }
     }
     if open_editor {
         let _ = panel_docking::show_panel(app, "gradientEditor", None);
