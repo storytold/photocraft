@@ -104,7 +104,9 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
-        _ => id.starts_with("layer.combineShapes.") && !matches!(c, LayerContent::Shape(_)),
+        // The four Combine Shapes operations are judged on the whole selection in [`disabled`] (#18450); Merge Shape
+        // Components acts on one shape layer's own components, so the active layer decides it.
+        _ => id == "layer.combineShapes.mergeShapeComponents" && !matches!(c, LayerContent::Shape(_)),
     }
 }
 
@@ -184,14 +186,12 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
 }
 
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
-/// layers selected the reference greys them (#18501). Measured on layers at the top of the stack;
-/// a group among them, or layers inside a group, keep the engine's own rule.
+/// layers selected the reference greys them, including layers inside a group (#18501, #20025).
+/// A group among the selected layers keeps the engine's own rule.
 const ONE_LAYER_DISTORTS: [&str; 3] = ["edit.puppetWarp", "edit.perspectiveWarp", "edit.contentAwareScale"];
 
 fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool {
-    ONE_LAYER_DISTORTS.contains(&id)
-        && selected.len() > 1
-        && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()) && doc.layers.index().parent(*l).is_none())
+    ONE_LAYER_DISTORTS.contains(&id) && selected.len() > 1 && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()))
 }
 
 /// Free Transform of one targeted artboard is disabled. Transforming its contents,
@@ -249,6 +249,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.
     if id.starts_with("filter.") && active.is_some_and(|l| locked_layer_blocks(id, l, &crate::canvas::paint_target(app))) {
         return true;
+    }
+    // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
+    if id.starts_with("layer.combineShapes.") && id != "layer.combineShapes.mergeShapeComponents" {
+        let sel = st.selected_layers();
+        return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
     if several_layers_block(&st.doc, st.selected_layers(), id) {
         return true;
@@ -679,3 +684,7 @@ mod locked_layer_filter_enable_tests;
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
+
+#[cfg(test)]
+#[path = "combine_shapes_enabled_states_tests.rs"]
+mod combine_shapes_enabled_states_tests;

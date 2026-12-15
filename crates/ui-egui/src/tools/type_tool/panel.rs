@@ -160,3 +160,7 @@ mod character_panel_anti_alias_tests;
 #[cfg(test)]
 #[path = "character_panel_language_tests.rs"]
 mod character_panel_language_tests;
+
+#[cfg(test)]
+#[path = "character_panel_axes_tests.rs"]
+mod character_panel_axes_tests;

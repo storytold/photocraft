@@ -112,6 +112,9 @@ struct LayersFacts<'a> {
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
     no_thumbnails: bool,
+    /// The Layer Style dialog's live preview document, by address (it is replaced, never changed in place): the
+    /// panel's Opacity, Fill and blending badge follow it (#14861).
+    live: Option<usize>,
 }
 
 /// The id the Layers panel's model is derived under.
@@ -152,6 +155,7 @@ pub(crate) fn model(
         foreign_drag,
         picked,
         no_thumbnails: no_thumbnails(app),
+        live: crate::layer_style::live_document(app, st.doc.id).map(|d| Arc::as_ptr(&d) as usize),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
 }
@@ -213,8 +217,11 @@ pub(crate) struct PhotoLayers {
     working_text: Option<u64>,
     /// The empty layers, while the filter is Attribute Empty or Not Empty.
     empty: Option<Arc<HashSet<LayerId>>>,
-    /// The missing linked files, while the filter is Smart Object.
+    /// The missing linked files of the active document.
     missing: HashSet<String>,
+    /// The files embedded in an opened PSD: PSD import keeps
+    /// their uuids as `Linked` paths ([`photocraft_io::linked::embedded_uuids`]).
+    psd_embedded: HashSet<String>,
     /// The type layers that use a font that is not installed; none while the installed-font scan runs.
     missing_fonts: HashSet<LayerId>,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
@@ -223,6 +230,10 @@ pub(crate) struct PhotoLayers {
     picked: Option<crate::smart_ui::FilterDrag>,
     /// The rows show no thumbnails: each layer's kind glyph stands in for its thumbnail (#23461).
     no_thumbnails: bool,
+    /// The Layer Style dialog's live preview of the document while Preview is on: the panel's Opacity, Fill and
+    /// blending badge follow it before OK (#14861).
+    #[plain_data(assume = "the document is replaced, never changed in place, while an Arc to it is shared")]
+    live: Option<Arc<Document>>,
 }
 
 impl PhotoLayers {
@@ -231,7 +242,10 @@ impl PhotoLayers {
             (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty) => crate::layer_filter_ui::attribute::empty_layers(app),
             _ => None,
         };
-        let missing = if filter.by == FilterBy::SmartObject { app.session.missing_links() } else { HashSet::new() };
+        // Read both whatever the filter is: the model outlives a switch from Kind to Smart Object, and
+        // would otherwise hide the PSD-embedded and missing rows (and clear their selection) until a rebuild.
+        let missing = app.session.missing_links();
+        let psd_embedded = photocraft_io::linked::embedded_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
@@ -256,11 +270,18 @@ impl PhotoLayers {
             working_text: working_text(app),
             empty,
             missing,
+            psd_embedded,
             missing_fonts,
             foreign_drag,
             picked,
             no_thumbnails: no_thumbnails(app),
+            live: crate::layer_style::live_document(app, st.doc.id),
         }
+    }
+
+    /// `l` as the Layer Style dialog's live preview has it while Preview is on, else `l` (#14861).
+    fn live_layer<'a>(&'a self, l: &'a Layer) -> &'a Layer {
+        self.live.as_deref().and_then(|d| d.layer(l.id)).unwrap_or(l)
     }
 
     fn doc(&self) -> &Document {
@@ -390,6 +411,10 @@ impl LayerTree for PhotoLayers {
         locks.artboard = l.locks.artboard;
         locks.all = l.locks.all;
         info.locks = locks;
+        // Keep the header's lock buttons on the layer's own flags. The row separately shows
+        // the locks supplied by any enclosing group, including above an unlocked subgroup.
+        info.inherited_lock = index.parent(*id).is_some_and(|parent| doc.effective_locks(parent).any());
+        info.description = info.inherited_lock.then(|| tl!("Locked by group").to_string());
         info.background = doc.is_background(l.id);
         info.renamable = !info.background;
         info.clipped = l.clipped;
@@ -406,10 +431,12 @@ impl LayerTree for PhotoLayers {
         info.blend_key = l.blend.key().to_string();
         info.blend_label = (!matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough)).then(|| tl!(l.blend.label()).to_string());
         info.effect_kinds = l.effects.items.iter().filter(|e| e.enabled()).filter_map(effect_kind).collect();
-        info.advanced_blending = l.excluded_channels != 0 || l.advanced != Default::default() || !l.blend_if.is_default();
+        let blended = self.live_layer(l);
+        info.advanced_blending = blended.excluded_channels != 0 || blended.advanced != Default::default() || !blended.blend_if.is_default();
         if let LayerContent::Smart(sm) = &l.content {
-            info.smart = Some(match sm.source {
-                photocraft_doc::SmartSource::Linked { .. } => SmartSource::Linked,
+            // A file embedded in an opened PSD keeps its uuid as a `Linked` path: it reads as embedded (#23667).
+            info.smart = Some(match &sm.source {
+                photocraft_doc::SmartSource::Linked { path } if !self.psd_embedded.contains(path) => SmartSource::Linked,
                 _ => SmartSource::Embedded,
             });
             info.has_smart_filters = !sm.smart_filters.is_empty();
@@ -453,6 +480,8 @@ impl LayerTree for PhotoLayers {
             }
             FilterBy::SmartObject => match &l.content {
                 LayerContent::Smart(sm) => filter.smart.iter().any(|k| match (k, &sm.source) {
+                    (SmartKind::Embedded, photocraft_doc::SmartSource::Linked { path }) => self.psd_embedded.contains(path),
+                    (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_embedded.contains(path) => false,
                     (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path),
                     (SmartKind::Missing, photocraft_doc::SmartSource::Linked { path }) => self.missing.contains(path),
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Embedded { .. }) => true,
@@ -528,8 +557,9 @@ impl LayerTree for PhotoLayers {
         let mut p = LayerProperties::new(l.blend.key().to_string());
         // Pass Through is a group's mode: offered only when every target is a group.
         p.group = self.targets().iter().all(|id| self.layer(id).is_some_and(Layer::is_group));
-        p.opacity = f64::from(l.opacity) * 100.0;
-        p.fill = f64::from(l.fill_opacity) * 100.0;
+        let shown = self.live_layer(l);
+        p.opacity = f64::from(shown.opacity) * 100.0;
+        p.fill = f64::from(shown.fill_opacity) * 100.0;
         p.locks = self.info(&l.id).locks;
         // A Background's blend and opacity are fixed; while its mask is shown alone in black and
         // white the three fields are not editable either (Photoshop, #19801). The overlay view and
@@ -602,7 +632,16 @@ impl LayerTree for PhotoLayers {
             (adjustments, styles)
         });
         footer.adjustment_menu = adjustments;
-        footer.style_menu = styles;
+        // The ten effect entries are check items, ticked when the active layer already has that effect, like the
+        // fx-badge menu on the layer's own row.
+        let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
+        footer.style_menu = styles
+            .into_iter()
+            .map(|entry| match entry.value().filter(|k| crate::layer_style::KINDS.iter().any(|(c, _)| c == *k)).map(|k| has(k)) {
+                Some(on) => entry.checked(on),
+                None => entry,
+            })
+            .collect();
         footer
     }
 
@@ -1508,6 +1547,10 @@ mod layers_row_menu_copy_css_svg_tests;
 mod layers_row_menu_type_entries_tests;
 
 #[cfg(test)]
+#[path = "layers_row_menu_fits_tests.rs"]
+mod layers_row_menu_fits_tests;
+
+#[cfg(test)]
 #[path = "../layers_thumbnail_display_colours_tests.rs"]
 mod layers_thumbnail_display_colours_tests;
 
@@ -1546,6 +1589,10 @@ mod layers_row_menu_adjustment_entries_tests;
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]
 mod layers_indexed_lock_row_tests;
+
+#[cfg(test)]
+#[path = "layers_inherited_lock_icon_tests.rs"]
+mod layers_inherited_lock_icon_tests;
 
 #[cfg(test)]
 #[path = "../layers_thumbnail_transparency_grid_tests.rs"]

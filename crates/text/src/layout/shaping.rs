@@ -11,7 +11,8 @@ use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
 use super::area::{LineMetrics, MAX_AREA_PASSES, area_metrics, break_area};
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
-    SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, probe_smcp, small_caps_mode, style_props,
+    PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, probe_smcp, proportional_metrics,
+    small_caps_mode, style_props,
 };
 use super::vertical::vertical_class;
 use super::{Env, FORCED_LINE_BREAK, Flow, LRM, RLM, RunBrush, Slot, VClass};
@@ -176,6 +177,13 @@ fn push_cased(ptext: &mut String, small_caps: &mut Vec<(Range<usize>, f32)>, ch:
         }
     }
     ptext.push(ch);
+}
+
+/// Metrics kerning's proportional CJK widths (`palt`) for a horizontal run piece starting at
+/// `start` (see [`proportional_metrics`]).
+fn push_proportional(b: &mut parley::RangedBuilder<'_, RunBrush>, mut feats: Vec<String>, start: usize, piece: &str) {
+    feats.push(PALT.into());
+    b.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))), start..start + piece.len());
 }
 
 /// One run piece of vertical type, whose upright stretches get the vertical alternates and their
@@ -377,7 +385,15 @@ impl<'a> Para<'a> {
         let mut b = lcx.ranged_builder(fcx, &self.ptext, 1.0, false);
         // Paragraph-start style as the default (covers the direction mark and empty
         // paragraphs), then every run piece intersecting this paragraph.
-        for p in style_props(&env.styles[self.si0], env.substitutes[self.si0].as_deref(), env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0]) {
+        for p in style_props(
+            &env.styles[self.si0],
+            env.substitutes[self.si0].as_deref(),
+            env.k,
+            &self.fallback,
+            self.si0 as u32,
+            env.small_caps[self.si0],
+            env.vertical,
+        ) {
             b.push_default(p);
         }
         // Paragraph text breaks a word wider than the box at the box edge, as Photoshop
@@ -388,6 +404,11 @@ impl<'a> Para<'a> {
         }
         for ri in self.si0..self.si_end {
             self.push_run_piece(&mut b, ri);
+        }
+        // The direction mark is ours, not the text's: letter spacing (tracking, faux bold's
+        // widening) would give it an advance and start the paragraph late.
+        if !self.prefix.is_empty() {
+            b.push(StyleProperty::LetterSpacing(0.0), 0..self.prefix.len());
         }
         for (range, size) in &self.synthetic_small_caps {
             b.push(StyleProperty::FontSize(*size), range.clone());
@@ -418,12 +439,14 @@ impl<'a> Para<'a> {
             return;
         }
         let range = self.to_ptext(a)..self.to_ptext(z);
-        for p in style_props(&env.styles[ri], env.substitutes[ri].as_deref(), env.k, &self.fallback, ri as u32, env.small_caps[ri]) {
+        for p in style_props(&env.styles[ri], env.substitutes[ri].as_deref(), env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
             b.push(p, range.clone());
         }
         if env.vertical {
             let piece = VerticalPiece { style: &env.styles[ri], run: ri, small_caps: env.small_caps[ri], start: range.start };
             piece.push_all(b, self.text_of(range));
+        } else if proportional_metrics(&env.styles[ri]) {
+            push_proportional(b, feature_list(&env.styles[ri], env.small_caps[ri]), range.start, self.text_of(range));
         }
     }
 
@@ -504,6 +527,11 @@ impl<'a> Para<'a> {
         let mut want: Vec<f32> = first.iter().map(|t| t.width).collect();
         for _ in 0..4 {
             let spacing: Vec<f32> = first.iter().zip(&want).map(|(t, w)| w / t.scale - (t.advance - self.tab_px)).collect();
+            // A tab in a run at 0 % horizontal scale divides by zero (#17962): shape no further and
+            // keep the safe layout, so no non-finite spacing reaches the glyph positions.
+            if spacing.iter().any(|s| !s.is_finite()) {
+                return None;
+            }
             let mut next = self.shape(lcx, fcx, &spacing, roman_spacing);
             let (next_slots, next_full) = self.break_lines(&mut next, flow);
             let got: Vec<f32> = self.tab_widths(&next).iter().map(|t| t.width).collect();
