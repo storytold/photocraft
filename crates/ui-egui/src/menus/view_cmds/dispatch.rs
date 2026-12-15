@@ -56,7 +56,7 @@ fn is_options_bar(id: &str) -> bool {
 /// Ids handled here (live menu items).
 pub fn handles(id: &str) -> bool {
     if let Some(k) = id.strip_prefix("view.show.") {
-        return show_slot(&mut Show::default(), k).is_some() || k == "all" || id == TILE_BOUNDS;
+        return show_slot(&mut Show::default(), k).is_some() || k == "all" || k == "none" || id == TILE_BOUNDS;
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         return snap_slot(&mut SnapTo::default(), k).is_some() || k == "all" || k == "none";
@@ -129,6 +129,8 @@ fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
         "mesh" => pin_warp(),
         "editPins" => blur_with_pins(app).is_some(),
         "all" => !all_on(app),
+        // None is greyed when every Show item is already off (#18527).
+        "none" => !show_all_off(app),
         "showExtrasOptions" => !session(),
         _ => true,
     }
@@ -259,6 +261,29 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         i if wraps(i) => engine_enabled(),
         _ => true,
     })
+}
+
+/// Whether every View › Show flag is already off (including Grid and Guides in `extras`, and Artboard Names).
+fn show_all_off(app: &PhotocraftApp) -> bool {
+    let mut show = app.ui.view.show;
+    let show_off = [
+        "layerEdges",
+        "selectionEdges",
+        "targetPath",
+        "pixelGrid",
+        "smartGuides",
+        "brushPreview",
+        "slices",
+        "notes",
+        "mesh",
+        "editPins",
+        "count",
+        "canvasGuides",
+        "artboardGuides",
+    ]
+    .iter()
+    .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
+    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden
 }
 
 /// A full screen mode with no document left (the last one closed) goes back to Standard Screen
@@ -632,6 +657,37 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             app.ui.document_show.defaults.canvas_guides = true;
             app.ui.document_show.defaults.artboard_guides = true;
             app.session.prefs.edit(|prefs| prefs.artboard_names_hidden = false);
+            return Ok(json!(true));
+        }
+        if k == "none" {
+            // Every Show item off; rulers stay. Extras master switch is not measured (#18527).
+            if let Some(doc) = app.session.active().map(|d| d.doc.id) {
+                if !app.ui.view.tile_bounds_hidden.contains(&doc) {
+                    app.ui.view.tile_bounds_hidden.push(doc);
+                }
+            }
+            app.ui.view.show = Show {
+                layer_edges: false,
+                selection_edges: false,
+                target_path: false,
+                pixel_grid: false,
+                smart_guides: false,
+                brush_preview: false,
+                slices: false,
+                notes: false,
+                mesh: false,
+                edit_pins: false,
+                count: false,
+                canvas_guides: false,
+                artboard_guides: false,
+            };
+            app.ui.extras.grid = false;
+            app.ui.extras.guides = false;
+            app.ui.document_show.defaults.grid = false;
+            app.ui.document_show.defaults.smart_guides = false;
+            app.ui.document_show.defaults.canvas_guides = false;
+            app.ui.document_show.defaults.artboard_guides = false;
+            app.session.prefs.edit(|prefs| prefs.artboard_names_hidden = true);
             return Ok(json!(true));
         }
         let slot = show_slot(&mut app.ui.view.show, k).ok_or("unknown Show item")?;

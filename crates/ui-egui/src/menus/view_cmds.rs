@@ -386,3 +386,7 @@ mod view_snap_to_per_document_tests;
 #[cfg(test)]
 #[path = "view_cmds/arrange_n_up_window_count_tests.rs"]
 mod arrange_n_up_window_count_tests;
+
+#[cfg(test)]
+#[path = "view_show_none_tests.rs"]
+mod view_show_none_tests;
