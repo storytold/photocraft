@@ -84,6 +84,7 @@ fn b64(bytes: &[u8]) -> String {
 
 #[test]
 fn photocraft_command_steps_round_trip_through_the_library_event() {
+    let _installed = crate::session();
     let mut action = Action::new("A", vec![ActionStep::new("future.command", json!({"nested": [1, true, "value"]}))]);
     action.disabled.insert(0);
     action.dialogs.insert(0);
@@ -157,6 +158,7 @@ fn library_event_file(params: &Value) -> Vec<u8> {
 
 #[test]
 fn deeply_nested_library_event_parameters_stay_a_kept_step_and_the_library_stays_readable() {
+    let _installed = crate::session();
     let at_limit = nested_params(super::convert::MAX_NATIVE_PARAMS_DEPTH);
     let imported = import(&library_event_file(&at_limit)).unwrap();
     assert_eq!(imported.actions[0].steps[0].command, "future.command");
@@ -225,6 +227,7 @@ fn portable_library_events_reject_non_replayable_nested_batch_steps() {
 
 #[test]
 fn portable_library_events_check_nested_batch_parameters_recursively() {
+    let _installed = crate::session();
     let benign = json!({
         "steps": [
             ["future.command", {"nested": [1, true]}],

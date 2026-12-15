@@ -69,8 +69,12 @@ fn portable_native(id: &str) -> bool {
     // before the unknown-future-ID allowance, so nested batch payloads cannot smuggle a shell-only
     // command through as opaque data; only the ones `replayable` allows (save and view) stay.
     let shell_only = id == crate::jobs::OPEN_JOB || crate::shell_commands::SHELL_COMMANDS.iter().any(|row| row.0 == id);
+    // Without an installed registry every id looks unknown, which would let any command through
+    // (`plugin.install`, `actions.clearAll`, ...) to be played later once it is installed. Only
+    // an installed registry can tell a future command from a known one that must stay inert.
+    let registry_installed = !crate::registry::command_specs().is_empty();
     id != crate::jobs::OPEN_JOB
-        && ((crate::commands::find(id).is_none() && !shell_only)
+        && ((registry_installed && crate::commands::find(id).is_none() && !shell_only)
             || crate::actions_cmds::replayable(id)
             || matches!(id, super::STOP_MESSAGE | PHOTOSHOP_STEP | "actions.conditional"))
 }
