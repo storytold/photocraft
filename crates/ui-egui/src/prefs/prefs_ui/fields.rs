@@ -45,22 +45,82 @@ struct GeneralPage {
     reset_warning_dialogs: bool,
 }
 
-/// The Tools page (#18997): Enable Gestures first, then the engine's Tools settings in their field order. Enable
-/// Gestures shows `enhancedControls.touchGestures`, the one value: its edit goes there, and the Enhanced Controls page
-/// no longer lists it.
-#[derive(Serialize, Deserialize, Clone, PartialEq)]
+/// The Tools page (#18997): Enable Gestures first, then the engine's Tools settings in their field order, with Use
+/// WinTab after Use Paintbrush Tip to Erase. Enable Gestures shows `enhancedControls.touchGestures`, the one value: its
+/// edit goes there, and the Enhanced Controls page no longer lists it. Use WinTab shows `tools.tabletInput` as a check
+/// box (on: WinTab, off: Windows Ink); its edit goes there.
+#[derive(Deserialize, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 struct ToolsPage {
     enable_gestures: bool,
+    use_win_tab: bool,
     #[serde(flatten)]
     settings: prefs::Tools,
 }
 
 impl Default for ToolsPage {
     fn default() -> Self {
-        Self { enable_gestures: prefs::EnhancedControls::default().touch_gestures, settings: prefs::Tools::default() }
+        Self::of(&prefs::EnhancedControls::default(), &prefs::Tools::default())
     }
 }
+
+impl ToolsPage {
+    fn of(enhanced: &prefs::EnhancedControls, tools: &prefs::Tools) -> Self {
+        Self { enable_gestures: enhanced.touch_gestures, use_win_tab: tools.tablet_input == prefs::TabletInput::WinTab, settings: tools.clone() }
+    }
+}
+
+/// The window takes the rows' order from the keys' order: Enable Gestures, the Tools settings in their field order, and
+/// Use WinTab placed after the stylus eraser row, where the reference application has it.
+impl Serialize for ToolsPage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error as _, SerializeMap as _};
+        let Value::Object(fields) = serde_json::to_value(&self.settings).map_err(S::Error::custom)? else {
+            return Err(S::Error::custom("the Tools settings are not a table"));
+        };
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("enableGestures", &self.enable_gestures)?;
+        for key in TOOLS_KEY_ORDER {
+            if let Some(value) = fields.get(*key) {
+                map.serialize_entry(key, value)?;
+            }
+            if *key == "eraseWithBrushTipOnStylusEraser" {
+                map.serialize_entry("useWinTab", &self.use_win_tab)?;
+            }
+        }
+        for (key, value) in fields.iter().filter(|(key, _)| !TOOLS_KEY_ORDER.contains(&key.as_str())) {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+/// The keys of `prefs::Tools` in its field order (serde_json's map sorts them).
+const TOOLS_KEY_ORDER: &[&str] = &[
+    "useShiftKeyForToolSwitch",
+    "overscroll",
+    "enableFlickPanning",
+    "doubleClickLayerMaskLaunchesSelectAndMask",
+    "varyRoundBrushHardnessOnHud",
+    "disableBrushOpacityOnHud",
+    "arrowKeysRotateBrushTip",
+    "eraseWithBrushTipOnStylusEraser",
+    "tabletInput",
+    "snapVectorToolsAndTransformsToPixelGrid",
+    "showReferencePoint",
+    "springLoadedToolShortcuts",
+    "springLoadedTimingMs",
+    "zoomClickedPointToCenter",
+    "showTransformationValues",
+    "showTooltips",
+    "showHighlightOnRollover",
+    "layerMaskDoubleClickAnswered",
+    "rightClickWithPaintingTools",
+    "useTabletPressure",
+    "pressureCurve",
+    "bundleNudges",
+    "nudgeBundlePauseMs",
+];
 
 /// The Notifications page (#17388), in its order: the intro line, the System alerts info row, the
 /// one Tooltips switch, then Enable quiet mode with Rich Tooltips under it (#17389, #17390). The two
@@ -102,6 +162,10 @@ pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
 pub(super) const ENABLE_GESTURES: &str = "tools.enableGestures";
 /// The setting Enable Gestures shows.
 pub(super) const TOUCH_GESTURES: &str = "enhancedControls.touchGestures";
+/// Tools › Use WinTab (#18997), a check box over [`TABLET_INPUT`]; Windows only.
+pub(super) const USE_WIN_TAB: &str = "tools.useWinTab";
+/// The setting Use WinTab shows.
+pub(super) const TABLET_INPUT: &str = "tools.tabletInput";
 /// Tools › Show Transformation Values (#18999), the dropdown below the Options box.
 pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 
@@ -121,7 +185,7 @@ impl PrefPages {
                 rich_tooltips: prefs.notifications.rich_tooltips,
                 ..Default::default()
             },
-            tools: ToolsPage { enable_gestures: prefs.enhanced_controls.touch_gestures, settings: prefs.tools.clone() },
+            tools: ToolsPage::of(&prefs.enhanced_controls, &prefs.tools),
             history_log: prefs.history_log.clone(),
             file_handling: prefs.file_handling.clone(),
             export: prefs.export.clone(),
@@ -150,8 +214,19 @@ impl PrefPages {
             if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS) {
                 continue;
             }
-            // Tools › Enable Gestures edits the Enhanced Controls setting it shows (#18997).
+            // Tools › Enable Gestures edits the Enhanced Controls setting it shows, and Use WinTab the tablet input
+            // (#18997).
             let key = if key == ENABLE_GESTURES { TOUCH_GESTURES.to_string() } else { key };
+            if key == USE_WIN_TAB {
+                match value.and_then(|value| serde_json::to_value(&value).ok()) {
+                    Some(on) => {
+                        let input = if on.as_bool() == Some(true) { prefs::TabletInput::WinTab } else { prefs::TabletInput::WindowsInk };
+                        values.insert(TABLET_INPUT.to_string(), Value::from(input.name()));
+                    }
+                    None => resets.push(TABLET_INPUT.to_string()),
+                }
+                continue;
+            }
             match value {
                 Some(value) => {
                     if let Ok(json) = serde_json::to_value(&value) {
@@ -312,15 +387,16 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     // The window shows a rule's help as the control's hover text (`setting.<path>.help`), hidden while tooltips are
-    // off. The rows the app draws itself (Tablet Input, Pressure Curve) put their tips on their own controls.
+    // off. The rows the app draws itself (Pressure Curve) put their tips on their own controls.
     for (key, text) in TOOLS_HELP {
         tweak(&mut rules, &format!("tools.{key}"), |r| r.help(text));
     }
-    // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
+    // WinTab is a Windows-only opt-in, read when the app starts. Its check box stands in for the stored choice.
+    tweak(&mut rules, TABLET_INPUT, |r| r.hidden());
     if cfg!(target_os = "windows") {
-        tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
+        tweak(&mut rules, USE_WIN_TAB, |r| r.restart());
     } else {
-        tweak(&mut rules, "tools.tabletInput", |r| r.hidden());
+        tweak(&mut rules, USE_WIN_TAB, |r| r.hidden());
     }
 
     // Rows the app draws itself (`PrefsCustom`).
@@ -439,7 +515,7 @@ const TOOLS_OPTIONS: [(&str, &str); 15] = [
     ("disableBrushOpacityOnHud", "Disable brush opacity based on HUD vertical movement"),
     ("arrowKeysRotateBrushTip", "Arrow Keys Rotate Brush Tip"),
     ("eraseWithBrushTipOnStylusEraser", "Use Paintbrush Tip to Erase While Using a Stylus Eraser"),
-    ("tabletInput", "Use WinTab"),
+    ("useWinTab", "Use WinTab"),
     ("snapVectorToolsAndTransformsToPixelGrid", "Snap Vector Tools and Transforms to Pixel Grid"),
     ("showReferencePoint", "Show Reference Point when using Transform"),
     ("springLoadedToolShortcuts", "Spring-loaded Tool Shortcuts"),
@@ -464,8 +540,12 @@ const TRANSFORMATION_CHOICES: [(&str, &str); 6] =
     [("never", "Never"), ("", ""), ("topLeft", "Top Left"), ("topRight", "Top Right"), ("bottomLeft", "Bottom Left"), ("bottomRight", "Bottom Right")];
 
 /// The English hover text of the Tools rows the window draws, by key.
-const TOOLS_HELP: [(&str, &str); 17] = [
+const TOOLS_HELP: [(&str, &str); 18] = [
     ("enableGestures", "Lets touch gestures on a touch screen or trackpad pan and zoom the document."),
+    (
+        "useWinTab",
+        "Reads the pen through the tablet driver's WinTab instead of Windows Ink; turn off Windows Ink in the tablet's utility first. Takes effect after PhotoCraft restarts.",
+    ),
     ("showTooltips", "Shows a short explanation when the pointer rests on a control."),
     ("useShiftKeyForToolSwitch", "Pressing a tool's shortcut again moves to the next tool of its group only while Shift is held."),
     ("zoomClickedPointToCenter", "A click with the Zoom tool also moves the clicked point to the middle of the view."),
