@@ -505,6 +505,11 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
             let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
             if background == Some(id) && (num("opacity") || num("fill") || blends) {
                 crate::extra_cmds::unlock_background(l);
+                // As `background_to_layer`: the transparent Exact Index layer's Prevent
+                // Auto-Nesting lock is an Indexed-only Background trait and goes with them.
+                if index_layer {
+                    l.locks.artboard = false;
+                }
             }
             apply_props(l, p, opacity, fill)?;
         }
