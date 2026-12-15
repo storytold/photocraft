@@ -269,9 +269,14 @@ pub(crate) fn restore_colors_after_merge(app: &mut PhotocraftApp, previous: &Val
     if app.prefs_rt.tool_cmyk_profiles_dirty {
         let roles = cmyk_roles(app);
         let merged = app.session.prefs().tool_colors.0.clone();
+        let desired = cmyk_profile_snapshot(app, roles);
+        let persisted = merged.get("cmykProfiles").and_then(Value::as_object);
         for (pair_index, (keys, pair)) in SWATCH_KEYS.into_iter().zip(roles).enumerate() {
             for (role_index, (key, association)) in keys.into_iter().zip(pair).enumerate() {
                 if !stored_role_unchanged(previous, &merged, key, pair_index, role_index) {
+                    continue;
+                }
+                if desired.get(key).is_none_or(|profile| persisted.and_then(|profiles| profiles.get(key)) == Some(profile)) {
                     continue;
                 }
                 let Some((rgb, inks)) = association else { continue };
@@ -303,10 +308,9 @@ pub(crate) fn restore_colors_after_merge(app: &mut PhotocraftApp, previous: &Val
         }
     }
     // restore_colors resets the runtime dirty bit, while remember_converter only raises it when
-    // the cache changes. A cached converter can still be absent from persisted preferences.
-    let desired = cmyk_profile_snapshot(app, cmyk_roles(app));
-    let persisted = app.session.prefs().tool_colors.0.get("cmykProfiles").and_then(Value::as_object);
-    app.prefs_rt.tool_cmyk_profiles_dirty = replayed && desired.iter().any(|(key, profile)| persisted.and_then(|profiles| profiles.get(key)) != Some(profile));
+    // the cache changes. Each replay was selected because its own stable profile ID is missing
+    // or different in the merged preferences, so an accepted replay needs a save even on a no-op.
+    app.prefs_rt.tool_cmyk_profiles_dirty = replayed;
 }
 pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     // The stored pairs are the ones outside Quick Mask.
