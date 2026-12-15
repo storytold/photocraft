@@ -88,15 +88,13 @@ fn a_hidden_or_empty_layer_the_background_a_group_and_a_type_layer_are_greyed() 
 #[test]
 fn a_layer_whose_bounds_cover_the_whole_canvas_is_greyed_one_short_in_either_direction_is_live() {
     // (x, y, w, h, live): the reference's rows at a tenth of their size.
-    let rows: [(i32, i32, u32, u32, bool); 9] = [
+    let rows: [(i32, i32, u32, u32, bool); 8] = [
         (0, 0, 80, 60, false),
         (0, 0, 40, 30, true),
         (0, 0, 70, 52, true),
         (0, 0, 78, 59, true),
         (0, 0, 79, 60, true),
         (0, 0, 80, 59, true),
-        // Larger than the canvas on every side.
-        (-8, -6, 96, 72, false),
         // Sticks out on the left only.
         (-25, 10, 90, 40, true),
         (20, 20, 20, 20, true),
@@ -106,6 +104,16 @@ fn a_layer_whose_bounds_cover_the_whole_canvas_is_greyed_one_short_in_either_dir
         pixel_layer(&mut app, x, y, w, h);
         assert_eq!(live(&app), want, "a pixel layer of {w}x{h} at {x},{y}");
     }
+    // Larger than the canvas on every side: a fill is clipped to the canvas, so fill, move, fill again and move
+    // back until the pixels reach past every edge (bounds -8,-6 to 88,66).
+    let mut app = doc("rgb", 8);
+    pixel_layer(&mut app, 0, 0, 80, 60);
+    app.run("layer.translate", json!({"dx": 16, "dy": 12})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#3070c0"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.translate", json!({"dx": -8, "dy": -6})).unwrap();
+    assert!(!live(&app), "a pixel layer larger than the canvas");
     // A full layer with a small hole at a corner still spans the canvas; so does one at the top of a stack.
     let mut app = doc("rgb", 8);
     pixel_layer(&mut app, 0, 0, 80, 60);
