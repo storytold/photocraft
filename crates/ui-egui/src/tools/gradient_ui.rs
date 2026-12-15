@@ -14,7 +14,7 @@ use std::sync::Arc;
 use craft::draw::ui::gradient::GradientFill;
 use egui::Color32;
 use photocraft_compose::gradient_fill as gf;
-use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId};
+use photocraft_doc::{DocId, Document, Fill, Layer, LayerContent, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::{Value, json};
 
@@ -59,7 +59,7 @@ pub struct LiveGradient {
     /// The Properties editor's exact value echo for its last preview. The document params cannot carry stop tags,
     /// which identify stops across edits, so reconstructing the preview from `panel` alone can look like an external
     /// host change to a gesture still in progress.
-    panel_value: Option<(LayerId, GradientFill, GradientFill)>,
+    panel_value: Option<(DocId, LayerId, GradientFill, GradientFill)>,
     /// Pending edit from the Gradient Editor panel's stop bar over the tool gradient.
     preset: Option<craft::color_ui::ui::gradient::GradientStops>,
     /// Cached preview document by key.
@@ -327,5 +327,6 @@ pub(crate) mod testing {
     /// Sets the edit that a drag in the Properties panel's gradient rows previews on `layer`.
     pub(crate) fn drag_in_panel(app: &mut PhotocraftApp, layer: LayerId, params: Value) {
         app.gradient.panel = Some((layer, params));
+        app.gradient.panel_value = None;
     }
 }

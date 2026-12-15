@@ -87,6 +87,17 @@ fn absorb(events: &mut EditEvents<GradientFill>, lifted: EditEvents<GradientFill
     }
 }
 
+fn panel_echo<'a>(
+    echo: &'a Option<(photocraft_doc::DocId, photocraft_doc::LayerId, GradientFill, GradientFill)>,
+    document: photocraft_doc::DocId,
+    layer: photocraft_doc::LayerId,
+    committed: &GradientFill,
+    params: &serde_json::Value,
+) -> Option<&'a GradientFill> {
+    let (echo_document, echo_layer, before, echoed) = echo.as_ref()?;
+    (*echo_document == document && *echo_layer == layer && before == committed && stops::value_params(committed, echoed) == *params).then_some(echoed)
+}
+
 /// The Gradient section for `layer`. An edit is one `gradient.fill.set` on commit, and only for the fields it changed. A
 /// drag in progress previews through `LiveGradient::panel` and is dropped on cancel. The editor reads no input in a second
 /// pass of a frame, so the events kept from the pass that did are applied once.
@@ -101,12 +112,8 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
             // Reuse the editor's exact Update echo while this preview is current. The document command parameters
             // cannot preserve ColorStop tags, so reconstructing an Alt-copy or tear-off preview renumbers them and
             // the editor interprets its own echo as an external host change on the next pass.
-            app.gradient
-                .panel_value
-                .as_ref()
-                .filter(|(id, before, _)| *id == layer.id && *before == committed)
-                .filter(|(_, _, echoed)| stops::value_params(&committed, echoed) == *params)
-                .map(|(_, _, echoed)| echoed.clone())
+            panel_echo(&app.gradient.panel_value, document, layer.id, &committed, params)
+                .cloned()
                 .or_else(|| {
                     let shown = app.session.active().and_then(|st| edited_fill(app, layer, st.doc.bounds(), cmds::SET, params));
                     shown.map(|f| stops::fill_value(&f))
@@ -240,6 +247,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         match event {
             EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
                 app.gradient.panel = None;
+                app.gradient.panel_value = None;
                 let mut params = stops::value_params(&committed, after);
                 if params.as_object().is_some_and(|fields| !fields.is_empty()) {
                     params["layer"] = json!(layer.id.0);
@@ -249,9 +257,12 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
             EditEvent::Update { value, .. } => {
                 let params = stops::value_params(&committed, value);
                 app.gradient.panel = Some((layer.id, params));
-                app.gradient.panel_value = Some((layer.id, committed.clone(), value.clone()));
+                app.gradient.panel_value = Some((document, layer.id, committed.clone(), value.clone()));
             }
-            EditEvent::Cancel { .. } => app.gradient.panel = None,
+            EditEvent::Cancel { .. } => {
+                app.gradient.panel = None;
+                app.gradient.panel_value = None;
+            }
             _ => {}
         }
     }
@@ -259,6 +270,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let color_requested = requested.is_some();
     if let Some(requested) = requested {
         app.gradient.panel = None;
+        app.gradient.panel_value = None;
         edit_stop_color(app, layer.id, requested.index);
     }
     if let Some(gesture) = pick {
@@ -309,4 +321,21 @@ fn displayed_stops(
         .and_then(|(_, params)| edited_fill(app, current_layer, state.doc.bounds(), cmds::SET, &params))
         .unwrap_or_else(|| committed.clone());
     stops::of_fill(&fill)
+}
+
+#[cfg(test)]
+mod echo_tests {
+    use super::*;
+
+    #[test]
+    fn a_panel_echo_does_not_cross_documents_with_the_same_layer_and_values() {
+        let document = photocraft_doc::DocId(1);
+        let other_document = photocraft_doc::DocId(2);
+        let layer = photocraft_doc::LayerId(7);
+        let committed = GradientFill::new(craft::color_ui::ui::gradient::GradientStops::default());
+        let echo = Some((document, layer, committed.clone(), committed.clone()));
+
+        assert!(panel_echo(&echo, document, layer, &committed, &json!({})).is_some());
+        assert!(panel_echo(&echo, other_document, layer, &committed, &json!({})).is_none());
+    }
 }
