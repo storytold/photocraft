@@ -56,7 +56,7 @@ const MAX_GRID_STEPS: f64 = 1e7;
 const MAX_BRIDGE: f64 = 4.0;
 
 /// Densest speed spacing, in pixels between dabs (a slow, long stroke never floods the buffer).
-const MIN_SPEED_STEP: f64 = 0.5;
+pub const MIN_SPEED_STEP: f64 = 0.5;
 /// Maximum airbrush catch-up dabs for one input segment.
 const MAX_AIRBRUSH_DABS_PER_SEGMENT: usize = 512;
 /// Most steps one distance-spaced segment emits: two far-apart points at a quarter-pixel spacing
@@ -64,7 +64,7 @@ const MAX_AIRBRUSH_DABS_PER_SEGMENT: usize = 512;
 const MAX_DISTANCE_STEPS_PER_SEGMENT: usize = 1 << 20;
 /// Most steps one stroke emits in total, over all its segments and spacing modes; later ones are
 /// dropped (a real stroke is orders of magnitude shorter).
-const MAX_STEPS_PER_STROKE: u64 = 1 << 21;
+pub const MAX_STEPS_PER_STROKE: u64 = 1 << 21;
 /// Bounds work on a hostile segment even when variable pitch prevents skipping rejected candidates.
 const MAX_BACKGROUND_CANDIDATES_PER_SEGMENT: usize = 2 * MAX_DISTANCE_STEPS_PER_SEGMENT;
 const MIN_BACKGROUND_GRID_STEP: f64 = 0.0001;
@@ -979,6 +979,22 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     pencil_pressure_minimum(b).map_or(diameter, |minimum| diameter.max(minimum))
 }
 
+/// The opacity factor a dab at `s` gets before its Opacity Jitter: Transfer's Opacity Control (or
+/// Pressure for Opacity, which overrides it) times the pen pressure for Pressure for Opacity, as
+/// the dab builder evaluates them. Stroke layers keep it per point (#6821).
+pub fn steady_opacity(b: &BrushSettings, s: &StepInput) -> f32 {
+    let tr = &b.transfer;
+    // Pressure for Opacity turns the control Off, which without jitter leaves 1.
+    let opacity = if tr.enabled && !b.pressure_opacity { scalar(&tr.opacity, s, 0.0) } else { 1.0 };
+    if b.pressure_opacity { opacity * s.point.pressure.clamp(0.0, 1.0) } else { opacity }
+}
+
+/// The flow a dab at `s` gets before its Flow Jitter: Flow times Transfer's Flow Control.
+pub fn steady_flow(b: &BrushSettings, s: &StepInput) -> f32 {
+    let tr = &b.transfer;
+    if tr.enabled { b.flow * scalar(&tr.flow, s, 0.0) } else { b.flow }
+}
+
 /// The pre-jitter minimum for a qualifying pressure-controlled Pencil; other tips have no floor.
 pub(crate) fn pencil_pressure_minimum(b: &BrushSettings) -> Option<f32> {
     let sd = &b.shape_dynamics;
@@ -1017,7 +1033,8 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 
 /// Distance after this dab: checked spacing uses its current pre-jitter short axis.
 /// Unchecked spacing falls back to the full diameter when a segment has no usable timestamps.
-fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
+/// Stroke layers place their Fade steps with it, where the pixel Brush places its dabs (#6821).
+pub fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     nominal_step_len(brush, p, step).max(0.5)
 }
 

@@ -1201,7 +1201,7 @@ fn convert_gradient_source(
     source.stops.iter_mut().for_each(|s| cc(&mut s.1));
 }
 
-/// Applies `cc` to every colour value of `l` (fill, text, shape and effect colours), recursing
+/// Applies `cc` to every colour value of `l` (fill, text, shape, stroke and effect colours), recursing
 /// into groups. `from` is the mode whose colours `cc` converts.
 fn convert_layer_colors(l: &mut Layer, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
     let mut touched_fx = false;
@@ -1293,8 +1293,10 @@ pub fn convert_document(doc: &mut Document, dst: &Profile, intent: Intent, bpc: 
 /// after [`ink_duotone`] has turned a Duotone one into sRGB, exactly as [`convert_document`] does.
 pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profile, intent: Intent, bpc: bool) -> Result<()> {
     let to_mode = space_mode(dst.color_space).ok_or_else(|| EngineError::Other(format!("cannot convert to a {:?} profile", dst.color_space)))?;
+    // Stroke layers' colours (#6821) take the same steps as the pixels, then are drawn again.
+    let mut probe = crate::stroke_layer::color_probe(&doc.layers, doc.pixel_format());
     if to_mode != ColorMode::Grayscale {
-        ink_duotone(doc);
+        ink_duotone(doc, &mut probe);
     }
     let embedded = embedded_profile(doc);
     let src: &Profile = embedded.as_deref().unwrap_or(untagged);
@@ -1305,6 +1307,8 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
         let f = PixelFormat { alpha: surf.format().alpha, ..fmt };
         *surf = convert_surface(surf, from_mode, f, &t);
     });
+    probe = convert_surface(&probe, from_mode, PixelFormat { alpha: true, ..fmt }, &t);
+    crate::stroke_layer::apply_color_probe(&mut doc.layers, &probe);
     for l in &mut doc.layers {
         convert_layer_colors(l, from_mode, &mut |c| convert_color(c, from_mode, to_mode, &t));
         // Preserved PSD blocks describing colours in the old mode no longer apply.
@@ -1322,12 +1326,13 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
 /// value becomes its printed ink colour ([`Duotone::render`], sRGB like the inks), so converting
 /// to a colour mode keeps the inks' look, as Photoshop converts them to their equivalents.
 /// Other documents (and Duotone without inks) are left alone.
-fn ink_duotone(doc: &mut Document) {
+fn ink_duotone(doc: &mut Document, probe: &mut Surface) {
     if doc.mode != ColorMode::Duotone {
         return;
     }
     let Some(d) = doc.duotone.take_if(|d| !d.inks.is_empty()) else { return };
     crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |surf, _| *surf = ink_surface(surf, &d));
+    *probe = ink_surface(probe, &d);
     for l in &mut doc.layers {
         convert_layer_colors(l, ColorMode::Duotone, &mut |c| {
             if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {

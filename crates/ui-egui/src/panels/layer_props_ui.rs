@@ -610,6 +610,7 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
         ],
         LayerContent::Group(_) => &[("Ungroup Layers", "layer.ungroupLayers"), ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject")],
         LayerContent::Fill(_) => &[("Rasterize Fill Content", "layer.rasterize.fillContent")],
+        LayerContent::Strokes(_) => &[("Rasterize Layer", "layer.rasterize.layer")],
         LayerContent::Adjustment(_) => &[],
     }
 }
@@ -682,6 +683,18 @@ mod tests {
         app.run("layer.select", json!({"layer": ty})).unwrap();
         let shown: Vec<&str> = visible_quick_actions(&app, &layer_of(&app, ty).content).iter().map(|(l, _)| *l).collect();
         assert_eq!(shown, ["Convert to Shape", "Convert to Paragraph Text", "Create Warped Text", "Rasterize Type"], "point type has no Convert to Point Text");
+    }
+
+    /// #6821: a stroke layer shows Rasterize Layer among its Quick Actions, which the Layer menu's
+    /// rules enable for it as for the other layers that command converts.
+    #[test]
+    fn a_stroke_layer_shows_rasterize_layer() {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+        let id = s.execute("layer.new.strokeLayer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        let app = PhotocraftApp::new(s, crate::Services::default());
+        let shown: Vec<&str> = visible_quick_actions(&app, &layer_of(&app, id).content).iter().map(|(_, id)| *id).collect();
+        assert_eq!(shown, ["layer.rasterize.layer"]);
     }
 
     #[test]

@@ -21,8 +21,8 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
-/// Applies `f` to every pixel surface of a layer tree: content (raster or
-/// cached text/shape/smart pixels), fill caches, stored video frames (current and original),
+/// Applies `f` to every pixel surface of a layer tree: content (raster, or the cached pixels of
+/// text, shape, smart object and stroke layers), fill caches, stored video frames (current and original),
 /// and (if `masks`) masks.
 pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
     for l in layers {
@@ -62,6 +62,9 @@ pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn Fn
                     f(&mut mask.surface, true);
                 }
             }
+            // A stroke layer's drawn pixels (#6821): its strokes are drawn again into them after a
+            // geometry change; a depth or mode change converts them as it does pixel layers.
+            LayerContent::Strokes(st) => f(&mut st.cache, false),
             LayerContent::Group(g) => for_each_surface(&mut g.children, masks, f),
             _ => {}
         }
@@ -292,6 +295,18 @@ fn scaled_dimension(p: &Value, key: &str, scale: f64, cmd: &str) -> Result<Optio
     Ok(Some(value))
 }
 
+/// Whether one even scale of `old` rounds to `new` on both sides: each side's whole-pixel size
+/// allows the scales from half a pixel below it up to, not including, half a pixel above it (a
+/// half rounds up), and the two ranges must overlap, not only touch.
+fn one_scale_rounds_to(old: (u32, u32), new: (u32, u32)) -> bool {
+    let range = |o: u32, n: u32| {
+        let o = f64::from(o.max(1));
+        ((f64::from(n) - 0.5) / o, (f64::from(n) + 0.5) / o)
+    };
+    let ((w0, w1), (h0, h1)) = (range(old.0, new.0), range(old.1, new.1));
+    w0.max(h0) < w1.min(h1)
+}
+
 /// Image → Image Size.
 fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -356,11 +371,30 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         check_resample_budget("image.imageSize", &d.doc, nw, nh, ", or turn Resample off to change only the resolution")?;
     }
     let scale_styles = p.get("scaleStyles").and_then(Value::as_bool).unwrap_or(true);
+    // A stroke layer keeps round brush tips (#6821): scaling more one way than the other (past
+    // the rounding of each side to whole pixels) would make them ellipses.
+    let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
+    if !matches!(resample, Method::None) && !one_scale_rounds_to((ow, oh), (nw, nh)) && crate::stroke_layer::has_strokes(&d.doc.layers) {
+        return Err(EngineError::Other(
+            "the document has stroke layers, which keep round brush tips and can only be scaled evenly; keep the proportions, or rasterize the stroke layers first (Layer › Rasterize › Layer)".into(),
+        ));
+    }
     if !matches!(resample, Method::None) && (nw, nh) != (ow, oh) {
+        // The resize draws every stroke layer again from its scaled strokes (#6821): refuse one
+        // whose scaled strokes can't be kept or drawn before anything changes, as Free Transform
+        // does, rather than resize the rest and leave that layer as it was.
+        let scale = photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] };
+        for (_, _, l) in d.doc.walk() {
+            if let LayerContent::Strokes(st) = &l.content
+                && let Some(why) =
+                    crate::stroke_layer::transform_cost_refusal(&format!("stroke layer \"{}\"", l.name), st, &scale, crate::transform_cmds::active_budget())
+            {
+                return Err(EngineError::Other(why));
+            }
+        }
         // Before the sampler map or the document change: a resize that doesn't fit would trap on the web (#10024).
         crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), crate::memory_gate::image_size_need(&d.doc, nw, nh))?;
         // Color Sampler points scale with the pixels (same map `transform_geometry` applies).
-        let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
     s.edit("Image Size", |doc, _| {
@@ -596,12 +630,41 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
     Ok(())
 }
 
+/// The stroke layers of `layers` (groups included) with a stroke reaching outside `r`: the ones
+/// Delete Cropped Pixels turns into pixel layers (#6821).
+pub(crate) fn stroke_layers_cut(layers: &[Layer], r: Rect) -> Vec<LayerId> {
+    let mut out = Vec::new();
+    for l in layers {
+        if let LayerContent::Strokes(st) = &l.content
+            && st.strokes.iter().any(|k| photocraft_vector::strokes::stroke_bounds(k).is_none_or(|b| b.intersect(&r) != b))
+        {
+            out.push(l.id);
+        }
+        if let Some(ch) = l.children() {
+            out.extend(stroke_layers_cut(ch, r));
+        }
+    }
+    out
+}
+
 /// Delete Cropped Pixels on a layer tree: crops pixel-layer data only to `r`. Type and smart
 /// objects move by shifting their rendered pixels, so cutting those would clip them at the old
 /// edge. A video layer's stored frames are its pixels too: the displayed content is only the frame
 /// at the playhead, so the others would bring the cropped pixels back when scrubbing (#4956).
-fn delete_cropped_pixels(layers: &mut [Layer], r: Rect) {
+/// A stroke layer with a stroke reaching outside `r` ([`stroke_layers_cut`]) becomes a pixel layer
+/// of its pixels inside `r` (in `format`): a path can't be cut, and keeping it whole would keep
+/// the cropped strokes in the file (#6821).
+fn delete_cropped_pixels(layers: &mut [Layer], r: Rect, format: PixelFormat) {
+    let cut = stroke_layers_cut(layers, r);
     for_each_layer(layers, &mut |l| {
+        if cut.contains(&l.id)
+            && let LayerContent::Strokes(st) = &mut l.content
+        {
+            if st.cache.format() != format {
+                crate::stroke_layer::refresh(st, format);
+            }
+            l.content = LayerContent::Raster(crop_surface(&st.cache, r));
+        }
         if let Some(fc) = &mut l.fill_cache {
             fc.surface = crop_surface(&fc.surface, r);
         }
@@ -651,7 +714,8 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
     let old_canvas = doc.bounds();
     let extends = r.x0 < old_canvas.x0 || r.y0 < old_canvas.y0 || r.x1 > old_canvas.x1 || r.y1 > old_canvas.y1;
     if delete_pixels {
-        delete_cropped_pixels(&mut doc.layers, r);
+        let format = doc.pixel_format();
+        delete_cropped_pixels(&mut doc.layers, r, format);
     }
     translate_doc(doc, cmd, dx, dy)?;
     doc.size = Size::new(r.width(), r.height());
@@ -999,6 +1063,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
     let mut filled = false;
+    let mut rasterized = Vec::new();
     s.edit("Crop", |doc, active| {
         let original = doc.size;
         let board = if tool_frame { canvas_artboard(doc) } else { None };
@@ -1006,6 +1071,9 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         let content_aware = content_aware && !crate::crop_fill::hidden_content_in_added_area(doc, *active, r, delete);
         if unlock {
             unlock_background_for_crop(doc);
+        }
+        if delete {
+            rasterized = stroke_layers_cut(&doc.layers, r);
         }
         crop_doc(doc, "image.crop", r, delete, extension)?;
         fit_canvas_artboard(doc, board);
@@ -1020,7 +1088,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
     if filled && let Some(st) = s.active_mut() {
         st.history.set_current_label("Content-aware Crop");
     }
-    Ok(crop_result(s, json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() })))
+    Ok(with_rasterized(crop_result(s, json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() })), &rasterized))
 }
 
 /// The Crop tool's W x H x Resolution: the size (px) the cropped area is resampled to and the
@@ -1109,6 +1177,17 @@ fn crop_target(p: &Value) -> Result<CropTarget> {
 }
 
 /// A crop's result: the frame it cropped to, plus the document's size and resolution afterwards.
+/// `result` with the stroke layers Delete Cropped Pixels turned into pixel layers, when there are
+/// any, so the caller learns that their strokes are no longer editable (#6821).
+fn with_rasterized(mut result: Value, rasterized: &[LayerId]) -> Value {
+    if !rasterized.is_empty()
+        && let Some(o) = result.as_object_mut()
+    {
+        o.insert("rasterizedStrokeLayers".into(), json!(rasterized.iter().map(|id| id.0).collect::<Vec<_>>()));
+    }
+    result
+}
+
 fn crop_result(s: &Session, mut frame: Value) -> Value {
     if let (Some(d), Some(o)) = (s.active(), frame.as_object_mut()) {
         o.insert("documentWidth".into(), json!(d.doc.size.width));
@@ -1191,6 +1270,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
     // The canvas board, found before the turn, fits the frame as in a straight crop.
     let board = s.active().and_then(|d| canvas_artboard(&d.doc));
     let mut filled = false;
+    let mut rasterized = Vec::new();
     crate::analysis_cmds::compound(s, "Crop", |s| {
         // Pixels the crop deletes needn't be turned first: keeping only what lands in the frame
         // makes the rotation cost the frame's size, not the canvas's (a small turned crop of a
@@ -1200,7 +1280,9 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
             s.edit("Crop", |doc, _| {
                 // Type and smart objects stay whole, as in the crop itself: the rotation re-renders
                 // them, but a smart object whose source is unavailable keeps its cache.
-                delete_cropped_pixels(&mut doc.layers, keep);
+                rasterized = stroke_layers_cut(&doc.layers, keep);
+                let format = doc.pixel_format();
+                delete_cropped_pixels(&mut doc.layers, keep, format);
                 for_each_layer(&mut doc.layers, &mut |l| {
                     if let Some(m) = &mut l.mask {
                         m.surface = crop_surface(&m.surface, keep);
@@ -1232,6 +1314,9 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         // Color Sampler points follow the crop's origin shift too (the rotation moved them above).
         s.set_sampler_map(crop_target.sampler_map(target));
         s.edit("Crop", |doc, active| {
+            if delete {
+                rasterized.extend(stroke_layers_cut(&doc.layers, target));
+            }
             crop_doc(doc, CMD, target, delete, extension)?;
             fit_canvas_artboard(doc, board);
             if content_aware {
@@ -1244,7 +1329,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
     if filled && let Some(st) = s.active_mut() {
         st.history.set_current_label("Content-aware Crop");
     }
-    Ok(crop_result(s, json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height(), "angle": angle })))
+    Ok(with_rasterized(crop_result(s, json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height(), "angle": angle })), &rasterized))
 }
 
 /// The colour a crop fills the area past the canvas with: the background colour, or on an Indexed
@@ -1615,27 +1700,35 @@ pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) {
     let to_linear = depth == SampleType::F32;
     let doc_mode = doc.mode;
     let (tone, next_icc) = plan_depth_crossing(doc, current, depth);
+    // Stroke layers' colours (#6821) take the same steps as the pixels, then are drawn again.
+    let mut probe = crate::stroke_layer::color_probe(&doc.layers, doc.pixel_format());
+    let each = |layers: &mut [Layer], probe: &mut Surface, f: &mut dyn FnMut(&mut Surface)| {
+        for_each_surface(layers, false, &mut |surf, _| f(surf));
+        f(probe);
+    };
     if !to_linear && let DepthTone::DefaultTransfer(transfer) = tone {
-        for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| transfer.encode(v).clamp(0.0, 1.0)));
+        each(&mut doc.layers, &mut probe, &mut |surf| surf.map_color(|v| transfer.encode(v).clamp(0.0, 1.0)));
     }
     convert_layers_depth(&mut doc.layers, depth);
+    probe = probe.convert(probe.format().with_sample(depth));
     if to_linear {
         match tone {
             DepthTone::None => {}
             DepthTone::DefaultTransfer(transfer) => {
-                for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| transfer.decode(v)));
+                each(&mut doc.layers, &mut probe, &mut |surf| surf.map_color(|v| transfer.decode(v)));
             }
             DepthTone::DecodeCurve(curve) => {
-                for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| curve.eval64(f64::from(v.max(0.0))) as f32));
+                each(&mut doc.layers, &mut probe, &mut |surf| surf.map_color(|v| curve.eval64(f64::from(v.max(0.0))) as f32));
             }
             DepthTone::Transform(t) => {
-                for_each_surface(&mut doc.layers, false, &mut |surf, _| {
+                each(&mut doc.layers, &mut probe, &mut |surf| {
                     let fmt = surf.format();
                     *surf = crate::color_cmds::convert_surface(surf, doc_mode, fmt, &t);
                 });
             }
         }
     }
+    crate::stroke_layer::apply_color_probe(&mut doc.layers, &probe);
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         let f = ch.surface.format().with_sample(depth);
         ch.surface = ch.surface.convert(f);

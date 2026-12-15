@@ -933,6 +933,10 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
 /// dab only, the result also has the dab `pitch` in pixels and `warnings` saying so (#8389).
 pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.stroke")?;
+    if let Some(id) = stroke_layer_target(s, p)? {
+        let brush = resolve_brush(s, p, "paint.stroke")?;
+        return add_vector_stroke(s, p, id, brush, &pts);
+    }
     let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, "paint.stroke")?, p));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
@@ -953,6 +957,282 @@ pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         r["warnings"] = json!([warning]);
     }
     Ok(r)
+}
+
+/// The stroke layer whose strokes `paint.stroke` adds to: the target layer's own content (not its
+/// mask or a channel) when that layer is a stroke layer.
+fn stroke_layer_target(s: &Session, p: &Value) -> Result<Option<photocraft_doc::LayerId>> {
+    use crate::channel_cmds::{Target, target_of};
+    if target_of(p) != Target::Pixels || crate::color_channels::stroke_target(s, p)?.is_some() {
+        return Ok(None);
+    }
+    let Some(st) = s.active() else { return Ok(None) };
+    let Ok(id) = layer_id(s, p) else { return Ok(None) };
+    Ok(crate::stroke_layer::is_stroke_layer(&st.doc, id).then_some(id))
+}
+
+/// `paint.stroke` on a stroke layer (#6821): the stroke is kept as its points `pts`, each with the
+/// dab width and opacity the brush gives it there ([`vector_stroke`]), instead of being painted
+/// into pixels. With Symmetry on, its mirrored strokes are added in the same history step, as the
+/// pixel Brush paints them. What a stroke layer cannot keep is refused with what to do instead,
+/// never dropped: the Eraser and Clear, Fill, brush settings the path can't keep
+/// ([`unkept_setting`]), a blend mode other than Normal (Behind included), Flow below 100 %, Lock
+/// Transparent Pixels and an active selection, which can't cut a path.
+fn add_vector_stroke(s: &mut Session, p: &Value, id: photocraft_doc::LayerId, brush: BrushSettings, pts: &[StrokePoint]) -> Result<Value> {
+    if brush.erase || clear_mode(p) {
+        return Err(bad("paint.stroke", "the Eraser can't erase on a stroke layer yet; rasterize the layer (Layer › Rasterize › Layer) to erase its pixels"));
+    }
+    if flag(p, "fill", false) {
+        return Err(bad("paint.stroke", "\"fill\" is not available on a stroke layer, which keeps each stroke as its points"));
+    }
+    // A selection can't cut a path: the whole stroke would be kept, outside the selection too.
+    if s.active().is_some_and(|st| st.doc.selection.is_some()) {
+        return Err(bad(
+            "paint.stroke",
+            "a stroke layer keeps whole strokes, which a selection can't limit; deselect (Select › Deselect) to add the stroke, or rasterize the layer (Layer › Rasterize › Layer) to paint inside the selection",
+        ));
+    }
+    // A stroke keeps a round, anti-aliased tip: a sampled tip, an elliptical one, the Pencil's
+    // aliased edge or its square would be drawn round, so they are refused.
+    if brush.aliased || brush.square || !matches!(&*brush.tip, photocraft_paint::brush::TipShape::Round) || brush.roundness < 1.0 {
+        return Err(bad(
+            "paint.stroke",
+            "a stroke layer draws round, anti-aliased brush tips only; choose a round tip with 100 % roundness, or rasterize the layer (Layer › Rasterize › Layer) to paint with this tip",
+        ));
+    }
+    if let Some(setting) = unkept_setting(&brush) {
+        return Err(bad(
+            "paint.stroke",
+            format!(
+                "a stroke layer keeps each stroke as one smooth path and can't keep {setting}; turn it off in the Brush Settings panel, or rasterize the layer (Layer › Rasterize › Layer) to paint with it"
+            ),
+        ));
+    }
+    // The mode the stroke would paint in: the command's `mode`, else the brush's own (a preset's).
+    let brush = with_brush_blend_mode(s, brush, p);
+    if brush.behind || brush.mode != photocraft_color::BlendMode::Normal {
+        let mode = if brush.behind { "Behind".to_string() } else { format!("{:?}", brush.mode) };
+        return Err(bad(
+            "paint.stroke",
+            format!(
+                "a stroke layer draws its strokes in Normal mode, not {mode}; set the brush to Normal and the layer's blend mode in the Layers panel, or rasterize the layer (Layer › Rasterize › Layer) to paint in {mode}"
+            ),
+        ));
+    }
+    // The path the brush follows: the input smoothed as the pixel Brush smooths it.
+    let smoothed;
+    let pts = if brush.smoothing.enabled && brush.smoothing.amount > 0.0 {
+        smoothed = photocraft_paint::dynamics::smooth_points(&brush.smoothing, num(p, "zoom").unwrap_or(1.0), pts);
+        smoothed.as_slice()
+    } else {
+        pts
+    };
+    let symmetry = s.active().and_then(|st| st.symmetry.clone());
+    let mut passes = vec![pts.to_vec()];
+    if let Some(axis) = &symmetry {
+        passes.extend(axis.reflected_passes(pts).into_iter().filter(|q| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(pts, q)));
+    }
+    let color = stroke_color(s, &brush);
+    // One gesture is one stroke, its Symmetry copies parts of it: where they overlap they cover
+    // once at the stroke's opacity, as the pixel Brush's copies do.
+    let mut stroke: Option<photocraft_doc::VectorStroke> = None;
+    for pass in &passes {
+        let next = vector_stroke(&brush, color, pass)?;
+        match &mut stroke {
+            None => stroke = Some(next),
+            Some(st) => {
+                let points = std::sync::Arc::make_mut(&mut st.points);
+                std::sync::Arc::make_mut(&mut st.parts).push(u32::try_from(points.len()).map_err(|_| bad("paint.stroke", "too many points in one stroke"))?);
+                points.extend(next.points.iter().copied());
+            }
+        }
+    }
+    let dmg = crate::stroke_layer::add_strokes(s, id, stroke.into_iter().collect(), "Brush Tool")?;
+    let mut r = damage_json(s, dmg);
+    r["layer"] = json!(id.0);
+    Ok(r)
+}
+
+/// The first brush setting in use that changes the pixel Brush's dabs in a way a stroke-layer
+/// stroke can't keep (#6821): it keeps one colour and, per point, the width and opacity before any
+/// random jitter, swept along one path. Settings that can't change a dab (a jitter whose Minimum is
+/// 100 %, a section turned on with nothing in it set) are not refused.
+fn unkept_setting(brush: &BrushSettings) -> Option<&'static str> {
+    let sd = &brush.shape_dynamics;
+    let tr = &brush.transfer;
+    let sc = &brush.scattering;
+    let cd = &brush.color_dynamics;
+    let checks = [
+        (sd.enabled && sd.size.jitter > 0.0 && sd.size.minimum < 1.0, "Shape Dynamics' Size Jitter"),
+        (sd.enabled && sd.roundness.is_active() && sd.roundness.minimum < 1.0, "Shape Dynamics' Roundness Jitter or Control"),
+        (tr.enabled && tr.opacity.jitter > 0.0 && (brush.pressure_opacity || tr.opacity.minimum < 1.0), "Transfer's Opacity Jitter"),
+        (sc.enabled && (sc.scatter.jitter > 0.0 || sc.count > 1 || sc.count_jitter.is_active()), "Scattering"),
+        (brush.texture.enabled, "Texture"),
+        (brush.dual_brush.enabled, "Dual Brush"),
+        (
+            cd.enabled && (cd.fg_bg.is_active() || cd.hue_jitter != 0.0 || cd.saturation_jitter != 0.0 || cd.brightness_jitter != 0.0 || cd.purity != 0.0),
+            "Color Dynamics",
+        ),
+        (brush.noise, "Noise"),
+        (brush.wet_edges, "Wet Edges"),
+        (brush.build_up, "Build-up"),
+    ];
+    checks.into_iter().find_map(|(on, name)| on.then_some(name))
+}
+
+/// The colour a stroke-layer stroke keeps (#6821): `brush`'s colour as the samples the pixel Brush
+/// paints in the document's colour model, converted through the document's CMYK profile, with a
+/// colour picked as CMYK keeping its inks. Every redraw then gives the pixels the pixel Brush
+/// would, whatever profile is in effect when it runs.
+fn stroke_color(s: &Session, brush: &BrushSettings) -> photocraft_color::Color {
+    let Some(fmt) = s.active().map(|d| d.doc.pixel_format()) else {
+        let [r, g, b, a] = brush.color;
+        return photocraft_color::Color::rgba(r, g, b, a);
+    };
+    let mut px = [0.0f32; 8];
+    let cmyk = doc_cmyk_space(s);
+    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || photocraft_raster::from_rgba_into(&fmt, brush.color, &mut px));
+    if let (photocraft_color::ColorMode::Cmyk, Some((rgb, inks))) = (fmt.mode, brush.color_cmyk)
+        && rgb == [brush.color[0], brush.color[1], brush.color[2]]
+    {
+        px[..4].copy_from_slice(&inks);
+    }
+    let mut c = [0.0f32; 4];
+    c.iter_mut().zip(px.iter().take(fmt.mode.color_channels())).for_each(|(o, v)| *o = *v);
+    photocraft_color::Color { mode: fmt.mode, c, alpha: brush.color[3] }
+}
+
+/// The stroke-layer stroke `brush` draws through `pts` (#6821): each point with the dab diameter
+/// and opacity the brush gives a dab there before its random jitter, through the same controls
+/// the pixel Brush evaluates ([`photocraft_paint::dynamics::base_diameter`] for Shape Dynamics'
+/// Size Control and Pressure for Size; Opacity times [`photocraft_paint::dynamics::steady_opacity`]
+/// for Transfer's Opacity Control and Pressure for Opacity). A Fade counts the pixel Brush's dabs
+/// ([`with_fade_knots`]). Flow has no stroke-layer counterpart (a stroke covers each pixel once),
+/// so Flow below 100 % at any point, or a Flow Jitter that can lower it, is refused rather than
+/// ignored.
+fn vector_stroke(brush: &BrushSettings, color: photocraft_color::Color, pts: &[StrokePoint]) -> Result<photocraft_doc::VectorStroke> {
+    use photocraft_paint::dynamics::{StepInput, apply_pose, base_diameter, steady_flow, steady_opacity};
+    const NO_FLOW: &str = "a stroke layer draws each stroke at its Opacity and has no Flow; set Flow to 100 % (and turn off Transfer's Flow Control and Flow Jitter), or rasterize the layer (Layer › Rasterize › Layer) to paint with Flow";
+    let tr = &brush.transfer;
+    if tr.enabled && tr.flow.jitter > 0.0 && tr.flow.minimum < 1.0 {
+        return Err(bad("paint.stroke", NO_FLOW));
+    }
+    // Brush Pose stands in for the pen data a point lacks (or overrides it), as for the pixel Brush.
+    let posed: Vec<StrokePoint> = pts.iter().map(|q| apply_pose(brush, *q)).collect();
+    let pts = with_fade_knots(brush, &posed);
+    // Visual direction of travel (counter-clockwise, y up), as the pixel Brush measures it.
+    let direction = |a: &StrokePoint, b: &StrokePoint| (-(b.y - a.y)).atan2(b.x - a.x) as f32;
+    let moved = |a: &StrokePoint, b: &StrokePoint| (b.x - a.x).hypot(b.y - a.y) > 0.0;
+    let initial = pts.windows(2).find_map(|w| match w {
+        [(a, _), (b, _)] if moved(a, b) => Some(direction(a, b)),
+        _ => None,
+    });
+    let initial = initial.unwrap_or(0.0);
+    let opacity = brush.opacity.clamp(0.0, 1.0);
+    let mut heading = initial;
+    let mut points = Vec::with_capacity(pts.len());
+    for (i, (q, step)) in pts.iter().enumerate() {
+        if let Some((prev, _)) = i.checked_sub(1).and_then(|j| pts.get(j))
+            && moved(prev, q)
+        {
+            heading = direction(prev, q);
+        }
+        let step = StepInput { point: *q, direction: heading, initial_direction: initial, step: *step, timed: false };
+        if steady_flow(brush, &step) < 1.0 - 1e-6 {
+            return Err(bad("paint.stroke", NO_FLOW));
+        }
+        points.push(photocraft_doc::StrokePoint {
+            x: q.x as f32,
+            y: q.y as f32,
+            width: base_diameter(brush, &step).max(0.0),
+            opacity: (opacity * steady_opacity(brush, &step)).clamp(0.0, 1.0),
+        });
+    }
+    Ok(photocraft_doc::VectorStroke { points: std::sync::Arc::new(points), color, hardness: brush.hardness.clamp(0.0, 1.0), parts: std::sync::Arc::default() })
+}
+
+/// The steps over which a Fade control in use changes a stroke-layer point's width, opacity or
+/// flow: the most of Shape Dynamics' Size and Transfer's Opacity and Flow Fade steps, at least 1
+/// (a Fade of 0 steps ends at the first step after the start, as the control evaluates it); `None`
+/// without a Fade in use.
+fn fade_steps(brush: &BrushSettings) -> Option<u32> {
+    use photocraft_paint::brush::Control;
+    let sd = &brush.shape_dynamics;
+    let tr = &brush.transfer;
+    let size = (sd.enabled && !brush.pressure_size && sd.size.control == Control::Fade).then_some(sd.size.fade_steps);
+    let opacity = (tr.enabled && !brush.pressure_opacity && tr.opacity.control == Control::Fade).then_some(tr.opacity.fade_steps);
+    let flow = (tr.enabled && tr.flow.control == Control::Fade).then_some(tr.flow.fade_steps);
+    [size, opacity, flow].into_iter().flatten().max().map(|n| n.max(1))
+}
+
+/// `pts`, each with the index of the pixel Brush's last dab at or before it, and with a point
+/// added at each of those dabs between the input points up to the end of the brush's Fade: the
+/// dabs are spaced as the pixel Brush spaces them
+/// ([`photocraft_paint::dynamics::step_len_for`], so the spacing shrinks with a Size Fade), and a
+/// Fade then ends where the pixel Brush's does, however far apart the input points are. With
+/// Spacing off, a segment whose points carry times is stepped by stroke time as the pixel Brush
+/// steps it (one dab per [`photocraft_paint::dynamics::SPEED_SPACING_MS`], at most one per
+/// [`photocraft_paint::dynamics::MIN_SPEED_STEP`] px), and a segment without times by distance.
+/// Without a Fade, every point is at step 0 (nothing reads it). The added points are bounded by
+/// the Fade's steps and by the most dabs a stroke has; storage grows only as they are added.
+fn with_fade_knots(brush: &BrushSettings, pts: &[StrokePoint]) -> Vec<(StrokePoint, u64)> {
+    use photocraft_paint::dynamics::{MAX_STEPS_PER_STROKE, MIN_SPEED_STEP, SPEED_SPACING_MS, step_len_for};
+    let Some(steps) = fade_steps(brush) else {
+        return pts.iter().map(|q| (*q, 0)).collect();
+    };
+    let last = u64::from(steps).min(MAX_STEPS_PER_STROKE);
+    let mut out = Vec::with_capacity(pts.len());
+    let knot = |prev: &StrokePoint, q: &StrokePoint, t: f64| {
+        let mut k = *prev;
+        k.x = prev.x + (q.x - prev.x) * t;
+        k.y = prev.y + (q.y - prev.y) * t;
+        k.pressure = prev.pressure + (q.pressure - prev.pressure) * t as f32;
+        k.tilt_x = prev.tilt_x + (q.tilt_x - prev.tilt_x) * t as f32;
+        k.tilt_y = prev.tilt_y + (q.tilt_y - prev.tilt_y) * t as f32;
+        k.wheel = prev.wheel + (q.wheel - prev.wheel) * t as f32;
+        k.rotation = prev.rotation + (q.rotation - prev.rotation) * t as f32;
+        k.time = prev.time + (q.time - prev.time) * t;
+        k
+    };
+    // The last dab placed, the distance along the path to the input point before this one, where
+    // the next dab by distance falls, and the stroke time since the last dab by time.
+    let (mut step, mut along, mut next_at, mut speed_acc) = (0u64, 0.0f64, 0.0f64, 0.0f64);
+    for (i, q) in pts.iter().enumerate() {
+        match i.checked_sub(1).and_then(|j| pts.get(j)) {
+            None => next_at = step_len_for(brush, q, 0),
+            Some(prev) => {
+                let len = (q.x - prev.x).hypot(q.y - prev.y);
+                let dt = q.time - prev.time;
+                if !brush.spacing_enabled && len > 1e-9 && dt > 0.0 && dt.is_finite() {
+                    // Stepped by time: the distance schedule moves on with the path unchanged.
+                    speed_acc += dt;
+                    let max_n = (len / MIN_SPEED_STEP).ceil().max(1.0) as usize;
+                    let mut n = 0;
+                    while speed_acc >= SPEED_SPACING_MS && n < max_n && step < last {
+                        speed_acc -= SPEED_SPACING_MS;
+                        let k = knot(prev, q, ((dt - speed_acc) / dt).clamp(0.0, 1.0));
+                        step += 1;
+                        n += 1;
+                        out.push((k, step));
+                    }
+                    if n == max_n {
+                        speed_acc = speed_acc.rem_euclid(SPEED_SPACING_MS);
+                    }
+                    next_at += len;
+                } else {
+                    while step < last && len > 0.0 && next_at <= along + len {
+                        let k = knot(prev, q, (next_at - along) / len);
+                        step += 1;
+                        out.push((k, step));
+                        next_at += step_len_for(brush, &k, step);
+                    }
+                }
+                along += len;
+            }
+        }
+        out.push((*q, step));
+    }
+    out
 }
 
 /// `paint.stroke {fill: true}`: fill the region enclosed by `points` (their polygon) with the

@@ -184,6 +184,10 @@ pub(super) fn convert(doc: &mut Document, untagged: &Profile, dst: &Profile, int
     if bytes > u128::from(crate::image_cmds::MAX_RESAMPLE_BYTES) {
         return Err(bad("dither output exceeds the raster allocation budget; use a smaller canvas or disable dithering"));
     }
+    // Stroke layers' colours (#6821) take the same profile change as their pixels; the layers are
+    // then drawn again from them (their pixels are what their strokes draw, so they aren't kept
+    // dithered), as in the ordinary conversion.
+    let probe = crate::stroke_layer::color_probe(&doc.layers, doc.pixel_format());
     let mut result = Ok(());
     crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |s, _| {
         if result.is_err() {
@@ -197,6 +201,8 @@ pub(super) fn convert(doc: &mut Document, untagged: &Profile, dst: &Profile, int
         }
     });
     result?;
+    let probe = convert_surface(&probe, from, PixelFormat { alpha: true, ..format }, &t);
+    crate::stroke_layer::apply_color_probe(&mut doc.layers, &probe);
     for layer in &mut doc.layers {
         convert_layer_colors(layer, from, &mut |c| convert_color(c, from, to_mode, &t));
     }

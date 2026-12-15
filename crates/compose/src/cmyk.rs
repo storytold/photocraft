@@ -90,14 +90,15 @@ fn plain(l: &Layer) -> bool {
         && l.blend_if.is_default()
 }
 
-/// A layer whose own pixels this path reads in CMYK: pixel layers, and type, shape and smart
-/// object layers through their rendered pixels (rendered in the document's model, so a colour
-/// given in CMYK is drawn with exactly those inks); solid colour fills, and fills carrying the
-/// pixels they were rendered to. Gradient and pattern fills without those pixels aren't.
+/// A layer whose own pixels this path reads in CMYK: pixel layers, and type, shape, smart
+/// object and stroke layers through their rendered pixels (rendered in the document's model, so a
+/// colour given in CMYK is drawn with exactly those inks); solid colour fills, and fills carrying
+/// the pixels they were rendered to. Gradient and pattern fills without those pixels aren't.
 fn cmyk_pixels(l: &Layer) -> bool {
     let cmyk = |s: &photocraft_raster::Surface| s.format().mode == ColorMode::Cmyk;
     match &l.content {
         LayerContent::Raster(s) => cmyk(s),
+        LayerContent::Strokes(st) => cmyk(&st.cache),
         LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_) => l.surface().is_none_or(cmyk),
         LayerContent::Fill(f) => match &l.fill_cache {
             Some(c) if c.fill == *f => cmyk(&c.surface),
@@ -116,9 +117,12 @@ fn layer_supported(l: &Layer, clipped: &[Layer], depth: u32) -> bool {
         // A stroked shape with clipped layers draws its stroke above them (the compositor's
         // split path), which this path doesn't do.
         LayerContent::Shape(sh) if sh.stroke.is_some() && clipped.iter().any(|c| c.visible) => false,
-        LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_) | LayerContent::Fill(_) => {
-            cmyk_pixels(l) && separable(l.blend)
-        }
+        LayerContent::Raster(_)
+        | LayerContent::Text(_)
+        | LayerContent::Shape(_)
+        | LayerContent::Smart(_)
+        | LayerContent::Strokes(_)
+        | LayerContent::Fill(_) => cmyk_pixels(l) && separable(l.blend),
         LayerContent::Group(g) => {
             g.artboard.is_none()
                 && (separable(l.blend) || l.blend == BlendMode::PassThrough)

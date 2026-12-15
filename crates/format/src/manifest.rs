@@ -260,11 +260,28 @@ pub struct LayerM {
     pub xmp: Option<String>,
 }
 
+/// One stroke of a stroke layer (#6821). Its points are a blob, four little-endian `f32` a point
+/// (x, y, width, opacity), so a long stroke adds no manifest items: the points `paint.stroke`
+/// accepts always save, however many there are.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StrokeM {
+    pub points: Hash,
+    pub color: Color,
+    pub hardness: f32,
+    /// Where each further part starts (point indices; `VectorStroke::parts`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContentM {
     Raster {
         surface: SurfaceM,
+        /// A stroke layer's strokes; `surface` holds their rendered pixels. Builds from before
+        /// stroke layers ignore the field and open the layer as those pixels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strokes: Option<Vec<StrokeM>>,
     },
     Group {
         children: Vec<LayerM>,

@@ -2229,3 +2229,18 @@ fn adjustment_zero_fill_preserves_colliding_brightness() {
     let d = special_fill_doc(base, BlendMode::Difference, 0.0, Some(source));
     assert_eq!(render1(&d, 0, 0), base);
 }
+
+/// #6821: a stroke layer composites its drawn pixels in CMYK with their exact inks, as a pixel
+/// layer does, instead of sending the document through the RGB compositor.
+#[test]
+fn stroke_layer_pixels_keep_their_exact_inks() {
+    let mut d = doc(4, 2);
+    d.layers.push(paper(4, 2, [0.0; 4]));
+    let mut strokes = photocraft_doc::StrokeLayer::new(CMYKA8);
+    strokes.cache.fill_rect(Rect::new(0, 0, 2, 2), &[0.2, 0.4, 0.6, 0.1, 1.0]);
+    d.layers.push(Layer::new("s", LayerContent::Strokes(strokes)));
+    assert!(supports(&d), "the CMYK path takes a stroke layer's pixels");
+    let got = render_cmyk(&d, d.bounds()).unwrap_or_else(|| panic!("supported"));
+    assert_eq!(got.px[0], [q(0.2), q(0.4), q(0.6), q(0.1), 1.0], "every ink kept as drawn");
+    assert_eq!(got.px[3], [0.0, 0.0, 0.0, 0.0, 1.0], "paper beside the stroke");
+}

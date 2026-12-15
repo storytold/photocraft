@@ -1271,3 +1271,143 @@ fn step_name_transform_path_is_the_only_name_taken() {
     }
     assert_eq!(s.active().unwrap().history.past_len(), steps, "a refused name changes nothing");
 }
+
+/// #6821: a stroke layer moves whole and is drawn again from all its strokes, so a transform
+/// prices all of them, not only the part of its pixels a selection holds.
+#[test]
+fn a_stroke_layer_transform_is_priced_whole_whatever_the_selection_holds() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    let id = photocraft_doc::LayerId(s.execute("layer.new.strokeLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let p = |x: f32| photocraft_doc::StrokePoint { x, y: 50.0, width: 12.0, opacity: 1.0 };
+    let stroke = photocraft_doc::VectorStroke { points: std::sync::Arc::new(vec![p(10.0), p(90.0)]), ..Default::default() };
+    crate::stroke_layer::add_strokes(&mut s, id, vec![stroke], "Brush Tool").unwrap();
+    // A selection away from the stroke: priced by it, the layer's pixels would cost nothing.
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    let st = s.active().unwrap();
+    let (before, revision) = (st.doc.clone(), st.revision);
+    // 100 x 100: about 9400 x 1400 px of 8-bit RGBA, past the tests' 20 MB.
+    let err = s.execute("edit.transform", json!({"matrix": [100, 0, 0, 100, 0, 0]})).unwrap_err().to_string();
+    assert!(err.starts_with("too large to transform: the transformed stroke layer"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before && st.revision == revision, "the document was not changed");
+}
+
+/// A stroke whose pixels alone would pass Memory Usage is refused before any of it is drawn, and
+/// the layer is left as it was; a stroke that fits is drawn.
+#[test]
+fn a_stroke_too_large_to_draw_is_refused_before_drawing() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    let id = photocraft_doc::LayerId(s.execute("layer.new.strokeLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let p = |x: f32, width: f32| photocraft_doc::StrokePoint { x, y: 50.0, width, opacity: 1.0 };
+    let stroke = |points| photocraft_doc::VectorStroke { points: std::sync::Arc::new(points), ..Default::default() };
+    let (before, revision) = (s.active().unwrap().doc.clone(), s.active().unwrap().revision);
+    // About 120 tiles a row over two or three rows of 8-bit RGBA tiles: past the tests' 20 MB.
+    let err = crate::stroke_layer::add_strokes(&mut s, id, vec![stroke(vec![p(0.0, 300.0), p(30_000.0, 300.0)])], "Brush Tool").unwrap_err().to_string();
+    assert!(err.contains("too large to draw"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before && st.revision == revision, "the document was not changed");
+    crate::stroke_layer::add_strokes(&mut s, id, vec![stroke(vec![p(10.0, 12.0), p(90.0, 12.0)])], "Brush Tool").unwrap();
+}
+
+/// A transform of a stroke layer is priced on the tiles its moved strokes reach, not on their
+/// bounding box: a thin line that fits in one row of tiles, moved onto the boundary between two
+/// rows, needs twice the tiles, past the tests' 20 MB.
+#[test]
+fn a_stroke_layer_transform_is_priced_on_the_tiles_it_draws() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    let id = photocraft_doc::LayerId(s.execute("layer.new.strokeLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let p = |x: f32| photocraft_doc::StrokePoint { x, y: 128.0, width: 2.0, opacity: 1.0 };
+    let stroke = photocraft_doc::VectorStroke { points: std::sync::Arc::new(vec![p(0.0), p(16_000.0)]), ..Default::default() };
+    crate::stroke_layer::add_strokes(&mut s, id, vec![stroke], "Brush Tool").unwrap();
+    let st = s.active().unwrap();
+    let (before, revision) = (st.doc.clone(), st.revision);
+    let err = s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 128]})).unwrap_err().to_string();
+    assert!(err.starts_with("too large to transform: the transformed stroke layer"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before && st.revision == revision, "the document was not changed");
+    // Moved within its row of tiles, it fits.
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 64]})).unwrap();
+}
+
+/// A cancelled stroke-layer transform stops drawing and leaves the layer as it was.
+#[test]
+fn a_cancelled_stroke_layer_transform_leaves_the_layer_alone() {
+    let p = |x: f32| photocraft_doc::StrokePoint { x, y: 50.0, width: 12.0, opacity: 1.0 };
+    let stroke = photocraft_doc::VectorStroke { points: std::sync::Arc::new(vec![p(10.0), p(90.0)]), ..Default::default() };
+    let mut layer =
+        photocraft_doc::StrokeLayer { strokes: std::sync::Arc::new(vec![stroke]), ..photocraft_doc::StrokeLayer::new(photocraft_color::PixelFormat::RGBA8) };
+    crate::stroke_layer::refresh(&mut layer, photocraft_color::PixelFormat::RGBA8);
+    let before = layer.clone();
+    let cancel = || true;
+    let moved = photocraft_geom::Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 20.0] };
+    let r = crate::stroke_layer::transform_with(&mut layer, &moved, &photocraft_raster::Interrupt::cancel_only(&cancel));
+    assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
+    assert!(layer == before, "the strokes and their pixels are as they were");
+}
+
+/// A transform that would send a stroke past what a stroke point holds (a move of 1e40 px, or an
+/// even scale of 1e39 that makes every width infinite) is refused before the layer changes, so the
+/// document never holds strokes it can't draw or save.
+#[test]
+fn a_stroke_layer_transform_past_a_strokes_range_is_refused() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    let id = photocraft_doc::LayerId(s.execute("layer.new.strokeLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let p = |x: f32| photocraft_doc::StrokePoint { x, y: 50.0, width: 4.0, opacity: 1.0 };
+    let stroke = photocraft_doc::VectorStroke { points: std::sync::Arc::new(vec![p(10.0), p(90.0)]), ..Default::default() };
+    crate::stroke_layer::add_strokes(&mut s, id, vec![stroke], "Brush Tool").unwrap();
+    for matrix in [json!([1, 0, 0, 1, 1e40, 0]), json!([1e39, 0, 0, 1e39, 0, 0])] {
+        let st = s.active().unwrap();
+        let (before, revision) = (st.doc.clone(), st.revision);
+        let err = s.execute("edit.transform", json!({"matrix": matrix})).unwrap_err().to_string();
+        assert!(err.contains("not a finite number"), "{matrix}: {err}");
+        let st = s.active().unwrap();
+        assert!(st.doc == before && st.revision == revision, "{matrix}: the document was not changed");
+    }
+    // Drawing the layer mapped that way is refused too, with the layer left as it was.
+    let LayerContent::Strokes(layer) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!("a stroke layer") };
+    let mut layer = layer.clone();
+    let before = layer.clone();
+    let far = photocraft_geom::Affine { m: [1.0, 0.0, 0.0, 1.0, 1e40, 0.0] };
+    assert!(crate::stroke_layer::transform_with(&mut layer, &far, &photocraft_raster::Interrupt::NONE).is_err());
+    assert!(layer == before, "the strokes and their pixels are as they were");
+}
+
+/// Strokes that share one point list (as a file's strokes naming one blob do) still share one
+/// list after a transform, so moving them copies the points once, not once a stroke.
+#[test]
+fn a_stroke_layer_transform_keeps_shared_points_shared() {
+    let p = |x: f32| photocraft_doc::StrokePoint { x, y: 50.0, width: 4.0, opacity: 1.0 };
+    let points = std::sync::Arc::new(vec![p(10.0), p(90.0)]);
+    let stroke = photocraft_doc::VectorStroke { points, ..Default::default() };
+    let mut layer = photocraft_doc::StrokeLayer {
+        strokes: std::sync::Arc::new(vec![stroke.clone(), stroke.clone(), stroke]),
+        ..photocraft_doc::StrokeLayer::new(photocraft_color::PixelFormat::RGBA8)
+    };
+    crate::stroke_layer::transform(&mut layer, &photocraft_geom::Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 20.0] });
+    let first = &layer.strokes[0].points;
+    assert!(first[0].y > 50.0, "the points moved");
+    assert!(layer.strokes.iter().all(|s| std::sync::Arc::ptr_eq(&s.points, first)), "every stroke still names the one moved list");
+}
+
+/// Image Size refuses a resize that would send a stroke past what a stroke point holds, before
+/// anything changes, rather than resize the rest and leave the stroke layer where it was.
+#[test]
+fn image_size_refuses_strokes_it_cant_scale() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    let id = photocraft_doc::LayerId(s.execute("layer.new.strokeLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let p = |x: f32| photocraft_doc::StrokePoint { x, y: 50.0, width: 4.0, opacity: 1.0 };
+    let stroke = |points| photocraft_doc::VectorStroke { points: std::sync::Arc::new(points), ..Default::default() };
+    // A line on the canvas, and a dot far off it that a tenfold scale sends past an f32.
+    crate::stroke_layer::add_strokes(&mut s, id, vec![stroke(vec![p(10.0), p(90.0)]), stroke(vec![p(1e38)])], "Brush Tool").unwrap();
+    let st = s.active().unwrap();
+    let (before, revision) = (st.doc.clone(), st.revision);
+    let err = s.execute("image.imageSize", json!({"width": 1000, "height": 1000})).unwrap_err().to_string();
+    assert!(err.contains("not a finite number"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before && st.revision == revision, "the document was not changed");
+}
