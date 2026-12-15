@@ -214,6 +214,19 @@ mod nonfinite_tests {
         assert_eq!(char_style(&[], &d, &[], 1.0).size_pt, 24.0);
     }
 
+    /// A paragraph's `EveryLineComposer` flag is read from the file; a paragraph without one
+    /// takes the every-line composer.
+    #[test]
+    fn every_line_composer_flag_is_read() {
+        let off = parse(b"<< /EveryLineComposer false >>").unwrap();
+        assert!(!para_style(&[], &off, 1.0).every_line_composer);
+        let on = parse(b"<< /EveryLineComposer true >>").unwrap();
+        assert!(para_style(&[], &on, 1.0).every_line_composer);
+        assert!(para_style(&[], &parse(b"<< /Justification 0 >>").unwrap(), 1.0).every_line_composer);
+        // The sheet's value is the base for a run without its own.
+        assert!(!para_style(&[Some(&off)], &parse(b"<< /Justification 0 >>").unwrap(), 1.0).every_line_composer);
+    }
+
     /// #9470: `BaselineDirection` sets vertical type's roman text upright (1, what Photoshop's
     /// Vertical Type tool writes in the run) or rotated (2); a run without one takes the style
     /// sheet's (Photoshop's default sheet says 2). It is written back.
