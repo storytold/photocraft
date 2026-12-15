@@ -136,19 +136,11 @@ fn a_tool_letter_no_row_holds_picks_no_tool_while_the_menu_is_open() -> Result<(
     let mut h = harness(false)?;
     alt(&mut h, Key::L);
     let held = shown_keys(&h);
-    // A tool letter that neither a row of Layer nor a menu title holds.
-    let (key, typed, tool) = [
-        (Key::B, "b", Tool::Brush),
-        (Key::E, "e", Tool::Eraser),
-        (Key::Y, "y", Tool::HistoryBrush),
-        (Key::W, "w", Tool::QuickSelection),
-        (Key::U, "u", Tool::Rectangle),
-    ]
-    .into_iter()
-    .find(|(_, typed, _)| !held.contains(&typed.to_ascii_uppercase()))
-    .ok_or("a tool letter is free in Layer")?;
-    letter(&mut h, key, typed);
-    assert_ne!(h.state().ui.tool, tool, "{typed} picked no tool behind the menu");
-    assert_eq!(h.state().ui.tool, Tool::Move, "{typed}: the tool stays");
+    // A tool letter (not the Move tool's V) that neither a row of Layer nor a menu title holds.
+    let letters = [Key::B, Key::E, Key::Y, Key::W, Key::U, Key::J, Key::O, Key::G, Key::P, Key::T, Key::Z, Key::C, Key::R, Key::K, Key::M, Key::I];
+    let key = letters.into_iter().find(|key| !held.contains(&key.name().to_owned())).ok_or_else(|| format!("a tool letter is free in Layer: {held:?}"))?;
+    let typed = key.name().to_ascii_lowercase();
+    letter(&mut h, key, &typed);
+    assert_eq!(h.state().ui.tool, Tool::Move, "{typed} picked no tool behind the menu");
     Ok(())
 }
