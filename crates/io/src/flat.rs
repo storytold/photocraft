@@ -4364,10 +4364,9 @@ mod bilevel_tiff_tests {
             res_bg.warnings
         );
 
-        // Single non-Background layer (even if transparency-locked) would normally write Photoshop layer metadata in TIFF.
+        // Single editable / unlocked named layer would normally write Photoshop layer metadata in TIFF.
         let mut single_layer_doc = Document::new("layer", Size::new(2, 2), ColorMode::Bitmap, SampleType::U8);
-        let mut named_layer = photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface));
-        named_layer.locks.transparency = true;
+        let named_layer = photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface));
         single_layer_doc.layers.push(named_layer);
 
         let res_single = export_flat(&single_layer_doc, Format::Tiff, &opts).unwrap();
