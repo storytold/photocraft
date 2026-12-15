@@ -136,8 +136,7 @@ fn source_channels(doc: &Document, layer: Option<&Layer>, active_layer: Option<L
     };
     // Don't advertise colour reads on a layer with no native pixels. Its own mask
     // and Transparency are separate planes, and document alpha channels remain readable.
-    if matches!(doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale) && layer.is_some_and(|layer| !has_native_source_pixels(layer))
-    {
+    if layer.is_some_and(|layer| !has_native_source_pixels(layer)) {
         let composite = composite_name(mode);
         let colors = color_names(mode);
         options.retain(|(id, _)| id != composite && !colors.contains(&id.as_str()));

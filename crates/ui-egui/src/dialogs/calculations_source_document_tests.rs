@@ -405,3 +405,44 @@ fn native_shape_transparency_previews_the_far_edge_only_at_a_faithful_scale() {
     assert!(shown[49 * 64 + 51] > shown[10 * 64 + 10], "native alpha stays at the shape's far-edge coordinates");
     assert_plane_matches_ok(&mut app, id, shown);
 }
+
+#[test]
+fn cmyk_adjustment_offers_only_readable_sources_and_the_default_previews_and_applies() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    run(&mut app, "file.new", json!({"width":16,"height":12,"mode":"cmyk","background":"white"}));
+    let background = app.session.active().unwrap().active_layer.unwrap();
+    run(&mut app, "layer.newAdjustmentLayer.invert", json!({}));
+    let adjustment = app.session.active().unwrap().active_layer.unwrap();
+    assert_ne!(adjustment, background);
+    app.sync_views();
+
+    let (rows, initial) = channel_form(&app, CALC).unwrap();
+    assert_eq!(initial.text("source2Layer"), Some(adjustment.0.to_string().as_str()));
+    assert_eq!(initial.text("source2Channel"), Some("transparency"));
+    let merged = labels(&rows, "source1Channel");
+    let adjustment_channels = labels(&rows, "source2Channel");
+    for name in ["CMYK", "Cyan", "Magenta", "Yellow", "Black"] {
+        assert!(merged.contains(&name), "Merged still offers {name}");
+        assert!(!adjustment_channels.contains(&name), "adjustment must not offer {name}");
+    }
+
+    let id = open(&mut app);
+    assert!(set(&mut app, id, "source2Channel", json!("Cyan")).is_err());
+    set(&mut app, id, "source2Layer", json!(background.0.to_string())).unwrap();
+    set(&mut app, id, "source2Channel", json!("Cyan")).unwrap();
+    set(&mut app, id, "source2Layer", json!(adjustment.0.to_string())).unwrap();
+    assert_eq!(fields(&app, id)["source2Channel"], "transparency");
+
+    let ctx = app.ctx().clone();
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).expect("the readable default produces a preview");
+    let result = app.filter_preview.as_ref().unwrap().result.as_ref().unwrap();
+    let shown: Vec<f32> = photocraft_compose::flatten(result).px.iter().map(|pixel| pixel[0]).collect();
+    let channel_count = app.session.active().unwrap().doc.channels.len();
+    crate::dialogs::confirm(&mut app, &ctx, id).expect("OK accepts the same default");
+    let doc = &app.session.active().unwrap().doc;
+    assert_eq!(doc.channels.len(), channel_count + 1);
+    let saved = doc.channels.last().unwrap().surface.read_region(doc.bounds());
+    assert_eq!(shown.len(), saved.len());
+    assert!(shown.iter().zip(&saved).all(|(shown, saved)| (shown - saved).abs() <= 1.0 / 255.0));
+}
