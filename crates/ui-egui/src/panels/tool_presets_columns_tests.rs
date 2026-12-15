@@ -153,8 +153,8 @@ fn the_keyboard_and_the_reading_order_follow_the_columns() {
     order.dedup();
     assert_eq!(order, (0..PRESETS).map(name).collect::<Vec<_>>(), "screen readers meet the rows column by column");
 
-    let focused = |h: &H| (0..PRESETS).find(|&at| h.query_by_label_contains(&name(at)).is_some_and(|node| node.is_focused()));
-    h.get_by_label_contains(&name(1)).click();
+    let focused = |h: &H| (0..PRESETS).find(|&at| h.query_all_by_label_contains(&name(at)).any(|node| node.is_focused()));
+    h.query_all_by_label_contains(&name(1)).next().expect("row 1 is shown").click();
     h.run_steps(4);
     assert_eq!(focused(&h), Some(1), "the clicked row takes the focus");
     h.key_press(Key::ArrowRight);
@@ -164,7 +164,7 @@ fn the_keyboard_and_the_reading_order_follow_the_columns() {
     h.run_steps(4);
     assert_eq!(focused(&h), Some(1), "Left comes back");
 
-    h.get_by_label_contains(&name(11)).click();
+    h.query_all_by_label_contains(&name(11)).next().expect("row 11 is shown").click();
     h.run_steps(4);
     h.key_press(Key::ArrowDown);
     h.run_steps(4);
