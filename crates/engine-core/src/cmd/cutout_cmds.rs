@@ -20,13 +20,13 @@ const CMD: &str = "layer.removeBackground";
 /// edges and hair get partial coverage instead of a hard cut.
 const REFINE: RefineParams = RefineParams { radius: 2.0, smart_radius: true, smooth: 10.0, feather: 0.5, contrast: 10.0, shift_edge: 0.0 };
 
-/// Remove Background needs an unlocked pixel layer.
+/// Remove Background needs an unlocked pixel or smart object layer.
 fn check(doc: &Document, l: &Layer) -> std::result::Result<(), String> {
-    if !matches!(l.content, LayerContent::Raster(_)) {
-        return Err(format!("the layer is {} {} layer, not a pixel layer", l.content.article(), l.content.kind_name()));
+    if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) {
+        return Err(format!("the layer is {} {} layer, not a pixel or smart object layer", l.content.article(), l.content.kind_name()));
     }
     let locks = doc.effective_locks(l.id);
-    if locks.pixels || locks.all {
+    if locks.all || (matches!(l.content, LayerContent::Raster(_)) && locks.pixels) {
         return Err(format!("Could not complete your request because the layer \"{}\" is locked", l.name));
     }
     Ok(())
@@ -49,14 +49,15 @@ fn subject_area(l: &Layer, canvas: Rect, sample_all: bool) -> Rect {
     if empty_around && !b.is_empty() { b } else { canvas }
 }
 
-/// Select Subject over `area`. When that finds nothing and the layer's pixels are one opaque
-/// object that fills `area` (its content bounds) exactly, there is no background left in the
-/// area to tell the object from, while the transparency around it on the canvas is one (#19672):
+/// Select Subject over `area`. When that finds nothing and the layer's pixels are one flat,
+/// opaque object that fills `area` (its content bounds) exactly, there is no background left in
+/// the area to tell the object from, while the transparency around it on the canvas is one (#19672):
 /// Select Subject then searches the whole `canvas`, as `select.subject` does. When the subject it
 /// finds there touches the object, the region is the object: `area`, whose edge is the layer's
 /// own hard alpha edge (Select Subject's edge around it is a pixel soft on either side).
 /// Several objects, or soft or partly transparent ones, leave transparency inside `area` and
-/// keep the narrow search alone.
+/// keep the narrow search alone. So does an opaque photo that fills its bounds (#20460): the
+/// canvas search would find the photo itself, and its whole rectangle hides nothing (#8235).
 ///
 /// Returns the region and whether it is the object's own edge (which is then not refined).
 fn find_subject(
@@ -71,7 +72,7 @@ fn find_subject(
         return Ok(Some((region, false)));
     }
     let opaque = match doc.layer(id) {
-        Some(l) if area != canvas => fills_opaque(l, area, ctl)?,
+        Some(l) if area != canvas => fills_flat(l, area, ctl)?,
         _ => false,
     };
     if !opaque {
@@ -84,8 +85,12 @@ fn find_subject(
     Ok(len.filter(|_| touches).map(|len| (Region { bbox: area, mask: vec![255; len] }, true)))
 }
 
-/// Whether every pixel of `l` in `area` is fully opaque, read in strips of rows.
-fn fills_opaque(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<bool, Cancelled> {
+/// How far a colour channel may stray from the object's first pixel and still count as one flat
+/// colour: a little over one 8-bit level, for rounding at 16 and 32 bits.
+const FLAT_TOLERANCE: f32 = 1.5 / 255.0;
+
+/// Whether every pixel of `l` in `area` is fully opaque and of one colour, read in strips of rows.
+fn fills_flat(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<bool, Cancelled> {
     const ROWS: i32 = 64;
     let Some(s) = l.surface() else { return Ok(false) };
     let n = s.channels();
@@ -93,12 +98,15 @@ fn fills_opaque(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<b
         return Ok(false);
     }
     let mut buf = Vec::new();
+    let mut first: Option<Vec<f32>> = None;
     let mut y = area.y0;
     while y < area.y1 {
         ctl.check()?;
         let y1 = y.saturating_add(ROWS).min(area.y1);
         s.read_region_into(Rect::new(area.x0, y, area.x1, y1), &mut buf);
-        if !buf.chunks_exact(n).all(|p| p.last().is_some_and(|a| *a >= 1.0)) {
+        let colour = first.get_or_insert_with(|| buf.iter().take(n - 1).copied().collect());
+        let flat = |p: &[f32]| p.iter().zip(colour.iter()).all(|(c, f)| (c - f).abs() <= FLAT_TOLERANCE);
+        if !buf.chunks_exact(n).all(|p| p.last().is_some_and(|a| *a >= 1.0) && flat(p)) {
             return Ok(false);
         }
         y = y1;
@@ -108,13 +116,30 @@ fn fills_opaque(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<b
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    check(doc, layer).map_err(EngineError::Other)?;
-    let sample_all = p.get("sampleAllLayers").and_then(Value::as_bool).unwrap_or(false);
-    let refine = p.get("refine").and_then(Value::as_bool).unwrap_or(true);
-    let canvas = doc.bounds();
-    let area = subject_area(layer, canvas, sample_all);
+    let (sample_all, refine, canvas, area) = {
+        let d = s.active_mut().ok_or(EngineError::NoDocument)?;
+        let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        check(&d.doc, layer).map_err(EngineError::Other)?;
+        if matches!(&layer.content, LayerContent::Smart(sm) if sm.cache.is_none()) {
+            let mut refreshed = layer.clone();
+            let doc = std::sync::Arc::make_mut(d.doc_mut());
+            if !crate::smart_cmds::refresh_layer(doc, &mut refreshed)? {
+                return Err(EngineError::Other("the smart object's pixels are unavailable".into()));
+            }
+            if let Some(dst) = doc.layer_mut(id) {
+                dst.content = refreshed.content;
+            }
+        }
+        let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        if layer.surface().is_none() {
+            return Err(EngineError::Other("the layer has no pixels to sample".into()));
+        }
+        let sample_all = p.get("sampleAllLayers").and_then(Value::as_bool).unwrap_or(false);
+        let refine = p.get("refine").and_then(Value::as_bool).unwrap_or(true);
+        let canvas = d.doc.bounds();
+        let area = subject_area(layer, canvas, sample_all);
+        (sample_all, refine, canvas, area)
+    };
     let view_before = crate::channel_cmds::view_before_step(s);
     crate::jobs::edit_job_then(
         s,
@@ -308,16 +333,16 @@ mod tests {
     }
 
     #[test]
-    fn fills_opaque_stops_between_strips_when_cancelled() {
-        let (s, _) = disc(8);
+    fn fills_flat_stops_between_strips_when_cancelled() {
+        let s = session_with(200, 160, 8, |_, _| [0.85, 0.2, 0.15]);
         let l = layer(&s, active_id(&s));
         let area = Rect::new(0, 0, 200, 160);
         let never = || false;
-        assert_eq!(fills_opaque(l, area, &Interrupt::cancel_only(&never)), Ok(true));
+        assert_eq!(fills_flat(l, area, &Interrupt::cancel_only(&never)), Ok(true));
         // Cancelled during the second strip: the remaining strips are not read.
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let second = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1;
-        assert_eq!(fills_opaque(l, area, &Interrupt::cancel_only(&second)), Err(Cancelled));
+        assert_eq!(fills_flat(l, area, &Interrupt::cancel_only(&second)), Err(Cancelled));
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 
@@ -423,6 +448,92 @@ mod tests {
                 assert!(a < 0.05, "depth {depth}: stroke along the layer's edge at x = {x} (alpha {a})");
             }
         }
+    }
+
+    #[test]
+    fn remove_background_works_on_smart_object() {
+        let (mut s, inside) = disc(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let id = active_id(&s);
+        assert!(matches!(layer(&s, id).content, LayerContent::Smart(_)));
+        assert!(s.is_enabled(CMD));
+        let r = s.execute(CMD, json!({})).unwrap();
+        assert_eq!(r["layer"], id.0);
+        assert!(layer(&s, id).mask.is_some());
+        let v = mask_iou(&s, 200, 160, &inside);
+        assert!(v >= 0.75, "smart object: IoU {v}");
+    }
+
+    #[test]
+    fn remove_background_renders_smart_object_when_cache_absent() {
+        let (mut s, inside) = disc(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let id = active_id(&s);
+
+        // Manually clear cache so sm.cache is None
+        s.edit("clear cache", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            let LayerContent::Smart(sm) = &mut l.content else { panic!("not smart") };
+            sm.cache = None;
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(layer(&s, id).surface(), None);
+        assert!(s.is_enabled(CMD));
+
+        // Executing the command re-renders cache and succeeds
+        let r = s.execute(CMD, json!({})).unwrap();
+        assert_eq!(r["layer"], id.0);
+        assert!(layer(&s, id).surface().is_some());
+        assert!(layer(&s, id).mask.is_some());
+        let v = mask_iou(&s, 200, 160, &inside);
+        assert!(v >= 0.75, "smart object with re-rendered cache: IoU {v}");
+    }
+
+    #[test]
+    fn remove_background_fails_when_smart_object_has_no_cache_and_cannot_render() {
+        let (mut s, _) = disc(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let id = active_id(&s);
+
+        // Clear cache and set invalid linked file path so rendering fails
+        s.edit("break source", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            let LayerContent::Smart(sm) = &mut l.content else { panic!("not smart") };
+            sm.cache = None;
+            sm.source = photocraft_doc::SmartSource::Linked { path: "non_existent_file.png".into() };
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(s.execute(CMD, json!({})).is_err());
+    }
+
+    #[test]
+    fn remove_background_fails_when_smart_object_has_no_cache_and_unsupported_filter() {
+        let (mut s, _) = disc(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let id = active_id(&s);
+
+        s.edit("unsupported filter", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            let LayerContent::Smart(sm) = &mut l.content else { panic!("not smart") };
+            sm.cache = None;
+            sm.smart_filters.push(photocraft_doc::SmartFilter {
+                command: "unsupported.filter".into(),
+                params: json!({"name": "Unsupported Filter"}),
+                blend: photocraft_doc::BlendMode::Normal,
+                opacity: 1.0,
+                visible: true,
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(layer(&s, id).surface(), None);
+        assert!(s.execute(CMD, json!({})).is_err());
+        assert_eq!(layer(&s, id).surface(), None);
     }
 }
 
