@@ -336,11 +336,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let stops = if rgb32_mask { rgb32_mask_convert_stops(s, stops, classic_tool) } else { stops };
     // An 8- or 16-bit layer mask of an RGB document takes its colours as working-gray levels (#17547, #17548).
     let mask_grey = MaskGrey::new(s, target, method, classic_tool);
-    let stops: Vec<(f32, [f32; 4])> = match &mask_grey {
-        Some(m) => stops.into_iter().map(|(t, c)| (t, m.pre(c))).collect(),
-        None => stops,
-    };
-    let mask_ramp = mask_grey.as_ref().is_some_and(|m| m.ramp);
+    let stops = MaskGrey::pre_stops(mask_grey.as_ref(), stops);
+    let mask_ramp = MaskGrey::is_ramp(mask_grey.as_ref());
     // Measured Classic Gradient tool on a Normal 32-bit Grayscale mask (#18672). Gradient mode
     // and non-Normal blends were not measured and keep today's Rec. 601 path.
     let gray32_mask_linear = target == crate::channel_cmds::Target::Mask
@@ -397,10 +394,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
             // the other methods use straight opacity between the merged stops until measured.
             let split = if split_opacity { split_stops(source, p, fg)? } else { None };
-            let split = match (split, &mask_grey) {
-                (Some((cs, os)), Some(m)) => Some((cs.into_iter().map(|(t, c)| (t, m.pre_color(c))).collect(), os)),
-                (split, _) => split,
-            };
+            let split = MaskGrey::pre_split(mask_grey.as_ref(), split);
             let mut baked = match split {
                 Some(split)
                     if target == crate::channel_cmds::Target::Mask
@@ -444,10 +438,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         _ => (stops, dither),
     };
     // The method's RGB ramp, each colour stored as its working gray (#17547).
-    let stops: Vec<(f32, [f32; 4])> = match mask_grey.as_ref().filter(|m| m.ramp) {
-        Some(m) => stops.into_iter().map(|(t, c)| (t, m.grey(c))).collect(),
-        None => stops,
-    };
+    let stops = MaskGrey::post_stops(mask_grey.as_ref(), stops);
     // Flat / straight stops only — Classic already matches RGB32 display-referred levels.
     let stops = if gray32_mask_linear && bake_method.is_none() { gray32_mask_flat_stops(s, p, fg, bg)? } else { stops };
     let stops = match (linear_light, method) {
@@ -597,6 +588,34 @@ impl MaskGrey {
         let rgb = c.to_rgb();
         let [r, g, b, a] = self.pre([rgb[0], rgb[1], rgb[2], c.alpha]);
         photocraft_color::Color::rgba(r, g, b, a)
+    }
+
+    fn is_ramp(m: Option<&Self>) -> bool {
+        m.is_some_and(|m| m.ramp)
+    }
+
+    /// The colour stops as the bake takes them; no mask conversion keeps them.
+    fn pre_stops(m: Option<&Self>, stops: gradients::Stops) -> gradients::Stops {
+        match m {
+            Some(m) => stops.into_iter().map(|(t, c)| (t, m.pre(c))).collect(),
+            None => stops,
+        }
+    }
+
+    /// Smooth's colour and opacity stops kept apart, the colours as the bake takes them.
+    fn pre_split(m: Option<&Self>, split: Option<gradients::FillStops>) -> Option<gradients::FillStops> {
+        match (m, split) {
+            (Some(m), Some((cs, os))) => Some((cs.into_iter().map(|(t, c)| (t, m.pre_color(c))).collect(), os)),
+            (_, split) => split,
+        }
+    }
+
+    /// The baked ramp on the `ramp` path: each colour as its working gray.
+    fn post_stops(m: Option<&Self>, stops: gradients::Stops) -> gradients::Stops {
+        match m.filter(|m| m.ramp) {
+            Some(m) => stops.into_iter().map(|(t, c)| (t, m.grey(c))).collect(),
+            None => stops,
+        }
     }
 }
 
