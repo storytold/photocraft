@@ -98,8 +98,20 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let preview = app.gradient.panel.clone().filter(|(id, _)| *id == layer.id);
     let value = match &preview {
         Some((_, params)) => {
-            let shown = app.session.active().and_then(|st| edited_fill(app, layer, st.doc.bounds(), cmds::SET, params));
-            shown.map_or_else(|| committed.clone(), |f| stops::fill_value(&f))
+            // Reuse the editor's exact Update echo while this preview is current. The document command parameters
+            // cannot preserve ColorStop tags, so reconstructing an Alt-copy or tear-off preview renumbers them and
+            // the editor interprets its own echo as an external host change on the next pass.
+            app.gradient
+                .panel_value
+                .as_ref()
+                .filter(|(id, before, _)| *id == layer.id && *before == committed)
+                .filter(|(_, _, echoed)| stops::value_params(&committed, echoed) == *params)
+                .map(|(_, _, echoed)| echoed.clone())
+                .or_else(|| {
+                    let shown = app.session.active().and_then(|st| edited_fill(app, layer, st.doc.bounds(), cmds::SET, params));
+                    shown.map(|f| stops::fill_value(&f))
+                })
+                .unwrap_or_else(|| committed.clone())
         }
         None => committed.clone(),
     };
@@ -234,7 +246,11 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
                     let _ = app.run(cmds::SET, params);
                 }
             }
-            EditEvent::Update { value, .. } => app.gradient.panel = Some((layer.id, stops::value_params(&committed, value))),
+            EditEvent::Update { value, .. } => {
+                let params = stops::value_params(&committed, value);
+                app.gradient.panel = Some((layer.id, params));
+                app.gradient.panel_value = Some((layer.id, committed.clone(), value.clone()));
+            }
             EditEvent::Cancel { .. } => app.gradient.panel = None,
             _ => {}
         }
