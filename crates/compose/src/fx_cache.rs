@@ -306,9 +306,14 @@ fn distant_child_effect_keeps_parent_source_bounds_off_canvas() {
 
     assert!(effects::distant_shadow_in_children(&group));
     let margin = effects::local_margin(&group);
-    let source = effect_source_bounds(&group, canvas).inflate(margin);
+    let source_frame = effect_source_bounds(&group, canvas);
+    let source = source_frame.inflate(margin);
     let region = local_map_region(&group, canvas, margin);
+    let (gradient_frame, empty_fallback) = group_stroke_frame_bounds(&group, canvas);
     assert!(source.x0 < canvas.x0, "the child shadow makes the parent source bounds span off-canvas");
+    assert!(source_frame.x0 < canvas.x0, "the gradient frame must retain the off-canvas child-effect extent");
+    assert_eq!(gradient_frame, source_frame, "gradient coordinates use the whole contributor envelope");
+    assert_eq!(empty_fallback, source_frame, "an empty page allocation cannot erase a valid frame");
     let canvas_halo = canvas.inflate(margin);
     assert!(source.x0 < canvas_halo.x0 && source.x1 > canvas_halo.x0 && source.x1 <= canvas_halo.x1);
     assert!(source.y0 >= canvas_halo.y0 && source.y1 <= canvas_halo.y1);
@@ -327,33 +332,33 @@ fn distant_child_effect_keeps_parent_source_bounds_off_canvas() {
     assert_eq!(requested, request_halo, "the off-canvas source is clipped to the translated request window");
 }
 
-/// Gradient strokes use the group's actual alpha bounds, even when its effect maps are paged
-/// because a child casts a distant shadow. Read that alpha in tiles so the frame spans the whole
-/// group without needing a map that spans the gap.
-pub(crate) fn distant_group_stroke_bounds<A: BufferAlloc>(layer: &Layer, cx: &Ctx, alloc: &A) -> Result<Option<(Rect, Rect)>, A::Error> {
+/// Gradient strokes on a paged group use its conservative whole-source frame. Child effects can
+/// contribute outside the canvas even though the local effect map is clipped to a requested
+/// window; keep those coordinate bounds separate from the bounded map allocation.
+pub(crate) fn distant_group_stroke_bounds(layer: &Layer, cx: &Ctx) -> Option<(Rect, Rect)> {
     use photocraft_doc::{Effect, FxPaint};
     if !layer.effects.items.iter().any(|e| e.enabled() && matches!(e, Effect::Stroke(s) if matches!(s.paint, FxPaint::Gradient(_)))) {
-        return Ok(None);
+        return None;
     }
     let generation = photocraft_raster::spill::read_error_generation();
     let key = (cx.layer_keys.identity(layer, cx), generation);
     if layer_scratch_is_healthy(layer)
         && let Some(bounds) = cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied()
     {
-        return Ok(Some(bounds));
+        return Some(bounds);
     }
-    let region = local_map_region(layer, cx.canvas, effects::local_margin(layer));
-    let mut shape = Rect::EMPTY;
-    for tile in region.tiles() {
-        let rect = tile.rect().intersect(&region);
-        let samples = effect_shape_with(layer, rect, cx, alloc)?;
-        shape = shape.union(&effects::stroke_shape_bounds(&samples, rect));
-    }
-    let bounds = (shape, region);
+    let bounds = group_stroke_frame_bounds(layer, cx.canvas);
     if layer_scratch_is_healthy(layer) && photocraft_raster::spill::check_since(generation).is_ok() {
         cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).insert(key, bounds);
     }
-    Ok(Some(bounds))
+    Some(bounds)
+}
+
+/// Gradient coordinates and the empty-page fallback use the whole source envelope; effect-map
+/// pixels remain bounded by `local_map_region` and the requested render window.
+fn group_stroke_frame_bounds(layer: &Layer, canvas: Rect) -> (Rect, Rect) {
+    let whole = effect_source_bounds(layer, canvas);
+    (whole, whole)
 }
 
 /// Whether the effect maps of the visible layers of `layers` (groups included), each over its
@@ -434,7 +439,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
         // Do not hold a cache lock while composing children: their maps may also be paged.
         let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
         let mut maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns);
-        if paged_group && let Some((shape, whole)) = distant_group_stroke_bounds(layer, cx, alloc)? {
+        if paged_group && let Some((shape, whole)) = distant_group_stroke_bounds(layer, cx) {
             maps.use_stroke_shape_bounds(shape, whole);
         }
         let maps = std::sync::Arc::new(maps);
