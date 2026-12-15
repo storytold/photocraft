@@ -66,11 +66,7 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
             let has_selection = d.doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty());
             let in_artboard = d.doc.artboard_of(sel[0]).is_some_and(|b| b != sel[0]);
             let is_artboard = d.doc.layer(sel[0]).is_some_and(|l| l.artboard().is_some());
-            if has_selection || in_artboard || is_artboard {
-                Ok(())
-            } else {
-                Err("select two or more layers or make a selection".into())
-            }
+            if has_selection || in_artboard || is_artboard { Ok(()) } else { Err("select two or more layers or make a selection".into()) }
         }
     }
 }
