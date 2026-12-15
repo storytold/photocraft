@@ -737,6 +737,39 @@ fn layer_export_channel_writes_raw_pixels_beneath_the_write_root() {
     let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": "../escaped.png"})).unwrap_err().to_string();
     assert!(refused.contains("parent traversal"), "{refused}");
     assert!(!escaped.exists());
+
+    // An existing layered project is not replaced by the exported image; an image is replaced.
+    std::fs::write(root.join("project.pcraft"), b"project bytes").unwrap();
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": "project.pcraft"})).unwrap_err().to_string();
+    assert!(refused.contains("layered project or document file"), "{refused}");
+    assert_eq!(std::fs::read(root.join("project.pcraft")).unwrap(), b"project bytes");
+    std::fs::write(root.join("old.png"), b"old bytes").unwrap();
+    h.handle("layer.exportChannel", json!({"layer": badge, "path": "old.png"})).unwrap();
+    assert!(std::fs::read(root.join("old.png")).unwrap().starts_with(b"\x89PNG"), "an existing image is replaced");
+    drop(h);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// #23913 review: a trusted-local export writes atomically and refuses to replace a layered project.
+#[test]
+fn trusted_local_layer_export_is_atomic_and_refuses_a_project() {
+    let base = std::env::temp_dir().join(format!("pc-layer-local-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let mut h = Headless::trusted_local();
+    h.handle("doc.new", json!({"width": 8, "height": 8, "background": "white", "name": "card"})).unwrap();
+    let badge = h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap()["layer"].clone();
+    let target = base.join("out/badge.png");
+    let r = h.handle("layer.exportChannel", json!({"layer": badge, "path": target.to_string_lossy()})).unwrap();
+    assert_eq!(r["files"], json!([target.to_string_lossy()]), "{r}");
+    assert!(target.is_file());
+    // No temporary file is left beside the written image.
+    assert!(std::fs::read_dir(target.parent().unwrap()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+    let project = base.join("project.pcraft");
+    std::fs::write(&project, b"project bytes").unwrap();
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": project.to_string_lossy()})).unwrap_err().to_string();
+    assert!(refused.contains("layered project or document file"), "{refused}");
+    assert_eq!(std::fs::read(&project).unwrap(), b"project bytes");
     drop(h);
     std::fs::remove_dir_all(base).unwrap();
 }

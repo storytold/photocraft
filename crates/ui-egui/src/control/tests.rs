@@ -2443,3 +2443,71 @@ fn the_unsaved_changes_prompt_is_listed_as_discard_and_answered_by_that_id() {
     crate::canvas::testing::frame(&mut app);
     assert!(app.session.documents().is_empty(), "Don't Save closed the document");
 }
+
+/// #23913 review: a layer export through the bridge writes one channel image, and a save still
+/// running to the same path is refused instead of racing it.
+#[test]
+fn layer_export_refuses_while_a_save_to_the_same_path_is_running() {
+    let (mut app, ctx) = app_with_document();
+    let layer = app.session.active().unwrap().doc.layers[0].id.0;
+    let doc = app.session.active().unwrap().doc.id;
+    let written: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    let record = written.clone();
+    app.services.automation_write_image = Some(Box::new(move |path: &str, _bytes: &[u8]| {
+        record.borrow_mut().push(path.to_string());
+        Ok(())
+    }));
+    let running = crate::jobs_ui::SaveJob {
+        job: photocraft_engine::jobs::JobId(1),
+        doc,
+        revision: 1,
+        path: "shared.png".into(),
+        copy: false,
+        automation: false,
+        state: Default::default(),
+        ended: false,
+        foreground: false,
+    };
+    app.jobs.saves.push(running);
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "shared.png"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("still running"), "{r}");
+    assert!(written.borrow().is_empty(), "nothing was written while the save runs");
+    app.jobs.saves.clear();
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "shared.png"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(*written.borrow(), vec!["shared.png".to_string()]);
+}
+
+/// #23913 review: replacing the active document's own file with a channel export marks it
+/// unsaved (closing it must ask to save its layers), and another tab bound to that file is
+/// detached and marked unsaved; exporting elsewhere leaves saved state alone.
+#[test]
+fn layer_export_over_a_bound_file_marks_the_document_unsaved_and_detaches_others() {
+    let (mut app, _ctx) = app_with_document();
+    let active = app.session.active().unwrap().doc.id;
+    let layer = app.session.active().unwrap().doc.layers[0].id.0;
+    app.services.automation_write_image = Some(Box::new(|_path: &str, _bytes: &[u8]| Ok(())));
+    app.session.active_mut().unwrap().path = Some("shared.psd".into());
+    // A second tab opened from the same file (clean, bound to it).
+    let other_doc = app.session.active().unwrap().doc.clone();
+    app.session.add_document((*other_doc).clone(), Some("shared.psd".into()));
+    let other = app.session.active().unwrap().doc.id;
+    app.session.set_active(0);
+    assert_ne!(active, other);
+    assert!(!app.session.active().unwrap().is_dirty());
+
+    // Exporting to another file leaves both saved states and paths alone.
+    app.layer_export_automation("other.png", json!({"layer": layer})).unwrap();
+    assert!(!app.session.document_mut(active).unwrap().is_dirty(), "the document was not saved or changed");
+    assert_eq!(app.session.document_mut(other).unwrap().path.as_deref(), Some("shared.psd"), "the other tab still has its file");
+
+    // Exporting over the bound file: the active document reads unsaved, the other tab is detached.
+    app.layer_export_automation("shared.psd", json!({"layer": layer})).unwrap();
+    let st = app.session.document_mut(active).unwrap();
+    assert!(st.is_dirty(), "the active document must read unsaved after its file was replaced");
+    assert_eq!(st.path.as_deref(), Some("shared.psd"), "it keeps the path for the next save prompt");
+    let other_st = app.session.document_mut(other).unwrap();
+    assert_eq!(other_st.path, None, "the other tab loses the file");
+    assert!(other_st.is_dirty(), "the other tab is marked unsaved");
+}

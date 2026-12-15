@@ -133,6 +133,13 @@ pub fn layered_extension(ext: &str) -> bool {
     matches!(ext, "psd" | "psb" | "pcraft" | "ora")
 }
 
+/// Whether `path` names a layered project or another document format (not a raster image): PSD,
+/// PSB, PSD template, `.pcraft`, OpenRaster or PDF. An export of one layer's channel writes an
+/// image and must not replace such a file (#23913).
+pub fn document_path(path: &str) -> bool {
+    extension(path).is_some_and(|ext| matches!(ext.as_str(), "psd" | "psb" | "psdt" | "pcraft" | "ora" | "pdf"))
+}
+
 /// Whether a file in format `ext` (lower-case) holds the whole of `doc`, so it can be the
 /// document's own file: PSD, PSB and .pcraft always; OpenRaster only when it drops nothing (no
 /// adjustment layers, styles, masks…, [`photocraft_io::ora_losses`]). A save to a format that

@@ -208,6 +208,37 @@ fn write_replaces_atomically_and_leaves_no_temp_file() {
     assert!(temp_files(&inside).is_empty());
 }
 
+/// #23913 review: an image-only export (`write_image`) refuses to replace an existing layered
+/// project or other document file, while an existing image file is replaced as with a save.
+#[test]
+fn write_image_refuses_to_replace_a_project_but_replaces_an_image() {
+    let (inside, _, workspace) = roots("write-image");
+    for name in ["project.pcraft", "layered.psd", "flat.psb", "bundle.ora", "print.pdf", "template.psdt"] {
+        let original: &[u8] = b"project bytes";
+        std::fs::write(inside.join(name), original).unwrap();
+        let error = workspace.write_image(name, b"\x89PNG\r\n\x1a\n").unwrap_err().to_string();
+        assert!(error.contains("layered project or document file"), "{name}: {error}");
+        assert_eq!(std::fs::read(inside.join(name)).unwrap(), original, "{name}: the project is untouched");
+        // Also refused for a name that does not exist yet: an image export never creates one.
+        let _ = std::fs::remove_file(inside.join(name));
+        let error = workspace.write_image(name, b"\x89PNG\r\n\x1a\n").unwrap_err().to_string();
+        assert!(error.contains("layered project or document file"), "{name} new: {error}");
+        assert!(!inside.join(name).exists());
+    }
+    for name in ["out.png", "photo.jpg", "scan.tif", "SCAN.PNG"] {
+        let original: &[u8] = b"\xFF\xD8\xFF\xE0\x00\x02\xFF\xC0 keep";
+        std::fs::write(inside.join(name), original).unwrap();
+        workspace.write_image(name, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(std::fs::read(inside.join(name)).unwrap(), b"\x89PNG\r\n\x1a\n", "{name}: an image is replaced");
+    }
+    workspace.write_image("new.png", b"\x89PNG\r\n\x1a\n").unwrap();
+    assert!(inside.join("new.png").is_file());
+    assert!(temp_files(&inside).is_empty());
+    // A document write still replaces a project (the save path).
+    workspace.write("layered.psd", b"new project").unwrap();
+    assert_eq!(std::fs::read(inside.join("layered.psd")).unwrap(), b"new project");
+}
+
 /// #5333: a streamed write (a PSD/PSB serialized as it goes, lengths patched by seeking back)
 /// replaces the file the same way; a writer that fails leaves the original and no temp file.
 #[test]

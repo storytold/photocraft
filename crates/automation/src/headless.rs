@@ -344,15 +344,22 @@ impl Headless {
             })?;
             let bytes = captured.ok_or_else(|| AutomationError::BadRequest("the layer channel export wrote no file".into()))?;
             match &this.filesystem {
-                Filesystem::Workspace(workspace) => workspace.write(&path, &bytes)?,
+                Filesystem::Workspace(workspace) => workspace.write_image(&path, &bytes)?,
                 Filesystem::TrustedLocal => {
                     let target = std::path::Path::new(&path);
+                    // An image-only export must not write a project or document format.
+                    if file_cmds::document_path(&path) {
+                        return Err(AutomationError::BadRequest(format!(
+                            "automation write refused: `{path}` is a layered project or document file; export the channel to an image file instead"
+                        )));
+                    }
                     if let Some(parent) = target.parent()
                         && !parent.as_os_str().is_empty()
                     {
                         std::fs::create_dir_all(parent).map_err(|e| AutomationError::Io(e.to_string()))?;
                     }
-                    std::fs::write(target, &bytes).map_err(|e| AutomationError::Io(e.to_string()))?;
+                    // Crash-safe: a failed write never leaves a truncated previous file.
+                    photocraft_format::atomic_write(target, &bytes).map_err(|e| AutomationError::Io(e.to_string()))?;
                 }
                 Filesystem::Denied => {
                     return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into()));

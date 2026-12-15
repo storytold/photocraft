@@ -1,6 +1,8 @@
 use super::paths::{join, sanitize, stem, write_file};
 use super::save::{SaveOpts, encode};
-use super::{ColorMode, Document, EngineError, Layer, LayerContent, LayerId, Rect, Result, Session, Surface, Value, from_rgba_into, json, str_param};
+use super::{
+    ColorMode, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, from_rgba_into, json, str_param,
+};
 
 #[cfg(test)]
 #[path = "layers_to_files_index_tests.rs"]
@@ -202,20 +204,42 @@ pub fn export_layer_channels_with(s: &Session, p: &Value, mut write: impl FnMut(
     let target = d.doc.layer(LayerId(layer_id)).ok_or_else(|| EngineError::Other(format!("no layer {layer_id}")))?.clone();
     let mut one = (*d.doc).clone();
     let name = format!("layer.{format}");
+    // The isolated layer exports its own pixels or mask only: the document's extra channels
+    // (alpha/spot, Quick Mask) must not become extra samples of a TIFF/PSD copy or make it matte
+    // the layer's own transparency over white, and the palette, duotone inks and recorded colour
+    // indices belong to the document's mode, not to the exported channel.
+    one.channels.clear();
+    one.quick_mask = None;
+    one.quick_mask_unselected = false;
+    one.color_indices = None;
+    one.color_table = None;
+    one.duotone = None;
     if kind == "mask" {
         let mask = target.mask.as_ref().ok_or_else(|| EngineError::Other(format!("layer {} has no mask", target.name)))?;
+        // The mask channel is grayscale in the document's depth, so an Indexed palette or
+        // Duotone inks are never applied to its values, and the mask surface is read a band of
+        // rows at a time into the new tiles: no full-canvas sample buffer is allocated.
+        one.mode = ColorMode::Grayscale;
+        one.icc_profile = None;
+        let fmt = PixelFormat::new(ColorMode::Grayscale, one.depth, true);
         let rect = one.bounds();
-        let mut values = Vec::new();
-        mask.surface.read_region_into(rect, &mut values);
-        let fmt = one.pixel_format();
-        let mut data = Vec::with_capacity(values.len() * fmt.channels());
-        for v in &values {
-            let mut px = [0.0f32; 8];
-            let k = from_rgba_into(&fmt, [*v, *v, *v, 1.0], &mut px);
-            data.extend_from_slice(&px[..k]);
+        let bpp = fmt.bytes_per_pixel();
+        let source = &mask.surface;
+        // Missing tiles read the mask's default; only the tiles it actually holds are written,
+        // so a reveal-all mask does not materialise the whole canvas.
+        let default_value = source.default_pixel().first().copied().unwrap_or(0.0);
+        let mut surf = Surface::with_default(fmt, &[default_value, 1.0]);
+        let held = source.tile_bounds().intersect(&rect);
+        if !held.is_empty() {
+            surf.try_write_rows_with(held, |y, x0, dst| {
+                let mut row = vec![0.0f32; dst.len() / bpp];
+                source.sample_row_strided(y, x0, 1, 0, &mut row);
+                for (v, out) in row.iter().zip(dst.chunks_exact_mut(bpp)) {
+                    photocraft_raster::encode_pixel(&fmt, &[*v, 1.0], out);
+                }
+            })
+            .map_err(|e| crate::allocation::error("exporting the layer mask", &e.to_string()))?;
         }
-        let mut surf = Surface::new(fmt);
-        surf.write_region(rect, &data);
         let mut only = Layer::new(target.name.clone(), LayerContent::Raster(surf));
         only.id = target.id;
         one.layers = vec![only].into();
@@ -238,6 +262,9 @@ pub fn export_layer_channels_with(s: &Session, p: &Value, mut write: impl FnMut(
         only.vector_mask = None;
         only.effects = photocraft_doc::Effects::default();
         one.layers = vec![only].into();
+        // The layer's pixels are stored expanded (RGB/Grayscale); exporting them as the document's
+        // Indexed, Bitmap or Duotone mode would apply its palette or inks to them instead.
+        one.mode = one.pixel_format().mode;
     }
     let (bytes, _warnings) = encode(&one, &name, save)?;
     write(&name, &bytes)?;

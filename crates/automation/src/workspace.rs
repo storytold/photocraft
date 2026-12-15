@@ -185,13 +185,29 @@ impl AuthorizedWorkspace {
     /// resolution and file creation relative to the held directory handle, so
     /// a non-existent final target is supported without ambient path access.
     pub fn write(&self, path: &str, bytes: &[u8]) -> Result<(), AutomationError> {
-        self.write_stream(path, &mut |w| w.write_all(bytes))
+        self.write_with_kind(path, bytes, WriteKind::Document)
+    }
+
+    /// [`Self::write`] for an export that changes raster images only, such as one layer's
+    /// channel (`layer.exportChannel`): an existing layered project file (PSD, PSB, `.pcraft`,
+    /// OpenRaster, PDF) is refused rather than replaced by image bytes, while an existing image
+    /// file is replaced as with [`Self::write`].
+    pub fn write_image(&self, path: &str, bytes: &[u8]) -> Result<(), AutomationError> {
+        self.write_with_kind(path, bytes, WriteKind::Image)
+    }
+
+    fn write_with_kind(&self, path: &str, bytes: &[u8], kind: WriteKind) -> Result<(), AutomationError> {
+        self.write_stream_with_kind(path, &mut |w| w.write_all(bytes), kind)
     }
 
     /// [`Self::write`] with the file's bytes produced by `write` straight into the temporary
     /// file (it may seek back to patch lengths), so a large PSD/PSB is never held in memory
     /// whole (#5333). The same refusals, the same atomic replace.
     pub fn write_stream(&self, path: &str, write: &mut photocraft_format::atomic::StreamWriter<'_>) -> Result<(), AutomationError> {
+        self.write_stream_with_kind(path, write, WriteKind::Document)
+    }
+
+    fn write_stream_with_kind(&self, path: &str, write: &mut photocraft_format::atomic::StreamWriter<'_>, kind: WriteKind) -> Result<(), AutomationError> {
         let relative = request_path(path, self.write.as_ref())?;
         let root = self.write.as_ref().ok_or_else(|| AutomationError::BadRequest(format!("{DENIED}: write authority is absent")))?;
         let leaf = relative.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -205,6 +221,14 @@ impl AuthorizedWorkspace {
         // Links are followed for this check; a dangling one falls through to the name rule.
         if exists && root.dir.metadata(&relative).is_ok_and(|m| !m.is_file()) {
             return Err(AutomationError::BadRequest(format!("automation write refused: `{path}` already exists and is not a regular file")));
+        }
+        // An image-only export never writes a layered project or another document format: the
+        // bytes it writes are a raster image, and the project holds layers and metadata that
+        // image cannot carry (#23913 review).
+        if kind == WriteKind::Image && photocraft_engine::file_cmds::document_path(&leaf) {
+            return Err(AutomationError::BadRequest(format!(
+                "automation write refused: `{path}` is a layered project or document file; export the channel to an image file instead"
+            )));
         }
         if exists && !written_kind(&leaf) && (opened_kind(&leaf) || !holds_image(&root.dir, &relative)) {
             return Err(AutomationError::BadRequest(format!(
@@ -268,6 +292,14 @@ impl Drop for TempRemoval<'_> {
             let _ = remove_file_in(self.dir, self.path);
         }
     }
+}
+
+/// What a write replaces: any file PhotoCraft writes (a document save), or only a raster image
+/// (a layer channel export, which must refuse to replace a layered project or other document).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    Document,
+    Image,
 }
 
 /// Whether `name`'s extension is one of the formats PhotoCraft saves or exports. Only the

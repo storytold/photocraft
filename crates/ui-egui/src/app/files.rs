@@ -859,7 +859,11 @@ impl PhotocraftApp {
     /// `layer_export` tool (#23913). The bytes come from the engine's export core, the same one
     /// headless mode writes.
     pub fn layer_export_automation(&mut self, path: &str, params: Value) -> Result<Value, String> {
-        let _ = self.session.active().ok_or("no document")?;
+        let doc = self.session.active().ok_or("no document")?.doc.id;
+        // A background save still writing the same file would replace this export when it ends.
+        if self.jobs.saves.iter().any(|s| s.path == path || photocraft_engine::file_cmds::same_file(&s.path, path)) {
+            return Err("a save to this path is still running; try again when it finishes".into());
+        }
         let mut captured: Option<Vec<u8>> = None;
         photocraft_engine::file_cmds::export_layer_channels_with(&self.session, &params, |_name, bytes| {
             captured = Some(bytes.to_vec());
@@ -867,8 +871,27 @@ impl PhotocraftApp {
         })
         .map_err(|e| e.to_string())?;
         let bytes = captured.ok_or("the layer channel export wrote no file")?;
-        let write = self.services.automation_write.as_mut().ok_or("automation write authority is not configured")?;
+        let write = self.services.automation_write_image.as_mut().ok_or("automation write authority is not configured")?;
         write(path, &bytes)?;
+        // The write replaced whatever file was at `path`: another tab bound to it no longer
+        // matches its file (detached and marked unsaved, as after any save over it), and the
+        // active document whose own file was replaced reads as unsaved, so closing it asks to
+        // save its layers. Only the file's bytes changed; the document itself was not saved.
+        self.detach_others_from_file(path, doc);
+        let own = self
+            .session
+            .documents()
+            .iter()
+            .find(|st| st.doc.id == doc)
+            .and_then(|st| st.path.clone())
+            .is_some_and(|p| photocraft_engine::file_cmds::same_file(p, path));
+        if own {
+            if let Some(st) = self.session.document_mut(doc) {
+                // No revision ever equals this, so the document reads as unsaved.
+                st.saved_revision = u64::MAX;
+            }
+            self.remember_stamp(doc, path);
+        }
         // `path` is the file actually written; the engine's `layer.<format>` name is only the encoder's suggested
         // file name. A client following `files[0]` must land on the written file.
         Ok(json!({"path": path, "files": [path]}))

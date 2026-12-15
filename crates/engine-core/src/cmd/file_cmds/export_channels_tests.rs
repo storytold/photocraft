@@ -63,7 +63,7 @@ fn channel_pixel(s: &Session, params: Value, x: i32, y: i32) -> [f32; 4] {
     let (_, bytes) = &written[0];
     let doc = photocraft_io::import("x.png", bytes).unwrap().document;
     let LayerContent::Raster(surface) = &doc.layers[0].content else { panic!("one raster layer") };
-    [0, 1, 2, 3].map(|c| surface.sample_channel(x, y, c))
+    surface.rgba(x, y)
 }
 
 #[test]
@@ -104,4 +104,86 @@ fn channel_export_refuses_missing_layer_mask_and_kind() {
     let art = layer_id(&s, "Art");
     assert!(export_layer_channels_with(&s, &json!({"layer": art, "kind": "alpha"}), |_, _| Ok(())).is_err());
     assert!(export_layer_channels_with(&s, &json!({}), |_, _| Ok(())).is_err(), "layer is required");
+}
+
+/// An Indexed document's black/white palette must not be applied to a mask export (0.25 stays
+/// 0.25, not the nearest palette colour), and the exported layer's pixels stay RGB.
+#[test]
+fn indexed_document_exports_the_mask_and_pixels_without_its_palette() {
+    let mut s = session();
+    // Indexed Color flattens the document into one layer; a layer added afterwards has a mask
+    // painted 0.25 on its left half.
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "blackWhite", "dither": "none", "transparency": false})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Masked"})).unwrap();
+    s.edit("channels", |doc, _| {
+        let l = doc.layers.iter_mut().find(|l| l.name == "Masked").expect("Masked");
+        let LayerContent::Raster(surface) = &mut l.content else { panic!("Masked is a pixel layer") };
+        let mut px = [0.0f32; 8];
+        let k = photocraft_raster::from_rgba_into(&surface.format(), [0.5, 0.5, 0.5, 1.0], &mut px);
+        surface.write_region(Rect::new(0, 0, 20, 15), &px[..k].repeat(20 * 15));
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.write_region(Rect::new(5, 0, 15, 15), &vec![0.25f32; 10 * 15]);
+        l.mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    let id = layer_id(&s, "Masked");
+    // 0.25 is far from both black (0) and white (1) in the palette: without the fix the palette
+    // lookup turns it black.
+    let mask = channel_pixel(&s, json!({"layer": id, "kind": "mask"}), 10, 7);
+    assert!((mask[0] - 0.25).abs() < 0.02, "mask value kept: {mask:?}");
+    let pixels = channel_pixel(&s, json!({"layer": id}), 10, 7);
+    assert!((pixels[0] - 0.5).abs() < 0.02 && (pixels[1] - 0.5).abs() < 0.02, "layer gray kept, not palette-mapped: {pixels:?}");
+}
+
+/// A Duotone document's inks are not applied to a mask export either.
+#[test]
+fn duotone_document_exports_the_mask_without_inks() {
+    let mut s = session();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    s.execute("image.mode.duotone", json!({"type": "duotone"})).unwrap();
+    let grp = layer_id(&s, "Grp");
+    let right = channel_pixel(&s, json!({"layer": grp, "kind": "mask"}), 15, 7);
+    assert!((right[0] - 0.25).abs() < 0.02 && (right[0] - right[1]).abs() < 0.02, "mask is gray, not inked: {right:?}");
+}
+
+/// A document alpha channel or Quick Mask is not an extra sample of the isolated layer export:
+/// a TIFF of the layer keeps its own transparency instead of being matted over white.
+#[test]
+fn document_channels_do_not_enter_the_layer_export() {
+    let mut s = session();
+    s.edit("channels", |doc, _| {
+        fn find<'a>(layers: &'a mut [Layer], name: &str) -> Option<&'a mut Layer> {
+            for l in layers {
+                if l.name == name {
+                    return Some(l);
+                }
+                if let Some(children) = l.children_mut()
+                    && let Some(found) = find(children, name)
+                {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        let art = find(&mut doc.layers, "Art").expect("Art");
+        let LayerContent::Raster(surface) = &mut art.content else { panic!("Art is a pixel layer") };
+        // Half-transparent pixels so the layer's own transparency shows in the TIFF.
+        let mut px = [0.0f32; 8];
+        let k = photocraft_raster::from_rgba_into(&surface.format(), [0.0, 0.0, 1.0, 0.5], &mut px);
+        surface.write_region(Rect::new(0, 0, 20, 15), &px[..k].repeat(20 * 15));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("channel.new", json!({"fill": "white", "name": "Doc Alpha"})).unwrap();
+    let art = layer_id(&s, "Art");
+    let mut written = Vec::new();
+    export_layer_channels_with(&s, &json!({"layer": art, "format": "tif"}), |_name, bytes| {
+        written.push(bytes.to_vec());
+        Ok(())
+    })
+    .unwrap();
+    let img = photocraft_codecs::decode(&written[0]).unwrap();
+    assert!(img.meta.extra_samples.is_empty(), "the document's alpha channel is not written as an extra sample");
+    assert!(img.layout().has_alpha(), "the layer's own transparency is kept: {:?}", img.layout());
 }
