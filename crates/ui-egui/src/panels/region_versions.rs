@@ -38,15 +38,31 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     super::layer_props_ui::sync_transform_panel_focus(app, ui.ctx());
     let version = panel(app, id);
     let body = PanelBody { id, version, app };
-    let _ = MemoView::new(("photocraft.panel", id), body, |body: &mut PanelBody<'_>, ui: &mut egui::Ui| {
+    let fields = MemoView::new(("photocraft.panel", id), body, |body: &mut PanelBody<'_>, ui: &mut egui::Ui| {
         // The replay audit runs a view that replays to compare the two; that run is the replay, not a run.
         #[cfg(test)]
         if !craft::ui::testing::in_audit_run(ui.ctx()) {
             PANEL_RUNS.with_borrow_mut(|runs| runs.push(body.id.to_owned()));
         }
-        super::panel_docking::body(body.app, ui, body.id)
+        // Properties returns where its Transform fields stand while a transform box is open, which a replay returns
+        // moved with the panel; a rect saved from inside the run would stay where the fields were (#18645).
+        let tracked = body.id == "properties" && real_pass(ui);
+        if tracked {
+            body.app.properties_transform_rect = None;
+        }
+        super::panel_docking::body(body.app, ui, body.id);
+        if tracked { body.app.properties_transform_rect.map(|(_, rect)| rect) } else { None }
     })
     .show(ui);
+    if id == "properties" && real_pass(ui) {
+        let viewport = ui.ctx().viewport_id();
+        app.properties_transform_rect = fields.flatten().map(|rect| (viewport, rect));
+    }
+}
+
+/// Whether `ui` is in a pass that shows the panel as it stands, not one that only measures it.
+fn real_pass(ui: &egui::Ui) -> bool {
+    !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx())
 }
 
 #[cfg(test)]

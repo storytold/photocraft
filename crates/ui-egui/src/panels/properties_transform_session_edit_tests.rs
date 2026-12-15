@@ -432,3 +432,24 @@ fn returning_to_canvas_commits_on_enter_and_without_box_panel_enter_commits() {
     assert_eq!(bounds(&h), [100, 100, 500, 400], "Enter commits W 400 (linked: 400 × 300)");
     assert_eq!(history(&h).len(), steps + 1);
 }
+
+/// The panel moves while the section and the panel replay at their new place: the rect that decides which click holds
+/// Enter follows the fields, so a click where they were does not hold it (#18645).
+#[test]
+fn the_transform_fields_rect_follows_the_panel_when_it_moves() {
+    use craft::behavior::dock::Action;
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let width = |h: &H| field_at(h, "Width", true);
+    let (before, old) = (width(&h), h.state().properties_transform_rect.expect("the fields show").1);
+    assert!(old.expand(1.0).contains(egui::pos2(before.x, before.y)), "the rect holds the fields");
+    crate::panel_docking::apply(h.state_mut(), vec![Action::set_minimized("color".to_owned(), true)]).unwrap();
+    h.run_steps(6);
+    let after = width(&h);
+    assert!((after.y - before.y).abs() > 1.0, "the minimized Color panel moves the Properties fields");
+    let (_, rect) = h.state().properties_transform_rect.expect("the fields still show");
+    assert!(rect.expand(1.0).contains(egui::pos2(after.x, after.y)), "the rect holds the fields where they are now");
+    assert!(!rect.expand(1.0).contains(egui::pos2(before.x, before.y)), "and not where they were");
+    click(&mut h, before);
+    assert!(!h.state().properties_transform_holds_enter, "a click where the fields were holds nothing");
+}

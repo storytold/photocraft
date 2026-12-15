@@ -310,7 +310,15 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
     let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box };
-    let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
+    // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
+    // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
+    let rect = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui).flatten();
+    if boxed && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+        app.properties_transform_rect = rect.map(|rect| (ui.ctx().viewport_id(), rect));
+        if rect.is_none() {
+            app.properties_transform_holds_enter = false;
+        }
+    }
 }
 
 /// The Transform section's props: its key and what it reads, which the key stands for.
@@ -333,8 +341,9 @@ struct TransformBody<'a> {
     type_box: bool,
 }
 
-/// The Transform section's run: the fields, then the edits they report.
-fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
+/// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
+/// (`None` for a closed section), which a replay returns moved with the section.
+fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
     let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
@@ -390,12 +399,6 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
         (fields, flip)
     });
     if boxed {
-        if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-            app.properties_transform_rect = body.map(|body| (ui.ctx().viewport_id(), body));
-            if body.is_none() {
-                app.properties_transform_holds_enter = false;
-            }
-        }
         // A click puts no caret in the fields, and a caret they held when the box opened goes: with one, Escape would
         // be the field's and not the transform's (Enter after a click is held by `properties_transform_holds_enter`,
         // #18645). Only the body's fields: the section's header (its open and close toggle) keeps the focus a keyboard
@@ -407,9 +410,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
         {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
-        return;
+        return body;
     }
-    let Some((out, flip)) = shown.inner else { return };
+    let Some((out, flip)) = shown.inner else { return body };
     match line {
         Some((rect, ..)) => apply_line_transform(app, layer, rect, *tol, &out.events),
         None => {
@@ -424,6 +427,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     if let Some(id) = flip {
         run(app, id, json!({"target": "pixels"}));
     }
+    body
 }
 
 /// A live line's Flip Horizontal and Flip Vertical buttons (#13265); the command id of the one
