@@ -82,8 +82,9 @@ choice!(
     /// Linux display server of the desktop app's window (applies at next launch). `x11` runs
     /// PhotoCraft through XWayland on a Wayland session, where native file drag and drop works
     /// (winit 0.30 has none on Wayland, issue #386); fractional scaling may then look softer.
-    /// It needs an X server (`DISPLAY`); without one PhotoCraft starts as `auto`. Other
-    /// platforms ignore it.
+    /// It needs an X server (`DISPLAY`); without one PhotoCraft starts as `auto` and says so. The
+    /// Flatpak has none on a Wayland session: there `flatpak override --user --nosocket=wayland
+    /// --socket=x11 ai.storyteller.photocraft` does it instead. Other platforms ignore it.
     LinuxDisplayServer { Auto = "auto", X11 = "x11" } default Auto
 );
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
@@ -140,6 +141,7 @@ choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } def
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
+choice!(RawResolutionUnit { PixelsPerInch = "in", PixelsPerCentimeter = "cm" } default PixelsPerInch);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
 choice!(RawSharpenAmount { Low = "low", Standard = "standard", High = "high" } default Standard);
 choice!(
@@ -167,15 +169,19 @@ impl Unit {
     /// This unit → document pixels (inverse of [`Unit::from_px`]).
     pub fn to_px(self, v: f64, dpi: f64, extent: f64, ppi: f64) -> f64 {
         let dpi = dpi.max(1e-6);
-        match self {
-            Unit::Pixels => v,
+        let px = match self {
+            Unit::Pixels => return v,
             Unit::Inches => v * dpi,
             Unit::Centimeters => v / 2.54 * dpi,
             Unit::Millimeters => v / 25.4 * dpi,
             Unit::Points => v / ppi.max(1e-6) * dpi,
             Unit::Picas => v * 12.0 / ppi.max(1e-6) * dpi,
             Unit::Percent => v * extent / 100.0,
-        }
+        };
+        // Rounding error leaves whole lengths like 1 cm at 635 ppi at 249.99999999999997 px, a pixel short once
+        // floored (#22065); no single operation order avoids it for every unit and resolution.
+        let whole = px.round();
+        if (px - whole).abs() <= whole.abs().max(1.0) * 8.0 * f64::EPSILON { whole } else { px }
     }
     /// Short suffix for readouts ("px", "in", "cm", …).
     pub fn suffix(self) -> &'static str {
@@ -686,10 +692,10 @@ pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs
 #[cfg(not(target_arch = "wasm32"))]
 pub use saved::{read_saved, settle_loaded, store_options};
 pub use shortcuts::{
-    ALTERNATE_SHORTCUTS, BindKind, INVALID_MENU_KEY, LEGACY_UNDO_SHORTCUTS, LOAD_SLOTS, LegacyChannelLayout, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS,
-    PLAY_SHORTCUT_PREFIX, ShortcutSet, TARGET_SLOTS, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key,
-    is_default_key, is_menu_command, legacy_channel_key, legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, menu_key_allowed,
-    normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, undo_key,
+    ALTERNATE_SHORTCUTS, BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, LEGACY_UNDO_SHORTCUTS, LOAD_SLOTS, LegacyChannelLayout, MAX_ALTERNATES,
+    MIXER_BRUSH_COMMANDS, PLAY_SHORTCUT_PREFIX, ShortcutSet, TARGET_SLOTS, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates,
+    is_action_key, is_default_key, is_menu_command, legacy_channel_key, legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, menu_key_allowed,
+    normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, tool_key_allowed, undo_key,
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
@@ -1312,6 +1318,8 @@ impl Default for PlugIns {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TypePrefs {
+    /// New horizontal type starts at a size computed from document resolution and view zoom.
+    pub set_default_font_size_automatically: bool,
     pub smart_quotes: bool,
     pub missing_glyph_protection: bool,
     pub show_font_names_in_english: bool,
@@ -1331,6 +1339,7 @@ pub struct TypePrefs {
 impl Default for TypePrefs {
     fn default() -> Self {
         Self {
+            set_default_font_size_automatically: true,
             smart_quotes: true,
             missing_glyph_protection: true,
             show_font_names_in_english: true,
@@ -1381,10 +1390,12 @@ pub struct RawDefaults {
     pub workflow_presets: Vec<RawWorkflowPreset>,
     pub color_space: RawColorSpace,
     pub bit_depth: RawDepth,
-    /// The pixels per inch a developed raw opens at: a whole number within [`Self::RESOLUTION`].
+    /// The resolution a developed raw opens at, in the selected unit: a whole number within [`Self::RESOLUTION`].
     /// A saved value outside it loads as the nearest one, a saved fraction rounded (#17773).
     #[serde(deserialize_with = "raw_resolution")]
     pub resolution: u32,
+    #[serde(default)]
+    pub resolution_unit: RawResolutionUnit,
     pub sharpen_for: RawSharpen,
     pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
@@ -1544,6 +1555,7 @@ impl Default for RawDefaults {
             color_space: RawColorSpace::default(),
             bit_depth: RawDepth::Sixteen,
             resolution: 300,
+            resolution_unit: RawResolutionUnit::default(),
             sharpen_for: RawSharpen::None,
             sharpen_amount: RawSharpenAmount::Standard,
             open_as_smart_object: false,
@@ -1568,6 +1580,9 @@ pub struct RawWorkflowPreset {
     pub bit_depth: RawDepth,
     #[serde(deserialize_with = "raw_resolution")]
     pub resolution: u32,
+    /// The unit for `resolution`; legacy presets stored the same number as pixels per inch.
+    #[serde(default)]
+    pub resolution_unit: RawResolutionUnit,
     pub sharpen_for: RawSharpen,
     pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
@@ -1581,6 +1596,7 @@ impl Default for RawWorkflowPreset {
             color_space: d.color_space,
             bit_depth: d.bit_depth,
             resolution: d.resolution,
+            resolution_unit: d.resolution_unit,
             sharpen_for: d.sharpen_for,
             sharpen_amount: d.sharpen_amount,
             open_as_smart_object: d.open_as_smart_object,
@@ -1612,7 +1628,7 @@ pub fn read_integrations_section(mut section: Value) -> Integrations {
 
 /// Preferences › Agents: the framework's agent settings, saved flat in the `integrations` section
 /// (`allowAgentControl`, `controlPort`, `readRoot`, `writeRoot`, `whenAppClosed`), and PhotoCraft's
-/// consent from before the ArtCraft Launcher's switch.
+/// consent without the ArtCraft Launcher's switch (`connectAgents`, Let Agents Connect).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Integrations {
@@ -1620,9 +1636,10 @@ pub struct Integrations {
     pub agents: AgentSettings,
     /// Without the suite's `AI-MCP` flag, agents may connect: the desktop app serves the control
     /// protocol on loopback for `photocraft-cli mcp` without `--control`, and starts or stops it at
-    /// once when this changes (off by default; launch flags still win). Set from a saved Control
-    /// Port ([`migrate_integrations`]); not in the dialog. With the flag the ArtCraft Launcher's
-    /// switch decides instead.
+    /// once when this changes (off by default; launch flags still win). Preferences › AI
+    /// Integrations shows it as Let Agents Connect while the flag is off; a Control Port saved
+    /// before the switch turns it on ([`migrate_integrations`]). With the flag the ArtCraft
+    /// Launcher's switch decides instead.
     pub connect_agents: bool,
 }
 
@@ -2161,8 +2178,15 @@ impl Preferences {
             return Ok(());
         }
         let value = match (path.strip_prefix("shortcuts."), &value) {
-            // Normalise shortcut spelling so conflicts compare equal.
-            (Some(_), Value::String(s)) if !s.is_empty() => Value::String(normalize_shortcut(s).ok_or_else(|| format!("`{s}` is not a valid shortcut"))?),
+            // Normalise shortcut spelling so conflicts compare equal. The map takes the entry
+            // directly: a batch of thousands of bindings must not serialise and parse the whole
+            // preferences for each (`keyboardShortcuts.set`).
+            (Some(id), Value::String(s)) if !s.is_empty() => {
+                let normalized = normalize_shortcut(s).ok_or_else(|| format!("`{s}` is not a valid shortcut"))?;
+                check_value(path, &Value::String(normalized.clone()))?;
+                self.shortcuts.insert(id.to_string(), normalized);
+                return Ok(());
+            }
             (Some(_), Value::Null) => {
                 // null = back to the default.
                 self.shortcuts.remove(&theme_ids::command_id(&path["shortcuts.".len()..]));
@@ -2180,6 +2204,9 @@ impl Preferences {
         check_value(path, &value)?;
         let mut root = self.to_json();
         set_path(&mut root, path, value)?;
+        if path == "saveFormats" || path.starts_with("saveFormats.") {
+            save_formats::validate_input_shape(&root["saveFormats"]).map_err(|e| format!("invalid value for `{path}`: {e}"))?;
+        }
         let mut next: Preferences = serde_json::from_value(root).map_err(|e| format!("invalid value for `{path}`: {e}"))?;
         if let Some(theme) = legacy_theme {
             next.interface.set_legacy_theme(&theme)?;

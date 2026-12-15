@@ -415,6 +415,42 @@ fn shapes_place_as_shape_layers() {
 }
 
 #[test]
+fn moving_a_shape_by_position_moves_the_named_row_only() {
+    use crate::presets::{Group, shapes::ShapePreset};
+
+    let mut s = session(8);
+    let shape = |name: &str, id: &str| ShapePreset { name: name.into(), path: Default::default(), id: Some(id.into()) };
+    s.presets_mut().shapes = vec![
+        Group::new("Source", vec![shape("Heart", "first"), shape("Box", "other"), shape("Heart", "second")]),
+        Group::new("Destination", vec![shape("Heart", "third")]),
+    ];
+    let before = s.presets().shapes.clone();
+    for bad in [
+        json!({"action": "move", "preset": "Heart", "position": 2, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 1, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 9, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 2.5, "to": "Destination"}),
+    ] {
+        assert!(s.execute("shape.presets.edit", bad).is_err());
+        assert_eq!(s.presets().shapes, before, "an invalid source does not mutate either group");
+    }
+
+    let reorder = json!({"action": "move", "preset": "Heart", "group": "Source", "position": 2, "to": "Source", "index": 1});
+    assert_eq!(s.execute("shape.presets.edit", reorder).unwrap(), json!({"group": "Source", "position": 1}));
+    assert_eq!(s.presets().shapes[0].items.iter().map(|shape| shape.id.as_deref().unwrap()).collect::<Vec<_>>(), ["first", "second", "other"]);
+
+    let move_to = json!({"action": "move", "preset": "Heart", "group": "Source", "position": 1, "to": "Destination"});
+    assert_eq!(s.execute("shape.presets.edit", move_to).unwrap(), json!({"group": "Destination", "position": 1}));
+    assert_eq!(s.presets().shapes[0].items[0].id.as_deref(), Some("first"));
+    assert_eq!(s.presets().shapes[1].items[0].id.as_deref(), Some("third"));
+    assert_eq!(s.presets().shapes[1].items[1].id.as_deref(), Some("second"));
+
+    let old_move = json!({"action": "move", "preset": "Heart", "group": "Destination", "to": "Source"});
+    assert_eq!(s.execute("shape.presets.edit", old_move).unwrap(), json!({"group": "Source"}));
+    assert_eq!(s.presets().shapes[0].items.last().unwrap().id.as_deref(), Some("third"));
+}
+
+#[test]
 fn custom_shapes_join_the_shapes_panel() {
     let mut s = session(8);
     s.execute("shape.create", json!({"kind": "star", "rect": [0, 0, 30, 30]})).unwrap();
@@ -902,4 +938,18 @@ fn settling_at_launch_keeps_another_instances_library_change() {
     after.set_saved_prefs(open().get().clone());
     assert!(after.presets().shapes.is_empty(), "b's shapes survive a's save");
     assert_ne!(after.prefs().general.beep_when_done, crate::session().prefs().general.beep_when_done, "and so does a's preference");
+}
+
+/// An applied style preset sits in Photoshop's canonical list order whatever order the preset
+/// stored its effects in (drop shadow last).
+#[test]
+fn an_applied_style_preset_lands_in_canonical_order() {
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    // Saved shadow-first, overlay-last: the reverse of the canonical list.
+    s.execute("style.presets.new", json!({"name": "Shuffled", "effects": [["dropShadow", {}], ["colorOverlay", {"color": "#ff8000"}]]})).unwrap();
+    s.execute("style.presets.apply", json!({"preset": "Shuffled"})).unwrap();
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    assert_eq!(l.effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
 }

@@ -68,9 +68,74 @@ pub fn transform_bounds(doc: &Document, layer: &Layer) -> Rect {
 /// With a selection that limits the transform it is the selection's own bounds, as in Photoshop:
 /// the box and the marching ants are one rectangle, however little of the selection the layer
 /// fills. Empty, like [`transform_bounds`], when the selection holds none of the layer.
+/// A single point type layer frames its text box instead ([`point_type_frame`], #20036).
 pub fn transform_frame(doc: &Document, layer: &Layer) -> Rect {
+    point_type_frame(doc, layer).unwrap_or_else(|| content_frame(doc, layer))
+}
+
+/// [`transform_frame`] from the layer's content, which a point type layer's text box is not: the
+/// frame of each of several layers, and what the frame commands size from (#20036).
+pub fn content_frame(doc: &Document, layer: &Layer) -> Rect {
     let b = transform_bounds(doc, layer);
     if moves_whole(layer) { b } else { framed_by_selection(doc, b) }
+}
+
+/// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
+/// the origin's x to the end of the advance width and from the line's top to its bottom, through
+/// the layer's matrix. A matrix that keeps the box axis-aligned counts: a scale or mirror, and the
+/// half and quarter turns the flip and rotate presets leave, so repeating a preset turns about
+/// the same box. `None` (the content's frame) for what was not measured: several lines, vertical,
+/// warped, rotated or skewed type, and a layer with a frame.
+fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
+    let [x0, y0, x1, y1] = point_type_box(doc, layer)?;
+    let r = [x0.floor(), y0.floor(), x1.ceil(), y1.ceil()];
+    if !r.iter().all(|v| v.is_finite() && v.abs() < f64::from(i32::MAX / 2)) {
+        return None;
+    }
+    let r = Rect::new(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32);
+    (!r.is_empty()).then_some(r)
+}
+
+/// [`point_type_frame`] before it is rounded out to whole pixels: `[x0, y0, x1, y1]`.
+fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
+    let LayerContent::Text(t) = &layer.content else { return None };
+    let [a, b, c, d, e, f] = t.transform.m;
+    let upright = b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0;
+    let quarter_turn = a == 0.0 && d == 0.0 && b != 0.0 && c != 0.0;
+    let plain = matches!(t.shape, photocraft_doc::text::TextShape::Point)
+        && t.orientation == photocraft_doc::text::Orientation::Horizontal
+        && t.warp.is_none()
+        && layer.frame.is_none()
+        && (upright || quarter_turn);
+    if !plain || t.text.is_empty() {
+        return None;
+    }
+    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
+    if layout.vertical || layout.lines.len() != 1 {
+        return None;
+    }
+    let [x0, y0, x1, y1] = layout.bounds()?.map(f64::from);
+    // Two opposite corners fix the box: the matrix keeps its sides on the axes.
+    let map = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+    let ((px, py), (qx, qy)) = (map(x0, y0), map(x1, y1));
+    Some([px.min(qx), py.min(qy), px.max(qx), py.max(qy)])
+}
+
+/// The centre of the text box of a lone point type layer ([`point_type_frame`]), not rounded to
+/// pixels: a turn about it leaves it where it is, so a preset repeated on the layer turns about
+/// the same point each time, which the rounded frame's centre (it moves with the rounding) doesn't.
+pub fn lone_point_type_centre(doc: &Document, ids: &[LayerId]) -> Option<(f64, f64)> {
+    let [id] = ids else { return None };
+    let [x0, y0, x1, y1] = point_type_box(doc, doc.layer(*id)?)?;
+    Some(((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+}
+
+/// The text box ([`point_type_frame`]) when `ids` is a lone point type layer.
+fn lone_point_type_frame(doc: &Document, ids: &[LayerId]) -> Option<Rect> {
+    match ids {
+        [id] => point_type_frame(doc, doc.layer(*id)?),
+        _ => None,
+    }
 }
 
 /// `bounds` (what a selection left of a transform's content), or the selection's own bounds.
@@ -92,6 +157,8 @@ pub fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
         // A soft shape (Density below 100 % or a Feather) renders past its path, over the whole
         // canvas below 100 %: its frame follows the path and stroke, as in Photoshop (#5846).
         LayerContent::Shape(sh) if sh.has_soft_mask() => photocraft_compose::soft_shape_frame(sh, doc.pixel_format(), doc.bounds()).unwrap_or(Rect::EMPTY),
+        // The pixels it shows: the Eraser leaves its colour in pixels at alpha 0 (#15494).
+        LayerContent::Raster(s) => painted_bounds::painted_bounds(s),
         _ => layer.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::content_bounds),
     };
     if content.is_empty() { layer.mask.as_ref().map_or(Rect::EMPTY, |m| photocraft_compose::bounds::content_bounds(&m.surface)) } else { content }
@@ -414,18 +481,26 @@ fn paragraph_frame(layer: &Layer) -> Option<Rect> {
     ))
 }
 
-/// The box Free Transform opens on the layers `ids` together: their frames joined. Empty when
-/// none of them has anything to move.
+/// The box Free Transform opens on the layers `ids` together: their frames ([`transform_frame`])
+/// joined, as Show Transform Controls draws it; a lone point type layer's text box (#20036).
+/// Empty when none of them has anything to move.
 pub fn transform_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
+    if let Some(b) = lone_point_type_frame(doc, ids) {
+        return b;
+    }
     ids.iter()
         .filter_map(|id| doc.layer(*id))
-        .map(|l| paragraph_frame(l).unwrap_or_else(|| transform_frame(doc, l)))
+        .map(|l| paragraph_frame(l).unwrap_or_else(|| content_frame(doc, l)))
         .filter(|b| !b.is_empty())
         .fold(Rect::EMPTY, |a, b| a.union(&b))
 }
 
-/// The source bounds of a transform command on the layers `ids` together.
+/// The source bounds of a transform command on the layers `ids` together; a lone point type
+/// layer's text box (#20036).
 pub fn transform_bounds_of(doc: &Document, ids: &[LayerId]) -> Rect {
+    if let Some(b) = lone_point_type_frame(doc, ids) {
+        return b;
+    }
     ids.iter()
         .filter_map(|id| doc.layer(*id))
         .map(|l| paragraph_frame(l).unwrap_or_else(|| transform_bounds(doc, l)))
@@ -500,7 +575,11 @@ fn check_budget_with_limit(src: Rect, h: &Homography, what: &str, format: PixelF
 /// [`check_budget`] for every warp [`transform_layer`] would make of `l` (for a group, of every
 /// layer inside it), so a transform that doesn't fit is refused before any layer is built and a
 /// group that partly fits isn't half-transformed.
-fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
+fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> Result<()> {
+    check_layer_budget_with_redraw(doc_sel, l, h, None)
+}
+
+fn check_layer_budget_with_redraw(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
     if h.is_identity() {
         return Ok(());
     }
@@ -569,7 +648,7 @@ pub(crate) fn transform_layer(doc_sel: Option<&Surface>, group: Locks, l: &mut L
 /// [`transform_layer`] of a smart object's unpacked contents, whose canvas is `canvas`: a pixel
 /// layer that reaches the canvas edge keeps it when shrunk, as the smart object's render does.
 pub(crate) fn transform_layer_in_canvas(l: &mut Layer, h: &Homography, affine: Option<Affine>, interp: Interp, canvas: Rect) -> Result<()> {
-    check_layer_budget(None, l, h, None)?;
+    check_layer_budget(None, l, h)?;
     apply_transform(None, Locks::default(), l, h, affine, LayerInterpolation { canvas: Some(canvas), ..LayerInterpolation::uniform(interp) }, &Interrupt::NONE)
 }
 
@@ -584,7 +663,7 @@ fn transform_layer_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<()> {
-    check_layer_budget(doc_sel, l, h, None)?;
+    check_layer_budget(doc_sel, l, h)?;
     apply_transform(doc_sel, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
@@ -806,7 +885,7 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
-    check_layer_budget(None, l, h, redraw)?;
+    check_layer_budget_with_redraw(None, l, h, redraw)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
     apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
     let snapshot = doc.clone();
@@ -829,7 +908,7 @@ pub(crate) fn refresh_text(doc: &Document, l: &mut Layer) {
     let _ = refresh_transformed_content(doc, l, false);
 }
 
-fn refresh_transformed_content(doc: &Document, l: &mut Layer, check_fallback: bool) -> Result<()> {
+pub(crate) fn refresh_transformed_content(doc: &Document, l: &mut Layer, check_fallback: bool) -> Result<()> {
     match &mut l.content {
         // Its pixels were transformed with it: only the saved type record follows.
         LayerContent::Text(t) if crate::canvas_geom::keeps_own_pixels(t) => crate::type_cmds::refresh_record(doc, t),
@@ -1197,7 +1276,7 @@ fn transform_doc(
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     for &id in ids {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check_layer_budget(layer_sel(l), l, h, redraw)?;
+        check_layer_budget_with_redraw(layer_sel(l), l, h, redraw)?;
     }
     let mut taken = Vec::new();
     for &id in ids {
@@ -1241,6 +1320,8 @@ pub fn specs() -> Vec<CommandSpec> {
     }]
 }
 
+mod painted_bounds;
+
 #[cfg(test)]
 mod tests;
 
@@ -1253,6 +1334,10 @@ mod reconciliation_tests;
 #[cfg(test)]
 #[path = "transform_cmds/transform_float_bilinear_tests.rs"]
 mod transform_float_bilinear_tests;
+
+#[cfg(test)]
+#[path = "transform_point_type_frame_tests.rs"]
+mod transform_point_type_frame_tests;
 
 #[cfg(test)]
 #[path = "transform_paragraph_type_frame_tests.rs"]

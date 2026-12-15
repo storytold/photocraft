@@ -148,7 +148,15 @@ fn validate_grid_edit(changes: &[(String, Value)], previous_unit: super::Unit, g
 
 /// Validate policy-changing resets before mutating either preferences or color settings.
 fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p.get("path").or_else(|| p.get("section")).and_then(Value::as_str);
+    let path = p.get("path");
+    let section = p.get("section");
+    if [path, section].into_iter().flatten().any(|value| !value.is_null() && !value.is_string()) {
+        return Err(bad("prefs.reset", "`path` or `section` must be a string"));
+    }
+    let path = path.and_then(Value::as_str).or_else(|| section.and_then(Value::as_str));
+    if path == Some("") {
+        return Err(bad("prefs.reset", "the selected preference path must not be empty"));
+    }
     if !path.is_some_and(|path| path == "colorSettings" || path.starts_with("colorSettings.")) {
         let mut candidate = s.prefs().clone();
         candidate.reset(path).map_err(|e| bad("prefs.reset", e))?;
@@ -406,7 +414,15 @@ pub fn specs() -> Vec<CommandSpec> {
             prefs_set,
             false
         ),
-        spec!("prefs.reset", "Reset Preferences", [], None, r##"{"path":"section|section.key"?=everything}"##, prefs_reset, false),
+        spec!(
+            "prefs.reset",
+            "Reset Preferences",
+            [],
+            None,
+            r##"{"path":str? (section or dotted key),"section":str? (same selector, used when path is omitted or null)}. Reset everything when both selectors are omitted or null."##,
+            prefs_reset,
+            false
+        ),
         CommandSpec {
             id: RESET_WARNING_DIALOGS,
             label: "Reset All Warning Dialogs",
@@ -441,7 +457,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Keyboard Shortcuts…",
             ["Edit"],
             Some("Cmd+Alt+Shift+K"),
-            r##"{"set":{"<command id>|tools.temporary.hand|zoomIn|zoomOut":"Cmd+Shift+X"|""(remove)|null(default)}?,"alternates":{"<command id>":["F3",…]|[](none)|null(default)}?,"reset":true|["<id>",…]?,"removeConflicts":bool=true,"allowUnknown":bool=false (bind ids that are not registered commands, such as actions.play:<name>),"checkMenuKeys":bool=true (false skips the rule that a menu command's key in `set`, `alternates` or `sets` holds Ctrl/Cmd or an F-key; the Keyboard Shortcuts dialog checks each key as it is typed and sends false with its OK, so keys from an imported .kys keep their handling),"filter":str?,"list":bool=false,"importKys":"<.kys XML>"|{"path":".kys"}?,"useSet":"<name>"|""(defaults)?,"saveSet":"<name>"?,"deleteSet":"<name>"?,"sets":{"<name>":{"shortcuts":{…},"alternateShortcuts":{…}}}?,"activeSet":"<name>"|""?,"exportKys":true|{"path":".kys"}?,"summarize":true|{"mac":bool,"path":".html"}?} (with a path the file is written and the reply has kysPath/htmlPath instead of kys/html)"##,
+            r##"{"set":{"<command id>|tools.temporary.hand|zoomIn|zoomOut":"Cmd+Shift+X"|""(remove)|null(default)}?,"alternates":{"<command id>":["F3",…]|[](none)|null(default)}?,"reset":true|["<id>",…]?,"removeConflicts":bool=true,"allowUnknown":bool=false (bind ids that are not registered commands, such as actions.play:<name>),"checkMenuKeys":bool=true (false skips the rule that a menu command's key in `set`, `alternates` or `sets` holds Ctrl/Cmd or an F-key, and that a tool's key is a letter A-Z; the Keyboard Shortcuts dialog checks each key as it is typed and sends false with its OK, so keys from an imported .kys keep their handling),"filter":str?,"list":bool=false,"importKys":"<.kys XML>"|{"path":".kys"}?,"useSet":"<name>"|""(defaults)?,"saveSet":"<name>"?,"deleteSet":"<name>"?,"sets":{"<name>":{"shortcuts":{…},"alternateShortcuts":{…}}}?,"activeSet":"<name>"|""?,"exportKys":true|{"path":".kys"}?,"summarize":true|{"mac":bool,"path":".html"}?} (with a path the file is written and the reply has kysPath/htmlPath instead of kys/html)"##,
             keyboard_shortcuts,
             true
         ),
