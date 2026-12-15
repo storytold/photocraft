@@ -8,7 +8,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Gap, Show as _, ShowContainer as _};
 use craft::ui::display::{Kbd, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};

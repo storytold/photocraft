@@ -8,6 +8,7 @@ use craft::ui::patterns::preferences::{list_pages, row_matches};
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::prefs::SavedPrefsExt as _;
 use serde_json::json;
 
 use super::notifications_page_tests::{app_on, app_with_json, draft, prefs_harness, read_pages, visible_rows};

@@ -8,6 +8,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
