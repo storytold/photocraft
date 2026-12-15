@@ -94,8 +94,11 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     let mut out = controls.show(ui);
     fonts::finish_font_state(app, font_state);
     values::apply_character_events(app, &out.edits);
-    // A typed value outside a field's range committed the closest limit: its alert opens once (#17864).
-    if let Some(alert) = out.out_of_range.take() {
+    // A typed value outside a field's range committed the closest limit (#17864); text that is not a valid number
+    // kept the size (#17865). Either opens its alert once.
+    if let Some(alert) = out.invalid_size.take() {
+        crate::tools::option_cells::invalid_entry_alert(app, ui, &alert);
+    } else if let Some(alert) = out.out_of_range.take() {
         crate::tools::option_cells::range_alert(app, ui, &alert);
     }
     values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
@@ -174,3 +177,7 @@ mod character_panel_language_tests;
 #[cfg(test)]
 #[path = "character_panel_range_alert_tests.rs"]
 mod character_panel_range_alert_tests;
+
+#[cfg(test)]
+#[path = "character_panel_invalid_entry_tests.rs"]
+mod character_panel_invalid_entry_tests;
