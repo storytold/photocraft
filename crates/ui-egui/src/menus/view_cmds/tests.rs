@@ -566,11 +566,6 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     let default_bytes = std::fs::read(&default_pdf).unwrap();
     assert!(default_bytes.starts_with(b"%PDF-"));
     assert!(default_bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "an omitted PDF option keeps spot plates");
-    let pdf_source = dir.path().join("pdf-in");
-    std::fs::create_dir(&pdf_source).unwrap();
-    let pdf_input = pdf_source.join("source.pdf");
-    std::fs::copy(&default_pdf, &pdf_input).unwrap();
-    assert!(std::fs::read(&pdf_input).unwrap().windows(b"/Separation".len()).any(|window| window == b"/Separation"));
 
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "pdf", "the only Save As is an explicit PDF destination");
@@ -620,18 +615,6 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     assert_eq!(fields(&app, id)["format"], "same", "the programmatic explicit choice is remembered");
     cancel(&mut app, &ctx, id);
 
-    let same_pdf_output = dir.path().join("same-pdf-output");
-    let id = open_form(&mut app, &ctx, "file.automate.batch");
-    set(&mut app, &ctx, id, "source", json!("folder"));
-    set(&mut app, &ctx, id, "format", json!("same"));
-    set(&mut app, &ctx, id, "action", json!("Export PDF"));
-    set(&mut app, &ctx, id, "input", json!(pdf_source.to_string_lossy()));
-    set(&mut app, &ctx, id, "output", json!(same_pdf_output.to_string_lossy()));
-    confirm(&mut app, &ctx, id).unwrap();
-    let same_pdf = std::fs::read(same_pdf_output.join("source.pdf")).unwrap();
-    assert!(same_pdf.starts_with(b"%PDF-"), "explicit Same keeps a PDF source's format");
-    assert!(!same_pdf.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "the recorded option applies when Same resolves to PDF");
-
     reopen_source(&mut app);
     let open_pdf_output = dir.path().join("open-pdf-output");
     let id = open_form(&mut app, &ctx, "file.automate.batch");
@@ -645,6 +628,33 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "pdf", "the explicit setter choice survives another open");
     cancel(&mut app, &ctx, id);
+}
+
+/// Folder Batch carries a recorded PDF option through explicit Same, while Opened Files stays separate.
+#[test]
+fn batch_pdf_save_option_is_forwarded_for_same_folder_format_only() {
+    let (mut app, _) = app_with(0);
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
+        .unwrap();
+    let fields = || craft::ui::patterns::form_dialogs::DialogFields::from_pairs([("source", "folder"), ("format", "same"), ("__batchFormatExplicit", true)]);
+    let mut folder_params = serde_json::Map::new();
+    folder_params.insert("action".into(), json!("Export PDF"));
+    folder_params.insert("format".into(), json!("same"));
+    super::dialogs::batch_playback_params(&app, &fields(), &mut folder_params);
+    assert_eq!(folder_params.get("format"), Some(&json!("same")), "the explicit format is unchanged");
+    assert_eq!(folder_params.get("pdfSpotPlates"), Some(&json!(false)), "the recorded PDF choice reaches Same-format Folder Batch");
+    assert_eq!(folder_params.get("overrideSaveAs"), Some(&json!(true)));
+
+    let opened_fields = craft::ui::patterns::form_dialogs::DialogFields::from_pairs([("source", "open"), ("format", "same"), ("__batchFormatExplicit", true)]);
+    let mut opened_params = serde_json::Map::new();
+    opened_params.insert("action".into(), json!("Export PDF"));
+    opened_params.insert("format".into(), json!("same"));
+    super::dialogs::batch_playback_params(&app, &opened_fields, &mut opened_params);
+    assert!(!opened_params.contains_key("pdfSpotPlates"), "Opened Files does not inherit the folder-only option");
+    assert!(!opened_params.contains_key("overrideSaveAs"), "Opened Files does not redirect recorded Save As");
 }
 
 /// A fresh form leaves the documented `same` default when an action has multiple save points.
