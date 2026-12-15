@@ -408,14 +408,22 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             .session
             .active()
             .is_some_and(|st| text_layer(&st.doc, layer).is_some_and(|text| photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text)));
-    if projects_glyphs
-        && let Err(error) = app.run(
-            "type.createSelection",
-            json!({"layer": pending.layer, "removeLayer": true, "operation": "new", "coalesce": pending.session.as_str(), "fillGlyphs": true}),
-        )
+    let projection = projects_glyphs
+        .then(|| json!({"layer": pending.layer, "removeLayer": true, "operation": "new", "coalesce": pending.session.as_str(), "fillGlyphs": true}));
+    let projected = projection.map(|params| app.run("type.createSelection", params));
+    // The engine paints only a single shown, unlocked image layer (#17918); otherwise the commit
+    // is the selection alone, which the status line says instead of passing it off as painted.
+    if let Some(Ok(result)) = &projected
+        && result.get("filled") == Some(&json!(false))
     {
-        app.ui.status = error;
+        app.ui.status = tl!("The text was selected but not painted: the image layer is hidden or locked, or there is more than one.").into();
+        app.ui.status_error = false;
+    }
+    let mut refusal = None;
+    if let Some(Err(error)) = projected {
+        app.ui.status = error.clone();
         app.ui.status_error = true;
+        refusal = Some(error);
         // Only a commit the user makes in place keeps the editor for an explicit retry. After a
         // tool, layer or document switch the frame would resubmit the same commit every pass and
         // the kept editor would hold other tools' keys: that edit ends with its Type layer kept,
@@ -480,6 +488,12 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     } else if ed.created {
         let name = photocraft_engine::type_cmds::layer_name(&text);
         let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
+        // A refused Indexed/Bitmap commit ended by a switch keeps its type layer: re-show the
+        // refusal, which the rename's success just cleared (`app::commands`).
+        if let Some(error) = refusal {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
     } else if ends_an_edit && worked_on_layer(app, &ed) && !session_recorded(app, &ed) {
         // Ending an edit of an existing layer is a step of its own even when the session changed
         // nothing (#12050), so the History list shows the edit the user just ended. The Cancel
@@ -874,6 +888,7 @@ mod indexed_commit_tests {
             assert!(app.ui.text_edit.is_none(), "{mode}: the edit finished");
             assert!(app.session.active().unwrap().doc.layers == before.layers, "{mode}: no extra layer or pixel edit");
             assert!(selection(&app).is_some_and(|bounds| !bounds.is_empty()), "{mode}: the glyphs are selected");
+            assert!(app.ui.status.contains("not painted") && !app.ui.status_error, "{mode}: the status line says the glyphs were not painted");
             assert_eq!(states(&app), history + 1, "{mode}: one history step");
         }
     }
@@ -913,7 +928,7 @@ mod indexed_commit_tests {
 
     /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     /// Type tool still clicks, types and shows its text on a working layer there; the commit then
-    /// does what it did before (a selection in Indexed Color and Bitmap) or, in Multichannel, makes
+    /// paints and selects the glyphs in Indexed Color and Bitmap (#17918) or, in Multichannel, makes
     /// the selection and prints the glyphs into the active inks (#17919).
     #[test]
     fn the_type_tool_still_types_where_new_type_layer_is_refused() {
@@ -968,9 +983,10 @@ mod indexed_commit_tests {
 
     /// The refusal branch of the conversion above (#12041): when the commit's
     /// `type.createSelection` is refused - its `removeLayer` would leave the document with no
-    /// layer at all - `commit_here` keeps the typed layer as a type layer. The session still
-    /// ends there, so the layer takes the name from its text like any other first commit
-    /// (#12047), instead of keeping the provisional "Layer N" it only carried while editing.
+    /// layer at all - a commit made in place keeps the editor open for a retry or Cancel (#17918).
+    /// A tool switch then ends the session with the typed layer kept as a type layer, named from
+    /// its text like any other first commit (#12047) instead of the provisional "Layer N", and
+    /// the refusal stays in the status bar.
     #[test]
     fn a_refused_conversion_still_names_the_retained_layer_from_its_text() {
         for mode in ["indexed", "bitmap"] {
@@ -987,8 +1003,13 @@ mod indexed_commit_tests {
             let states_before = states(&app);
             app.run("layer.delete", json!({"layer": other.0})).unwrap();
             commit(&mut app);
-            assert!(app.ui.text_edit.is_none(), "{mode}: the commit ends the session");
+            assert!(app.ui.text_edit.is_some(), "{mode}: a refused commit in place keeps the edit for a retry");
             assert!(app.ui.status_error, "{mode}: the refusal is shown in the status bar");
+            assert_eq!(name_of(&app), "Layer 1", "{mode}: still provisional while the edit is open");
+            crate::tool_memory::select(&mut app, Tool::Move);
+            commit(&mut app);
+            assert!(app.ui.text_edit.is_none(), "{mode}: the tool switch ends the session");
+            assert!(app.ui.status_error, "{mode}: the refusal is still shown after the switch");
             assert_eq!(layers(&app), 1, "{mode}: the refused conversion keeps the typed layer");
             assert_eq!(text_layers(&app), 1, "{mode}: and it is still a type layer");
             assert!(selection(&app).is_none(), "{mode}: and selects nothing");
