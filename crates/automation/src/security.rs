@@ -7,14 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-pub use craft::automation::security::{
-    AuthStep, CHALLENGE_METHOD, ProofRole, ServerHandshake, generate_nonce, handshake_proof, is_hex256, proof_matches, repeat_auth_reply,
-};
+pub use craft::automation::security::{AuthStep, CHALLENGE_METHOD, ProofRole, generate_nonce, handshake_proof, is_hex256, proof_matches, repeat_auth_reply};
 
 use crate::AutomationError;
 
-/// The request that authenticates a TCP connection: with the token itself (the original form),
-/// or with the client's proof after [`CHALLENGE_METHOD`].
+/// The request that completes authentication: the client's proof after [`CHALLENGE_METHOD`].
+/// The token itself is never accepted on the wire.
 pub const AUTH_METHOD: &str = "auth";
 /// Maximum encoded JSON request line, including its newline.
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
@@ -119,6 +117,37 @@ pub fn token_matches(expected: &str, supplied: &str) -> bool {
         return false;
     }
     expected.bytes().zip(supplied.bytes()).fold(0u8, |different, (a, b)| different | (a.to_ascii_lowercase() ^ b.to_ascii_lowercase())) == 0
+}
+
+/// Server side of connection authentication, one per connection: the shared handshake, narrowed to
+/// challenge authentication only. A frame that sends the token itself in `auth` is refused, and the
+/// token never crosses the wire. No control method is answered before authentication.
+#[derive(Debug, Default)]
+pub struct ServerHandshake {
+    inner: craft::automation::security::ServerHandshake,
+    /// Whether this connection has been given a challenge, which only `auth {proof}` can answer.
+    challenged: bool,
+}
+
+impl ServerHandshake {
+    /// A handshake for a freshly accepted connection: no challenge issued yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Answer one frame received before authentication. Never dispatches a control method.
+    pub fn reply(&mut self, line: &str, token: &str) -> (serde_json::Value, AuthStep) {
+        if !self.challenged {
+            let request = serde_json::from_str::<serde_json::Value>(line).ok();
+            if request.as_ref().and_then(|r| r.get("method")).and_then(serde_json::Value::as_str) == Some(AUTH_METHOD) {
+                let id = request.and_then(|r| r.get("id").cloned()).unwrap_or(serde_json::Value::Null);
+                return (serde_json::json!({"id": id, "ok": false, "error": "authentication required"}), AuthStep::Rejected);
+            }
+        }
+        let (reply, step) = self.inner.reply(line, token);
+        self.challenged = step == AuthStep::Challenged;
+        (reply, step)
+    }
 }
 
 fn read_token_file(path: &Path) -> Result<String, AutomationError> {
@@ -326,6 +355,20 @@ mod tests {
         json!({"id": 2, "method": AUTH_METHOD, "params": {"proof": proof}}).to_string()
     }
 
+    /// Complete the challenge handshake, with the client using `client_token` and the server
+    /// holding `server_token`; true when it authenticates.
+    fn challenge_authenticates_as(client_token: &str, server_token: &str) -> bool {
+        let client_nonce = generate_nonce().unwrap();
+        let mut server = ServerHandshake::new();
+        let (reply, step) = server.reply(&challenge_line(&client_nonce), server_token);
+        if step != AuthStep::Challenged {
+            return false;
+        }
+        let server_nonce = reply["result"]["serverNonce"].as_str().unwrap();
+        let proof = handshake_proof(client_token, ProofRole::Client, &client_nonce, server_nonce).unwrap();
+        server.reply(&proof_line(&proof), server_token).1 == AuthStep::Authenticated
+    }
+
     /// NV-6: a client proves it holds the token, and learns that the server does, without the
     /// token crossing the wire.
     #[test]
@@ -440,42 +483,45 @@ mod tests {
     }
 
     #[test]
-    fn authentication_does_not_dispatch_without_the_token() {
+    fn authentication_requires_the_challenge_and_never_accepts_the_token() {
         let token = generate_token().unwrap();
         let (reply, authenticated) = authentication_reply(r#"{"id":1,"method":"methods","params":{}}"#, &token);
         assert!(!authenticated);
         assert_eq!(reply["error"], "authentication required");
         assert!(reply.get("result").is_none());
 
-        let line = json!({"id": 2, "method": AUTH_METHOD, "params": {"token": token}}).to_string();
+        // The token itself is refused: it must never cross the wire.
+        let line = auth_line(&token);
         let (reply, authenticated) = authentication_reply(&line, &token);
-        assert!(authenticated);
-        assert_eq!(reply["result"]["authenticated"], true);
+        assert!(!authenticated, "{reply}");
+        assert_eq!(reply["error"], "authentication required");
+        assert!(reply.get("result").is_none());
+
+        // The challenge handshake with that same token authenticates.
+        assert!(challenge_authenticates_as(&token, &token));
     }
 
     fn auth_line(token: &str) -> String {
         json!({"id": 1, "method": AUTH_METHOD, "params": {"token": token}}).to_string()
     }
 
-    /// #6425: `validate_token` accepts uppercase hex and the server keeps the token lowercased, so a
-    /// client sending the token exactly as it was configured was refused.
+    /// #6425: `validate_token` accepts uppercase hex and the server keeps the token lowercased, so
+    /// the challenge proof must work with the token exactly as it was configured.
     #[test]
-    fn a_token_authenticates_in_any_letter_case() {
+    fn challenge_authentication_ignores_letter_case() {
         let configured = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
         let mixed = "0123456789AbCdEf0123456789aBcDeF0123456789ABCDEF0123456789abcdef";
         let expected = server_token(Some(configured), None).unwrap();
         for supplied in [configured, &configured.to_ascii_lowercase(), mixed] {
-            let (reply, authenticated) = authentication_reply(&auth_line(supplied), &expected);
-            assert!(authenticated, "{supplied}: {reply}");
-            assert_eq!(reply["result"]["authenticated"], true);
+            assert!(challenge_authenticates_as(supplied, &expected), "{supplied}");
         }
-        // The comparison is case-insensitive in both directions.
-        assert!(token_matches(configured, &configured.to_ascii_lowercase()));
+        // The token itself is still refused, whatever its case.
+        let (_, authenticated) = authentication_reply(&auth_line(configured), &expected);
+        assert!(!authenticated);
 
         // A different token, or a non-hex character that only folds to a hex one, still fails.
         let other = "1123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
-        let (_, authenticated) = authentication_reply(&auth_line(other), &expected);
-        assert!(!authenticated);
+        assert!(!challenge_authenticates_as(other, &expected));
         let not_hex = "0123456789ABCDEG0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
         assert!(!token_matches(&expected, not_hex));
     }
@@ -488,8 +534,7 @@ mod tests {
         create_token_file(&path, &contents).unwrap();
         let expected = server_token(None, Some(&path));
         std::fs::remove_file(&path).unwrap();
-        let (reply, authenticated) = authentication_reply(&auth_line(&contents), &expected.unwrap());
-        assert!(authenticated, "{reply}");
+        assert!(challenge_authenticates_as(&contents, &expected.unwrap()));
     }
 
     /// A repeat `auth` or `auth.challenge` on an authenticated connection is answered "already
