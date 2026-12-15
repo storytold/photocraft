@@ -12,10 +12,10 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-use photocraft_cms::{Builtin, Intent, Profile, Transform};
+use craft_cms::{Builtin, Intent, Profile, Transform};
 use photocraft_codecs::{self as codecs, ChannelLayout, Format, Image, SampleType};
 pub use photocraft_raw::Demosaic;
-use photocraft_raw::{CameraLook, DevelopOptions, Limits, PreviewColorSpace, RawError, Reference, Sensor, WhiteBalance};
+use photocraft_raw::{CameraLook, DevelopOptions, Limits, PreviewColorSpace, RawError, RawFormat, Reference, Sensor, WhiteBalance};
 pub use photocraft_raw::{EXTENSIONS, Tone, retone};
 
 use crate::flat::image_to_document;
@@ -94,7 +94,7 @@ pub fn import_raw_tuned_from(name: &str, bytes: &[u8], tuning: &RawTuning, decod
 }
 
 fn import_raw_tuned_inner(name: &str, bytes: &[u8], tuning: &RawTuning, decode: Option<&RawDecode>) -> Result<(ImportResult, bool), IoError> {
-    let format = photocraft_raw::identify(bytes).map(|f| f.name()).unwrap_or("camera raw");
+    let format = photocraft_raw::identify(bytes);
     let exposure = f64::from(tuning.exposure);
     if !exposure.is_finite() || !(-10.0..=10.0).contains(&exposure) {
         return Err(IoError::Raw(RawError::Malformed(format!("exposure {} EV is out of range", tuning.exposure))));
@@ -319,22 +319,75 @@ fn wb_gains(temperature: f32, tint: f32) -> [f64; 3] {
     photocraft_algo::camera_raw::white_balance_gains(temperature.clamp(-100.0, 100.0), tint.clamp(-100.0, 100.0)).map(f64::from)
 }
 
+/// The raw's own EXIF (camera, lens, exposure, date), for File Info's Camera Data, for the
+/// upright image of `size` opened from it: a TIFF-based raw's own directories, or what
+/// `craft-metadata` reads from a CR3's CMT boxes or a RAF's camera JPEG. That carries the
+/// camera's orientation and its sensor's or preview's size: they are set to upright and `size`.
+fn camera_exif(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
+    if let Some(exif) = codecs::raw_exif(bytes) {
+        return Some(exif);
+    }
+    if !matches!(photocraft_raw::identify(bytes), Some(RawFormat::Cr3 | RawFormat::Raf)) {
+        return None;
+    }
+    let exif = craft_metadata::embedded(bytes).exif?;
+    let upright = craft_metadata::edit::upright_exif(&exif);
+    Some(craft_metadata::edit::exif_with_pixel_size(&upright, size).into_owned())
+}
+
 /// A developed raw as a 16-bit ProPhoto document, with a note saying how it was developed.
-fn developed_document(name: &str, bytes: &[u8], format: &str, dev: photocraft_raw::Developed, summary: &str) -> Result<ImportResult, IoError> {
+fn developed_document(name: &str, bytes: &[u8], format: Option<RawFormat>, dev: photocraft_raw::Developed, summary: &str) -> Result<ImportResult, IoError> {
     let mut img = Image::from_u16(dev.width, dev.height, ChannelLayout::Rgb, &dev.rgb)?;
-    // The raw's own EXIF (camera, lens, exposure, date), for File Info's Camera Data. It carries
-    // no orientation: the developed image is already upright.
-    img.meta.exif = codecs::raw_exif(bytes);
+    img.meta.exif = camera_exif(bytes, (dev.width, dev.height));
     let mut r = image_to_document(name, &img)?;
-    r.document.icc_profile = Some(Arc::new(photocraft_cms::Builtin::ProPhotoCompat.profile().to_bytes().to_vec()));
+    r.document.icc_profile = Some(Arc::new(craft_cms::Builtin::ProPhotoCompat.profile().to_bytes().to_vec()));
     let camera = camera_name(dev.info.make.as_deref(), dev.info.model.as_deref());
     r.warnings.push(format!(
-        "{format}{} {summary} into 16-bit {}",
+        "{}{} {summary} into 16-bit {}",
+        format.map_or("camera raw", RawFormat::name),
         if camera.is_empty() { String::new() } else { format!(" from {camera}") },
         photocraft_raw::OUTPUT_SPACE
     ));
     r.warnings.extend(dev.warnings);
+    keep_dng_metadata(format, bytes, &mut r);
     Ok(r)
+}
+
+/// Keep the descriptive packets beside Exif. Read the two IFD0 values by
+/// reference so opening a DNG never copies or decodes the entire raw as metadata.
+fn keep_dng_metadata(format: Option<RawFormat>, bytes: &[u8], result: &mut ImportResult) {
+    if format != Some(RawFormat::Dng) {
+        return;
+    }
+    let Ok((tiff, first)) = craft_tiff::classic::Tiff::new(bytes) else { return };
+    let Ok((ifd, _)) = tiff.read_ifd(first, 0) else { return };
+    // Match the shared extended XMP reader's budget for retained metadata packets.
+    const MAX_PACKET_BYTES: usize = 16 * 1024 * 1024;
+    const PSD_IPTC_RESOURCE: u16 = 1028;
+    let mut packet = |tag, name| {
+        let entry = ifd.get(tag)?;
+        let Ok(data) = tiff.value_bytes(entry) else {
+            result.warnings.push(format!("DNG {name} metadata could not be read"));
+            return None;
+        };
+        if data.len() > MAX_PACKET_BYTES {
+            result.warnings.push(format!("DNG {name} metadata exceeds the 16 MiB packet limit"));
+            return None;
+        }
+        (!data.is_empty()).then_some(data)
+    };
+    let xmp = packet(craft_tiff::tags::XMP, "XMP");
+    if let Some(iptc) = packet(craft_tiff::tags::IPTC_NAA, "IPTC") {
+        // The tag holds an opaque IIM byte stream, including in files with a LONG entry.
+        result.document.metadata.psd_resources.push((PSD_IPTC_RESOURCE, String::new(), Arc::new(iptc.to_vec())));
+    }
+    if let Some(xmp) = xmp {
+        match std::str::from_utf8(xmp).map(|x| x.trim_end_matches('\0')) {
+            Ok(xmp) if !xmp.is_empty() => result.document.metadata.xmp = Some(Arc::from(xmp)),
+            Ok(_) => {}
+            Err(_) => result.warnings.push("DNG XMP metadata is not UTF-8".into()),
+        }
+    }
 }
 
 /// Develops a raw file with the default settings.
@@ -375,15 +428,10 @@ fn preview_profile(raw: &[u8], icc: Option<&[u8]>) -> Result<Option<Cow<'static,
 /// converts it to sRGB when it is in another colour space ([`preview_profile`]). `Err` says
 /// why there is no fit.
 pub fn fit_preview_look(raw: &[u8], sensor: &Sensor, opts: &DevelopOptions) -> Result<CameraLook, String> {
-    let previews = photocraft_raw::embedded_previews(raw);
-    let long = |p: &photocraft_raw::Preview| p.width.max(p.height);
-    let pick = previews
-        .iter()
-        .filter(|p| long(p) >= FIT_PREVIEW_EDGE)
-        .min_by_key(|p| long(p))
-        .or_else(|| previews.iter().max_by_key(|p| long(p)))
+    let jpeg = photocraft_raw::embedded_jpeg_preview_covering(raw, FIT_PREVIEW_EDGE)
+        .or_else(|| photocraft_raw::embedded_jpeg_preview(raw))
         .ok_or("no embedded JPEG preview")?;
-    let img = upright_preview(raw, pick.jpeg, &opts.limits).map_err(|e| format!("the embedded preview does not decode: {e}"))?;
+    let img = upright_preview(raw, &jpeg, &opts.limits).map_err(|e| format!("the embedded preview does not decode: {e}"))?;
     if img.layout() != ChannelLayout::Rgb || img.sample_type() != SampleType::U8 {
         return Err("the embedded preview is not 8-bit RGB".into());
     }
@@ -392,7 +440,7 @@ pub fn fit_preview_look(raw: &[u8], sensor: &Sensor, opts: &DevelopOptions) -> R
     if let Some(src) = preview_profile(raw, img.icc.as_deref())? {
         let t = Transform::new(&src, Builtin::Srgb.profile(), Intent::RelativeColorimetric, false).map_err(|e| e.to_string())?;
         let mut out = vec![0u8; rgb.len()];
-        t.convert_u8(&rgb, 3, &mut out, 3, false);
+        t.convert_u8(&rgb, 3, &mut out, 3, false).map_err(|e| e.to_string())?;
         rgb = Cow::Owned(out);
     }
     photocraft_raw::fit_look(sensor, opts, &Reference { width: w, height: h, rgb: &rgb }).map_err(|e| e.to_string())
@@ -435,9 +483,14 @@ fn preview_image(raw: &[u8], jpeg: &[u8], limits: &photocraft_raw::Limits) -> Re
     Ok(img)
 }
 
-/// A preview opened in place of the raw, with `note` saying why first among the warnings.
-fn preview_document(name: &str, img: &Image, note: String) -> Result<ImportResult, IoError> {
-    let mut r = image_to_document(name, img)?;
+/// A preview opened in place of the raw, with `note` saying why first among the warnings. The
+/// raw's own camera data wins over the preview's EXIF, which may hold little more than the
+/// orientation the preview has already been turned by.
+fn preview_document(name: &str, raw: &[u8], mut img: Image, note: String) -> Result<ImportResult, IoError> {
+    if let Some(exif) = camera_exif(raw, img.dimensions()) {
+        img.meta.exif = Some(exif);
+    }
+    let mut r = image_to_document(name, &img)?;
     r.warnings.insert(0, note);
     Ok(r)
 }
@@ -463,7 +516,8 @@ pub fn import_raw_with(name: &str, bytes: &[u8], opts: &DevelopOptions) -> Resul
 }
 
 fn import_raw_with_inner(name: &str, bytes: &[u8], opts: &DevelopOptions, keep: bool) -> Result<ImportResult, IoError> {
-    let format = photocraft_raw::identify(bytes).map(|f| f.name()).unwrap_or("camera raw");
+    let raw_format = photocraft_raw::identify(bytes);
+    let format = raw_format.map_or("camera raw", RawFormat::name);
     match develop_fitted(bytes, opts, keep) {
         Ok((dev, kept_parts)) => {
             if let Some((sensor, look)) = kept_parts {
@@ -474,40 +528,49 @@ fn import_raw_with_inner(name: &str, bytes: &[u8], opts: &DevelopOptions, keep: 
                 kept.push(Arc::new(RawDecode::from_parts(bytes, sensor, look)));
             }
             let summary = format!("{DEVELOPED_NOTE} ({} demosaic, as-shot white balance)", opts.demosaic.id());
-            developed_document(name, bytes, format, dev, &summary)
+            developed_document(name, bytes, raw_format, dev, &summary)
         }
         Err(RawError::Unsupported(reason)) => {
-            let jpeg = photocraft_raw::embedded_preview(bytes);
+            let jpeg = photocraft_raw::embedded_jpeg_preview(bytes).map(|jpeg| (jpeg,));
             // A DNG 1.7 converter keeps only its small thumbnail as JPEG and writes the larger
             // previews as JPEG XL, like the raw data (#8125): open the largest of either kind.
-            let jpeg_area = jpeg.map_or(0, |p| u64::from(p.width) * u64::from(p.height));
+            let jpeg_img = jpeg.map(|(jpeg,)| preview_image(bytes, &jpeg, &opts.limits).map(|img| (jpeg, img)));
+            let jpeg_area = jpeg_img.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |(_, img)| u64::from(img.width()) * u64::from(img.height()));
             let jxl = photocraft_raw::embedded_jxl_preview(bytes, &opts.limits).filter(|p| u64::from(p.width) * u64::from(p.height) > jpeg_area);
-            let (img, kind, (w, h)) = match (jxl, jpeg) {
+            let (img, kind, (w, h)) = match (jxl, jpeg_img) {
                 (Some(p), _) => {
                     let size = (p.width, p.height);
                     (jxl_preview_image(bytes, p)?, "JPEG XL", size)
                 }
-                (None, Some(p)) => (preview_image(bytes, p.jpeg, &opts.limits)?, "JPEG", (p.width, p.height)),
+                (None, Some(Ok((_, img)))) => {
+                    let size = img.dimensions();
+                    (img, "JPEG", size)
+                }
+                (None, Some(Err(error))) => return Err(error),
                 (None, None) => return Err(IoError::Raw(RawError::Unsupported(reason))),
             };
             let depth = if img.sample_type() == SampleType::U8 { "8-bit" } else { "16-bit" };
             let note = format!(
                 "{format}: {reason} is not supported yet; opened the camera's embedded {w}x{h} {kind} preview instead ({depth}, not the raw sensor data)"
             );
-            preview_document(name, &img, note)
+            let mut result = preview_document(name, bytes, img, note)?;
+            keep_dng_metadata(raw_format, bytes, &mut result);
+            Ok(result)
         }
-        // Damaged sensor data: the camera's JPEG is often still intact, so the photo opens.
-        Err(RawError::Malformed(reason)) => {
-            match photocraft_raw::embedded_preview(bytes).map(|p| (p.width, p.height, preview_image(bytes, p.jpeg, &opts.limits))) {
-                Some((w, h, Ok(img))) => {
-                    let note = format!(
-                        "{format}: the raw sensor data is damaged ({reason}); opened the camera's embedded {w}x{h} JPEG preview instead (8-bit, not the raw sensor data)"
-                    );
-                    preview_document(name, &img, note)
-                }
-                _ => Err(IoError::Raw(RawError::Malformed(reason))),
+        // A damaged DNG can still carry a valid JPEG, but opening that thumbnail as if it were
+        // the photograph hides a corrupt raw source. Keep preview fallback for other camera
+        // formats whose independent preview is the established recovery path.
+        Err(RawError::Malformed(reason)) if raw_format == Some(RawFormat::Dng) => Err(IoError::Raw(RawError::Malformed(reason))),
+        Err(RawError::Malformed(reason)) => match photocraft_raw::embedded_jpeg_preview(bytes).map(|jpeg| preview_image(bytes, &jpeg, &opts.limits)) {
+            Some(Ok(img)) => {
+                let (w, h) = img.dimensions();
+                let note = format!(
+                    "{format}: the raw sensor data is damaged ({reason}); opened the camera's embedded {w}x{h} JPEG preview instead (8-bit, not the raw sensor data)"
+                );
+                preview_document(name, bytes, img, note)
             }
-        }
+            _ => Err(IoError::Raw(RawError::Malformed(reason))),
+        },
         Err(e) => Err(IoError::Raw(e)),
     }
 }

@@ -1,0 +1,351 @@
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
+
+use crate::Session;
+
+/// Document 0 (`w`×`h`, `depth`) with a red 10×10 square at (4, 6) on layer "paint" above the
+/// Background, and document 1 (60×50, 8-bit RGB). Document 0 is active.
+fn two_docs(w: u32, h: u32, depth: u32) -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": w, "height": h, "depth": depth})).unwrap();
+    let paint = LayerId(s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap());
+    // Painted directly: Fill is engine-paint's, which these engine-core tests don't run.
+    s.edit("Paint", |doc, _| {
+        let surf = crate::pixels_mut(doc.layer_mut(paint).unwrap())?;
+        for y in 6..16 {
+            for x in 4..14 {
+                surf.write_pixel(x, y, &[1.0, 0.0, 0.0, 1.0]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+    s.set_active(0);
+    (s, paint)
+}
+
+fn doc(s: &Session, i: usize) -> &Document {
+    &s.documents()[i].doc
+}
+
+fn bounds(s: &Session, i: usize, id: LayerId) -> Rect {
+    crate::layer_multi_cmds::layer_bounds(doc(s, i).layer(id).unwrap()).unwrap()
+}
+
+fn copied(r: &Value) -> LayerId {
+    LayerId(r["layers"][0].as_u64().unwrap())
+}
+
+#[test]
+fn copying_linked_layers_does_not_join_an_unrelated_destination_group() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let src_a = LayerId(s.execute("layer.new.layer", json!({"name": "Source A"})).unwrap()["layer"].as_u64().unwrap());
+    let src_b = LayerId(s.execute("layer.new.layer", json!({"name": "Source B"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("link source", |d, _| {
+        d.layer_mut(src_a).unwrap().link_group = Some(1);
+        d.layer_mut(src_b).unwrap().link_group = Some(1);
+        Ok(())
+    })
+    .unwrap();
+
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let dst_a = LayerId(s.execute("layer.new.layer", json!({"name": "Destination A"})).unwrap()["layer"].as_u64().unwrap());
+    let dst_b = LayerId(s.execute("layer.new.layer", json!({"name": "Destination B"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("link destination", |d, _| {
+        d.layer_mut(dst_a).unwrap().link_group = Some(1);
+        d.layer_mut(dst_b).unwrap().link_group = Some(1);
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(0);
+    let result = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [src_a.0, src_b.0]})).unwrap();
+    let ids: Vec<LayerId> = result["layers"].as_array().unwrap().iter().map(|id| LayerId(id.as_u64().unwrap())).collect();
+    assert_eq!(ids.len(), 2);
+    let d = doc(&s, 1);
+    assert_eq!(d.layer(dst_a).unwrap().link_group, Some(1));
+    assert_eq!(d.layer(dst_b).unwrap().link_group, Some(1));
+    let first_group = d.layer(ids[0]).unwrap().link_group;
+    assert_eq!(first_group, d.layer(ids[1]).unwrap().link_group, "the copied pair stays linked");
+    assert!(first_group.is_some());
+    assert_ne!(first_group, Some(1), "copied links must not merge with existing ones");
+
+    assert!(s.undo());
+    assert!(doc(&s, 1).layer(ids[0]).is_none());
+    assert!(s.redo());
+    assert_eq!(doc(&s, 1).layer(ids[0]).unwrap().link_group, first_group);
+}
+
+#[test]
+fn copied_link_groups_are_distinct_from_each_other_and_destination() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let a = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let b = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("link independent source groups", |d, _| {
+        d.layer_mut(a).unwrap().link_group = Some(1);
+        d.layer_mut(b).unwrap().link_group = Some(2);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    s.set_active(0);
+    let copied = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [a.0, b.0]})).unwrap();
+    let ids: Vec<LayerId> = copied["layers"].as_array().unwrap().iter().map(|id| LayerId(id.as_u64().unwrap())).collect();
+    let first = doc(&s, 1).layer(ids[0]).unwrap().link_group;
+    let second = doc(&s, 1).layer(ids[1]).unwrap().link_group;
+    assert!(first.is_some() && second.is_some());
+    assert_ne!(first, second);
+}
+
+/// The type layer `id` of document `i`.
+fn text(s: &Session, i: usize, id: LayerId) -> &photocraft_doc::TextLayer {
+    match &doc(s, i).layer(id).unwrap().content {
+        LayerContent::Text(t) => t,
+        other => panic!("not type: {other:?}"),
+    }
+}
+
+/// Bounds and summed alpha of a layer's rendered pixels.
+fn ink(s: &Session, i: usize, id: LayerId) -> (Rect, f64) {
+    let surf = doc(s, i).layer(id).unwrap().surface().unwrap();
+    let b = surf.content_bounds();
+    let a = surf.read_region(b).chunks(surf.channels()).map(|px| f64::from(*px.last().unwrap())).sum();
+    (b, a)
+}
+
+/// Document 0 at `from` ppi with a 24 pt "H" (leading 30 pt, baseline shift 2 pt, first-line
+/// indent 6 pt) and document 1 at `to` ppi; the type layer is selected in document 0.
+fn type_docs(from: u32, to: u32) -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 200, "resolution": from})).unwrap();
+    let t = LayerId(
+        s.execute("type.create", json!({"text": "H", "size": 24, "leading": 30, "baselineShift": 2, "x": 128, "y": 100})).unwrap()["layer"].as_u64().unwrap(),
+    );
+    s.execute("type.setStyle", json!({"layer": t.0, "firstLineIndent": 6})).unwrap();
+    s.execute("file.new", json!({"width": 400, "height": 200, "resolution": to})).unwrap();
+    s.set_active(0);
+    s.execute("layer.select", json!({"layer": t.0})).unwrap();
+    (s, t)
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1e-4 * b.abs().max(1.0)
+}
+
+/// Checks a copy of `src` (document 0) as `dst` (document 1) at `pt` points (the reference
+/// application's rewritten size for 24 pt), then that an edit keeps that size and the pixels.
+fn check_rewritten(s: &mut Session, src: LayerId, dst: LayerId, pt: f32, label: &str) {
+    let k = pt / 24.0;
+    let (from, to) = (text(s, 0, src), text(s, 1, dst));
+    assert_eq!(to.transform, from.transform, "{label}: no compensating transform");
+    assert!(close(to.size_pt, pt), "{label}: {} pt", to.size_pt);
+    let run = &to.runs[0].style;
+    assert!(close(run.size_pt, pt), "{label}: run {} pt", run.size_pt);
+    assert!(close(run.leading_pt.unwrap(), 30.0 * k), "{label}: leading {:?}", run.leading_pt);
+    assert!(close(run.baseline_shift_pt, 2.0 * k), "{label}: baseline shift {}", run.baseline_shift_pt);
+    assert_eq!(run.tracking, from.runs[0].style.tracking, "{label}: tracking is in 1/1000 em");
+    assert!(close(to.paragraphs[0].style.first_line_indent_pt, 6.0 * k), "{label}: indent {}", to.paragraphs[0].style.first_line_indent_pt);
+    let (b0, a0) = ink(s, 0, src);
+    assert_eq!(ink(s, 1, dst).0, b0, "{label}: the copy's pixels");
+    // Re-laid out at the destination's resolution, the copy renders as the source does.
+    s.execute("type.edit", json!({"layer": dst.0, "text": "M"})).unwrap();
+    s.execute("type.edit", json!({"layer": dst.0, "text": "H"})).unwrap();
+    assert!(close(text(s, 1, dst).size_pt, pt), "{label}: an edit keeps {} pt", text(s, 1, dst).size_pt);
+    let (b1, a1) = ink(s, 1, dst);
+    assert_eq!(b1, b0, "{label}: after an edit, {b1:?} vs {b0:?}");
+    assert!((a1 - a0).abs() <= a0 * 0.005, "{label}: coverage {a1} vs {a0}");
+}
+
+/// #9560: a type layer copied between documents of different resolutions keeps its pixels and
+/// takes the destination's point size, as in the reference application (measured: 24 pt from
+/// 72 ppi is 5.76 pt at 300 ppi, from 300 ppi 100 pt at 72 ppi, with no transform; later edits
+/// keep that size). It used to keep 24 pt and re-lay out about 4.2 times larger or smaller on
+/// its next edit, and then kept 24 pt behind a compensating transform.
+#[test]
+fn copied_type_takes_the_destinations_point_size_and_keeps_its_pixels() {
+    for (from, to, pt) in [(72, 300, 5.76), (300, 72, 100.0)] {
+        let (mut s, t) = type_docs(from, to);
+        let id = copied(&s.execute("layer.copyToDocument", json!({"document": 1})).unwrap());
+        check_rewritten(&mut s, t, id, pt, &format!("copy {from}→{to}"));
+    }
+}
+
+/// The same through Copy and Paste in Place of the whole type layer.
+#[test]
+fn pasted_type_takes_the_destinations_point_size_and_keeps_its_pixels() {
+    for (from, to, pt) in [(72, 300, 5.76), (300, 72, 100.0)] {
+        let (mut s, t) = type_docs(from, to);
+        s.execute("edit.copy", json!({})).unwrap();
+        s.set_active(1);
+        let id = LayerId(s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap()["layer"].as_u64().unwrap());
+        check_rewritten(&mut s, t, id, pt, &format!("paste {from}→{to}"));
+    }
+}
+
+/// Paragraph text keeps its box (in pixels) and its wrapping: only the point sizes change.
+#[test]
+fn copied_paragraph_type_keeps_its_box() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 200, "resolution": 72})).unwrap();
+    let t =
+        LayerId(s.execute("type.create", json!({"text": "Hello wrapping world", "size": 24, "box": [20, 20, 120, 150]})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("file.new", json!({"width": 400, "height": 200, "resolution": 300})).unwrap();
+    s.set_active(0);
+    s.execute("layer.select", json!({"layer": t.0})).unwrap();
+    let id = copied(&s.execute("layer.copyToDocument", json!({"document": 1})).unwrap());
+    assert_eq!(text(&s, 1, id).shape, text(&s, 0, t).shape);
+    assert!(close(text(&s, 1, id).size_pt, 5.76));
+    let (b0, _) = ink(&s, 0, t);
+    s.execute("type.edit", json!({"layer": id.0, "text": "Hello wrapping world"})).unwrap();
+    assert_eq!(ink(&s, 1, id).0, b0, "the same lines after a re-layout");
+}
+
+/// Equal resolutions change nothing; one that isn't a positive number lays out at 72 ppi, so it
+/// is treated as 72 rather than producing an infinite or zero size.
+#[test]
+fn retargeting_type_survives_bad_resolutions() {
+    let mut d = Document::new("", photocraft_geom::Size::new(10, 10), ColorMode::Rgb, SampleType::U8);
+    d.layers.push(photocraft_doc::Layer::new("t", LayerContent::Text(photocraft_doc::TextLayer { text: "H".into(), size_pt: 24.0, ..Default::default() })));
+    let size = |d: &Document| match &d.layers[0].content {
+        LayerContent::Text(t) => t.size_pt,
+        _ => panic!("not type"),
+    };
+    d.resolution_dpi = 72.0;
+    crate::canvas_geom::retarget_type_resolution(&mut d, 72.0);
+    assert_eq!(size(&d), 24.0);
+    for bad in [0.0, -5.0, f32::NAN, f32::INFINITY] {
+        crate::canvas_geom::retarget_type_resolution(&mut d, bad);
+        assert_eq!(size(&d), 24.0, "{bad}");
+        d.resolution_dpi = bad;
+        crate::canvas_geom::retarget_type_resolution(&mut d, 72.0);
+        assert_eq!(size(&d), 24.0, "from {bad}");
+    }
+    // Absurd ratios stay finite and positive.
+    d.resolution_dpi = f32::MAX;
+    crate::canvas_geom::retarget_type_resolution(&mut d, f32::MIN_POSITIVE);
+    assert!(size(&d).is_finite() && size(&d) > 0.0, "{}", size(&d));
+    crate::canvas_geom::retarget_type_resolution(&mut d, f32::MAX);
+    assert!(size(&d).is_finite() && size(&d) > 0.0, "{}", size(&d));
+}
+
+/// A copy started as a job lands the same layers, placement, pixels and history as one run inline.
+#[test]
+fn a_started_copy_runs_as_a_job_and_lands_like_the_inline_one() {
+    let (mut inline, _) = two_docs(40, 30, 16);
+    let want = inline.execute("layer.copyToDocument", json!({"document": 1})).unwrap();
+    let (mut s, _) = two_docs(40, 30, 16);
+    let id = match s.start("layer.copyToDocument", json!({"document": 1})).unwrap() {
+        crate::jobs::Started::Job(id) => id,
+        crate::jobs::Started::Done(v) => panic!("expected a background job, ran inline: {v}"),
+    };
+    let t = std::time::Instant::now();
+    let event = loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
+            break e;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "the copy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    assert_eq!(s.active_index(), Some(1), "the destination becomes the active document");
+    let (got, expected) = (doc(&s, 1), doc(&inline, 1));
+    assert_eq!(got.layers.len(), expected.layers.len());
+    let id = got.layers[1].id;
+    assert_eq!(got.layers[1].name, "paint");
+    assert_eq!(bounds(&s, 1, id), bounds(&inline, 1, copied(&want)), "placed as the inline copy is");
+    let r = Rect::new(0, 0, 60, 50);
+    assert_eq!(got.layers[1].surface().unwrap().read_region(r), expected.layers[1].surface().unwrap().read_region(r), "converted as the inline copy is");
+    assert_eq!(s.active().unwrap().history.past_len(), inline.active().unwrap().history.past_len(), "one history step, as inline");
+}
+
+/// A copy converted for the destination as it was when the job began doesn't land after the
+/// destination's mode changed meanwhile: it fails and leaves the destination as it is.
+#[test]
+fn a_copy_job_does_not_land_in_a_destination_whose_mode_changed_meanwhile() {
+    let (mut s, _) = two_docs(40, 30, 8);
+    let id = match s.start("layer.copyToDocument", json!({"document": 1})).unwrap() {
+        crate::jobs::Started::Job(id) => id,
+        crate::jobs::Started::Done(v) => panic!("expected a background job, ran inline: {v}"),
+    };
+    // The destination is only read by the job: it can still be edited while the copy runs.
+    s.set_active(1);
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    let layers = doc(&s, 1).layers.len();
+    let t = std::time::Instant::now();
+    let event = loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
+            break e;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "the copy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    let crate::jobs::JobOutcome::Failed(why) = &event.outcome else { panic!("the copy landed: {:?}", event.outcome) };
+    assert!(why.contains("changed while the layers were copied"), "{why}");
+    assert_eq!(doc(&s, 1).layers.len(), layers, "nothing landed in the destination");
+}
+
+/// Starts `layer.copyToDocument` to document 1 as a job, runs `meanwhile` while it is running and
+/// returns once it has landed.
+fn copy_as_job_while(s: &mut Session, meanwhile: impl FnOnce(&mut Session)) -> crate::jobs::JobEvent {
+    let id = match s.start("layer.copyToDocument", json!({"document": 1})).unwrap() {
+        crate::jobs::Started::Job(id) => id,
+        crate::jobs::Started::Done(v) => panic!("expected a background job, ran inline: {v}"),
+    };
+    meanwhile(s);
+    let t = std::time::Instant::now();
+    loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
+            return e;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "the copy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Type copied as a job takes the destination's resolution as it is when the copy lands, not as
+/// it was when the job began: 24 pt from 72 ppi is 11.52 pt in a destination changed to 150 ppi.
+#[test]
+fn a_copy_job_takes_the_destinations_resolution_as_it_lands() {
+    let (mut s, t) = type_docs(72, 300);
+    let event = copy_as_job_while(&mut s, |s| {
+        s.set_active(1);
+        s.edit("Resolution", |doc, _| {
+            doc.resolution_dpi = 150.0;
+            Ok(())
+        })
+        .unwrap();
+    });
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let id = doc(&s, 1).layers.last().unwrap().id;
+    assert!(close(text(&s, 1, id).size_pt, 11.52), "{} pt", text(&s, 1, id).size_pt);
+    assert!(close(text(&s, 1, id).runs[0].style.size_pt, 11.52), "run {} pt", text(&s, 1, id).runs[0].style.size_pt);
+    assert_eq!(ink(&s, 1, id).0, ink(&s, 0, t).0, "the copy keeps its pixels");
+}
+
+/// A copy job's shapes are rendered for the destination as it is when they land: a shape beyond
+/// the edge of a 60-pixel canvas that grew to 120 pixels meanwhile shows, rather than staying
+/// clipped away until it is edited.
+#[test]
+fn a_copy_job_renders_its_shapes_for_the_destination_as_it_lands() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 50})).unwrap();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [70, 10, 20, 20], "fill": "#ff0000"})).unwrap();
+    s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+    s.set_active(0);
+    let event = copy_as_job_while(&mut s, |s| {
+        s.set_active(1);
+        s.edit("Canvas Size", |doc, _| {
+            doc.size = photocraft_geom::Size::new(120, 50);
+            Ok(())
+        })
+        .unwrap();
+    });
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let LayerContent::Shape(sh) = &doc(&s, 1).layers.last().unwrap().content else { panic!("the copy is a shape") };
+    let painted = photocraft_compose::bounds::content_bounds(sh.cache.as_ref().expect("a rendered shape"));
+    assert!(!painted.is_empty() && painted.x0 >= 70 && painted.x1 <= 90, "the shape shows where it is: {painted:?}");
+}
