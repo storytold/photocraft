@@ -445,6 +445,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let mut table = paint_color_table(doc, p);
             let bitmap_eraser = is_bitmap_eraser(doc, p, &brush) && !short_low_flow;
             let canvas = doc.bounds();
+            let mode = doc.mode;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
             let mut brush = brush;
@@ -454,6 +455,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             if let Some(c) = bitmap_fg {
                 brush.color = c;
             }
+            threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
             if bitmap_eraser {
                 brush.aliased = true;
             }
@@ -1161,6 +1163,7 @@ impl LiveStroke {
             brush.erase && doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
         let bitmap_eraser = is_bitmap_eraser(&doc, p, &brush);
         let canvas = doc.bounds();
+        let mode = doc.mode;
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
         if bitmap_eraser {
@@ -1181,6 +1184,7 @@ impl LiveStroke {
         if let Some(c) = bitmap_fg {
             brush.color = c;
         }
+        threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
         let auto_erase_background = if pencil && flag(p, "autoErase", false) {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
@@ -2432,6 +2436,26 @@ fn bitmap_threshold_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
     [bw, bw, bw, c[3]]
 }
 
+/// Indexed Color Eraser uses a 50 % opacity threshold: at or above, full paint of the nearest
+/// background palette entry with a hard tip; below, nothing. Soft edges become a hard disc (#17683).
+/// Only where the Eraser paints the background colour (`lock`: the Background or a layer that
+/// cannot take transparency) on layer pixels (`table`). A transparent palette entry, masks and
+/// channels, RGB/CMYK/Lab/Grayscale and Flow below 100 % (*not measured*) keep today's behaviour.
+fn threshold_indexed_erase(mode: photocraft_color::ColorMode, table: Option<&photocraft_doc::ColorTable>, lock: bool, brush: &mut BrushSettings) {
+    let opaque_table = table.is_some_and(|t| t.transparent.is_none());
+    if mode != photocraft_color::ColorMode::Indexed || !brush.erase || !lock || !opaque_table || brush.flow < 1.0 {
+        return;
+    }
+    if brush.opacity < 0.5 {
+        brush.opacity = 0.0;
+    } else {
+        brush.opacity = 1.0;
+    }
+    brush.hardness = 1.0;
+    // No anti-aliased edge: partial coverage would snap to other palette entries (#17683).
+    brush.aliased = true;
+}
+
 /// The colour table painting on `p`'s target must stay inside: an Indexed Color document's, or
 /// pure black/white for a Bitmap document (#17601), when the target is layer pixels (masks and
 /// channels are gray, not indexed or bitmap).
@@ -2604,6 +2628,10 @@ mod filter_mask_stroke_tests;
 
 #[cfg(test)]
 mod define_brush_duplicate_name_tests;
+#[cfg(test)]
+#[path = "../eraser_indexed_threshold_tests.rs"]
+mod eraser_indexed_threshold_tests;
+
 #[cfg(test)]
 mod define_brush_size_limit_tests;
 
