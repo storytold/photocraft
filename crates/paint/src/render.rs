@@ -1050,6 +1050,59 @@ impl DabValues<'_> {
     }
 }
 
+// The unique pixels a dab reaches in the canonical tile, split at its two seams.
+fn projected_rects(rect: Rect, tile: Rect) -> [Rect; 4] {
+    let axis = |start: i32, length: u32, lo: i32, hi: i32| {
+        let (lo, hi) = (i64::from(lo), i64::from(hi));
+        let size = hi - lo;
+        let start = lo + (i64::from(start) - lo).rem_euclid(size);
+        let length = i64::from(length).min(size);
+        let first = length.min(hi - start);
+        [(start as i32, (start + first) as i32), (lo as i32, (lo + length - first) as i32)]
+    };
+    let xs = axis(rect.x0, rect.width(), tile.x0, tile.x1);
+    let ys = axis(rect.y0, rect.height(), tile.y0, tile.y1);
+    std::array::from_fn(|i| Rect::new(xs[i % 2].0, ys[i / 2].0, xs[i % 2].1, ys[i / 2].1))
+}
+
+// Several aliases of a large dab can reach the same pixel. Reduce them by maximum
+// before applying flow, so a single dab only paints that pixel once.
+fn accumulate_wrapped(map: &mut CoverageMap, tile: Rect, source: Rect, mask: &[f32], opacity: f32, color: Option<&[f32]>, depth: Option<&[f32]>) {
+    let (w, h) = (source.width() as usize, source.height() as usize);
+    let (tw, th) = (tile.width() as usize, tile.height() as usize);
+    let start_x = (i64::from(source.x0) - i64::from(tile.x0)).rem_euclid(tw as i64);
+    let start_y = (i64::from(source.y0) - i64::from(tile.y0)).rem_euclid(th as i64);
+    let mut coverage = Vec::new();
+    let mut depths = Vec::new();
+    for dest in projected_rects(source, tile).into_iter().filter(|r| !r.is_empty()) {
+        coverage.clear();
+        depths.clear();
+        for y in dest.y0..dest.y1 {
+            let sy = (i64::from(y) - i64::from(tile.y0) - start_y).rem_euclid(th as i64) as usize;
+            for x in dest.x0..dest.x1 {
+                let sx = (i64::from(x) - i64::from(tile.x0) - start_x).rem_euclid(tw as i64) as usize;
+                let mut reach = 0.0f32;
+                let mut wet = 0.0f32;
+                for iy in (sy..h).step_by(th) {
+                    for ix in (sx..w).step_by(tw) {
+                        let i = iy * w + ix;
+                        let value = mask[i];
+                        reach = reach.max(value);
+                        if let Some(depth) = depth.filter(|_| value > 0.0) {
+                            wet = wet.max(depth[i]);
+                        }
+                    }
+                }
+                coverage.push(reach);
+                if depth.is_some() {
+                    depths.push(wet);
+                }
+            }
+        }
+        map.accumulate(dest, &coverage, opacity, color, depth.map(|_| depths.as_slice()));
+    }
+}
+
 /// Incremental stroke rendering: feed points, composite dirty tiles from the pre-stroke pixels.
 #[derive(Clone, Debug)]
 pub struct StrokeRenderer {
@@ -1069,6 +1122,7 @@ pub struct StrokeRenderer {
     regions: RegionPool,
     /// Dabs whose rectangle misses this one are not rasterized (see [`with_clip`](Self::with_clip)).
     clip: Option<Rect>,
+    wrap: Option<Rect>,
     /// Dab-rectangle pixels the stroke may still rasterize (see [`MAX_STROKE_DAB_AREA`]).
     area_left: u64,
     /// The same budget for the Dual Brush's dabs, so primary and dual dabs are charged apart and
@@ -1183,40 +1237,21 @@ impl StrokeRenderer {
         selection: Option<&Surface>,
         lock_transparency: bool,
     ) -> Rect {
-        let mut passes: Vec<_> = passes
-            .iter_mut()
-            .map(|p| {
-                let tail = p.tail_preview();
-                (&mut **p, tail)
-            })
-            .collect();
-        Self::composite_union_live_with_tails(&mut passes, live, full, pre, target, selection, lock_transparency)
-    }
-
-    /// Composite live passes with tails already rendered for edge detection.
-    pub fn composite_union_live_with_tails(
-        passes: &mut [(&mut Self, Option<Self>)],
-        live: &mut UnionLive,
-        full: bool,
-        pre: &Surface,
-        target: &mut Surface,
-        selection: Option<&Surface>,
-        lock_transparency: bool,
-    ) -> Rect {
         let mut keys = std::mem::take(&mut live.tail_keys);
-        for (p, _) in passes.iter_mut() {
+        for p in passes.iter_mut() {
             p.drain_dirty_into(&mut keys);
             if full {
                 p.keys_into(&mut keys);
             }
         }
+        let tails: Vec<_> = passes.iter().map(|p| p.tail_preview()).collect();
         let mut tail_keys = HashSet::new();
-        for t in passes.iter().filter_map(|(_, tail)| tail.as_ref()) {
+        for t in tails.iter().flatten() {
             t.keys_into(&mut tail_keys);
         }
         keys.extend(&tail_keys);
         let mut merged: Option<Self> = None;
-        for (p, t) in passes.iter() {
+        for (p, t) in passes.iter().zip(&tails) {
             let cov = p.cov.finished_subset(t.as_ref().map(|t| &t.cov), &keys);
             let dual = p.dual.as_ref().map(|d| d.finished_subset(t.as_ref().and_then(|t| t.dual.as_ref()), &keys));
             match merged.as_mut() {
@@ -1236,6 +1271,7 @@ impl StrokeRenderer {
                         all_dabs: None,
                         regions: RegionPool::default(),
                         clip: p.clip,
+                        wrap: p.wrap,
                         area_left: p.area_left,
                         dual_area_left: p.dual_area_left,
                         refused: p.refused,
@@ -1293,6 +1329,7 @@ impl StrokeRenderer {
             all_dabs: None,
             regions: RegionPool::default(),
             clip: None,
+            wrap: None,
             area_left: MAX_STROKE_DAB_AREA,
             dual_area_left: MAX_STROKE_DAB_AREA,
             refused: false,
@@ -1314,6 +1351,13 @@ impl StrokeRenderer {
     /// inside `clip` come out exactly as without it.
     pub fn with_clip(mut self, clip: Rect) -> Self {
         self.clip = Some(clip);
+        self
+    }
+
+    /// Map every dab into the repeating canvas tile. The generator still follows the
+    /// continuous pointer path, so spacing, jitter and smoothing cross seams uninterrupted.
+    pub fn with_wrap(mut self, tile: Rect) -> Self {
+        self.wrap = (!tile.is_empty()).then_some(tile);
         self
     }
 
@@ -1360,7 +1404,7 @@ impl StrokeRenderer {
         let mut native = [0.0f32; 8];
         for d in &dabs {
             let rect = self.ctx.dab_rect(d, false);
-            if !admit(self.clip, &mut self.area_left, &mut self.refused, rect) {
+            if !admit(if self.wrap.is_some() { None } else { self.clip }, &mut self.area_left, &mut self.refused, rect) {
                 continue;
             }
             // Wet Edges acts on the whole stroke (#2088): the dab records how deep it reaches each
@@ -1373,18 +1417,25 @@ impl StrokeRenderer {
                 }
                 _ => None,
             };
-            self.cov.accumulate(rect, &self.scratch, d.opacity, col, wet.then_some(&self.depth_scratch[..]));
-            // Bounds track the full dab rectangle (even fully transparent parts), like the damage.
-            self.cov.bounds = self.cov.bounds.union(&rect);
+            let depth = wet.then_some(self.depth_scratch.as_slice());
+            if let Some(tile) = self.wrap.filter(|tile| !tile.contains_rect(&rect)) {
+                accumulate_wrapped(&mut self.cov, tile, rect, &self.scratch, d.opacity, col, depth);
+            } else {
+                self.cov.accumulate(rect, &self.scratch, d.opacity, col, depth);
+            }
         }
         if let Some(dm) = self.dual.as_mut() {
             for d in &duals {
                 let rect = self.ctx.dab_rect(d, true);
-                if !admit(self.clip, &mut self.dual_area_left, &mut self.refused, rect) {
+                if !admit(if self.wrap.is_some() { None } else { self.clip }, &mut self.dual_area_left, &mut self.refused, rect) {
                     continue;
                 }
                 self.ctx.rasterize(d, true, rect, &mut self.scratch);
-                dm.accumulate(rect, &self.scratch, 1.0, None, None);
+                if let Some(tile) = self.wrap.filter(|tile| !tile.contains_rect(&rect)) {
+                    accumulate_wrapped(dm, tile, rect, &self.scratch, 1.0, None, None);
+                } else {
+                    dm.accumulate(rect, &self.scratch, 1.0, None, None);
+                }
             }
         }
         self.dabs_done += dabs.len();
@@ -1451,9 +1502,12 @@ impl StrokeRenderer {
             if r.is_empty() {
                 continue;
             }
-            for ty in r.y0.div_euclid(COV_TILE)..=(r.y1 - 1).div_euclid(COV_TILE) {
-                for tx in r.x0.div_euclid(COV_TILE)..=(r.x1 - 1).div_euclid(COV_TILE) {
-                    keys.insert((tx, ty));
+            let chunks = self.wrap.map_or([r, Rect::EMPTY, Rect::EMPTY, Rect::EMPTY], |tile| projected_rects(r, tile));
+            for r in chunks.into_iter().filter(|r| !r.is_empty()) {
+                for ty in r.y0.div_euclid(COV_TILE)..=(r.y1 - 1).div_euclid(COV_TILE) {
+                    for tx in r.x0.div_euclid(COV_TILE)..=(r.x1 - 1).div_euclid(COV_TILE) {
+                        keys.insert((tx, ty));
+                    }
                 }
             }
         }
@@ -1478,6 +1532,7 @@ impl StrokeRenderer {
             all_dabs: None,
             regions: RegionPool::default(),
             clip: self.clip,
+            wrap: self.wrap,
             area_left: self.area_left,
             dual_area_left: self.dual_area_left,
             refused: self.refused,
@@ -1499,20 +1554,7 @@ impl StrokeRenderer {
     /// `pre` only where no tile composite rewrites it anyway. Big brushes' tails span hundreds
     /// of tiles, so doing both twice cost as much as the rest of the frame.
     pub fn composite_live(&mut self, old: Rect, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool) -> (Rect, Rect) {
-        let tail = self.tail_preview();
-        self.composite_live_with_tail(tail, old, pre, target, selection, lock_transparency)
-    }
-
-    /// Composite a live pass with a tail already rendered for edge detection.
-    pub fn composite_live_with_tail(
-        &mut self,
-        mut tail: Option<Self>,
-        old: Rect,
-        pre: &Surface,
-        target: &mut Surface,
-        selection: Option<&Surface>,
-        lock_transparency: bool,
-    ) -> (Rect, Rect) {
+        let mut tail = self.tail_preview();
         let redrawn_by_tail: HashSet<u64> = tail.as_ref().map(|t| t.cov.tiles.keys().copied().collect()).unwrap_or_default();
         if !old.is_empty() {
             self.mark_dirty(old);

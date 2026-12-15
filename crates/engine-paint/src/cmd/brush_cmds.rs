@@ -289,29 +289,12 @@ pub(crate) fn doc_cmyk_space(s: &Session) -> Option<std::sync::Arc<photocraft_co
     photocraft_color::convert::CmykSpace::for_profile(s.active().and_then(|d| d.doc.icc_profile.as_ref()))
 }
 
-/// View › Pattern Preview's painting (#8883): with `"wrap": true` a stroke that leaves one edge of
-/// the canvas comes back at the opposite one, as the repeated tiles show. The shifts a pass may
-/// also be painted at: a canvas width and/or height each way.
-fn wrap_shifts(p: &Value, canvas: Rect) -> Vec<(i32, i32)> {
-    if !flag(p, "wrap", false) || canvas.is_empty() {
-        return Vec::new();
-    }
-    let (w, h) = (canvas.x1 - canvas.x0, canvas.y1 - canvas.y0);
-    [-1, 0, 1].into_iter().flat_map(|i| [-1, 0, 1].map(move |j| (i * w, j * h))).filter(|d| *d != (0, 0)).collect()
-}
-
-/// Whether a pass that painted `bounds`, moved by `d`, paints any of `canvas`: a copy that can't
-/// is never rendered, so a stroke away from the edges costs nothing extra.
-fn wrap_reaches(bounds: Rect, (dx, dy): (i32, i32), canvas: Rect) -> bool {
-    !bounds.translate(dx, dy).intersect(&canvas).is_empty()
-}
-
-fn shifted<T: Into<f64> + Copy>(pts: &[StrokePoint], offset: (T, T)) -> Vec<StrokePoint> {
+fn shifted(pts: &[StrokePoint], offset: (f64, f64)) -> Vec<StrokePoint> {
     pts.iter().copied().map(|point| offset_point(point, offset)).collect()
 }
 
-fn offset_point<T: Into<f64>>(point: StrokePoint, (dx, dy): (T, T)) -> StrokePoint {
-    StrokePoint { x: point.x + dx.into(), y: point.y + dy.into(), ..point }
+fn offset_point(point: StrokePoint, (dx, dy): (f64, f64)) -> StrokePoint {
+    StrokePoint { x: point.x + dx, y: point.y + dy, ..point }
 }
 
 /// Translate a stroke beginning in a repeated tile into the document, preserving its continuous path.
@@ -368,8 +351,8 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let canvas = doc.bounds();
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
-            let shifts = wrap_shifts(p, canvas);
-            let offset = canonical_offset(pts.first(), canvas, !shifts.is_empty());
+            let wrap = flag(p, "wrap", false) && !canvas.is_empty();
+            let offset = canonical_offset(pts.first(), canvas, wrap);
             let pts = if offset == (0.0, 0.0) { pts } else { shifted(&pts, offset) };
             let mut brush = brush;
             if threshold {
@@ -410,29 +393,22 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 r.finish();
                 r.composite(&pre, surf, sel.as_ref(), lock, true)
             };
-            let damage = if symmetry.is_some() || !shifts.is_empty() {
+            let damage = if symmetry.is_some() || wrap {
                 let reflected: Vec<_> = symmetry
                     .iter()
                     .flat_map(|axis| axis.reflected_passes(&pts))
                     .filter(|r| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&pts, r))
                     .collect();
-                let render = |pass: &[StrokePoint], clip| {
+                let render = |pass: &[StrokePoint]| {
                     let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip).with_bitmap_threshold(bitmap_eraser);
+                    let renderer = if wrap { renderer.with_wrap(canvas) } else { renderer };
                     let mut renderer = if symmetry.is_some() { renderer.with_geometric_sampled_anchor() } else { renderer };
                     renderer.push(pass);
                     renderer.finish();
                     renderer
                 };
-                let mut original = render(&pts, clip);
-                let mut copies: Vec<_> = reflected.iter().map(|p| render(p, clip)).collect();
-                let passes = std::iter::once((pts.as_slice(), original.bounds()))
-                    .chain(reflected.iter().map(Vec::as_slice).zip(copies.iter().map(StrokeRenderer::bounds)));
-                let wrapped: Vec<_> = passes
-                    .flat_map(|(pass, bounds)| {
-                        shifts.iter().filter(move |d| wrap_reaches(bounds, **d, canvas)).map(move |d| render(&shifted(pass, *d), canvas))
-                    })
-                    .collect();
-                copies.extend(wrapped);
+                let mut original = render(&pts);
+                let copies: Vec<_> = reflected.iter().map(|p| render(p)).collect();
                 let pre = surf.clone();
                 if copies.is_empty() {
                     original.composite(&pre, surf, sel.as_ref(), lock, true)
@@ -915,18 +891,8 @@ pub struct LiveStroke {
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     mirrors: Vec<StrokeRenderer>,
     mirror_distinct: Vec<bool>,
-    /// Pattern Preview ([`wrap_shifts`]): the shifts a pass may also paint at, the canvas, and the
-    /// copies started so far: (pass, 0 the stroke and then its mirrors; shift; renderer). A copy
-    /// starts once its pass reaches the canvas from that shift, with the points so far.
-    shifts: Vec<(i32, i32)>,
-    canvas: Rect,
     /// Translation from the pointer's starting tile into the document.
     offset: (f64, f64),
-    bitmap_eraser: bool,
-    wrapped: Vec<(usize, (i32, i32), StrokeRenderer)>,
-    /// What a wrapped copy is started with.
-    brush: BrushSettings,
-    zoom: f32,
     /// What the symmetric preview drew last, once a mirror differs from the stroke, and how many
     /// passes it merged (a mirror joining redraws every tile).
     union_live: Option<(photocraft_paint::UnionLive, usize)>,
@@ -981,8 +947,8 @@ impl LiveStroke {
         let canvas = doc.bounds();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
-        let shifts = wrap_shifts(p, canvas);
-        let offset = canonical_offset(pts.first(), canvas, !shifts.is_empty());
+        let wrap = flag(p, "wrap", false) && !canvas.is_empty();
+        let offset = canonical_offset(pts.first(), canvas, wrap);
         if bitmap_eraser {
             brush.aliased = true;
         }
@@ -1013,13 +979,13 @@ impl LiveStroke {
             None
         };
         let symmetry = s.active().and_then(|st| st.symmetry.clone());
-        let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip).with_bitmap_threshold(bitmap_eraser);
-        let renderer = if symmetry.is_some() { renderer.with_geometric_sampled_anchor() } else { renderer };
-        let mirrors: Vec<_> = (0..symmetry.as_ref().map_or(0, |s| s.mirror_count()))
-            .map(|_| {
-                StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip).with_bitmap_threshold(bitmap_eraser)
-            })
-            .collect();
+        let renderer = || {
+            let r = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip).with_bitmap_threshold(bitmap_eraser);
+            let r = if wrap { r.with_wrap(canvas) } else { r };
+            if symmetry.is_some() { r.with_geometric_sampled_anchor() } else { r }
+        };
+        let mirrors: Vec<_> = (0..symmetry.as_ref().map_or(0, |s| s.mirror_count())).map(|_| renderer()).collect();
+        let renderer = renderer();
         let mirror_distinct = vec![false; mirrors.len()];
         let pre = surf.clone();
         let mut live = Self {
@@ -1031,13 +997,7 @@ impl LiveStroke {
             symmetry,
             mirrors,
             mirror_distinct,
-            shifts,
-            canvas,
             offset,
-            bitmap_eraser,
-            wrapped: Vec::new(),
-            brush: brush.clone(),
-            zoom,
             union_live: None,
             pre,
             colors: crate::color_channels::target(s, p)?,
@@ -1073,50 +1033,7 @@ impl LiveStroke {
     /// Everything the stroke has touched so far.
     pub fn bounds(&self) -> Rect {
         let bounds = self.renderer.bounds().union(&self.tail);
-        let bounds = self.wrapped.iter().fold(bounds, |b, (.., r)| b.union(&r.bounds()));
         self.mirrors.iter().zip(&self.mirror_distinct).filter(|(_, distinct)| **distinct).fold(bounds, |b, (r, _)| b.union(&r.bounds()))
-    }
-
-    /// Pattern Preview: `pts` (and their `reflected` passes) go to the wrapped copies already
-    /// started, then a copy starts for each pass and shift that now reaches the canvas, as the
-    /// commit renders one ([`wrap_reaches`]), with that pass's points so far.
-    fn push_wrapped(&mut self, pts: &[StrokePoint], reflected: &[Vec<StrokePoint>], tail: Option<&StrokeRenderer>, mirror_tails: &[Option<StrokeRenderer>]) {
-        if self.shifts.is_empty() {
-            return;
-        }
-        let pass_of = |k: usize| if k == 0 { Some(pts) } else { reflected.get(k - 1).map(Vec::as_slice) };
-        for (k, d, r) in &mut self.wrapped {
-            if let Some(pass) = pass_of(*k) {
-                r.push(&shifted(pass, *d));
-            }
-        }
-        let fmt = self.pre.format();
-        let mut history: Option<Vec<Vec<StrokePoint>>> = None;
-        for k in 0..=self.mirrors.len() {
-            // With the smoothing tail the commit paints at the end: a tail alone can reach an edge.
-            let reach = |r: &StrokeRenderer, t: Option<&StrokeRenderer>| r.bounds().union(&t.map_or(Rect::EMPTY, StrokeRenderer::bounds));
-            let bounds = match k.checked_sub(1) {
-                None => reach(&self.renderer, tail),
-                Some(m) if self.mirror_distinct.get(m).copied().unwrap_or(false) => reach(&self.mirrors[m], mirror_tails[m].as_ref()),
-                Some(_) => continue,
-            };
-            for &d in &self.shifts {
-                if !wrap_reaches(bounds, d, self.canvas) || self.wrapped.iter().any(|(j, e, _)| *j == k && *e == d) {
-                    continue;
-                }
-                let passes = history.get_or_insert_with(|| {
-                    let original = shifted(&self.points, self.offset);
-                    let mirrors = self.symmetry.as_ref().map(|s| s.reflected_passes(&original)).unwrap_or_default();
-                    std::iter::once(original).chain(mirrors).collect()
-                });
-                let r = StrokeRenderer::new(&self.brush, Some(fmt), self.zoom).with_clip(self.canvas).with_bitmap_threshold(self.bitmap_eraser);
-                let mut r = if self.symmetry.is_some() { r.with_geometric_sampled_anchor() } else { r };
-                if let Some(pass) = passes.get(k) {
-                    r.push(&shifted(pass, d));
-                }
-                self.wrapped.push((k, d, r));
-            }
-        }
     }
 
     /// `(brush, pointer)` document positions while smoothing holds the brush back from the
@@ -1159,16 +1076,12 @@ impl LiveStroke {
                 *distinct |= crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(pts, r);
                 mirror.push(r);
             }
-            let tail = self.renderer.tail_preview();
-            let mirror_tails: Vec<_> =
-                self.mirrors.iter().zip(&self.mirror_distinct).map(|(r, distinct)| distinct.then(|| r.tail_preview()).flatten()).collect();
-            self.push_wrapped(pts, &reflected, tail.as_ref(), &mirror_tails);
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
-            if self.mirror_distinct.iter().any(|d| *d) || !self.wrapped.is_empty() {
+            if self.mirror_distinct.iter().any(|d| *d) {
                 // The stroke and its distinct mirrors composite as one stroke, as the commit
                 // merges them; only the tiles that changed are redrawn.
                 let old = self.tail;
-                let passes = 1 + self.mirror_distinct.iter().filter(|d| **d).count() + self.wrapped.len();
+                let passes = 1 + self.mirror_distinct.iter().filter(|d| **d).count();
                 let (mut live, full, mut dmg) = match self.union_live.take() {
                     Some((live, merged)) => (live, merged != passes, Rect::EMPTY),
                     None => {
@@ -1179,17 +1092,10 @@ impl LiveStroke {
                         (photocraft_paint::UnionLive::default(), true, old)
                     }
                 };
-                let mut renderers: Vec<_> = std::iter::once((&mut self.renderer, tail))
-                    .chain(
-                        self.mirrors.iter_mut().zip(&self.mirror_distinct).zip(mirror_tails).filter_map(|((r, distinct), tail)| distinct.then_some((r, tail))),
-                    )
-                    .chain(self.wrapped.iter_mut().map(|(.., r)| {
-                        let tail = r.tail_preview();
-                        (r, tail)
-                    }))
+                let mut renderers: Vec<_> = std::iter::once(&mut self.renderer)
+                    .chain(self.mirrors.iter_mut().zip(&self.mirror_distinct).filter_map(|(r, distinct)| distinct.then_some(r)))
                     .collect();
-                dmg =
-                    dmg.union(&StrokeRenderer::composite_union_live_with_tails(&mut renderers, &mut live, full, &self.pre, surf, self.sel.as_ref(), self.lock));
+                dmg = dmg.union(&StrokeRenderer::composite_union_live(&mut renderers, &mut live, full, &self.pre, surf, self.sel.as_ref(), self.lock));
                 self.tail = old.union(&live.bounds());
                 self.union_live = Some((live, passes));
                 if let Some(colors) = self.colors {
@@ -1198,7 +1104,7 @@ impl LiveStroke {
                 return Ok(dmg);
             }
             let old = std::mem::replace(&mut self.tail, Rect::EMPTY);
-            let (dmg, tail) = self.renderer.composite_live_with_tail(tail, old, &self.pre, surf, self.sel.as_ref(), self.lock);
+            let (dmg, tail) = self.renderer.composite_live(old, &self.pre, surf, self.sel.as_ref(), self.lock);
             self.tail = tail;
             if let Some(colors) = self.colors {
                 crate::color_channels::restrict_region(&self.pre, surf, colors, dmg)?;

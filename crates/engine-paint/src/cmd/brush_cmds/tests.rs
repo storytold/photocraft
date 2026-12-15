@@ -1785,15 +1785,10 @@ fn pattern_preview_strokes_wrap_round_the_canvas() {
     a.execute("paint.stroke", centre.clone()).unwrap();
     let mut wrapped = centre;
     wrapped["wrap"] = json!(true);
+    let centered = LiveStroke::begin(&b, &wrapped).unwrap();
+    assert!(Rect::new(20, 10, 40, 30).contains_rect(&centered.bounds()), "an interior preview damages only its dab footprint");
     b.execute("paint.stroke", wrapped).unwrap();
     assert_eq!(surface(&a).content_bounds(), surface(&b).content_bounds());
-    // A live stroke away from the edges starts no wrapped copy, so it costs nothing extra; one
-    // that comes near an edge starts the copies that reach the canvas.
-    let away = json!({"points": [[30, 20], [31, 20]], "size": 6, "hardness": 1.0, "wrap": true, "target": "pixels"});
-    let mut live = LiveStroke::begin(&b, &away).unwrap();
-    assert!(live.wrapped.is_empty());
-    live.push(&[StrokePoint::new(58.0, 20.0, 1.0)]).unwrap();
-    assert_eq!(live.wrapped.iter().map(|(k, d, _)| (*k, *d)).collect::<Vec<_>>(), [(0, (-60, 0))]);
     // The live stroke previews the wrapped copies the commit paints.
     let mut s = new();
     let mut p = json!({"points": [[1, 20]], "size": 10, "hardness": 0.5, "smoothing": 0.0, "wrap": true, "target": "pixels"});
@@ -2035,10 +2030,10 @@ fn pattern_preview_eraser_wraps_inside_the_selection() {
 #[test]
 fn pattern_preview_large_brush_does_not_build_up_opacity_where_copies_overlap() {
     let mut s = session(16, 16);
-    s.execute("paint.stroke", json!({"points": [[8, 8]], "size": 80, "hardness": 1.0, "opacity": 0.4, "wrap": true, "seed": 17})).unwrap();
+    s.execute("paint.stroke", json!({"points": [[8, 8]], "size": 80, "hardness": 1.0, "opacity": 0.4, "flow": 0.4, "wrap": true, "seed": 17})).unwrap();
     let with_wrap = surface(&s);
     let mut s = session(16, 16);
-    s.execute("paint.stroke", json!({"points": [[8, 8]], "size": 80, "hardness": 1.0, "opacity": 0.4, "seed": 17})).unwrap();
+    s.execute("paint.stroke", json!({"points": [[8, 8]], "size": 80, "hardness": 1.0, "opacity": 0.4, "flow": 0.4, "seed": 17})).unwrap();
     assert!(same_pixels(&with_wrap, &surface(&s), Rect::new(0, 0, 16, 16)));
 }
 
@@ -2094,4 +2089,24 @@ fn pattern_preview_preserves_bitmap_and_indexed_brush_thresholds() {
         assert_ne!(rgba(&s, 59, 20), before, "{mode} above threshold");
         assert!(same_pixels(&surface(&s), &shown, Rect::new(0, 0, 60, 40)), "{mode} preview matches commit");
     }
+}
+
+#[test]
+fn pattern_preview_drag_keeps_painting_across_multiple_tiles() {
+    let mut s = session(32, 32);
+    let mut p = json!({"points": [[8, 4]], "size": 3, "hardness": 1.0, "smoothing": 0.0, "wrap": true, "target": "pixels", "seed": 17});
+    let mut live = LiveStroke::begin(&s, &p).unwrap();
+    for (x, y) in [(40, 10), (72, 16), (104, 22), (104, 62), (104, 94), (120, 94)] {
+        live.push(&[StrokePoint::without_pressure(f64::from(x), f64::from(y))]).unwrap();
+        p["points"].as_array_mut().unwrap().push(json!([x, y]));
+    }
+    s.execute("paint.stroke", p).unwrap();
+    let committed = surface(&s);
+    let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
+    for (x, y) in [(8, 4), (8, 10), (8, 16), (8, 22), (23, 30)] {
+        assert!(committed.rgba(x, y)[3] > 0.5, "commit lost the drag at ({x}, {y})");
+        assert!(shown.rgba(x, y)[3] > 0.5, "preview lost the drag at ({x}, {y})");
+    }
+    assert_eq!(committed.rgba(30, 27)[3], 0.0, "wrapping must not connect points across the tile interior");
+    assert!(same_pixels(shown, &committed, Rect::new(0, 0, 32, 32)));
 }
