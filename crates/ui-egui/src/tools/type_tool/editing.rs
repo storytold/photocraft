@@ -2,7 +2,7 @@ use craft::text::ui::editor::CharToggle;
 use craft::ui::runtime::focus::{self, FocusTarget};
 
 use super::layout::{hit_layer, is_vertical, offset_at, shows_own_layout};
-use super::{LayerId, PhotocraftApp, TextEdit, TextLayer, active_doc_id, byte_range, current_text, json, session_key, text_layer};
+use super::{LayerId, MaskSelectionMode, PhotocraftApp, TextEdit, TextLayer, active_doc_id, byte_range, current_text, json, session_key, text_layer};
 
 /// Marks the session's editor to take the keyboard in the pass that first shows it: the framework knows an editor's
 /// doc key only once it has been shown, so a request made before that finds nothing.
@@ -47,7 +47,8 @@ pub fn edit_active(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         let previous_tool = app.ui.tool;
         let key = session_key(app);
         begin_edit(app, ctx, id, &key)?;
-        app.ui.text_edit = Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: false, mask: false });
+        app.ui.text_edit =
+            Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: false, mask: false, mask_start_mode: None });
         app.ui.text_edit_return_tool = (previous_tool != tool).then_some(previous_tool);
     } else {
         // The editor drops a composition when the selection moves from outside.
@@ -78,7 +79,8 @@ pub fn edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64) -> 
         return false;
     }
     let off = offset_at(app, id, x, y);
-    app.ui.text_edit = Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: off, anchor: off, session: key, created: false, mask: false });
+    app.ui.text_edit =
+        Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: off, anchor: off, session: key, created: false, mask: false, mask_start_mode: None });
     let vertical = is_vertical(app, id);
     if !previous_tool.is_type() {
         app.ui.text_edit_return_tool = Some(previous_tool);
@@ -262,7 +264,8 @@ pub fn commit(app: &mut PhotocraftApp) {
 }
 
 /// [`commit`] from a click, button or key that has modifiers held. They no longer change the
-/// result, since a Type Mask always replaces the selection (#12073); the parameter stays so its
+/// result, since a Type Mask's combining follows the modifiers held when the mask started rather
+/// than the ones held at its commit (#12073, #12508); the parameter stays so its
 /// callers don't change.
 pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
     commit_ending(app, true);
@@ -287,6 +290,13 @@ pub(crate) fn end_find_match(app: &mut PhotocraftApp) {
 /// layer or document change that takes the work over implicitly and records nothing for an
 /// unchanged session (#12050).
 fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
+    if by_user
+        && super::insertion_style::pending(app).is_some_and(|style| style.show_run_font)
+        && let Some((style, _)) = super::options_bar::styles_at(app)
+    {
+        let face = super::selected_style(&style);
+        super::defaults::apply_defaults(app, &json!({"font": style.font_family, "fontStyle": face}));
+    }
     app.ui.type_insertion_style = None;
     // A box drag in progress keeps the box it reached, as when every move was applied.
     crate::type_box_preview::flush(app);
@@ -314,6 +324,16 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.text_edit = None;
             app.ui.text_edit_return_tool = None;
         }
+    }
+}
+
+/// Ends the open edit of the active document before a command that reads or copies its layer
+/// (Save, Save As, Duplicate Layer) runs, so the layer has the name its text gives it (#12047) and
+/// the command sees the committed text. An edit in another document stays open.
+pub(crate) fn commit_before_reading(app: &mut PhotocraftApp) {
+    let Some(ed) = app.ui.text_edit.as_ref() else { return };
+    if edit_home(app, ed).is_some_and(|home| Some(home) == app.session.active_index()) {
+        commit_ending(app, false);
     }
 }
 
@@ -419,11 +439,16 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     }
     let Some(text) = text else { return };
     if ed.mask {
-        // Type Mask: the text's glyphs replace the selection, with ⇧ or ⌥ held too, as in the
-        // reference application (#12073), and the working layer goes, all in the session's one
-        // history step. No text: nothing changes.
+        // Type Mask: the text's glyphs combine with the selection the way the mask was started
+        // (#12508): ⇧ at the click adds them, ⌥ at the start of a drag subtracts them, anything else
+        // replaces, as in the reference application (#12073). Modifiers held only at this commit have
+        // no say (#12073), and the working layer goes, all in the session's one history step.
+        // No text: nothing changes.
         if !text.trim().is_empty()
-            && let Err(e) = app.run("type.createSelection", json!({"layer": ed.layer, "removeLayer": true, "operation": "new", "coalesce": ed.session}))
+            && let Err(e) = app.run(
+                "type.createSelection",
+                json!({"layer": ed.layer, "removeLayer": true, "operation": mask_operation(ed.mask_start_mode), "coalesce": ed.session}),
+            )
         {
             app.ui.status = e;
             app.ui.status_error = true;
@@ -439,6 +464,14 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         if let Err(e) = app.run("type.createSelection", params) {
             // The refused step left the document alone: keep today's type layer, so what was typed
             // is not lost with a selection that was never made.
+            //
+            // #12047: the session ends here, so the retained layer takes the name from its text
+            // like every other first commit - the document's generic "Layer N" name was only its
+            // provisional one while the text was being edited.
+            let name = photocraft_engine::type_cmds::layer_name(&text);
+            let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
+            // Re-show the refusal after that: the command shell clears an error status on the
+            // next command that succeeds (`app::commands`), which the rename above is.
             app.ui.status = e;
             app.ui.status_error = true;
             return;
@@ -456,6 +489,17 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         // nothing (#12050), so the History list shows the edit the user just ended. The Cancel
         // button ends through `cancel`, which never runs this.
         let _ = app.run("type.edit", json!({"layer": ed.layer, "coalesce": ed.session}));
+    }
+}
+
+/// The `type.createSelection` `operation` the mode a Type Mask was started with (#12508) asks for.
+fn mask_operation(mode: Option<MaskSelectionMode>) -> &'static str {
+    match mode {
+        Some(MaskSelectionMode::Add) => "add",
+        Some(MaskSelectionMode::Subtract) => "subtract",
+        // No mode: today's rule (#12073). A start never adds and subtracts at once, and never
+        // intersects, which the reference application did not show for ⇧⌥ (#12508).
+        None => "new",
     }
 }
 
@@ -630,6 +674,15 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     let coalesced = app.session.active().is_some_and(|s| s.coalesce.as_deref() == Some(ed.session.as_str()));
     if coalesced {
         let _ = app.run("edit.undo", json!({}));
+    }
+    // #12047: a step of its own (a character toggle) keeps the typed layer, as it always did, and
+    // so does a step typed after it. The session ends here, so that layer takes the name of its
+    // text like at the first commit and does not stay under its provisional "Layer N" for good.
+    if ed.created
+        && let Some(text) = current_text(app, LayerId(ed.layer))
+    {
+        let name = photocraft_engine::type_cmds::layer_name(&text);
+        let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
     }
 }
 
@@ -838,6 +891,47 @@ mod indexed_commit_tests {
             commit(&mut column_app);
             assert_eq!(text_layers(&column_app), 1, "{mode}: vertical text keeps its editable layer");
             assert!(selection(&column_app).is_none(), "{mode}: and is not turned into a selection");
+        }
+    }
+
+    /// The refusal branch of the conversion above (#12041): when the commit's
+    /// `type.createSelection` is refused - its `removeLayer` would leave the document with no
+    /// layer at all - the user's own commit keeps the editor open for a retry, with the
+    /// provisional "Layer N" name and the refusal in the status bar. When the edit instead ends
+    /// without the user's commit (here the Find and Replace match ending it), the typed layer is
+    /// kept as a type layer and, the session being over, takes the name from its text like any
+    /// other first commit (#12047).
+    #[test]
+    fn a_refused_conversion_still_names_the_retained_layer_from_its_text() {
+        for mode in ["indexed", "bitmap"] {
+            let mut app = app(mode);
+            open(&mut app, (80.0, 120.0), (80.0, 120.0));
+            type_text(&mut app, "Hi");
+            let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+            let name_of = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(id).unwrap().name.clone();
+            assert_eq!(name_of(&app), "Layer 1", "{mode}: the name is provisional while editing");
+            // Keep the session open and take the document's other layer away: the commit's
+            // conversion with removeLayer would leave no layer at all, which the engine refuses
+            // ("a document must keep at least one layer").
+            let other = app.session.active().unwrap().doc.layers.iter().map(|l| l.id).find(|lid| *lid != id).unwrap();
+            let states_before = states(&app);
+            app.run("layer.delete", json!({"layer": other.0})).unwrap();
+            commit(&mut app);
+            assert!(app.ui.text_edit.is_some(), "{mode}: the user's refused commit keeps the editor for a retry");
+            assert!(app.ui.status_error, "{mode}: the refusal is shown in the status bar");
+            assert_eq!(name_of(&app), "Layer 1", "{mode}: the session is not over, so the name stays provisional");
+            assert_eq!(states(&app), states_before + 1, "{mode}: the refused commit makes no state of its own");
+
+            // An edit that ends without the user's commit finishes the session.
+            super::end_find_match(&mut app);
+            assert!(app.ui.text_edit.is_none(), "{mode}: the session ends");
+            assert_eq!(layers(&app), 1, "{mode}: the refused conversion keeps the typed layer");
+            assert_eq!(text_layers(&app), 1, "{mode}: and it is still a type layer");
+            assert!(selection(&app).is_none(), "{mode}: and selects nothing");
+            assert_eq!(name_of(&app), "Hi", "{mode}: the retained layer follows its text, like any first commit");
+            // The refused conversion makes no history state of its own; the delete and the
+            // rename each do (the delete had already ended the typing session's coalesce group).
+            assert_eq!(states(&app), states_before + 2, "{mode}: states after the refused commit: {:?}", states(&app));
         }
     }
 }

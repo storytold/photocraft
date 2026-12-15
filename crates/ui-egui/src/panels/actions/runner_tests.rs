@@ -1,6 +1,7 @@
 use super::*;
 use photocraft_engine::actions_cmds::ActionsExt;
 
+use crate::state::Tool;
 use craft::automation::actions::{ActionList, ActionStep};
 use craft::automation::ui::actions::{ActionSelection, ActionsEvent, ActionsHost};
 use craft::text::ui::spelling::CheckSpellingDialog;
@@ -2093,23 +2094,29 @@ fn deferred_tool_preset_leaves_its_next_brush_step_live_after_a_step_by_step_edi
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     app.run("actions.setPlayback", json!({"performance": "step", "seconds": 1, "singleState": true})).unwrap();
-    app.run("tool.presets.new", json!({"name": "Partial Brush", "tool": "brush", "options": {"brush": {"size": 73.0}}})).unwrap();
+    app.ui.tool = Tool::Brush;
+    app.ui.brush_tool = Tool::Brush;
+    app.ui.tool_brushes.push((Tool::Eraser, photocraft_engine::BrushSettings { size: 12.0, ..Default::default() }));
+    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into()));
+    app.run("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}}})).unwrap();
     app.run("tools.setBrush", json!({"brush": {"size": 12.0}})).unwrap();
     add_action(
         &mut app,
         new_action(
-            "Preset then brush",
+            "Eraser preset then brush",
             vec![
-                ("tool.presets.select".into(), json!({"preset": "Partial Brush", "deferBrush": true})),
+                ("tool.presets.select".into(), json!({"preset": "Partial Eraser", "deferBrush": true})),
                 ("tools.setBrush".into(), json!({"brush": {"size": 73.0}})),
             ],
         ),
     );
 
-    let first = play(&mut app, &json!({"action": "Preset then brush"})).unwrap();
+    let first = play(&mut app, &json!({"action": "Eraser preset then brush"})).unwrap();
     assert_eq!(first["ran"], 1, "the selected preset is shown before the brush step: {first}");
     assert!(first.get("failed").is_none(), "{first}");
+    assert_eq!(app.ui.tool, Tool::Eraser);
     assert_eq!(app.session.tools.brush.size, 12.0, "the shell selection deferred its synthetic brush application");
+    assert!(app.session.tools.current_preset.is_none(), "the restored Eraser Chalk identity is cleared before the deferred step");
 
     app.run("tools.setBrush", json!({"brush": {"size": 41.0}})).unwrap();
     app.paused_playbacks.timer.as_mut().expect("Step by Step waits before the brush step").due = web_time::Instant::now();
@@ -2390,6 +2397,46 @@ fn only_artboard_background(app: &PhotocraftApp) -> Option<[f32; 4]> {
     let boards = app.session.active().unwrap().doc.artboards();
     assert_eq!(boards.len(), 1);
     boards[0].2.background.rgba()
+}
+
+/// The generic Duplicate Image editor seeds and stores the name as text for both action paths.
+#[test]
+fn a_recorded_duplicate_editor_uses_the_typed_copy_name() {
+    for record in [true, false] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        let mut action = new_action("Duplicate", vec![("image.duplicate".into(), json!({"name": "Old", "mergedOnly": false}))]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+
+        let answer = if record {
+            record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap()
+        } else {
+            play(&mut app, &json!({"action": "Duplicate"})).unwrap()["paused"]["dialog"].as_u64().unwrap()
+        };
+        assert_eq!(dialog_fields(&app, answer)["name"], "Old");
+        set_field(&mut app, answer, "name", json!("Renamed copy")).unwrap();
+        answer_ok(&mut app, answer).unwrap();
+        assert!(app.session.documents().iter().any(|doc| doc.doc.name == "Renamed copy"));
+        let params = &app.session.actions().list.actions()[0].steps[0].params;
+        assert_eq!(params["name"], if record { "Renamed copy" } else { "Old" });
+        assert_eq!(params["mergedOnly"], false);
+    }
+}
+
+/// An older recorded step may have no name. A blank editor value keeps the generated copy name.
+#[test]
+fn a_duplicate_editor_with_no_name_keeps_the_generated_copy_name() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let expected = format!("{} copy", app.session.active().unwrap().doc.name);
+    add_action(&mut app, new_action("Duplicate", vec![("image.duplicate".into(), json!({"mergedOnly": false}))]));
+
+    let answer = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    answer_ok(&mut app, answer).unwrap();
+    assert!(app.session.documents().iter().any(|doc| doc.doc.name == expected));
+    let params = &app.session.actions().list.actions()[0].steps[0].params;
+    assert!(params.get("name").is_none());
 }
 
 /// New Artboard from Layers hides Background and Color, so a recorded step's values travel with the editor: playing the

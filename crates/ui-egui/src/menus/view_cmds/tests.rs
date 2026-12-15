@@ -349,13 +349,15 @@ fn arrange_layouts_floating_windows_and_matching() {
     }
     menu(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
     assert!(app.ui.document_windows.floating.is_empty());
+    let active = app.session.active_index().unwrap();
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    assert_eq!(app.ui.document_windows.floating.len(), 1);
-    // The new window starts on its own copy of the document's view, which Match All then takes too.
-    app.ui.views[2].zoom = 5.0;
+    // The second view is a tab beside the first (#16893), and Match All matches the view no tab shows now too.
+    assert!(app.ui.document_windows.floating.is_empty());
+    let first = crate::state::ViewKey::first(app.session.documents()[active].doc.id);
+    assert_ne!(crate::canvas::document_windows::front_key(&app, active), Some(first), "the new view is in front");
+    app.ui.views[active].zoom = 5.0;
     menu(&mut app, &ctx, "window.arrange.matchAll", json!({})).unwrap();
-    let window = app.ui.document_windows.floating[0].0.id;
-    assert_eq!(app.ui.window_views[&window].zoom, 5.0);
+    assert_eq!(app.ui.extra_views.get(first).unwrap().zoom, 5.0);
 }
 
 /// Match Zoom clamps the matched zoom to each document's own range: a 10 x 10 document can't go
@@ -376,11 +378,12 @@ fn match_zoom_clamps_to_each_documents_zoom_range() {
     // A window with its own view too, before its first frame (no `doc_size` yet).
     app.session.set_active(0);
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    let window = app.ui.document_windows.floating[0].0.id;
+    let first = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
     app.session.set_active(1);
     app.ui.views[1].zoom = 0.05;
     menu(&mut app, &ctx, "window.arrange.matchZoom", json!({})).unwrap();
-    assert_eq!(app.ui.window_views[&window].zoom, lowest);
+    assert_eq!(app.ui.extra_views.get(first).unwrap().zoom, lowest);
+    assert_eq!(app.ui.views[0].zoom, lowest, "the second view too");
     assert_eq!(app.ui.views[1].zoom, 0.05);
 }
 
@@ -438,8 +441,8 @@ fn stylistic_set_checkmark_follows_the_toggle() {
     }
 }
 
-/// Actions of two sets: the Batch form lists every action name and both sets, starts on the selected action's set,
-/// and runs that action.
+/// Actions of two sets: the Batch form lists both sets, starts on the selected action's set and that action, and
+/// runs it.
 #[test]
 fn batch_menu_starts_on_the_selected_actions_set_and_runs_its_action() {
     let (mut app, ctx) = app_with(0);
@@ -455,7 +458,6 @@ fn batch_menu_starts_on_the_selected_actions_set_and_runs_its_action() {
     }
     app.ui.actions.panel.selected = Some(ActionSelection::Action(1));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
-    assert_eq!(choice_ids(&mut app, "file.automate.batch", "action"), ["Retouch", "Turn"]);
     assert_eq!(choice_ids(&mut app, "file.automate.batch", "set"), ["A", "B"]);
     let shown = fields(&app, id);
     assert_eq!((&shown["action"], &shown["set"]), (&json!("Turn"), &json!("B")));
@@ -532,8 +534,11 @@ fn a_literal_triple_dash_is_kept_in_the_batch_and_apply_image_lists() {
     }
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
-    assert_eq!(choice_ids(&mut app, "file.automate.batch", "action"), ["Invert", "---"]);
-    assert_eq!(choice_ids(&mut app, "file.automate.batch", "set"), ["A", "---"]);
+    // The Set row lists every set, and the Action row only the chosen set's actions (#13672).
+    let choices = crate::actions::action_form_choices(&app);
+    assert_eq!(choices.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["A", "---"]);
+    let names = |c: &crate::actions::ActionSetChoices| c.actions.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    assert_eq!((names(&choices[0]), names(&choices[1])), (vec!["Invert".to_owned()], vec!["---".to_owned()]));
     set(&mut app, &ctx, id, "set", json!("---"));
     set(&mut app, &ctx, id, "action", json!("---"));
     let shown = fields(&app, id);
@@ -622,6 +627,41 @@ fn apply_image_dialog_offers_source_layer_scale_and_offset() {
     assert!((p[0] - want).abs() < 0.003, "{p:?} vs {want}");
 }
 
+#[test]
+fn apply_image_dialog_edits_the_targeted_mask_of_an_adjustment_layer() {
+    let (mut app, ctx) = app_with(0);
+    let apply = "image.applyImage";
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "#000000"})).unwrap();
+    app.run("select.rect", json!({"x": 4, "y": 0, "width": 4, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let state = app.session.active().unwrap();
+    let source = state.active_layer.unwrap();
+    let source_name = state.doc.layer(source).unwrap().name.clone();
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+
+    assert!(!app.session.is_enabled_with(apply, &json!({"target": "pixels"})), "the adjustment still has no pixel target");
+    photocraft_engine::channel_cmds::target_layer_mask(&mut app.session);
+    assert!(crate::menus::is_enabled(&app, apply), "the targeted layer mask enables Apply Image");
+    let dialog = open_form(&mut app, &ctx, apply);
+    set(&mut app, &ctx, dialog, "sourceLayer", json!(source_name));
+    set(&mut app, &ctx, dialog, "blending", json!("normal"));
+    confirm(&mut app, &ctx, dialog).unwrap();
+
+    let mask_values = |app: &PhotocraftApp| {
+        let state = app.session.active().unwrap();
+        let adjustment = state.doc.layer(state.active_layer.unwrap()).unwrap();
+        assert!(matches!(&adjustment.content, photocraft_doc::LayerContent::Adjustment(_)));
+        let mask = &adjustment.mask.as_ref().unwrap().surface;
+        [mask.sample_channel(2, 3, 0), mask.sample_channel(6, 3, 0), mask.sample_channel(-10, -10, 0)]
+    };
+    assert_eq!(mask_values(&app), [0.0, 1.0, 1.0]);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Apply Image"));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(mask_values(&app), [1.0, 1.0, 1.0]);
+}
+
 /// The `columns` or `rows` value of the guide layout dialog with the count and gutter edited.
 fn guide_group(shown: &Value, key: &str, number: u64, gutter: f64) -> Value {
     let mut group = shown[key].clone();
@@ -678,7 +718,7 @@ fn lookup_export_dialog_uses_the_current_adjustment_selection() {
     let id = open_form(&mut app, &ctx, "file.export.colorLookupTables");
     let shown = fields(&app, id);
     assert_eq!(shown["scope"], "selected");
-    assert_eq!(shown["size"], 33);
+    assert_eq!(shown["size"].as_f64(), Some(32.0));
     assert_eq!(choice_ids(&mut app, "file.export.colorLookupTables", "scope"), ["all", "selected"]);
     cancel(&mut app, &ctx, id);
 
@@ -688,9 +728,9 @@ fn lookup_export_dialog_uses_the_current_adjustment_selection() {
     cancel(&mut app, &ctx, id);
 
     app.run("layer.select", json!({"layer": current})).unwrap();
-    let direct = app.run("file.export.colorLookupTables", json!({"size": 3, "scope": "selected"})).unwrap();
+    let direct = app.run("file.export.colorLookupTables", json!({"size": 7, "scope": "selected"})).unwrap();
     assert_eq!(direct["layerCount"], 1);
-    assert!(direct["cube"].as_str().unwrap().contains("LUT_3D_SIZE 3"));
+    assert!(direct["cube"].as_str().unwrap().contains("LUT_3D_SIZE 7"));
 }
 
 /// Batch and Image Processor carry Photoshop's "Include All Subfolders" checkbox (AUTO-219-5,
@@ -820,7 +860,7 @@ fn float_in_window_takes_a_document_and_position() {
     let r = menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": doc.0, "position": [1950.0, 40.5]})).unwrap();
     let (group, rect) = app.ui.document_windows.floating.last().unwrap();
     assert_eq!(r, json!({"window": group.id}));
-    assert_eq!((group.documents.clone(), rect.min), (vec![doc], egui::pos2(1950.0, 40.5)));
+    assert_eq!((group.documents.clone(), rect.min), (vec![crate::state::ViewKey::first(doc)], egui::pos2(1950.0, 40.5)));
     assert_eq!(app.session.active_index(), Some(1), "the floated document stays active");
     let again = menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": doc.0})).unwrap();
     assert_eq!(again, r, "tearing off the same document reuses its window");
@@ -843,7 +883,7 @@ fn float_in_window_takes_a_document_and_position() {
     app.ui.document_windows.close_window(window);
     let reopened = menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": doc.0})).unwrap();
     assert_ne!(reopened, r, "a closed window can be floated again");
-    assert_eq!(app.ui.document_windows.floating.last().map(|(group, _)| group.documents.clone()), Some(vec![doc]));
+    assert_eq!(app.ui.document_windows.floating.last().map(|(group, _)| group.documents.clone()), Some(vec![crate::state::ViewKey::first(doc)]));
 }
 
 #[test]
@@ -852,7 +892,7 @@ fn float_all_in_windows_gives_each_document_its_own_view() {
     menu(&mut app, &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
     let ids: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
     let floated: Vec<_> = app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.clone()).collect();
-    assert_eq!(floated, ids.iter().map(|id| vec![*id]).collect::<Vec<_>>());
+    assert_eq!(floated, ids.iter().map(|id| vec![crate::state::ViewKey::first(*id)]).collect::<Vec<_>>());
     assert!(app.ui.document_windows.docked.is_empty());
 }
 
@@ -870,13 +910,15 @@ fn new_floating_windows_follow_their_document_proportions() {
 
     app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = true);
     app.run("file.new", json!({"width": 400, "height": 800})).unwrap();
-    let portrait_id = app.session.active().unwrap().doc.id;
+    let portrait_doc = app.session.active().unwrap().doc.id;
+    let portrait_id = crate::state::ViewKey::first(portrait_doc);
     // New tabs join the active floating window. Detach the portrait before checking
     // that Float All keeps the original single-document window's identity.
     assert_eq!(app.ui.document_windows.floating[0].0.documents, [square_id, portrait_id]);
-    menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": portrait_id.0})).unwrap();
+    menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": portrait_doc.0})).unwrap();
     assert_eq!(app.ui.document_windows.floating[0].0.documents, [square_id]);
     assert_eq!(app.ui.document_windows.floating[0].0.id, square_window);
+    // The portrait's front view floats, so New Window opens its second view in a floating window of its own (#16893).
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
     let (_, portrait) = app.ui.document_windows.floating.last().unwrap();
     assert!((portrait.width() * 2.0 - portrait.height()).abs() < 1.0, "the portrait image opened in {portrait:?}");
@@ -888,7 +930,7 @@ fn new_floating_windows_follow_their_document_proportions() {
             assert_eq!(group.id, square_window);
             assert!((rect.width() - rect.height()).abs() < 1.0);
         } else {
-            assert_eq!(group.documents, [portrait_id]);
+            assert!(matches!(group.documents.as_slice(), [key] if key.doc == portrait_doc), "{:?}", group.documents);
             assert!((rect.width() * 2.0 - rect.height()).abs() < 1.0);
         }
         assert!(area.contains_rect(*rect));
@@ -1091,6 +1133,10 @@ fn rotate_view_params_set_add_reset_and_reject() {
     run(&mut app, json!({"angle": 170.0})).unwrap();
     run(&mut app, json!({"delta": 20.0})).unwrap();
     assert_eq!(angle(&app), -170.0, "the angle wraps at 180");
+    for kept in [-180.0, 180.0] {
+        run(&mut app, json!({"angle": kept})).unwrap();
+        assert_eq!(angle(&app), kept, "an angle at either end of the range is kept as given");
+    }
     run(&mut app, json!({"angle": 32.0})).unwrap();
     for bad in [
         json!({}),

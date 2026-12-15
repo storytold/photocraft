@@ -54,8 +54,8 @@ pub(crate) fn checked_name(name: &str, cmd: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
-/// Read saved tool presets entry by entry, so a damaged entry (wrong type, empty or overlong name,
-/// a duplicate name) is skipped without discarding the others.
+/// Read saved tool presets entry by entry, skipping malformed or duplicate names without discarding the others.
+/// An exactly empty name created by inline rename survives reload, once; whitespace-only names still do not.
 pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
     let Some(entries) = value.as_array() else { return Vec::new() };
     let mut presets: Vec<ToolPreset> = Vec::new();
@@ -64,7 +64,12 @@ pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
             break;
         }
         let Ok(mut preset) = serde_json::from_value::<ToolPreset>(entry.clone()) else { continue };
-        let Ok(name) = checked_name(&preset.name, "") else { continue };
+        let name = if preset.name.is_empty() {
+            String::new()
+        } else {
+            let Ok(name) = checked_name(&preset.name, "") else { continue };
+            name
+        };
         if preset.tool.trim().is_empty() || presets.iter().any(|p| p.name == name) {
             continue;
         }
@@ -245,7 +250,7 @@ fn is_stored_color(value: &Value) -> bool {
 
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
-    let name = req_str(p, "preset", CMD)?;
+    let name = preset_key(p, CMD)?;
     let defer_brush = match p.get("deferBrush") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(on)) => *on,
@@ -268,16 +273,14 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?
         }
     };
-    // The brush is applied here unless the desktop shell takes it over: it hands over its
-    // destination brush (staged or as `brushBase`) and applies the brush itself after switching
-    // tools. Headless replay (CLI, MCP) has no shell, so it applies the brush now.
+    // The desktop shell can hand over the destination tool's typed brush and apply the
+    // preset brush after switching tools. Headless callers have no shell, so a deferred
+    // request without that handoff still applies the brush here.
     let mut apply_brush = true;
     if defer_brush && let Some(patch) = t.options.get("brush").filter(|b| b.is_object()) {
         let staged = s.take_tool_preset_brush_base(name);
         if staged.is_some() || p.get("brushBase").is_some() {
             apply_brush = false;
-            // Defer mutation until the shell has selected the target tool, but keep the usual
-            // reject-before-foreground behavior for malformed stored brush data.
             let base = match staged {
                 Some(base) => base,
                 None => match p.get("brushBase") {
@@ -288,15 +291,13 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let mut brush = brush_over(&base, patch).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
             crate::brush_defs::validate_brush(&brush, CMD).map_err(|e| naming(e, &t.name))?;
-            // Match `tools.setBrush`'s preparation boundary before the preset commits its color.
-            // The store caches loaded tiles, so the shell's later application reuses this load.
             s.load_brush_tips(&mut brush).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
         }
     }
     if let Some(b) = t.options.get("brush").filter(|b| b.is_object()).filter(|_| apply_brush) {
         super::call(s, "tools.setBrush", json!({"brush": b}))?;
-        // A tool preset stores brush settings, not a brush-library selection. Keep Update Brush
-        // from treating the previous library preset as the source of this stored brush.
+        // A tool preset stores brush settings, not a library-preset selection. Do not let a later
+        // unnamed Update Brush save these settings over the previously selected library preset.
         s.tools.current_preset = None;
         s.tools.current_preset_occurrence = 0;
         s.tools.pending_preset_entry = None;
@@ -320,8 +321,7 @@ pub(crate) fn journal_params(_: &Session, id: &str, params: &mut Value) {
 }
 
 impl Session {
-    /// Stage the desktop's exact destination brush for the immediately following deferred
-    /// `tool.presets.select` command. The value remains typed so loaded brush tiles stay resident.
+    /// Stage the desktop's typed destination brush for the immediately following deferred select.
     pub fn stage_tool_preset_brush_base(&mut self, preset: &str, base: photocraft_paint::BrushSettings) -> bool {
         if self.staged_tool_preset_brush_base.is_some() {
             return false;
@@ -330,7 +330,7 @@ impl Session {
         true
     }
 
-    /// Clear a staged desktop brush if the command was rejected before it consumed the handoff.
+    /// Clear an unused staged brush if selection fails before consuming the handoff.
     pub fn clear_staged_tool_preset_brush_base(&mut self, preset: &str) {
         if self.staged_tool_preset_brush_base.as_ref().is_some_and(|(name, _)| name == preset) {
             self.staged_tool_preset_brush_base = None;
@@ -349,6 +349,22 @@ impl Session {
     }
 }
 
+/// Empty is a real tool-preset identity. Whitespace-only keys must not alias it; non-empty keys keep their existing parsing.
+fn preset_key<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
+    match p.get("preset").and_then(Value::as_str) {
+        Some("") => Ok(""),
+        _ => req_str(p, "preset", cmd),
+    }
+}
+
+fn rename_index(presets: &[ToolPreset], from: &str, to: &str, cmd: &str) -> Result<usize> {
+    let at = presets.iter().position(|preset| preset.name == from).ok_or_else(|| bad(cmd, format!("no preset \"{from}\"")))?;
+    if presets.iter().enumerate().any(|(other, preset)| other != at && preset.name == to) {
+        return Err(bad(cmd, format!("a preset named \"{to}\" already exists")));
+    }
+    Ok(at)
+}
+
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.edit";
     let action = req_str(p, "action", CMD)?.to_string();
@@ -356,14 +372,37 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "tool presets support rename and delete"));
     }
     if action == "rename" {
-        checked_name(req_str(p, "name", CMD)?, CMD)?;
+        let from = preset_key(p, CMD)?;
+        let allow_empty = p.get("allowEmptyName").and_then(Value::as_bool) == Some(true);
+        let name = match p.get("name").and_then(Value::as_str) {
+            Some("") if allow_empty => String::new(),
+            _ => checked_name(req_str(p, "name", CMD)?, CMD)?,
+        };
+        // Tool presets have only the unnamed store: preserve the shared edit path's refusal of a named group.
+        if str_param(p, "group").is_some() {
+            return Err(bad(CMD, format!("no preset \"{from}\"")));
+        }
+        let at = rename_index(&s.presets().tool_presets, from, &name, CMD)?;
+        let st = &mut **s.presets_mut();
+        let Some(preset) = st.tool_presets.get_mut(at) else { return Err(bad(CMD, "the tool preset no longer exists")) };
+        preset.name = name.clone();
+        if st.tool_presets_sorted {
+            sort(&mut st.tool_presets);
+        }
+        presets_changed(s);
+        return Ok(json!({"name": name}));
     }
+    // The shared scalar-name parser rejects empty names. Its array delete already addresses exact names, including empty.
+    let exact_empty = (p.get("preset").and_then(Value::as_str) == Some("")).then(|| {
+        let mut params = p.clone();
+        params["preset"] = json!([""]);
+        params
+    });
     let mut groups = vec![Group::new("", std::mem::take(&mut s.presets_mut().tool_presets))];
-    let r = edit_groups(&mut groups, &action, p, CMD);
+    let r = edit_groups(&mut groups, &action, exact_empty.as_ref().unwrap_or(p), CMD);
     let st = &mut **s.presets_mut();
     st.tool_presets = groups.pop().map(|g| g.items).unwrap_or_default();
     let r = r?;
-    // A renamed preset takes its sorted place while Sort by Tool is on.
     if st.tool_presets_sorted {
         sort(&mut st.tool_presets);
     }
@@ -527,7 +566,9 @@ fn convert_all(s: &mut Session, _: &Value) -> Result<Value> {
     let mut taken: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
     let mut made = Vec::with_capacity(sources.len());
     for t in &sources {
-        let name = fitting_name(&t.name, |n| taken.contains(&n.to_lowercase()));
+        // Brush preset commands require a nonempty name. Use the tool name as when creating a preset without a name.
+        let base = if t.name.is_empty() { t.tool.trim() } else { &t.name };
+        let name = fitting_name(base, |n| taken.contains(&n.to_lowercase()));
         taken.insert(name.to_lowercase());
         made.push(converted(s, t, name, &group, CMD)?);
     }
@@ -592,7 +633,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"deferBrush":bool=false,"brushBase":BrushSettings?} → {name,tool,options} ("foreground" applies immediately; deferred brush validation uses the shell's destination brush when supplied, before applying foreground)"##,
+            params: r##"{"preset":name} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options)"##,
             enabled: always,
             run: select,
             journal: true,
@@ -602,7 +643,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":"rename|delete","preset":name|[names],"name":str (rename)}"##,
+            params: r##"{"action":"rename|delete","preset":name|[names] (exact empty name is addressable),"name":str (rename),"allowEmptyName":bool=false (rename only; accepts an exactly empty inline name)}"##,
             enabled: always,
             run: edit,
             journal: true,
