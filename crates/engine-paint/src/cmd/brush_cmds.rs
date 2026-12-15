@@ -1803,7 +1803,6 @@ fn define_from_selection_with_renderer(
     p: &Value,
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
-
     let name = name_param(p, "brush.defineFromSelection")?;
     let (brush, tw, th) = sample_selection_brush_with_renderer(s, render)?;
     // Defining a tip adds a preset, even when its name already exists.
