@@ -2,24 +2,30 @@
 //! `tools.setColors` (one history step per gesture) and recolour what is selected (`apply_color`).
 
 use craft::behavior::EditEvent;
+use craft::cms::convert::CmykConverter;
 use craft::color_ui::ui::{ColorPanel, ColorPanelAction, ColorPanelCommand, ColorPanelMenu, ColorPanelState, PanelTarget, PickedColor};
 use craft::theme::Srgba;
 use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Outbox};
 use serde_json::json;
 
 use super::PhotocraftApp;
+use crate::color_picker_ui::{PickTarget, converter};
 
 /// The Color tab: the panel in the view its panel menu picked (#6000).
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let colors = [srgba(app.session.tools.foreground), srgba(app.session.tools.background)];
     let inks = std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role));
     let alpha = alpha_target(app);
+    let state = app.ui.color_panel.shown(alpha);
+    let converter = panel_converter(app, state);
     let mut sent = Vec::new();
     let props = ColorProps {
         colors,
         inks,
         dynamic: app.session.prefs().interface.dynamic_color_sliders,
-        state: app.ui.color_panel.shown(alpha),
+        state,
+        cmyk_profile: converter.profile().content_hash(),
+        converter,
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("color-panel", props, color_view).show(ui);
@@ -48,6 +54,9 @@ struct ColorProps<'a> {
     inks: [Option<[f32; 4]>; 2],
     dynamic: bool,
     state: ColorPanelState,
+    cmyk_profile: u64,
+    #[memo_props(covered_by = "cmyk_profile", reason = "the ICC profile determines the converter's transforms")]
+    converter: CmykConverter,
     out: Outbox<'a, ColorEvent>,
 }
 
@@ -67,7 +76,7 @@ enum ColorEvent {
 fn color_view(props: &mut ColorProps<'_>, ui: &mut egui::Ui) {
     let before = props.state;
     let role = usize::from(before.background);
-    let mut panel = ColorPanel::new(Bind::bound(&mut props.state), props.colors).dynamic_tracks(props.dynamic);
+    let mut panel = ColorPanel::new(Bind::bound(&mut props.state), props.colors).dynamic_tracks(props.dynamic).cmyk(&props.converter);
     if let Some(inks) = props.inks[role] {
         panel = panel.edited(Some(PickedColor::in_model(props.colors[role], crate::color_picker_ui::inks_model(inks))));
     }
@@ -119,7 +128,14 @@ fn set_color(app: &mut PhotocraftApp, target: PanelTarget, event: &EditEvent<Pic
 /// and the panel's settings in that view, which its panel menu and the control channel change without running it.
 pub(crate) fn panel_key(app: &PhotocraftApp) -> u128 {
     let inks: [Option<[f32; 4]>; 2] = std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role));
-    MemoKey::of(&(app.ui.color_panel.shown(alpha_target(app)), inks))
+    let state = app.ui.color_panel.shown(alpha_target(app));
+    let cmyk_profile = panel_converter(app, state).profile().content_hash();
+    MemoKey::of(&(state, inks, cmyk_profile))
+}
+
+fn panel_converter(app: &PhotocraftApp, state: ColorPanelState) -> CmykConverter {
+    let target = if state.background { PickTarget::Background } else { PickTarget::Foreground };
+    converter(app, &target)
 }
 
 /// Whether an alpha channel is the editing target: the panel then shows one K slider (#17645). A spot channel, a
