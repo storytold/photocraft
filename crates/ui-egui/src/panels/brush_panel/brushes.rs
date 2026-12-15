@@ -50,6 +50,80 @@ fn group_label(p: &BrushPreset) -> &str {
     if p.group.is_empty() { UNGROUPED } else { &p.group }
 }
 
+/// The display name of a built-in brush preset: its English name through the translation system.
+/// `None` for any other name (a user's preset). Only what is shown is translated: a preset is
+/// found, stored and exported by its English name (`BrushKey::Preset`, the `.abr` and preset files),
+/// so files stay portable between languages.
+pub(super) fn builtin_name(name: &str) -> Option<&str> {
+    Some(match name {
+        "Hard Round" => tl!("Hard Round"),
+        "Soft Round" => tl!("Soft Round"),
+        "Hard Round Fine" => tl!("Hard Round Fine"),
+        "Soft Round Large" => tl!("Soft Round Large"),
+        "Hard Round Pressure Size" => tl!("Hard Round Pressure Size"),
+        "Soft Round Pressure Size" => tl!("Soft Round Pressure Size"),
+        "Hard Round Pressure Opacity" => tl!("Hard Round Pressure Opacity"),
+        "Soft Round Pressure Opacity" => tl!("Soft Round Pressure Opacity"),
+        "Hard Round Pressure Opacity and Flow" => tl!("Hard Round Pressure Opacity and Flow"),
+        "Soft Round Pressure Opacity and Flow" => tl!("Soft Round Pressure Opacity and Flow"),
+        "Airbrush Soft" => tl!("Airbrush Soft"),
+        "Airbrush Pressure Flow" => tl!("Airbrush Pressure Flow"),
+        "Calligraphy Flat" => tl!("Calligraphy Flat"),
+        "Hard Pencil" => tl!("Hard Pencil"),
+        "Soft Pencil" => tl!("Soft Pencil"),
+        "Chalk" => tl!("Chalk"),
+        "Charcoal" => tl!("Charcoal"),
+        "Pastel" => tl!("Pastel"),
+        "Wax Crayon" => tl!("Wax Crayon"),
+        "Dry Bristle" => tl!("Dry Bristle"),
+        "Rake" => tl!("Rake"),
+        "Watercolor Wet Edges" => tl!("Watercolor Wet Edges"),
+        "Watercolor Wash" => tl!("Watercolor Wash"),
+        "Ink Pen" => tl!("Ink Pen"),
+        "Oil Bristle" => tl!("Oil Bristle"),
+        "Gouache Flat" => tl!("Gouache Flat"),
+        "Ink Wash Sponge" => tl!("Ink Wash Sponge"),
+        "Spatter" => tl!("Spatter"),
+        "Stipple" => tl!("Stipple"),
+        "Confetti" => tl!("Confetti"),
+        "Foliage" => tl!("Foliage"),
+        "Grass" => tl!("Grass"),
+        "Sparkle" => tl!("Sparkle"),
+        "Sponge Texture" => tl!("Sponge Texture"),
+        "Canvas Texture" => tl!("Canvas Texture"),
+        "Halftone Dots" => tl!("Halftone Dots"),
+        "Dual Grain" => tl!("Dual Grain"),
+        _ => return None,
+    })
+}
+
+/// The display name of a built-in preset group, as [`builtin_name`]; `None` for a user's group.
+pub(super) fn builtin_group(name: &str) -> Option<&str> {
+    Some(match name {
+        "General Brushes" => tl!("General Brushes"),
+        "Dry Media Brushes" => tl!("Dry Media Brushes"),
+        "Wet Media Brushes" => tl!("Wet Media Brushes"),
+        "Special Effects Brushes" => tl!("Special Effects Brushes"),
+        _ => return None,
+    })
+}
+
+/// What the panel shows for a preset: a built-in's translated name, any other name as it is.
+fn preset_label(p: &BrushPreset) -> &str {
+    if p.builtin { builtin_name(&p.name).unwrap_or(&p.name) } else { &p.name }
+}
+
+/// Does the group `label` hold a built-in preset? Only such a group is a built-in group; a user's
+/// group that happens to share a built-in group's name is shown as typed.
+pub(super) fn group_holds_builtin(presets: &[BrushPreset], label: &str) -> bool {
+    presets.iter().any(|p| p.builtin && group_label(p) == label)
+}
+
+/// What the panel shows for a group: a built-in group's translated name, any other as it is.
+fn group_display<'a>(presets: &[BrushPreset], label: &'a str) -> &'a str {
+    if group_holds_builtin(presets, label) { builtin_group(label).unwrap_or(label) } else { label }
+}
+
 /// The folder path of `p`, cut at the depth the engine keeps.
 fn path_of(p: &BrushPreset) -> &[String] {
     &p.folder[..p.folder.len().min(MAX_FOLDER_DEPTH)]
@@ -144,7 +218,7 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             raw = group_raw(presets, p);
             open.clear();
             let count = counts.get(&(label, &[][..])).copied().unwrap_or(0);
-            rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: Vec::new() }, label, 0).count(count));
+            rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: Vec::new() }, group_display(presets, label), 0).count(count));
         }
         let path = path_of(p);
         let common = open.iter().zip(path).take_while(|(a, b)| ***a == **b).count();
@@ -154,7 +228,15 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             let count = counts.get(&(label, &path[..=k])).copied().unwrap_or(0);
             rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: path[..=k].to_vec() }, name.as_str(), k + 1).count(count));
         }
-        rows.push(brush_row(BrushKey::Preset(p.name.clone()), p.name.clone(), path.len() + 1, f64::from(p.brush.size), parts, env, &paint_of(&p.brush)));
+        rows.push(brush_row(
+            BrushKey::Preset(p.name.clone()),
+            preset_label(p).to_string(),
+            path.len() + 1,
+            f64::from(p.brush.size),
+            parts,
+            env,
+            &paint_of(&p.brush),
+        ));
     }
     rows
 }

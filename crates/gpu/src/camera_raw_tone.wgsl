@@ -18,15 +18,22 @@ struct Step {
     sizes2: vec4<u32>,
     // The tone pass (0 or 1), the statistics slot it reads (or selects into), a mode, a second slot.
     misc: vec4<u32>,
-    // A selection's ranks per bank.
-    ranks: array<vec4<u32>, 2>,
+    // A selection's ranks per bank. Vectors and fields here, not arrays: GLSL ES on Mali refuses an array with no
+    // precision (#23355); the layout is the same.
+    ranks0: vec4<u32>,
+    ranks1: vec4<u32>,
 }
 
 struct Tone {
     // Per pass: kind (0 Highlights, 1 Shadows), amount, sigma, unused.
-    passes: array<vec4<f32>, 2>,
+    passes0: vec4<f32>,
+    passes1: vec4<f32>,
     // Per pass, two rows of five knots: pass p, row r, knot i at p * 10 + r * 5 + i.
-    knots: array<vec4<f32>, 5>,
+    knots0: vec4<f32>,
+    knots1: vec4<f32>,
+    knots2: vec4<f32>,
+    knots3: vec4<f32>,
+    knots4: vec4<f32>,
     // REF_STEP, MAX_REFS.
     refs: vec4<f32>,
     // The pyramid's five taps.
@@ -151,7 +158,15 @@ fn llf(slot: u32) -> Llf {
 
 fn knot_at(p: u32, row: u32, i: u32) -> f32 {
     let k = p * 10u + row * 5u + i;
-    return T.knots[k / 4u][k % 4u];
+    var v: vec4<f32>;
+    switch (k / 4u) {
+        case 0u: { v = T.knots0; }
+        case 1u: { v = T.knots1; }
+        case 2u: { v = T.knots2; }
+        case 3u: { v = T.knots3; }
+        default: { v = T.knots4; }
+    }
+    return v[k % 4u];
 }
 
 // `local_tone::knot`.
@@ -174,7 +189,7 @@ fn excess(d: f32, sigma: f32) -> f32 {
 
 // `TonePass::remap` of pass `p`.
 fn remap(x: f32, g: f32, p: u32, l: Llf) -> f32 {
-    let pp = T.passes[p];
+    let pp = select(T.passes0, T.passes1, p >= 1u);
     if pp.x == 0.0 {
         return x + knot((g - l.range_lo) / l.span, p, 0u) * pp.y * excess(max(x - g, 0.0), pp.z);
     }
@@ -405,8 +420,13 @@ fn threshold(lo: vec4<u32>, hi: vec4<u32>, t: u32) -> vec4<u32> {
     return lo + min(q * (t + 1u) - vec4(1u), d);
 }
 
-fn interval(bank: i32) -> array<vec4<u32>, 2> {
-    return array(textureLoad(uint_a, vec2(0, bank), 0), textureLoad(uint_a, vec2(1, bank), 0));
+// The interval's low and high ends of `bank`.
+fn interval_lo(bank: i32) -> vec4<u32> {
+    return textureLoad(uint_a, vec2(0, bank), 0);
+}
+
+fn interval_hi(bank: i32) -> vec4<u32> {
+    return textureLoad(uint_a, vec2(1, bank), 0);
 }
 
 // Per `edge × edge` tile and threshold (a column per threshold): how many keys are at or below
@@ -421,8 +441,7 @@ fn fs_count(@builtin(position) pos: vec4<f32>) -> Banks {
     var out: Banks;
     out.a = vec4(0u);
     out.b = vec4(0u);
-    let i0 = interval(0);
-    let m0 = threshold(i0[0], i0[1], split);
+    let m0 = threshold(interval_lo(0), interval_hi(0), split);
     let end = min((t + vec2(1)) * f, src_size());
     for (var y = t.y * f; y < end.y; y++) {
         for (var x = t.x * f; x < end.x; x++) {
@@ -435,8 +454,7 @@ fn fs_count(@builtin(position) pos: vec4<f32>) -> Banks {
     }
     let end2 = min((t + vec2(1)) * f, vec2<i32>(S.sizes2.xy));
     if end2.x > t.x * f && end2.y > t.y * f {
-        let i1 = interval(1);
-        let m1 = threshold(i1[0], i1[1], split);
+        let m1 = threshold(interval_lo(1), interval_hi(1), split);
         for (var y = t.y * f; y < end2.y; y++) {
             for (var x = t.x * f; x < end2.x; x++) {
                 out.b += select(vec4(0u), vec4(1u), vec4(key(textureLoad(plane_b, vec2(x, y), 0).r)) <= m1);
@@ -475,12 +493,13 @@ fn fs_reduce(@builtin(position) pos: vec4<f32>) -> Banks {
 fn fs_update(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
     let p = pixel(pos);
     let n = src_size();
-    let i = interval(p.y);
-    let rank = S.ranks[p.y];
-    var lo = i[0];
-    var hi = i[1];
+    let i_lo = interval_lo(p.y);
+    let i_hi = interval_hi(p.y);
+    let rank = select(S.ranks0, S.ranks1, p.y >= 1);
+    var lo = i_lo;
+    var hi = i_hi;
     var found = vec4(false);
-    var prev = i[0];
+    var prev = i_lo;
     for (var s = 0u; s < splits(); s++) {
         var count = vec4(0u);
         for (var y = 0; y < n.y; y++) {
@@ -493,7 +512,7 @@ fn fs_update(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
                 }
             }
         }
-        let thr = threshold(i[0], i[1], s);
+        let thr = threshold(i_lo, i_hi, s);
         let take = !found & (count > rank);
         hi = select(hi, thr, take);
         if s > 0u {
