@@ -144,6 +144,9 @@ fn lossy_openraster_save_as_keeps_a_plain_document_unsaved() {
     let mut lossless = app();
     lossless.run("file.new", json!({"width": 4, "height": 4, "name": "Flat"})).unwrap();
     assert!(crate::services::plain_raster(&lossless.session.active().unwrap().doc).is_some());
+    // New documents carry XMP metadata, which OpenRaster cannot preserve.
+    // Clear it so this control is genuinely lossless, like the engine fixture.
+    std::sync::Arc::make_mut(lossless.session.active_mut().unwrap().doc_mut()).metadata.xmp = None;
     assert!(photocraft_engine::file_cmds::holds_at(&lossless.session.active().unwrap().doc, "lossless.ora"));
     let ctx = lossless.ctx().clone();
     menus::invoke(&mut lossless, &ctx, "file.saveAs", json!({"path": "lossless.ora"})).unwrap();
