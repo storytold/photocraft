@@ -1158,7 +1158,9 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(limit) = ink_limit.filter(|limit| oy.saturating_add(th as i32) > *limit) {
                     // Use the existing placement unless the requested glyphs need more room.
                     // Preserve the type size and fit the aspect ratio into the remaining image area.
-                    let first = pixel_offset(y0, 1.0, cell_y);
+                    // This retry moves to the row start, not the centered position whose
+                    // rounded bounds were checked above. Clamp it to a complete row pixel.
+                    let first = pixel_offset(y0, 1.0, Some(pixel_cell(r, rows, ph)));
                     let room = f64::from(limit.saturating_sub(first)).min(fit_h);
                     if room >= 1.0 {
                         (tw, th) = size((fit_w / w).min(room / h), room);

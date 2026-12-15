@@ -272,3 +272,30 @@ fn large_accented_caption_has_no_ink_in_its_thumbnail() {
     assert!(!ink.is_empty() && ink.y0 >= image.y1, "caption ink {ink:?} overlaps its image {image:?}");
     assert!(Rect::new(0, 0, 200, 200).contains_rect(&ink), "caption ink {ink:?} leaves its cell");
 }
+
+#[test]
+fn a_descender_does_not_push_its_thumbnail_above_a_fractional_row() {
+    let plain = tempfile::tempdir().unwrap();
+    let descender = tempfile::tempdir().unwrap();
+    for (dir, label) in [(plain.path(), "B"), (descender.path(), "ZÁg")] {
+        image(dir, "A", 40, 40, "#c03030");
+        image(dir, label, 40, 40, "#30c030");
+    }
+    let options = json!({
+        "units":"pixels","width":100,"height":100,"resolution":35,"columns":1,"rows":3,
+        "font":"Inter","fontStyle":"Regular","fontSize":4,"autoSpacing":false,"horizontal":0,"vertical":0
+    });
+    let plain = sheet(plain.path(), options.clone());
+    let descender = sheet(descender.path(), options);
+    let image = bounds(&descender, "ZÁg", false);
+    let ink = bounds(&descender, "ZÁg", true);
+    assert!(image.y0 >= 34, "the second row starts at ceil(100/3): {image:?}");
+    assert!(image.height() < bounds(&plain, "B", false).height(), "the descent must actually reduce the image: {image:?}");
+    assert!(!ink.is_empty() && ink.y0 >= image.y1, "caption {ink:?} must stay below thumbnail {image:?}");
+    assert!(image.y1 <= 66, "the second row ends at floor(200/3): {image:?}");
+    for text in [false, true] {
+        let first = bounds(&descender, "A", text);
+        assert_eq!(first, bounds(&plain, "A", text), "the first row is unaffected");
+        assert!(first.y1 <= image.y0, "the second thumbnail must not intrude on the previous row");
+    }
+}
