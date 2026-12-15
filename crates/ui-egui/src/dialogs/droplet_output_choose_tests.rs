@@ -1,7 +1,7 @@
 //! #15872: Create Droplet's Destination Folder is a Choose… button (greyed unless Destination is
 //! Folder) that opens the folder picker titled "Choose a folder for the droplet's output...", and
 //! the chosen folder shows under it as a path label ending in a path separator. Nothing shows
-//! before a folder is chosen; OK without one keeps today's default output folder (not measured).
+//! before a folder is chosen; OK without one asks for a folder (#13715).
 
 use std::path::MAIN_SEPARATOR;
 use std::sync::Arc;
@@ -103,20 +103,21 @@ fn choose_opens_the_titled_folder_picker_and_shows_the_chosen_folder() {
     assert_eq!(field(&h, id, "output"), json!(folder));
 }
 
-/// Choose… picking the folder the row opens on still shows it: the pick is explicit.
+/// Choose… picking a folder shows it, and the next open of the dialog has no folder chosen again.
 #[test]
 fn choosing_the_default_folder_shows_it() {
     let files = Arc::new(ScriptedFiles::held());
     let (mut h, id) = opened(Some(files.clone()));
     set(&mut h, id, "destination", json!("folder"));
-    let default = field(&h, id, "output").as_str().unwrap().to_owned();
+    assert_eq!(field(&h, id, "output"), json!(""), "no default folder is chosen for the user");
+    let default = super::droplet_default_dir(h.state());
     h.get_by_label("Choose…").click();
     h.run_steps(4);
     files.answer(Picked::Paths(vec![std::path::PathBuf::from(&default)])).unwrap();
     h.state_mut().poll_file_dialog();
     h.run_steps(4);
     let label = format!("{default}{MAIN_SEPARATOR}");
-    assert!(h.query_by_label(&label).is_some(), "the chosen default shows: {label}");
+    assert!(h.query_by_label(&label).is_some(), "the chosen folder shows: {label}");
     // A new open has no folder chosen.
     let ctx = h.ctx.clone();
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
@@ -125,6 +126,28 @@ fn choosing_the_default_folder_shows_it() {
     h.run_steps(4);
     set(&mut h, id, "destination", json!("folder"));
     assert!(h.query_by_label(&label).is_none(), "nothing shows before a pick in a new open");
+}
+
+/// Choose… starts the picker in the folder `output` names, or its existing parent.
+#[test]
+fn choose_starts_the_picker_in_the_current_output_folder() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = opened(Some(files.clone()));
+    set(&mut h, id, "destination", json!("folder"));
+    let dir = tempfile::tempdir().unwrap();
+    set(&mut h, id, "output", json!(dir.path().to_string_lossy()));
+    h.get_by_label("Choose…").click();
+    h.run_steps(4);
+    assert_eq!(files.requests().last().unwrap().directory.as_deref(), Some(dir.path()));
+    files.answer(Picked::Cancelled).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(4);
+
+    let missing = dir.path().join("not-yet");
+    set(&mut h, id, "output", json!(missing.to_string_lossy()));
+    h.get_by_label("Choose…").click();
+    h.run_steps(4);
+    assert_eq!(files.requests().last().unwrap().directory.as_deref(), Some(dir.path()), "a folder that does not exist yet starts in its parent");
 }
 
 /// Automation still sets `output` directly, and the row shows it as a chosen folder.
@@ -139,18 +162,19 @@ fn automation_sets_the_output_folder() {
     assert_eq!(field(&h, id, "output"), json!("out/dir/"));
 }
 
-/// Not measured: OK with Folder and no folder chosen keeps today's default, `<folder>/droplet-output`.
+/// OK with Folder and no folder chosen has no default output to keep: it asks for a folder and keeps the dialog open (#13715).
 #[test]
 fn ok_without_a_chosen_folder_keeps_the_default_output() {
     let (mut h, id) = opened(None);
-    let output = field(&h, id, "output");
-    assert!(output.as_str().is_some_and(|o| o.ends_with("/droplet-output")), "{output}");
+    assert_eq!(field(&h, id, "output"), json!(""), "the row opens with no folder chosen");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("d.pcdroplet");
     set(&mut h, id, "path", json!(path.to_string_lossy()));
     set(&mut h, id, "destination", json!("folder"));
     let ctx = h.ctx.clone();
-    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
-    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["options"]["output"], output);
+    let _ = crate::dialogs::confirm(h.state_mut(), &ctx, id);
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some(), "the dialog stays open");
+    assert!(h.query_all_by_label_contains("You must choose a destination folder.").count() > 0);
+    assert!(!path.exists(), "nothing is written");
 }

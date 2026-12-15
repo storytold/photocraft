@@ -141,6 +141,7 @@ fn create_droplet_ok_stores_the_destination_in_the_droplet() {
     assert!(v["options"].get("output").is_none(), "a saveAndClose droplet stores no output folder either");
     let v = saved_at(&mut app, "folder.pcdroplet", &|app, ctx, id| {
         set(app, ctx, id, "destination", json!("folder"));
+        set(app, ctx, id, "output", json!(dir.path().to_string_lossy()));
         set(app, ctx, id, "overrideSaveAs", json!(true));
     });
     assert_eq!(v["options"]["destination"], json!("folder"));

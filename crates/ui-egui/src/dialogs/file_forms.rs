@@ -83,13 +83,10 @@ pub(crate) fn open_contact_sheet(app: &mut PhotocraftApp) -> DialogId {
 
 /// File › Automate › Create Droplet, on the Actions panel's selected action. Refused without one.
 pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let dir = droplet_default_dir(app);
     let Some(action) = crate::actions::selected_action(app) else {
         return Err("record an action in the Actions panel first".into());
     };
     let name = action.name.clone();
-    // A folder chosen in an earlier open is not chosen in this one.
-    app.ctx().data_mut(|data| data.remove_temp::<String>(droplet_output_chosen_id()));
     let mut rows = vec![
         Param::framed(tl!("Save Droplet In")),
         droplet_path_row(),
@@ -128,7 +125,7 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         ),
     ));
     rows.push(Param::new("overrideSaveAs", tl!("Override Action \"Save As\" Commands"), ParamKind::bool(false)).enabled_when("destination", "folder"));
-    rows.push(droplet_output_row(format!("{dir}/droplet-output")));
+    rows.push(droplet_output_row());
     rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
     // Errors (#13713), worded as the reference application words its two entries and in its order,
     // opening on Stop for Errors. The ids are the words `create_droplet` turns into Batch's own
@@ -157,27 +154,24 @@ pub(crate) const CHOOSE_DROPLET_OUTPUT: &str = "chooseDropletOutput";
 
 /// Create Droplet's Destination Folder row (#15872): Choose… opens the folder picker ([`choose_droplet_output`]), and
 /// the chosen folder shows under it as a path label ending in a path separator; nothing shows before a folder is
-/// chosen. The `output` value opens on today's `default` (the reference's OK with no folder chosen is not measured),
-/// so OK without a pick writes what it wrote before. Automation sets `output` as before.
-fn droplet_output_row(default: String) -> Param {
-    let opening = default.clone();
-    Param::custom("output", tl!("Output"), move |ui, fields, context| {
+/// chosen. The `output` value opens empty, so OK with Destination on Folder and no folder chosen gets the "You must
+/// choose a destination folder." alert of [`check`] (#13715). Automation sets `output` as before.
+fn droplet_output_row() -> Param {
+    Param::custom("output", tl!("Output"), |ui, fields, context| {
         Stack::new()
             .show(ui, |ui, _| {
                 let button = Button::new(tl!("Choose…")).show(ui);
                 if clicked(&button) {
                     context.request_action(CHOOSE_DROPLET_OUTPUT);
                 }
-                // The default shows only once Choose… picked it.
-                let chosen = ui.ctx().data(|data| data.get_temp::<String>(droplet_output_chosen_id()));
-                if let Some(folder) = fields.text("output").filter(|path| !path.is_empty() && (*path != default || chosen.as_deref() == Some(*path))) {
+                if let Some(folder) = fields.text("output").filter(|path| !path.is_empty()) {
                     Text::new(folder_label(folder)).show(ui);
                 }
                 button.response.clone()
             })
             .output
     })
-    .opens_with(FieldValue::Text(opening))
+    .opens_with(FieldValue::Text(String::new()))
     .on_set(|fields, key, value| {
         let Value::String(path) = value else { return Err("output must be a folder path".into()) };
         fields.set(key, FieldValue::Text(path));
@@ -186,26 +180,32 @@ fn droplet_output_row(default: String) -> Param {
     .enabled_when("destination", "folder")
 }
 
-/// Where the folder Choose… picked last is kept, so a pick of the default folder shows too.
-fn droplet_output_chosen_id() -> egui::Id {
-    egui::Id::unique("pc-droplet-output-chosen")
-}
-
 /// A chosen folder as the dialog shows it: its path with a trailing path separator.
 pub(crate) fn folder_label(path: &str) -> String {
     if path.ends_with(['/', '\\']) { path.to_owned() } else { format!("{path}{}", std::path::MAIN_SEPARATOR) }
 }
 
 /// Create Droplet's Choose…: the folder picker titled as the reference titles it; the chosen folder becomes `output`.
-/// A cancelled picker leaves the row as it was, and an answer that comes after the dialog closed is dropped.
+/// The picker starts in the folder `output` names, else in its existing parent, else in the document's folder. A
+/// cancelled picker leaves the row as it was, and an answer that comes after the dialog closed is dropped.
 pub(crate) fn choose_droplet_output(app: &mut PhotocraftApp, id: DialogId) {
-    let request = PickRequest::folder(CHOOSE_DROPLET_OUTPUT).title(tl!("Choose a folder for the droplet's output..."));
+    let current = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| match dialog.fields().get("output") {
+        Some(FieldValue::Text(text)) if !text.is_empty() => Some(std::path::PathBuf::from(text)),
+        _ => None,
+    });
+    let start = current
+        .and_then(|path| if path.is_dir() { Some(path) } else { path.parent().map(std::path::Path::to_path_buf) })
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| std::path::PathBuf::from(droplet_default_dir(app)));
+    let mut request = PickRequest::folder(CHOOSE_DROPLET_OUTPUT).title(tl!("Choose a folder for the droplet's output..."));
+    if start.is_dir() {
+        request = request.directory(start);
+    }
     let result = app.ask_file(request, move |app, picked| {
         let Picked::Paths(paths) = picked else { return Err("no folder chosen".into()) };
         let folder = paths.first().and_then(|path| path.to_str()).ok_or("no folder chosen")?.to_owned();
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
-            dialog.set_field("output", FieldValue::Text(folder.clone()));
-            app.ctx().data_mut(|data| data.insert_temp(droplet_output_chosen_id(), folder));
+            dialog.set_field("output", FieldValue::Text(folder));
         }
         Ok(Value::Null)
     });
