@@ -26,15 +26,10 @@ fn started(zoom: f32) -> H {
     app.run("select.deselect", json!({})).unwrap();
     app.ui.panels.context_task_bar = false;
     let ctx = app.ctx().clone();
-    let mut h = Harness::builder()
-        .with_context(ctx)
-        .with_size(vec2(2600.0, 1600.0))
-        .with_max_steps(64)
-        .with_step_dt(1.0 / 60.0)
-        .build_eframe(move |cc| {
-            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            app
-        });
+    let mut h = Harness::builder().with_context(ctx).with_size(vec2(2600.0, 1600.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        app
+    });
     h.run_steps(4);
     let v = &mut h.state_mut().ui.views[0];
     v.zoom = zoom;
