@@ -83,6 +83,7 @@ mod eraser_bitmap_threshold;
 mod eraser_locked;
 mod explicit_layer_target;
 mod export_shape_strokes;
+mod fill_layer_inside_stroke;
 mod fill_lock_transparency;
 mod filter_locked;
 mod filter_rasterize;

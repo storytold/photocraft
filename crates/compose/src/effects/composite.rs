@@ -659,6 +659,17 @@ impl<'a> EffectPass<'a> {
         fields: &StrokeFields,
         alloc: &A,
     ) -> Result<(), A::Error> {
+        // A fill layer (or a group holding one) renders on past the canvas, where its effect shape
+        // (the maps' shape, which the distance field is built from) has ended (#16209): its inside
+        // strokes stay within that shape, so the fill past the canvas keeps its colour.
+        let gated;
+        let shape = if !strokes.is_empty() && crate::extents::shape_ends_at_canvas(self.layer) {
+            let ends = self.maps.crop(&self.maps.shape, self.big, 0.0);
+            gated = Map { w: shape.w, h: shape.h, v: shape.v.iter().zip(&ends.v).map(|(a, e)| a.min(*e)).collect() };
+            &gated
+        } else {
+            shape
+        };
         for st in strokes.iter().rev().copied() {
             let (in_w, _) = stroke_widths(st);
             if in_w <= 0.0 {

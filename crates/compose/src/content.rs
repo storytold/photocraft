@@ -54,7 +54,7 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
             let gradient = if matches!(original, Fill::Gradient { .. }) { alloc.gradient(layer.id) } else { None };
             let projected = alloc.fill(original);
             let f = gradient.map(|(fill, _, _)| fill).or(projected.as_ref()).unwrap_or(original);
-            match &layer.fill_cache {
+            let mut fill_buf = match &layer.fill_cache {
                 // Photoshop's own rendering, valid while the fill is unchanged.
                 Some(c) if gradient.map_or_else(|| c.fill == *f, |(_, _, cache_matches)| cache_matches) => {
                     surface_to_scratch_with(&c.surface, rect, mask.as_deref(), alloc)?
@@ -76,7 +76,17 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
                     }
                 }
                 _ => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
+            };
+            if let Some(end) = alloc.fills_end_at().filter(|end| !end.contains_rect(&rect)) {
+                let w = rect.width().max(1) as usize;
+                for (i, p) in fill_buf.px.iter_mut().enumerate() {
+                    let (x, y) = (rect.x0.saturating_add((i % w) as i32), rect.y0.saturating_add((i / w) as i32));
+                    if !(end.x0..end.x1).contains(&x) || !(end.y0..end.y1).contains(&y) {
+                        *p = [0.0; 4];
+                    }
+                }
             }
+            fill_buf
         }
         LayerContent::Adjustment(_) => return Ok(None),
         _ => match layer.surface() {
