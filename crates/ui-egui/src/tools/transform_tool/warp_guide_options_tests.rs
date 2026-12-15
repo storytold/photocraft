@@ -10,6 +10,7 @@ use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::kittest::{NodeT, Queryable};
 
+use super::draw::{Shown, show_warp};
 use super::*;
 use crate::canvas::document_display::active_view;
 use crate::state::{Tool, ToolOptions, WarpGuideColor, WarpGuideOptions, WarpGuideShow};
