@@ -1618,5 +1618,7 @@ mod type_paste_lorem_selection_tests;
 #[cfg(test)]
 #[path = "type_opentype_kana_italics_tests.rs"]
 mod type_opentype_kana_italics_tests;
+
+#[cfg(test)]
 #[path = "type_opentype_japanese_forms_tests.rs"]
 mod type_opentype_japanese_forms_tests;
