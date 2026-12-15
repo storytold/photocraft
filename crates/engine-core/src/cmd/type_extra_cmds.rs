@@ -1040,7 +1040,25 @@ pub fn japanese_feature_state(t: &TextLayer, a: usize, b: usize, tag: &str) -> O
 /// menus and `command.list` show: it holds as soon as any layer the command would target has such
 /// a run, because the write itself only touches the Japanese runs of that target set.
 fn has_japanese_format_target(s: &Session, tag: &str) -> std::result::Result<(), String> {
-    let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
+    japanese_format_target(s, tag, &Value::Null)
+}
+
+/// The precondition of Kana and Roman Italics for a call that lists its `"layers"`: judged on those
+/// layers, which are the ones the command writes, not on the selection (#18312 review). A call
+/// naming one `"layer"` is judged with that layer active (`explicit_layer_enabled`). `None` for
+/// other commands and calls.
+pub(crate) fn japanese_feature_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    let tag = match id {
+        "type.openType.kana" => KANA_FEATURE_TAG,
+        "type.openType.romanItalics" => ROMAN_ITALIC_FEATURE_TAG,
+        _ => return None,
+    };
+    (p.get("layers").is_some() && p.get("layer").is_none()).then(|| japanese_format_target(s, tag, p))
+}
+
+/// [`has_japanese_format_target`] over the layers `p` targets, each over its whole text.
+fn japanese_format_target(s: &Session, tag: &str, p: &Value) -> std::result::Result<(), String> {
+    let ids = format_targets(s, p).map_err(|e| e.to_string())?;
     let st = s.active().ok_or("no document open".to_string())?;
     let texts = || ids.iter().filter_map(|id| st.doc.layer(*id)).filter_map(|l| if let LayerContent::Text(t) = &l.content { Some(t) } else { None });
     if texts().any(|t| japanese_run_offers_bytes(t, 0, t.text.len(), tag)) {

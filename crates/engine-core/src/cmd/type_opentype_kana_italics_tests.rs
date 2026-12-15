@@ -203,6 +203,25 @@ fn kana_is_enabled_when_any_targeted_run_is_japanese() {
 }
 
 #[test]
+fn a_layers_list_is_judged_on_the_listed_layers_not_the_selection() {
+    let mut s = session();
+    let ja = text_layer(&mut s, "kana", "ja");
+    let en = text_layer(&mut s, "abc", "en-US");
+    assert_eq!(s.active().unwrap().selected_layers(), [en], "only the English layer is selected");
+    assert!(!s.is_enabled("type.openType.kana"), "the menu (no params) reads the English selection");
+    for cmd in ["type.openType.kana", "type.openType.romanItalics"] {
+        s.execute(cmd, json!({"layers": [ja.0], "on": true})).unwrap_or_else(|e| panic!("{cmd} on the listed Japanese layer: {e}"));
+    }
+    assert!(on_at(&s, ja, 0, "hkna") && on_at(&s, ja, 0, "ital"), "written to the listed layer");
+    assert!(!on_at(&s, en, 0, "hkna") && !on_at(&s, en, 0, "ital"), "the selected English layer is untouched");
+    // And the other way round: a Japanese selection does not let a list of English layers run.
+    s.execute("layer.select", json!({"layer": ja.0})).unwrap();
+    assert!(s.is_enabled("type.openType.kana"));
+    assert!(s.execute("type.openType.kana", json!({"layers": [en.0], "on": true})).is_err(), "no listed run is Japanese");
+    assert!(!on_at(&s, en, 0, "hkna"));
+}
+
+#[test]
 fn the_toggles_write_only_the_japanese_runs() {
     let mut s = session();
     let ja = text_layer(&mut s, "kana", "ja");
