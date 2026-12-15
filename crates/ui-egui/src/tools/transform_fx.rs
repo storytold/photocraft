@@ -55,6 +55,12 @@ pub fn work_layer(layer: &Layer, scale: f64) -> Layer {
     l.fill_cache = None;
     l.blend = BlendMode::Normal;
     photocraft_engine::image_cmds::scale_effects_preview(&mut l.effects, scale as f32);
+    for e in &mut l.effects.items {
+        // A pattern stroke's phase is in pixels: at the work scale, as its pattern is (#16766).
+        if let Effect::Stroke(st) = e {
+            st.fill.phase = (st.fill.phase.0 * scale as f32, st.fill.phase.1 * scale as f32);
+        }
+    }
     l.effects.reference = l.effects.reference.map(|(x, y)| (x * scale, y * scale));
     l
 }
@@ -212,6 +218,7 @@ mod tests {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
             overprint: false,
+            fill: Default::default(),
         })
     }
 
@@ -257,6 +264,25 @@ mod tests {
         };
         assert_eq!(pattern_stroke_scale(&work_layer(&with_pattern(0.02), 0.25)), Some(0.005));
         assert_eq!(pattern_stroke_scale(&work_layer(&with_pattern(20.0), 1.0)), Some(20.0));
+    }
+
+    /// A pattern stroke's phase is drawn at the work scale, as its pattern is: half the size, half the phase; the
+    /// layer's own phase stays (#24408 review).
+    #[test]
+    fn work_layer_scales_a_pattern_strokes_phase() {
+        let Effect::Stroke(mut st) = stroke(3.0) else { panic!("a stroke") };
+        st.paint = FxPaint::Pattern { name: "Bubbles".into(), id: String::new(), scale: 1.0 };
+        st.fill.phase = (10.0, 6.0);
+        let layer = styled(vec![Effect::Stroke(st)]);
+        let phase = |l: &Layer| {
+            l.effects.items.iter().find_map(|e| match e {
+                Effect::Stroke(st) => Some(st.fill.phase),
+                _ => None,
+            })
+        };
+        assert_eq!(phase(&work_layer(&layer, 0.5)), Some((5.0, 3.0)));
+        assert_eq!(phase(&work_layer(&layer, 1.0)), Some((10.0, 6.0)), "full size keeps it");
+        assert_eq!(phase(&layer), Some((10.0, 6.0)), "the layer's phase is not changed");
     }
 
     fn doc() -> Document {

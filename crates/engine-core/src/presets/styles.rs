@@ -178,8 +178,12 @@ fn resolve_style_effects(s: &Session, fx_list: &[Effect]) -> Result<(Vec<Effect>
     let mut pats = Vec::new();
     for fx in fx_list {
         let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx.clone())?;
+        // A pattern stroke saved with no pattern yet (a stroke just switched to Pattern) takes the first library
+        // pattern, as `layer.layerStyle.stroke` does (#16766); one that names its pattern stays as it is.
+        let (fx, stroke_pat) = crate::pattern_cmds::resolve_stroke_pattern(s, fx, &Value::Null)?;
         effects.push(fx);
         pats.extend(pat);
+        pats.extend(stroke_pat);
     }
     // Pattern strokes and bevel textures name their pattern too: copy it when the library has it.
     for (name, id) in photocraft_io::asl_map::referenced_patterns(&effects) {

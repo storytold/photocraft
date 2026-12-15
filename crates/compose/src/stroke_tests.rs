@@ -21,7 +21,7 @@ fn px(doc: &Document, x: i32, y: i32) -> [f32; 4] {
 }
 
 fn stroke(size: f32, position: StrokePosition, paint: FxPaint) -> Effect {
-    Effect::Stroke(StrokeFx { common: FxCommon::new(BlendMode::Normal, 1.0), size, position, paint, overprint: false })
+    Effect::Stroke(StrokeFx { common: FxCommon::new(BlendMode::Normal, 1.0), size, position, paint, overprint: false, fill: Default::default() })
 }
 
 fn blue() -> FxPaint {
@@ -449,6 +449,32 @@ fn gradient_stroke_spans_the_strokes_extent() {
         assert!((p[0] - t_in(stroke_frame, 20, y)).abs() <= 0.01, "row {y}: {p:?}");
     }
     assert!((t_in(stroke_frame, 20, 9) - t_in(layer_frame, 20, 9)).abs() > 0.05);
+}
+
+/// Align with Layer off (#16766): the stroke's gradient leaves the stroke's extent and spans the
+/// layer's effects frame instead, as an unaligned Gradient Overlay does.
+#[test]
+fn unaligned_gradient_stroke_spans_the_layer_frame() {
+    let mut d = doc(40, 40);
+    let mut l = Layer::raster("sq", PixelFormat::RGBA8);
+    l.surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+    let g = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle: 90.0, align: false, ..Gradient::default() };
+    l.effects.items = vec![stroke(4.0, StrokePosition::Outside, FxPaint::Gradient(g.clone()))];
+    d.layers.push(l);
+    let unaligned: Vec<[f32; 4]> = [7, 9, 31, 32].iter().map(|&y| px(&d, 20, y)).collect();
+    let mut aligned = d.clone();
+    if let Some(Effect::Stroke(st)) = aligned.layers[1].effects.items.first_mut() {
+        st.paint = FxPaint::Gradient(Gradient { align: true, ..g });
+    }
+    let t_in = |frame: Rect, x: i32, y: i32| {
+        let (a, s, o) = crate::fill_layout::gradient_layout(GradientStyle::Linear, 90.0, 1.0, (0.0, 0.0), frame);
+        effects::gradient_t(GradientStyle::Linear, a, s, false, o, frame, x as f32 + 0.5, y as f32 + 0.5)
+    };
+    let layer_frame = Rect::new(10, 10, 30, 30);
+    for (p, y) in unaligned.iter().zip([7, 9, 31, 32]) {
+        assert!((p[0] - t_in(layer_frame, 20, y)).abs() <= 0.01, "row {y}: {p:?}");
+    }
+    assert!((unaligned[1][0] - px(&aligned, 20, 9)[0]).abs() > 0.05, "turning Align with Layer on moves the gradient");
 }
 
 #[test]

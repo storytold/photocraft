@@ -1631,7 +1631,7 @@ impl<'a> Planner<'a> {
             if let Effect::Stroke(st) = e {
                 let (in_w, _) = stroke_widths(st);
                 if in_w > 0.0 {
-                    let paint = self.fx_paint(&st.paint, anchor);
+                    let paint = self.stroke_paint(st, anchor);
                     let frame = self.fx.get(fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(sb);
                     l = self.paint(
                         l,
@@ -1721,7 +1721,7 @@ impl<'a> Planner<'a> {
                 cover = Some(self.fx_init(clip, ll, None, INIT_COVER, 1.0));
             }
             for (n, &(i, st)) in outs.iter().enumerate() {
-                let paint = self.fx_paint(&st.paint, anchor);
+                let paint = self.stroke_paint(st, anchor);
                 let flags = F_STROKE_OUT | if vector_shape { F_VECTOR } else { 0 } | if outline { F_OUTLINE } else { 0 } | if n == 0 { F_FIRST } else { 0 };
                 let frame = self.fx.get(fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(sb);
                 // Share × blended colour, then coverage (both read the coverage so far).
@@ -1865,6 +1865,19 @@ impl<'a> Planner<'a> {
                 Some(pat) => Paint::Pattern(pat, placement(anchor, true, (0.0, 0.0), *scale, 0.0)),
                 None => Paint::None,
             },
+        }
+    }
+
+    /// A stroke's paint: [`Self::fx_paint`] with the stroke's own fill settings (#16766), a gradient's Dither and a
+    /// pattern's Link with Layer and phase, as `effects` paints them.
+    fn stroke_paint(&self, st: &'a photocraft_doc::StrokeFx, anchor: (f64, f64)) -> Paint<'a> {
+        match &st.paint {
+            FxPaint::Gradient(g) => Paint::Gradient(g, st.fill.dither),
+            FxPaint::Pattern { name, id, scale } => match photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) {
+                Some(pat) => Paint::Pattern(pat, placement(anchor, st.fill.link, st.fill.phase, *scale, 0.0)),
+                None => Paint::None,
+            },
+            p => self.fx_paint(p, anchor),
         }
     }
 

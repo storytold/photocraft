@@ -647,6 +647,7 @@ fn prefix_partial_damage_context_occlusion_and_budget_are_conservative() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
         overprint: false,
+        fill: Default::default(),
     }));
     doc.layers[2].effects.items.push(Effect::BevelEmboss(bevel(BevelStyle::StrokeEmboss, true, 6.0, 0.0)));
     assert!(render_to_vec(&mut g.comp, &g.device, &g.queue, &doc, doc.bounds()).is_err());
@@ -1248,6 +1249,7 @@ fn hard_stop_effects_and_gradient_maps_request_cpu() {
                     position: StrokePosition::Inside,
                     paint: paint.clone(),
                     overprint: false,
+                    fill: Default::default(),
                 }),
                 Effect::InnerGlow(glow(paint.clone(), GlowTechnique::Softer, 1.0, 0.0, GlowSource::Edge)),
                 Effect::OuterGlow(glow(paint, GlowTechnique::Softer, 1.0, 0.0, GlowSource::Edge)),
@@ -1662,6 +1664,7 @@ fn gradient_overlay_centre_gpu_matches_cpu() {
                     position: StrokePosition::Inside,
                     paint: FxPaint::Gradient(gradient),
                     overprint: false,
+                    fill: Default::default(),
                 }),
             ] {
                 let mut doc = Document::new("Gradient overlay centre", Size::new(400, 300), ColorMode::Rgb, SampleType::U8);
@@ -2040,7 +2043,7 @@ fn bevel(style: BevelStyle, up: bool, size: f32, soften: f32) -> Bevel {
 }
 
 fn stroke(size: f32, position: StrokePosition, paint: FxPaint) -> StrokeFx {
-    StrokeFx { common: FxCommon::new(BlendMode::Normal, 0.9), size, position, paint, overprint: false }
+    StrokeFx { common: FxCommon::new(BlendMode::Normal, 0.9), size, position, paint, overprint: false, fill: Default::default() }
 }
 
 pub(crate) fn checker_pattern() -> Pattern {
@@ -2210,6 +2213,25 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
         ("stroke outside colour", vec![Effect::Stroke(stroke(4.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.95, 0.85, 0.1))))]),
         ("stroke inside gradient", vec![Effect::Stroke(stroke(3.0, StrokePosition::Inside, FxPaint::Gradient(gradient())))]),
         ("stroke centre pattern", vec![Effect::Stroke(stroke(5.0, StrokePosition::Center, pat_paint.clone()))]),
+        // #16766: a stroke's own fill settings, an unlinked pattern with a phase and a dithered gradient.
+        (
+            "stroke outside pattern unlinked with phase",
+            vec![Effect::Stroke(StrokeFx {
+                fill: photocraft_doc::StrokeFill { link: false, phase: (2.0, 1.0), ..photocraft_doc::StrokeFill::default() },
+                ..stroke(5.0, StrokePosition::Outside, pat_paint.clone())
+            })],
+        ),
+        (
+            "stroke outside gradient dither",
+            vec![Effect::Stroke(StrokeFx {
+                fill: photocraft_doc::StrokeFill { dither: true, ..photocraft_doc::StrokeFill::default() },
+                ..stroke(5.0, StrokePosition::Outside, FxPaint::Gradient(gradient()))
+            })],
+        ),
+        (
+            "stroke center gradient unaligned",
+            vec![Effect::Stroke(stroke(6.0, StrokePosition::Center, FxPaint::Gradient(Gradient { align: false, ..gradient() })))],
+        ),
         ("colour overlay", vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 0.7), color: Color::rgb(0.2, 0.7, 0.9) }]),
         (
             "gradient overlay",

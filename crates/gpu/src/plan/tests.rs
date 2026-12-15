@@ -255,6 +255,7 @@ fn shape_burst_stroke_defers_to_the_cpu() {
             position: StrokePosition::Outside,
             paint: FxPaint::Gradient(Gradient { style, ..Gradient::default() }),
             overprint: false,
+            fill: Default::default(),
         })
     };
     l.effects.items.push(stroke(GradientStyle::Linear));

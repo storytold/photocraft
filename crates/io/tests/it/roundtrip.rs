@@ -482,6 +482,7 @@ fn effects_roundtrip_typed_and_raw() {
             position: StrokePosition::Center,
             paint: FxPaint::Color(photocraft_color::Color::rgb(0.0, 1.0, 0.0)),
             overprint: false,
+            fill: Default::default(),
         }),
         Effect::Stroke(StrokeFx {
             common: FxCommon::new(photocraft_color::BlendMode::Normal, 0.5),
@@ -489,6 +490,7 @@ fn effects_roundtrip_typed_and_raw() {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(photocraft_color::Color::rgb(0.0, 0.0, 1.0)),
             overprint: false,
+            fill: Default::default(),
         }),
     ];
     let back = roundtrip(&d);
@@ -886,6 +888,7 @@ fn shape_burst_stroke_gradient_roundtrips() {
         position: StrokePosition::Outside,
         paint: FxPaint::Gradient(gradient),
         overprint: false,
+        fill: Default::default(),
     })];
     let back = roundtrip(&d);
     let Effect::Stroke(st) = &back.layers[1].effects.items[0] else { panic!("stroke lost") };
