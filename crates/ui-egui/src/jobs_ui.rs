@@ -983,6 +983,14 @@ pub(crate) fn after_open(
 ) -> Result<(), String> {
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the opened document is missing")?;
     app.session.set_active(index);
+    // A browser or host-opened byte document has no filesystem path, but its admitted source
+    // filename still guides Save/Save As. Keep this transient and out of document/history data.
+    if path.is_none()
+        && let Some(st) = app.session.document_mut(document)
+        && !st.source_read_only
+    {
+        st.source_filename = Some(name.to_string());
+    }
     if let Some(p) = path {
         app.opened_from(p);
     }
