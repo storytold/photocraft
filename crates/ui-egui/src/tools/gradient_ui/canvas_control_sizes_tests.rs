@@ -61,7 +61,8 @@ fn small_shapes(app: &mut PhotocraftApp) -> Vec<(Rect, Vec<Color32>)> {
     }
     app.canvas_tools.frames.as_mut().expect("the app ran frames").record_paint();
     frame(app);
-    let paint = app.canvas_tools.frames.as_mut().and_then(|f| f.take_paint()).expect("the frame was recorded");
+    let mut paint = app.canvas_tools.frames.as_mut().and_then(|f| f.take_paint()).expect("the frame was recorded");
+    paint.textures_delta.clear();
     let mut out = Vec::new();
     for clipped in &paint.shapes {
         let mut all = Vec::new();
