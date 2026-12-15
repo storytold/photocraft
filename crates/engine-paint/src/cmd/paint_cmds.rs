@@ -530,6 +530,11 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
 /// (#17547). Gradient mode's stops first become the RGB colour of their luma's gray tone, so a
 /// red → blue ramp runs 76 … 28. 16- and 32-bit masks, other gray spaces and Stripes were not
 /// measured for the ramp and keep today's bake.
+///
+/// An 8- or 16-bit Grayscale document's mask stores what an RGB document's Classic draw stores, in
+/// both modes: the colours are converted to the document's gray (RGB 128 → 105, red → 107; the
+/// working RGB to its gray, #18673). A Grayscale document whose profile is not the Gray working
+/// space was not measured and keeps luma.
 struct MaskGrey {
     to_grey: std::sync::Arc<craft_cms::Transform>,
     /// Working gray → the document's RGB, for Gradient mode's stops on the `ramp` path.
@@ -545,16 +550,22 @@ impl MaskGrey {
             return None;
         }
         let st = s.active()?;
-        if st.doc.mode != ColorMode::Rgb || !matches!(st.doc.depth, SampleType::U8 | SampleType::U16) {
+        if !matches!(st.doc.depth, SampleType::U8 | SampleType::U16) {
             return None;
         }
+        let gray = s.color().working(ColorMode::Grayscale);
+        let rgb = match st.doc.mode {
+            ColorMode::Rgb => s.color().document_profile(&st.doc),
+            // Gradient mode converts as Classic does here (#18673).
+            ColorMode::Grayscale if s.color().document_profile(&st.doc) == gray => s.color().working(ColorMode::Rgb),
+            _ => return None,
+        };
+        let classic_tool = classic_tool || st.doc.mode == ColorMode::Grayscale;
         let dot_gain = s.color().settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
         let ramp = dot_gain && st.doc.depth == SampleType::U8 && matches!(method, Some(M::Smooth | M::Perceptual | M::Linear));
         if !ramp && !classic_tool {
             return None;
         }
-        let rgb = s.color().document_profile(&st.doc);
-        let gray = s.color().working(ColorMode::Grayscale);
         let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
         let to_grey = craft_cms::cached(&rgb, &gray, opts).ok()?;
         let from_grey = if ramp && !classic_tool { Some(craft_cms::cached(&gray, &rgb, opts).ok()?) } else { None };
@@ -1130,3 +1141,7 @@ mod gradient_mask_method_levels_tests;
 #[cfg(test)]
 #[path = "gradient_classic_mask_gray_tests.rs"]
 mod gradient_classic_mask_gray_tests;
+
+#[cfg(test)]
+#[path = "gradient_mode_gray_doc_mask_tests.rs"]
+mod gradient_mode_gray_doc_mask_tests;

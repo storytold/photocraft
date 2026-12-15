@@ -1035,7 +1035,25 @@ pub fn japanese_feature_state(t: &TextLayer, a: usize, b: usize, tag: &str) -> O
 /// menus and `command.list` show: it holds as soon as any layer the command would target has such
 /// a run, because the write itself only touches the Japanese runs of that target set.
 fn has_japanese_format_target(s: &Session, tag: &str) -> std::result::Result<(), String> {
-    let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
+    japanese_format_target(s, tag, &Value::Null)
+}
+
+/// The precondition of Kana and Roman Italics for a call that lists its `"layers"`: judged on those
+/// layers, which are the ones the command writes, not on the selection (#18312 review). A call
+/// naming one `"layer"` is judged with that layer active (`explicit_layer_enabled`). `None` for
+/// other commands and calls.
+pub(crate) fn japanese_feature_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    let tag = match id {
+        "type.openType.kana" => KANA_FEATURE_TAG,
+        "type.openType.romanItalics" => ROMAN_ITALIC_FEATURE_TAG,
+        _ => return None,
+    };
+    (p.get("layers").is_some() && p.get("layer").is_none()).then(|| japanese_format_target(s, tag, p))
+}
+
+/// [`has_japanese_format_target`] over the layers `p` targets, each over its whole text.
+fn japanese_format_target(s: &Session, tag: &str, p: &Value) -> std::result::Result<(), String> {
+    let ids = format_targets(s, p).map_err(|e| e.to_string())?;
     let st = s.active().ok_or("no document open".to_string())?;
     let texts = || ids.iter().filter_map(|id| st.doc.layer(*id)).filter_map(|l| if let LayerContent::Text(t) = &l.content { Some(t) } else { None });
     if texts().any(|t| japanese_run_offers_bytes(t, 0, t.text.len(), tag)) {
@@ -1063,13 +1081,14 @@ fn feature_byte_range(t: &TextLayer, p: &Value) -> (usize, usize) {
     }
 }
 
-/// The Japanese toggles: `hkna` / `ital` go on the Japanese runs of the target only, so a layer or
-/// selection that also holds another language keeps its own forms (#18312). The toggle direction
-/// reads the first Japanese run the write would touch.
-fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+/// Is the Japanese OpenType toggle `tag` on in the run a Kana / Roman Italics call with params `p`
+/// reads for its direction: the first Japanese run, in target order, of the range each target is
+/// written over? `None` when the targets hold no Japanese run there. The Type menu's checkmark
+/// reads this with the params its click sends, so the row shows what the click turns off (#18312).
+pub fn japanese_feature_current(s: &Session, p: &Value, tag: &str) -> Result<Option<bool>> {
     let ids = format_targets(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let cur = ids.iter().find_map(|id| {
+    Ok(ids.iter().find_map(|id| {
         st.doc.layer(*id).and_then(|l| match &l.content {
             LayerContent::Text(t) => {
                 let (a, b) = feature_byte_range(t, p);
@@ -1077,7 +1096,14 @@ fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Res
             }
             _ => None,
         })
-    });
+    }))
+}
+
+/// The Japanese toggles: `hkna` / `ital` go on the Japanese runs of the target only, so a layer or
+/// selection that also holds another language keeps its own forms (#18312). The toggle direction
+/// reads the first Japanese run the write would touch.
+fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+    let cur = japanese_feature_current(s, p, tag)?;
     let on = p.get("on").and_then(Value::as_bool).unwrap_or_else(|| !cur.unwrap_or(false));
     with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|style| {
@@ -1230,6 +1256,27 @@ pub fn missing_fonts(doc: &Document) -> Vec<String> {
     out
 }
 
+/// The missing faces of `doc`'s type layers as `(family, style)`, sorted by family and then style, without repeats:
+/// the rows of Manage Missing Fonts (#18322). The style is the run's style name, empty when the run has none.
+pub fn missing_faces(doc: &Document) -> Vec<(String, String)> {
+    let layers = type_layers(doc);
+    if layers.is_empty() {
+        return Vec::new();
+    }
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<(String, String)> = Vec::new();
+    for t in layers {
+        for r in t.char_runs() {
+            if style_font_missing(&mut engine.fonts, &r.style) {
+                out.push((r.style.font_family, r.style.font_style));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Font families used by a type layer that the font database cannot supply.
 pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
@@ -1293,22 +1340,49 @@ fn fonts_to_warnings(fonts: Vec<String>) -> Vec<String> {
     fonts.into_iter().map(|font| format!("font '{font}' is not installed; text may render using a fallback face")).collect()
 }
 
-/// Replace missing families per `map` (missing → installed; unmapped ones → the default family).
-fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: bool) -> Result<Value> {
+/// One face's choice of `type.resolveMissingFonts`'s `faces`: the runs set in `family` with the style `style` take
+/// the family `to` (#18322).
+struct FaceChoice {
+    family: String,
+    style: String,
+    to: String,
+}
+
+/// The `faces` list of `type.resolveMissingFonts`: `[{"family", "style"?, "to"}]`; entries without a family or a
+/// target are left out.
+fn face_choices(p: &Value) -> Vec<FaceChoice> {
+    let Some(list) = p.get("faces").and_then(Value::as_array) else { return Vec::new() };
+    list.iter()
+        .filter_map(|face| {
+            let text = |key: &str| face.get(key).and_then(Value::as_str).map(str::to_owned);
+            Some(FaceChoice { family: text("family")?, style: text("style").unwrap_or_default(), to: text("to").filter(|to| !to.is_empty())? })
+        })
+        .collect()
+}
+
+/// Replace missing families per `faces` (a missing face → an installed family), then per `map` (a missing family →
+/// an installed family); with `all`, the ones left → the default family.
+fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, faces: &[FaceChoice], all: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let missing = missing_fonts(&d.doc);
-    let pick = |f: &str| -> Option<String> {
+    let pick_face = |f: &str, style: &str| -> Option<String> {
         if !missing.iter().any(|m| m == f) {
             return None;
         }
-        map.get(f).and_then(Value::as_str).map(str::to_string).or_else(|| all.then(|| photocraft_text::fonts::DEFAULT_FAMILY.to_string()))
+        faces
+            .iter()
+            .find(|c| c.family == f && c.style == style)
+            .map(|c| c.to.clone())
+            .or_else(|| map.get(f).and_then(Value::as_str).map(str::to_string))
+            .or_else(|| all.then(|| photocraft_text::fonts::DEFAULT_FAMILY.to_string()))
     };
     let ids: Vec<LayerId> = d.doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
     if missing.is_empty() {
         return Ok(json!({"missing": [], "replaced": 0}));
     }
-    // A map that names none of the missing families replaces nothing, and that adds no History state (#18324).
-    if !missing.iter().any(|f| pick(f).is_some()) {
+    // A map that names none of the missing families replaces nothing, and that adds no History state (#18324); so do
+    // face choices that name no missing face (#18322).
+    if !missing_faces(&d.doc).iter().any(|(f, style)| pick_face(f, style).is_some()) {
         return Ok(json!({"missing": missing, "replaced": 0}));
     }
     // The state is named after what ran: the fonts of a map, or all of them (#18324).
@@ -1326,7 +1400,7 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
                         let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
                         style_font_missing(&mut engine.fonts, &r.style)
                     };
-                    if missing_run && let Some(to) = pick(&r.style.font_family) {
+                    if missing_run && let Some(to) = pick_face(&r.style.font_family, &r.style.font_style) {
                         style_range(t, at, at + r.len, &|st| {
                             st.font_family = to.clone();
                             st.postscript_name = None;
@@ -1347,9 +1421,15 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
 }
 
 fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
+    let faces = face_choices(p);
     match p.get("map").and_then(Value::as_object) {
-        Some(m) => replace_fonts(s, &m.clone(), false),
-        None => Ok(json!({"missing": missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc)})),
+        Some(m) => replace_fonts(s, &m.clone(), &faces, false),
+        None if p.get("faces").is_some() => replace_fonts(s, &serde_json::Map::new(), &faces, false),
+        None => {
+            let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+            let faces: Vec<Value> = missing_faces(doc).into_iter().map(|(family, style)| json!({"family": family, "style": style})).collect();
+            Ok(json!({"missing": missing_fonts(doc), "faces": faces}))
+        }
     }
 }
 
@@ -1470,6 +1550,9 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.openType.ornaments", "Ornaments", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ornm")),
         spec!("type.openType.ordinals", "Ordinals", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ordn")),
         spec!("type.openType.fractions", "Fractions", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "frac")),
+        spec!("type.openType.justificationAlternates", "Justification Alternates", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(
+            s, p, "jalt"
+        )),
         spec!("type.openType.proportionalMetrics", "Proportional Metrics", &["Type", "OpenType"], PM, proportional_metrics_enabled, proportional_metrics),
         spec!("type.openType.kana", "Kana", &["Type", "OpenType"], OT, |s| has_japanese_format_target(s, KANA_FEATURE_TAG), |s, p| toggle_japanese_feature(
             s,
@@ -1556,16 +1639,18 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("type.detachFromPath", "Release Type from Path", &[], LP, is_path_text, detach_from_path),
         spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", has_doc, |s, _| update_all(s)),
-        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", any_text, |s, _| replace_fonts(
+        // Kept for automation and recorded actions; the Type menu reaches it through Manage Missing Fonts (#18322).
+        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &[], "{} (with the default family)", any_text, |s, _| replace_fonts(
             s,
             &serde_json::Map::new(),
+            &[],
             true
         )),
         spec!(
             "type.resolveMissingFonts",
-            "Resolve Missing Fonts…",
+            "Manage Missing Fonts",
             &["Type"],
-            r##"{"map":{"Missing Family":"Installed Family"}?} (no map: list the missing families)"##,
+            r##"{"map":{"Missing Family":"Installed Family"}?,"faces":[{"family":str,"style":str?,"to":str}…]? (a missing face, by family and style, to an installed family; wins over map)} (neither: list the missing families and faces)"##,
             any_text,
             resolve_missing
         ),
@@ -1622,6 +1707,10 @@ mod saved_path_tests;
 #[cfg(test)]
 #[path = "type_reset_character_tests.rs"]
 mod type_reset_character_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_justification_alternates_tests.rs"]
+mod type_opentype_justification_alternates_tests;
 
 #[cfg(test)]
 #[path = "type_update_all_layers_tests.rs"]

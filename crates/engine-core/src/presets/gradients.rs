@@ -241,6 +241,11 @@ pub fn apply_opacity(cs: Stops, opacity: &[(f32, f32)]) -> Stops {
 /// Explicit `"transparency":[[location 0..1, opacity 0..100], …]` as sorted `(location,
 /// opacity 0..1)` stops (`[]` = opaque); `None` when `p` has none.
 pub fn transparency_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>>> {
+    transparency_param_preserving(p, cmd, &[])
+}
+
+/// Keep existing opacity values when an edit sends their unchanged percentages back.
+pub(crate) fn transparency_param_preserving(p: &Value, cmd: &str, existing: &[(f32, f32)]) -> Result<Option<Vec<(f32, f32)>>> {
     let Some(v) = p.get("transparency") else { return Ok(None) };
     let arr = v.as_array().ok_or_else(|| bad(cmd, "`transparency` is [[location, opacity %], …]"))?;
     if arr.len() > 1024 {
@@ -251,9 +256,16 @@ pub fn transparency_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>
         let pair = s.as_array().filter(|a| a.len() == 2).ok_or_else(|| bad(cmd, "an opacity stop is [location 0..1, opacity 0..100]"))?;
         let f = |i: usize| pair.get(i).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite());
         let (Some(t), Some(o)) = (f(0), f(1)) else { return Err(bad(cmd, "opacity stops are numbers")) };
-        stops.push((t.clamp(0.0, 1.0), (o / 100.0).clamp(0.0, 1.0)));
+        stops.push((t.clamp(0.0, 1.0), o));
     }
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (index, (location, opacity)) in stops.iter_mut().enumerate() {
+        // Encoding as a percentage and dividing again can move a sampled value by one bit.
+        *opacity = match existing.get(index) {
+            Some((old_location, old_opacity)) if location == old_location && *opacity == old_opacity * 100.0 => *old_opacity,
+            _ => (*opacity / 100.0).clamp(0.0, 1.0),
+        };
+    }
     Ok(Some(stops))
 }
 
@@ -835,19 +847,7 @@ fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool) -> Result<
     let mut out = json!({"current": g.to_json()});
     // A gradient fill keeps its angle, style, scale and reverse (#5568).
     if let Some(id) = shape {
-        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
-        crate::vector_cmds::with_shape(s, id, "Edit Shape", |sh, _| {
-            let (angle, scale, style, reverse) = match &sh.fill {
-                Some(Fill::Gradient { angle, scale, style, reverse, .. }) => (*angle, *scale, *style, *reverse),
-                _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false),
-            };
-            let mut fill = Fill::gradient(stops_new, angle, scale, style, reverse);
-            if let Fill::Gradient { opacity_stops, .. } = &mut fill {
-                *opacity_stops = opacity_new;
-            }
-            sh.fill = Some(fill);
-            Ok(())
-        })?;
+        apply_shape_preset(s, id, &g, "Edit Shape")?;
         out["layer"] = json!(id.0);
         return Ok(out);
     }
@@ -889,6 +889,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             let default_mask = crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
             let id = s.edit("New Gradient Fill Layer", |doc, active| {
                 let fill = Fill::Gradient {
+                    aspect_ratio: 1.0,
                     stops: stops_new,
                     angle: 90.0,
                     scale: 1.0,
@@ -935,13 +936,14 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 fn apply_shape_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, history: &str) -> Result<()> {
     let (stops, opacity) = preset.fill_stops(s.tools.foreground, s.tools.background);
     crate::vector_cmds::with_shape(s, id, history, |shape, _| {
-        let (angle, scale, style, reverse) = match &shape.fill {
-            Some(Fill::Gradient { angle, scale, style, reverse, .. }) => (*angle, *scale, *style, *reverse),
-            _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false),
+        let (angle, scale, style, reverse, ratio) = match &shape.fill {
+            Some(Fill::Gradient { angle, scale, style, reverse, aspect_ratio, .. }) => (*angle, *scale, *style, *reverse, *aspect_ratio),
+            _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false, 1.0),
         };
         let mut fill = Fill::gradient(stops, angle, scale, style, reverse);
-        if let Fill::Gradient { opacity_stops, .. } = &mut fill {
+        if let Fill::Gradient { opacity_stops, aspect_ratio, .. } = &mut fill {
             *opacity_stops = opacity;
+            *aspect_ratio = ratio;
         }
         shape.fill = Some(fill);
         Ok(())

@@ -1020,6 +1020,7 @@ mod convert_tool_presets_dialog_tests;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
+mod define_brush_dialog;
 #[cfg(test)]
 mod define_brush_name_dialog_tests;
 mod define_name;
