@@ -253,3 +253,112 @@ fn releasing_a_held_bucket_key_commits_the_shown_background_mode_without_a_drag(
         }
     }
 }
+
+// #20043: a tool letter that stands ends the Adjustment Brush's "Choose an object", as a toolbar
+// switch does; a held letter that springs back to the brush keeps it.
+
+#[test]
+fn a_tapped_letter_away_from_the_adjustment_brush_turns_choose_an_object_off() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    down(&mut h, Key::E);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Eraser, "the tap switched for good");
+    assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "a standing switch away ends the button");
+}
+
+#[test]
+fn a_shift_letter_away_from_the_adjustment_brush_turns_choose_an_object_off() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    key_event(&mut h, Key::E, true, false, Modifiers::SHIFT);
+    key_event(&mut h, Key::E, false, false, Modifiers::SHIFT);
+    assert_ne!(h.state().ui.tool, Tool::AdjustmentBrush, "the shifted letter switched for good");
+    assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "and ended the button");
+}
+
+#[test]
+fn a_held_letter_that_springs_back_keeps_choose_an_object_on() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    down(&mut h, Key::E);
+    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::AdjustmentBrush, "the hold gave the brush back");
+    assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "a temporary switch is no tool change");
+}
+
+#[test]
+fn choosing_the_held_letters_tool_turns_choose_an_object_off() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    down(&mut h, Key::E);
+    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    let held = h.state().ui.tool;
+    assert_ne!(held, Tool::AdjustmentBrush, "the hold stands in another tool");
+    crate::tool_memory::select(h.state_mut(), held);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, held, "the explicit choice stands");
+    assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "so Choose an object ends");
+}
+
+#[test]
+fn birds_eye_floating_status_keeps_raw_zoom_for_only_the_gesture_host() {
+    use crate::canvas::{CanvasHost, tools::floating_status_zoom};
+    use craft::ui::canvas::ToolHost;
+    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_pixels_per_point(1.25).with_step_dt(DT).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.session.prefs.edit(|prefs| {
+            prefs.interface.language = "en".into();
+            prefs.general.animated_zoom = false;
+        });
+        app.run("file.new", json!({"width":3000,"height":2000})).unwrap();
+        app.run("file.new", json!({"width":600,"height":400})).unwrap();
+        app.run("document.activate", json!({"document":0})).unwrap();
+        app.sync_views();
+        app.ui.extras.rulers = false;
+        app.ui.tool = Tool::Brush;
+        let key = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
+        app.ui.document_windows.float(&key, egui::Rect::from_min_size(egui::pos2(180.0, 140.0), vec2(650.0, 500.0))).unwrap();
+        app
+    });
+    h.run_steps(6);
+    let window = h.state().ui.document_windows.floating[0].0.id;
+    let host = CanvasHost { idx: 0, window: Some(window), view: 0 };
+    let view = |h: &Harness<'_, Box<PhotocraftApp>>| ToolHost::shown_space(&h.ctx, host.canvas_id()).unwrap().view;
+    let status = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let rect = view(h).rect;
+        h.query_all_by_role(egui::accesskit::Role::SpinButton)
+            .find(|node| {
+                node.accesskit_node().label().as_deref() == Some("Zoom")
+                    && node.rect().center().y > rect.bottom()
+                    && rect.x_range().contains(node.rect().center().x)
+            })
+            .expect("the floating status Zoom field")
+            .accesskit_node()
+            .value()
+            .expect("the visible Zoom text")
+    };
+    let original = view(&h);
+    let original_status = status(&h);
+    let at = original.rect.center();
+    h.event(Event::PointerMoved(at));
+    h.run_steps(1);
+    down(&mut h, Key::H);
+    button(&mut h, at, true, Modifiers::NONE);
+    h.run_steps(3);
+    let fitted = view(&h).zoom;
+    assert!(fitted < original.zoom, "the floating canvas shows Fit");
+    assert_eq!(floating_status_zoom(h.state(), host, fitted), original.zoom);
+    assert_eq!(status(&h), original_status, "the floating status field does not show Fit");
+    assert_eq!(floating_status_zoom(h.state(), CanvasHost::main(0), 0.625), 0.625);
+    assert_eq!(floating_status_zoom(h.state(), CanvasHost::main(1), 0.75), 0.75);
+    up(&mut h, Key::H);
+    button(&mut h, at, false, Modifiers::NONE);
+    h.run_steps(3);
+    assert_eq!(view(&h).zoom, original.zoom);
+    assert_eq!(floating_status_zoom(h.state(), host, 0.875), 0.875, "after release the status follows the shown view");
+    assert!(!h.state().session.active().unwrap().history.can_undo());
+}
