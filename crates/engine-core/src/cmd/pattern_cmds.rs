@@ -226,10 +226,9 @@ pub fn default_name(s: &Session) -> String {
     (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or(base)
 }
 
-/// Longest edge Define Pattern accepts. Its area is limited too, to what the compositor holds
-/// (`Pattern::working_bytes`): 8000 x 8000 at 8 bits, and fewer pixels at 16 bits and float,
-/// where the working copy is larger per pixel. What is accepted always paints.
-const MAX_DEFINE_EDGE: u32 = 8000;
+/// Longest edge Define Pattern accepts, matching `photocraft_doc::pattern::MAX_EDGE`. Its area is
+/// limited separately by `max_paint_pixels` so what is accepted always paints.
+const MAX_DEFINE_EDGE: u32 = photocraft_doc::pattern::MAX_EDGE;
 
 fn define(s: &mut Session, p: &Value) -> Result<Value> {
     let sample = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format().sample;
@@ -315,7 +314,7 @@ fn capture_bounds(doc: &Document, p: &Value, max_px: u64) -> Result<Rect> {
         return Err(bad(cmd, "the area is empty"));
     }
     if r.width() > MAX_DEFINE_EDGE || r.height() > MAX_DEFINE_EDGE {
-        return Err(bad(cmd, "patterns are limited to 8000 × 8000 px"));
+        return Err(bad(cmd, format!("patterns are limited to {MAX_DEFINE_EDGE} × {MAX_DEFINE_EDGE} px")));
     }
     // A pattern the compositor could not hold would define but paint nothing: 8 bits go to the
     // edge limit, 16-bit documents to 33,554,432 px in all, float to 16,777,216 (4096 × 4096).
@@ -701,7 +700,7 @@ mod tests {
     #[test]
     fn a_pattern_at_the_area_limit_is_defined_and_paints() {
         let mut s = crate::session();
-        assert_eq!(MAX_DEFINE_EDGE, 8000);
+        assert_eq!(MAX_DEFINE_EDGE, 30_000);
         assert!(photocraft_doc::pattern::max_paint_pixels(SampleType::U8) >= 8000 * 8000);
         assert_eq!(photocraft_doc::pattern::working_bytes_for(8000 * 8000, SampleType::U8), 8000 * 8000 * 4);
         let (side, max_px) = (80, 80 * 80);
@@ -717,6 +716,44 @@ mod tests {
         s.execute("layer.newFillLayer.pattern", json!({"pattern": "Largest"})).unwrap();
         let [r, g, b, a] = pixel(&s, 5, 5);
         assert!(a == 1.0 && (r - 0.2).abs() < 0.01 && (g - 0.4).abs() < 0.01 && (b - 0.6).abs() < 0.01, "{:?}", [r, g, b, a]);
+    }
+
+    /// Review of #8902: a pattern too large to paint is named by every command that would use it
+    /// and by pattern.list, instead of rendering as transparency with no message. (`edit.fill` is
+    /// registered by the engine crate; its integration test covers that command too.)
+    #[test]
+    fn a_pattern_that_would_paint_nothing_is_reported() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 30, "depth": 8})).unwrap();
+        // A 32-bit 5000 x 5000 pattern (declared only: 400 MB as a working copy, past the cap).
+        let surface = photocraft_raster::Surface::new(photocraft_doc::PixelFormat::RGBA32F);
+        s.patterns.items.push(Pattern { id: "huge".into(), name: "Huge".into(), width: 5000, height: 5000, source_mode: None, source_table: None, surface });
+        let list = s.execute("pattern.list", json!({})).unwrap();
+        let huge = list.as_array().unwrap().iter().find(|p| p["name"] == "Huge").unwrap().clone();
+        assert_eq!(huge["paintable"], json!(false));
+        assert!(huge["paintProblem"].as_str().unwrap().contains("32 bits"), "{huge}");
+        for (id, params) in [
+            ("layer.newFillLayer.pattern", json!({"pattern": "Huge"})),
+            ("layer.layerStyle.patternOverlay", json!({"pattern": "Huge"})),
+            ("brush.texturePattern", json!({"pattern": "Huge"})),
+        ] {
+            let e = s.execute(id, params).expect_err(id).to_string();
+            assert!(e.contains("Huge") && e.contains("would paint nothing"), "{id}: {e}");
+        }
+        let e = s.execute("layer.newFillLayer.pattern", json!({"pattern": "Huge"})).unwrap_err().to_string();
+        assert!(e.contains("would paint nothing") && e.contains("5000 × 5000"), "{e}");
+        assert!(list.as_array().unwrap().iter().any(|p| p["name"] != "Huge" && p["paintable"] == json!(true)), "built-in patterns paint");
+    }
+
+    #[test]
+    fn define_pattern_accepts_edges_over_8000_up_to_30000() {
+        for (w, h, ok) in [(4100, 2, true), (8000, 2, true), (8001, 2, true), (10_000, 2, true), (30_000, 2, true), (2, 30_000, true), (30_001, 2, false)] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": w, "height": h, "depth": 8})).unwrap();
+            crate::tests::fill_active(&mut s, None, "#336699");
+            let r = s.execute("edit.definePattern", json!({}));
+            assert_eq!(r.is_ok(), ok, "size {w}x{h}: {r:?}");
+        }
     }
 
     #[test]
