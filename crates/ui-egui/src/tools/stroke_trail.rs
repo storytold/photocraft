@@ -82,7 +82,7 @@ impl OverlayTint {
     /// through its tone exactly as before; `(None, None)` is that case (#12549).
     pub(crate) fn props(&self) -> (Option<DataColor>, Option<f32>) {
         let share = Self::share(self.opacity);
-        // Remove's own tone is the one whose share the tool options' default carries.
+        // A share equal to the tone's own needs no override.
         let same_as_tone = (share - TrailTone::Danger.share()).abs() < 1e-6;
         (self.color.map(data_colour), (!same_as_tone).then_some(share))
     }

@@ -99,8 +99,11 @@ pub fn patched(current: &LayerFilter, v: &Value) -> Result<LayerFilter, String> 
 /// ([`deselect_hidden`]), an unchanged filter does nothing. A refused deselection (an automation
 /// policy) puts the filter back and returns the refusal, so nothing changes.
 pub fn apply(app: &mut PhotocraftApp, filter: LayerFilter) -> Result<(), String> {
+    if filter == app.ui.layer_filter {
+        return Ok(());
+    }
     let before = std::mem::replace(&mut app.ui.layer_filter, filter);
-    let applied = deselect_hidden(app, &before);
+    let applied = deselect_hidden(app);
     if applied.is_err() {
         app.ui.layer_filter = before;
     }
@@ -121,17 +124,14 @@ pub(crate) fn keeps_active(app: &PhotocraftApp, filter: &LayerFilter) -> bool {
     }
 }
 
-/// When the panel's filter is no longer `before`, deselect the layers it hides, as the panel's
-/// own filter row does (#10879): the listed ones stay selected, one of them active, and a Smart
-/// Filter row selected on its own stays so only while it is listed. Like any layer selection this
-/// is no history step. The selection changes run as the commands a click in the panel runs; while an
-/// automation request runs, its policy (`Session::authorize`) judges each of them first, and the first
-/// refusal is returned before the selection changes.
-pub(crate) fn deselect_hidden(app: &mut PhotocraftApp, before: &LayerFilter) -> Result<(), String> {
+/// After a filter change or a committed property-row edit, deselect the layers the filter hides,
+/// as the panel's own filter row does (#10879): the listed ones stay selected, one of them active,
+/// and a Smart Filter row selected on its own stays so only while it is listed. Like any layer
+/// selection this is no history step. The selection changes run as the commands a click in the
+/// panel runs; while an automation request runs, its policy (`Session::authorize`) judges each of
+/// them first, and the first refusal is returned before the selection changes.
+pub(crate) fn deselect_hidden(app: &mut PhotocraftApp) -> Result<(), String> {
     let filter = app.ui.layer_filter.clone();
-    if filter == *before {
-        return Ok(());
-    }
     let Some(st) = app.session.active() else { return Ok(()) };
     let doc = st.doc.id;
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
@@ -167,6 +167,8 @@ pub mod attribute;
 mod attribute_tests;
 #[cfg(test)]
 mod find_tests;
+#[cfg(test)]
+mod hidden_target_row_edit_tests;
 #[cfg(test)]
 mod selection_tests;
 #[cfg(test)]

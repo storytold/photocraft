@@ -117,10 +117,10 @@ fn count(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
     Text::new(Label::from(crate::i18n::fmt(tl!("Count: {n}"), &[("n", &count_readout(m))]))).show(ui);
     Divider::vertical().show(ui);
     // Photoshop's order (#11765): group, eye, folder, trash, Clear, colour, Marker Size, Label Size. With no group the
-    // sizes show what the next new group gets.
+    // colour and sizes show the saved values the next group gets.
     let group = (!m.count_groups.is_empty()).then(|| m.active_count_group.min(m.count_groups.len() - 1));
-    let next = photocraft_doc::CountGroup::default();
-    let g = group.map_or(&next, |gi| &m.count_groups[gi]);
+    let next = app.session.prefs().count_group;
+    let g = group.map(|gi| &m.count_groups[gi]);
     if let Some(gi) = group {
         let mut entries: Vec<Entry<GroupPick>> =
             m.count_groups.iter().enumerate().map(|(i, g)| Entry::new(GroupPick::Group(i), Label::from(g.name.clone()))).collect();
@@ -137,15 +137,15 @@ fn count(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
         let entries = [Entry::new(GroupPick::Group(0), Label::from(tl!("Count Group")))];
         Select::new(Label::from(tl!("Group")), Bind::given(GroupPick::Group(0)), &entries).enabled(false).show(ui);
     }
-    let eye = IconId::new(if g.visible { "eye" } else { "eye_off" });
+    let eye = IconId::new(if g.is_none_or(|g| g.visible) { "eye" } else { "eye_off" });
     let visibility_tooltip = tl!("Toggle visibility of count group");
     let visibility_label = match group {
-        Some(_) if g.visible => tl!("Hide count group"),
+        Some(_) if g.is_some_and(|g| g.visible) => tl!("Hide count group"),
         Some(_) => tl!("Show count group"),
         None => visibility_tooltip,
     };
     if IconButton::new(eye).label(Label::from(visibility_label)).tooltip(visibility_tooltip).show(ui).clicked()
-        && let Some(gi) = group
+        && let (Some(gi), Some(g)) = (group, g)
     {
         run(app, "count.setGroup", json!({"group": gi, "visible": !g.visible}));
     }
@@ -162,19 +162,19 @@ fn count(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
         run(app, "count.deleteGroup", json!({"group": gi}));
     }
     // Clear acts on a visible current group with markers.
-    let clearable = group.is_some() && g.visible && !g.points.is_empty();
+    let clearable = g.is_some_and(|g| g.visible && !g.points.is_empty());
     let compact = app.session.prefs().workspace.narrow_options_bar();
     if crate::option_cells::action(ui, Label::from(tl!("Clear")), IconId::new("eraser"), clearable, compact).clicked() {
         run(app, "count.clear", json!({}));
     }
-    let rgb = g.color.to_rgb();
+    let rgb = g.map_or_else(|| next.color.map(|v| f32::from(v) / 255.0), |g| g.color.to_rgb());
     if Swatch::new(Label::from(tl!("Count group color")), Srgba::from_rgb_array(rgb)).show(ui).clicked
         && let Some(gi) = group
     {
         crate::color_picker_ui::open_for_command(app, &crate::color_picker_ui::title_for(tl!("Count Color")), rgb, "count.setGroup", json!({"group": gi}));
     }
     Divider::vertical().show(ui);
-    let (marker, label) = (g.marker_size as f32, g.label_size as f32);
+    let (marker, label) = g.map_or((next.marker_size as f32, next.label_size as f32), |g| (g.marker_size as f32, g.label_size as f32));
     let (mut new_marker, mut new_label) = (marker, label);
     let marker_out = option_cells::number(tl!("Marker Size"), Bind::bound(&mut new_marker), MARKER_SIZE).whole().show(ui);
     let label_out = option_cells::number(tl!("Label Size"), Bind::bound(&mut new_label), LABEL_SIZE).whole().show(ui);

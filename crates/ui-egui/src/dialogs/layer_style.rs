@@ -51,12 +51,16 @@ mod contour;
 #[cfg(test)]
 mod drop_shadow_last_values_tests;
 #[cfg(test)]
+mod drop_shadow_ranges_tests;
+#[cfg(test)]
 mod effect_blend_separators_tests;
 mod gradient_field;
 #[cfg(test)]
 mod gradient_method_tests;
 #[cfg(test)]
 mod gradient_overlay_dither_tests;
+#[cfg(test)]
+mod gradient_overlay_last_values_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
@@ -71,6 +75,8 @@ mod picker_canvas_sample_tests;
 mod satin_canvas_drag_tests;
 #[cfg(test)]
 mod satin_ranges_tests;
+#[cfg(test)]
+mod saved_pattern_preview_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -534,6 +540,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         spec.defaults = style_params(spec.kind, &values, None).over(&spec.defaults);
     }
     let mut draft = LayerStyleDraft::new(draft_of(&layer, light, mode));
+    let loaded = loaded_instances(&draft.style);
     match select {
         None => {
             if let Some(first) = draft.style.effects.first() {
@@ -569,6 +576,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(hosted);
     app.layer_style_target = Some((id, doc, layer_id));
+    app.layer_style_loaded = loaded;
     Some(id)
 }
 
@@ -590,9 +598,9 @@ pub(crate) fn open_layer(app: &PhotocraftApp) -> Option<LayerId> {
 }
 
 /// The effects whose new instance starts with the values of the last one committed with OK, also after a restart, as
-/// the reference's do (#14877, Drop Shadow). Inner Glow (#14919) follows the same rule: the reference reuses its last
-/// OK in the session, and whether that survives a restart is not measured.
-const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow, EffectKind::InnerGlow];
+/// the reference's do (#14877, Drop Shadow; #14899, Gradient Overlay). Inner Glow (#14919) follows the same rule: the
+/// reference reuses its last OK in the session, and whether that survives a restart is not measured.
+const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow, EffectKind::GradientOverlay, EffectKind::InnerGlow];
 
 /// Where the last committed values of `kind` are kept (the framework's saved memory, so they survive a restart).
 fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
@@ -601,10 +609,13 @@ fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
 
 /// A new instance of the [`STARTS_FROM_LAST`] kinds starts from the last committed values over the usual defaults; an
 /// effect lit by the shared light keeps the document's light angle. Reset to Default still writes the Make Default (or
-/// factory) values, which it reads from the engine.
+/// factory) values, which it reads from the engine. A kept snapshot (`fx`, see [`keep_last_committed`]) goes with the
+/// new instance as a loaded effect's does; one that does not read as an effect is dropped.
 fn start_from_last_committed(app: &PhotocraftApp, specs: &mut [EffectSpec], light: f32) {
     for spec in specs.iter_mut().filter(|s| STARTS_FROM_LAST.contains(&s.kind)) {
-        let Some(last) = craft::ui::runtime::memory::saved_value::<Option<Value>>(app.ctx(), &last_committed_key(spec.kind)) else { continue };
+        let Some(mut last) = craft::ui::runtime::memory::saved_value::<Option<Value>>(app.ctx(), &last_committed_key(spec.kind)) else { continue };
+        let fx = last.as_object_mut().and_then(|o| o.remove("fx")).and_then(|fx| serde_json::from_str::<Value>(fx.as_str()?).ok());
+        let fx = fx.filter(|fx| serde_json::from_value::<Effect>(fx.clone()).is_ok());
         let mut values = style_params_json(&spec.defaults);
         if let (Some(o), Some(l)) = (values.as_object_mut(), last.as_object()) {
             o.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -612,16 +623,65 @@ fn start_from_last_committed(app: &PhotocraftApp, specs: &mut [EffectSpec], ligh
         if values.get("useGlobalLight").and_then(Value::as_bool) == Some(true) {
             values["angle"] = json!(light);
         }
-        spec.defaults = style_params(spec.kind, &values, None).over(&spec.defaults);
+        spec.defaults = style_params(spec.kind, &values, fx.as_ref()).over(&spec.defaults);
     }
 }
 
-/// After an OK: keeps the values of the committed style's last instance of each [`STARTS_FROM_LAST`] kind.
-fn keep_last_committed(app: &PhotocraftApp, style: &LayerStyle) {
+/// The draft's instances that are loaded effects (the layer's, when the dialog opens, or a style preset's), each with
+/// the snapshot (`fx`) it was loaded with. A new instance started from the last OK carries that OK's snapshot too, so
+/// the snapshot alone does not tell a loaded instance from an added one (#16354 review).
+fn loaded_instances(style: &LayerStyle) -> Vec<(EffectId, String)> {
+    style
+        .effects
+        .iter()
+        .filter_map(|e| match e.params.get("fx") {
+            Some(StyleValue::Other(fx)) => Some((e.id, fx.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether instance `e` was added or changed in the dialog: it is not one of the `loaded` instances (with the snapshot
+/// it was loaded with), or its values or on state differ from that snapshot's. A loaded effect confirmed as it was
+/// (made by a script, a preset or a file) is not a value the user set on the page (#14899).
+fn edited_in_dialog(e: &EffectInstance, light: f32, loaded: &[(EffectId, String)]) -> bool {
+    let is_loaded = matches!(e.params.get("fx"), Some(StyleValue::Other(fx)) if loaded.iter().any(|(id, at_load)| *id == e.id && at_load == fx));
+    if !is_loaded {
+        return true;
+    }
+    let Some(loaded) = fx_of(&e.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok()) else { return true };
+    loaded.enabled() != e.on || style_params_json(&effect_params(e.kind, &loaded, light)) != style_params_json(&e.params)
+}
+
+/// After an OK: keeps the values of the committed style's last enabled instance of each [`STARTS_FROM_LAST`] kind that
+/// was added or changed in the dialog (`loaded`: see [`loaded_instances`]); a kind with no such instance keeps what it
+/// had.
+fn keep_last_committed(app: &PhotocraftApp, style: &LayerStyle, loaded: &[(EffectId, String)]) {
     for kind in STARTS_FROM_LAST {
-        if let Some(e) = style.effects.iter().rev().find(|e| e.kind == *kind) {
-            craft::ui::runtime::memory::set_saved_value::<Option<Value>>(app.ctx(), &last_committed_key(*kind), Some(style_params_json(&e.params)));
+        let Some(e) = style.effects.iter().rev().find(|e| e.kind == *kind && e.on && edited_in_dialog(e, style.global_light, loaded)) else { continue };
+        let mut values = style_params_json(&e.params);
+        if let Some(o) = values.as_object_mut() {
+            // A loaded gradient can hold more stops than a command takes, or a single colour stop (a file has no
+            // limits). Too many stops are kept with the loaded effect's snapshot (`fx`): a new instance started with
+            // them carries it, and while its stops are unchanged the engine takes them from the snapshot (#16354
+            // review). A single colour stop is not kept: the next instance starts with the default gradient and the
+            // rest of this OK. Fewer than two transparency stops read as none on the page, so only too many count.
+            let max = photocraft_engine::layer_style::MAX_STOPS;
+            let count = |key: &str| o.get(key).and_then(Value::as_array).map(Vec::len);
+            let too_many = count(gradient_field::KEY).is_some_and(|n| n > max) || count(gradient_field::OPACITY_KEY).is_some_and(|n| n > max);
+            let too_few = count(gradient_field::KEY).is_some_and(|n| n < 2);
+            match fx_of(&e.params) {
+                Some(fx) if too_many && !too_few => {
+                    o.insert("fx".into(), Value::String(fx.to_string()));
+                }
+                _ if too_many || too_few => {
+                    o.remove(gradient_field::KEY);
+                    o.remove(gradient_field::OPACITY_KEY);
+                }
+                _ => {}
+            }
         }
+        craft::ui::runtime::memory::set_saved_value::<Option<Value>>(app.ctx(), &last_committed_key(*kind), Some(values));
     }
 }
 
@@ -646,6 +706,9 @@ fn keep_outer_glow(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
     }
 }
 
+/// The Drop Shadow page's longest Distance, in px (#14893).
+const DROP_SHADOW_MAX_DISTANCE: f64 = 30_000.0;
+
 /// The effect pages with the user's defaults (Make Default) over the factory ones.
 /// Outer Glow starts at factory values after a restart; Reset still uses the saved default.
 fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) -> Vec<EffectSpec> {
@@ -663,6 +726,13 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                     let after = spec.fields.iter().position(|f| f.key == "opacity").unwrap_or(0);
                     spec.fields.insert(after + 1, field);
                 }
+            }
+            if kind == EffectKind::DropShadow
+                && let Some(distance) = spec.fields.iter_mut().find(|f| f.key == "distance")
+                && let FieldKind::Slider { max, .. } = &mut distance.kind
+            {
+                // #14893: the Drop Shadow's Distance goes up to 30000 px, as the command's range does.
+                *max = DROP_SHADOW_MAX_DISTANCE;
             }
             if kind == EffectKind::OuterGlow {
                 // #14949: Jitter closes the Quality group, below Range, 0..100 %.
@@ -767,12 +837,12 @@ fn pattern_face_key(pattern: &photocraft_doc::Pattern) -> u64 {
 pub(crate) fn pattern_presets(app: &PhotocraftApp, ctx: &egui::Context) -> PatternPresets {
     let patterns = picker_patterns(app);
     let groups = &app.session.presets().pattern_groups;
-    let shown = |pattern: &&photocraft_doc::Pattern| (pattern.id.clone(), pattern.display_name().to_string());
+    let shown = |pattern: &&photocraft_doc::Pattern| (pattern.id.clone(), crate::pattern_names::pattern_label(pattern));
     let folders: Vec<Folder> = groups
         .iter()
-        .map(|group| Folder {
-            name: group.name.clone(),
-            items: group.items.iter().filter_map(|id| patterns.iter().find(|pattern| &pattern.id == id)).map(shown).collect(),
+        .map(|group| {
+            let items = group.items.iter().filter_map(|id| patterns.iter().find(|pattern| &pattern.id == id)).map(shown).collect();
+            Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name))
         })
         // A folder with none of the picker's patterns would be an empty header.
         .filter(|folder| !folder.items.is_empty())
@@ -805,7 +875,7 @@ fn pattern_rows(inputs: &PatternPresets, _: &Env) -> Vec<PresetRow<String>> {
         if items.is_empty() {
             continue; // every pattern of this folder stands in an earlier one: no empty header
         }
-        rows.push(PresetRow::group(format!("folder/{at}/{}", folder.name), folder.name.clone(), 0));
+        rows.push(PresetRow::group(format!("folder/{at}/{}", folder.name), folder.label.clone(), 0));
         rows.extend(items.into_iter().map(|(id, name)| pattern_row(id, name, 1, inputs)));
     }
     // The loose ones are in no folder at all, so none of them was placed above.
@@ -917,13 +987,13 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                     }
                 }
             }
-            if kind == "innerShadow"
+            if (kind == "innerShadow" || kind == "dropShadow")
                 && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
                 && let Some(edits) = params.as_object_mut()
             {
                 let shown = values_of(&original, initial_light_angle.unwrap_or(120.0) as f32);
-                // A file can carry a Distance or Size outside the page's typed ranges (#14940) that
-                // the command clamps. An untouched field must not send it back through the clamp.
+                // A file can carry a Distance or Size outside the page's typed ranges (#14940,
+                // #14893) that the command clamps. An untouched field must not send it back through the clamp.
                 for key in ["distance", "size"] {
                     if edits.get(key) == shown.get(key) {
                         edits.remove(key);
@@ -952,12 +1022,15 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
             {
                 // Unedited stops must not rebuild a baked curve from their rounded copy.
                 let shown = values_of(&original, initial_light_angle.unwrap_or(120.0) as f32);
-                let unchanged = gradient_field::stops_from_json(&Value::Object(edits.clone()))
-                    .zip(gradient_field::stops_from_json(&shown))
-                    .is_some_and(|(edited, opened)| gradient_field::same(&edited, &opened));
-                if unchanged {
-                    edits.remove(gradient_field::KEY);
-                    edits.remove(gradient_field::OPACITY_KEY);
+                // Unedited transparency stops stay out too when only the colours changed: a loaded list
+                // can hold more stops than a command takes (#16354 review).
+                if let Some((edited, opened)) = gradient_field::stops_from_json(&Value::Object(edits.clone())).zip(gradient_field::stops_from_json(&shown)) {
+                    if gradient_field::same(&edited, &opened) {
+                        edits.remove(gradient_field::KEY);
+                    }
+                    if gradient_field::same_opacity(&edited, &opened) {
+                        edits.remove(gradient_field::OPACITY_KEY);
+                    }
                 }
             }
             json!({"kind": kind, "fx": fx, "params": params})
@@ -1098,8 +1171,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.layer_style_target = None;
         app.style_preview = None;
         discard_child(app, id);
+        let loaded = std::mem::take(&mut app.layer_style_loaded);
         if let DialogResult::Ok(style) = result {
-            finish(app, doc, layer, &style);
+            finish(app, doc, layer, &style, &loaded);
         }
         return;
     }
@@ -1154,7 +1228,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// OK: replaces the layer's effects with the style's, as one history step.
-fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, style: &LayerStyle) {
+fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, style: &LayerStyle, loaded: &[(EffectId, String)]) {
     let Some((light, anchor)) = app.session.active().filter(|s| s.doc.id == doc).map(|s| (f64::from(s.doc.global_light.angle), pattern_anchor(&s.doc, layer)))
     else {
         return fail(app, "Layer Style target document changed".into());
@@ -1163,7 +1237,7 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
     if let Err(error) = apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| app.run(id, p)) {
         return fail(app, error);
     }
-    keep_last_committed(app, style);
+    keep_last_committed(app, style, loaded);
     keep_outer_glow(app, layer, style);
 }
 
@@ -1176,6 +1250,7 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     let effects =
         style.effects.iter().filter_map(|e| EffectKind::from_key(kind_of(e)).map(|kind| (kind, e.enabled(), effect_params(kind, e, light)))).collect();
     dialog.draft_mut().apply_preset(effects);
+    let loaded = loaded_instances(&dialog.draft().style);
     let b = &mut dialog.draft_mut().style.blending;
     if let Some(blend) = style.blend {
         b.blend = blend.label().to_string();
@@ -1186,6 +1261,7 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     if let Some(o) = style.opacity {
         b.opacity = (o * 100.0).round();
     }
+    app.layer_style_loaded = loaded;
 }
 
 /// Saves the draft's enabled instances and blending page as a style preset.
@@ -1266,7 +1342,20 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     {
         o.insert("angle".into(), json!(light));
     }
-    let params = style_params(kind, &values, None);
+    let mut params = style_params(kind, &values, None);
+    let starts_from_last = STARTS_FROM_LAST.contains(&kind);
+    if starts_from_last {
+        // A new instance of this kind may start from the last OK, so a key the stored default leaves out goes back to
+        // the page's factory value instead of keeping the last OK's (#14899): the engine's factory values over the
+        // framework's, as a new page gets them in `specs` (#14900 made them differ for Gradient Overlay).
+        let factory = style_params(kind, &fresh_params(kind.key(), light as f32, None), None).over(&EffectSpec::photoshop(kind).defaults);
+        params = params.over(&factory);
+    }
+    if kind == EffectKind::GradientOverlay && !params.0.contains_key("smoothness") {
+        // Set, not left out: a loaded overlay's recorded interpolation keeps its Smoothness for a missing key, so a
+        // reset would keep it.
+        params.0.insert("smoothness".into(), StyleValue::Number(f64::from(photocraft_engine::layer_style::DEFAULT_SMOOTHNESS)));
+    }
     let (has_phase_x, has_phase_y) = (params.number("phaseX").is_some(), params.number("phaseY").is_some());
     let anchor = (kind == EffectKind::PatternOverlay && has_phase_x != has_phase_y)
         .then_some(app.layer_style_target)
@@ -1274,8 +1363,14 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         .and_then(|(id, doc, layer)| (id == dialog).then_some((doc, layer)))
         .and_then(|(doc, layer)| app.session.active().filter(|s| s.doc.id == doc).and_then(|s| pattern_anchor(&s.doc, layer)));
     if let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(dialog) {
+        let keys: Vec<String> = params.0.keys().cloned().collect();
         for (key, value) in params.0 {
             d.draft_mut().set_param(instance, &key, value);
+        }
+        // A key neither default gives may still hold the last OK's value: it goes, so the engine's default for a
+        // missing key applies. The loaded snapshot (`fx`) stays.
+        if starts_from_last && let Some(e) = d.draft_mut().style.effect_mut(instance) {
+            e.params.0.retain(|key, _| key == "fx" || keys.contains(key));
         }
         if kind == EffectKind::PatternOverlay && (has_phase_x || has_phase_y) {
             reanchor_pattern_snapshot(d.draft_mut(), instance, has_phase_x, has_phase_y, anchor);
@@ -1315,13 +1410,37 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
     preview_source(app, app.session.active_index()?).map(|(_, _, key)| key)
 }
 
+/// `session`'s pattern library with every saved pattern `style` names read in full. The library holds a saved pattern
+/// as a small preview and reads its pixels from the preset store when it is used (`pattern_cmds::full`); a scratch
+/// session has no preset store, so it can't (#23536).
+fn scratch_patterns(session: &Session, style: &LayerStyle) -> PatternLibrary {
+    let mut library = session.patterns.clone();
+    let keys = style.effects.iter().flat_map(|effect| effect.params.0.values()).filter_map(|value| match value {
+        StyleValue::Text(key) => Some(key.as_str()),
+        _ => None,
+    });
+    for key in keys {
+        // The pattern the command resolves `key` to (ids before names), when it is saved.
+        let Some(id) = photocraft_doc::pattern::find(&library.items, key, key).map(|p| p.id.clone()) else { continue };
+        if !library.stored.contains_key(&id) {
+            continue;
+        }
+        let Some(at) = library.items.iter().position(|p| p.id == id) else { continue };
+        if let Ok(full) = photocraft_engine::pattern_cmds::full(session, &library.items[at]) {
+            library.stored.remove(&full.id);
+            library.items[at] = full;
+        }
+    }
+    library
+}
+
 /// The active document with `style` applied, run on a scratch session (no history).
 fn build_preview(app: &PhotocraftApp, style: &LayerStyle, layer: LayerId) -> Result<Document, String> {
     let st = app.session.active().ok_or("no active document")?;
     let light = f64::from(st.doc.global_light.angle);
     let applied = pattern_anchor(&st.doc, layer).map(|anchor| relinked(style, anchor));
     let mut s = Session::new();
-    s.patterns = app.session.patterns.clone();
+    s.patterns = scratch_patterns(&app.session, applied.as_ref().unwrap_or(style));
     s.add_document((*st.doc).clone(), None);
     apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| s.execute(id, p).map_err(|e| e.to_string()))?;
     s.active().map(|d| (*d.doc).clone()).ok_or_else(|| "no preview document".into())

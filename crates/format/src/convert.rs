@@ -182,6 +182,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
                 SmartSource::Linked { path } => SmartSourceM::Linked { path: path.clone() },
             },
             vector_preview: s.vector_preview.as_ref().map(|preview| VectorPreviewM { source_hash: preview.source_hash, svg: sink.blob(&preview.svg) }),
+            svgz_as_vector: s.svgz_as_vector,
             transform: s.transform,
             smart_filters: s.smart_filters.clone(),
             cache: s.cache.as_ref().map(|c| surface_m(c, sink)),
@@ -457,17 +458,17 @@ impl Loader<'_> {
         let mut states = Vec::with_capacity(m.states.len());
         for s in &m.states {
             let appearance = match &s.appearance {
-                Some(a) => Some(CompAppearance {
-                    blend: a.blend,
-                    opacity: a.opacity,
-                    fill_opacity: a.fill_opacity,
-                    effects: Effects {
-                        enabled: a.effects.enabled,
-                        items: a.effects.items.clone(),
-                        psd_raw: self.opt_blob(&a.effects.psd_raw)?,
-                        reference: a.effects.reference,
-                    },
-                }),
+                Some(a) => {
+                    // Same normalisation as a live layer's effects on load (see `layer_with`).
+                    let mut items = a.effects.items.clone();
+                    photocraft_doc::sort_effects_canonical(&mut items);
+                    Some(CompAppearance {
+                        blend: a.blend,
+                        opacity: a.opacity,
+                        fill_opacity: a.fill_opacity,
+                        effects: Effects { enabled: a.effects.enabled, items, psd_raw: self.opt_blob(&a.effects.psd_raw)?, reference: a.effects.reference },
+                    })
+                }
                 None => None,
             };
             // States of layers deleted before the save keep their (now dangling) id, which
@@ -568,6 +569,7 @@ impl Loader<'_> {
                 contents_id,
                 source,
                 vector_preview,
+                svgz_as_vector,
                 transform,
                 smart_filters,
                 cache,
@@ -584,6 +586,7 @@ impl Loader<'_> {
                     SmartSourceM::Embedded { file_name, blob } => SmartSource::Embedded { file_name: file_name.clone(), bytes: self.fetch.blob(blob)? },
                     SmartSourceM::Linked { path } => SmartSource::Linked { path: path.clone() },
                 },
+                svgz_as_vector: *svgz_as_vector,
                 vector_preview: match vector_preview {
                     // A display-only preview must not prevent recovery of the native source
                     // and cached pixels if its optional blob is missing or damaged.
@@ -639,11 +642,12 @@ impl Loader<'_> {
             mask,
             vector_mask: m.vector_mask.clone(),
             frame: frame.map(Box::new),
-            effects: Effects {
-                enabled: m.effects.enabled,
-                items: m.effects.items.clone(),
-                psd_raw: self.opt_blob(&m.effects.psd_raw)?,
-                reference: m.effects.reference,
+            effects: {
+                // A bundle saved before effects became canonical can hold them in add order; the
+                // open normalises to Photoshop's canonical list order, as the PSD import does.
+                let mut items = m.effects.items.clone();
+                photocraft_doc::sort_effects_canonical(&mut items);
+                Effects { enabled: m.effects.enabled, items, psd_raw: self.opt_blob(&m.effects.psd_raw)?, reference: m.effects.reference }
             },
             label: m.label,
             content,
