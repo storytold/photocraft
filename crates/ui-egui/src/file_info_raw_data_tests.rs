@@ -547,3 +547,30 @@ fn untouched_ok_initializes_only_missing_or_blank_packets() {
         }
     }
 }
+
+#[test]
+fn iptc_raw_preview_and_ok_create_the_same_packet_from_blank_or_no_xmp() {
+    let mut absent_result = None;
+    for input in [None, Some(" \t\r\n ")] {
+        let mut h = harness(input);
+        open(&mut h);
+        set(&mut h, "category", json!("iptc"));
+        set(&mut h, "city", json!("Synthetic Harbor"));
+        show_raw_data(&mut h);
+        let preview = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+        assert!(preview.contains("<photoshop:City>Synthetic Harbor</photoshop:City>"));
+        let history = h.state().session.active().unwrap().history.entries().len();
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        assert!(h.state().framework.dialogs.is_empty());
+        let active = h.state().session.active().unwrap();
+        let stored = active.doc.metadata.xmp.as_deref().unwrap();
+        assert_eq!(raw_data_text(stored), preview);
+        assert_eq!(active.history.entries().len(), history + 1);
+        if let Some(absent) = &absent_result {
+            assert_eq!(stored, absent);
+        } else {
+            absent_result = Some(stored.to_owned());
+        }
+    }
+}

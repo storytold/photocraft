@@ -250,6 +250,10 @@ pub(super) fn expand_empty_rdf(packet: &str) -> Option<String> {
     Some(expanded)
 }
 
+fn xml_text(text: &str) -> String {
+    xml_escape(text).replace('\r', "&#13;")
+}
+
 fn property_xml(field: Field, value: &Value) -> String {
     let (_, prefix, local, kind) = field;
     let content = match kind {
@@ -258,13 +262,13 @@ fn property_xml(field: Field, value: &Value) -> String {
             if items.is_empty() {
                 return String::new();
             }
-            let list: String = items.iter().map(|s| format!("<rdf:li>{}</rdf:li>", xml_escape(s))).collect();
+            let list: String = items.iter().map(|s| format!("<rdf:li>{}</rdf:li>", xml_text(s))).collect();
             let container = if kind == Seq { "Seq" } else { "Bag" };
             format!("<rdf:{container}>{list}</rdf:{container}>")
         }
-        ContactList => xml_escape(&input_list(value).join("; ")),
+        ContactList => xml_text(&input_list(value).join("; ")),
         _ => {
-            let text = xml_escape(value.as_str().unwrap_or_default());
+            let text = xml_text(value.as_str().unwrap_or_default());
             if kind == Alt && !text.is_empty() { format!("<rdf:Alt><rdf:li xml:lang=\"x-default\">{text}</rdf:li></rdf:Alt>") } else { text }
         }
     };
@@ -282,7 +286,7 @@ fn edit_alternate(packet: &str, node: Node<'_, '_>, value: &Value, edits: &mut V
     if list_items(alt).all(default_language) {
         return false;
     }
-    let item = format!("<rdf:li xmlns:rdf=\"{RDF_NS}\" xml:lang=\"x-default\">{}</rdf:li>", xml_escape(value.as_str().unwrap_or_default()));
+    let item = format!("<rdf:li xmlns:rdf=\"{RDF_NS}\" xml:lang=\"x-default\">{}</rdf:li>", xml_text(value.as_str().unwrap_or_default()));
     if let Some(default) = list_items(alt).find(|&n| default_language(n)) {
         edits.push((default.range(), item));
     } else {

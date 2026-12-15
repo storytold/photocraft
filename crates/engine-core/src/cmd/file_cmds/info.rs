@@ -643,14 +643,18 @@ fn decode_char_refs(s: &str) -> Option<String> {
 /// The packet [`write_file_info`] starts from when the document has none it can edit.
 const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>";
 
+fn nonblank_packet(xmp: Option<&str>) -> Option<&str> {
+    xmp.filter(|packet| !packet.trim().is_empty())
+}
+
 /// File Info's Raw Data preview: the packet OK would leave on the document for the dialog's
 /// `info` ([`write_file_info`]), so the empty starting packet for a document without one (#21953).
 /// A stored packet without an RDF element (malformed) is shown as it is while no field is edited,
 /// and OK with no changed fields leaves it untouched. An edit previews the packet produced
 /// by the writer.
 pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
-    match xmp {
-        Some(stored) if rdf_end_tag(stored).is_none() && !stored.trim().is_empty() && !edits_file_info(&read_file_info(xmp), info) => stored.to_string(),
+    match nonblank_packet(xmp) {
+        Some(stored) if rdf_end_tag(stored).is_none() && !edits_file_info(&read_file_info(xmp), info) => stored.to_string(),
         _ => write_file_info(xmp, info),
     }
 }
@@ -686,6 +690,7 @@ fn field_values(kind: &str, v: &Value) -> Vec<String> {
 /// ends in a valid but non-canonical spelling is kept too: the other properties survive a field
 /// edit whatever prefix or spacing the producer used (#11116).
 pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
+    let xmp = nonblank_packet(xmp);
     let cur = read_file_info(xmp);
     let shared_basic = xmp.is_none_or(|packet| iptc::parse(packet).is_some());
     // Keep the legacy handling for packets without usable namespace declarations.
@@ -797,7 +802,7 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if !edits.is_empty() {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        if iptc::fields().any(|field| edits.contains_key(field.0)) && xmp.as_deref().is_some_and(|packet| iptc::parse(packet).is_none()) {
+        if iptc::fields().any(|field| edits.contains_key(field.0)) && nonblank_packet(xmp.as_deref()).is_some_and(|packet| iptc::parse(packet).is_none()) {
             for &(key, _, _, kind) in iptc::fields() {
                 if let Some(value) = edits.remove(key) {
                     let empty = if kind.is_list() { iptc::input_list(&value).is_empty() } else { value.as_str() == Some("") };

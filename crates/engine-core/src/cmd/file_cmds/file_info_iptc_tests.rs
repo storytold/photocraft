@@ -172,3 +172,18 @@ fn file_info_iptc_namespace_read_ignores_basic_properties_in_comments() {
     let unbound = "<rdf:RDF><rdf:Description><dc:title>Legacy title</dc:title></rdf:Description></rdf:RDF>";
     assert_eq!(read_file_info(Some(unbound))["title"], "Legacy title");
 }
+
+#[test]
+fn file_info_iptc_text_and_alt_round_trip_carriage_returns_and_ampersands() {
+    let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:i="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"><rdf:Description><i:AltTextAccessibility><rdf:Alt><rdf:li xml:lang="fr">Gardé &amp; intact</rdf:li><rdf:li xml:lang="x-default">Old</rdf:li></rdf:Alt></i:AltTextAccessibility></rdf:Description></rdf:RDF>"#;
+    let value = "A\rB & C";
+    let edits =
+        json!({"headline": value, "sceneCodes": [value], "contactAddress": value, "contactEmails": [value], "extendedDescription": value, "altText": value});
+    let written = write_file_info(Some(packet), &edits);
+    assert_eq!(written.matches("A&#13;B &amp; C").count(), 6);
+    assert!(written.contains(r#"<rdf:li xml:lang="fr">Gardé &amp; intact</rdf:li>"#));
+    let fields = read_file_info(Some(&written));
+    for (key, expected) in edits.as_object().unwrap() {
+        assert_eq!(&fields[key], expected, "{key}");
+    }
+}
