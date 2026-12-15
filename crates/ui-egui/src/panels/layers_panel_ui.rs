@@ -419,35 +419,30 @@ fn reorder_key(signature: u64) -> u64 {
     (1u64 << 60) | (signature & ((1u64 << 60) - 1))
 }
 
-/// The area of document `doc` (at `revision`) that differs between what its canvas showed
-/// (`seen`: a drop preview's key, or 0 for the document) and what it shows now (`now`): from one
-/// drop preview to the next, from the document to a preview, or from the last preview back to
-/// the document when the drag is cancelled. `None` (the whole canvas) for anything else.
-pub(crate) fn reorder_damage(app: &PhotocraftApp, doc: &Document, revision: u64, seen: u64, now: u64) -> Option<photocraft_geom::Rect> {
+/// The area of document `doc` (at `revision`) that differs between what its canvas showed at
+/// `seen_revision` (`seen`: a drop preview's key, or 0 for the document) and what it shows now
+/// (`now`): from one drop preview to the next, from the document to a preview, or from the last
+/// preview back to the document when the drag is cancelled or the drop lands (the next revision).
+/// A drop that lands on the preview shown redraws only where the document differs from it, normally
+/// nothing; one that lands elsewhere (a large canvas still showing the previous target's preview)
+/// redraws where that preview and the document differ. `None` (the whole canvas) for anything else.
+pub(crate) fn reorder_damage(app: &PhotocraftApp, doc: &Document, seen_revision: u64, revision: u64, seen: u64, now: u64) -> Option<photocraft_geom::Rect> {
     if seen == now {
         return None;
     }
     if let Some(p) = app.reorder_preview.as_ref().filter(|p| p.source == doc.id && p.revision == revision && p.key == now)
         && let Some((from, area)) = p.from
         && from == seen
+        && seen_revision == revision
     {
         return Some(area);
     }
     let (source, shown_revision, key, shown) = app.reorder_shown.as_ref()?;
-    if *source != doc.id || *shown_revision != revision || *key != seen || now != 0 {
+    let landed_or_cancelled = seen_revision == *shown_revision && (revision == *shown_revision || revision == *shown_revision + 1);
+    if *source != doc.id || !landed_or_cancelled || *key != seen || now != 0 {
         return None;
     }
     photocraft_engine::layer_multi_cmds::step_damage(shown, doc)
-}
-
-/// The document and key of the drop preview the active canvas shows, if it is the preview of the drop in `payload` (a
-/// `layer.moveTo` request) built for the document as it is: a drop that lands redraws only where it differs from that
-/// preview. On a large canvas a drop on a target the pointer didn't rest on still shows the previous target's preview,
-/// which is not what lands.
-pub(crate) fn shown_reorder(app: &PhotocraftApp, payload: &serde_json::Value) -> Option<(photocraft_doc::DocId, u64)> {
-    let st = app.session.active()?;
-    let (source, revision, key, _) = app.reorder_shown.as_ref()?;
-    (*source == st.doc.id && *revision == st.revision && *key == reorder_key(reorder_signature(payload, st.doc.id, st.revision))).then_some((*source, *key))
 }
 
 /// What the canvas shows of the reorder preview, for its version (`region_versions::canvas`): its key changes with the
@@ -513,13 +508,28 @@ mod tests {
         let p = app.reorder_preview.as_ref().expect("a preview");
         let (key, there) = (p.key, photocraft_engine::layer_multi_cmds::step_damage(&doc, &p.document));
         assert!(there.is_some(), "a reorder's damage is known");
-        assert_eq!(reorder_damage(&app, &doc, revision, 0, key), there);
-        assert_eq!(shown_reorder(&app, &drop).map(|(_, k)| k), Some(key), "the drop would land on what the canvas shows");
+        assert_eq!(reorder_damage(&app, &doc, revision, revision, 0, key), there);
         // The drag is cancelled: the canvas goes back to the document.
         app.reorder_preview = None;
         let back = photocraft_engine::layer_multi_cmds::step_damage(&app.reorder_shown.as_ref().unwrap().3, &doc);
-        assert_eq!(reorder_damage(&app, &doc, revision, key, 0), back);
-        assert_eq!(reorder_damage(&app, &doc, revision + 1, key, 0), None, "not once the document has changed");
+        assert_eq!(reorder_damage(&app, &doc, revision, revision, key, 0), back);
+        assert_eq!(reorder_damage(&app, &doc, revision, revision + 2, key, 0), None, "not once the document has changed again");
+    }
+
+    /// A drop that lands on the preview the canvas shows redraws only where the document differs from it (nothing),
+    /// not the moved layers' area as the command's damage has it.
+    #[test]
+    fn a_drop_that_lands_on_its_preview_redraws_nothing() {
+        let ctx = egui::Context::default();
+        let (mut app, drop) = reorder_app(64, 64);
+        app.session.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+        preview_reorder(&mut app, &ctx, &drop);
+        let (seen_revision, key) = (app.session.active().unwrap().revision, app.reorder_preview.as_ref().expect("a preview").key);
+        app.reorder_preview = None;
+        app.session.execute("layer.moveTo", drop).unwrap();
+        let st = app.session.active().unwrap();
+        let landed = reorder_damage(&app, &st.doc, seen_revision, st.revision, key, 0);
+        assert!(landed.is_some_and(|r| r.is_empty()), "the canvas already shows the landed drop: {landed:?}");
     }
 
     /// On a large canvas the drop's preview waits until the pointer rests on the target, so
@@ -549,12 +559,20 @@ mod tests {
         preview_reorder(&mut app, &ctx, &first);
         std::thread::sleep(std::time::Duration::from_millis((SETTLE_MS as u64) + 50));
         preview_reorder(&mut app, &ctx, &first);
-        assert!(shown_reorder(&app, &first).is_some(), "the rested target's preview is shown");
+        let (seen_revision, key) = (app.session.active().unwrap().revision, app.reorder_preview.as_ref().expect("the rested target's preview").key);
         let mut next = first.clone();
         next["position"] = json!("below");
         preview_reorder(&mut app, &ctx, &next);
-        assert!(app.reorder_shown.is_some(), "the previous preview is still on the canvas");
-        assert!(shown_reorder(&app, &next).is_none(), "a drop on the new target lands on something else");
+        assert!(app.reorder_shown.as_ref().is_some_and(|s| s.2 == key), "the previous preview is still on the canvas");
+        app.reorder_preview = None;
+        app.session.execute("layer.moveTo", next).unwrap();
+        let st = app.session.active().unwrap();
+        let shown = app.reorder_shown.as_ref().unwrap().3.clone();
+        assert_eq!(
+            reorder_damage(&app, &st.doc, seen_revision, st.revision, key, 0),
+            photocraft_engine::layer_multi_cmds::step_damage(&shown, &st.doc),
+            "the drop lands on something else: where the previous target's preview and the document differ"
+        );
     }
 
     fn app_with_document() -> Box<PhotocraftApp> {
