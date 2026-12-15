@@ -4,7 +4,7 @@ use crate::menus::{invoke as menu, is_live, menu_rows, row};
 use craft::automation::actions::{Action, ActionStep};
 use craft::automation::ui::actions::ActionSelection;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog, ParamKind};
 use photocraft_engine::actions_cmds::ActionsExt;
 
 #[path = "print_size_whole_ppi_tests.rs"]
@@ -639,20 +639,21 @@ fn batch_pdf_save_option_is_forwarded_for_same_folder_format_only() {
         .list
         .push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
         .unwrap();
-    let fields = || craft::ui::patterns::form_dialogs::DialogFields::from_pairs([("source", "folder"), ("format", "same"), ("__batchFormatExplicit", true)]);
+    let fields_for_source = |source: &str| {
+        craft::ui::patterns::form_dialogs::DialogFields::from_pairs([("source", FieldValue::from(source)), ("__batchFormatExplicit", FieldValue::Bool(true))])
+    };
     let mut folder_params = serde_json::Map::new();
     folder_params.insert("action".into(), json!("Export PDF"));
     folder_params.insert("format".into(), json!("same"));
-    super::dialogs::batch_playback_params(&app, &fields(), &mut folder_params);
+    super::dialogs::batch_playback_params(&app, &fields_for_source("folder"), &mut folder_params);
     assert_eq!(folder_params.get("format"), Some(&json!("same")), "the explicit format is unchanged");
     assert_eq!(folder_params.get("pdfSpotPlates"), Some(&json!(false)), "the recorded PDF choice reaches Same-format Folder Batch");
     assert_eq!(folder_params.get("overrideSaveAs"), Some(&json!(true)));
 
-    let opened_fields = craft::ui::patterns::form_dialogs::DialogFields::from_pairs([("source", "open"), ("format", "same"), ("__batchFormatExplicit", true)]);
     let mut opened_params = serde_json::Map::new();
     opened_params.insert("action".into(), json!("Export PDF"));
     opened_params.insert("format".into(), json!("same"));
-    super::dialogs::batch_playback_params(&app, &opened_fields, &mut opened_params);
+    super::dialogs::batch_playback_params(&app, &fields_for_source("open"), &mut opened_params);
     assert!(!opened_params.contains_key("pdfSpotPlates"), "Opened Files does not inherit the folder-only option");
     assert!(!opened_params.contains_key("overrideSaveAs"), "Opened Files does not redirect recorded Save As");
 }
