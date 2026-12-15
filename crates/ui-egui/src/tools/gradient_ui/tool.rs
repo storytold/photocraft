@@ -177,18 +177,17 @@ impl CanvasTool for StopSampler<'_> {
             }
             let Some(rgb) = crate::canvas::sampling::composite_color(app, f64::from(at[0]), f64::from(at[1])) else { return };
             let Some(alpha) = super::stops::of_fill(&target.fill).color.get(target.index).map(|stop| stop.color.a) else { return };
-            // Evicting the oldest row at the history limit keeps its length, but a new step has a new id.
-            let before = app.session.active().and_then(|state| state.history.row_id(state.history.past_len()));
-            let result =
-                app.run(cmds::STOP, json!({"layer": target.layer.0, "action": "color", "index": target.index, "color": [rgb[0], rgb[1], rgb[2], alpha]}));
-            if result.is_ok() {
-                if let Some(state) = app.session.active_mut().filter(|state| state.doc.id.0 == target.document)
-                    && before.is_some_and(|before| state.history.row_id(state.history.past_len()) != Some(before))
-                {
-                    state.history.set_current_label("Change gradient stop color");
-                }
-                super::live_overlay::sampled(app, &target);
-            }
+            // The stop's colour is set as the stop's Color Picker sets it, so the History state has that name (#17495).
+            let result = app.run(
+                cmds::STOP,
+                json!({
+                    "layer": target.layer.0,
+                    "action": "color",
+                    "index": target.index,
+                    "color": [rgb[0], rgb[1], rgb[2], alpha],
+                    "gesture": cmds::Gesture::ChangeStopColor.param(),
+                }),
+            );
             report(app, result);
         });
     }
@@ -397,10 +396,13 @@ impl CanvasTool for GradientTool<'_> {
     }
 
     fn regions(&self) -> Vec<ToolRegion> {
-        let sampling = pending(self.scope, self.host)
-            || (stop_sample_mods(&craft::ui::runtime::pointer::frame(self.scope.ctx())) == Mods::ALT
-                && self.scope.with_app(|app| app.session.active_index() == Some(self.host.idx) && super::live_overlay::sample_target(app).is_some()));
-        if !sampling {
+        // A selected colour stop predeclares the image for an Alt press (#17501): the press's own modifiers decide, so a
+        // press whose batch also releases Alt still samples, and a press without Alt keeps the overlay's handles. A
+        // running sample keeps the whole image until its release.
+        let pending = pending(self.scope, self.host);
+        let selected =
+            self.scope.with_app(|app| app.session.active_index() == Some(self.host.idx) && super::live_overlay::sample_target(app).is_some());
+        if !pending && !selected {
             return Vec::new();
         }
         self.scope.with_app(|app| {
@@ -408,8 +410,8 @@ impl CanvasTool for GradientTool<'_> {
                 .active()
                 .map(|state| {
                     let (w, h) = (f64::from(state.doc.size.width), f64::from(state.doc.size.height));
-                    // The host's established tool-region routing keeps even a stop/handle press on the image from moving it.
-                    vec![ToolRegion::polygon(vec![Point::ZERO, Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)])]
+                    let region = ToolRegion::polygon(vec![Point::ZERO, Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)]);
+                    vec![if pending { region } else { region.primary_modifiers(Mods::ALT) }]
                 })
                 .unwrap_or_default()
         })

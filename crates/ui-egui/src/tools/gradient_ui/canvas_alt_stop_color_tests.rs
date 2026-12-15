@@ -63,7 +63,7 @@ fn selected_stop_alt_click_commits_composite_once_and_undo_redo_preserve_foregro
     same_rgb(stop_rgb(&app), rgb);
     assert_eq!(geometry(&get(&mut app)), geometry(&old));
     assert_eq!(past(&app), before + 1);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change gradient stop color"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change color stop color"));
     assert_eq!(app.session.tools.foreground, fg);
     app.run("edit.undo", json!({})).unwrap();
     same_rgb(stop_rgb(&app), original);
@@ -125,7 +125,7 @@ fn a_raw_alt_click_and_modifier_release_batch_keeps_the_selected_stop_route() {
         same_rgb(stop_rgb(&app), rgb);
         assert_eq!(app.session.tools.foreground, fg, "the raw batch must not choose the foreground eyedropper");
         assert_eq!(geometry(&get(&mut app)), geometry(&old));
-        assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change gradient stop color"));
+        assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change color stop color"));
     }
 }
 
@@ -147,7 +147,7 @@ fn alt_sample_at_the_history_limit_labels_the_new_row_and_undoes_only_the_stop_e
     let history = &app.session.active().unwrap().history;
     assert_eq!(history.past_len(), limit, "the new row evicts an older row");
     assert_ne!(history.row_id(limit), before.row_id(limit), "a new state has its own identity");
-    assert_eq!(history.undo_label(), Some("Change gradient stop color"));
+    assert_eq!(history.undo_label(), Some("Change color stop color"));
     same_rgb(stop_rgb(&app), rgb);
     assert_eq!(geometry(&get(&mut app)), geometry(&old));
     assert_eq!(app.session.tools.foreground, fg);
@@ -157,7 +157,7 @@ fn alt_sample_at_the_history_limit_labels_the_new_row_and_undoes_only_the_stop_e
     assert_eq!(app.session.active().unwrap().history.undo_label(), before.undo_label());
     app.run("edit.redo", json!({})).unwrap();
     same_rgb(stop_rgb(&app), rgb);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change gradient stop color"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change color stop color"));
     assert_eq!(app.session.tools.foreground, fg);
 }
 
