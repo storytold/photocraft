@@ -71,3 +71,26 @@ fn outputs_apart_from_the_sources_and_in_place_outputs_still_run() {
     assert_eq!(r["errors"], json!([]), "{r}");
     drop(dir);
 }
+
+/// CodeRabbit on #24487: the output can be another source under a different name. `<dir>/results/b.psd` is a link to
+/// the listed `<dir>/results/a.psd`; `<dir>/b.png`'s output `<dir>/results/b.psd` would write through it and replace
+/// that source before it is read.
+#[cfg(unix)]
+#[test]
+fn an_output_that_is_a_link_to_another_source_is_refused_before_writing() {
+    let (dir, a, psd, results) = fixture().unwrap();
+    let b = dir.path().join("b.png").to_string_lossy().into_owned();
+    std::fs::copy(&a, &b).unwrap();
+    let link = std::path::Path::new(&results).join("b.psd");
+    std::os::unix::fs::symlink(&psd, &link).unwrap();
+    let before = std::fs::read(&psd).unwrap();
+    let mut s = crate::session();
+
+    let err = s.execute(LENS_BATCH, json!({"input": [b, psd], "output": results, "format": "psd"})).unwrap_err().to_string();
+
+    assert!(err.contains(&b) && err.contains(&psd), "names both files: {err}");
+    assert_eq!(std::fs::read(&psd).unwrap(), before, "the linked source is untouched");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link is left as it was");
+    assert_eq!(listing(std::path::Path::new(&results)), ["a.psd", "b.psd"], "nothing was written");
+    drop(dir);
+}

@@ -256,23 +256,38 @@ fn planned_output(input: &BatchInput, output: &str, format: &str, suffix: &str) 
 /// Err, naming both files, when an input's output is another input of the run: inputs are read one
 /// at a time, so writing it would replace a source before it is read (or one already read with a
 /// different image). An output that is its own input is the in-place case and stays allowed. Only
-/// an output that exists can be an input, and only one with the input's file name (any case) is
-/// compared on disk.
+/// an output that exists can be an input. It is compared with every input by file identity (a link
+/// or another name for the same file counts), and with inputs of its file name (any case) by
+/// [`same_destination`](super::paths::same_destination) as well. The inputs' identities are read
+/// once, and only when some output exists.
 fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str, suffix: &str) -> Result<()> {
     let name = |path: &str| file_name(path).to_lowercase();
     let names: Vec<String> = inputs.iter().map(|input| name(&input.path)).collect();
+    let mut identities: Option<std::collections::HashMap<FileIdentity, Vec<usize>>> = None;
     for (i, input) in inputs.iter().enumerate() {
         let out = planned_output(input, output, format, suffix);
         if !std::path::Path::new(&out).exists() {
             continue;
         }
+        let identities = identities.get_or_insert_with(|| {
+            let mut map: std::collections::HashMap<FileIdentity, Vec<usize>> = std::collections::HashMap::new();
+            for (j, input) in inputs.iter().enumerate() {
+                if let Some(id) = file_identity(&input.path) {
+                    map.entry(id).or_default().push(j);
+                }
+            }
+            map
+        });
+        let by_identity = file_identity(&out).and_then(|id| identities.get(&id)).and_then(|js| js.iter().copied().find(|j| *j != i));
         let out_name = name(&out);
-        let replaced = inputs
-            .iter()
-            .zip(&names)
-            .enumerate()
-            .find(|(j, (other, other_name))| *j != i && **other_name == out_name && super::paths::same_destination(&other.path, &out));
-        if let Some((_, (other, _))) = replaced {
+        let by_name = || {
+            names
+                .iter()
+                .zip(inputs)
+                .enumerate()
+                .find_map(|(j, (other_name, other))| (j != i && *other_name == out_name && super::paths::same_destination(&other.path, &out)).then_some(j))
+        };
+        if let Some(other) = by_identity.or_else(by_name).and_then(|j| inputs.get(j)) {
             return Err(EngineError::Other(format!(
                 "the output of {} would replace the source file {} ({out}) before it is read; choose a different output folder (nothing was written)",
                 input.path, other.path
@@ -280,6 +295,31 @@ fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str,
         }
     }
     Ok(())
+}
+
+/// What names one existing file whatever path reaches it ([`file_identity`]).
+#[cfg(unix)]
+type FileIdentity = (u64, u64);
+#[cfg(not(unix))]
+type FileIdentity = String;
+
+/// The file `path` names after links are followed: its device and inode on unix (a hard link is
+/// the same file too), its resolved path elsewhere (any case on Windows, whose volumes mostly
+/// ignore it). `None` when the file can't be read.
+fn file_identity(path: &str) -> Option<FileIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(windows)]
+    {
+        std::fs::canonicalize(path).ok().map(|p| p.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::canonicalize(path).ok().map(|p| p.to_string_lossy().into_owned())
+    }
 }
 
 pub(super) enum TreeNaming<'a> {
