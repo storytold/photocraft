@@ -45,13 +45,17 @@ pub(crate) fn opacity_param() -> Param {
 /// New Layer's opacity row (#17373): a whole-percent field whose arrow opens a 0-100 % slider, as in the reference
 /// application. The arrow is no Tab stop. Its keys step as the reference application's do (#19639): Shift+arrow adds
 /// or takes ten from the value as it is, Alt+arrow steps by one (Alt+Down opens no slider), Page Up and Page Down do
-/// nothing, in the field and in its slider.
+/// nothing, in the field and in its slider. Up and Down over typed text step the typed number and select the whole
+/// text (#19641). The slider opens as a strip with its knob under the arrow at the field's value (#19642).
+/// Hovering the field or the slider's knob shows the range (#19643).
 pub(crate) fn layer_opacity_param() -> Param {
     Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
         .decimals(0)
         .unit(UnitKind::Percent)
-        .popup_slider()
+        .popup_slider_under_thumb()
         .dialog_step_keys()
+        .step_from_typed()
+        .tooltip(tl!("Minimum: 0%, Maximum: 100%"))
 }
 
 /// New Layer's Opacity field reads typed text as the field does by default (the region's decimal mark, "50%"), and a
@@ -332,3 +336,15 @@ mod new_layer_opacity_field_tests;
 #[cfg(test)]
 #[path = "new_layer_opacity_step_keys_tests.rs"]
 mod new_layer_opacity_step_keys_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_typed_step_tests.rs"]
+mod new_layer_opacity_typed_step_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_popup_placement_tests.rs"]
+mod new_layer_opacity_popup_placement_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_tooltip_tests.rs"]
+mod new_layer_opacity_tooltip_tests;

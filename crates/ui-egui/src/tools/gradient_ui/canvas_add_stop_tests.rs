@@ -108,9 +108,11 @@ fn the_add_band_shows_its_own_cursor() {
     let cursor = |app: &mut PhotocraftApp, at: [f64; 2]| {
         move_to(app, at, Modifiers::NONE);
         frame(app);
-        app.canvas_tools.frames.as_ref().expect("the frames ran").cursor_icon()
+        craft::ui::runtime::cursor::current(app.ctx())
     };
-    assert_eq!(cursor(&mut app, [253.0, 285.0]), egui::CursorIcon::Copy, "beside the line: the arrow with a plus");
-    assert_ne!(cursor(&mut app, [253.0, 300.0]), egui::CursorIcon::Copy, "on the line: its own cursor");
-    assert_ne!(cursor(&mut app, [253.0, 340.0]), egui::CursorIcon::Copy, "past the band: the tool's cursor");
+    // Painted, so every system shows the plus (#17504).
+    let arrow_plus = Some(craft::behavior::PaintedCursor::badged(craft::behavior::CursorIcon::Default, craft::behavior::CursorBadge::Add).into());
+    assert_eq!(cursor(&mut app, [253.0, 285.0]), arrow_plus, "beside the line: the arrow with a plus");
+    assert_ne!(cursor(&mut app, [253.0, 300.0]), arrow_plus, "on the line: its own cursor");
+    assert_ne!(cursor(&mut app, [253.0, 340.0]), arrow_plus, "past the band: the tool's cursor");
 }

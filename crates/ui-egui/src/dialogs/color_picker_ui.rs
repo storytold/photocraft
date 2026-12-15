@@ -42,6 +42,8 @@ pub(crate) enum PickTarget {
     SolidFill { document: DocId, layer: LayerId },
     /// A Solid Color fill layer created on OK.
     NewSolidFill { document: DocId },
+    /// A Solid Color fill layer created on OK below `layer` (`layer.fillBehind`, #19674).
+    FillBehind { document: DocId, layer: LayerId },
     /// A colour row `key` of the hosted dialog `parent`; the answer waits in [`answer_for`].
     Request { parent: DialogId, key: String },
     /// The Crop shield's custom colour.
@@ -90,6 +92,7 @@ impl PickTarget {
             PickTarget::ShapeGradientStop(_) => "shapeGradientStop".into(),
             PickTarget::SolidFill { .. } => "solidFill".into(),
             PickTarget::NewSolidFill { .. } => "newSolidFill".into(),
+            PickTarget::FillBehind { .. } => "fillBehind".into(),
             PickTarget::Request { key, .. } | PickTarget::Window { key, .. } => key.clone(),
             PickTarget::CropShield => "cropShield".into(),
             PickTarget::ArtboardBackground => "artboardBackground".into(),
@@ -114,6 +117,7 @@ enum Identity<'a> {
     ShapeGradientStop(u64, u64, bool, usize),
     SolidFill(u64, u64),
     NewSolidFill(u64),
+    FillBehind(u64, u64),
 }
 
 impl PickTarget {
@@ -135,6 +139,7 @@ impl PickTarget {
             PickTarget::ShapeGradientStop(t) => Identity::ShapeGradientStop(t.document.0, t.layer.0, t.which == crate::shape_fill_ui::Paint::Stroke, t.index),
             PickTarget::SolidFill { document, layer } => Identity::SolidFill(document.0, layer.0),
             PickTarget::NewSolidFill { document } => Identity::NewSolidFill(document.0),
+            PickTarget::FillBehind { document, layer } => Identity::FillBehind(document.0, layer.0),
         }
     }
 }
@@ -502,6 +507,7 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
         PickTarget::ShapeGradientStop(t) => crate::shape_fill_ui::confirm_gradient_stop(app, t, picked),
         PickTarget::SolidFill { document, layer } => crate::solid_fill_ui::confirm(app, *document, *layer, picked),
         PickTarget::NewSolidFill { document } => crate::solid_fill_ui::confirm_new(app, *document, picked),
+        PickTarget::FillBehind { document, layer } => crate::solid_fill_ui::confirm_fill_behind(app, *document, *layer, picked),
         PickTarget::Request { parent, key } => {
             if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(*parent) {
                 // The colour goes in with its inks at once, so an OK of the parent right after this one (an agent's next

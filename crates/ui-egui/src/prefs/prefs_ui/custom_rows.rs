@@ -28,7 +28,9 @@ use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use super::fields::{NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
+use super::fields::{
+    NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, choice_label,
+};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
 use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
@@ -150,6 +152,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             NOTIFICATIONS_SYSTEM_ALERTS => {
                 Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("System alerts (always active)")).show(ui);
             }
+            QUIET_MODE => quiet_mode_row(ui, draft),
+            RICH_TOOLTIPS => rich_tooltips_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             SPRING_TIMING => spring_timing_row(ui, draft),
@@ -199,6 +203,37 @@ fn auto_type_size_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         .show(ui);
     if on != was {
         draft.set(key, &on);
+    }
+}
+
+/// Enable quiet mode (#17390): off by default, no description line. Turning it on or off changes only its own key:
+/// Rich Tooltips keeps its saved value in the draft, so it comes back as it was ([`rich_tooltips_row`]). The row
+/// under it changes state away from the focus, so the change is announced.
+fn quiet_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let was = draft.get(QUIET_MODE).unwrap_or(false);
+    let mut on = was;
+    Checkbox::new(Bind::bound(&mut on)).label(tl!("Enable quiet mode")).show(ui);
+    if on != was {
+        draft.set(QUIET_MODE, &on);
+        let note = if on { tl!("Rich Tooltips is off while quiet mode is on.") } else { tl!("Rich Tooltips is back to its own setting.") };
+        craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
+    }
+}
+
+/// Rich Tooltips (#17389), indented under Enable quiet mode: on by default, with its description line. While quiet
+/// mode is on it reads unchecked and greyed, and its saved value stays in the draft untouched.
+fn rich_tooltips_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let quiet = draft.get(QUIET_MODE).unwrap_or(false);
+    let saved = draft.get(RICH_TOOLTIPS).unwrap_or(true);
+    let mut on = saved && !quiet;
+    Row::new().indent(1).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            Checkbox::new(Bind::bound(&mut on)).label(tl!("Rich Tooltips")).enabled(!quiet).show(ui);
+            help(ui, tl!("Hovering a tool in the toolbar shows a card with its name, its shortcut and what it does."));
+        });
+    });
+    if !quiet && on != saved {
+        draft.set(RICH_TOOLTIPS, &on);
     }
 }
 

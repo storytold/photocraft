@@ -778,7 +778,7 @@ fn canvas_controls(
     crate::artboard_tool::show_overlay(app, ui, rect);
     crate::frame_tool::show(app, ui, rect);
     crate::shape_controls::show(app, ui);
-    let live = crate::gradient_ui::live_overlay::show(app, ui, rect);
+    let live = crate::gradient_ui::live_overlay::show(app, ui, rect, host);
     crate::slice_ui::canvas_controls(ui, app, rect, host.idx);
     crate::symmetry_ui::canvas_controls(ui, app, rect);
     if primary && app.session.active_index() == Some(host.idx) {
@@ -823,8 +823,9 @@ fn canvas_controls(
             drawn |= crate::tools::gradient_task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
-            // A targeted layer mask's bar takes the image bar's place (#16753).
-            drawn |= crate::tools::mask_task_bar::show(app, ui, bar_area);
+            // The bar after Remove Background takes the mask bar's place (#19674), which takes the image bar's (#16753).
+            let cutout = crate::tools::cutout_task_bar::show(app, ui, bar_area);
+            drawn |= cutout || crate::tools::mask_task_bar::show(app, ui, bar_area);
         }
         drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
         drawn |= crate::tools::selection_task_bar::show(app, ui, bar_area);

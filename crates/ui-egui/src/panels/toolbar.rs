@@ -22,6 +22,9 @@ use std::sync::Arc;
 
 use crate::app::framework::{SourceStates, derived_states};
 
+#[path = "toolbar_tool_cards.rs"]
+mod tool_cards;
+
 #[cfg(test)]
 #[path = "../toolbar_add_image_slot_tests.rs"]
 mod toolbar_add_image_slot_tests;
@@ -40,6 +43,9 @@ mod toolbar_quick_mask_icon_tests;
 #[cfg(test)]
 #[path = "toolbar_quick_mask_tooltip_tests.rs"]
 mod toolbar_quick_mask_tooltip_tests;
+#[cfg(test)]
+#[path = "toolbar_rich_tooltips_tests.rs"]
+mod toolbar_rich_tooltips_tests;
 #[cfg(test)]
 #[path = "toolbar_rotate_view_reset_tests.rs"]
 mod toolbar_rotate_view_reset_tests;
@@ -484,7 +490,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
     let (show_more, ..) = shown(app);
-    let out = rail(&slots, &extras, &current, &remembered, opens, show_more).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
+    let cards = tool_cards::ToolCards::new(app);
+    let out = rail(&slots, &extras, &current, &remembered, opens, show_more).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
     // double click wait for the answer.
