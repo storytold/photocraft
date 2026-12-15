@@ -6773,7 +6773,7 @@ fn gradient_fill_steps_export_and_import_back() {
     // stops at full opacity, with no method or smoothness; a Linear Set without them likewise.
     for (id, p) in [
         ("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "angle": 45})),
-        ("gradient.fill.set", json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]]})),
+        ("gradient.fill.set", json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": []})),
     ] {
         let item = export_item(id, &p, "S").unwrap();
         let d = item.descriptor.as_ref().unwrap();
@@ -6811,7 +6811,7 @@ fn gradient_fill_steps_export_and_import_back() {
         ),
         (
             "gradient.fill.set",
-            json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic", "smoothness": 100}),
+            json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "method": "classic", "smoothness": 100}),
         ),
         (
             "gradient.fill.set",
