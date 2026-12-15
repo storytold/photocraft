@@ -53,7 +53,7 @@ fn the_menu_item_is_greyed_without_a_document_and_while_text_is_edited() {
     assert!(!crate::menus::is_enabled(&empty, COMMAND), "no document");
     let (mut app, id) = app_with("Inter");
     assert!(crate::menus::is_enabled(&app, COMMAND), "a document with a type layer");
-    app.run("layer.new", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
     assert!(crate::menus::is_enabled(&app, COMMAND), "a pixel layer active");
     app.ui.text_edit = Some(crate::state::TextEdit { layer: id.0, document: None, caret: 0, anchor: 0, session: "match-font".into(), created: false, mask: false });
     assert!(!crate::menus::is_enabled(&app, COMMAND), "text being edited");
@@ -166,7 +166,7 @@ fn cancel_drops_the_preview_and_changes_nothing() {
 #[test]
 fn with_a_pixel_layer_ok_changes_only_the_type_tool_default() {
     let (mut app, id) = app_with("Inter");
-    app.run("layer.new", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
     opened(&mut app);
     let found = command(&mut app, "search").unwrap();
     let row = other_family(&found, "Inter");

@@ -246,7 +246,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Match Font…",
         menu: &["Type"],
         shortcut: None,
-        params: r#"{"box":[x,y,width,height]? (document px; default centred, 80 % × 75 % of the canvas),"script":"roman|japanese"="roman" (Type Option)} → box, script, found, results:[{name ("Family Style"), family, style, postscriptName, favorite}] (best first, at most 10; none when the box holds no text); {"font":str (a result's name)} → applied:{name, family, style}, layers (the selected type layers, one "Set Character Style" state; none and no state without one)"#,
+        params: r#"{"box":[x,y,width,height]? (document px; default centred, 80 % × 75 % of the canvas),"script":"roman|japanese"="roman" (Type Option),"font":str? (a result's "Family Style" name: apply it instead of searching)} → without font: box, script, found, results:[{name, family, style, postscriptName, favorite}] (best first, at most 10; none when the box holds no text); with font: applied:{name, family, style}, layers (the selected type layers, one "Set Character Style" state; none and no state without one)"#,
         enabled: has_doc,
         run,
         journal: true,

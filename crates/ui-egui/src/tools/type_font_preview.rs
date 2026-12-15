@@ -157,6 +157,11 @@ fn show(app: &mut PhotocraftApp, layers: Vec<LayerId>, range: Option<[usize; 2]>
     app.type_font_preview = Some(TypeFontPreview { document: doc_id, revision, layers, range, family: Some(family), props, shown: None, key, original_area, areas });
 }
 
+/// The family the preview shows now, if any.
+pub(crate) fn shown_family(app: &PhotocraftApp) -> Option<&str> {
+    app.type_font_preview.as_ref().and_then(|p| p.family.as_deref())
+}
+
 pub(crate) fn clear(app: &mut PhotocraftApp) {
     if let Some(p) = app.type_font_preview.as_mut() {
         p.family = None;

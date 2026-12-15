@@ -101,7 +101,7 @@ fn a_chosen_result_sets_every_selected_type_layer_in_one_character_style_state()
 fn with_a_pixel_layer_active_the_document_is_left_alone() {
     let (mut s, id) = session_with(MONO);
     let row = row_of(&s.execute(COMMAND, json!({})).unwrap(), MONO);
-    s.execute("layer.new", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
     let before = past(&s);
     let reply = s.execute(COMMAND, json!({"font": row["name"]})).unwrap();
     assert_eq!(reply["applied"]["family"], MONO, "the face is still reported for the Type tool's default: {reply}");
