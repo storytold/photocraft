@@ -2,7 +2,7 @@
 //! page list, and greys the Opacity Jitter row on Transfer. Stored values stay; other tools keep
 //! today's page states.
 
-use egui::accesskit::Role;
+use egui::accesskit::{Role, Toggled};
 use egui::vec2;
 use egui_kittest::{
     Harness,
@@ -12,42 +12,91 @@ use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{Control, Dynamic};
 
 use crate::PhotocraftApp;
-use crate::panels::brush_panel::{SECTIONS, section_flag, section_usable};
 use crate::panels::brush_sections::section_body;
 use crate::state::Tool;
 use crate::theme::AppTheme;
 
-/// Pages the Mixer Brush greys: Dual Brush, Color Dynamics, Noise, Wet Edges.
-const MIXER_GREYED: [usize; 4] = [4, 5, 8, 9];
+/// Pages with an enable box, in the page list's order.
+const PANES: [&str; 7] = ["Shape Dynamics", "Scattering", "Texture", "Dual Brush", "Color Dynamics", "Transfer", "Brush Pose"];
+/// Switch rows: their one check box is named by the page.
+const SWITCHES: [&str; 5] = ["Noise", "Wet Edges", "Build-up", "Smoothing", "Protect Texture"];
+/// Pages the Mixer Brush greys (measured in the reference application).
+const MIXER_GREYED: [&str; 4] = ["Dual Brush", "Color Dynamics", "Noise", "Wet Edges"];
 
-#[test]
-fn mixer_brush_greys_dual_color_noise_and_wet_edges_other_tools_keep_every_page() {
-    for (i, (name, _)) in SECTIONS.iter().enumerate() {
-        let mixer_greyed = MIXER_GREYED.contains(&i);
-        assert_eq!(!section_usable(Tool::MixerBrush, i), mixer_greyed, "Mixer Brush: {name}");
-        for tool in Tool::ALL.iter().copied().filter(|t| *t != Tool::MixerBrush) {
-            assert!(section_usable(tool, i), "{tool:?} keeps {name} live");
-        }
-    }
-}
-
-#[test]
-fn greyed_pages_keep_stored_flags_when_the_mixer_brush_is_active() {
-    let mut brush = BrushSettings::default();
+/// The Brush Settings panel as the dock draws it, with the four pages' stored flags on.
+fn panel(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.tool = tool;
+    app.ui.brush_section = 0;
+    let brush = &mut app.session.tools.brush;
     brush.dual_brush.enabled = true;
     brush.color_dynamics.enabled = true;
     brush.noise = true;
     brush.wet_edges = true;
-    let before = brush.clone();
-    for i in MIXER_GREYED {
-        assert!(!section_usable(Tool::MixerBrush, i), "{}", SECTIONS[i].0);
-        // A refused page does not clear its flag: the panel keeps the stored value for the Brush tool.
-        if let Some(flag) = section_flag(&mut brush, i) {
-            assert!(*flag, "{} stays on", SECTIONS[i].0);
+    let mut ready = false;
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 820.0)).build_ui_state(
+        move |ui, app| {
+            if !ready {
+                PhotocraftApp::setup_context(ui.ctx(), AppTheme::pro_medium());
+                ready = true;
+                return;
+            }
+            (crate::panels::registry::entry("brushSettings").expect("the Brush Settings panel").body)(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h
+}
+
+/// The page's check box: "Enable {page}" on a pane row, the page's name on a switch row.
+fn check_box<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, page: &str) -> egui_kittest::Node<'h> {
+    let label = if SWITCHES.contains(&page) { page.to_owned() } else { format!("Enable {page}") };
+    h.get_by_role_and_label(Role::CheckBox, &label)
+}
+
+#[test]
+fn mixer_brush_greys_four_pages_in_the_list_and_every_other_tool_keeps_them_live() {
+    let mut h = panel(Tool::Brush);
+    for tool in Tool::ALL {
+        h.state_mut().ui.tool = tool;
+        h.run_steps(2);
+        for page in PANES.into_iter().chain(SWITCHES) {
+            let greyed = tool == Tool::MixerBrush && MIXER_GREYED.contains(&page);
+            assert_eq!(check_box(&h, page).accesskit_node().is_disabled(), greyed, "{tool:?}: {page} greyed");
         }
+        let lock = h.get_by_label("Lock: Dual Brush");
+        assert_eq!(lock.accesskit_node().is_disabled(), tool == Tool::MixerBrush, "{tool:?}: the Dual Brush lock follows its row");
     }
-    assert_eq!(brush, before);
-    assert!(section_usable(Tool::Brush, 4) && section_usable(Tool::Brush, 8));
+}
+
+#[test]
+fn greyed_pages_ignore_clicks_keep_their_stored_states_and_come_back_on_the_brush_tool() {
+    let mut h = panel(Tool::MixerBrush);
+    let before = (*h.state().session.tools.brush).clone();
+    for page in MIXER_GREYED {
+        assert_eq!(check_box(&h, page).accesskit_node().toggled(), Some(Toggled::True), "{page} shows its stored state");
+        check_box(&h, page).click();
+        h.run_steps(2);
+    }
+    for page in ["Dual Brush", "Color Dynamics"] {
+        h.query_all_by_label(page).find(|n| n.accesskit_node().role() != Role::CheckBox).expect(page).click();
+        h.run_steps(2);
+    }
+    h.get_by_label("Lock: Dual Brush").click();
+    h.run_steps(2);
+    assert_eq!(*h.state().session.tools.brush, before, "clicks on greyed pages change nothing");
+    assert_eq!(h.state().ui.brush_section, 0, "a greyed pane does not open");
+
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(2);
+    for page in MIXER_GREYED {
+        assert!(!check_box(&h, page).accesskit_node().is_disabled(), "{page} is live on the Brush tool");
+        assert_eq!(check_box(&h, page).accesskit_node().toggled(), Some(Toggled::True), "{page} kept its stored state");
+    }
+    check_box(&h, "Noise").click();
+    h.run_steps(2);
+    assert!(!h.state().session.tools.brush.noise, "Noise toggles again on the Brush tool");
 }
 
 struct TransferState {
