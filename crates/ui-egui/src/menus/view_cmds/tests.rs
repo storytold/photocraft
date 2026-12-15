@@ -707,6 +707,18 @@ fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {
     app.ui.actions.panel.selected = Some(ActionSelection::Action(3));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "same", "conditional save execution also makes the direct PDF save ambiguous");
+
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "Script Plus PDF Save",
+            vec![ActionStep::new("file.scripts.browse", json!({"path": "batch.jsx"})), ActionStep::new("file.saveAs", json!({"path": "direct.pdf"}))],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(4));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "an opaque script can add saves, so its sibling PDF is not a unique intent");
 }
 
 /// #14479 review: a literal "---" is a name like any other in the lists the user's own names fill, never a

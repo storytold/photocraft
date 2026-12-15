@@ -1244,7 +1244,7 @@ fn batch_format_row(pdf_actions: HashMap<(String, String), Option<Value>>) -> Pa
         }
         let selected = fields.text("format").unwrap_or("same").to_owned();
         let picked = Select::new(label, Bind::given(selected), &entries).show(ui);
-        if let Some(value) = picked.value().cloned() {
+        if let Some(value) = picked.events.committed().cloned() {
             fields.set("format", FieldValue::Text(value));
             fields.set(BATCH_FORMAT_EXPLICIT, FieldValue::Bool(true));
         }
