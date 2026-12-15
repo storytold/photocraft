@@ -184,17 +184,19 @@ fn an_unreadable_replacement_keeps_the_source_size_placement_and_pixels() {
 }
 
 #[test]
-fn a_copy_that_embeds_its_source_keeps_link_size_only_on_the_original() {
+fn embed_linked_drops_the_link_size_it_no_longer_tracks() {
+    // New Smart Object via Copy is disabled on a linked object, so Embed Linked is the way a
+    // linked object becomes embedded; the link's recorded size must not outlive the link.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.png");
     let size = Size::new(100, 60);
     write_png(&path, size, Rect::from_size(size), [1.0, 0.0, 0.0, 1.0]);
     let (mut session, id) = place(&path, 100);
-    let result = session.execute("layer.smartObjects.newSmartObjectViaCopy", json!({"layer": id.0})).unwrap();
-    let copy = smart(&session, LayerId(result["layer"].as_u64().unwrap()));
-    assert!(matches!(copy.source, SmartSource::Embedded { .. }));
-    assert_eq!(copy.source_size, None);
     assert_eq!(smart(&session, id).source_size, Some(size));
+    session.execute("layer.smartObjects.convertToEmbedded", json!({"layer": id.0})).unwrap();
+    let embedded = smart(&session, id);
+    assert!(matches!(embedded.source, SmartSource::Embedded { .. }));
+    assert_eq!(embedded.source_size, None);
 }
 
 #[test]
