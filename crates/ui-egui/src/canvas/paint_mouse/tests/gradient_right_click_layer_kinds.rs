@@ -85,6 +85,9 @@ fn the_picker_opens_on_every_layer_kind_in_both_modes() {
             app.run("type.create", json!({"text": "Hi", "x": 20, "y": 40})).unwrap();
         }),
         ("smart object", |app| {
+            app.run("select.rect", json!({"x": 100, "y": 50, "width": 200, "height": 100})).unwrap();
+            app.run("edit.fill", json!({"contents": "black"})).unwrap();
+            app.run("select.deselect", json!({})).unwrap();
             app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         }),
         ("solid colour fill layer", |app| {
