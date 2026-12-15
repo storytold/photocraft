@@ -160,15 +160,15 @@ fn gear_row(h: &mut H, label: &str) -> bool {
 fn the_gear_switches_the_view_and_greys_rename_and_delete_with_nothing_selected() {
     let mut h = bar(false);
     open(&mut h);
-    assert!(!gear_row(&mut h, "Rename…"), "Rename is greyed with no gradient selected");
+    assert!(!gear_row(&mut h, "Rename Gradient…"), "Rename is greyed with no gradient selected");
     if !shown(&h, "Black, White") {
         open(&mut h);
     }
-    assert!(!gear_row(&mut h, "Delete"), "Delete is greyed with no gradient selected");
+    assert!(!gear_row(&mut h, "Delete Gradient…"), "Delete is greyed with no gradient selected");
     if !shown(&h, "Black, White") {
         open(&mut h);
     }
-    assert!(gear_row(&mut h, "List View"));
+    assert!(gear_row(&mut h, "Small List"));
     assert_eq!(h.state().ui.presets_ui.browsers.get("gradientPicker").map(|state| state.view), Some(PresetView::List), "the picker lists the presets");
     assert_ne!(h.state().ui.presets_ui.browsers.get("gradients").map(|state| state.view), Some(PresetView::List), "the panel keeps its own view");
 }
@@ -179,7 +179,7 @@ fn the_new_button_adds_a_gradient_preset() {
     let count = |h: &H| h.state().session.presets().gradients.iter().map(|group| group.items.len()).sum::<usize>();
     let before = count(&h);
     open(&mut h);
-    h.get_by_label("New Gradient…").click();
+    h.get_by_label("New Gradient Preset…").click();
     h.run_steps(3);
     assert_eq!(count(&h), before + 1, "one gradient more");
     assert!(h.state().ui.presets_ui.selected.contains_key("gradients"), "the new gradient is selected");

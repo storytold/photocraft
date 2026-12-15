@@ -156,6 +156,7 @@ pub use cmd::timeline_cmds;
 pub use cmd::transform_cmds;
 pub use cmd::type_cmds;
 pub use cmd::type_extra_cmds;
+pub use cmd::type_match_font_cmds;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
 pub use cmd::vector_cmds;

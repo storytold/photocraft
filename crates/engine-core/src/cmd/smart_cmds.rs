@@ -125,6 +125,29 @@ fn active_smart(s: &Session) -> std::result::Result<&SmartObject, String> {
 fn has_smart(s: &Session) -> std::result::Result<(), String> {
     active_smart(s).map(|_| ())
 }
+/// New Smart Object via Copy, Edit Contents, Convert to Layers and Rasterize: greyed with
+/// Lock All on a smart object the item would run on, and refused by the same check before
+/// anything changes. Measured in the reference application (#18460). The partial locks
+/// (pixels, position, artboard) were not measured and keep today's behaviour.
+fn none_locked(s: &Session, ids: &[LayerId]) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if ids.iter().any(|id| d.doc.layer(*id).is_some_and(|l| l.locks.all)) {
+        return Err("the smart object is locked (Lock All)".into());
+    }
+    Ok(())
+}
+/// The run side of [`none_locked`] (#18460).
+pub(crate) fn lock_all(s: &Session, ids: &[LayerId]) -> Result<()> {
+    none_locked(s, ids).map_err(other)
+}
+/// The enabled side of [`none_locked`], for the layers `targets` resolves without params; a
+/// target that does not resolve leaves the refusal to the selection check before it.
+fn targets_unlocked(s: &Session, targets: impl Fn(&Session, &Value) -> Result<Vec<LayerId>>) -> std::result::Result<(), String> {
+    match targets(s, &json!({})) {
+        Ok(ids) => none_locked(s, &ids),
+        Err(_) => Ok(()),
+    }
+}
 /// Layer ▸ Smart Objects ▸ Reset Transform: one smart object on its own, not fully locked. Measured
 /// in the reference application (#18287): greyed with Lock All on the object and with two or more
 /// layers selected, whatever their kinds. Lock Position or Lock Image Pixels alone, and a smart
@@ -238,6 +261,32 @@ fn top_selected_smart(s: &Session) -> std::result::Result<(), String> {
 fn top_selected_linked(s: &Session) -> std::result::Result<(), String> {
     top_selected_is(s, is_linked, "a linked smart object", has_linked)
 }
+/// The layer New Smart Object via Copy copies.
+fn via_copy_target(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    Ok(vec![layer_param(s, p)?])
+}
+/// The smart objects Rasterize turns into pixels: the targets that are smart objects.
+pub(crate) fn rasterize_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    let ids = crate::layer_multi_cmds::targets(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    Ok(ids.into_iter().filter(|id| d.doc.layer(*id).is_some_and(is_smart)).collect())
+}
+fn one_embedded_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
+    one_embedded_smart(s)?;
+    targets_unlocked(s, via_copy_target)
+}
+fn only_smart_selected_unlocked(s: &Session) -> std::result::Result<(), String> {
+    only_smart_selected(s)?;
+    targets_unlocked(s, rasterize_targets)
+}
+fn top_selected_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
+    top_selected_smart(s)?;
+    targets_unlocked(s, |s, p| Ok(vec![contents::edit_target(s, p)?]))
+}
+fn any_selected_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
+    any_selected_smart(s)?;
+    targets_unlocked(s, |s, p| unpack::convert_targets(s, &selected_target(s, p, is_smart)))
+}
 /// Embed Linked without `layer` and with several layers selected: every selected linked smart
 /// object, top-most first, other layer kinds skipped (#18459). `None` runs it on one layer.
 fn selected_linked(s: &Session, p: &Value) -> Option<Vec<LayerId>> {
@@ -300,7 +349,9 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     let contents: Vec<SmartContentsId> = ids.iter().map(|id| smart(doc, *id).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
     s.edit("Embed All Linked Smart Objects", |doc, _| {
         for (id, src) in ids.iter().zip(sources) {
-            smart_mut(doc, *id)?.source = src;
+            let sm = smart_mut(doc, *id)?;
+            sm.source = src;
+            sm.source_size = None;
             refresh_or_fail(doc, *id)?;
         }
         Ok(())
@@ -375,7 +426,7 @@ pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement,
 use placing::{convert, reset_transform, shift_layer, via_copy};
 pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, placed_box, placement};
 pub use rendering::WarningRenderSources;
-use rendering::refresh_or_fail;
+pub(crate) use rendering::refresh_modified;
 pub use rendering::render_with_warnings_using;
 #[cfg(test)]
 use rendering::{NativeDigests, blend_surfaces, place, render_in};
@@ -385,6 +436,7 @@ pub use rendering::{
     apply_smart_filters, object_bounds, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image,
     with_source_context,
 };
+use rendering::{refresh_link_or_fail, refresh_or_fail};
 pub(crate) use rendering::{render_with_warnings, source_box};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
@@ -416,15 +468,18 @@ pub fn specs() -> Vec<CommandSpec> {
             not_smart,
             convert
         ),
-        spec!("layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", SO, r##"{"layer":id?}"##, one_embedded_smart, via_copy),
-        spec!("layer.smartObjects.rasterize", "Rasterize", SO, r##"{"layer":id?}"##, only_smart_selected, |s, p| s
+        spec!("layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", SO, r##"{"layer":id?}"##, one_embedded_smart_unlocked, |s, p| {
+            lock_all(s, &via_copy_target(s, p)?)?;
+            via_copy(s, p)
+        }),
+        spec!("layer.smartObjects.rasterize", "Rasterize", SO, r##"{"layer":id?}"##, only_smart_selected_unlocked, |s, p| s
             .execute("layer.rasterize.smartObject", p.clone())),
         spec!(
             "layer.smartObjects.editContents",
             "Edit Contents",
             SO,
             r##"{"layer":id?} → opens the contents as a new document; saving it (layer.smartObjects.saveContents) updates the smart object; closing it without saving discards the unsaved edits"##,
-            top_selected_smart,
+            top_selected_smart_unlocked,
             edit_contents
         ),
         spec!(
@@ -474,7 +529,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |s| unmixed(s).and_then(|_| has_linked(s)),
             |s, p| {
                 let id = layer_param(s, p)?;
-                s.edit("Update Modified Smart Object", |doc, _| refresh_or_fail(doc, id))?;
+                s.edit("Update Modified Smart Object", |doc, _| refresh_link_or_fail(doc, id, true))?;
                 Ok(json!({"layer": id.0}))
             }
         ),
@@ -492,7 +547,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert to Layers",
             SO,
             r##"{"layer":id?, "retainFilters":bool?, "retainTransforms":bool?} (default: the active layer when it is a smart object, else the top-most selected one; contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded unless retainFilters is true, which bakes them into the pixels of contents that are one layer; several layers drop them anyway. retainTransforms false, on a scaled, rotated, skewed or distorted smart object, unpacks the contents at their own size, unrotated, centred where the object sits; default true keeps the transform)"##,
-            any_selected_smart,
+            any_selected_smart_unlocked,
             |s, p| unpack::convert_to_layers(s, &selected_target(s, p, is_smart))
         ),
         spec!(
@@ -632,8 +687,12 @@ mod indexed_bitmap_tests;
 #[cfg(test)]
 mod menu_enabled_selection_tests;
 #[cfg(test)]
+mod menu_lock_all_tests;
+#[cfg(test)]
 mod psd_embedded_kind_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod update_modified_size_tests;
