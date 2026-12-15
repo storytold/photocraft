@@ -289,10 +289,12 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
         l.id = PREVIEW_LAYER;
         // Where the committed layer will go (above the topmost of several selected layers,
         // #17516), so the preview doesn't jump on release.
-        match app.session.active().and_then(cmds::create_anchor) {
-            Some(top) => { photocraft_engine::layer_place::insert_new(&mut shown, Some(top), l, photocraft_engine::layer_place::Place::AutoEditable); }
-            None => { photocraft_engine::layer_place::insert_new(&mut shown, st.active_layer, l, cmds::new_layer_placement(st, &p)); }
-        }
+        let st = app.session.active()?;
+        let (anchor, place) = match cmds::create_anchor(st) {
+            Some(top) => (Some(top), photocraft_engine::layer_place::Place::AutoEditable),
+            None => (st.active_layer, cmds::new_layer_placement(st, &p)),
+        };
+        photocraft_engine::layer_place::insert_new(&mut shown, anchor, l, place);
     } else {
         let l = doc.layer(layer)?;
         let f = edited_fill(app, l, doc.bounds(), cmd, &p)?;
