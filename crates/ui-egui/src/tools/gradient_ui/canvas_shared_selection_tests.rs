@@ -256,12 +256,22 @@ fn alt_dragging_a_properties_stop_keeps_the_preview_copy_selected() {
     let app = make_fill_app();
     let layer = fill_layer(&app);
     let mut h = props(app);
-    let from = marker(&h, "Color stop 1 of 2").center();
+    let from_rect = marker(&h, "Color stop 1 of 2");
+    let from = from_rect.center();
     let to = from + vec2(80.0, 0.0);
 
     drag_at(&mut h, from, to, Modifiers::ALT, |h| {
-        assert_eq!(selected(h.state(), layer), Some(StopRef::Color(1)), "Alt-drag selects its new preview stop");
-        let preview = h.state().gradient.panel.as_ref().expect("Properties stores the in-flight gradient preview");
+        assert_eq!(
+            selected(h.state(), layer),
+            Some(StopRef::Color(1)),
+            "Alt-drag selects its new preview stop from mounted marker {from_rect:?}, press {from:?}, target {to:?}"
+        );
+        let preview = h
+            .state()
+            .gradient
+            .panel
+            .as_ref()
+            .unwrap_or_else(|| panic!("Properties did not retain a preview after Alt-drag from {from_rect:?}, press {from:?}, target {to:?}"));
         assert_eq!(preview.1["stops"].as_array().map(Vec::len), Some(3), "the preview contains the copied stop");
         assert!(has_location(h), "Properties keeps showing fields for the selected preview stop");
     });
@@ -274,13 +284,19 @@ fn tearing_off_a_properties_stop_clears_the_preview_selection() {
     click(&mut app, [20.0 + 160.0 / 3.0, 60.0], Modifiers::NONE);
     assert_eq!(current_stops(&app, layer).color.len(), 3, "the fixture has a removable middle stop");
     let mut h = props(app);
-    let from = marker(&h, "Color stop 2 of 3").center();
+    let from_rect = marker(&h, "Color stop 2 of 3");
+    let from = from_rect.center();
     let to = from + vec2(0.0, 120.0);
 
     drag_at(&mut h, from, to, Modifiers::NONE, |h| {
-        let preview = h.state().gradient.panel.as_ref().expect("Properties stores the in-flight gradient preview");
+        assert_eq!(selected(h.state(), layer), None, "tear-off clears its preview selection from mounted marker {from_rect:?}, press {from:?}, target {to:?}");
+        let preview = h
+            .state()
+            .gradient
+            .panel
+            .as_ref()
+            .unwrap_or_else(|| panic!("Properties did not retain a preview after tear-off from {from_rect:?}, press {from:?}, target {to:?}"));
         assert_eq!(preview.1["stops"].as_array().map(Vec::len), Some(2), "tear-off removes the stop in the preview");
-        assert_eq!(selected(h.state(), layer), None, "the removed preview stop no longer selects the stop at its old index");
         assert!(!has_location(h), "Properties shows no fields for the removed stop");
     });
 }
