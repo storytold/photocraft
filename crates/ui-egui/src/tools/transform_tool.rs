@@ -251,9 +251,10 @@ impl Several {
     /// the canvas, so clipped to the lifted part they would vanish over it.
     fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)]) -> Document {
         let mut d = live.clone();
-        show_only(&mut d.layers, ids);
+        // Before `show_only`: whether a group base moves whole reads its children's own visibility.
         let lifted_ids: Vec<LayerId> = lifted.iter().map(|(id, _)| *id).collect();
         detach_unkept_clips(&mut d.layers, ids, &lifted_ids);
+        show_only(&mut d.layers, ids);
         for id in ids {
             if let Some(l) = d.layer_mut(*id)
                 && l.visible
