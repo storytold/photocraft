@@ -82,6 +82,11 @@ fn point(cmd: &str, p: &Value, k: &str) -> Result<Option<[f32; 2]>> {
     }
 }
 
+/// The centre of the pixel `p` falls in.
+fn pixel_centre(p: [f32; 2]) -> [f32; 2] {
+    [p[0].floor() + 0.5, p[1].floor() + 0.5]
+}
+
 fn style_param(cmd: &str, p: &Value) -> Result<Option<GradientStyle>> {
     match p.get("style") {
         None | Some(Value::Null) => Ok(None),
@@ -342,6 +347,9 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     let from = point(CMD, p, "from")?.ok_or_else(|| bad(CMD, "missing `from` [x, y]"))?;
     let to = point(CMD, p, "to")?.ok_or_else(|| bad(CMD, "missing `to` [x, y]"))?;
     let style = style_param(CMD, p)?.unwrap_or_default();
+    // An Angle drag's points snap to the centre of the pixel they fall in, as the painted
+    // gradient's do (#13061), so the live fill's seam lies on the same row as the classic one.
+    let (from, to) = if style == GradientStyle::Angle { (pixel_centre(from), pixel_centre(to)) } else { (from, to) };
     let g = preset_param(s, p, CMD)?;
     let (stops, opacity_stops) = g.fill_stops(s.tools.foreground, s.tools.background);
     let reverse = p.get("reverse").and_then(Value::as_bool).unwrap_or(false);
