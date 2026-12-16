@@ -300,6 +300,8 @@ fn bez_path(path: &Path) -> BezPath {
 /// Do the widgets show with the current tool?
 fn corners_show(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
+        // A Blur Gallery dialog's canvas presses are its pins': the handles would sit above them and edit the shape.
+        && !crate::blur_pins::gallery_open(app)
         && match app.ui.tool {
             Tool::PathSelection | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star => true,
             Tool::Move => app.ui.tool_options.move_show_transform,
