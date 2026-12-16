@@ -25,23 +25,32 @@ const NO_STORE: &str = "this build has no font store to install fonts into";
 
 /// `type.resolveMissingFonts` with `"download": true`. The reply has the missing families after the
 /// installs (`missing`), the ones installed (`installed`), the ones the store's index doesn't list
-/// (`unavailable`), the ones whose install failed with why (`failed`) and `replaced: 0`. Fails,
-/// changing nothing, when downloads are off or when every install failed.
+/// (`unavailable`), the ones whose install failed with why (`failed`), the names asked for in
+/// `families` that the document doesn't miss (`ignored`), the index sources that couldn't be
+/// loaded (`sourceProblems`, which is why a family may be `unavailable`) and `replaced: 0`. Fails,
+/// changing nothing, when downloads are off (with a family to install or not), or when every
+/// install failed.
 pub(super) fn download_missing(s: &mut Session, p: &Value) -> Result<Value> {
     let missing = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
     let wanted = requested_families(p)?;
-    let targets: Vec<String> = missing.iter().filter(|f| wanted.as_ref().is_none_or(|w| w.contains(*f))).cloned().collect();
+    // Names are matched as the store's index and the engine match them: ignoring case.
+    let lower = |f: &str| f.to_lowercase();
+    let wanted_lower: Option<Vec<String>> = wanted.as_ref().map(|w| w.iter().map(|f| lower(f)).collect());
+    let targets: Vec<String> = missing.iter().filter(|f| wanted_lower.as_ref().is_none_or(|w| w.contains(&lower(f)))).cloned().collect();
+    let ignored: Vec<String> = wanted.iter().flatten().filter(|name| !missing.iter().any(|f| lower(f) == lower(name))).cloned().collect();
+    let mut notes = Notes { ignored, problems: Vec::new() };
     if targets.is_empty() {
-        return Ok(reply(missing, &[], &[], Vec::new()));
+        return Ok(reply(missing, &[], &[], Vec::new(), &notes));
     }
     let store = store(s)?;
-    let index = store.indexes().map_err(|e| EngineError::Other(format!("the font store's index could not be read: {e}")))?;
-    let (listed, unavailable): (Vec<String>, Vec<String>) = targets.into_iter().partition(|f| index.family(f).is_some());
-    if listed.is_empty() {
-        return Ok(reply(missing, &[], &unavailable, Vec::new()));
-    }
     if !store.downloads_allowed() {
         return Err(EngineError::Other(DOWNLOADS_OFF.into()));
+    }
+    let index = store.indexes().map_err(|e| EngineError::Other(format!("the font store's index could not be read: {e}")))?;
+    notes.problems = index.problems().iter().map(|p| json!({"source": p.name, "error": p.error})).collect();
+    let (listed, unavailable): (Vec<String>, Vec<String>) = targets.into_iter().partition(|f| index.family(f).is_some());
+    if listed.is_empty() {
+        return Ok(reply(missing, &[], &unavailable, Vec::new(), &notes));
     }
     let mut installed: Vec<String> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
@@ -59,11 +68,22 @@ pub(super) fn download_missing(s: &mut Session, p: &Value) -> Result<Value> {
     }
     new_fonts::register(s);
     let still = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
-    Ok(reply(still, &installed, &unavailable, failed))
+    Ok(reply(still, &installed, &unavailable, failed, &notes))
 }
 
-fn reply(missing: Vec<String>, installed: &[String], unavailable: &[String], failed: Vec<Value>) -> Value {
-    json!({"missing": missing, "installed": installed, "unavailable": unavailable, "failed": failed, "replaced": 0})
+/// What the reply says besides the installs.
+struct Notes {
+    /// Names in `families` the document doesn't miss.
+    ignored: Vec<String>,
+    /// The index sources that couldn't be loaded.
+    problems: Vec<Value>,
+}
+
+fn reply(missing: Vec<String>, installed: &[String], unavailable: &[String], failed: Vec<Value>, notes: &Notes) -> Value {
+    json!({
+        "missing": missing, "installed": installed, "unavailable": unavailable, "failed": failed,
+        "ignored": notes.ignored, "sourceProblems": notes.problems, "replaced": 0
+    })
 }
 
 /// The `families` param: `None` for every missing family.
@@ -115,19 +135,32 @@ mod new_fonts {
     /// pixels its file came with (a PSD layer not edited yet) keeps them, as it does when its font
     /// is installed from the start. No History step; a clean document stays clean.
     pub(super) fn register(s: &mut Session) {
+        // Layers an earlier install could not redraw (their document was busy) are tried again.
+        let mut layers = std::mem::take(&mut s.stale_type_layers);
         let engine = photocraft_text::shared();
         let update = {
             let text = engine.lock().unwrap_or_else(PoisonError::into_inner);
             text.fonts.installed_update()
         };
-        let Some(update) = update else { return };
-        // Picked before the fonts are in: whether a layer shows our own layout compares its pixels
-        // with what the engine draws without them.
-        let layers = if update.families.is_empty() { Vec::new() } else { pick(s, &update.families) };
-        engine.lock().unwrap_or_else(PoisonError::into_inner).fonts.apply_installed(update);
-        // A document a background job is computing from is left as it is; its layers redraw at
-        // their next edit or with Type › Update All Text Layers.
-        let _busy = s.refresh_type_layers(&layers);
+        if let Some(update) = update {
+            // Picked before the fonts are in: whether a layer shows our own layout compares its pixels
+            // with what the engine draws without them.
+            if !update.families.is_empty() {
+                for key in pick(s, &update.families) {
+                    if !layers.contains(&key) {
+                        layers.push(key);
+                    }
+                }
+            }
+            engine.lock().unwrap_or_else(PoisonError::into_inner).fonts.apply_installed(update);
+        }
+        if layers.is_empty() {
+            return;
+        }
+        // A document a background job is computing from is left as it is; its layers are kept in
+        // the session to be redrawn by the next install or by the desktop shell once the job ends,
+        // and meanwhile at their next edit or with Type › Update All Text Layers.
+        s.stale_type_layers = s.refresh_type_layers(&layers);
     }
 
     /// The type layers of every open document (and of its first History snapshot, the document as

@@ -286,6 +286,11 @@ pub struct Session {
     /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
     /// stand-in here.
     pub font_store: Option<Arc<dyn craft_font_manager::store::Installer>>,
+    /// Type layers whose document was busy with a background job when a font installed by
+    /// `type.resolveMissingFonts` arrived: they keep their fallback-font pixels until they are
+    /// redrawn. The next install retries them, and so does the desktop shell's installed-font
+    /// follow-up (which takes them from here).
+    pub stale_type_layers: Vec<TypeLayerRef>,
     /// Quick Mask Options (colour, opacity, colour indicates) used when entering Quick Mask.
     pub quick_mask_options: state::QuickMaskOptions,
     /// Colour channel the running command may change (a single colour channel is targeted).

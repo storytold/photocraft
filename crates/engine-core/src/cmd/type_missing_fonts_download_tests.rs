@@ -134,6 +134,200 @@ fn families_limits_the_download_to_the_ones_named() {
     // INSTALLED is named but not missing: it is never downloaded.
     assert_eq!(installs(&store), [ALSO_LISTED]);
     assert_eq!(out["installed"], json!([ALSO_LISTED]));
+    assert_eq!(out["ignored"], json!([INSTALLED]), "the reply names the family that was asked for but is not missing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn families_match_the_missing_ones_ignoring_case() {
+    let (store, dir) = store("case", true);
+    let mut s = session_with(&[LISTED], &store);
+
+    let out = s.execute("type.resolveMissingFonts", json!({"download": true, "families": [LISTED.to_uppercase(), "No Such Family At All"]})).unwrap();
+
+    assert_eq!(installs(&store), [LISTED]);
+    assert_eq!(out["installed"], json!([LISTED]), "named as the document has it");
+    assert_eq!(out["ignored"], json!(["No Such Family At All"]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_request_that_matches_nothing_says_so() {
+    let (store, dir) = store("ignored", true);
+    let mut s = session_with(&[LISTED], &store);
+
+    let out = s.execute("type.resolveMissingFonts", json!({"download": true, "families": [INSTALLED]})).unwrap();
+
+    assert!(installs(&store).is_empty());
+    assert_eq!(out["ignored"], json!([INSTALLED]));
+    assert_eq!(out["installed"], json!([]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn null_map_and_families_are_the_same_as_leaving_them_out() {
+    let (store, dir) = store("null", true);
+    let mut s = session_with(&[LISTED], &store);
+
+    let query = s.execute("type.resolveMissingFonts", json!({"map": null, "families": null})).unwrap();
+    assert_eq!(query["missing"], json!([LISTED]));
+    let out = s.execute("type.resolveMissingFonts", json!({"download": true, "map": null})).unwrap();
+
+    assert_eq!(out["installed"], json!([LISTED]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn families_without_download_is_an_error() {
+    let (store, dir) = store("families-only", true);
+    let mut s = session_with(&[LISTED], &store);
+
+    assert!(s.execute("type.resolveMissingFonts", json!({"families": [LISTED]})).is_err());
+    assert!(store.calls().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn downloads_off_is_said_when_only_unlisted_families_are_missing() {
+    let (store, dir) = store("off-unlisted", false);
+    let mut s = session_with(&[UNLISTED], &store);
+
+    let err = s.execute("type.resolveMissingFonts", json!({"download": true})).unwrap_err().to_string();
+
+    assert!(err.contains("turned off"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_index_that_could_not_be_loaded_is_named_in_the_reply() {
+    let (store, dir) = store("problems", true);
+    store.add_user_source("https://example.com/fonts/index.json").unwrap();
+    let mut s = session_with(&[UNLISTED], &store);
+
+    let out = s.execute("type.resolveMissingFonts", json!({"download": true})).unwrap();
+
+    assert_eq!(out["unavailable"], json!([UNLISTED]));
+    let problems = out["sourceProblems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0]["source"].as_str().unwrap().contains("example.com"), "{problems:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A family the stand-in store installs, that the installed-font catalog also gains (what the
+/// suite's store does by rescanning it), so the command's registration and redraw run.
+const FRESH: &str = "Zetbrains Down";
+
+/// [`FakeStore`] whose installs also add the files to the installed-font catalog.
+struct CatalogStore {
+    inner: Arc<FakeStore>,
+    dir: std::path::PathBuf,
+}
+
+impl craft_font_manager::store::PreviewStore for CatalogStore {}
+
+impl Installer for CatalogStore {
+    fn downloads_allowed(&self) -> bool {
+        self.inner.downloads_allowed()
+    }
+
+    fn allow_downloads(&self, allowed: bool) -> Result<(), craft_font_manager::store::StoreError> {
+        self.inner.allow_downloads(allowed)
+    }
+
+    fn install(
+        &self,
+        index: &Index,
+        family: &craft_font_manager::index::Family,
+        progress: &mut dyn FnMut(craft_font_manager::store::Progress),
+    ) -> Result<(), craft_font_manager::store::StoreError> {
+        self.inner.install(index, family, progress)?;
+        let folder = self.dir.join(&family.family);
+        for entry in std::fs::read_dir(folder).map_err(|e| craft_font_manager::store::StoreError::new(e.to_string()))? {
+            let path = entry.map_err(|e| craft_font_manager::store::StoreError::new(e.to_string()))?.path();
+            let _ = photocraft_text::fonts::installed_catalog().add_file(
+                &path,
+                craft_font_manager::craft_font_catalog::Source::Store,
+                &craft_font_manager::craft_font_catalog::Limits::default(),
+            );
+        }
+        Ok(())
+    }
+
+    fn install_file(
+        &self,
+        index: &Index,
+        family: &craft_font_manager::index::Family,
+        path: &str,
+        progress: &mut dyn FnMut(craft_font_manager::store::Progress),
+    ) -> Result<(), craft_font_manager::store::StoreError> {
+        self.inner.install_file(index, family, path, progress)
+    }
+
+    fn remove(&self, request: &craft_font_manager::store::RemoveRequest) -> Result<(), craft_font_manager::store::StoreError> {
+        self.inner.remove(request)
+    }
+
+    fn download(
+        &self,
+        index: &Index,
+        family: &craft_font_manager::index::Family,
+        progress: &mut dyn FnMut(craft_font_manager::store::Progress),
+    ) -> Result<Vec<craft_font_manager::store::Downloaded>, craft_font_manager::store::StoreError> {
+        self.inner.download(index, family, progress)
+    }
+
+    fn indexes(&self) -> Result<Index, craft_font_manager::store::StoreError> {
+        self.inner.indexes()
+    }
+}
+
+/// JetBrains Mono renamed to `family` in its name table (ASCII and UTF-16BE records; `family` has the same length).
+fn renamed_font(family: &str) -> Vec<u8> {
+    let mut bytes = photocraft_text::fonts::JETBRAINS_MONO_REGULAR.clone();
+    let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+    for (from, to) in [(b"JetBrains Mono".to_vec(), family.as_bytes().to_vec()), (utf16("JetBrains Mono"), utf16(family))] {
+        let mut i = 0;
+        while let Some(at) = bytes[i..].windows(from.len()).position(|w| w == from) {
+            bytes[i + at..i + at + to.len()].copy_from_slice(&to);
+            i += at + to.len();
+        }
+    }
+    bytes
+}
+
+fn layer_bounds(s: &Session) -> [i32; 4] {
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let photocraft_doc::LayerContent::Text(t) = &layer.content else { panic!("a type layer") };
+    let b = t.cache.as_ref().expect("the layer has pixels").content_bounds();
+    [b.x0, b.y0, b.x1, b.y1]
+}
+
+#[test]
+fn an_installed_family_is_registered_and_its_type_layers_are_redrawn() {
+    let dir = std::env::temp_dir().join(format!("photocraft-7532-{}-registered", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files: HashMap<String, Vec<u8>> = [(file_path(FRESH), renamed_font(FRESH))].into();
+    let fake = FakeStore::new(&dir, files).with_index(index_of(&[FRESH]));
+    fake.allow_downloads(true).expect("the stand-in takes the setting");
+    let store = Arc::new(CatalogStore { inner: Arc::new(fake), dir: dir.clone() });
+    // The shared engine reads the installed fonts (it does not in tests until asked).
+    photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.load_system_fonts();
+    let mut s = crate::session();
+    s.font_store = Some(Arc::clone(&store) as Arc<dyn Installer>);
+    s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
+    s.execute("type.create", json!({"x": 20, "y": 40, "text": "Ab", "size": 24})).unwrap();
+    s.execute("type.setStyle", json!({"font": FRESH})).unwrap();
+    let before = layer_bounds(&s);
+    let states = history_len(&s);
+
+    let out = s.execute("type.resolveMissingFonts", json!({"download": true})).unwrap();
+
+    assert_eq!(out["installed"], json!([FRESH]));
+    assert_eq!(out["missing"], json!([]), "the installed family is no longer missing");
+    assert_ne!(layer_bounds(&s), before, "the layer is drawn with the new font, not the fallback");
+    assert_eq!(history_len(&s), states, "no History step");
+    assert!(s.stale_type_layers.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
