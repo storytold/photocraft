@@ -40,7 +40,7 @@ pub(crate) struct TipKey {
     sampled: Option<SampledCursorKey>,
 }
 
-/// Only the mixed-parity nominal cursor can change registration; keep its eligibility in the
+/// Only tips with an odd axis can change registration. Keep their eligibility in the
 /// cache without keying every traced outline by size or rebuilding it on pointer moves.
 #[derive(Clone, PartialEq)]
 struct SampledCursorKey {
@@ -53,7 +53,8 @@ struct SampledCursorKey {
 }
 
 impl TipKey {
-    fn of(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Self {
+    fn of(app: &PhotocraftApp) -> Self {
+        let b = &app.session.tools.brush;
         Self {
             tip: (*b.tip).clone(),
             bitmap_loaded: b.tip.is_loaded(),
@@ -63,8 +64,8 @@ impl TipKey {
             flip_x: b.flip_x,
             flip_y: b.flip_y,
             size: if is_plain(b) { b.size } else { 0.0 },
-            sampled: b.tip.bitmap().filter(|t| t.is_valid() && t.width % 2 != t.height % 2).map(|t| SampledCursorKey {
-                format,
+            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|t| SampledCursorKey {
+                format: paint_format(app),
                 native: b.size.is_finite() && b.size.min(photocraft_paint::brush::MAX_BRUSH_SIZE) >= t.width.max(t.height) as f32,
                 aliased: b.aliased,
                 dual: b.dual_brush.enabled,
@@ -102,9 +103,7 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
         return;
     }
     let brush = &app.session.tools.brush;
-    let mixed = brush.tip.bitmap().is_some_and(|t| t.width % 2 != t.height % 2);
-    let format = if mixed { paint_format(app) } else { None };
-    let key = TipKey::of(brush, format);
+    let key = TipKey::of(app);
     let size = f64::from(brush.size);
     if let Some((held, tip)) = &mut app.brush_tip
         && *held == key
@@ -112,7 +111,7 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
         tip.diameter = size;
         return;
     }
-    let tip = build(brush, format);
+    let tip = build(brush, key.sampled.as_ref().and_then(|sampled| sampled.format));
     app.brush_tip = Some((key, tip));
 }
 

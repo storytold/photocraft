@@ -50,15 +50,20 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
     }
 }
 
-/// Translation from the legacy source-index contour to the renderer's supported nominal hotspot,
-/// in radius units. Only mixed-parity binary, static tips on U8/U16 native/enlarged paint paths
-/// need a change: even/even contours already carry the same half-texel registration. None keeps
-/// the legacy outline, including dynamic/retouch/downscaled and other unmeasured paths.
+/// The bitmap whose cursor may need a hotspot correction. An even axis is already aligned,
+/// but each odd axis needs its own half-pixel shift (#19337). The cursor cache uses this
+/// same check before looking up the paint target.
+pub fn sampled_cursor_source(b: &BrushSettings) -> Option<&GrayTile> {
+    b.tip.bitmap().filter(|t| t.is_valid() && (!t.width.is_multiple_of(2) || !t.height.is_multiple_of(2)))
+}
+
+/// Translation from the source-index contour to the renderer's hotspot in radius units.
+/// Only static binary tips on U8/U16 native or enlarged paint paths use the correction.
 /// The caller caches this with the outline; a cache miss can classify the source once, but never
 /// prepares a full mip pyramid merely to display a cursor.
 pub fn sampled_cursor_offset(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Option<[f32; 2]> {
-    let t = b.tip.bitmap()?;
-    if !t.is_valid() || t.width % 2 == t.height % 2 || !b.size.is_finite() || b.size <= 0.0 {
+    let t = sampled_cursor_source(b)?;
+    if !b.size.is_finite() || b.size <= 0.0 {
         return None;
     }
     let pixel_hotspot = format.is_some_and(|f| matches!(f.sample, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16));
