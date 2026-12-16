@@ -44,6 +44,8 @@ impl PhotocraftApp {
         // Actions automation wrote keep this gate when the user plays them. Batch and droplets
         // copy steps instead of the action, so they do not keep the gate yet.
         session.automation_gate = session.automation_gate.or(services.automation_authorize);
+        // Package names its folder in the interface language (#13098).
+        session.package_folder_name = session.package_folder_name.or(Some(crate::dialogs::file_ui::package_folder_name));
         // PLAN: dialogs-w59 adds `Services::files` (assumed `Option<Arc<dyn craft::host::Files>>`).
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);

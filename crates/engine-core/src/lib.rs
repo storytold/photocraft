@@ -315,6 +315,10 @@ pub struct Session {
     /// `None` when there is no automation policy to keep (headless sessions gate everything
     /// with `authorize`).
     pub automation_gate: Option<fn(&str, &serde_json::Value) -> Result<()>>,
+    /// The name File › Package gives the package folder of a document named by its argument: the
+    /// app installs its interface translation of "{name} Folder" (#13098). `None` writes the
+    /// English "<name> Folder", as scripts and the CLI do.
+    pub package_folder_name: Option<fn(&str) -> String>,
     /// Background jobs (see [`jobs`]).
     jobs: jobs::Jobs,
     /// The installed crates' session slots ([`Session::slot_or_default`]).

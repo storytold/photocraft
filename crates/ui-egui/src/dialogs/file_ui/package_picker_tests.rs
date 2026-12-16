@@ -74,3 +74,20 @@ fn cancel_writes_nothing_and_says_nothing() {
     assert!(!app.session.journal.iter().any(|(id, _)| id == "file.package"), "file.package did not run");
     assert!(!app.ui.status_error, "no message: {:?}", app.ui.status);
 }
+
+/// #13098: the package folder is the document's name with " Folder" appended, in the interface
+/// language, also when the Package step is played from an action.
+#[test]
+fn the_package_folder_is_the_documents_name_with_folder_in_the_interface_language() {
+    let (home, dest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dest.path().to_path_buf()])]));
+    let mut app = app(files, home.path());
+    package(&mut app);
+    assert_eq!(entries(dest.path()), [dest.path().join("report Folder")]);
+    assert!(dest.path().join("report Folder").join("report.pcraft").is_file());
+
+    let german = crate::i18n::fixture_lang("de", "\t{name} Folder\t{name} Ordner\n");
+    let played = crate::i18n::with_language(german, || app.run("file.package", json!({"dir": home.path().join("de").to_string_lossy()})));
+    let folder = played.unwrap()["folder"].as_str().unwrap().to_string();
+    assert!(folder.ends_with("/de/report Ordner"), "{folder}");
+}

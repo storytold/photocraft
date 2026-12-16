@@ -1716,9 +1716,11 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, format!("`overwrite` must be true or false, got {v}")))?,
     };
-    // `sanitize` gives one plain name (no separator, no `.` or `..`), so the package folder is
-    // always a child of `dir`: replacing it never touches `dir` or anything else in it.
-    let folder = join(&dir, &crate::file_cmds::sanitize(&name));
+    // "<name> Folder", in the interface language when the app installed it (#13098). `sanitize`
+    // gives one plain name (no separator, no `.` or `..`), so the package folder is always a child
+    // of `dir`: replacing it never touches `dir` or anything else in it.
+    let folder_name = s.package_folder_name.map_or_else(|| format!("{name} Folder"), |named| named(&name));
+    let folder = join(&dir, &crate::file_cmds::sanitize(&folder_name));
     let existed = check_package_folder(cmd, &folder, overwrite)?;
     // The package is built next to `folder` and moved there when done: an earlier package in
     // `folder` may be the document itself, its links still read from there.
@@ -2128,7 +2130,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             &["File"],
             None,
-            r##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft","overwrite":bool=false} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name>/, relinked to Links/; an existing <dir>/<name>/ is an error unless overwrite, which replaces that folder as a whole)"##,
+            r##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft","overwrite":bool=false} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name> Folder/ (" Folder" in the interface language in the app), relinked to Links/; an existing package folder is an error unless overwrite, which replaces that folder as a whole)"##,
             native_doc,
             package
         ),
@@ -2166,6 +2168,9 @@ mod paths_export_smooth_operators_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_clash_name_tests.rs"]
 mod package_clash_name_tests;
+#[cfg(test)]
+#[path = "print_cmds/package_folder_name_tests.rs"]
+mod package_folder_name_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_layer_rename_tests.rs"]
 mod package_layer_rename_tests;

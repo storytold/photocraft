@@ -37,6 +37,13 @@ fn opened(id: DialogId) -> Value {
 /// "not Photoshop ExtendScript" error instead of hiding those files from the picker.
 const SCRIPT_EXTENSIONS: &[&str] = &["psjs", "ccjs", "jsx", "js", "jsxbin", "json", "txt", "pcdroplet"];
 
+/// The folder File › Package writes for the document `name`: "{name} Folder" in the interface
+/// language (#13098). The app installs it as the session's `package_folder_name`, so a played
+/// Package step gets the same name.
+pub(crate) fn package_folder_name(name: &str) -> String {
+    crate::i18n::fmt(tl!("{name} Folder"), &[("name", name)])
+}
+
 /// File › Package (#14074): the platform folder picker, titled "Choose package destination" and starting in the
 /// document's folder every time (not the folder picked last). The chosen folder runs `file.package` with it as `dir`;
 /// Cancel writes nothing and says nothing. No other options are asked: the command's `format` stays for scripts.
