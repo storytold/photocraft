@@ -774,10 +774,11 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
         .filter_map(|(key, _)| {
             let kind = EffectKind::from_key(key)?;
             let mut spec = EffectSpec::photoshop(kind).with_blend_keys(keys);
-            if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
-                // #14944, #14917: Photoshop groups the glow rows Structure / Elements / Quality and
-                // puts Noise right under Opacity. The hosted page draws the spec's rows in order,
-                // so the host moves the row; the group titles belong to the framework's page.
+            if kind == EffectKind::OuterGlow {
+                // #14944: the reference application puts the Outer Glow's Noise right under Opacity.
+                // The hosted page draws the spec's rows in order, so the host moves the row. The
+                // framework's Inner Glow spec has Noise there already, inside its Structure group
+                // row (#16723), so the host leaves that page's rows as they are.
                 if let Some(noise) = spec.fields.iter().position(|f| f.key == "noise") {
                     let field = spec.fields.remove(noise);
                     let after = spec.fields.iter().position(|f| f.key == "opacity").unwrap_or(0);
@@ -1769,6 +1770,8 @@ mod satin_last_values_tests {
     }
 }
 
+#[cfg(test)]
+mod inner_glow_groups_tests;
 #[cfg(test)]
 mod inner_glow_last_values_tests;
 #[cfg(test)]
