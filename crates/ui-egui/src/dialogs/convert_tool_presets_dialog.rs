@@ -3,6 +3,7 @@
 //!
 //! - OK runs `tool.presets.convertAll` with the box as `remove`. With no tool preset that can become a brush preset it
 //!   shows an info alert instead and changes nothing; the menu entry stays enabled.
+//! - After a conversion the Brushes panel comes to the front (#19841).
 //! - Cancel and Escape change nothing.
 //! - The box opens off, then as it was at the last OK, until the app quits (not saved across runs: not measured).
 //!
@@ -103,6 +104,10 @@ pub(crate) fn run_ok(app: &mut PhotocraftApp, ctx: &egui::Context, result: Param
         return;
     }
     let Some(reply) = crate::panels::preset_panels::run(app, COMMAND, json!({ "remove": remove })) else { return };
+    // The new brush presets show in the Brushes panel (#19841).
+    if let Err(error) = crate::panels::panel_docking::show_panel(app, "brushes", Some(true)) {
+        alerts::report_error(app, error);
+    }
     // A removed tool preset is no longer selected.
     let id = crate::panels::preset_browser::TOOL_PRESETS.id;
     if let Some(selected) = app.ui.presets_ui.selected.get(id)

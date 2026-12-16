@@ -1484,6 +1484,9 @@ pub(crate) enum ToolPresetsCommand {
     /// Delete the selected preset, after the confirmation.
     #[command(label = "Delete Tool Preset")]
     Delete,
+    /// Sort the list by tool, then by name, and keep later presets in sorted place while on (#17819).
+    #[command(label = "Sort by Tool")]
+    SortByTool,
     /// List every tool's presets: Current Tool Only off.
     #[command(label = "Show All Tool Presets", kind = "radio", group = "toolPresetsPanel.shown")]
     ShowAll,
@@ -1548,7 +1551,7 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let groups: [&[ToolPresetsCommand]; 9] = [
         &[C::New],
         &[C::Rename, C::Delete],
-        &[C::ShowAll, C::ShowCurrent],
+        &[C::SortByTool, C::ShowAll, C::ShowCurrent],
         &[C::TextOnly, C::SmallList, C::LargeList],
         &[C::ResetTool, C::ResetAllTools],
         &[C::PresetManager],
@@ -1602,10 +1605,12 @@ pub(crate) fn tool_presets_menu_entries(app: &PhotocraftApp) -> Vec<Entry<ToolPr
         .collect()
 }
 
-/// What the Tool Presets menu's states read: whether a listed preset is selected, Current Tool Only and the list style.
+/// What the Tool Presets menu's states read: whether a listed preset is selected, Sort by Tool, Current Tool Only and the
+/// list style.
 #[derive(MemoProps)]
 struct ToolPresetsMenuFacts {
     selected: bool,
+    sorted: bool,
     current_tool_only: bool,
     style: ToolPresetsListStyle,
     /// The interface language: the states carry translated titles.
@@ -1618,6 +1623,7 @@ impl ToolPresetsMenuFacts {
     fn of(app: &PhotocraftApp) -> Self {
         ToolPresetsMenuFacts {
             selected: visible_tool_preset(app).is_some(),
+            sorted: app.session.presets().tool_presets_sorted,
             current_tool_only: current_tool_only(app),
             style: tool_presets_list_style(app),
             lang: crate::i18n::current().code().to_owned(),
@@ -1625,14 +1631,15 @@ impl ToolPresetsMenuFacts {
         }
     }
 
-    /// The state of each command: Rename and Delete need a listed selected preset; the radio pairs mark the filter and
-    /// the list style.
+    /// The state of each command: Rename and Delete need a listed selected preset; Sort by Tool is checked while on; the
+    /// radio pairs mark the filter and the list style.
     fn states(&self) -> Vec<(CommandRef, CommandState)> {
         use ToolPresetsCommand as C;
         let checked = |on: bool| CommandState::new().checked(on);
         vec![
             (C::Rename.into(), CommandState::new().enabled(self.selected)),
             (C::Delete.into(), CommandState::new().enabled(self.selected)),
+            (C::SortByTool.into(), checked(self.sorted)),
             (C::ShowAll.into(), checked(!self.current_tool_only)),
             (C::ShowCurrent.into(), checked(self.current_tool_only)),
             (C::TextOnly.into(), checked(self.style == ToolPresetsListStyle::TextOnly)),
@@ -1681,6 +1688,7 @@ fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
         C::New => tl!("New Tool Preset…"),
         C::Rename => tl!("Rename Tool Preset…"),
         C::Delete => tl!("Delete Tool Preset"),
+        C::SortByTool => tl!("Sort by Tool"),
         C::ShowAll => tl!("Show All Tool Presets"),
         C::ShowCurrent => tl!("Show Current Tool Presets"),
         C::TextOnly => tl!("Text Only"),
@@ -1721,6 +1729,14 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         ToolPresetsCommand::Delete => {
             app.ui.status = tl!("Select a tool preset shown in the list first.").to_owned();
             app.ui.status_error = true;
+        }
+        ToolPresetsCommand::SortByTool => {
+            // Turning it on sorts the list and clears the selection (#17819); turning it off keeps the order and the
+            // selection.
+            let was_sorted = app.session.presets().tool_presets_sorted;
+            if run(app, "tool.presets.sortByTool", json!({})).is_some() && !was_sorted {
+                app.ui.presets_ui.selected.remove(TOOL_PRESETS.id);
+            }
         }
         ToolPresetsCommand::ShowAll => remember_current_tool_only(app, false),
         ToolPresetsCommand::ShowCurrent => remember_current_tool_only(app, true),
