@@ -95,7 +95,8 @@ impl PhotocraftApp {
     /// own, which lists no monitors. The desktop app gives one that lists the connected monitors
     /// (`craft::ui::shell::embed::listed_monitors`): menus and dialogs then stay on the part of the
     /// window its monitor shows, and the runtime reopens a floating panel's window on the monitor it
-    /// was left on, or wholly on the main window's monitor when that one is gone (#13599).
+    /// was left on, or, when that one is gone, moved onto a connected monitor (the nearest one, by
+    /// craft's `placement::place`) instead of off every screen (#13599).
     pub fn setup_window_with_preferences(
         ctx: &egui::Context,
         theme: theme::AppTheme,
