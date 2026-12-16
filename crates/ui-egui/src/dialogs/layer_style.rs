@@ -40,6 +40,7 @@ use photocraft_engine::presets::styles::StylePreset;
 use serde_json::{Map, Value, json};
 
 use crate::panels::preset_browser::{Folder, StyleLibrary};
+use crate::state::Tool;
 use crate::{PhotocraftApp, color_picker_ui};
 
 #[cfg(test)]
@@ -530,7 +531,10 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     let layer_id = st.active_layer?;
     let layer = st.doc.layer(layer_id)?.clone();
     let (light, mode, doc) = (st.doc.global_light.angle, st.doc.mode, st.doc.id);
-    let user: Map<String, Value> = app.session.presets().layer_defaults.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut user: Map<String, Value> = app.session.presets().layer_defaults.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    if let Some(last) = app.session.presets().last_satin.as_ref() {
+        user.insert("satin".into(), last.clone());
+    }
     let keys = blend_keys();
     let mut specs = specs(&keys, &user, light);
     start_from_last_committed(app, &mut specs, light);
@@ -560,6 +564,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
             }
         }
     }
+    app.opened_on_satin = matches!(draft.page, LayerStylePage::Effect(id) if draft.style.effect(id).is_some_and(|effect| effect.kind == EffectKind::Satin));
     let channels = channel_names(mode).into_iter().map(String::from).collect();
     let ctx = app.ctx().clone();
     let hosted = HostedLayerStyle::new(tl!("Layer Style").to_string(), draft, channels)
@@ -595,6 +600,26 @@ pub(crate) fn open_layer(app: &PhotocraftApp) -> Option<LayerId> {
     let (id, doc, layer) = app.layer_style_target?;
     app.framework.dialogs.get_by_id::<HostedLayerStyle>(id)?;
     (app.session.active()?.doc.id == doc).then_some(layer)
+}
+
+/// The option-bar hint while the active Layer Style page takes over canvas drags.
+pub(crate) fn canvas_drag_hint(app: &PhotocraftApp) -> Option<&'static str> {
+    let tool = app.ui.tool;
+    if app.ui.transform.is_some() || !matches!(tool, Tool::Hand | Tool::Move) {
+        return None;
+    }
+    let (id, doc, layer) = app.layer_style_target?;
+    let dialogs = &app.framework.dialogs;
+    if app.session.active()?.doc.id != doc || dialogs.stack().top() != Some(id) {
+        return None;
+    }
+    match dialogs.get_by_id::<HostedLayerStyle>(id)?.draft().selected_kind()? {
+        EffectKind::GradientOverlay if tool == Tool::Hand && gradient_layer_bounds(&app.session, layer).is_some() => {
+            Some(tl!("Click and drag to reposition the gradient."))
+        }
+        EffectKind::DropShadow => Some(tl!("Click and drag to reposition the effect.")),
+        _ => None,
+    }
 }
 
 /// The effects whose new instance starts with the values of the last one committed with OK, also after a restart, as
@@ -1233,9 +1258,21 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
     else {
         return fail(app, "Layer Style target document changed".into());
     };
+    let satin = |app: &PhotocraftApp| {
+        let layer = app.session.active()?.doc.layer(layer)?;
+        layer.effects.items.iter().find(|effect| matches!(effect, Effect::Satin(_)) && effect.enabled()).map(|effect| values_of(effect, 0.0))
+    };
+    let before = satin(app);
     let applied = anchor.map(|anchor| relinked(style, anchor));
     if let Err(error) = apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| app.run(id, p)) {
         return fail(app, error);
+    }
+    if let Some(after) = satin(app)
+        && (app.opened_on_satin || before.as_ref() != Some(&after))
+        && let Some(confirmed) = style.effects.iter().find(|e| e.kind == EffectKind::Satin && e.on)
+    {
+        // The dialog's values: the applied effect's colour is already converted to the document's mode.
+        app.session.presets_mut().last_satin = Some(style_params_json(&confirmed.params));
     }
     keep_last_committed(app, style, loaded);
     keep_outer_glow(app, layer, style);
@@ -1332,7 +1369,7 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     };
     let Ok(v) = app.run("layer.layerStyle.defaultFor", json!({"kind": kind.key()})) else { return };
     let mut values = v["params"].clone();
-    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
+    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow | EffectKind::Satin) {
         // A partial saved default should clear every field seeded from the last OK.
         values = with_defaults(kind.key(), &values);
     }
@@ -1515,9 +1552,101 @@ pub(crate) fn gradient_layer_bounds(session: &Session, layer: LayerId) -> Option
 }
 
 #[cfg(test)]
+mod drop_shadow_hint_tests;
+#[cfg(test)]
+mod gradient_overlay_hint_tests;
+#[cfg(test)]
 mod ok_history_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod satin_last_values_tests {
+    use super::*;
+
+    #[test]
+    fn satin_reset_and_scripted_defaults_replace_remembered_settings() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width":32,"height":32})).unwrap();
+        app.run("layer.layerStyle.makeDefault", json!({"kind":"satin","params":{"opacity":30}})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("layer.layerStyle.satin", json!({"opacity":60,"size":15})).unwrap();
+        let existing = open(&mut app, None).unwrap();
+        crate::dialogs::testing::confirm(&mut app, existing).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let fresh = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(fresh).unwrap();
+        let id = dialog.draft().style.instances(EffectKind::Satin).next().unwrap();
+        reset_to_default(&mut app, fresh, id);
+        let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(fresh).unwrap();
+        let params = &dialog.draft().style.effect(id).unwrap().params;
+        assert_eq!(params.number("opacity"), Some(30.0));
+        assert_eq!(params.number("size"), defaults("satin")["size"].as_f64());
+        crate::dialogs::testing::confirm(&mut app, fresh).unwrap();
+        app.run("layer.layerStyle.makeDefault", json!({"kind":"satin","params":{"opacity":45}})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let fresh = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(fresh).unwrap();
+        let satin = dialog.draft().style.effects.iter().find(|e| e.kind == EffectKind::Satin).unwrap();
+        assert_eq!(satin.params.number("opacity"), Some(45.0));
+    }
+
+    #[test]
+    fn confirming_the_initial_satin_page_remembers_its_existing_values() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("layer.layerStyle.satin", json!({"opacity": 60.0, "size": 15.0})).unwrap();
+        let existing = open(&mut app, None).unwrap();
+        crate::dialogs::testing::confirm(&mut app, existing).unwrap();
+
+        app.run("layer.new.layer", json!({})).unwrap();
+        let fresh = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(fresh).unwrap();
+        let satin = dialog.draft().style.effects.iter().find(|effect| effect.kind == EffectKind::Satin).unwrap();
+        assert_eq!(satin.params.number("opacity"), Some(60.0));
+        assert_eq!(satin.params.number("size"), Some(15.0));
+    }
+
+    #[test]
+    fn confirmed_satin_seeds_a_new_layer() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width":32,"height":32})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let first = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(first).unwrap();
+        let effect = dialog.draft_mut().style.effects.iter_mut().find(|effect| effect.kind == EffectKind::Satin).unwrap();
+        effect.params.0.insert("opacity".into(), StyleValue::Number(60.0));
+        crate::dialogs::testing::confirm(&mut app, first).unwrap();
+
+        app.run("layer.new.layer", json!({})).unwrap();
+        let next = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(next).unwrap();
+        let style = &dialog.draft().style;
+        let satin = style.instances(EffectKind::Satin).next().and_then(|id| style.effect(id)).unwrap();
+        assert_eq!(style_params_json(&satin.params)["opacity"].as_f64(), Some(60.0));
+    }
+
+    #[test]
+    fn a_satin_confirmed_in_grayscale_keeps_its_colour_for_the_next_document() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width":32,"height":32,"mode":"grayscale"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let first = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(first).unwrap();
+        let id = dialog.draft().style.instances(EffectKind::Satin).next().unwrap();
+        dialog.draft_mut().set_param(id, "color", StyleValue::Color(Srgba::from_rgb_array([1.0, 0.0, 0.0])));
+        let picked = style_params_json(&dialog.draft().style.effect(id).unwrap().params)["color"].clone();
+        crate::dialogs::testing::confirm(&mut app, first).unwrap();
+
+        app.run("file.new", json!({"width":32,"height":32})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let next = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(next).unwrap();
+        let satin = dialog.draft().style.effects.iter().find(|effect| effect.kind == EffectKind::Satin).unwrap();
+        assert_eq!(style_params_json(&satin.params)["color"], picked);
+    }
+}
 
 #[cfg(test)]
 mod inner_glow_last_values_tests;

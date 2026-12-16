@@ -175,23 +175,28 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
 /// stay a few tens of MB however large the pattern.
 const BAND_PIXELS: u32 = 1 << 20;
 
-/// The visible composite over `r` as a surface in the document's pixel format (with alpha), and
-/// whether every pixel of it is opaque.
-fn composite_surface(doc: &Document, r: Rect) -> (Surface, bool) {
-    composite_surface_in_bands(doc, r, (BAND_PIXELS / r.width().max(1)).max(1))
+/// Error returned when `edit.definePattern` is invoked on a fully transparent area.
+pub const EMPTY_AREA_ERROR: &str = "Could not complete the Define Pattern command because the selected area is empty.";
+
+/// The visible composite over `r` as a surface in the document's pixel format (with alpha),
+/// whether every pixel of it is opaque, and whether any pixel has alpha above zero.
+fn composite_surface(doc: &Document, r: Rect) -> (Surface, bool, bool) {
+    composite_surface_visibility_in_bands(doc, r, (BAND_PIXELS / r.width().max(1)).max(1))
 }
 
 /// [`composite_surface`], `band_rows` rows at a time. Rendering and converting one band at a
-/// time, and noting opacity as it goes, keeps an 8000 × 8000 pattern (64 MP, about 1 GB per full
-/// `f32` copy) from holding several full-size copies at once. Opacity is judged on the stored
-/// samples, as the surface quantizes them: an alpha of 0.999 in an 8-bit document is stored as 255.
-fn composite_surface_in_bands(doc: &Document, r: Rect, band_rows: u32) -> (Surface, bool) {
+/// time, and noting opacity and visibility as it goes, keeps an 8000 × 8000 pattern (64 MP, about
+/// 1 GB per full `f32` copy) from holding several full-size copies at once. Opacity is judged on
+/// the stored samples, as the surface quantizes them: an alpha of 0.999 in an 8-bit document is
+/// stored as 255.
+fn composite_surface_visibility_in_bands(doc: &Document, r: Rect, band_rows: u32) -> (Surface, bool, bool) {
     let df = doc.pixel_format();
     let fmt = PixelFormat::new(df.mode, df.sample, true);
     let n = fmt.channels();
     let (width, height) = (r.width(), r.height());
     let mut s = Surface::new(fmt);
     let mut opaque = true;
+    let mut visible = false;
     let mut px = Vec::new();
     let mut top = 0;
     while top < height {
@@ -204,12 +209,20 @@ fn composite_surface_in_bands(doc: &Document, r: Rect, band_rows: u32) -> (Surfa
         }
         let band = Rect::new(0, top as i32, width as i32, (top + rows) as i32);
         s.write_region(band, &px);
-        if opaque {
-            opaque = s.read_region(band).chunks_exact(n).all(|q| q[n - 1] >= 1.0);
+        if opaque || !visible {
+            for q in s.read_region(band).chunks_exact(n) {
+                let a = q[n - 1];
+                if a < 1.0 {
+                    opaque = false;
+                }
+                if a > 0.0 {
+                    visible = true;
+                }
+            }
         }
         top += rows;
     }
-    (s, opaque)
+    (s, opaque, visible)
 }
 
 /// The name Define Pattern gives a pattern without one: the active document's name without its
@@ -231,6 +244,41 @@ pub fn default_name(s: &Session) -> String {
 /// where the working copy is larger per pixel. What is accepted always paints.
 const MAX_DEFINE_EDGE: u32 = 8000;
 
+/// Whether `sel` is a single sharp-edged rectangle: nothing selected outside its own bounds and
+/// every pixel inside fully selected.
+fn is_sharp_rect(sel: &Surface) -> bool {
+    let bounds = sel.content_bounds();
+    if bounds.is_empty() {
+        return false;
+    }
+    let (w, h) = (u64::from(bounds.width()), u64::from(bounds.height()));
+    if w.saturating_mul(h) > photocraft_doc::pattern::MAX_PAINT_PIXELS || sel.default_pixel().first().copied().unwrap_or(0.0) > 0.0 {
+        return false;
+    }
+    let n = sel.channels().max(1);
+    let band_rows = (BAND_PIXELS / bounds.width().max(1)).max(1) as i32;
+    let mut y = bounds.y0;
+    while y < bounds.y1 {
+        let y1 = y.saturating_add(band_rows).min(bounds.y1);
+        if !sel.read_region(Rect::new(bounds.x0, y, bounds.x1, y1)).chunks_exact(n).all(|px| px[0] >= 1.0) {
+            return false;
+        }
+        y = y1;
+    }
+    true
+}
+
+fn define_enabled(s: &Session) -> std::result::Result<(), String> {
+    can_define(s)?;
+    let st = s.active().ok_or("no document open")?;
+    if let Some(sel) = &st.doc.selection
+        && !is_sharp_rect(sel)
+    {
+        return Err("Define Pattern requires no selection or a single sharp rectangular selection".into());
+    }
+    Ok(())
+}
+
 fn define(s: &mut Session, p: &Value) -> Result<Value> {
     let sample = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format().sample;
     define_with_max_pixels(s, p, photocraft_doc::pattern::max_paint_pixels(sample))
@@ -241,7 +289,10 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
     let r = capture_bounds(doc, p, max_px)?;
-    let (mut surf, opaque) = composite_surface(doc, r);
+    let (mut surf, opaque, visible) = composite_surface(doc, r);
+    if !visible {
+        return Err(bad("edit.definePattern", EMPTY_AREA_ERROR));
+    }
     // Opaque patterns drop their alpha channel (as Photoshop does).
     if opaque {
         let fmt = surf.format();
@@ -308,7 +359,15 @@ fn capture_bounds(doc: &Document, p: &Value, max_px: u64) -> Result<Rect> {
             let v: Vec<i32> = a.iter().map(|x| x.as_f64().unwrap_or(0.0).round() as i32).collect();
             Rect::new(v[0], v[1], v[2], v[3])
         }
-        _ => doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()),
+        _ => {
+            if let Some(sel) = &doc.selection
+                && !sel.content_bounds().is_empty()
+                && !is_sharp_rect(sel)
+            {
+                return Err(bad(cmd, "Define Pattern requires no selection or a single sharp rectangular selection"));
+            }
+            doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds())
+        }
     }
     .intersect(&doc.bounds());
     if r.is_empty() {
@@ -539,7 +598,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit"],
             shortcut: None,
             params: r##"{"name":text,"rect":[x0,y0,x1,y1]?} → {"pattern":id} (name: default the document's name numbered past the library's names; rect: default the selection bounds or else the canvas; added to the library from the visible composite)"##,
-            enabled: can_define,
+            enabled: define_enabled,
             journal: true,
             run: define,
         },
@@ -622,6 +681,10 @@ mod tests {
     use photocraft_color::SampleType;
     use photocraft_doc::LayerId;
 
+    mod define_selection_shape_tests {
+        include!("../../../engine/src/cmd/pattern_cmds/define_selection_shape_tests.rs");
+    }
+
     fn session(depth: u64) -> Session {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 40, "height": 30, "depth": depth})).unwrap();
@@ -672,9 +735,9 @@ mod tests {
                 let doc = &s.active().unwrap().doc;
                 let area = Rect::new(2, 1, 38, 29);
                 let all = Rect::new(0, 0, 36, 28);
-                let (whole, whole_opaque) = composite_surface_in_bands(doc, area, 28);
+                let (whole, whole_opaque, _) = composite_surface_visibility_in_bands(doc, area, 28);
                 for band_rows in [1, 5, 27] {
-                    let (banded, opaque) = composite_surface_in_bands(doc, area, band_rows);
+                    let (banded, opaque, _) = composite_surface_visibility_in_bands(doc, area, band_rows);
                     assert_eq!(opaque, whole_opaque, "depth {depth}, transparent {transparent}, bands of {band_rows}");
                     assert_eq!(banded.read_region(all), whole.read_region(all), "depth {depth}, transparent {transparent}, bands of {band_rows}");
                 }
@@ -692,7 +755,7 @@ mod tests {
             s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "background": "transparent"})).unwrap();
             crate::tests::fill_active(&mut s, None, "#336699");
             s.execute("layer.setProps", json!({"opacity": 0.999})).unwrap();
-            let (_, all_opaque) = composite_surface_in_bands(&s.active().unwrap().doc, Rect::new(0, 0, 8, 8), 3);
+            let (_, all_opaque, _) = composite_surface_visibility_in_bands(&s.active().unwrap().doc, Rect::new(0, 0, 8, 8), 3);
             assert_eq!(all_opaque, opaque, "depth {depth}");
         }
     }
@@ -773,3 +836,7 @@ mod tests {
         assert!(e.to_string().contains("would paint nothing") && e.to_string().contains("65536 × 65536"), "{e}");
     }
 }
+
+#[cfg(test)]
+#[path = "../../../engine/src/cmd/pattern_cmds/define_empty_area_tests.rs"]
+mod define_empty_area_tests;

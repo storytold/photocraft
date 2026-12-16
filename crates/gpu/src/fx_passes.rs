@@ -116,10 +116,22 @@ impl Compositor {
         if !damage.is_empty() {
             stats.fx_shapes += 1;
             let v = fresh.take().filter(|_| damage == region).unwrap_or_else(|| fx::shape(doc, layer, damage));
-            fx::paste(&mut e.shape_cpu, region, damage, &v);
-            e.shape.write_r32(queue, region, damage, &v);
-            staged += v.len() as u64 * 4;
+            // Kept maps: changed tiles need not change the shape. A layer much larger than its
+            // effect window replaces every tile on each Move-tool step while the window often
+            // sees the same coverage (#11236); only where the shape differs is redone.
+            let changed = if rebuild { damage } else { fx::changed(&e.shape_cpu, region, damage, &v) };
+            if changed == damage {
+                fx::paste(&mut e.shape_cpu, region, damage, &v);
+                e.shape.write_r32(queue, region, damage, &v);
+                staged += v.len() as u64 * 4;
+            } else if !changed.is_empty() {
+                let part = fx::crop(&v, damage, changed);
+                fx::paste(&mut e.shape_cpu, region, changed, &part);
+                e.shape.write_r32(queue, region, changed, &part);
+                staged += part.len() as u64 * 4;
+            }
             photocraft_raster::scratch::give(v);
+            damage = changed;
         }
 
         // Programs, and the distance fields they read (max reach per field).

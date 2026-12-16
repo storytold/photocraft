@@ -222,7 +222,20 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         }
         previous = at.as_f64()?;
         // A foreground or background stop is left out: Photoshop records the colour it had too.
-        let color = color_desc(color.as_str()?)?;
+        // An opaque colour (any hex spelling the command reads, or [r, g, b(, 1)] in 0..1) is kept
+        // as 8-bit values, as every colour is; one with alpha is left out, as the event has no stop
+        // alpha.
+        let c = match color {
+            Value::Array(c) if (3..=4).contains(&c.len()) => {
+                let c: Vec<f32> = c.iter().map(|v| v.as_f64().filter(|v| (0.0..=1.0).contains(v)).map(|v| v as f32)).collect::<Option<_>>()?;
+                [c[0], c[1], c[2], c.get(3).copied().unwrap_or(1.0)]
+            }
+            c => crate::cmd::parse_hex(c.as_str()?)?,
+        };
+        if c[3] != 1.0 {
+            return None;
+        }
+        let color = color_desc(&crate::adjust_params::hex([c[0], c[1], c[2]]))?;
         let mid = if i == 0 { 50.0 } else { mids.get(i - 1).copied().unwrap_or(0.5) * 100.0 };
         if (mid - mid.round()).abs() > 1e-9 || !(5.0..=95.0).contains(&mid.round()) {
             return None;
