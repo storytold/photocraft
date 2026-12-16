@@ -118,7 +118,7 @@ fn perturbed_char() -> CharStyle {
 }
 
 fn perturbed_para() -> ParagraphStyle {
-    use photocraft_doc::text::{TextAlign, TextDirection};
+    use photocraft_doc::text::{ListKind, ParagraphList, TextAlign, TextDirection};
     ParagraphStyle {
         align: TextAlign::JustifyAll,
         first_line_indent_pt: -1.0,
@@ -129,6 +129,7 @@ fn perturbed_para() -> ParagraphStyle {
         auto_leading: -1.0,
         direction: TextDirection::Rtl,
         hyphenate: true,
+        list: Some(ParagraphList { kind: ListKind::Bullet('\u{0}'), tier: u8::MAX }),
         style_sheet: None,
     }
 }

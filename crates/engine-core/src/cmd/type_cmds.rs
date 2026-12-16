@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::text::{
-    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection,
-    TextRun, TextShape,
+    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, ListKind, Orientation, ParagraphList, ParagraphRun, ParagraphStyle,
+    TextAlign, TextDirection, TextRun, TextShape,
 };
 use photocraft_doc::{Affine, Document, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_geom::Rect;
@@ -578,6 +578,18 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     }
     if let Some(v) = p.get("hyphenate").and_then(Value::as_bool) {
         s.hyphenate = v;
+        any = true;
+    }
+    if let Some(v) = p.get("list").and_then(Value::as_str) {
+        // A bullet list's marker is the first character of `listBullet`, else a bullet.
+        let bullet = p.get("listBullet").and_then(Value::as_str).and_then(|b| b.chars().next()).unwrap_or('\u{2022}');
+        let kind = match v {
+            "numbered" => Some(ListKind::Numbered),
+            "lettered" => Some(ListKind::Lettered),
+            "bullet" => Some(ListKind::Bullet(bullet)),
+            _ => None,
+        };
+        s.list = kind.map(|kind| ParagraphList { kind, tier: 0 });
         any = true;
     }
     any
@@ -1398,7 +1410,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":%,"direction":"auto|ltr|rtl","hyphenate":bool}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":%,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|numbered|lettered|bullet" (list tier 0),"listBullet":str? (a bullet list's marker, its first character; default •)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,

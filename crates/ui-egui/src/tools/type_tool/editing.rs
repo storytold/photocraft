@@ -258,6 +258,62 @@ pub(crate) fn toggle_hyphenate(app: &mut PhotocraftApp) {
     set_style(app, &ed, (a, b), json!({ "hyphenate": on }), true);
 }
 
+/// Preferences ▸ Type ▸ Automatic detection of Bulleted and Numbered lists while typing (#17396). When the space just
+/// typed before char `caret` completes "1. ", "a) ", "* " or "- " at the start of a paragraph that is no list item yet,
+/// those characters go and the paragraph becomes a numbered, lettered or bulleted list item (a bullet is the typed
+/// character), in the typing session's history step. Returns the caret, now at the paragraph start; `None` keeps the
+/// text as typed. Other triggers were not measured in the reference application and stay text.
+pub(super) fn start_list(app: &mut PhotocraftApp, caret: usize) -> Option<usize> {
+    if !app.session.prefs().type_.auto_list_detection {
+        return None;
+    }
+    let ed = app.ui.text_edit.clone()?;
+    let t = text_layer(&app.session.active()?.doc, LayerId(ed.layer))?;
+    let end = super::byte_of(&t.text, caret);
+    let start = t.text.get(..end)?.rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    let typed = t.text.get(start..end)?;
+    let list = match typed {
+        "1. " => "numbered",
+        "a) " => "lettered",
+        "* " | "- " => "bullet",
+        _ => return None,
+    };
+    // In a paragraph that already is a list item the characters stay.
+    if paragraph_list_at(t, start).is_some() {
+        return None;
+    }
+    let bullet = typed.chars().next()?.to_string();
+    let first = caret.checked_sub(typed.chars().count())?;
+    let params = json!({"layer": ed.layer, "replace": {"start": first, "end": caret, "text": ""}, "coalesce": ed.session});
+    if let Err(e) = app.run("type.edit", params) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+        return None;
+    }
+    set_style(app, &ed, (first, first), json!({ "list": list, "listBullet": bullet }), false);
+    if let Some(ed) = app.ui.text_edit.as_mut() {
+        ed.caret = first;
+        ed.anchor = first;
+    }
+    // The pending typing style was for the removed characters' caret.
+    app.ui.type_insertion_style = None;
+    Some(first)
+}
+
+/// The list style of the paragraph that starts at byte `start` of `t`.
+fn paragraph_list_at(t: &TextLayer, start: usize) -> Option<photocraft_doc::text::ParagraphList> {
+    let mut at = 0usize;
+    let mut list = None;
+    for r in t.paragraph_runs() {
+        if at > start {
+            break;
+        }
+        list = r.style.list;
+        at = at.saturating_add(r.len);
+    }
+    list
+}
+
 /// End the editing session. A new layer left empty is deleted; a new layer is named after its text.
 pub fn commit(app: &mut PhotocraftApp) {
     commit_with(app, egui::Modifiers::NONE);
@@ -685,6 +741,10 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
         let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
     }
 }
+
+#[cfg(test)]
+#[path = "auto_list_detection_tests.rs"]
+mod auto_list_detection_tests;
 
 #[cfg(test)]
 #[path = "bare_caret_pending_style_tests.rs"]

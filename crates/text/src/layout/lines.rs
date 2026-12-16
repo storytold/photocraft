@@ -155,7 +155,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 coords: run.normalized_coords().to_vec(),
                 size: run.font_size(),
                 rtl: c.is_rtl(),
-                blank: c.text_range().end <= para.prefix.len()
+                blank: c.text_range().end <= para.mark_len
                     || match &hidden {
                         Some(h) => h.binary_search(&c.text_range().start).is_ok(),
                         None => first.is_none() || c.is_space_or_nbsp(),

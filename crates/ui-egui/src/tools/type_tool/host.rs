@@ -11,7 +11,7 @@ use photocraft_doc::text::ParagraphStyle;
 use photocraft_engine::type_cmds::leading_step_base;
 use photocraft_text::warp::{Placement, Warp};
 
-use super::editing::{kern_pair, selected_styles, step_char_metric, toggle_char_style, toggle_hyphenate};
+use super::editing::{kern_pair, selected_styles, start_list, step_char_metric, toggle_char_style, toggle_hyphenate};
 use super::layout::{doc_point, hit_at, is_vertical, layout, path_warp};
 use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
@@ -177,7 +177,17 @@ impl TextEditorHost for LayerHost<'_> {
         crate::type_transform::finish(self.app);
         // The engine inserts the whole text, its line breaks as `\n`; the caret goes after it.
         let end = range.start + insertion_style::stored_chars(text);
-        insertion_style::replace(self.app, range.start, range.end, text, kind).then(|| TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
+        if !insertion_style::replace(self.app, range.start, range.end, text, kind) {
+            return None;
+        }
+        // A typed space that makes the paragraph a list item (#17396) takes the typed characters away.
+        if kind == EditKind::Typed
+            && text == " "
+            && let Some(at) = start_list(self.app, end)
+        {
+            return Some(TextReplacement::new(at..at, TextSelection::caret_at(at)));
+        }
+        Some(TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {

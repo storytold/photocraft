@@ -239,7 +239,11 @@ pub(super) struct Para<'a> {
     pub(super) ps: ParagraphStyle,
     pub(super) start: usize,
     pub(super) content_end: usize,
-    pub(super) prefix: &'static str,
+    /// What the shaper sees before the paragraph's text: its direction mark, then its list marker. Neither has caret
+    /// stops.
+    pub(super) prefix: String,
+    /// The length of the direction mark that starts `prefix`: it draws nothing. The list marker after it is drawn.
+    pub(super) mark_len: usize,
     ptext: String,
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in the paragraph text of the spaces standing in for tabs.
@@ -264,10 +268,11 @@ pub(super) struct Para<'a> {
 }
 
 impl<'a> Para<'a> {
-    pub(super) fn new(env: &'a Env<'a>, fonts: &FontDb, index: usize, range: Range<usize>, ps: ParagraphStyle) -> Self {
+    /// The paragraph at `range`, led by `marker`: its list marker ("1. ", "• "), or empty when it is no list item.
+    pub(super) fn new(env: &'a Env<'a>, fonts: &FontDb, index: usize, range: Range<usize>, ps: ParagraphStyle, marker: &str) -> Self {
         let k = env.k;
         let content_end = strip_break(env.text, &range);
-        let prefix = match ps.direction {
+        let mark: &'static str = match ps.direction {
             // Drawn Indic digits would count as the first left-to-right letter: keep the typed
             // text's direction.
             TextDirection::Auto if restyles_digits(env, &range) && crate::digits::starts_rtl(&env.text[range.start..content_end]) => RLM,
@@ -275,7 +280,8 @@ impl<'a> Para<'a> {
             TextDirection::Ltr => LRM,
             TextDirection::Rtl => RLM,
         };
-        let ParaText { ptext, synthetic_small_caps, tabs, remap } = paragraph_text(env, prefix, &range, content_end);
+        let prefix = format!("{mark}{marker}");
+        let ParaText { ptext, synthetic_small_caps, tabs, remap } = paragraph_text(env, &prefix, &range, content_end);
         // Scripts the loaded fonts may lack (Arabic, Japanese, …): a host serving a font for them
         // fetches it (`served`); it joins the fallback stack once it arrives.
         crate::served::request_for_text(&ptext);
@@ -296,6 +302,7 @@ impl<'a> Para<'a> {
             start: range.start,
             content_end,
             prefix,
+            mark_len: mark.len(),
             ptext,
             synthetic_small_caps,
             tabs,
