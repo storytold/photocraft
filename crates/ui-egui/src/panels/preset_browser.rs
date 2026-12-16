@@ -1451,7 +1451,7 @@ pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Co
 
 /// The Tool Presets list's cell width over the height of its own rows under `style`: the cells are as wide as the
 /// reference application measures them (#19844: 175, 191 and 245 pt for Text Only, Small List and Large List), and the
-/// list flows a cell as wide as its row height times this ratio. Once the list is as wide as two cells, its rows keep the
+/// list flows a cell as wide as its row height times this ratio (a text row for Text Only, a control row otherwise). Once the list is as wide as two cells, its rows keep the
 /// cell width and fill a column as tall as the list shows before the next one to the right; a narrower list keeps one
 /// column across its width.
 fn tool_presets_columns(style: ToolPresetsListStyle, env: &Env) -> f32 {
@@ -1459,7 +1459,8 @@ fn tool_presets_columns(style: ToolPresetsListStyle, env: &Env) -> f32 {
     let (cell, row) = match style {
         ToolPresetsListStyle::TextOnly => (175.0, size.row.text),
         ToolPresetsListStyle::SmallList => (191.0, size.row.item),
-        ToolPresetsListStyle::LargeList => (245.0, size.thumb.fit.sm + 2.0 * env.tokens.space.gap.tight),
+        // The list lays every row out a control row high; the thumbnail sits inside it.
+        ToolPresetsListStyle::LargeList => (245.0, size.row.item),
     };
     cell / row.max(1.0)
 }
