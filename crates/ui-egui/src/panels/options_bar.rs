@@ -4,8 +4,9 @@
 
 use std::ops::RangeInclusive;
 
+use craft::behavior::overlay::Align;
 use craft::behavior::{EditEvents, IconId, NumberCodec};
-use craft::ui::bars::{Bar, BarHome, BarKind, BarOutput, BarTool};
+use craft::ui::bars::{Bar, BarCommands, BarHome, BarKind, BarOutput, BarTool};
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -13,6 +14,7 @@ use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
+use craft::ui::runtime::commands::{CommandState, Commands as _};
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_paint::BrushSettings;
@@ -66,6 +68,8 @@ struct Ending {
     end: End,
     commit: Label,
     cancel: Label,
+    /// Whether the two cells answer; `false` draws them greyed (#12545).
+    enabled: bool,
 }
 
 /// Whether `tool` is one of the four type tools.
@@ -78,7 +82,7 @@ fn ending(app: &PhotocraftApp, tool: Tool) -> Option<Ending> {
     if app.ui.transform.is_some() {
         return None;
     }
-    let pair = |end, commit: &str, cancel: &str| Some(Ending { end, commit: commit.to_owned().into(), cancel: cancel.to_owned().into() });
+    let pair = |end, commit: &str, cancel: &str| Some(Ending { end, commit: commit.to_owned().into(), cancel: cancel.to_owned().into(), enabled: true });
     if crate::symmetry_ui::is_open(app) {
         return pair(End::Symmetry, tl!("Commit"), tl!("Cancel"));
     }
@@ -86,15 +90,17 @@ fn ending(app: &PhotocraftApp, tool: Tool) -> Option<Ending> {
         Tool::Crop if crate::crop_ui::bar::commits_shown(app) => pair(End::Crop, tl!("Commit current crop operation"), tl!("Cancel current crop operation")),
         Tool::PerspectiveCrop if crate::perspective_crop_ui::commit_shown(app) => pair(End::PerspectiveCrop, tl!("Commit"), tl!("Cancel")),
         tool if is_type_tool(tool) && app.ui.text_edit.is_some() => pair(End::Type, tl!("Commit any current edits"), tl!("Cancel any current edits")),
-        tool => crate::retouch_ui::bar::pending(app, tool).map(|p| Ending { end: End::Retouch, commit: p.commit, cancel: p.cancel }),
+        // Remove keeps its pair on the bar, greyed while nothing waits (#12545).
+        tool => crate::retouch_ui::bar::cells(app, tool).map(|p| Ending { end: End::Retouch, commit: p.commit, cancel: p.cancel, enabled: p.enabled }),
     }
 }
 
 /// A key of the bar's commit and cancel cells and of the open outline its hints follow: the canvas opens and ends these
 /// edits (a type session, a crop frame, a removal stroke, a lasso outline) without a command, so the options bar's
-/// content version holds this key.
-pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<End>, bool) {
-    (ending(app, app.ui.tool).map(|ending| ending.end), app.canvas_tools.selection.outline_open())
+/// content version holds this key. It holds which edit the cells end and whether they answer: Remove keeps its pair on
+/// the bar, greyed while nothing waits, so the enabled state is what moves (#12545).
+pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<(End, bool)>, bool) {
+    (ending(app, app.ui.tool).map(|ending| (ending.end, ending.enabled)), app.canvas_tools.selection.outline_open())
 }
 
 /// The options bar of the active tool. It is the same arrangement in every theme.
@@ -102,6 +108,7 @@ pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<End>, bool) {
 /// Each pass applies the commit or cancel its own bar took; a second pass of a frame applies none of the first pass's.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let tool = app.ui.tool;
+    let hint = crate::layer_style::canvas_drag_hint(app);
     let ending = ending(app, tool);
     // The bar's right end stays for every tool. It reads only copies of the app's state: the body holds the app.
     let searching = app.ui.palette.open;
@@ -122,8 +129,19 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         right_end(ui, searching, &workspaces, &mut ends);
     });
-    // A value control of the bar takes the wheel without a click, as the Mode dropdown and the fields did.
-    let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| body(app, ui)));
+    // The bar's dropdowns take the wheel without a click; its number fields only once clicked into, and then over the
+    // bar's body (not its leading or trailing group, which lie outside the scope's area) but not over the canvas
+    // (#19747).
+    let answers = ending.as_ref().is_some_and(|ending| ending.enabled);
+    let shown = bar.show(ui, |ui, cx| {
+        if ending.is_some() {
+            // The bar owns its commit and cancel cells, so its body says whether they answer: greyed
+            // when they stand there with nothing to answer (#12545).
+            cx.publish(BarCommands::Commit, CommandState::new().enabled(answers));
+            cx.publish(BarCommands::Cancel, CommandState::new().enabled(answers));
+        }
+        with_env(ui, |set| set.wheel = Some(WheelScope::Bar), |ui| body(app, ui, hint))
+    });
     if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
         app.ui.status = e;
     }
@@ -164,7 +182,7 @@ fn right_end(ui: &mut egui::Ui, searching: bool, workspaces: &[Entry<crate::work
     // One button with its arrow: a press on either opens the menu.
     let tip = tl!("Choose a Workspace");
     let switcher = IconButton::new(IconId::new("app_window")).label(tip.to_owned()).tooltip(tip).popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
-    if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).pick(ui, workspaces).picked {
+    if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).align(Align::End).pick(ui, workspaces).picked {
         send(RightEnd::Workspace(pick));
     }
 }
@@ -217,10 +235,11 @@ fn answer(app: &mut PhotocraftApp, ui: &egui::Ui, tool: Tool, end: End, out: &Ba
 }
 
 /// The bar's members in order: Home, the tool icon, then the active tool's options.
-fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    lead(app, ui);
-    // A Layer Style page a drag on the image edits says so (#14985).
-    if let Some(h) = crate::dialogs::canvas_input::drag_hint(app) {
+fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) {
+    lead(app, ui, hint.is_some());
+    // A Layer Style page a drag on the image edits says so (#14985). Gradient Overlay's and Drop Shadow's hint
+    // (`hint`) comes with the Move tool's lead; Satin's keeps the bar's own.
+    if let Some(h) = hint.or_else(|| crate::dialogs::canvas_input::drag_hint(app)) {
         crate::option_cells::hint(ui, h);
         return;
     }
@@ -290,6 +309,7 @@ struct LeadProps<'a> {
     tool: Tool,
     /// The tool picker is greyed while warping, as in the reference.
     warping: bool,
+    repositioning: bool,
     /// The tool preset picker the tool icon opens.
     picker: tool_preset_picker::PickerProps,
     out: Outbox<'a, LeadEvent>,
@@ -306,17 +326,18 @@ enum LeadEvent {
 }
 
 /// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu and its tool preset picker.
-fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui, repositioning: bool) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
-    let on = app.ui.chrome.shows_home(documents, auto);
+    let on = app.ui.chrome.shows_home(documents, app.session.documents_generation(), auto);
     let mut sent = Vec::new();
     let props = LeadProps {
         home_on: on,
         // Escape can reveal an empty workspace even while auto-show remains on.
         home_enabled: documents > 0 || !on,
-        tool: app.ui.tool,
+        tool: if repositioning { Tool::Move } else { app.ui.tool },
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
+        repositioning,
         picker: tool_preset_picker::PickerProps::of(app),
         out: Outbox::new(&mut sent),
     };
@@ -342,7 +363,13 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         if home.events.value().is_some() {
             props.out.send(LeadEvent::Home);
         }
-        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
+        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned())
+            .enabled(!props.warping && !props.repositioning)
+            .preset_picker(props.picker.open())
+            .show(ui);
+        if props.repositioning {
+            return;
+        }
         // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
         let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
         if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
@@ -360,7 +387,9 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let brush = (*app.session.tools.brush).clone();
     let doc_mode = app.session.active().map(|st| st.doc.mode);
     let entries = if tool == Tool::HistoryBrush {
-        fill::history_brush_mode_entries(doc_mode)
+        // Behind is greyed on the Background (#12849).
+        let behind = crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind);
+        fill::history_brush_mode_entries(doc_mode).into_iter().map(|e| if e.value() == Some(&PaintMode::Behind) { e.enabled(behind) } else { e }).collect()
     } else {
         let threshold = doc_mode == Some(photocraft_doc::ColorMode::Indexed) && matches!(tool, Tool::CloneStamp | Tool::PatternStamp);
         fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold)
@@ -368,7 +397,7 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if !entries.is_empty() {
         let current = if tool == Tool::Healing && app.ui.tool_options.healing_replace {
             PaintMode::HealingReplace
-        } else if tool == Tool::PatternStamp && brush.behind {
+        } else if matches!(tool, Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush) && brush.behind {
             PaintMode::Behind
         } else {
             PaintMode::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
@@ -393,7 +422,7 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
                 match mode {
                     PaintMode::Blend(blend) => {
                         after.mode = blend;
-                        if tool == Tool::PatternStamp {
+                        if matches!(tool, Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush) {
                             after.behind = false;
                         }
                     }
@@ -430,6 +459,8 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if tool == Tool::HistoryBrush {
         let opacity = percent_field(ui, tl!("Opacity"), brush.opacity, 1.0..=100.0);
         edit_brush(app, &opacity, |b, v| b.opacity = v);
+        // Pressure for Opacity follows Opacity (#12848).
+        brush_toggle(ui, app, BrushToggle::PressureOpacity);
     }
     // The Art History Brush's Opacity carries the reference's tooltip (#12630), and its Pressure
     // for Opacity follows right after it, as measured (#12629).
@@ -453,6 +484,10 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if tool == Tool::HistoryBrush {
         let flow = percent_field(ui, tl!("Flow"), brush.flow, 1.0..=100.0);
         edit_brush(app, &flow, |b, v| b.flow = v);
+        // Airbrush follows Flow, the brush Angle follows Airbrush, and Pressure for Size closes the bar (#12848).
+        brush_toggle(ui, app, BrushToggle::Airbrush);
+        brush_angle(ui, app);
+        brush_toggle(ui, app, BrushToggle::PressureSize);
     }
 }
 
@@ -563,3 +598,7 @@ mod options_bar_workspace_switcher_tests;
 #[cfg(test)]
 #[path = "options_bar/history_brush_indexed_mode_menu_tests.rs"]
 mod history_brush_indexed_mode_menu_tests;
+
+#[cfg(test)]
+#[path = "../history_brush_bar_controls_tests.rs"]
+mod history_brush_bar_controls_tests;

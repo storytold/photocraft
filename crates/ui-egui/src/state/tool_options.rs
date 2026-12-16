@@ -192,6 +192,12 @@ impl SelectionOverlayColor {
     }
 }
 
+/// The Remove tool's overlay colour on a fresh start, whatever the theme: pink, #EC5AAA (measured, #17078).
+pub const REMOVE_OVERLAY_COLOR: [f32; 3] = [236.0 / 255.0, 90.0 / 255.0, 170.0 / 255.0];
+
+/// The Remove tool's overlay opacity on a fresh start, in percent (measured, #17078).
+pub const REMOVE_OVERLAY_OPACITY: f32 = 50.0;
+
 /// Options-bar state for tools (Photoshop keeps these per tool).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
 #[serde(default)]
@@ -232,6 +238,12 @@ pub struct ToolOptions {
     /// Remove tool: each stroke is filled when released (Photoshop's default). Off, the strokes
     /// collect as a tint on the canvas and ↩ applies them together (Esc drops them).
     pub remove_after_each_stroke: bool,
+    /// Remove tool › Overlay options: the colour of the overlay over the brushed area, channels 0..=1.
+    /// A fresh start holds [`REMOVE_OVERLAY_COLOR`] in every theme (#17078); `None` shows the theme's
+    /// own overlay colour (#12549).
+    pub remove_overlay_color: Option<[f32; 3]>,
+    /// Remove tool › Overlay options: the overlay's opacity in percent, 1..=100; 50 on a fresh start (#17078).
+    pub remove_overlay_opacity: f32,
     /// Remove tool (#12543): the options bar's Subtract from brushed area is picked instead of Add to
     /// brushed area. Off (the default, and what Reset Tool restores) a waiting stroke adds its
     /// footprint to the pending area; on, or with Alt held during the drag, it takes its footprint out.
@@ -315,6 +327,9 @@ pub struct ToolOptions {
     pub pattern_stamp_scale: f32,
     /// Pattern Stamp rotation in degrees (counter-clockwise).
     pub pattern_stamp_angle: f32,
+    /// Pattern Stamp's own pattern, separate from the shared selection Fill and the Paint Bucket
+    /// read (#12868). `None` follows the shared selection until the tool chooses or resets one.
+    pub pattern_stamp_pattern: Option<String>,
     /// current | currentAndBelow | all
     pub clone_sample: String,
     /// Healing Brush › Mode: Replace, which copies the source without healing (#12101). Like the
@@ -354,7 +369,9 @@ pub struct ToolOptions {
     pub strength: f32,
     pub protect_detail: bool,
     pub finger_painting: bool,
-    /// Smudge › Mode (#12959): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
+    /// Blur �?� Mode (#12642): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
+    pub blur_mode: photocraft_color::BlendMode,
+    /// Smudge �?� Mode (#12959): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
     pub smudge_mode: photocraft_color::BlendMode,
     /// Quick Selection enhance edge.
     pub enhance_edge: bool,
@@ -362,11 +379,21 @@ pub struct ToolOptions {
     pub quick_selection_mode: QuickSelectionMode,
     /// Pen: a work path or a shape layer.
     pub vector_mode: VectorMode,
-    /// Pen, Freeform Pen and Curvature Pen › Path Operations (#1397): how a new path combines with
-    /// the path or shape it is drawn into: "newLayer" (Shape mode: a new shape layer; Path mode
-    /// draws it as "combine"), "combine", "subtract", "intersect" or "exclude".
+    /// Pen, Freeform Pen and Curvature Pen › Path Operations (#1397, #12905), the Shape-mode half
+    /// of the setting: how a new path combines with the shape it is drawn into: "newLayer" (a new
+    /// shape layer), "combine", "subtract", "intersect" or "exclude". Path mode has its own value,
+    /// [`Self::pen_path_mode_op`], which Path Selection and Direct Selection share.
     #[serde(default = "default_pen_path_op")]
     pub pen_path_op: String,
+    /// The Path-mode half of the Pen family's Path Operations (#12905): the operation a subpath is
+    /// added to a document path or vector mask with, one value shared by the Pen, the Freeform Pen,
+    /// the Curvature Pen, Path Selection and Direct Selection. `None` means Path mode has no value of
+    /// its own yet and falls back to `pen_path_op` - the only value a settings file from an older
+    /// build wrote; with that at its "newLayer" default, Path mode reads Exclude Overlapping Shapes,
+    /// where the older build combined. Any pick that would move that fallback (a Path-mode pick,
+    /// or a Shape-mode one) first pins the resolved value here.
+    #[serde(default)]
+    pub pen_path_mode_op: Option<String>,
     /// Shape tools › Path operations (#13235): how a drag combines with the active shape layer
     /// (Shape mode) or work path (Path mode). Same values as `pen_path_op`; in Path mode "newLayer"
     /// means Exclude Overlapping Shapes.
@@ -375,10 +402,17 @@ pub struct ToolOptions {
     /// Shape tools: a shape layer or the work path, as Photoshop's tool mode (#9453). Shape by
     /// default, where the Pen's own mode defaults to Path.
     pub shape_mode: VectorMode,
-    /// Shape tools: fill with the foreground colour, stroke width (0 = none), rectangle corner
-    /// radius, polygon sides, line weight.
+    /// Shape tools: fill on/off and colour, stroke width (0 = none) and colour, rectangle corner
+    /// radius, polygon sides, line weight. The colours are the tool's own, independent of the
+    /// foreground and background colours, as in Photoshop (#6695).
     pub shape_fill: bool,
+    pub shape_fill_color: [f32; 4],
     pub stroke_width: f32,
+    pub shape_stroke_color: [f32; 4],
+    /// The inks the tool's Fill / Stroke colour was picked as in a CMYK document's Color Picker,
+    /// so a CMYK document's next shape keeps them exactly; `None` when picked as RGB.
+    pub shape_fill_cmyk: Option<[f32; 4]>,
+    pub shape_stroke_cmyk: Option<[f32; 4]>,
     #[serde(default)]
     pub shape_stroke: crate::shape_stroke_ui::StrokeOptions,
     /// Shape tools: the gradient the next shape's fill / stroke takes (the swatches' Gradient
@@ -471,6 +505,9 @@ pub struct ToolOptions {
     pub move_target: String,
     #[serde(default)]
     pub move_show_transform: bool,
+    /// Path Selection's Select: All Layers (true, today's picking) or Active Layers (#13272). Reset Tool keeps it.
+    #[serde(default = "yes")]
+    pub path_select_all_layers: bool,
     /// Move tool options bar, gear menu (#11381), all on by default: outline the layer under the
     /// pointer, open the closed groups of a layer picked by a canvas click, and outline the layer
     /// whose Layers panel row is hovered. Preferences > Show Highlight on Rollover still gates
@@ -809,6 +846,8 @@ impl Default for ToolOptions {
             object_show_all_objects: false,
             remove_new_layer: false,
             remove_after_each_stroke: true,
+            remove_overlay_color: Some(REMOVE_OVERLAY_COLOR),
+            remove_overlay_opacity: REMOVE_OVERLAY_OPACITY,
             remove_subtract: false,
             remove_generative: RemoveGenerative::default(),
             selection_brush_subtract: false,
@@ -843,6 +882,7 @@ impl Default for ToolOptions {
             pattern_stamp_impressionist: false,
             pattern_stamp_scale: 100.0,
             pattern_stamp_angle: 0.0,
+            pattern_stamp_pattern: None,
             clone_sample: "current".into(),
             healing_replace: false,
             spot_type: "contentAware".into(),
@@ -865,15 +905,21 @@ impl Default for ToolOptions {
             strength: 50.0,
             protect_detail: true,
             finger_painting: false,
+            blur_mode: photocraft_color::BlendMode::Normal,
             smudge_mode: photocraft_color::BlendMode::Normal,
             enhance_edge: false,
             quick_selection_mode: QuickSelectionMode::New,
             vector_mode: VectorMode::Path,
             pen_path_op: default_pen_path_op(),
+            pen_path_mode_op: None,
             shape_path_op: default_shape_path_op(),
             shape_mode: VectorMode::Shape,
             shape_fill: true,
+            shape_fill_color: [0.0, 0.0, 0.0, 1.0],
             stroke_width: 0.0,
+            shape_stroke_color: [1.0, 1.0, 1.0, 1.0],
+            shape_fill_cmyk: None,
+            shape_stroke_cmyk: None,
             shape_stroke: Default::default(),
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
@@ -911,6 +957,7 @@ impl Default for ToolOptions {
             move_auto_select: true,
             move_target: default_move_target(),
             move_show_transform: false,
+            path_select_all_layers: true,
             move_show_hover_bounds: true,
             move_expand_group_on_click: true,
             move_show_layers_hover_bounds: true,

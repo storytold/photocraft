@@ -45,6 +45,10 @@ pub(crate) struct FreeformPenTool {
     admit: Admit,
     /// A press was refused as `Locked` since the host last asked.
     refused: bool,
+    /// This pass, ↩ follows a stroke into the Work Path and deselects it (#12833); set by the host.
+    enter_armed: bool,
+    /// ↩ was taken while `enter_armed`, until the host asks.
+    entered: bool,
     /// The trace being drawn: a drag draws freehand, ⌥ switches to straight segments.
     pub(crate) draft: OutlineDraft,
     /// The destination captured when the trace began.
@@ -67,6 +71,8 @@ impl Default for FreeformPenTool {
         Self {
             admit: Admit::Open,
             refused: false,
+            enter_armed: false,
+            entered: false,
             // ⇧ leaves the freehand trace as drawn, as the reference's Freeform Pen does (#12832).
             draft: OutlineDraft::new(DraftKind::Mixed, DraftReach::new(0.0, 0.0)),
             owner: None,
@@ -140,6 +146,16 @@ impl FreeformPenTool {
     /// Whether a press was refused for a locked shape since the last call; the host words the refusal.
     pub(super) fn take_refused(&mut self) -> bool {
         std::mem::take(&mut self.refused)
+    }
+
+    /// Sets whether ↩ after the last stroke is the tool's this pass ([`super::pen::freeform_enter_armed`]).
+    pub(super) fn enter_after_stroke(&mut self, armed: bool) {
+        self.enter_armed = armed;
+    }
+
+    /// Whether ↩ was taken after a stroke since the last call; the host deselects the Work Path.
+    pub(super) fn take_entered(&mut self) -> bool {
+        std::mem::take(&mut self.entered)
     }
 
     /// Keeps what the draft reported: a closed trace waits for the host.
@@ -250,8 +266,15 @@ impl CanvasTool for FreeformPenTool {
     }
 
     /// Between clicks: Enter closes, Escape cancels, Backspace and Delete retract.
+    /// Right after a stroke into the Work Path, Enter is the tool's too (#12833).
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
         if !self.draft.takes_retract() {
+            // Not while a trace is still held (its release commits it into the selected Work Path).
+            if matches!(key, ToolKey::Submit) && self.enter_armed && !self.draft.is_open() {
+                self.enter_armed = false;
+                self.entered = true;
+                return true;
+            }
             return false;
         }
         match key {
@@ -282,12 +305,11 @@ impl CanvasTool for FreeformPenTool {
             return Cursor::Painted(PaintedCursor::Crosshair);
         }
         if cx.pointer.as_ref().and_then(|pointer| self.end_at(pointer, cx)).is_some_and(|end| end.selected) {
-            return Cursor::Painted(PaintedCursor::tool(crate::icons::tool_icon(Tool::FreeformPen), Vec2::Y * 24.0, Some(CursorBadge::Continue)));
+            return Cursor::Painted(PaintedCursor::tool(crate::icons::tool_icon(Tool::FreeformPen), FREEFORM_NIB, Some(CursorBadge::Continue)));
         }
         if cx.pointer.is_none() || cx.mods.alt || cx.mods.cmd {
             return Cursor::System(CursorIcon::Default);
         }
-        const FREEFORM_NIB: Vec2 = Vec2::new(3.0, 5.0);
         Cursor::Painted(PaintedCursor::tool(crate::icons::tool_icon(Tool::FreeformPen), FREEFORM_NIB, None))
     }
 
@@ -295,6 +317,11 @@ impl CanvasTool for FreeformPenTool {
         ToolPath::Freehand("the Path commands take the same trace as points")
     }
 }
+
+/// The Freeform Pen icon's nib tip in its 24-unit box (`pen_freeform`: the pen drawn at 0.86 scale, moved by (1, 3.2),
+/// its tip at (2.3, 2.3)). The plain cursor and the Continue cursor over a selected path end both put it on the
+/// pointer (#16990).
+const FREEFORM_NIB: Vec2 = Vec2::new(3.0, 5.0);
 
 #[cfg(test)]
 #[path = "freeform_pen_tests.rs"]
