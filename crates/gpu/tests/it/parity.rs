@@ -2102,7 +2102,10 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
     // renderers, not the whole effect rectangle.
     let flat = Contour::Custom { name: "flat".into(), points: vec![Cp { input: 0.0, output: 1.0 }, Cp { input: 1.0, output: 1.0 }], corners: vec![] };
     let og_flat_precise = Glow { contour: flat.clone(), ..glow(FxPaint::Color(Color::rgb(0.2, 0.9, 1.0)), GlowTechnique::Precise, 4.0, 0.0, GlowSource::Edge) };
-    let og_flat_softer = Glow { contour: flat, ..glow(FxPaint::Color(Color::rgb(0.2, 0.9, 1.0)), GlowTechnique::Softer, 10.0, 0.0, GlowSource::Edge) };
+    let og_flat_softer = Glow { contour: flat.clone(), ..glow(FxPaint::Color(Color::rgb(0.2, 0.9, 1.0)), GlowTechnique::Softer, 10.0, 0.0, GlowSource::Edge) };
+    // #15001: above Size 10 a Softer flat glow takes its Size's own knee; both compositors read the
+    // one transfer table.
+    let og_flat_softer_20 = Glow { contour: flat, ..glow(FxPaint::Color(Color::rgb(0.2, 0.9, 1.0)), GlowTechnique::Softer, 20.0, 0.0, GlowSource::Edge) };
     let mut satin_inv = Satin {
         common: FxCommon::new(BlendMode::Multiply, 0.6),
         color: Color::rgb(0.3, 0.0, 0.4),
@@ -2150,6 +2153,7 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
         ("outer glow contour", vec![Effect::OuterGlow(og_contour)]),
         ("outer glow flat contour precise", vec![Effect::OuterGlow(og_flat_precise)]),
         ("outer glow flat contour softer", vec![Effect::OuterGlow(og_flat_softer)]),
+        ("outer glow flat contour softer size 20", vec![Effect::OuterGlow(og_flat_softer_20)]),
         ("outer glow precise gradient", vec![Effect::OuterGlow(glow(FxPaint::Gradient(gradient()), GlowTechnique::Precise, 8.0, 0.25, GlowSource::Edge))]),
         (
             "outer glow softer gradient",
