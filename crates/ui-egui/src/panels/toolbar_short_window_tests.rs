@@ -103,6 +103,27 @@ fn the_column_arrow_of_a_wrapped_toolbar_switches_the_chosen_width() {
     assert!(h.query_by_label("Show in two columns").is_some(), "the arrow offers two columns again");
 }
 
+/// The dock activates the arrow on any release within the click distance, however long the button was held: a slow
+/// click is the arrow's too, in both directions, and not an edge drag.
+#[test]
+fn a_slow_click_on_the_column_arrow_of_a_wrapped_toolbar_switches_the_chosen_width() {
+    // A window short enough that the toolbar is still wrapped with two chosen columns.
+    let mut h = harness(vec2(1366.0, 360.0));
+    for (name, columns) in [("Show in two columns", 2), ("Show in one column", 1)] {
+        let before = toolbar_columns(h.state()).expect("the toolbar column has steps");
+        assert!(shown_columns(&h) > usize::from(before), "the toolbar is wrapped before {name}");
+        let at = rect_of(&h, name).expect("the column's double arrow").center();
+        let time = h.ctx.input(|input| input.time);
+        h.drag_at(at);
+        h.run_steps(8);
+        let held = h.ctx.input(|input| input.time) - time;
+        assert!(held > h.ctx.options(|options| options.input_options.max_click_duration), "the button is held longer than egui's click ({held} s)");
+        h.drop_at(at);
+        h.run_steps(8);
+        assert_eq!(toolbar_columns(h.state()), Some(columns), "a slow click on {name} sets the chosen width");
+    }
+}
+
 /// An edge drag of the wrapped toolbar names the width dragged to, in tool columns, not the width less the columns the
 /// window adds.
 #[test]

@@ -371,7 +371,9 @@ fn wrapped_edge_steps(app: &mut PhotocraftApp, ctx: &egui::Context, extra: u16, 
     let layout = app.ui.docking.layout();
     let Some(chosen) = layout.place(&TOOLBAR.to_owned()).and_then(|place| layout.column(&place)).and_then(|column| column.steps) else { return };
     let activated = ctx.input(|input| {
-        input.pointer.primary_clicked()
+        // Not `primary_clicked`, which ends after `max_click_duration`: the dock activates the arrow on a release
+        // within the click distance however long the press was. After a release egui checks only that distance.
+        (input.pointer.primary_released() && input.pointer.could_any_button_be_click())
             || input.key_pressed(egui::Key::Enter)
             || input.key_pressed(egui::Key::Space)
             || input
