@@ -147,13 +147,13 @@ fn image(dir: &std::path::Path, name: &str, w: u32, h: u32, color: &str) {
 #[test]
 fn large_accented_caption_has_no_ink_in_its_thumbnail() {
     let dir = tempfile::Builder::new().prefix("geometry-large-ink").tempdir().unwrap();
-    image(dir.path(), "├üg", 150, 150, "#808080");
+    image(dir.path(), "Ág", 150, 150, "#808080");
     let d = sheet(
         dir.path().to_str().unwrap(),
         json!({"units":"pixels","width":400,"height":400,"resolution":72,
         "columns":2,"rows":2,"autoSpacing":false,"horizontal":0,"vertical":0,"fontSize":36}),
     );
-    let (image, ink) = (bounds(&d, "├üg", false), bounds(&d, "├üg", true));
+    let (image, ink) = (bounds(&d, "Ág", false), bounds(&d, "Ág", true));
     assert!(!ink.is_empty() && ink.y0 >= image.y1, "caption ink {ink:?} overlaps its image {image:?}");
     assert!(Rect::new(0, 0, 200, 200).contains_rect(&ink), "caption ink {ink:?} leaves its cell");
 }
@@ -162,7 +162,7 @@ fn large_accented_caption_has_no_ink_in_its_thumbnail() {
 fn a_descender_does_not_push_its_thumbnail_above_a_fractional_row() {
     let plain = tempfile::tempdir().unwrap();
     let descender = tempfile::tempdir().unwrap();
-    for (dir, label) in [(plain.path(), "B"), (descender.path(), "Z├üg")] {
+    for (dir, label) in [(plain.path(), "B"), (descender.path(), "ZÁg")] {
         image(dir, "A", 40, 40, "#c03030");
         image(dir, label, 40, 40, "#30c030");
     }
@@ -172,8 +172,8 @@ fn a_descender_does_not_push_its_thumbnail_above_a_fractional_row() {
     });
     let plain = sheet(plain.path().to_str().unwrap(), options.clone());
     let descender = sheet(descender.path().to_str().unwrap(), options);
-    let image = bounds(&descender, "Z├üg", false);
-    let ink = bounds(&descender, "Z├üg", true);
+    let image = bounds(&descender, "ZÁg", false);
+    let ink = bounds(&descender, "ZÁg", true);
     assert!(image.y0 >= 34, "the second row starts at ceil(100/3): {image:?}");
     assert!(!ink.is_empty() && ink.y0 >= image.y1, "caption {ink:?} must stay below thumbnail {image:?}");
     assert!(ink.y1 <= 66, "caption stays inside the physical row: {ink:?}");
