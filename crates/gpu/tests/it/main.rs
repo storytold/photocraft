@@ -20,13 +20,16 @@ pub(crate) fn instance() -> wgpu::Instance {
 static INSTANCES_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// [`instance`] makes its instance once, however many tests and threads ask for it: a fresh one
-/// per test could crash in libvulkan while another goes away.
+/// per test could crash in libvulkan while another goes away. It holds [`GPU_LOCK`] for its whole
+/// run, so it can't be the one to make the shared instance while another test drops a device; its
+/// threads still call [`instance`] at the same time.
 #[test]
 fn the_instance_is_made_once() {
+    let _lock = GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let threads: Vec<_> = (0..4).map(|_| std::thread::spawn(|| drop(instance()))).collect();
-    for t in threads {
-        assert!(t.join().is_ok());
-    }
+    // Every thread is joined before any check, so a failed one can't leave the others running past the lock.
+    let joined: Vec<bool> = threads.into_iter().map(|t| t.join().is_ok()).collect();
+    assert!(joined.iter().all(|ok| *ok), "every thread got the instance: {joined:?}");
     drop(instance());
     assert_eq!(INSTANCES_MADE.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
