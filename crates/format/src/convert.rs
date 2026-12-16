@@ -198,6 +198,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             warp: s.warp.clone(),
             stack_mode: s.stack_mode,
             interpolation: s.interpolation,
+            anti_alias: s.anti_alias,
             perspective: s.perspective,
         },
     };
@@ -580,6 +581,7 @@ impl Loader<'_> {
                 warp,
                 stack_mode,
                 interpolation,
+                anti_alias,
                 perspective,
             } => LayerContent::Smart(SmartObject {
                 contents_id: self.contents_id(*contents_id, source),
@@ -614,6 +616,7 @@ impl Loader<'_> {
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
                 stack_mode: *stack_mode,
                 interpolation: *interpolation,
+                anti_alias: *anti_alias,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
             }),
         };

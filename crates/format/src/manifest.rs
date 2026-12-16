@@ -360,6 +360,9 @@ pub enum ContentM {
         stack_mode: Option<photocraft_doc::StackMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interpolation: Option<Interpolation>,
+        /// Written only when anti-aliasing is off; older files have it on.
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        anti_alias: bool,
         /// Distort / Perspective placement (row-major 3×3); absent for affine placements.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         perspective: Option<[f64; 9]>,
@@ -383,6 +386,10 @@ fn is_false(value: &bool) -> bool {
 
 fn yes() -> bool {
     true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

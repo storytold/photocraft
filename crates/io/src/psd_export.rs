@@ -613,10 +613,13 @@ impl Ex<'_> {
         // Regenerate the private preview from its typed, source-bound value. Never retain a
         // stale block after source replacement or rasterization.
         // The compressed-SVG marker this version knows is written from `svgz_as_vector` below; a
-        // payload it does not know stays with the unchanged Smart Object.
+        // payload it does not know stays with the unchanged Smart Object. The anti-aliasing
+        // marker follows the same rule from `anti_alias`.
         let smart = matches!(l.content, LayerContent::Smart(_));
         raw.retain(|(key, data)| {
-            key != &crate::vector_preview::PSD_KEY && (key != &crate::svg::PSD_VECTOR_SVGZ || (smart && data.as_slice() != crate::svg::PSD_VECTOR_SVGZ_V1))
+            key != &crate::vector_preview::PSD_KEY
+                && (key != &crate::svg::PSD_VECTOR_SVGZ || (smart && data.as_slice() != crate::svg::PSD_VECTOR_SVGZ_V1))
+                && (key != &crate::svg::PSD_SMART_ALIASED || (smart && data.as_slice() != crate::svg::PSD_SMART_ALIASED_V1))
         });
         let mut regenerated: Vec<([u8; 4], Vec<u8>)> = Vec::new();
         // `keys` is in the importer's priority order (`psd_raw` came from the first key present),
@@ -684,6 +687,9 @@ impl Ex<'_> {
             LayerContent::Smart(sm) => {
                 if sm.svgz_as_vector {
                     raw.push((crate::svg::PSD_VECTOR_SVGZ, crate::svg::PSD_VECTOR_SVGZ_V1.to_vec()));
+                }
+                if !sm.anti_alias {
+                    raw.push((crate::svg::PSD_SMART_ALIASED, crate::svg::PSD_SMART_ALIASED_V1.to_vec()));
                 }
                 if let Some(preview) = self.smart.vector_preview(sm) {
                     raw.push((crate::vector_preview::PSD_KEY, preview.block.clone()));

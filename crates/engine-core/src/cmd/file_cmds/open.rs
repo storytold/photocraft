@@ -512,6 +512,8 @@ pub(crate) struct PlaceInput {
     /// The frame the image goes into: the active layer's, `"frame"` in the params, or none
     /// (`"frame": false`). Its image renders through a smart object.
     pub(super) frame: Option<(LayerId, photocraft_doc::Frame)>,
+    /// `"antiAlias"`: off, the placed SVG is drawn with hard edges (`SmartObject::anti_alias`).
+    pub(super) anti_alias: bool,
 }
 
 impl PlaceInput {
@@ -578,6 +580,18 @@ impl PlaceInput {
                 return Err(EngineError::BadParams { cmd: "file.placeEmbedded".into(), msg: "expected boolean for \"approveHighMemory\"".into() });
             }
         };
+        let command = if linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" };
+        let anti_alias = match p.get("antiAlias") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(on)) => *on,
+            Some(_) => return Err(EngineError::BadParams { cmd: command.into(), msg: "expected boolean for \"antiAlias\"".into() }),
+        };
+        // Preferences ▸ General ▸ Always Create Smart Objects When Placing (on by default): off,
+        // an embedded place lands as a plain pixel layer. A frame's image is always a smart object.
+        let smart = linked.is_some() || p.get("smartObject").and_then(Value::as_bool).unwrap_or(prefs.general.always_create_smart_objects_when_placing);
+        if !anti_alias && !smart && frame.is_none() {
+            return Err(EngineError::BadParams { cmd: command.into(), msg: "\"antiAlias\": false needs the file placed as a smart object".into() });
+        }
         let mut opts = crate::jobs::import_options(prefs);
         opts.psd_high_memory_approved = approve;
         opts.psd_approved_estimate = None;
@@ -590,9 +604,8 @@ impl PlaceInput {
             opts,
             // The implicit `fit` is Preferences ▸ General ▸ Resize Image During Place (on by default).
             fit: p.get("fit").and_then(Value::as_bool).unwrap_or(prefs.general.resize_image_during_place),
-            // Preferences ▸ General ▸ Always Create Smart Objects When Placing (on by default): off,
-            // an embedded place lands as a plain pixel layer.
-            smart: linked.is_some() || p.get("smartObject").and_then(Value::as_bool).unwrap_or(prefs.general.always_create_smart_objects_when_placing),
+            smart,
+            anti_alias,
             doc: match &file {
                 PlaceFile::Bytes(bytes) => (frame.is_some() || photocraft_io::is_svg_input(name, bytes)).then(|| Arc::clone(&d.doc)),
                 PlaceFile::Path(_) => Some(Arc::clone(&d.doc)),

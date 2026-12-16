@@ -84,6 +84,7 @@ fn pcraft_roundtrips_camera_raw_smart_filter_params() {
             stack_mode: None,
             interpolation: Default::default(),
             perspective: None,
+            anti_alias: true,
         }),
     );
     doc.layers.push(smart);

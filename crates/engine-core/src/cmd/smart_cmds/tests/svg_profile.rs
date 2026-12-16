@@ -12,7 +12,7 @@ fn svg_builtin_srgb_keeps_direct_render_at_each_depth() {
         for explicit_profile in [false, true] {
             doc.icc_profile = explicit_profile.then(|| Builtin::Srgb.profile().to_bytes());
             let expected = svg_source_image(svg, doc.pixel_format(), 1.0).unwrap();
-            let actual = svg_source_image_in(svg, &doc, 1.0).unwrap();
+            let actual = svg_source_image_in(svg, &doc, 1.0, true).unwrap();
             assert_eq!(actual.bounds, expected.bounds);
             assert_eq!(actual.surface, expected.surface, "sRGB at {depth}-bit, explicit={explicit_profile}");
         }

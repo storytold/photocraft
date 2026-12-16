@@ -222,6 +222,7 @@ mod smart_psd;
 mod smart_rerender_fallback;
 mod style_and_align;
 mod svg_smart_object;
+mod svg_smart_object_anti_alias;
 mod tone_target_picker;
 mod transform_again_enabled_type_tests;
 mod transform_again_history_name_tests;

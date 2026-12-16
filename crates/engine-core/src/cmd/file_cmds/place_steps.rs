@@ -270,6 +270,16 @@ impl PlaceSteps {
             };
             let mut so = SmartObject::new(source, placement, px);
             so.svgz_as_vector = input.linked.is_none() && self.bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(&input.name, &self.bytes);
+            if !input.anti_alias {
+                // Refused rather than placed smooth: the caller asked for hard edges.
+                if !crate::smart_cmds::file_draws_as_vector(&so, &input.name, &self.bytes) {
+                    return Err(EngineError::BadParams {
+                        cmd: input.command().into(),
+                        msg: format!("{}: \"antiAlias\": false needs an SVG drawing", input.name),
+                    });
+                }
+                so.anti_alias = false;
+            }
             // A vector source (SVG) or a frame's image renders at its placement scale instead of
             // as a resampled raster.
             if let Some(doc) = &input.doc {

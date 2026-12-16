@@ -1414,6 +1414,7 @@ fn path_free_smart_object_commands_run_in_a_confined_session() {
     let ids = [
         "layer.smartObjects.rasterize",
         "layer.smartObjects.resetTransform",
+        "layer.smartObjects.antiAlias",
         "layer.smartObjects.newSmartObjectViaCopy",
         "layer.smartObjects.warp",
         "layer.smartObjects.puppetWarp",

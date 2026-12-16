@@ -912,3 +912,33 @@ fn warning_bearing_raster_preserves_readable_artwork_without_relaxing_strict_api
     assert!(svg::rasterize_bounded(bytes, 1.0, 24_000_000).is_err());
     assert!(svg::rasterize(bytes, 1.0).is_err());
 }
+
+/// Anti-aliasing off overrides the drawing's own hints: a shape that asks for smooth edges in an
+/// attribute, a style or a style sheet rule, and the shapes of an SVG image inside the drawing,
+/// are all drawn with no partly covered pixel. The same drawing has them when anti-aliased.
+#[test]
+fn hard_edged_rasterization_overrides_the_drawings_own_rendering_hints() {
+    let inner = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><circle cx='5' cy='5' r='4.3' fill='#00f'/></svg>";
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'>\
+           <style>.smooth {{ shape-rendering: geometricPrecision !important }}</style>\
+           <circle cx='7' cy='7' r='5.3' fill='#f00' shape-rendering='geometricPrecision'/>\
+           <path d='M14 2 L25.5 4.1 L17.2 13.7 Z' fill='#0f0' style='shape-rendering:geometricPrecision'/>\
+           <ellipse class='smooth' cx='10' cy='16' rx='7.4' ry='2.6' fill='#f00'/>\
+           <image x='28' y='3' width='10' height='10' href='{}'/>\
+         </svg>",
+        base64_data_url("image/svg+xml", inner.as_bytes())
+    );
+    let partial = |buffer: &photocraft_compose::Buffer| buffer.px.iter().filter(|p| p[3] > 0.0 && p[3] < 1.0).count();
+    let covered = |buffer: &photocraft_compose::Buffer| buffer.px.iter().filter(|p| p[3] > 0.0).count();
+    for scale in [1.0, 3.137] {
+        let smooth = photocraft_io::svg::rasterize_bounded(svg.as_bytes(), scale, 24_000_000).unwrap();
+        let hard = photocraft_io::svg::rasterize_bounded_hard_edged(svg.as_bytes(), scale, 24_000_000).unwrap();
+        assert!(partial(&smooth) > 0, "the anti-aliased control has soft edges at {scale}");
+        assert_eq!(partial(&hard), 0, "partly covered pixels at {scale}");
+        assert_eq!(hard.rect, smooth.rect);
+        // The same shapes, not an empty or cropped drawing: blue from the embedded image too.
+        assert!(covered(&hard).abs_diff(covered(&smooth)) < covered(&smooth) / 4, "{} vs {}", covered(&hard), covered(&smooth));
+        assert!(hard.px.iter().any(|p| p[2] > 0.99 && p[0] < 0.01 && p[3] >= 1.0), "the embedded drawing is drawn at {scale}");
+    }
+}
