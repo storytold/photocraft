@@ -26,6 +26,29 @@ fn labels(app: &PhotocraftApp) -> Vec<String> {
     canvas_tool_menu::entries(app, menu).iter().map(|e| e.label().as_str().to_string()).collect()
 }
 
+/// The open picker's rows as (name, indent), the indent being how far the label is pushed in; only
+/// how the indents compare is asserted, not their width.
+fn nesting(app: &PhotocraftApp) -> Vec<(String, usize)> {
+    labels(app)
+        .into_iter()
+        .map(|label| {
+            let name = label.trim_start().to_string();
+            let indent = label.chars().count() - name.chars().count();
+            (name, indent)
+        })
+        .collect()
+}
+
+/// The names of `rows`, in order.
+fn names(rows: &[(String, usize)]) -> Vec<&str> {
+    rows.iter().map(|(n, _)| n.as_str()).collect()
+}
+
+/// The indent of the row named `name`.
+fn indent(rows: &[(String, usize)], name: &str) -> usize {
+    rows.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("a row named {name}")).1
+}
+
 /// The issue's document: 800 × 400 with a white artboard "Board" (300 × 300 at 0,0) holding Blue
 /// and, above it, the group "Folder" holding Red; Red and Blue fill 100 × 100 at 50,50. Returns
 /// the app and the (board, folder, red, blue) ids.
@@ -52,7 +75,11 @@ fn board_app() -> (Box<PhotocraftApp>, u64, u64, u64, u64) {
 fn move_picker_lists_artboard_then_group_then_layer() {
     let (mut app, board, folder, red, _) = board_app();
     testing::secondary_click(&mut app, [100.0, 100.0], Modifiers::NONE);
-    assert_eq!(labels(&app), ["Board", "    Folder", "        Red", "    Blue"], "the board first, each layer under its parents");
+    let rows = nesting(&app);
+    assert_eq!(names(&rows), ["Board", "Folder", "Red", "Blue"], "the board first, each layer after its parents");
+    assert!(indent(&rows, "Folder") > indent(&rows, "Board"), "the group is one level in from the board");
+    assert!(indent(&rows, "Red") > indent(&rows, "Folder"), "the layer is one level in from its group");
+    assert_eq!(indent(&rows, "Blue"), indent(&rows, "Folder"), "Blue is on the board, level with the group");
     let ctx = app.ctx().clone();
     // Each parent level can be selected from the canvas.
     for target in [folder, board, red] {
@@ -85,7 +112,11 @@ fn command_picker_lists_nested_groups_outermost_first() {
     app.ui.tool = Tool::Brush;
     app.sync_views();
     testing::secondary_click(&mut app, [100.0, 100.0], Modifiers::COMMAND);
-    assert_eq!(labels(&app), ["Outer", "    Inner", "        Red", "Background"]);
+    let rows = nesting(&app);
+    assert_eq!(names(&rows), ["Outer", "Inner", "Red", "Background"]);
+    assert!(indent(&rows, "Inner") > indent(&rows, "Outer"), "the inner group is one level in from the outer");
+    assert!(indent(&rows, "Red") > indent(&rows, "Inner"), "the layer is one level in from its group");
+    assert_eq!(indent(&rows, "Background"), indent(&rows, "Outer"), "a layer outside the groups stays at the outer level");
     app.ui.canvas_tool_menu = None;
     // Where no grouped layer has pixels, no group is listed.
     testing::secondary_click(&mut app, [10.0, 10.0], Modifiers::COMMAND);

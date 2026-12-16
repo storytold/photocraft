@@ -1,7 +1,9 @@
 //! The canvas layer context menu (#307): right-click with the Move tool, or ⌘/Ctrl+right-click
-//! with any tool (and a plain right-click with the Frame tool, #13885), lists the layers with visible pixels under the pointer, topmost first, as
-//! Photoshop does. Choosing one selects it. Each layer is listed under the artboard and groups
-//! that hold it, so they can be selected from the canvas too (#9951, `hierarchy_rows`).
+//! with any tool (and a plain right-click with the Frame tool, #13885), lists the layers with
+//! visible pixels under the pointer, topmost first, as Photoshop does. Choosing one selects it.
+//! The Move tool's and the ⌘/Ctrl picker also list, before each layer, the artboard and groups
+//! that hold it (whether or not they have pixels there), so they can be selected from the canvas
+//! too (#9951, `hierarchy_rows`).
 //!
 //! The hit test is `layer.pickAt` with `"list": true` (non-transparent pixels, text bounds,
 //! layer masks, hidden layers and hidden groups), and choosing runs `layer.select`, so the menu is the same
@@ -69,7 +71,8 @@ pub fn frame_rows(app: &PhotocraftApp, layers: Vec<(u64, String)>) -> (Vec<(u64,
 /// groups that hold it, outermost first, each one level further in, so a board or group can be
 /// chosen from the canvas. A parent is listed once, right before the first of its layers; the
 /// layers keep their topmost-first order. Frames are not parents here: the Frame tool lists them
-/// (`frame_rows`, #13885). Returns the rows and each row's level.
+/// (`frame_rows`, #13885). The exception is a framed artboard, which is still listed as a parent
+/// (it was a pick hit before). Returns the rows and each row's level.
 pub fn hierarchy_rows(app: &PhotocraftApp, layers: Vec<(u64, String)>) -> (Vec<(u64, String)>, Vec<u8>) {
     let Some(st) = app.session.active() else { return (layers, Vec::new()) };
     let doc = &st.doc;

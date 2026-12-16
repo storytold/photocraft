@@ -55,7 +55,8 @@ pub enum MenuKind {
         /// The shape of the committed text, which picks the Convert row (#12043).
         shape: TypeShape,
     },
-    /// The layers with visible pixels under the pointer, topmost first (id, name).
+    /// The layers with visible pixels under the pointer, topmost first (id, name), each preceded
+    /// by the artboard and groups that hold it where the picker lists them (`hierarchy_rows`).
     Layers {
         /// The layers listed.
         layers: Vec<(u64, String)>,
