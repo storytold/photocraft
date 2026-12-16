@@ -32,6 +32,7 @@ mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
+mod warp_text_styles;
 pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
@@ -499,6 +500,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 if command == "type.warpText" && p.key == "style" {
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
+            }
+            // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
+            if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
+                p = warp_text_styles::style_row(p);
             }
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
@@ -2427,3 +2432,7 @@ mod assign_profile_32bit_tests;
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "filter_dialog/warp_text_styles_tests.rs"]
+mod warp_text_styles_tests;
