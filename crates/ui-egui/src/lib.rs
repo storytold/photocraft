@@ -429,6 +429,9 @@ pub struct PhotocraftApp {
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
+    /// The extension of the last file a save wrote as a document's own file (not a copy), which an untitled flat
+    /// document's Save As suggests (#20314). Kept for the session.
+    last_save_format: Option<String>,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,

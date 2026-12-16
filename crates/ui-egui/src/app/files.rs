@@ -271,10 +271,13 @@ impl PhotocraftApp {
             Some(p) if writable => p.clone(),
             p => {
                 let source = p.as_deref().unwrap_or(&st.doc.name);
+                // An untitled flat document starts on the format last saved to (#20314); the save dialog turns a type
+                // Customize Save Dialog File Formats disables back into PSD.
+                let last = self.last_save_format.as_deref().filter(|_| p.is_none() && flat);
                 let ext = match photocraft_engine::file_cmds::extension(source).as_deref() {
                     Some("pdn") => "pcraft",
                     Some("kra" | "krz") => "ora",
-                    _ => "psd",
+                    _ => last.unwrap_or("psd"),
                 };
                 std::path::Path::new(source).with_extension(ext).to_string_lossy().into_owned()
             }
@@ -702,6 +705,13 @@ impl PhotocraftApp {
         self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
+        // The format an untitled flat document's Save As suggests next (#20314): the user's last written save, not a copy.
+        if !copy
+            && matches!(kind, SaveKind::User)
+            && let Some(ext) = std::path::Path::new(path).extension()
+        {
+            self.last_save_format = Some(ext.to_string_lossy().to_ascii_lowercase());
+        }
         if !copy {
             // A background save may finish while another document is active (or after its
             // document was closed, when there is nothing left to record).

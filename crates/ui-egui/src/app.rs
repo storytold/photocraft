@@ -94,6 +94,7 @@ impl PhotocraftApp {
             standard_maximized: false,
             last_pencil_auto_erase: None,
             last_stroke_end: None,
+            last_save_format: None,
             pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
             move_pick: None,

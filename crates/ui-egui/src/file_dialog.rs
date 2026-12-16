@@ -897,6 +897,10 @@ impl PhotocraftApp {
 mod save_formats_custom_list_tests;
 
 #[cfg(test)]
+#[path = "file_dialog/save_as_last_format_tests.rs"]
+mod save_as_last_format_tests;
+
+#[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]
 mod scripts_browse_title_tests;
 
