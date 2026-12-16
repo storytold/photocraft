@@ -493,8 +493,9 @@ fn rtl_justify_all_fills_box_from_left_edge_to_right_edge() {
         let max_c = l.clusters.iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
         assert!(min_c.abs() < 0.5 && (max_c - 400.0).abs() < 0.5, "{direction:?}: clusters {min_c}..{max_c}");
         assert!(l.glyphs.iter().all(|g| g.x >= -1.0 && g.x <= 401.0), "{direction:?}: glyphs out of box: {:?}", l.glyphs);
-        let d = &l.decorations[0];
-        assert!(d.x0.abs() < 0.5 && (d.x1 - 400.0).abs() < 0.5, "{direction:?}: underline {d:?}");
+        let min_d = l.decorations.iter().map(|d| d.x0).fold(f32::MAX, f32::min);
+        let max_d = l.decorations.iter().map(|d| d.x1).fold(f32::MIN, f32::max);
+        assert!(min_d.abs() < 0.5 && (max_d - 400.0).abs() < 0.5, "{direction:?}: underline {min_d}..{max_d}: {:?}", l.decorations);
         assert!(rendered.rect.x0 >= -4 && rendered.rect.x1 <= 410, "{direction:?}: rendered rect {:?}", rendered.rect);
     }
 
