@@ -65,7 +65,8 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
     // PLAN: assumes `ToolOptions::crop` is `Clone + PartialEq` (tools-w45).
     let crop_before = app.ui.tool_options.crop.clone();
     let Some(r) = run(app, "tool.presets.select", json!({"preset": name})) else { return };
-    if let Some(tool) = r["tool"].as_str().and_then(Tool::from_name) {
+    let preset_tool = r["tool"].as_str().and_then(Tool::from_name);
+    if let Some(tool) = preset_tool {
         crate::tool_memory::select(app, tool);
         // Each tool keeps its own brush (#218), so switch it in before the preset's brush lands
         // on it, and re-apply the brush the command just set for the old tool.
@@ -88,10 +89,14 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
             .and_then(|value| value.as_bool());
         let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
         if let (Some(c), Some(o)) = (cur.as_object_mut(), stored.as_object()) {
-            // A preset saved before Path mode had its own operation holds `pen_path_op` only: it used
-            // to set the Path-mode operation too, so clear the current Path-mode pick and let it fall
-            // back to the preset's value (#23962). A preset storing both keys keeps the stored pick.
-            if o.contains_key("pen_path_op") && !o.contains_key("pen_path_mode_op") {
+            // A pen preset saved before Path mode had its own operation holds `pen_path_op` only:
+            // it used to set the Path-mode operation too, so clear the current Path-mode pick and
+            // let it fall back to the preset's value (#23962). A preset storing both keys keeps
+            // the stored pick, and other tools' presets never touch the pen Path-mode pick.
+            if matches!(preset_tool, Some(Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen))
+                && o.contains_key("pen_path_op")
+                && !o.contains_key("pen_path_mode_op")
+            {
                 c.remove("pen_path_mode_op");
             }
             for (k, v) in o.iter().filter(|(k, _)| !NOT_IN_PRESETS.contains(&k.as_str()) && k.as_str() != ZOOM_RESIZES_WINDOWS) {
@@ -200,6 +205,12 @@ mod tests {
         .unwrap();
         select(&mut app, "New Pen");
         assert_eq!(crate::tools::vector_ui::pen_path_mode_op(&app.ui.tool_options), "subtract", "a stored Path-mode pick is kept");
+        // A preset of another tool that happens to carry `pen_path_op` (an old full-options Brush
+        // preset) must not reset the current Path-mode pick (#24037 review).
+        app.ui.tool_options.pen_path_mode_op = Some("exclude".into());
+        app.run("tool.presets.new", json!({"name": "Old Brush", "tool": Tool::Brush.id(), "options": {"toolOptions": {"pen_path_op": "combine"}}})).unwrap();
+        select(&mut app, "Old Brush");
+        assert_eq!(crate::tools::vector_ui::pen_path_mode_op(&app.ui.tool_options), "exclude", "a non-pen preset leaves the Path-mode pick alone");
     }
 
     /// A crop preset picked in Tool Presets fits the frame to its ratio at once, as the options
