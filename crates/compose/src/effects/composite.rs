@@ -4,8 +4,8 @@ use super::paint::{
     dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_gradient_overlay, paint_pattern, rgb, shadow_map, shape_burst_t,
 };
 use super::{
-    Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Glow, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern,
-    Placement, PreparedPatterns, Rect, StrokePosition, psblend,
+    Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
+    PreparedPatterns, Rect, StrokePosition, psblend,
 };
 use crate::{BufferAlloc, InfallibleBufferAlloc};
 
@@ -605,9 +605,7 @@ impl<'a> EffectPass<'a> {
         }
         for (i, e) in self.rev() {
             if let Effect::InnerGlow(g) = e {
-                // Inner Glow's Jitter is not measured yet: it keeps painting without scatter.
-                let unjittered = Glow { jitter: 0.0, ..g.clone() };
-                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), &unjittered, sb, anchor, big, patterns, Some(&full));
+                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), g, sb, anchor, big, patterns, Some(&full));
             }
         }
         if self.interior_group() {

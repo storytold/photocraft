@@ -1041,6 +1041,7 @@ layer.setEffectsVisible
 view.layerMask
 layer.toggleMaskOverlay
 layer.layerMask.edit
+layer.layerMask.reset
 actions.setHistory
 actions.setPlayback
 actions.move
