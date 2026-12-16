@@ -665,6 +665,26 @@ pub(crate) fn pattern_placement(d: &Descriptor) -> (f32, bool, (f32, f32)) {
     (angle, link, phase)
 }
 
+/// How far the phase a PSD stores for the pattern fill layer `l` lies from the phase the layer
+/// keeps (#19990). The layer measures a linked pattern's phase from the corner of its
+/// [`photocraft_compose::fill_frame`], which a hide-all pixel mask (a fill layer made with a
+/// selection) moves to the mask's painted area; a PSD measures it from the document origin (or
+/// the vector mask's corner), as the reference application writes and reads it. Saving adds the
+/// shift, opening takes it off again. `None` when the two agree: no hide-all mask, Link with
+/// Layer off, or another kind of layer.
+pub(crate) fn pattern_phase_shift(l: &photocraft_doc::Layer, canvas: photocraft_geom::Rect) -> Option<(f32, f32)> {
+    let photocraft_doc::LayerContent::Fill(Fill::Pattern { link: true, .. }) = &l.content else { return None };
+    let (dx, dy) = photocraft_compose::pixel_mask_frame_shift(l, canvas);
+    ((dx, dy) != (0, 0)).then_some((dx as f32, dy as f32))
+}
+
+/// Moves the phase of a pattern fill `f` by `by`; other fills stay as they are.
+pub(crate) fn shift_pattern_phase(f: &mut Fill, by: (f32, f32)) {
+    if let Fill::Pattern { phase, .. } = f {
+        *phase = (phase.0 + by.0, phase.1 + by.1);
+    }
+}
+
 /// Adds the keys read by [`pattern_placement`] (angle only when non-zero).
 pub(crate) fn with_pattern_placement(mut d: Descriptor, angle: f32, link: bool, phase: (f32, f32)) -> Descriptor {
     if angle != 0.0 {
@@ -817,11 +837,16 @@ pub(crate) fn parse_prefix_versioned(data: &[u8]) -> Option<Descriptor> {
 /// custom warp's control points (one patch or a split grid) or of a cylinder's mesh (#4112),
 /// which may spill past the source, else the source rect `0..w × 0..h`. Mapping the source rect
 /// instead counts the overhang twice and stretches the placement. A degenerate or non-finite box
-/// falls back to the source rect.
+/// falls back to the source rect. An identity warp is not framed: the reader and the renderer
+/// both ignore it, so the writer must frame the source rect too.
 pub(crate) fn placed_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h: f64) -> [f64; 4] {
     use photocraft_geom::warp::WarpStyle;
     let rect = [0.0, 0.0, w, h];
-    let Some(m) = warp.filter(|wp| matches!(wp.style, WarpStyle::Custom | WarpStyle::Cylinder)).and_then(|wp| wp.mesh.as_ref()).filter(|m| m.is_valid()) else {
+    let Some(m) = warp
+        .filter(|wp| !wp.is_identity() && matches!(wp.style, WarpStyle::Custom | WarpStyle::Cylinder))
+        .and_then(|wp| wp.mesh.as_ref())
+        .filter(|m| m.is_valid())
+    else {
         return rect;
     };
     let inf = f64::INFINITY;
@@ -831,11 +856,14 @@ pub(crate) fn placed_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h
 }
 
 /// The source-space box a projective (Distort / Perspective) placement maps onto its corners: a
-/// cylinder's control-point box, as for an affine placement (#4112), else the source rect. A
-/// custom warp keeps the source rect here: there is no Photoshop reference for that combination.
+/// custom warp's or a cylinder's control-point box, as for an affine placement (#3677, #4112),
+/// else the source rect. Framing the source rect under a custom warp whose control points don't
+/// span it re-rendered the art smaller and shifted inside its corners, so Replace Contents with
+/// the object's own contents changed the picture (#16445).
 pub(crate) fn perspective_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h: f64) -> [f64; 4] {
+    use photocraft_geom::warp::WarpStyle;
     match warp {
-        Some(wp) if wp.style == photocraft_geom::warp::WarpStyle::Cylinder => placed_frame(warp, w, h),
+        Some(wp) if !wp.is_identity() && matches!(wp.style, WarpStyle::Custom | WarpStyle::Cylinder) => placed_frame(warp, w, h),
         _ => [0.0, 0.0, w, h],
     }
 }

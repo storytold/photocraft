@@ -19,6 +19,7 @@ pub mod eyedropper_ui;
 pub mod frame_tool;
 pub mod gradient_ui;
 pub mod magnetic_lasso_ui;
+pub mod mask_task_bar;
 pub mod move_box;
 pub mod move_distance;
 pub mod move_hover;
@@ -57,10 +58,14 @@ pub(super) mod type_transform;
 pub mod vector_ui;
 
 #[cfg(test)]
+mod art_history_angle_scrub_icon_tests;
+#[cfg(test)]
 mod art_history_fields_tests;
 
 #[cfg(test)]
 mod art_history_default_style_tests;
+#[cfg(test)]
+mod count_group_defaults_tests;
 #[cfg(test)]
 mod gradient_mode_greyed_tests;
 
@@ -76,6 +81,10 @@ mod crop_fill_layer_switch_tests;
 mod crop_layers_panel_commit_tests;
 #[cfg(test)]
 mod crop_mode_tests;
+#[cfg(test)]
+mod crop_ratio_field_range_tests;
+#[cfg(test)]
+mod crop_size_field_range_tests;
 #[cfg(test)]
 mod freeform_shift_tests;
 #[cfg(test)]
@@ -124,3 +133,5 @@ mod object_selection_not_found_tests;
 
 #[cfg(test)]
 mod options_bar_field_labels_tests;
+#[cfg(test)]
+mod remove_overlay_options_tests;

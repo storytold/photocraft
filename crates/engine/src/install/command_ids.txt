@@ -35,6 +35,7 @@ layer.setAdjustment
 layer.replaceAdjustment
 layer.moveTo
 layer.translate
+layer.setPosition
 image.imageRotation.flipCanvasHorizontal
 image.imageRotation.flipCanvasVertical
 image.imageRotation.180
@@ -226,6 +227,7 @@ layer.fill.solidColor.set
 layer.fill.pattern.set
 type.create
 type.edit
+type.editStep
 type.setStyle
 type.rasterize
 type.info
@@ -291,6 +293,8 @@ path.deleteSegment
 path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
+path.copyComponents
+path.pasteComponents
 select.quick
 select.object
 select.subject
@@ -364,6 +368,7 @@ paint.backgroundEraser
 brush.presets.importAbr
 brush.presets.importImage
 gradient.presets.importGrd
+gradient.presets.exportGrd
 style.presets.importAsl
 style.presets.exportAsl
 actions.replace
@@ -744,6 +749,17 @@ channel.target.slot6
 channel.target.slot7
 channel.target.slot8
 channel.target.slot9
+channel.target.slot10
+channel.target.slot11
+channel.load.slot3
+channel.load.slot4
+channel.load.slot5
+channel.load.slot6
+channel.load.slot7
+channel.load.slot8
+channel.load.slot9
+channel.load.slot10
+channel.load.slot11
 image.adjustments.shadowsHighlights
 image.adjustments.replaceColor
 image.adjustments.matchColor
@@ -781,6 +797,7 @@ layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
 layer.copyCSS
+layer.copySvg
 layer.copyShapeAttributes
 layer.pasteShapeAttributes
 layer.xmpMetadata
@@ -910,6 +927,8 @@ tool.presets.new
 tool.presets.select
 tool.presets.edit
 tool.presets.reset
+tool.presets.sortByTool
+tool.presets.convertAll
 cloneSource.list
 cloneSource.select
 cloneSource.set
@@ -1022,6 +1041,7 @@ layer.setEffectsVisible
 view.layerMask
 layer.toggleMaskOverlay
 layer.layerMask.edit
+layer.layerMask.reset
 actions.setHistory
 actions.setPlayback
 actions.move
