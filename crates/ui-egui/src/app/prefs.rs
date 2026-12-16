@@ -150,7 +150,7 @@ mod tests {
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(2.0);
         ctx.input_mut(|state| state.raw = input.clone());
         let interface = Interface { language: "ja".into(), ui_font_size: UiFontSize::Large, ui_scale: UiScale::P100, ..Default::default() };
-        PhotocraftApp::setup(&ctx, theme::AppTheme::default(), None, None, Some(&interface));
+        PhotocraftApp::setup(&ctx, theme::AppTheme::default(), None, None, Some(&interface), None);
         ctx.run_ui(input, |ui| {
             assert_eq!(crate::i18n::current(), crate::i18n::Lang::from_pref("ja"));
             assert_eq!(ui.ctx().pixels_per_point(), 1.0);
