@@ -2457,7 +2457,8 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         }
         PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => {
             // A subgroup preset's key starts with its folder's qualified path: a rename rewrites that prefix
-            // (a top group's presets key by bare name, so they are not affected, even one named like the group).
+            // (a top group's presets key by bare name, so they are not affected). The selection holds item keys
+            // only, so a preset whose bare name equals the renamed group is not inside it (#23542 review).
             if let Some(selected) = ui.selected.get(panel.id).cloned()
                 && selected.starts_with(&format!("{group}{SUBGROUP_SEP}"))
             {
@@ -2757,9 +2758,14 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         if fill.is_some() {
             set_current(app, ui, name.clone());
             picked = Some(name);
-        } else if run(app, "gradient.presets.select", json!({"preset": name, "applyToLayer": false})).is_some() {
-            app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
-            set_current(app, ui, name);
+        } else {
+            // A picked row's key names a subgroup path (Parent<sep>Subgroup<sep>Preset) for a legacy gradient; the
+            // engine command takes the preset name with the subgroup as its qualifier, as the panel's click does (#23542).
+            let (preset, subgroup, _) = item_key_parts(&name);
+            if run(app, "gradient.presets.select", with_qualifier(json!({"preset": preset, "applyToLayer": false}), subgroup, None)).is_some() {
+                app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
+                set_current(app, ui, name);
+            }
         }
     }
     if !out.events.is_empty() {
