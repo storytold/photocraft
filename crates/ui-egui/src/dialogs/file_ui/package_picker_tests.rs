@@ -86,8 +86,15 @@ fn the_package_folder_is_the_documents_name_with_folder_in_the_interface_languag
     assert_eq!(entries(dest.path()), [dest.path().join("report Folder")]);
     assert!(dest.path().join("report Folder").join("report.pcraft").is_file());
 
+    // A recorded Package step played in the app, with the interface in a language whose catalog
+    // translates the name.
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt as _};
+    let de = home.path().join("de");
+    let step = ActionStep::new("file.package", json!({"dir": de.to_string_lossy()}));
+    app.session.actions_mut().list.push(Action::new("Package", vec![step])).unwrap();
     let german = crate::i18n::fixture_lang("de", "\t{name} Folder\t{name} Ordner\n");
-    let played = crate::i18n::with_language(german, || app.run("file.package", json!({"dir": home.path().join("de").to_string_lossy()})));
-    let folder = played.unwrap()["folder"].as_str().unwrap().to_string();
-    assert!(folder.ends_with("/de/report Ordner"), "{folder}");
+    let played = crate::i18n::with_language(german, || app.run("actions.play", json!({"action": "Package"}))).unwrap();
+    assert_eq!(played["ran"], 1, "{played}");
+    assert_eq!(entries(&de), [de.join("report Ordner")]);
+    assert!(de.join("report Ordner").join("report.pcraft").is_file());
 }
