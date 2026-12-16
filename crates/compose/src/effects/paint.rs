@@ -473,10 +473,7 @@ impl GradientMapping {
     }
 
     fn t(&self, x: f32, y: f32) -> f32 {
-        // A fill's Angle turns about the centre of the pixel its centre falls in, as the painted gradient's drag points
-        // snap to their pixel centres (#13061); the handles stay where they were put.
-        let (cx, cy) = if self.style == GradientStyle::Angle && !self.overlay { (self.cx.floor() + 0.5, self.cy.floor() + 0.5) } else { (self.cx, self.cy) };
-        let (mut dx, mut dy) = (x - cx, y - cy);
+        let (mut dx, mut dy) = (x - self.cx, y - self.cy);
         // An overlay's Radial, Angle and Diamond sample the pixel's top-left corner (overlay_gradient_t).
         if self.overlay && matches!(self.style, GradientStyle::Radial | GradientStyle::Angle | GradientStyle::Diamond) {
             (dx, dy) = (dx - 0.5, dy - 0.5);

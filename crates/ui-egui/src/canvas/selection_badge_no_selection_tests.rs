@@ -82,5 +82,5 @@ fn a_shift_drag_with_nothing_selected_still_squares_the_marquee() {
     let (w, h) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
     // ⇧ squares the marquee to the drag's shorter side, as the reference's marquee does (photocraft#16790, measured;
     // craft-libs `Constraint::marquee_corners`): square, and narrower than the 100-wide drag.
-    assert!(w >= 40 && w < 100 && w == h, "a square of the drag's shorter side, got {bounds:?}");
+    assert!((40..100).contains(&w) && w == h, "a square of the drag's shorter side, got {bounds:?}");
 }

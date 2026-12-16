@@ -885,10 +885,8 @@ fn gradient_t(d: vec2<i32>) -> f32 {
     let overlay = i32(op.p0.w) >= 8;
     let style = i32(op.p0.w) % 8;
     let corner_px = select(0.0, 0.5, overlay && (style == 1 || style == 2 || style == 4));
-    // A fill's Angle turns about the centre of the pixel its centre falls in (effects::GradientMapping::t, #13061).
-    let pixel_centre = !overlay && style == 2;
-    let dx = f32(d.x) + 0.5 - corner_px - select(cx, floor(cx) + 0.5, pixel_centre);
-    let dy = f32(d.y) + 0.5 - corner_px - select(cy, floor(cy) + 0.5, pixel_centre);
+    let dx = f32(d.x) + 0.5 - corner_px - cx;
+    let dy = f32(d.y) + 0.5 - corner_px - cy;
     let along = dx * c - dy * s;
     let across = dx * s + dy * c;
     let len = max(sqrt((c * w) * (c * w) + (s * h) * (s * h)), 1.0) * max(op.p0.y, 1e-3);
