@@ -589,6 +589,97 @@ pub fn rasterize_warped(layout: &TextLayout, transform: &Affine, format: PixelFo
     rasterize_passes(layout, transform, format, antialias, warp, true)
 }
 
+/// Whether [`rasterize_warped`] is known, without rasterizing, to draw these arguments: they have
+/// visible ink, pass the pixel, byte and pass-work budgets ([`admit`]) and paint no colour glyphs.
+/// `false` for a render it refuses or one with no visible ink, and also for text with colour
+/// glyphs: their budgets can only be checked by painting them, so only rasterizing tells. An
+/// allocation that fails while rasterizing is not foreseen.
+pub fn renders(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>) -> bool {
+    let format = PixelFormat { alpha: true, ..format };
+    admit(layout, transform, format, warp, true).is_some() && !paints_color_glyphs(layout, warp)
+}
+
+/// Whether [`paint_color_glyphs`] has a glyph to paint.
+fn paints_color_glyphs(layout: &TextLayout, warp: Option<&Warp>) -> bool {
+    layout.glyphs.iter().any(|g| {
+        let (Some(st), Some(face)) = (layout.styles.get(g.style as usize), layout.faces.get(g.face as usize)) else { return false };
+        let opacity = st.color.alpha.clamp(0.0, 1.0);
+        if opacity.is_nan() || opacity <= 0.0 {
+            return false;
+        }
+        let Ok(font) = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index) else { return false };
+        let coords: Vec<NormalizedCoord> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
+        color_glyph(&font, GlyphId::new(g.id), &coords).is_some() && place(layout, g, &font, face.size_px, &coords, warp).is_some()
+    })
+}
+
+/// A render [`admit`] let through.
+struct Admitted {
+    /// The text's ink rectangle.
+    rect: Rect,
+    /// Each colour that has ink of its own, its items and the part of `rect` (relative to it) its
+    /// pass covers.
+    passes: Vec<(Color, Pass, Rect)>,
+    /// The pixels of all passes together.
+    pass_pixels: u64,
+}
+
+/// The admission shared by [`renders`] and [`rasterize_passes`], decided from the ink bounds and
+/// the colours alone: `None` when there is no visible ink or the render is over the pixel, byte or
+/// pass-work budget. `format` has alpha.
+fn admit(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>, per_colour: bool) -> Option<Admitted> {
+    let rect = ink_rect_warped(layout, transform, warp);
+    if rect.width() == 0 || rect.height() == 0 || u64::from(rect.width()) * u64::from(rect.height()) > MAX_PIXELS {
+        return None;
+    }
+    let colors = visible_color_passes(layout, warp);
+    if colors.is_empty() || !fits_budgets(rect, format, colors.iter().any(|(_, b, _)| *b)) {
+        return None;
+    }
+    let xf = Xform([1.0, 0.0, 0.0, 1.0, -rect.x0 as f64, -rect.y0 as f64]).mul(&Xform(transform.m));
+    let whole = Rect::new(0, 0, rect.width() as i32, rect.height() as i32);
+    let mut pass_pixels = 0u64;
+    let mut passes = Vec::new();
+    for (color, _, pass) in colors {
+        // Rasterise each colour only over its own glyphs (faux bold's thickened outlines included):
+        // a full-size pass per colour made text with many coloured runs cost colours x area
+        // (#8602). Outside its ink a colour's coverage is zero, so the result is the same.
+        let sub = if per_colour {
+            let mut b = Bounds::default();
+            draw(layout, &xf, &mut b, Some(&pass), warp);
+            b.rect.map(rect_from_bounds).unwrap_or(Rect::EMPTY).intersect(&whole)
+        } else {
+            whole
+        };
+        if sub.is_empty() {
+            continue;
+        }
+        let cost = u64::from(sub.width()).checked_mul(u64::from(sub.height()))?;
+        pass_pixels = pass_pixels.checked_add(cost).filter(|&t| t <= MAX_PASS_PIXELS)?;
+        passes.push((color, pass, sub));
+    }
+    Some(Admitted { rect, passes, pass_pixels })
+}
+
+/// Whether a render of `rect` in `format` (with alpha) fits the byte budgets: its peak working
+/// bytes and the output tiles allocated while the accumulator is live.
+fn fits_budgets(rect: Rect, format: PixelFormat, any_bold: bool) -> bool {
+    let (w, h) = (rect.width() as usize, rect.height() as usize);
+    let stride = format.mode.color_channels() + 1;
+    // The accumulator (f32 per sample) is live while the output tiles are allocated.
+    // u64 arithmetic: on a 32-bit target the usize product overflows before the budget check.
+    let Some(acc_bytes) = (w as u64).checked_mul(h as u64).and_then(|n| n.checked_mul((stride * size_of::<f32>()) as u64)) else {
+        return false;
+    };
+    let budget = byte_budget(h);
+    fits_raster_budget(w, h, stride, format.sample, any_bold, budget) && fits_tile_budget(rect, format, acc_bytes, budget)
+}
+
+/// The bytes a render `h` rows tall may keep live: [`MAX_RASTER_BYTES`] less its dirty-row flags.
+fn byte_budget(h: usize) -> u64 {
+    MAX_RASTER_BYTES.saturating_sub(h as u64)
+}
+
 /// [`rasterize_warped`] with every colour's coverage either confined to that colour's own ink
 /// (`per_colour`) or spanning the whole text, the oracle the tests compare it with (#8602).
 pub(crate) fn rasterize_passes(
@@ -600,63 +691,27 @@ pub(crate) fn rasterize_passes(
     per_colour: bool,
 ) -> Rendered {
     let format = PixelFormat { alpha: true, ..format };
-    let rect = ink_rect_warped(layout, transform, warp);
-    let (w, h) = (rect.width() as usize, rect.height() as usize);
-    let mut surface = Surface::new(format);
-    if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_PIXELS {
-        return Rendered { surface, rect: Rect::new(0, 0, 0, 0) };
-    }
-    let colors = visible_color_passes(layout, warp);
-    if colors.is_empty() {
-        return Rendered { surface, rect: Rect::new(0, 0, 0, 0) };
-    }
-    let n = format.mode.color_channels();
-    let stride = n + 1;
-    let any_bold = colors.iter().any(|(_, b, _)| *b);
-    // The accumulator (f32 per sample) is live while the output tiles are allocated.
-    // u64 arithmetic: on a 32-bit target the usize product overflows before the budget check.
-    let Some(acc_bytes) = (w as u64).checked_mul(h as u64).and_then(|n| n.checked_mul((stride * size_of::<f32>()) as u64)) else {
+    let Some(Admitted { rect, passes, pass_pixels }) = admit(layout, transform, format, warp, per_colour) else {
         return nothing(format);
     };
-    let budget = MAX_RASTER_BYTES.saturating_sub(h as u64);
-    if !fits_raster_budget(w, h, stride, format.sample, any_bold, budget) || !fits_tile_budget(rect, format, acc_bytes, budget) {
-        return nothing(format);
-    }
+    let (w, h) = (rect.width() as usize, rect.height() as usize);
+    let mut surface = Surface::new(format);
+    let n = format.mode.color_channels();
+    let stride = n + 1;
     // Premultiplied accumulation.
     let Some(mut acc) = zeroed(w * h * stride) else {
         return nothing(format);
     };
     let xf = Xform([1.0, 0.0, 0.0, 1.0, -rect.x0 as f64, -rect.y0 as f64]).mul(&Xform(transform.m));
-    let whole = Rect::new(0, 0, w as i32, h as i32);
-    let mut pass_pixels = 0u64;
     let mut dirty_rows = Vec::new();
     if dirty_rows.try_reserve_exact(h).is_err() {
         return nothing(format);
     }
     dirty_rows.resize(h, false);
-    for (c, _, pass) in &colors {
-        // Rasterise each colour only over its own glyphs (faux bold's thickened outlines included):
-        // a full-size pass per colour made text with many coloured runs cost colours x area
-        // (#8602). Outside its ink a colour's coverage is zero, so the result is the same.
-        let sub = if per_colour {
-            let mut b = Bounds::default();
-            draw(layout, &xf, &mut b, Some(pass), warp);
-            b.rect.map(rect_from_bounds).unwrap_or(Rect::EMPTY).intersect(&whole)
-        } else {
-            whole
-        };
-        if sub.is_empty() {
-            continue;
-        }
+    // One pass per colour: faux bold draws thickened outlines in it (`draw`).
+    for (c, pass, sub) in &passes {
+        let sub = *sub;
         let (sw, sh) = (sub.width() as usize, sub.height() as usize);
-        // One pass per colour: faux bold draws thickened outlines in it (`draw`).
-        let Some(cost) = (sw as u64).checked_mul(sh as u64) else {
-            return nothing(format);
-        };
-        let Some(total) = pass_pixels.checked_add(cost).filter(|&t| t <= MAX_PASS_PIXELS) else {
-            return nothing(format);
-        };
-        pass_pixels = total;
         let xf = Xform([1.0, 0.0, 0.0, 1.0, -sub.x0 as f64, -sub.y0 as f64]).mul(&xf);
         let Some(mut cov) = Coverage::try_new(sw, sh) else {
             return nothing(format);
@@ -679,7 +734,7 @@ pub(crate) fn rasterize_passes(
     // Colour glyphs get what the plain passes left of both budgets: the bytes beside the
     // accumulator and the output surface ([`fits_raster_budget`]), and the pixel work.
     let deep = (w as u64).saturating_mul(h as u64).saturating_mul(stride as u64).saturating_mul(size_of::<f32>() as u64 + format.sample.bytes() as u64);
-    let limits = Limits { bytes: budget.saturating_sub(deep), work: MAX_PASS_PIXELS.saturating_sub(pass_pixels) };
+    let limits = Limits { bytes: byte_budget(h).saturating_sub(deep), work: MAX_PASS_PIXELS.saturating_sub(pass_pixels) };
     if paint_color_glyphs(layout, &xf, warp, &format, antialias, &mut acc, (w, h), limits, &mut dirty_rows).is_none() {
         return nothing(format);
     }
