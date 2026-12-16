@@ -102,8 +102,11 @@ fn arabic_script_digits_draw_as_typed_ones_and_keep_text_offsets() {
         for r in styled.glyph_ranges.iter().chain(styled.clusters.iter().map(|c| &c.range)) {
             assert!(src.get(r.clone()).is_some(), "{style:?}: {r:?} is not a range of the layer text");
         }
-        let x_after = |l: &crate::TextLayout| l.clusters.iter().find(|c| c.range.start == 5).map(|c| c.x);
-        assert!(x_after(&styled).is_some(), "{style:?}: the space after the digits keeps its offset");
+        // The space after the digits is at byte 5 of the layer text and at byte 7 as typed.
+        let x_at = |l: &crate::TextLayout, at: usize| l.clusters.iter().find(|c| c.range.start == at).map(|c| c.x);
+        let space = x_at(&as_typed, 7);
+        assert!(space.is_some(), "{style:?}: the typed text has a cluster at its space");
+        assert_eq!(x_at(&styled, 5), space, "{style:?}: the space after the digits keeps its offset");
         assert!(styled.caret(5).0 > styled.caret(3).0, "{style:?}: the caret moves across the digits");
     }
 }
