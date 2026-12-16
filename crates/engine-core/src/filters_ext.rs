@@ -56,6 +56,27 @@ fn undefined(p: &Value, d: &str) -> UndefinedAreas {
         _ => UndefinedAreas::Wrap,
     }
 }
+/// Most pins (or paths) one Blur Gallery filter takes: every pin is evaluated for every pixel,
+/// so the count multiplies the filter's work, for a new call and a stored filter's replay alike.
+pub(crate) const MAX_GALLERY_PINS: usize = 256;
+
+/// Refuses a Blur Gallery call or stored filter whose pin (or path) list is longer than
+/// [`MAX_GALLERY_PINS`], before any entry is parsed: dropping the extra entries would render
+/// something other than what was asked for or stored. Other filters' lists are not limited here.
+pub(crate) fn check_gallery_pins(id: &str, p: &Value) -> Result<()> {
+    let key = match id {
+        "filter.blurGallery.fieldBlur" | "filter.blurGallery.irisBlur" | "filter.blurGallery.spinBlur" => "pins",
+        "filter.blurGallery.pathBlur" => "paths",
+        _ => return Ok(()),
+    };
+    match p.get(key).and_then(Value::as_array) {
+        Some(a) if a.len() > MAX_GALLERY_PINS => {
+            Err(EngineError::BadParams { cmd: id.into(), msg: format!("too many `{key}` ({}; max {MAX_GALLERY_PINS})", a.len()) })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A JSON array param deserialized into `T`s (invalid entries are skipped).
 fn list<T: serde::de::DeserializeOwned>(p: &Value, k: &str) -> Option<Vec<T>> {
     let a = p.get(k)?.as_array()?;
@@ -533,7 +554,15 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
             .ok_or_else(|| EngineError::Other("Lens Blur: `depthMap` channel needs `depthChannel` (an alpha channel's index or name)".into()))?;
         let surface = crate::edit_menu_cmds::channel_mask(doc, channel)
             .ok_or_else(|| EngineError::Other(format!("Lens Blur: the document has no alpha channel {channel}")))?;
-        *depth_map = Some(Arc::new(algo::Image::read(surface, doc.bounds())));
+        // The channel is read densely over the canvas, whatever it holds: hold that to the
+        // memory budget before allocating.
+        let bounds = doc.bounds();
+        let bytes = u64::from(bounds.width()).saturating_mul(u64::from(bounds.height())).saturating_mul(surface.channels() as u64 * 4);
+        let budget = crate::transform_cmds::active_budget();
+        if bytes > budget {
+            return Err(crate::allocation::over_budget("Lens Blur's depth channel", bytes, budget));
+        }
+        *depth_map = Some(Arc::new(algo::Image::read(surface, bounds)));
         return Ok(());
     }
     let FilterParams::Displace { map, .. } = fp else { return Ok(()) };

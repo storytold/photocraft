@@ -35,6 +35,12 @@ pub(crate) fn read_file_within(path: impl AsRef<std::path::Path>, max: u64) -> s
 /// Reserve a vector for a known number of operation results.
 pub fn capacity<T>(len: usize, purpose: &str) -> Result<Vec<T>> {
     let bytes = len.checked_mul(std::mem::size_of::<T>()).ok_or_else(|| error(purpose, "requested size overflowed"))?;
+    // Staging covers a surface's content bounds, which two distant tiles can make enormous:
+    // hold it to Memory Usage, as a transform's result is, rather than trying the allocator.
+    let budget = crate::transform_cmds::active_budget();
+    if bytes as u64 > budget {
+        return Err(over_budget(purpose, bytes as u64, budget));
+    }
     #[cfg(any(test, feature = "failpoints"))]
     if failpoint_hits() {
         return Err(error(purpose, "not enough memory"));
@@ -101,6 +107,11 @@ pub fn check_dense(area: photocraft_geom::Rect, bytes_per_px: u64, purpose: &str
     )))
 }
 
+/// The refusal for `bytes` of working memory past the Memory Usage `budget`: nothing was allocated.
+pub(crate) fn over_budget(purpose: &str, bytes: u64, budget: u64) -> EngineError {
+    error(purpose, &format!("{} MB needed, more than the {} MB Memory Usage allows (Preferences › Performance)", bytes.div_ceil(1 << 20), budget >> 20))
+}
+
 pub fn error(purpose: &str, detail: &str) -> EngineError {
     EngineError::Other(format!("not enough memory for {purpose} ({detail}); the document was not changed"))
 }
@@ -152,6 +163,20 @@ mod tests {
         assert!(check_dense(far, 16, "test").is_err_and(|e| e.to_string().contains("working memory")));
         // Overflowing sizes saturate instead of wrapping into a small number.
         assert!(check_dense(Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX), u64::MAX, "test").is_err());
+    }
+
+    #[test]
+    fn staging_past_the_memory_budget_is_refused_before_allocating() {
+        let budget = crate::transform_cmds::active_budget();
+        let floats = usize::try_from(budget / 4).unwrap();
+        assert!(capacity::<f32>(floats, "staging").is_ok(), "a buffer of exactly the budget is allowed");
+        let refused = filled::<f32>(floats + 1, 0.0, "staging");
+        assert!(refused.is_err_and(|e| e.to_string().contains("Memory Usage") && e.to_string().contains("the document was not changed")));
+        // read_region stages through the same check: two pixels far apart span a huge rectangle.
+        let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        s.fill_rect(photocraft_geom::Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+        s.fill_rect(photocraft_geom::Rect::from_xywh(4000, 4000, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+        assert!(read_region(&s, s.content_bounds(), "staging").is_err_and(|e| e.to_string().contains("Memory Usage")));
     }
 
     #[test]

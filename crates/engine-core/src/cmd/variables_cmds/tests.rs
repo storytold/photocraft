@@ -854,3 +854,21 @@ fn data_sets_as_files_ignores_other_formats_save_params() {
         .unwrap();
     assert_eq!(ok["files"], json!([format!("{dir}/Data Set 1.psd")]));
 }
+
+/// A replacement file whose canvas is past the compositor's limit (a compact file: the canvas
+/// holds no tiles) is refused before it is flattened, and the document is left as it was.
+#[test]
+fn pixel_replacement_refuses_a_canvas_too_large_to_flatten() {
+    let (mut s, photo, _b, _t) = session();
+    let dir = tmp("px-huge");
+    let path = format!("{dir}/huge.pcraft");
+    let huge = Document::new("huge", photocraft_doc::Size::new(40_000, 30_000), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    std::fs::write(&path, photocraft_format::save_to_bytes(&huge, &Default::default()).unwrap()).unwrap();
+    s.execute("image.variables.define", json!({"defs": [{"name": "img", "layer": photo.0, "type": "pixelReplacement", "method": "conform"}]})).unwrap();
+    s.execute("image.variables.dataSets", json!({"dataSets": [{"name": "huge", "values": [{"variable": "img", "kind": "pixels", "value": path}]}]})).unwrap();
+    let (before, past) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    let e = s.execute("image.applyDataSet", json!({"name": "huge"})).unwrap_err().to_string();
+    assert!(e.contains("40000×30000 canvas is too large to flatten"), "{e}");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc), "the document was not changed");
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+}

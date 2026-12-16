@@ -228,6 +228,8 @@ pub(crate) fn apply_filter_to_surface_in(
     if id == crate::plugin_cmds::RUN {
         return Ok(crate::plugin_cmds::apply_to_surface(id, params, surf, selection, canvas));
     }
+    // A stored pin list past the limit is refused, as a new call is, rather than rendered short.
+    crate::filters_ext::check_gallery_pins(id, params)?;
     let Some(mut fp) = params_for(id, params) else { return Ok(None) };
     // A map that can no longer be read (moved or deleted since) leaves the pixels alone, like an
     // unknown filter; the command itself already refused an unreadable map when it was added.
@@ -280,6 +282,7 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
 
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     validate_params(id, p)?;
+    crate::filters_ext::check_gallery_pins(id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
     if id == "filter.distort.displace" {

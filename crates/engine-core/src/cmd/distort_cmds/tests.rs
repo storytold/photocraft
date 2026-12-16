@@ -657,3 +657,28 @@ fn perspective_and_puppet_refuse_a_selection_with_nothing_in_it() {
         assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{cmd}: a covered selection records one step");
     }
 }
+
+/// Perspective Warp takes as many planes as PSD smart-filter import and recorded actions accept
+/// (256), so a stored warp with more planes than the first cap (64) keeps rendering; a longer list
+/// is refused by its length, before any entry is copied or parsed.
+#[test]
+fn perspective_plane_count_matches_import_and_is_checked_before_parsing() {
+    let grid = |n: usize| {
+        (0..n)
+            .map(|i| {
+                let (x, y) = ((i % 16) as f64 * 4.0, (i / 16) as f64 * 4.0);
+                let q = json!([[x, y], [x + 4.0, y], [x + 4.0, y + 4.0], [x, y + 4.0]]);
+                json!({"src": q, "dst": q})
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(MAX_PLANES, photocraft_io::smart_map::MAX_PERSPECTIVE_WARP_PLANES);
+    assert_eq!(perspective_params(PERSPECTIVE, &json!({"planes": grid(65)})).unwrap().len(), 65);
+    assert_eq!(perspective_params(PERSPECTIVE, &json!({"planes": grid(MAX_PLANES)})).unwrap().len(), MAX_PLANES);
+    let e = perspective_params(PERSPECTIVE, &json!({"planes": grid(MAX_PLANES + 1)})).unwrap_err().to_string();
+    assert!(e.contains("too many planes"), "{e}");
+    // Entries that would not even parse: the count is what refuses them.
+    let e = perspective_params(PERSPECTIVE, &json!({"planes": vec![0; MAX_PLANES + 1]})).unwrap_err().to_string();
+    assert!(e.contains("too many planes"), "{e}");
+    assert!(perspective_params(PERSPECTIVE, &json!({"planes": vec![0; 2]})).unwrap_err().to_string().contains("bad `planes`"));
+}

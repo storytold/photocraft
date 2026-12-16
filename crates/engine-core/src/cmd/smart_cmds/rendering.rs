@@ -31,15 +31,8 @@ fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode:
         all => all,
     };
     let bounds = doc.bounds();
-    // An SVG opens with one layer per shape, and every visible one gets its own float frame:
-    // they may take 1 GiB together, the SVG import's own budget, before any is rendered.
-    if svg {
-        let visible = u64::try_from(layers.iter().filter(|l| l.visible).count()).unwrap_or(u64::MAX);
-        let frame_bytes = doc.size.area().saturating_mul(16);
-        if visible.saturating_mul(frame_bytes) > 1 << 30 {
-            return Err(EngineError::Other("the SVG has too many shapes for Stack Mode at this size".into()));
-        }
-    }
+    let visible = u64::try_from(layers.iter().filter(|l| l.visible).count()).unwrap_or(u64::MAX);
+    check_stack_frames(visible, doc.size.area(), doc.pixel_format(), fmt, svg, crate::transform_cmds::budget())?;
     let frames: Vec<Vec<[f32; 4]>> = layers
         .iter()
         .filter(|l| l.visible)
@@ -67,33 +60,69 @@ fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode:
         photocraft_doc::StackMode::Variance => Stat::Variance,
     };
     let buf = photocraft_compose::Buffer { rect: bounds, px: photocraft_algo::stack::combine(&frames, stat) };
+    // The frames are not needed past the combine: free them before the conversion allocates.
+    drop(frames);
     let img = SourceImage { surface: Arc::new(source_surface_from_buffer(&doc, &buf, fmt)?), bounds };
     cache_put(key, img.clone());
     Ok(img)
 }
 
+/// Refuses, before any frame is rendered, a Stack Mode over `visible` layers of `area` pixels
+/// that would not fit in Memory Usage (`budget` bytes) at its peak. Every visible layer gets its
+/// own full-canvas float frame, all held until they are combined into one more frame: a compact
+/// file of fill layers over a large canvas may declare far more than that before any is rendered.
+/// The frames are freed after the combine, but the combined frame stays live while it is
+/// converted from the contents' format `src` to the document's `fmt`: a float staging buffer as
+/// wide as the wider of the two, the surface in `src` and the one in `fmt` (a CMYK source with
+/// alpha stages five samples a pixel, more than a frame). SVG sources keep their import's own
+/// 1 GiB cap on top.
+pub(super) fn check_stack_frames(visible: u64, area: u64, src: PixelFormat, fmt: PixelFormat, svg: bool, budget: u64) -> Result<()> {
+    const FRAME_PX_BYTES: u64 = 16;
+    const SVG_LIMIT: u64 = 1 << 30;
+    let px = |f: PixelFormat| f.bytes_per_pixel() as u64;
+    let staging = 4 * src.channels().max(fmt.channels()) as u64;
+    let frames = visible.saturating_add(1).saturating_mul(FRAME_PX_BYTES);
+    let converting = FRAME_PX_BYTES + staging + px(src) + px(fmt);
+    let bytes = frames.max(converting).saturating_mul(area);
+    let limit = if svg { budget.min(SVG_LIMIT) } else { budget };
+    if bytes > limit {
+        return Err(crate::allocation::over_budget(&format!("Stack Mode over {visible} layers"), bytes, limit));
+    }
+    Ok(())
+}
+
 // ---------- rendering ----------
 
 /// Mix a filter's result with its input, without stacking the same pixel coverage twice.
-pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opacity: f32) -> Surface {
+pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opacity: f32) -> Result<Surface> {
     if opacity <= 0.0 {
-        return base.clone();
+        return Ok(base.clone());
     }
     let fmt = base.format();
     let area = base.content_bounds().union(&top.content_bounds());
     let mut out = base.clone();
     if area.is_empty() {
-        return out;
+        return Ok(out);
     }
     let n = fmt.channels();
-    let (b, t) = (base.read_region(area), top.read_region(area));
+    // The union of two sparse surfaces: a filter that moved its result far from the input spans
+    // the empty space between them. Both inputs and the output are staged over it at once, so
+    // the three together are held to the memory budget before any is allocated.
+    const PURPOSE: &str = "blending a smart filter";
+    let staged = u64::from(area.width()).saturating_mul(u64::from(area.height())).saturating_mul(n as u64 * 4 * 3);
+    let budget = crate::transform_cmds::active_budget();
+    if staged > budget {
+        return Err(crate::allocation::over_budget(PURPOSE, staged, budget));
+    }
+    let b = crate::allocation::read_region(base, area, PURPOSE)?;
+    let t = crate::allocation::read_region(top, area, PURPOSE)?;
     // Alpha-preserving filters edit the same coverage. A non-Normal filter that
     // changes coverage (e.g. blur) must also retain input-only pixels and admit
     // filtered-only pixels, as Photoshop's Smart Filter blend oracles require.
     // Classify the whole result so unchanged pixels do not switch blend rules
     // independently at the edge of a blur.
     let composite_coverage = mode != BlendMode::Normal && fmt.alpha && b.chunks_exact(n).zip(t.chunks_exact(n)).any(|(bp, tp)| bp.last() != tp.last());
-    let mut o = vec![0.0f32; b.len()];
+    let mut o = crate::allocation::filled(b.len(), 0.0f32, PURPOSE)?;
     for ((bp, tp), op) in b.chunks_exact(n).zip(t.chunks_exact(n)).zip(o.chunks_exact_mut(n)) {
         let b = photocraft_raster::to_rgba(&fmt, bp);
         let t = photocraft_raster::to_rgba(&fmt, tp);
@@ -123,7 +152,7 @@ pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opa
     }
     out.write_region(area, &o);
     out.prune();
-    out
+    Ok(out)
 }
 
 /// Runs the smart filter stack on the placed (unfiltered) content. A filter the session's
@@ -225,7 +254,7 @@ fn apply_smart_filter(f: &SmartFilter, sm: &SmartObject, cur: &Surface, canvas: 
         Some(out) => out,
         None => cur.clone(),
     };
-    if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
+    if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0)) }
 }
 
 /// The source placed in document pixels, before any smart filter (uncached test oracle).

@@ -83,7 +83,7 @@ fn filter_strength_preserves_alpha_and_interpolates_changed_coverage() {
         };
         for opacity in [0.0, 0.01, 0.5, 1.0] {
             for mode in [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen, BlendMode::Luminosity] {
-                let mixed = blend_surfaces(&base, &filtered, mode, opacity).pixel(0, 0);
+                let mixed = blend_surfaces(&base, &filtered, mode, opacity).unwrap().pixel(0, 0);
                 assert!((mixed[3] - before[3]).abs() <= tolerance);
                 if mode == BlendMode::Normal {
                     for c in 0..3 {
@@ -93,7 +93,7 @@ fn filter_strength_preserves_alpha_and_interpolates_changed_coverage() {
             }
         }
         filtered.fill_rect(Rect::new(0, 0, 1, 1), &[0.8, 0.6, 0.4, 0.0]);
-        let mixed = blend_surfaces(&base, &filtered, BlendMode::Normal, 0.5).pixel(0, 0);
+        let mixed = blend_surfaces(&base, &filtered, BlendMode::Normal, 0.5).unwrap().pixel(0, 0);
         assert!((mixed[3] - before[3] * 0.5).abs() <= tolerance);
         for c in 0..3 {
             assert!((mixed[c] - before[c]).abs() <= tolerance);
@@ -117,7 +117,7 @@ fn non_normal_coverage_changes_retain_source_over_semantics() {
         }
         for mode in [BlendMode::Screen, BlendMode::Multiply, BlendMode::Luminosity] {
             for opacity in [0.0, 0.01, 0.5, 1.0] {
-                let mixed = blend_surfaces(&base, &filtered, mode, opacity);
+                let mixed = blend_surfaces(&base, &filtered, mode, opacity).unwrap();
                 for x in 0..4 {
                     if opacity == 0.0 {
                         assert_eq!(mixed.pixel(x, 0), base.pixel(x, 0));
@@ -133,6 +133,56 @@ fn non_normal_coverage_changes_retain_source_over_semantics() {
             }
         }
     }
+}
+
+/// Blending a filter result that moved far from its input stages both inputs and the output over
+/// the union of the two: when the three together pass Memory Usage the blend is refused before
+/// any is allocated, though each alone would fit.
+#[test]
+fn blending_two_distant_sparse_surfaces_is_held_to_the_memory_budget() {
+    let fmt = PixelFormat::RGBA8;
+    let (mut base, mut filtered) = (Surface::new(fmt), Surface::new(fmt));
+    base.fill_rect(Rect::new(0, 0, 1, 1), &[0.2, 0.4, 0.6, 1.0]);
+    // 1000 × 1000 RGBA floats: 16 MB each, under the 20 MB the unit tests allow; 48 MB for three.
+    filtered.fill_rect(Rect::from_xywh(999, 999, 1, 1), &[0.8, 0.6, 0.4, 1.0]);
+    let e = blend_surfaces(&base, &filtered, BlendMode::Multiply, 0.5).unwrap_err().to_string();
+    assert!(e.contains("blending a smart filter") && e.contains("Memory Usage") && e.contains("the document was not changed"), "{e}");
+    // Neighbours blend as before.
+    let mut near = Surface::new(fmt);
+    near.fill_rect(Rect::from_xywh(1, 0, 1, 1), &[0.8, 0.6, 0.4, 1.0]);
+    let mixed = blend_surfaces(&base, &near, BlendMode::Multiply, 0.5).unwrap();
+    assert_eq!(mixed.content_bounds(), Rect::new(0, 0, 2, 1));
+}
+
+/// Stack Mode holds every visible layer's float frame and the combined frame at once, then the
+/// combined frame with its conversion: ordinary photo stacks fit the default Memory Usage whatever
+/// their source, an SVG keeps its import's 1 GiB cap, and the conversion is priced by its format.
+#[test]
+fn stack_mode_frames_are_held_to_memory_usage() {
+    use super::rendering::check_stack_frames;
+    use photocraft_color::{ColorMode, SampleType};
+    const GIB: u64 = 1 << 30;
+    let rgb = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
+    let cmyk = PixelFormat::new(ColorMode::Cmyk, SampleType::F32, true);
+    let photo = 6000 * 4000; // 24 MP: 384 MB per float frame.
+    // Ten 24 MP photos (3.8 GB of frames, 4.2 GB with the combined frame) under 8 GiB of Memory Usage.
+    assert!(check_stack_frames(10, photo, rgb, rgb, false, 8 * GIB).is_ok());
+    let e = check_stack_frames(30, photo, rgb, rgb, false, 8 * GIB).unwrap_err().to_string();
+    assert!(e.contains("Stack Mode") && e.contains("Memory Usage") && e.contains("the document was not changed"), "{e}");
+    // The same stack as SVG shapes is held to 1 GiB, whatever Memory Usage allows.
+    assert!(check_stack_frames(10, photo, rgb, rgb, true, 8 * GIB).is_err());
+    assert!(check_stack_frames(10, 1 << 20, rgb, rgb, true, 8 * GIB).is_ok());
+    // One frame of exactly the budget fits alone, but not with the combined output next to it.
+    let frame = GIB / 16;
+    assert!(check_stack_frames(1, frame, rgb, rgb, false, 3 * GIB).is_ok());
+    assert!(check_stack_frames(1, frame, rgb, rgb, false, 2 * GIB).is_err());
+    // Two 4096 px square layers: their frames and the combined one take 768 MiB in any format,
+    // which fits 1 GiB. Converting the combined frame to 32-bit CMYK with alpha stages five floats
+    // a pixel next to the two CMYK surfaces, more than 1 GiB with the combined frame; to 8-bit RGB
+    // it stays under the frames' peak.
+    let square = 4096 * 4096;
+    assert!(check_stack_frames(2, square, rgb, rgb, false, GIB).is_ok());
+    assert!(check_stack_frames(2, square, cmyk, cmyk, false, GIB).is_err());
 }
 
 /// A `depth`-bit document with one empty layer.

@@ -295,6 +295,64 @@ fn lens_blur_reads_an_alpha_channel_as_depth() {
     assert_eq!(st.history.past_len(), past, "no history step");
 }
 
+/// Lens Blur reads its depth channel densely over the whole canvas: a canvas whose channel would
+/// take more than Memory Usage is refused before the read, and the document is left as it was.
+#[test]
+fn lens_blur_refuses_a_depth_channel_past_the_memory_budget() {
+    let mut s = crate::session();
+    // 2600 × 2600 one-channel floats: 27 MB, past the 20 MB the unit tests allow.
+    s.execute("file.new", json!({"width": 2600, "height": 2600})).unwrap();
+    s.execute("channel.new", json!({"name": "Depth Map", "fill": "white"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let p = json!({"radius": 6, "depthMap": "channel", "depthChannel": "Depth Map"});
+    let mut fp = params_for("filter.blur.lensBlur", &p).unwrap();
+    let e = resolve(&s, &mut fp, &p).unwrap_err().to_string();
+    assert!(e.contains("Lens Blur") && e.contains("Memory Usage") && e.contains("the document was not changed"), "{e}");
+    assert!(matches!(fp, FilterParams::LensBlur { depth_map: None, .. }), "nothing was read");
+    // The same channel on a canvas within the budget is read.
+    let mut small = session();
+    small.execute("channel.new", json!({"name": "Depth Map", "fill": "white"})).unwrap();
+    let mut fp = params_for("filter.blur.lensBlur", &p).unwrap();
+    resolve(&small, &mut fp, &p).unwrap();
+    assert!(matches!(fp, FilterParams::LensBlur { depth_map: Some(_), .. }));
+}
+
+/// A Blur Gallery pin or path list past 256 entries is refused, by a new call and by a stored
+/// filter's replay alike, rather than rendered with entries dropped; other filters' lists (Shear's
+/// curve points) keep every entry.
+#[test]
+fn blur_gallery_pin_lists_past_the_limit_are_refused_not_cut() {
+    let pins = |n: usize| (0..n).map(|i| json!({"x": (i % 16) as f64 / 16.0, "y": (i / 16) as f64 / 32.0, "blur": 2})).collect::<Vec<_>>();
+    let mut s = session();
+    let before = pixels(&s);
+    let past = s.active().unwrap().history.past_len();
+    for (id, key) in [
+        ("filter.blurGallery.fieldBlur", "pins"),
+        ("filter.blurGallery.irisBlur", "pins"),
+        ("filter.blurGallery.spinBlur", "pins"),
+        ("filter.blurGallery.pathBlur", "paths"),
+    ] {
+        let p = json!({ key: pins(257) });
+        let e = s.execute(id, p.clone()).unwrap_err().to_string();
+        assert!(e.contains("too many") && e.contains("256"), "{id}: {e}");
+        let surf = s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        let replay = crate::filters::apply_filter_to_surface(id, &p, &surf, Rect::new(0, 0, 48, 32), None, Rect::new(0, 0, 48, 32));
+        assert!(replay.is_err_and(|e| e.to_string().contains("too many")), "{id}: a stored list past the limit renders nothing short");
+    }
+    assert_eq!(pixels(&s), before, "nothing changed");
+    assert_eq!(s.active().unwrap().history.past_len(), past, "no history step");
+    // At the limit the call runs with every pin.
+    let Some(FilterParams::FieldBlur { pins: kept }) = params_for("filter.blurGallery.fieldBlur", &json!({"pins": pins(256)})) else { panic!("Field Blur") };
+    assert_eq!(kept.len(), 256);
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": pins(256)})).unwrap();
+    // Shear's points are not Blur Gallery pins: a 257-point curve keeps its last bend.
+    let mut points: Vec<[f32; 2]> = (0..256).map(|j| [j as f32 / 256.0, 0.0]).collect();
+    points.push([1.0, 0.5]);
+    let Some(FilterParams::Shear { points: kept, .. }) = params_for("filter.distort.shear", &json!({"points": points})) else { panic!("Shear") };
+    assert_eq!(kept.len(), 257);
+    assert_eq!(kept.last(), Some(&[1.0, 0.5]));
+}
+
 #[test]
 fn params_map_to_algorithm_units() {
     assert_eq!(params_for("filter.pixelate.crystallize", &json!({"cellSize": 1})), Some(FilterParams::Crystallize { cell_size: 3.0, seed: 0 }));

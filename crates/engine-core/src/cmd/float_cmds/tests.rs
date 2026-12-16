@@ -548,6 +548,23 @@ fn a_disabled_command_leaves_the_piece_floating() {
     assert_eq!(st.history.past_len(), steps + 1);
 }
 
+/// A Blur Gallery call with too many pins, or a Perspective Warp with too many planes, is refused
+/// by its list's length before the piece drops: no Move step for the user to undo.
+#[test]
+fn a_list_past_its_limit_leaves_the_piece_floating() {
+    let (mut s, id) = session();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let pins = vec![json!({"x": 0.5, "y": 0.5, "blur": 2}); crate::filters_ext::MAX_GALLERY_PINS + 1];
+    let refused = s.execute("filter.blurGallery.fieldBlur", json!({"pins": pins}));
+    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("too many")), "{refused:?}");
+    assert_still_floating(&s, id, steps, "Field Blur");
+    let planes = vec![0; crate::distort_cmds::MAX_PLANES + 1];
+    let refused = s.execute(crate::distort_cmds::PERSPECTIVE, json!({"planes": planes}));
+    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("too many planes")), "{refused:?}");
+    assert_still_floating(&s, id, steps, "Perspective Warp");
+}
+
 #[test]
 fn a_command_refused_for_the_colour_mode_leaves_the_piece_floating() {
     let mut s = crate::session();
