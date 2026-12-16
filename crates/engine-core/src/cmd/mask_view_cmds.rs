@@ -146,7 +146,7 @@ fn set_view(s: &mut Session, p: &Value) -> Result<Value> {
         // to the normal composite first, a second `\` shows the overlay (#19800). `toggleOverlay`,
         // the ⇧⌥-click on a mask thumbnail, keeps switching the black and white view to the overlay.
         "backslash" => shown.is_none().then_some(MaskViewMode::Overlay),
-        other => return Err(bad(format!("unknown mode `{other}` (off|gray|overlay|toggleGray|toggleOverlay)"))),
+        other => return Err(bad(format!("unknown mode `{other}` (off|gray|overlay|toggleGray|toggleOverlay|backslash)"))),
     };
     if want.is_some() && !has_mask {
         return Err(bad(format!("layer \"{name}\" has no {}", if filter { "filter mask" } else { "layer mask" })));
@@ -212,7 +212,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Toggle Layer Mask Overlay",
             menu: &[],
             shortcut: Some("\\"),
-            params: r##"{"layer":id?} (shows or hides the active layer's mask as a rubylith over the composite, the `\` key; red at 50% unless Layer Mask Display Options, channel.options {"channel":"mask"}, set it; view state, not an undo step; painting while shown paints the mask)"##,
+            params: r##"{"layer":id?,"mode":json? (legacy argument, ignored)} (shows or hides the named or active layer's mask as a rubylith over the composite, the `\` key; red at 50% unless Layer Mask Display Options, channel.options {"channel":"mask"}, set it; view state, not an undo step; painting while shown paints the mask)"##,
             enabled: active_has_mask,
             run: toggle_overlay,
             journal: false,

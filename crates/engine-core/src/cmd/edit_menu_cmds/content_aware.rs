@@ -1,12 +1,45 @@
 use super::{
-    Document, EngineError, Layer, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, from_rgba_into, int, json, pixel_layer,
-    pixel_layer_id, str_or, to_rgba, writable_surface,
+    Document, EngineError, Layer, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, any_pixel_layer_id, bad, bool_or, from_rgba_into, int, json,
+    pixel_layer, pixel_layer_id, str_or, to_rgba, writable_surface,
 };
 
 // ------------------------------------------------------------------ Content-Aware Fill
 
+/// Why Content-Aware Fill is refused on a locked layer: a layer locked on its own (Lock All or lock
+/// pixels) takes no output at all, Current Layer, New Layer and Duplicate Layer alike (#20831), and
+/// a locked group's layer takes no Current Layer or Duplicate Layer fill either.
+pub const CAF_LOCKED_OUTPUT: &str = "the layer is locked, so Content-Aware Fill cannot fill it";
+/// The refusal of Output To New Layer when the layer's group is locked: the new layer would land inside it.
+pub const CAF_LOCKED_GROUP: &str = "the layer's group is locked, so Content-Aware Fill cannot add a layer to it";
+
+/// Delete and Fill Selection: a selection on an unlocked pixel layer, which it fills in place.
 pub(super) fn can_caf(s: &Session) -> std::result::Result<(), String> {
     pixel_layer(s)?;
+    has_fill_area(s)
+}
+
+/// Content-Aware Fill (#20560): a selection on a pixel layer that is not locked on its own, which
+/// takes no output at all (#20831). A group's lock leaves the row live: the run refuses its
+/// outputs, keeping the new layer out of the group.
+pub(super) fn can_caf_workspace(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    // As in Photoshop (#14251): not available in Indexed Color, nor on a hidden layer or one in a hidden group.
+    if d.doc.mode == photocraft_doc::ColorMode::Indexed {
+        return Err("not available in Indexed Color".into());
+    }
+    let id = any_pixel_layer_id(s, d.active_layer.ok_or("no active layer")?)?;
+    if let Some(layer) = d.doc.layer(id)
+        && !d.doc.path_of(id).is_some_and(|path| d.doc.shown_at(&path))
+    {
+        return Err(format!("the layer \"{}\" is hidden", layer.name));
+    }
+    if d.doc.layer(id).is_some_and(|l| l.locks.all || l.locks.pixels) {
+        return Err(CAF_LOCKED_OUTPUT.into());
+    }
+    has_fill_area(s)
+}
+
+fn has_fill_area(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if d.doc.selection.as_ref().is_none_or(|m| m.content_bounds().is_empty()) {
         return Err("make a selection around what to remove".into());
@@ -70,8 +103,9 @@ pub struct CafPlan {
     /// The fill area (selection coverage, after the workspace's lasso edits) over `rect`.
     pub cover: Vec<f32>,
     pub hole: Vec<bool>,
-    /// What may be copied from: the sampling option's area before the brush strokes, and after.
+    /// The sampling option's area before the brush strokes.
     pub base: Vec<bool>,
+    /// What may be copied from, after brush strokes and excluding fully transparent pixels.
     pub source: Vec<bool>,
     pub opts: photocraft_algo::content_aware::FillOptions,
     pub output: String,
@@ -219,6 +253,7 @@ fn caf_params<'a>(doc: &'a Document, id: LayerId, p: &Value, cmd: &str) -> Resul
         rotations: rotation_level(str_or(p, "rotationAdaptation", "none")),
         scale: bool_or(p, "scale", false),
         mirror: bool_or(p, "mirror", false),
+        alpha_channel: None,
         seed: p.get("seed").and_then(Value::as_u64).unwrap_or(1),
     };
     let output = str_or(p, "output", "current").to_string();
@@ -240,7 +275,7 @@ pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str
     use rayon::prelude::*;
 
     use crate::content_sampling::{read_window, read_window_mask};
-    let CafParams { sel, sb, edits, strokes, sampling, custom_mask, custom_rect, opts, output, surf } = caf_params(doc, id, p, cmd)?;
+    let CafParams { sel, sb, edits, strokes, sampling, custom_mask, custom_rect, mut opts, output, surf } = caf_params(doc, id, p, cmd)?;
     let canvas = doc.bounds();
     let cancel = || ctl.cancelled();
     let stop = || if ctl.cancelled() { Err(EngineError::Cancelled) } else { Ok(()) };
@@ -375,7 +410,17 @@ pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str
     base.par_iter_mut().zip(&hole).for_each(|(b, h)| *b &= !*h);
     let mut source = base.clone();
     paint_strokes(&mut source, rect, &strokes);
-    source.par_iter_mut().zip(&hole).for_each(|(s, h)| *s &= !*h);
+    opts.alpha_channel = fmt.alpha.then(|| n - 1);
+    // Use the alpha of the image actually sampled, including the visible composite when
+    // requested. Apply this after brush strokes so an Add stroke cannot make transparency a donor.
+    if let Some(alpha) = opts.alpha_channel {
+        source.par_iter_mut().zip(&hole).zip(img.par_chunks_exact(n)).for_each(|((s, h), px)| {
+            *s = *s && !*h && px[alpha] > 0.0 && px[alpha].is_finite();
+        });
+    } else {
+        source.par_iter_mut().zip(&hole).for_each(|(s, h)| *s &= !*h);
+    }
+    stop()?;
     Ok(CafPlan { layer: id, rect, window, fmt, img, layer_px, cover, hole, base, source, opts, output })
 }
 
@@ -383,15 +428,37 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
     use photocraft_algo::content_aware::fill_owned;
     // The workspace names the layer it opened on: after an Apply to a new layer that one is
     // active, but the fill still samples the original.
+    // Content-Aware Fill samples the layer and checks its locks against the chosen output below
+    // (#20560, #20831); Delete and Fill Selection always fills in place.
+    let source = if cmd == "edit.contentAwareFill" { any_pixel_layer_id } else { pixel_layer_id };
     let id = match crate::commands::explicit_layer(s, p)? {
-        Some(layer) => pixel_layer_id(s, layer),
-        None => pixel_layer(s),
+        Some(layer) => source(s, layer),
+        None => match s.active() {
+            None => Err("no document open".into()),
+            Some(d) => d.active_layer.ok_or_else(|| "no active layer".to_string()).and_then(|layer| source(s, layer)),
+        },
     }
     .map_err(EngineError::Other)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     // Check the params before the job starts.
-    caf_params(&doc, id, p, cmd)?;
+    let CafParams { output, .. } = caf_params(&doc, id, p, cmd)?;
+    let locks = doc.effective_locks(id);
+    // A layer locked on its own refuses every output, Output To New Layer too (#20831): only a
+    // group's lock leaves the new layer to the group check below.
+    let own = doc.layer(id).is_some_and(|l| l.locks.all || l.locks.pixels);
+    if own || (output != "new" && (locks.all || locks.pixels)) {
+        return Err(EngineError::Other(CAF_LOCKED_OUTPUT.into()));
+    }
+    // The new layer goes in the source's group, which a lock there keeps closed, as other insertions do.
+    let parent = doc.path_of(id).map(|mut path| {
+        path.pop();
+        path
+    });
+    let group = doc.locks_at(&parent.unwrap_or_default());
+    if output == "new" && (group.all || group.pixels) {
+        return Err(EngineError::Other(CAF_LOCKED_GROUP.into()));
+    }
     let p = p.clone();
     // A background job when started with `Session::start` (#210): working out the fill area and
     // the sampling area, reading the pixels and the PatchMatch fill run on a worker against the
@@ -427,7 +494,7 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
                 None
             };
             // Patches come only from the sampling area outside the fill area. With none (a
-            // Rectangular `margin` of 0, a Custom area inside the selection or off the canvas)
+            // Rectangular `margin` of 0, a Custom area inside the selection or only transparency)
             // the fill would be black (#6532), so refuse instead. The workspace's preview builds
             // the same plan and may show an empty area while the Sampling Brush adds to it.
             if !source.iter().any(|s| *s) {
@@ -438,7 +505,7 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
                 if str_or(&p, "sampling", "auto") == "auto" && whole_canvas() {
                     return Ok(None);
                 }
-                return Err(bad(cmd, "nothing to sample from: the sampling area has no pixels outside the fill area"));
+                return Err(bad(cmd, "nothing to sample from: the sampling area has no usable pixels outside the fill area"));
             }
             let (w, h) = (rect.width() as usize, rect.height() as usize);
             let n = fmt.channels();

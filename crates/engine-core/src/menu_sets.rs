@@ -15,26 +15,27 @@
 //! The reference application keeps each set as a `.mnu` file in a menu-sets folder of its settings
 //! directory ([`SETS_DIR`], [`folder`]), the set name being the file name without the extension.
 //! [`to_mnu`] and [`from_mnu`] write and read that layout - UTF-8 XML, one `<command>` element per
-//! changed item, the measured numeric ids ([`REF_ITEMS`]) and colour numbers (0 to 7) - and keep
-//! every entry they could not name ([`Mnu::kept`]), a row coloured 8 to 11 among them
-//! ([`UNNAMED_COLORS`]). A malformed file is an error: bad XML, a colour number outside 0 to 11, or
-//! a file over [`MAX_MNU_BYTES`]. The preferences stay the store of what the menus in use are; the
-//! files are where the named sets live (#14450).
+//! changed item, the measured numeric ids ([`REF_ITEMS`]) and colour numbers (0 to 11) - and keep
+//! every entry they could not name ([`Mnu::kept`]). A malformed file is an error: bad XML, a colour
+//! number outside the measured list, or a file over [`MAX_MNU_BYTES`]. The preferences stay the
+//! store of what the menus in use are; the files are where the named sets live (#14450).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use crate::prefs::{MenuCustomization, Preferences};
+use crate::prefs::{MENU_COLORS, MenuCustomization, Preferences};
 
 /// The built-in set's name: the menus as PhotoCraft ships them. The shortcut sets' built-in set
 /// has the same name, and both dropdowns start there.
 pub const DEFAULTS_NAME: &str = crate::shortcut_sets::DEFAULTS_NAME;
 /// Saved sets are small; the cap keeps a hostile settings file or call bounded.
 pub const MAX_SETS: usize = crate::shortcut_sets::MAX_SETS;
-/// The colours Edit › Menus gives an item; `none` is no colour. The reference application's
-/// twelve-entry list is #14336, not #14450.
-pub const COLORS: [&str; 8] = ["none", "red", "orange", "yellow", "green", "blue", "violet", "gray"];
+/// Edit › Menus' twelve colours ([`crate::prefs::MENU_COLORS`], #14336) in the `.mnu` file's own
+/// number order, as measured; `none` is no colour. The file numbers them apart from the menu's
+/// order: the eight colours of the older list keep 0 to 7, and the four #14336 added (Seafoam,
+/// Indigo, Magenta, Fuchsia) take 8 to 11 (#15978).
+pub const COLORS: [&str; 12] = ["none", "red", "orange", "yellow", "green", "blue", "violet", "gray", "seafoam", "indigo", "magenta", "fuchsia"];
 
 /// A saved menu set: the same thing the preferences keep as the customization in use, so a set
 /// and the live menus share one shape instead of two that have to be kept in step.
@@ -59,8 +60,8 @@ pub fn of(p: &Preferences) -> MenuSet {
 /// Check a set as a call sent it: only the colours `edit.menus` accepts, and only items that can
 /// be hidden (#14335).
 fn validate(set: &MenuSet) -> Result<(), String> {
-    if let Some(c) = set.colors.values().find(|c| !COLORS.contains(&c.as_str())) {
-        return Err(format!("unknown colour `{c}` ({})", COLORS.join("|")));
+    if let Some(c) = set.colors.values().find(|c| !MENU_COLORS.contains(&c.as_str())) {
+        return Err(format!("unknown colour `{c}` ({})", MENU_COLORS.join("|")));
     }
     if let Some(id) = set.hidden.iter().find(|id| !MenuCustomization::hideable(id)) {
         return Err(format!("`{id}` can't be hidden"));
@@ -284,46 +285,15 @@ pub fn ref_command(number: u32) -> Option<&'static str> {
     REF_ITEMS.iter().find(|item| item.number == number).map(|item| item.command)
 }
 
-/// The file's colour number of a colour name: [`COLORS`] in order, so `none` is 0 and `gray` is 7.
+/// The file's colour number of a colour name: [`COLORS`] in order, so `none` is 0, `gray` 7 and
+/// `fuchsia` 11.
 pub fn color_number(color: &str) -> Option<u32> {
     COLORS.iter().position(|c| *c == color).and_then(|at| u32::try_from(at).ok())
 }
 
-/// The colour name of a file's colour number. `None` for a number outside the measured list: 8 to 11
-/// belong to the twelve-entry colour list of #14336 and have no name yet: a row using one is kept as
-/// it was read ([`UNNAMED_COLORS`]).
+/// The colour name of a file's colour number. `None` for a number outside the measured 0 to 11.
 pub fn color_name(number: u32) -> Option<&'static str> {
     usize::try_from(number).ok().and_then(|at| COLORS.get(at)).copied()
-}
-
-/// The colour numbers the reference application writes that PhotoCraft has no name for yet:
-/// Seafoam 8, Indigo 9, Magenta 10 and Fuchsia 11 (measured, #14450). They come with the
-/// twelve-entry colour list of #14336; until then a row using one is kept as it was read
-/// ([`Mnu::kept`]) instead of making the whole file fail (#15978).
-pub const UNNAMED_COLORS: std::ops::RangeInclusive<u32> = 8..=11;
-
-/// The command of a static row of ours whose colour is one of [`UNNAMED_COLORS`]. Such a row stays
-/// in [`Mnu::kept`] so its colour is written back unchanged, while its `hidden` still hides the item;
-/// [`to_mnu`] then writes that row in place of one of its own, with `hidden` as the set has it.
-fn unnamed_color_row(element: &craft_xml::El) -> Option<&'static str> {
-    if element.local() != "command" || element.attr("kind") != Some("static") {
-        return None;
-    }
-    element.attr("color")?.parse::<u32>().ok().filter(|c| UNNAMED_COLORS.contains(c))?;
-    element.attr("id")?.parse::<u32>().ok().and_then(ref_command)
-}
-
-/// The reader options of a set file, shared by [`from_mnu`] and the re-read of a kept row.
-fn mnu_options() -> craft_xml::Options<'static> {
-    craft_xml::Options { doctype: craft_xml::Doctype::Reject, comments: true, pis: true, cdata: true, ..craft_xml::Options::default() }
-        .with_limits(craft_xml::Limits { max_input: MAX_MNU_BYTES, max_depth: 8, ..craft_xml::Limits::DEFAULT })
-}
-
-/// A kept entry that is an [`unnamed_color_row`]: its element and its command.
-fn kept_unnamed_color_row(entry: &str) -> Option<(craft_xml::El, &'static str)> {
-    let element = mnu_options().parse(entry.as_bytes()).ok()?;
-    let command = unnamed_color_row(&element)?;
-    Some((element, command))
 }
 
 /// What a `.mnu` file holds: the set the rows we know describe, and the entries we cannot name — a
@@ -357,9 +327,8 @@ fn node_xml(node: &craft_xml::Node) -> Option<String> {
 
 /// Read the `.mnu` text of a set: the measured layout of #14450, and nothing else. Bad XML, a root
 /// that is not a menu set's, a version other than the measured one, a `hidden` that is not 0 or 1 and
-/// a colour number outside 0 to 11 are all errors, never a crash; so is text longer than
-/// [`MAX_MNU_BYTES`]. A row of ours coloured 8 to 11 ([`UNNAMED_COLORS`]) hides its item as it says
-/// and is kept as it was read.
+/// a colour number outside [`color_name`]'s list are all errors, never a crash; so is text longer
+/// than [`MAX_MNU_BYTES`].
 pub fn from_mnu(text: &str) -> Result<Mnu, String> {
     // The reference application's own writer puts a byte-order mark before the declaration.
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -373,7 +342,9 @@ pub fn from_mnu(text: &str) -> Result<Mnu, String> {
     // declarations that give a prefix its meaning, comments, processing instructions and CDATA
     // sections. What it cannot keep - a reference name it does not know, and the declarations of a
     // foreign root we do not write - is named in the tests, not claimed.
-    let root = mnu_options().parse(body.as_bytes()).map_err(|e| format!("menu set file: {e}"))?;
+    let options = craft_xml::Options { doctype: craft_xml::Doctype::Reject, comments: true, pis: true, cdata: true, ..craft_xml::Options::default() }
+        .with_limits(craft_xml::Limits { max_input: MAX_MNU_BYTES, max_depth: 8, ..craft_xml::Limits::DEFAULT });
+    let root = options.parse(body.as_bytes()).map_err(|e| format!("menu set file: {e}"))?;
     if !root.local().ends_with(ROOT_SUFFIX) {
         return Err(format!("not a menu set file: its root element is <{}>", root.local()));
     }
@@ -406,26 +377,12 @@ pub fn from_mnu(text: &str) -> Result<Mnu, String> {
             "1" => true,
             other => return Err(format!("menu set file: hidden=\"{other}\" is not 0 or 1")),
         };
-        // A colour we have no name for yet (8 to 11): the row is kept as it was, so its colour is
-        // written back unchanged, and its `hidden` still hides our item (#15978).
-        if let Some(command) = unnamed_color_row(element) {
-            if hidden {
-                out.set.hidden.push(command.to_owned());
-            }
-            out.kept.push(element.to_xml());
-            continue;
-        }
         let color = match element.attr("color").unwrap_or("0") {
             "0" => None,
-            other => {
-                let number = other.parse::<u32>().map_err(|_| format!("menu set file: colour \"{other}\" is not a number"))?;
-                // Here 8 to 11 can only be on a row whose number is not ours, which is kept below.
-                if UNNAMED_COLORS.contains(&number) {
-                    None
-                } else {
-                    Some(color_name(number).ok_or_else(|| format!("menu set file: unknown colour number \"{other}\""))?)
-                }
-            }
+            other => Some(
+                color_name(other.parse::<u32>().map_err(|_| format!("menu set file: colour \"{other}\" is not a number"))?)
+                    .ok_or_else(|| format!("menu set file: unknown colour number \"{other}\""))?,
+            ),
         };
         match number.and_then(ref_command) {
             None => out.kept.push(element.to_xml()),
@@ -453,29 +410,10 @@ pub fn to_mnu(name: &str, set: &MenuSet, kept: &[String]) -> String {
     let key = craft_xml::esc_attr(&format!("{FILE_KEY}/{name}={name}"));
     let mut out = String::from(craft_xml::DECL);
     out.push_str(&format!("<{root} version=\"{FILE_VERSION}\" filename=\"{key}\" modified=\"0\">\n"));
-    // `none` is 0, and 0 is "no colour", so a `none` entry writes no colour of its own.
-    let color_of = |command: &str| set.colors.get(command).and_then(|c| color_number(c)).unwrap_or(0);
-    // The kept row that stands for each of our items whose colour we cannot name yet (#15978): the
-    // first such row of the item, by its index in `kept`. It is written where it stood among the
-    // kept entries, with its colour unchanged and `hidden` as the set has it, in place of a row of
-    // ours, so the item has one row. A colour the set gives the item that we can name replaces it.
-    // Until #14336 names 8 to 11, the set cannot say "no colour" over such a row: clearing the item's
-    // colour leaves the row's own colour, as for any other kept entry. Like every kept entry, the row
-    // lives in its file only, so a set written to a new file (Save As) goes without it.
-    let mut standing: Vec<(usize, craft_xml::El, &str)> = Vec::new();
-    for (at, entry) in kept.iter().enumerate() {
-        if let Some((element, command)) = kept_unnamed_color_row(entry)
-            && !standing.iter().any(|(_, _, seen)| *seen == command)
-        {
-            standing.push((at, element, command));
-        }
-    }
     for item in REF_ITEMS {
         let hidden = set.hidden.iter().any(|id| id == item.command);
-        let color = color_of(item.command);
-        if color == 0 && standing.iter().any(|(_, _, command)| *command == item.command) {
-            continue;
-        }
+        // `none` is 0, and 0 is "no colour", so a `none` entry writes no colour of its own.
+        let color = set.colors.get(item.command).and_then(|c| color_number(c)).unwrap_or(0);
         if !hidden && color == 0 {
             continue;
         }
@@ -487,23 +425,9 @@ pub fn to_mnu(name: &str, set: &MenuSet, kept: &[String]) -> String {
             u8::from(hidden),
         ));
     }
-    for (at, entry) in kept.iter().enumerate() {
-        let mut row = entry.clone();
-        if let Some((_, element, command)) = standing.iter().find(|(row, _, _)| *row == at) {
-            if color_of(command) != 0 {
-                // The set's own row, with a colour we name, was written above instead.
-                continue;
-            }
-            let hidden = set.hidden.iter().any(|id| id == command);
-            // Only `hidden` changes; the row is then written through the XML writer again.
-            if (element.attr("hidden") == Some("1")) != hidden {
-                let mut element = element.clone();
-                element.set_attr("hidden", u8::from(hidden));
-                row = element.to_xml();
-            }
-        }
+    for entry in kept {
         out.push_str("  ");
-        out.push_str(&row);
+        out.push_str(entry);
         out.push('\n');
     }
     out.push_str(&format!("</{root}>\n"));
@@ -555,16 +479,27 @@ pub fn path_of(dir: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 /// The text of the file `path`, refused before it is read when it is bigger than [`MAX_MNU_BYTES`].
+/// The read itself stops one byte past the cap, so a file that grows after the size check is still
+/// refused instead of read to its end.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_text(path: &Path) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    use std::io::Read as _;
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let too_big = || format!("{}: larger than {} KiB", path.display(), MAX_MNU_BYTES / 1024);
+    let file = std::fs::File::open(path).map_err(failed)?;
+    let meta = file.metadata().map_err(failed)?;
     if !meta.is_file() {
         return Err(format!("{}: not a file", path.display()));
     }
     if meta.len() > MAX_MNU_BYTES as u64 {
-        return Err(format!("{}: larger than {} KiB", path.display(), MAX_MNU_BYTES / 1024));
+        return Err(too_big());
     }
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    let mut bytes = Vec::new();
+    file.take(MAX_MNU_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(failed)?;
+    if bytes.len() > MAX_MNU_BYTES {
+        return Err(too_big());
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{}: stream did not contain valid UTF-8", path.display()))
 }
 
 /// One set file the menu-sets folder holds: the set its name gives, the file it was read at, and the

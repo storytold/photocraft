@@ -40,12 +40,14 @@ pub use path_ops::{
 };
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path, free_transform_point_anchors,
-    free_transform_point_bounds, saved_path_components_selected, targeted_vector_mask, work_path_shown,
+    free_transform_point_bounds, path_selection_moving_layer, saved_path_components_selected, targeted_vector_mask, task_bar_free_transform_path,
+    work_path_shown,
 };
+pub(crate) use paths_panel::has_layer_row;
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 #[cfg(test)]
 use pen::pen_path_op;
-pub(crate) use pen::{PATH_OPS, path_op_field, pen_path};
+pub(crate) use pen::{PATH_OPS, pen_path, pen_path_mode_op, set_path_op};
 pub use pen::{cancel_stale, pen_commit};
 pub use shapes::is_shape_tool;
 pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};
@@ -73,10 +75,10 @@ fn copy_arrow_to_tool_defaults(app: &mut PhotocraftApp, id: photocraft_doc::Laye
                     Some((
                         *start,
                         *end,
-                        bounded(*width, 1.0, 4096.0),
-                        bounded(*length, 1.0, 4096.0),
+                        bounded(*width, 0.1, 10_000.0),
+                        bounded(*length, 0.1, 50_000.0),
                         bounded(*concavity, -50.0, 50.0),
-                        bounded(*weight, 1.0, 10000.0),
+                        bounded(*weight, 0.0, 1000.0),
                     ))
                 }
             }
@@ -181,6 +183,12 @@ impl PenPath {
 mod tests;
 
 #[cfg(test)]
+mod paths_saved_layer_stroke_dialog_tests;
+
+#[cfg(test)]
+mod paths_symmetry_menu_tests;
+
+#[cfg(test)]
 mod path_drag_preview_tests;
 
 #[cfg(test)]
@@ -193,12 +201,21 @@ mod path_selection_tests;
 mod path_selection_readout_tests;
 
 #[cfg(test)]
+mod path_selection_drag_snap_tests;
+
+#[cfg(test)]
+mod path_selection_smart_guides_tests;
+
+#[cfg(test)]
 mod pen_draw_tests;
 #[cfg(test)]
 mod pen_path_align_arrange_tests;
 
 #[cfg(test)]
 mod pen_path_ops_tests;
+
+#[cfg(test)]
+mod pen_default_path_op_tests;
 
 #[cfg(test)]
 mod pen_indexed_shape_tests;
@@ -211,6 +228,9 @@ mod pen_rubber_band_tests;
 
 #[cfg(test)]
 mod paint_tests;
+
+#[cfg(test)]
+mod polygon_press_path_ops_tests;
 
 #[cfg(test)]
 mod triangle_box_geometry_tests;
@@ -242,6 +262,12 @@ mod test_input;
 mod line_shift_snap_tests;
 
 #[cfg(test)]
+mod shape_draw_snap_tests;
+
+#[cfg(test)]
+mod shape_draw_canvas_snap_tests;
+
+#[cfg(test)]
 mod ellipse_shift_circle_tests;
 
 #[cfg(test)]
@@ -253,7 +279,13 @@ mod rectangle_align_edges_tests;
 mod triangle_align_edges_tests;
 
 #[cfg(test)]
+mod polygon_box_drag_tests;
+
+#[cfg(test)]
 mod triangle_shift_equilateral_tests;
+
+#[cfg(test)]
+mod triangle_press_path_ops_tests;
 
 #[cfg(test)]
 mod rectangle_gear_tests;
@@ -263,6 +295,12 @@ mod rectangle_click_in_shape_tests;
 
 #[cfg(test)]
 mod custom_shape_live_box_tests;
+
+#[cfg(test)]
+mod ellipse_click_in_shape_tests;
+
+#[cfg(test)]
+mod freeform_indexed_shape_tests;
 
 #[cfg(test)]
 use pen_resume::pen_finish_on_redo;
@@ -280,11 +318,16 @@ pub(crate) struct PenOwner {
     vector_mask: bool,
     foreground: [f32; 4],
     background: [f32; 4],
+    inks: [Option<[f32; 4]>; 2],
 }
 
 impl PartialEq for PenOwner {
     fn eq(&self, other: &Self) -> bool {
-        self.document == other.document && self.revision == other.revision && self.source.ptr_eq(&other.source) && self.target == other.target
+        self.document == other.document
+            && self.revision == other.revision
+            && self.source.ptr_eq(&other.source)
+            && self.target == other.target
+            && self.inks == other.inks
     }
 }
 
@@ -338,6 +381,7 @@ pub(crate) fn capture_pen_owner(app: &PhotocraftApp) -> Option<PenOwner> {
         vector_mask: app.ui.vector_mask_target,
         foreground: app.session.tools.foreground,
         background: app.session.tools.background,
+        inks: std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role)),
     })
 }
 

@@ -61,7 +61,10 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             crate::window_keys::take_escape(ui.ctx());
         }
     }
-    if let Some(range) = out.out_of_range {
+    if let Some(entry) = out.invalid_entry {
+        // The other decimal mark (#19767): the field kept the number in front of it.
+        crate::tools::option_cells::invalid_entry_alert(app, ui, &entry);
+    } else if let Some(range) = out.out_of_range {
         let alert = Alert::range(tl!("PhotoCraft").to_owned(), &range, &Env::of(ui));
         // An `Err` is the alert that was not opened because one is already up.
         let _ = app.framework.dialogs.open_unless_open(HostedAlert::new(alert));
@@ -117,9 +120,9 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<(bool, bool, bool, bool, bo
     ))
 }
 
-/// The ✓ and ⊘ cells show while a crop is pending or the frame was edited.
+/// The ✓ and ⊘ cells show for an edited frame or when accepting the default would trim off-canvas pixels.
 pub(crate) fn commits_shown(app: &PhotocraftApp) -> bool {
-    app.ui.tool == Tool::Crop && (super::pending(app) || app.canvas_tools.crop.tool.modified())
+    app.ui.tool == Tool::Crop && (super::pending(app) || app.canvas_tools.crop.tool.modified() || super::default_trim_frame(app).is_some())
 }
 
 /// ✓ crops, ⊘ discards.

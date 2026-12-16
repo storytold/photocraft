@@ -527,18 +527,27 @@ fn sponge_single_dab_uses_the_requested_spacing() {
 
 #[test]
 fn sponge_float_rgb_and_lab_keep_the_existing_transfer() {
+    // Only Desaturate with Vibrance on at Flow 50 % was measured in 32-bit RGB and Lab (#13036);
+    // every other combination keeps the legacy transfer.
     for (depth, mode) in [(32, "rgb"), (8, "lab")] {
-        let mut s = session(64, 64, depth, mode);
-        paint_layer(&mut s, |_, _| [200.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0]);
-        let [r, g, b, a] = rgba(&s, 32, 32);
-        let [r, g, b] = sponge([r, g, b], 1.0 - 0.75f32.powf(0.25), false, true);
-        let doc = &s.active().unwrap().doc;
-        let fmt = doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().format();
-        let mut expected = Surface::new(fmt);
-        expected.write_region(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [r, g, b, a]));
-        s.execute("paint.sponge", json!({"points": [[32, 32]], "size": 40, "hardness": 100, "spacing": 25, "flow": 50})).unwrap();
-        for (actual, expected) in rgba(&s, 32, 32).into_iter().zip(expected.rgba(0, 0)) {
-            assert!((actual - expected).abs() <= 1e-6, "{mode} {depth}-bit: {actual} vs {expected}");
+        for (flow, sponge_mode, vibrance) in [(50, "saturate", true), (100, "desaturate", true), (50, "desaturate", false), (10, "saturate", false)] {
+            let mut s = session(64, 64, depth, mode);
+            paint_layer(&mut s, |_, _| [200.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0]);
+            let [r, g, b, a] = rgba(&s, 32, 32);
+            let amount = 1.0 - (1.0 - flow as f32 / 100.0 * 0.5).powf(0.25);
+            let [r, g, b] = sponge([r, g, b], amount, sponge_mode == "saturate", vibrance);
+            let doc = &s.active().unwrap().doc;
+            let fmt = doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().format();
+            let mut expected = Surface::new(fmt);
+            expected.write_region(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [r, g, b, a]));
+            s.execute(
+                "paint.sponge",
+                json!({"points": [[32, 32]], "size": 40, "hardness": 100, "spacing": 25, "flow": flow, "mode": sponge_mode, "vibrance": vibrance}),
+            )
+            .unwrap();
+            for (actual, expected) in rgba(&s, 32, 32).into_iter().zip(expected.rgba(0, 0)) {
+                assert!((actual - expected).abs() <= 1e-6, "{mode} {depth}-bit {sponge_mode} Flow {flow} Vibrance {vibrance}: {actual} vs {expected}");
+            }
         }
     }
 }
@@ -661,6 +670,7 @@ fn protect_detail_sharpens_with_every_stamp_of_a_count_but_not_with_airbrush_rep
                 direction: 0.0,
                 initial_direction: 0.0,
                 step: 0,
+                timed: false,
             };
             photocraft_paint::dynamics::DabBuilder::new(&b).build(&step, &mut dabs);
             dabs.len() == 4 && dabs[1..].iter().any(|d| d.radius > dabs[0].radius + 3.0)
@@ -713,6 +723,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         wet: 1.0,
         mix: 1.0,
         pressure: 1.0,
+        timed: false,
     };
     let mut shares = super::dab::ProtectDetailShares::default();
     let (mut applied, mut largest) = (std::collections::HashMap::new(), std::collections::HashMap::new());
@@ -871,6 +882,57 @@ fn every_retouch_stroke_refuses_a_box_it_cannot_render() {
     assert!(err.contains("stroke too large"), "paint.remove: {err}");
 }
 
+/// #8666: the sequential-dab strokes (Dodge, Burn, Sponge, Blur, Sharpen, Smudge), the Mixer Brush,
+/// Color Replacement and the Background Eraser all copy the target densely over the stroke's
+/// bounds, and a drag far off the canvas made that copy large enough to abort the process. Each
+/// refuses the oversized stroke without touching the pixels or the history, and an ordinary
+/// stroke still runs, at every depth.
+#[test]
+fn every_dab_stroke_refuses_a_box_it_cannot_copy() {
+    let huge = json!([[0, 0], [900_000, 900_000]]);
+    let ok = json!([[2, 2], [30, 16]]);
+    let cases: [(&str, Value); 10] = [
+        ("paint.dodge", json!({"size": 8})),
+        ("paint.burn", json!({"size": 8})),
+        ("paint.sponge", json!({"size": 8})),
+        ("paint.blur", json!({"size": 8})),
+        ("paint.sharpen", json!({"size": 8})),
+        ("paint.smudge", json!({"size": 8})),
+        ("paint.mixerBrush", json!({"size": 8})),
+        ("paint.mixerBrush", json!({"size": 8, "sampleAllLayers": true})),
+        ("paint.colorReplacement", json!({"size": 8})),
+        ("paint.backgroundEraser", json!({"size": 8})),
+    ];
+    for depth in DEPTHS {
+        for (cmd, base) in &cases {
+            // Color Replacement and the Background Eraser refuse a 32 bit per channel image outright (see `color_replacement_modes_tests`).
+            if depth == 32 && matches!(*cmd, "paint.colorReplacement" | "paint.backgroundEraser") {
+                continue;
+            }
+            let mut s = session(40, 20, depth, "rgb");
+            s.execute("paint.stroke", json!({"points": [[0, 10], [40, 10]], "size": 12, "hardness": 1.0, "color": "#ff0000"})).unwrap();
+            let before = rgba(&s, 20, 10);
+            let steps = s.active().unwrap().history.past_len();
+            let with = |points: &Value| {
+                let mut v = base.clone();
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("points".into(), points.clone());
+                }
+                v
+            };
+            let err = s.execute(cmd, with(&huge)).unwrap_err().to_string();
+            assert!(err.contains("stroke too large"), "{cmd} at {depth}: {err}");
+            assert_eq!(rgba(&s, 20, 10), before, "{cmd} at {depth}: a refused stroke leaves the pixels alone");
+            assert_eq!(s.active().unwrap().history.past_len(), steps, "{cmd} at {depth}: and records no history step");
+
+            let pixels = layer_pixels(&s);
+            s.execute(cmd, with(&ok)).unwrap_or_else(|e| panic!("{cmd} at {depth}: an ordinary stroke must work: {e}"));
+            assert_ne!(layer_pixels(&s), pixels, "{cmd} at {depth}: and changes pixels");
+            assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{cmd} at {depth}: and records one step");
+        }
+    }
+}
+
 /// The review on #6110: the estimate from the input points is not the bound. Brush dynamics place
 /// dabs beyond those points, so the budget is applied to the extent the renderer actually produced,
 /// before the dense buffer is allocated. An injected budget makes that observable without asking
@@ -896,6 +958,27 @@ fn the_budget_is_applied_to_the_rendered_extent_not_the_input_points() {
     let err = super::coverage_within("t", &stroke, rendered - 1).unwrap_err().to_string();
     assert!(err.contains("stroke too large"), "{err}");
     assert!(super::coverage_within("t", &stroke, rendered).is_ok(), "the rendered extent itself fits");
+}
+
+/// The review on #9644: a stroke whose input points fit can still render, with scattering and the
+/// neighbourhood halo, into more pixels than the dense working copy may hold. The rendered extent
+/// plus halo is what `reject_huge_extent` measures, before `apply_dab_stroke` reads anything.
+#[test]
+fn the_dab_copy_budget_counts_the_rendered_extent_and_the_halo() {
+    use photocraft_paint::{BrushSettings, Stroke, StrokePoint};
+    let mut brush = BrushSettings { size: 24.0, hardness: 1.0, ..Default::default() };
+    brush.scattering.enabled = true;
+    brush.scattering.scatter.jitter = 6.0;
+    let stroke = Stroke { brush, points: vec![StrokePoint::new(10.0, 10.0, 1.0), StrokePoint::new(40.0, 10.0, 1.0)] };
+
+    let bare = photocraft_paint::retouch::dab_stroke_area(&stroke, 0);
+    let haloed = photocraft_paint::retouch::dab_stroke_area(&stroke, 8);
+    assert!(haloed > bare, "the halo is part of what gets copied: {haloed} vs {bare}");
+
+    assert!(super::reject_huge_extent("t", &stroke, 8, haloed).is_ok(), "exactly the copied area fits");
+    let err = super::reject_huge_extent("t", &stroke, 8, haloed - 1).unwrap_err().to_string();
+    assert!(err.contains("stroke too large"), "{err}");
+    assert!(super::reject_huge_extent("t", &stroke, 0, haloed - 1).is_ok(), "without the halo the same budget still fits");
 }
 
 #[test]
@@ -1681,23 +1764,23 @@ fn content_aware_move_preview_shows_the_result_without_touching_the_session() {
     assert!(content_aware_move_preview(&s, &json!({"offset": [70, 0], "mode": "copy"})).is_err());
 }
 
-/// A 30×30 object in a 60×60 selection, with two 8×8 pieces at the corners of a 400×300 bounding
-/// box (over the 256×256 a preview solves at full resolution) on a 700×400 canvas, dragged by
-/// (250, 60). The selection's bounds decide the preview's scale and placement; its few selected
+/// A 30×30 object in a 60×60 selection, with two 8×8 pieces at the corners of a 320×240 bounding
+/// box (over the 256×256 a preview solves at full resolution) on a 520×340 canvas, dragged by
+/// (150, 60). The selection's bounds decide the preview's scale and placement; its few selected
 /// pixels are what the solves work on, which keeps them short.
 fn large_move(depth: u64) -> Session {
-    let mut s = session(700, 400, depth, "rgb");
+    let mut s = session(520, 340, depth, "rgb");
     paint_layer(&mut s, |x, y| if (195..225).contains(&x) && (145..175).contains(&y) { [0.05, 0.1, 0.9, 1.0] } else { texture(x, y) });
     s.execute("select.rect", json!({"x": 180, "y": 130, "width": 60, "height": 60})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 8, "height": 8, "mode": "add"})).unwrap();
-    s.execute("select.rect", json!({"x": 402, "y": 302, "width": 8, "height": 8, "mode": "add"})).unwrap();
+    s.execute("select.rect", json!({"x": 322, "y": 242, "width": 8, "height": 8, "mode": "add"})).unwrap();
     s
 }
 
 #[test]
 fn content_aware_move_previews_large_selections_coarse_then_exact() {
     use crate::jobs::JobCtx;
-    let p = json!({"offset": [250, 60]});
+    let p = json!({"offset": [150, 60]});
     // The small move test covers all depths; the preview sequence needs one.
     for depth in [8] {
         let mut s = large_move(depth);
@@ -1708,20 +1791,20 @@ fn content_aware_move_previews_large_selections_coarse_then_exact() {
         let px = |d: &Document, x, y| d.layers[0].surface().unwrap().rgba(x, y);
         // The object lands where the command puts it (its middle; the coarse pass softens the
         // edges) and its old place is filled.
-        for (x, y) in [(460, 220), (470, 230), (455, 215), (465, 225)] {
+        for (x, y) in [(360, 220), (370, 230), (355, 215), (365, 225)] {
             assert!(is_object(px(&coarse, x, y)), "depth {depth}: the object lands at {x},{y}: {:?}", px(&coarse, x, y));
         }
-        for (x, y) in [(435, 220), (485, 220), (460, 195), (460, 245)] {
+        for (x, y) in [(335, 220), (385, 220), (360, 195), (360, 245)] {
             assert!(!is_object(px(&coarse, x, y)), "depth {depth}: nothing of the object at {x},{y}");
         }
         assert!(!is_object(px(&coarse, 210, 160)), "depth {depth}: the old place is filled");
-        assert!(damage.contains(470, 230) && damage.contains(210, 160), "{damage:?}");
+        assert!(damage.contains(370, 230) && damage.contains(210, 160), "{damage:?}");
         // Outside the selection and where it lands, nothing changes.
-        for (x, y) in [(5, 5), (690, 20), (20, 390)] {
+        for (x, y) in [(5, 5), (510, 20), (20, 330)] {
             assert_eq!(px(&coarse, x, y), rgba(&s, x, y), "depth {depth}: {x},{y} untouched");
         }
         // The session is untouched.
-        assert!(is_object(rgba(&s, 210, 160)) && !is_object(rgba(&s, 460, 220)));
+        assert!(is_object(rgba(&s, 210, 160)) && !is_object(rgba(&s, 360, 220)));
         assert_eq!(s.active().unwrap().revision, before);
         // Cancelled, either pass stops.
         let ctx = JobCtx::new();
@@ -1759,7 +1842,7 @@ fn content_aware_move_coarse_preview_handles_transform_extend_and_limits() {
     let (extended, _) = job.run(&JobCtx::new()).unwrap();
     assert!(is_object(px(&extended, 96, 32)) && is_object(px(&extended, 26, 32)));
     // Off the canvas, or past the command's own limit, is still an error.
-    assert!(content_aware_move_preview(&s, &json!({"offset": [400, 0]})).is_err());
+    assert!(content_aware_move_preview(&s, &json!({"offset": [700, 0]})).is_err());
     let mut big = session(5000, 4000, 8, "rgb");
     big.execute("select.rect", json!({"x": 0, "y": 0, "width": 4500, "height": 3900})).unwrap();
     assert!(content_aware_move_preview(&big, &json!({"offset": [10, 10]})).is_err());
@@ -1800,7 +1883,7 @@ fn content_aware_extend_keeps_the_original() {
     assert_eq!(r["mode"], "extend");
     assert!(is_object(rgba(&s, 25, 31)), "the original stays");
     assert!(is_object(rgba(&s, 85, 21)), "the copy lands");
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("Content-Aware Extend"));
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Content-Aware Move Selection"));
 }
 
 #[test]
@@ -1891,10 +1974,12 @@ fn content_aware_move_samples_all_layers_onto_an_empty_layer() {
     paint_layer(&mut s, with_object(20, 26));
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
-    // Without Sample All Layers the empty layer has nothing to move.
-    s.execute("paint.contentAwareMove", json!({"offset": [70, 0]})).unwrap();
+    // Without Sample All Layers the empty layer is refused: nothing is written and no History step.
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("paint.contentAwareMove", json!({"offset": [70, 0]})).unwrap_err().to_string();
+    assert_eq!(err, super::content_aware_move::REFUSAL_EMPTY);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
     assert!(rgba(&s, 95, 31)[3] < 0.01);
-    s.execute("edit.undo", json!({})).unwrap();
     s.execute("paint.contentAwareMove", json!({"offset": [70, 0], "sampleAllLayers": true})).unwrap();
     assert!(is_object(rgba(&s, 95, 31)), "the object is painted onto the empty layer: {:?}", rgba(&s, 95, 31));
     let fill = rgba(&s, 25, 31);
@@ -1924,7 +2009,7 @@ fn content_aware_move_fails_gracefully() {
         json!({"offset": [10, 0], "color": -1}),
         json!({"offset": [10, 0], "color": 11}),
         json!({"offset": [10, 0], "color": [1]}),
-        json!({"offset": [50, 0]}),
+        json!({"offset": [60, 0]}),
         json!({"offset": [0, -30]}),
         json!({"offset": [10, 0], "target": "mask"}),
         json!({"offset": [10, 0], "target": {"channel": 7}}),
@@ -2091,9 +2176,12 @@ fn pattern_stamp_impressionist_is_seeded_and_replayable() {
     let mut off = params.clone();
     off["impressionist"] = json!(false);
     b.execute("paint.patternStamp", off).unwrap();
-    let smooth = rgba(&b, 36, 20);
-    let noisy = samples[1];
-    assert!((noisy[0] - smooth[0]).abs() > 1e-4 || (noisy[1] - smooth[1]).abs() > 1e-4, "impressionist should jitter the phase: {noisy:?} vs {smooth:?}");
+    // Along the stroke, not at one pixel: Bricks has wide flat areas a jittered phase can land in.
+    let differs = (14..59).any(|x| {
+        let (noisy, smooth) = (rgba(&a, x, 20), rgba(&b, x, 20));
+        (noisy[0] - smooth[0]).abs() > 1e-4 || (noisy[1] - smooth[1]).abs() > 1e-4
+    });
+    assert!(differs, "impressionist should jitter the phase along the stroke");
 }
 
 #[test]
@@ -2319,9 +2407,10 @@ fn offer_live(s: &mut Session, cmd: &str, points: &[[f64; 2]], hardness: u32, ex
 /// over semi-transparent pixels and where the stroke doubles back.
 #[test]
 fn live_dab_strokes_commit_their_pixels_and_they_are_the_commands() {
-    let points = [[10.0, 40.0], [100.0, 60.0], [180.0, 40.0], [60.0, 30.0], [150.0, 70.0], [151.0, 70.5], [-15.0, 85.0]];
+    // Keep three pen batches, the close pair, and an off-canvas end on a smaller canvas.
+    let points = [[8.0, 23.0], [44.0, 32.0], [62.0, 23.0], [26.0, 20.0], [60.0, 36.0], [61.0, 36.5], [-15.0, 51.0]];
     for depth in DEPTHS {
-        let mut s = session(200, 90, depth, "rgb");
+        let mut s = session(84, 56, depth, "rgb");
         s.execute("layer.new.layer", json!({})).unwrap();
         paint_layer(&mut s, |x, y| {
             let mut c = texture(x, y);
@@ -2361,7 +2450,7 @@ fn live_dab_batches_match_the_accumulating_renderer() {
     // 8 bits (integers, and the measured Smudge mode only 8-bit RGB gets in `dab.rs`) and 32 bits (floats): 16 bits
     // differs from 8 only in the raster's shared encode, which the live and the reference renderer both use (#15652).
     for depth in [8, 32] {
-        let mut s = session(200, 90, depth, "rgb");
+        let mut s = session(100, 45, depth, "rgb");
         s.execute("layer.new.layer", json!({})).unwrap();
         paint_layer(&mut s, |x, y| {
             let mut c = texture(x, y);
@@ -2370,6 +2459,9 @@ fn live_dab_batches_match_the_accumulating_renderer() {
         });
         let id = s.active().unwrap().active_layer.unwrap();
         let pre = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
+
+        // A fixed region containing all dabs plus their read neighbourhoods.
+        let orig = Region::read(&pre, Rect::new(-64, -64, 192, 128));
         for case in ["soft", "hard", "sampled", "dynamics", "smoothing", "smoothing_catch_up"] {
             *s.tools.brush = BrushSettings::default();
             match case {
@@ -2383,7 +2475,7 @@ fn live_dab_batches_match_the_accumulating_renderer() {
                     b.shape_dynamics.angle.jitter = 0.7;
                     b.shape_dynamics.size.jitter = 0.3;
                     b.dual_brush.enabled = true;
-                    b.dual_brush.size = 12.0;
+                    b.dual_brush.size = 6.0;
                     b.wet_edges = true;
                     b.noise = true;
                     b.texture.enabled = true;
@@ -2398,23 +2490,22 @@ fn live_dab_batches_match_the_accumulating_renderer() {
                 _ => {}
             }
             let points = [
-                StrokePoint::new(-5.0, 30.0, 0.3),
-                StrokePoint::new(70.0, 40.0, 1.0),
-                StrokePoint::new(150.0, 55.0, 0.6),
-                StrokePoint::new(60.0, 35.0, 0.8),
-                StrokePoint::new(61.0, 35.5, 0.2),
+                StrokePoint::new(-2.5, 15.0, 0.3),
+                StrokePoint::new(35.0, 20.0, 1.0),
+                StrokePoint::new(75.0, 27.5, 0.6),
+                StrokePoint::new(30.0, 17.5, 0.8),
+                StrokePoint::new(30.5, 17.75, 0.2),
             ];
             for (cmd, extra) in dab_cases() {
-                let mut p = dab_opts(&[[-5.0, 30.0]], if case == "hard" { 100 } else { 0 }, &extra);
-                p["points"] = json!([[-5.0, 30.0, 0.3]]);
+                let mut p = dab_opts(&[[-2.5, 15.0]], if case == "hard" { 100 } else { 0 }, &extra);
+                p["points"] = json!([[-2.5, 15.0, 0.3]]);
+                p["size"] = json!(20);
                 p["opacity"] = json!(57);
                 p["flow"] = json!(63);
                 let (stroke, _) = parse_brush(&s, &p, cmd).unwrap();
                 let (tool, _) = DabTool::parse(&s, cmd, &p, &stroke).unwrap();
-                let mut effect = tool.effect(pre.format(), stroke.brush.spacing);
+                let mut effect = tool.effect(pre.format(), stroke.brush.spacing, false);
                 let mut reference = StrokeRenderer::new(&stroke.brush, None, 1.0).record_dabs();
-                // A fixed region containing all dabs plus their read neighbourhoods.
-                let orig = Region::read(&pre, Rect::new(-128, -128, 384, 256));
                 let mut work = orig.clone();
                 let mut shown = pre.clone();
                 let mut done = 0;
@@ -2582,6 +2673,76 @@ fn remove_open_strokes_and_the_selection_limit_what_changes() {
     assert!(!near(rgba(&s, 46, 30), bg, 0.05));
 }
 
+/// The fringe outside the selection outline is only partly selected (#8975).
+fn feathered_remove_session(depth: u64) -> (Session, f32) {
+    let mut s = square_session(depth, "rgb");
+    s.execute("select.rect", json!({"x": 42, "y": 18, "width": 24, "height": 24, "feather": 4})).unwrap();
+    let weight = s.active().unwrap().doc.selection.as_ref().unwrap().sample_channel(41, 30, 0);
+    assert!(weight > 0.0 && weight < 0.5, "outside the outline: {weight}");
+    (s, weight)
+}
+
+#[test]
+fn remove_blends_the_feather_once_and_undo_restores_the_edge() {
+    for depth in DEPTHS {
+        let (mut s, weight) = feathered_remove_session(depth);
+        let before = rgba(&s, 41, 30);
+        let background = rgba(&s, 10, 10);
+        s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16})).unwrap();
+        let expected = std::array::from_fn(|i| before[i] * (1.0 - weight) + background[i] * weight);
+        let edge = rgba(&s, 41, 30);
+        assert!(near(edge, expected, 0.03), "{depth}-bit: {edge:?} vs {expected:?} at {weight}");
+        assert!(near(rgba(&s, 50, 30), background, 0.03));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(rgba(&s, 41, 30), before);
+    }
+}
+
+#[test]
+fn remove_feather_limits_alpha_on_new_and_empty_layers() {
+    for new_layer in [true, false] {
+        let (mut s, weight) = feathered_remove_session(8);
+        let background = rgba(&s, 10, 10);
+        if !new_layer {
+            s.execute("layer.new.layer", json!({})).unwrap();
+        }
+        s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "sampleAllLayers": true, "newLayer": new_layer})).unwrap();
+        let edge = rgba(&s, 41, 30);
+        assert!((edge[3] - weight).abs() <= tol(8), "new layer {new_layer}: {edge:?} at {weight}");
+        assert!((edge[0] - background[0]).abs() < 0.03, "straight colour survives the feather");
+        assert_eq!(rgba(&s, 30, 30)[3], 0.0, "outside the selection");
+    }
+}
+
+#[test]
+fn remove_keeps_locked_alpha_at_a_feathered_edge() {
+    let (mut s, weight) = feathered_remove_session(8);
+    let background = rgba(&s, 10, 10);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("lock", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.surface_mut().unwrap().write_pixel(41, 30, &[0.0, 0.0, 0.0, 0.5]);
+        layer.locks.transparency = true;
+        Ok(())
+    })
+    .unwrap();
+    let alpha = rgba(&s, 41, 30)[3];
+    s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "sampleAllLayers": true})).unwrap();
+    let edge = rgba(&s, 41, 30);
+    assert_eq!(edge[3], alpha);
+    assert!((edge[0] - background[0] * weight).abs() < 0.03, "{edge:?}");
+    assert_eq!(rgba(&s, 46, 30), [0.0; 4], "locked clear pixels stay untouched");
+}
+
+#[test]
+fn remove_stroke_crossing_a_hard_boundary_stops_at_the_selection() {
+    let mut s = square_session(8, "rgb");
+    s.execute("select.rect", json!({"x": 42, "y": 18, "width": 24, "height": 24})).unwrap();
+    s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "newLayer": true})).unwrap();
+    assert_eq!(rgba(&s, 41, 30)[3], 0.0);
+    assert_eq!(rgba(&s, 42, 30)[3], 1.0);
+}
+
 #[test]
 fn remove_on_an_empty_layer_is_a_no_op_without_a_history_step() {
     let mut s = square_session(8, "rgb");
@@ -2643,20 +2804,28 @@ fn film_grain(x: i32, y: i32) -> [f32; 4] {
 fn spot_healing_keeps_film_grain_through_overlapping_strokes() {
     // #2104: on flat colour with grain the heal must carry the grain, not leave a smooth patch,
     // and must not lose more with each overlapping stroke (each samples the ones before).
-    let red = |s: &Session, x0: i32, x1: i32, y0: i32, y1: i32| {
-        let v: Vec<f32> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| rgba(s, x, y)[0] * 255.0).collect();
-        let m = v.iter().sum::<f32>() / v.len() as f32;
-        (m, (v.iter().map(|a| (a - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt())
+    let mut samples = Vec::new();
+    let mut red = |s: &Session, area: Rect| {
+        let d = s.active().unwrap();
+        let surface = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+        samples.resize((area.width() * area.height()) as usize, [0.0; 4]);
+        surface.read_rgba_into(area, &mut samples);
+
+        let red_samples = || samples.iter().map(|pixel| pixel[0] * 255.0);
+        let count = samples.len() as f32;
+        let mean = red_samples().sum::<f32>() / count;
+        let deviation = (red_samples().map(|red| (red - mean).powi(2)).sum::<f32>() / count).sqrt();
+        (mean, deviation)
     };
     for (depth, kind) in [(8u64, "contentAware"), (8, "proximityMatch"), (8, "createTexture"), (16, "createTexture")] {
         let mut s = session(400, 300, depth, "rgb");
         s.execute("tools.setBrush", json!({"brush": {"smoothing": {"catchUpOnEnd": true}}})).unwrap();
         paint_layer(&mut s, film_grain);
-        let (m0, sd0) = red(&s, 0, 100, 0, 100);
+        let (m0, sd0) = red(&s, Rect::new(0, 0, 100, 100));
         for i in 0..8 {
             let y = 100 + 10 * i;
             s.execute("paint.spotHealing", json!({"points": [[140, y], [260, y]], "size": 30, "hardness": 100, "type": kind})).unwrap();
-            let (m, sd) = red(&s, 150, 250, y - 4, y + 5);
+            let (m, sd) = red(&s, Rect::new(150, y - 4, 250, y + 5));
             assert!(sd > 0.8 * sd0 && sd < 1.25 * sd0, "{kind} depth {depth} stroke {}: grain {sd} vs {sd0} around", i + 1);
             assert!((m - m0).abs() < 3.0, "{kind} depth {depth} stroke {}: mean {m} vs {m0}", i + 1);
         }
@@ -3031,6 +3200,45 @@ fn periodic_clone_interior_matches_ordinary_brush_masks_and_transparency() {
             let error = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
             assert!(error <= tolerance, "depth={depth}, brush={brush}, max native-channel error={error}");
         }
+    }
+}
+
+/// #8666: a live stroke can start small and then grow past the budget with a pushed point. The push
+/// is refused with nothing changed (preview, bounds), and the stroke carries on afterwards.
+#[test]
+fn live_dab_push_refuses_a_stroke_that_grows_too_large() {
+    for (cmd, extra) in dab_cases() {
+        let mut s = session(64, 48, 8, "rgb");
+        paint_layer(&mut s, texture);
+        let mut live = LiveDab::begin(&s, cmd, &dab_opts(&[[10.0, 10.0]], 50, &extra)).unwrap();
+        let (shown, bounds) = (live.doc.clone(), live.bounds());
+        let before = shown.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        let err = live.push(&[StrokePoint::new(900_000.0, 900_000.0, 1.0)]).unwrap_err().to_string();
+        assert!(err.contains("stroke too large"), "{cmd}: {err}");
+        assert!(std::sync::Arc::ptr_eq(&live.doc, &shown), "{cmd}: a refused push leaves the preview alone");
+        assert_eq!(live.bounds(), bounds, "{cmd}: and the bounds");
+        let id = s.active().unwrap().active_layer.unwrap();
+        assert_eq!(live.doc.layer(id).unwrap().surface().unwrap().read_region(shown.bounds()), before.read_region(shown.bounds()), "{cmd}: and the pixels");
+        live.push(&[StrokePoint::new(30.0, 20.0, 1.0)]).unwrap_or_else(|e| panic!("{cmd}: the stroke must carry on: {e}"));
+    }
+}
+
+/// #8666: the live Clone Stamp, Healing Brush, History Brush and Pattern Stamp strokes are refused
+/// when a pushed point grows them past the budget, with the preview and bounds untouched.
+#[test]
+fn live_retouch_push_refuses_a_stroke_that_grows_too_large() {
+    for cmd in ["paint.cloneStamp", "paint.healingBrush", "paint.historyBrush", "paint.patternStamp"] {
+        let mut s = session(64, 48, 8, "rgb");
+        paint_layer(&mut s, texture);
+        let p = json!({"points": [[10, 10]], "source": [4, 8], "size": 8, "hardness": 50, "pattern": "Checkerboard", "aligned": true});
+        let mut live = LiveRetouch::begin(&s, cmd, &p).unwrap();
+        let (shown, bounds) = (live.doc.clone(), live.bounds());
+        let err = live.push(&[StrokePoint::new(900_000.0, 900_000.0, 1.0)]).unwrap_err().to_string();
+        assert!(err.contains("stroke too large"), "{cmd}: {err}");
+        assert!(std::sync::Arc::ptr_eq(&live.doc, &shown), "{cmd}: a refused push leaves the preview alone");
+        assert_eq!(live.bounds(), bounds, "{cmd}");
+        assert_eq!(live.points().len(), 1, "{cmd}: and the recorded points");
+        live.push(&[StrokePoint::new(30.0, 20.0, 1.0)]).unwrap_or_else(|e| panic!("{cmd}: the stroke must carry on: {e}"));
     }
 }
 
@@ -3474,6 +3682,248 @@ fn live_history_and_pattern_strokes_stop_at_the_canvas_edge() {
     }
 }
 
+/// #12453: the Content-Aware Move may be dragged past the canvas edge; what lands outside is
+/// dropped and the part on the canvas moves.
+#[test]
+fn content_aware_move_past_the_edge_drops_the_outside_part() {
+    for (mode, keeps) in [("move", false), ("extend", true)] {
+        let mut s = session(128, 64, 8, "rgb");
+        paint_layer(&mut s, with_object(100, 26));
+        s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20})).unwrap();
+        // The selection (x 96..116) lands on x 116..136: 12 columns on the canvas, 8 past the edge.
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0], "mode": mode})).unwrap();
+        assert_eq!(r["offset"], json!([20, 0]));
+        // The object (x 100..112) now spans 120..132; the part up to the edge is there.
+        for (x, y) in [(124, 30), (126, 32), (127, 34)] {
+            assert!(is_object(rgba(&s, x, y)), "{mode}: object at {x},{y}: {:?}", rgba(&s, x, y));
+        }
+        // Its old place is filled again (move) or kept (extend).
+        for (x, y) in [(103, 30), (106, 32), (109, 35)] {
+            assert_eq!(is_object(rgba(&s, x, y)), keeps, "{mode}: old place {x},{y}: {:?}", rgba(&s, x, y));
+        }
+        // The selection followed the content and is cut off at the edge.
+        assert!(selected(&s, 120, 32) && selected(&s, 127, 32), "{mode}: selection on the canvas");
+        assert!(!selected(&s, 100, 32) && !selected(&s, 130, 32), "{mode}: old place and the part past the edge");
+        let b = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        assert_eq!((b.x0, b.x1), (116, 128), "{mode}: the selection is cut at the edge");
+        // One undo step restores it.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(is_object(rgba(&s, 105, 31)) && !is_object(rgba(&s, 125, 31)), "{mode}: undo");
+        assert!(selected(&s, 100, 32), "{mode}: undo restores the selection");
+    }
+}
+
+#[test]
+fn content_aware_move_wholly_off_the_canvas_is_refused() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20})).unwrap();
+    let before = s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().rgba(105, 31);
+    for p in [
+        json!({"offset": [32, 0]}),
+        json!({"offset": [-200, 0]}),
+        json!({"offset": [0, 60]}),
+        json!({"offset": [0, -70], "mode": "extend"}),
+        json!({"offset": [i32::MAX, 0]}),
+        json!({"offset": [-1e12, 5]}),
+        json!({"offset": [1e12, -1e12]}),
+    ] {
+        assert!(s.execute("paint.contentAwareMove", p.clone()).is_err(), "{p}");
+    }
+    assert_eq!(rgba(&s, 105, 31), before, "the document is unchanged");
+    assert!(selected(&s, 100, 32) && !selected(&s, 125, 32), "so is the selection");
+    // One pixel on the canvas is enough.
+    assert!(s.execute("paint.contentAwareMove", json!({"offset": [31, 0]})).is_ok());
+}
+
+#[test]
+fn content_aware_move_with_no_selected_pixel_on_the_canvas_is_refused() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+    let probe = [(105, 31), (96, 41), (127, 0), (100, 26), (60, 10)];
+    let before: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    let bounds = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    // The bounding box's bottom-left corner lands on the canvas's top-right pixel, where the
+    // ellipse has no selected pixel.
+    for mode in ["move", "extend"] {
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [31, -41], "mode": mode}));
+        assert!(r.is_err(), "{mode}: {r:?}");
+    }
+    let after: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    assert_eq!(before, after, "the document is unchanged");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), bounds, "so is the selection");
+    // The same selection, moved so that its middle row reaches the canvas, is fine.
+    assert!(s.execute("paint.contentAwareMove", json!({"offset": [31, -22]})).is_ok());
+}
+
+#[test]
+fn content_aware_move_transformed_selection_is_cut_at_the_edge_too() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20})).unwrap();
+    // Stretched to three times the width about its centre, then moved 20 px right: x 96..156.
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0], "scaleX": 300})).unwrap();
+    assert_eq!(r["transformed"], json!(true));
+    let b = s.active().unwrap().doc.selection.as_ref().expect("part of the selection is still on the canvas").content_bounds();
+    assert!(b.x0 >= 0 && b.y0 >= 0 && b.x1 <= 128 && b.y1 <= 64, "the selection lies on the canvas: {b:?}");
+    assert!(b.x1 > 120, "and reaches the edge: {b:?}");
+}
+
+#[test]
+fn content_aware_move_transformed_with_no_selected_pixel_on_the_canvas_is_refused() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+    let probe = [(105, 31), (96, 41), (127, 0), (100, 26), (60, 10)];
+    let before: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    let bounds = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    // Stretched to twice the width (x 86..126), its bounding box's bottom-left corner lands on the
+    // canvas's top-right pixel, where the ellipse has no selected pixel.
+    for mode in ["move", "extend"] {
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [41, -41], "scaleX": 200, "mode": mode}));
+        assert!(r.is_err(), "{mode}: {r:?}");
+    }
+    let after: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    assert_eq!(before, after, "the document is unchanged");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), bounds, "so is the selection");
+}
+
+#[test]
+fn content_aware_move_transformed_ellipse_partly_on_the_canvas_moves() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+    // Stretched to x 86..126 and moved 30 px right: x 116..156, its left part on the canvas.
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [30, 0], "scaleX": 200}));
+    assert!(r.is_ok(), "{r:?}");
+    assert!(selected(&s, 124, 32), "the selection followed onto the canvas");
+}
+
+#[test]
+fn content_aware_move_keeps_an_inverted_selection() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    // Everything but a hole near the right edge, kept as the outside being selected (default pixel set).
+    s.execute("select.rect", json!({"x": 118, "y": 22, "width": 8, "height": 20})).unwrap();
+    let st = s.active_mut().unwrap();
+    let mut inv = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+    inv.write_interleaved(photocraft_geom::Rect::new(118, 22, 126, 42), &[0u8; 8 * 20]);
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(inv);
+    assert!(selected(&s, 10, 10) && !selected(&s, 120, 30), "everything but the hole is selected");
+    // The hole goes past the right edge; the rest of the selection is still the canvas.
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0]}));
+    assert!(r.is_ok(), "{r:?}");
+    assert!(s.active().unwrap().doc.selection.is_some(), "the inverted selection survives the move");
+    // The canvas moved 20 px right: its left 20 px hold none of the moved content, so they are not selected
+    // (a later edit must not reach the strip the move vacated), while a pixel the content landed on stays selected.
+    assert!(!selected(&s, 10, 10) && !selected(&s, 19, 63) && !selected(&s, 0, 0), "the vacated strip is not selected");
+    assert!(selected(&s, 20, 0) && selected(&s, 30, 10), "pixels the content landed on stay selected");
+    assert!(selected(&s, 120, 30), "so is the old position of the hole");
+    // The hole moved with the content, past the right edge.
+    assert!(selected(&s, 127, 30), "the hole is no longer on the canvas");
+    // One Undo restores the whole selection, strip included.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(selected(&s, 10, 10) && !selected(&s, 120, 30), "undo brings back the inverted selection and its hole");
+}
+
+#[test]
+fn content_aware_move_of_an_inverted_selection_follows_a_rotated_landing_shape() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    // The whole canvas selected through the default pixel alone, rotated about its centre without moving.
+    let st = s.active_mut().unwrap();
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [0, 0], "rotate": 30}));
+    assert!(r.is_ok(), "{r:?}");
+    // The canvas corners are outside the rotated rectangle: no content landed there, so they are not selected.
+    for (x, y) in [(1, 1), (126, 1), (1, 62), (126, 62)] {
+        assert!(!selected(&s, x, y), "corner ({x}, {y}) is outside the landed shape");
+    }
+    assert!(selected(&s, 64, 32), "a landed pixel stays selected");
+}
+
+/// The selection after a move, as the pixels of the canvas it selects.
+fn selected_after_move(first: i32, params: serde_json::Value) -> Vec<bool> {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    // A selection from `first` to x 40: with a negative `first` it holds tiles past the canvas edge (which
+    // `select.rect` would clip), as a transformed selection can.
+    let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+    sel.write_interleaved(photocraft_geom::Rect::new(first, 22, 40, 42), &vec![255u8; (40 - first) as usize * 20]);
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(sel);
+    let r = s.execute("paint.contentAwareMove", params);
+    assert!(r.is_ok(), "{r:?}");
+    (0..64).flat_map(|y| (0..128).map(move |x| (x, y))).map(|(x, y)| selected(&s, x, y)).collect()
+}
+
+/// A selection that reaches past the canvas edge is selected only where the content landed after the move: what
+/// was shifted or warped onto pixels nothing was pasted on is not, for a plain and for a rotated move.
+#[test]
+fn content_aware_move_selects_only_where_the_content_landed_for_a_selection_past_the_canvas() {
+    for params in [json!({"offset": [50, 0]}), json!({"offset": [0, 0], "rotate": 30})] {
+        let narrow = selected_after_move(0, params.clone());
+        let wide = selected_after_move(-40, params.clone());
+        assert!(narrow.iter().any(|s| *s), "{params}: the baseline keeps a selection");
+        assert_eq!(wide, narrow, "{params}: the part of the selection past the canvas adds nothing after the move");
+    }
+    // The plain move, spelled out: x 10..50 held shifted selection but no content.
+    let wide = selected_after_move(-40, json!({"offset": [50, 0]}));
+    let at = |x: usize, y: usize| wide[y * 128 + x];
+    assert!(!at(10, 30) && !at(49, 30), "nothing landed on x 10..50");
+    assert!(at(60, 30), "a landed pixel stays selected");
+}
+
+/// Past the canvas edge an inverted selection stays selected through repeated moves (the default pixel's plane is
+/// not patched with zeros there), so a later Transform Selection does not warp in an unselected stripe.
+#[test]
+fn content_aware_move_keeps_an_inverted_selection_uniform_past_the_canvas_edge() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    let st = s.active_mut().unwrap();
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    for _ in 0..2 {
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0]}));
+        assert!(r.is_ok(), "{r:?}");
+    }
+    assert!(!selected(&s, 10, 10) && !selected(&s, 39, 10), "the strips the moves vacated are not selected");
+    assert!(selected(&s, 60, 10), "landed pixels stay selected");
+    assert!(selected(&s, 140, 10) && selected(&s, 200, 30), "past the edge the plane is still the default");
+}
+
+#[test]
+fn content_aware_move_heavily_scaled_down_landing_on_no_pixel_is_refused() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+    let probe = [(105, 31), (96, 41), (127, 0), (100, 26), (60, 10)];
+    let before: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    let bounds = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    // Scaled to 1% about its centre the selection is a fraction of a pixel wide: its whole mapped
+    // bounds are on the canvas but no pixel centre falls inside it.
+    for mode in ["move", "extend"] {
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [-40, 0], "scaleX": 1, "scaleY": 1, "mode": mode}));
+        assert!(r.is_err(), "{mode}: {r:?}");
+    }
+    let after: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    assert_eq!(before, after, "the document is unchanged");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), bounds, "so is the selection");
+}
+
+#[test]
+fn content_aware_move_preview_defers_the_landing_check_to_its_job() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+    // The same drop the command refuses (its selection lands on no pixel centre): preparing the
+    // preview on the UI thread is cheap and succeeds, the job reports the error.
+    let p = json!({"offset": [-40, 0], "scaleX": 1, "scaleY": 1});
+    assert!(s.execute("paint.contentAwareMove", p.clone()).is_err());
+    let job = crate::retouch_cmds::content_aware_move_preview(&s, &p).expect("the preview is prepared without the landing scan");
+    let err = job.run(&crate::jobs::JobCtx::new()).unwrap_err();
+    assert!(err.to_string().contains("no selected pixel of the moved selection lands on the canvas"), "{err}");
+}
+
 /// `smoothing` (the options bar's %) overrides the session brush's amount and keeps its other
 /// options; without it the stroke takes the session brush's. The UI sends 0 for a ⇧-click line (#11887).
 #[test]
@@ -3488,4 +3938,184 @@ fn stroke_brush_takes_the_smoothing_param() {
     assert_eq!(stroke_brush(&base, &json!({"smoothing": 25})).smoothing.amount, 0.25);
     assert_eq!(stroke_brush(&base, &json!({"smoothing": 1e9})).smoothing.amount, 1.0);
     assert_eq!(stroke_brush(&base, &json!({"smoothing": -5})).smoothing.amount, 0.0);
+}
+
+/// #11594: the History Brush with its source in another format (bit depth or colour model)
+/// converts only the tiles the stroke reads. The layer it paints must match, bit for bit, what
+/// converting the whole source first paints (the previous behaviour, `with_full_conversion`),
+/// for strokes inside the canvas, across a tile seam, on the canvas edge and partly or wholly
+/// off it.
+fn history_after_mode_change(src_depth: u64, change: &str) -> Session {
+    // 600×300: 3×2 tiles of distinct texture, so a stroke reads only some of them.
+    let mut s = session(600, 300, src_depth, "rgb");
+    paint_layer(&mut s, texture);
+    s.execute(change, json!({})).unwrap();
+    // Then a flat colour over it, so a stroke has the converted texture to bring back: a stroke
+    // that painted nothing would otherwise still match the oracle.
+    paint_layer(&mut s, |_, _| [0.15, 0.2, 0.7, 1.0]);
+    s
+}
+
+/// `f`'s result and the tiles the region-limited conversion produced while it ran.
+fn converted_tiles<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    super::heal::CONVERTED_TILES.with(|c| c.set(0));
+    let r = f();
+    (r, super::heal::CONVERTED_TILES.with(std::cell::Cell::get))
+}
+
+/// Run `f` with history sources converted whole, as before #11594 (the oracle).
+fn with_full_conversion<T>(f: impl FnOnce() -> T) -> T {
+    super::heal::FULL_CONVERSION.with(|c| c.set(true));
+    let r = f();
+    super::heal::FULL_CONVERSION.with(|c| c.set(false));
+    r
+}
+
+fn active_pixels(s: &Session) -> Vec<f32> {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds().inflate(40))
+}
+
+fn first_difference(a: &[f32], b: &[f32]) -> Option<usize> {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).position(|(x, y)| x.to_bits() != y.to_bits())
+}
+
+/// Each stroke with the most source tiles (of the canvas's 3 × 2) it may convert: those its box
+/// touches.
+const HISTORY_STROKES: [(&[[f64; 2]], usize); 5] = [
+    (&[[100.0, 100.0], [130.0, 110.0]], 1),                // inside one tile
+    (&[[240.0, 250.0], [270.0, 262.0]], 4),                // across a tile seam
+    (&[[0.0, 0.0], [0.0, 40.0]], 1),                       // on the canvas edge
+    (&[[-12.0, 150.0], [20.0, 150.0], [590.0, 299.0]], 6), // partly off the canvas
+    (&[[-200.0, -200.0], [-150.0, -190.0]], 0),            // wholly off it
+];
+
+#[test]
+fn history_brush_converts_only_the_stroke_region_and_paints_as_a_full_conversion() {
+    // Colour-model changes the History Brush still paints across (a depth change alone and RGB to
+    // Grayscale are refused, #12842): an RGB source painted onto the CMYK or Lab layer.
+    let cases = [(8u64, "image.mode.cmyk"), (16, "image.mode.cmyk"), (8, "image.mode.lab"), (16, "image.mode.lab")];
+    for (src, change) in &cases {
+        let flat = active_pixels(&history_after_mode_change(*src, change));
+        for (pts, most_tiles) in HISTORY_STROKES {
+            let p = json!({"points": pts, "size": 17, "hardness": 60, "opacity": 80, "state": 1});
+            let mut s = history_after_mode_change(*src, change);
+            let run = |s: &mut Session| {
+                s.execute("paint.historyBrush", p.clone()).unwrap();
+                active_pixels(s)
+            };
+            let want = with_full_conversion(|| run(&mut history_after_mode_change(*src, change)));
+            let (got, tiles) = converted_tiles(|| run(&mut s));
+            assert!(first_difference(&got, &want).is_none(), "{src}-bit source, {change}, stroke {pts:?}: differs from a full conversion");
+            assert!(tiles <= most_tiles, "{src}-bit source, {change}, stroke {pts:?}: converted {tiles} tiles, at most {most_tiles}");
+            // On the canvas the stroke brings the texture back over the flat colour; off it, nothing.
+            assert_eq!(first_difference(&got, &flat).is_some(), most_tiles > 0, "{src}-bit source, {change}, stroke {pts:?}: restored nothing");
+        }
+        // No points: an error, not a panic, and nothing painted.
+        let mut s = history_after_mode_change(*src, change);
+        let before = active_pixels(&s);
+        assert!(s.execute("paint.historyBrush", json!({"points": [], "size": 17, "state": 1})).is_err());
+        assert!(first_difference(&active_pixels(&s), &before).is_none());
+    }
+}
+
+/// The same, drawn live: the source converts tile by tile as the stroke grows, the commit takes
+/// the live pixels, and they match a full conversion bit for bit.
+#[test]
+fn a_live_history_stroke_from_another_format_converts_as_it_grows() {
+    let all = [[60.0, 60.0], [200.0, 80.0], [300.0, 200.0], [520.0, 260.0], [590.0, 290.0]];
+    let pts = |v: &[[f64; 2]]| v.iter().map(|q| StrokePoint::new(q[0], q[1], 1.0)).collect::<Vec<_>>();
+    for (src, change) in [(8u64, "image.mode.cmyk"), (16, "image.mode.lab"), (8, "image.mode.lab")] {
+        let params = |v: &[[f64; 2]]| json!({"points": v, "size": 15, "hardness": 40, "opacity": 70, "state": 1});
+        let run = || {
+            let mut s = history_after_mode_change(src, change);
+            let mut live = LiveRetouch::begin(&s, "paint.historyBrush", &params(&all[..1])).unwrap();
+            live.push(&pts(&all[1..3])).unwrap();
+            live.push(&pts(&all[3..])).unwrap();
+            s.offer_live_retouch(live).unwrap();
+            let r = s.execute("paint.historyBrush", params(&all)).unwrap();
+            s.clear_live_stroke();
+            assert_eq!(r["fromLive"], true, "{src}-bit, {change}");
+            active_pixels(&s)
+        };
+        let want = with_full_conversion(run);
+        let got = run();
+        assert!(first_difference(&got, &want).is_none(), "{src}-bit source, {change}: live stroke differs from a full conversion");
+        let flat = active_pixels(&history_after_mode_change(src, change));
+        assert!(first_difference(&got, &flat).is_some(), "{src}-bit source, {change}: the live stroke restored nothing");
+        // And the committed live stroke is what the command paints without one.
+        let mut fresh = history_after_mode_change(src, change);
+        fresh.execute("paint.historyBrush", params(&all)).unwrap();
+        assert!(first_difference(&got, &active_pixels(&fresh)).is_none(), "{src}-bit source, {change}: live commit differs from a fresh stroke");
+    }
+}
+
+/// The Art History Brush reads its source the same way: only the tiles its dabs read are
+/// converted, and it paints what converting the whole source paints, bit for bit.
+#[test]
+fn art_history_brush_from_another_format_paints_as_a_full_conversion() {
+    // A colour-mode change is refused (#12826), and so is any document but an 8-bit one (#12637):
+    // only a 16- or 32-bit source painted into a document converted to 8 bits converts.
+    let cases: Vec<(u64, String)> = DEPTHS.into_iter().filter(|d| *d != 8).map(|src| (src, "image.mode.bits8".to_string())).collect();
+    for (src, change) in &cases {
+        let flat = active_pixels(&history_after_mode_change(*src, change));
+        for pts in [&[[100.0, 100.0], [280.0, 140.0]][..], &[[-6.0, 290.0], [30.0, 299.0]][..]] {
+            let p = json!({"points": pts, "size": 12, "area": 30, "tolerance": 0, "state": 1});
+            let run = || {
+                let mut s = history_after_mode_change(*src, change);
+                let r = s.execute("paint.artHistoryBrush", p.clone()).unwrap();
+                (r, active_pixels(&s))
+            };
+            let (want_r, want) = with_full_conversion(run);
+            let ((got_r, got), tiles) = converted_tiles(run);
+            assert_eq!(got_r, want_r, "{src}-bit source, {change}, {pts:?}");
+            assert!(first_difference(&got, &want).is_none(), "{src}-bit source, {change}, {pts:?}: differs from a full conversion");
+            assert!(first_difference(&got, &flat).is_some(), "{src}-bit source, {change}, {pts:?}: restored nothing");
+            assert!(tiles > 0, "{src}-bit source, {change}, {pts:?}: converted no tiles");
+            assert!(tiles < 6, "{src}-bit source, {change}, {pts:?}: converted {tiles} tiles, the whole source");
+        }
+    }
+}
+
+#[test]
+fn content_aware_move_of_an_inverted_selection_fills_the_strip_it_vacates_at_the_canvas_edge() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    // The whole canvas selected through the default pixel alone (an inverted empty selection).
+    let st = s.active_mut().unwrap();
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    let strip: Vec<(i32, i32)> = (0..20).flat_map(|x| (0..64).map(move |y| (x, y))).collect();
+    let before: Vec<_> = strip.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    // The canvas moves 20 px right: its left 20 px are vacated (the old content past the left
+    // edge does not exist, so the selection's default pixel there must not count as landed).
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0]}));
+    assert!(r.is_ok(), "{r:?}");
+    let after: Vec<_> = strip.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    let stale = before.iter().zip(&after).filter(|(b, a)| b == a).count();
+    assert!(stale * 4 < strip.len(), "the vacated strip is filled, not left as it was ({stale} of {} unchanged)", strip.len());
+}
+
+#[test]
+fn tools_without_smoothing_keep_the_corners_of_a_fast_stroke() {
+    // The Clone Stamp and the healing brushes have no Smoothing in the reference application: a
+    // fast zigzag keeps its corners even while the brush has Smoothing ticked at 0 %, which rounds
+    // them for the tools that have it (#2138).
+    let zigzag = json!([[10, 40], [30, 10], [50, 40], [70, 10], [90, 40]]);
+    let paint = |cmd: &str, smoothing: bool| {
+        let mut s = session(100, 50, 8, "rgb");
+        paint_layer(&mut s, texture);
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": smoothing, "amount": 0.0}}})).unwrap();
+        let mut p = json!({"points": zigzag, "size": 4, "hardness": 100, "spacing": 10});
+        if cmd != "paint.patternStamp" {
+            p["offset"] = json!([3, 5]);
+        }
+        s.execute(cmd, p).unwrap();
+        (0..50).flat_map(|y| (0..100).map(move |x| (x, y))).map(|(x, y)| rgba(&s, x, y)).collect::<Vec<_>>()
+    };
+    for cmd in ["paint.cloneStamp", "paint.healingBrush"] {
+        assert!(paint(cmd, true) == paint(cmd, false), "{cmd}: Smoothing at 0 % changed the stroke");
+    }
+    // A tool with Smoothing rounds them, so the comparison sees the difference.
+    assert!(paint("paint.patternStamp", true) != paint("paint.patternStamp", false), "the Pattern Stamp rounds the corners");
 }

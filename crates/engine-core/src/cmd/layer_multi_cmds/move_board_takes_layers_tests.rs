@@ -2,36 +2,12 @@
 //! that now has more than a tenth of its area on it, on top of its stack, in the same "Move" step.
 //! A lock against auto-nesting on the board or on the layer keeps the layer loose, and layers of
 //! other boards are never taken.
+//!
+//! Also `layer.duplicate` with `withLinks`, the ⌥-drag copy these moves start from (#18137): a
+//! `name` names a lone copy, and a copy into a new document refuses the option.
 
+use super::move_board_test_util::{add_named_rect, children, doc, into, select, select_all, two_boards};
 use super::*;
-
-fn doc(s: &Session) -> &Document {
-    &s.active().unwrap().doc
-}
-
-fn add_rect(s: &mut Session, r: Rect, name: &str) -> LayerId {
-    s.edit("rect", |doc, active| {
-        let fmt = doc.pixel_format();
-        let mut l = Layer::raster(name.to_string(), fmt);
-        l.surface_mut().unwrap().fill_rect(r, &photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]));
-        let id = doc.insert_above(None, l);
-        *active = Some(id);
-        Ok(id)
-    })
-    .unwrap()
-}
-
-fn board(s: &mut Session, rect: [i32; 4], name: &str) -> LayerId {
-    LayerId(s.execute("layer.new.artboard", json!({"rect": rect, "name": name})).unwrap()["layer"].as_u64().unwrap())
-}
-
-fn into(s: &mut Session, id: LayerId, parent: LayerId) {
-    s.execute("layer.moveTo", json!({"layer": id.0, "target": parent.0, "position": "into"})).unwrap();
-}
-
-fn select(s: &mut Session, id: LayerId) {
-    s.execute("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
-}
 
 struct Doc {
     s: Session,
@@ -44,13 +20,10 @@ struct Doc {
 /// The issue's test document: Board1 (50,50-450,450) holds A, B and group G with G1; Board2
 /// (550,50-950,450) holds C; D (100,550-200,630) is a loose top-level layer.
 fn setup() -> Doc {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 1000, "height": 700})).unwrap();
-    let b1 = board(&mut s, [50, 50, 400, 400], "Board1");
-    let b2 = board(&mut s, [550, 50, 400, 400], "Board2");
-    let a = add_rect(&mut s, Rect::new(100, 100, 200, 200), "A");
+    let (mut s, b1, b2) = two_boards();
+    let a = add_named_rect(&mut s, Rect::new(100, 100, 200, 200), "A");
     into(&mut s, a, b1);
-    let b = add_rect(&mut s, Rect::new(250, 250, 350, 350), "B");
+    let b = add_named_rect(&mut s, Rect::new(250, 250, 350, 350), "B");
     into(&mut s, b, b1);
     let g = s
         .edit("group", |doc, _| {
@@ -61,19 +34,15 @@ fn setup() -> Doc {
         })
         .unwrap();
     into(&mut s, g, b1);
-    let c = add_rect(&mut s, Rect::new(600, 100, 700, 200), "C");
+    let c = add_named_rect(&mut s, Rect::new(600, 100, 700, 200), "C");
     into(&mut s, c, b2);
-    let d = add_rect(&mut s, Rect::new(100, 550, 200, 630), "D");
+    let d = add_named_rect(&mut s, Rect::new(100, 550, 200, 630), "D");
     Doc { s, b1, b2, c, d }
 }
 
 /// Drags the selected layers by `dx`,`dy` with the Move tool, auto-nesting on.
 fn drag(s: &mut Session, dx: i32, dy: i32) {
     s.execute("layer.translate", json!({"dx": dx, "dy": dy, "nest": true})).unwrap();
-}
-
-fn children(s: &Session, board: LayerId) -> Vec<LayerId> {
-    doc(s).layer(board).unwrap().children().unwrap().iter().map(|l| l.id).collect()
 }
 
 #[test]
@@ -131,6 +100,16 @@ fn a_lock_against_auto_nesting_keeps_the_layer_loose() {
 }
 
 #[test]
+fn a_lock_all_layer_stays_loose() {
+    let Doc { mut s, b1, d, .. } = setup();
+    select(&mut s, d);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    select(&mut s, b1);
+    drag(&mut s, 0, 150);
+    assert_eq!(doc(&s).artboard_of(d), None, "Lock All on D: Board1 doesn't take it in");
+}
+
+#[test]
 fn layers_of_other_boards_are_never_taken() {
     let Doc { mut s, b1, b2, c, .. } = setup();
     select(&mut s, b1);
@@ -138,12 +117,41 @@ fn layers_of_other_boards_are_never_taken() {
     assert_eq!(doc(&s).artboard_of(c), Some(b2), "C stays in Board2 under the moved Board1");
 }
 
+/// A 200x200 document holding the loose grey layers `rects`, named "A", "B", … from the bottom.
+fn loose_layers(rects: &[Rect]) -> (Session, Vec<LayerId>) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    let ids = rects.iter().zip(["A", "B"]).map(|(r, name)| add_named_rect(&mut s, *r, name)).collect();
+    (s, ids)
+}
+
 #[test]
-fn lock_all_keeps_the_layer_loose() {
-    let Doc { mut s, b1, d, .. } = setup();
-    select(&mut s, d);
-    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
-    select(&mut s, b1);
-    drag(&mut s, 0, 150);
-    assert_eq!(doc(&s).artboard_of(d), None, "Lock All on D: D stays loose");
+fn a_lone_with_links_copy_takes_the_name() {
+    let (mut s, ids) = loose_layers(&[Rect::new(10, 10, 60, 60)]);
+    select(&mut s, ids[0]);
+    let out = s.execute("layer.duplicate", json!({"withLinks": true, "name": "Named"})).unwrap();
+    let copy = LayerId(out["layer"].as_u64().unwrap());
+    assert_ne!(copy, ids[0]);
+    assert_eq!(doc(&s).layer(copy).unwrap().name, "Named", "the one copy gets the name");
+    assert_eq!(doc(&s).layer(ids[0]).unwrap().name, "A", "the original keeps its name");
+}
+
+#[test]
+fn several_with_links_copies_keep_their_own_names() {
+    let (mut s, ids) = loose_layers(&[Rect::new(10, 10, 60, 60), Rect::new(80, 80, 120, 120)]);
+    select_all(&mut s, &ids);
+    let out = s.execute("layer.duplicate", json!({"withLinks": true, "name": "Named"})).unwrap();
+    let copies: Vec<LayerId> = out["layers"].as_array().unwrap().iter().map(|v| LayerId(v.as_u64().unwrap())).collect();
+    assert_eq!(copies.len(), 2);
+    assert!(copies.iter().all(|c| doc(&s).layer(*c).unwrap().name != "Named"), "two copies: neither takes the one name");
+}
+
+#[test]
+fn a_with_links_copy_to_a_new_document_is_refused() {
+    let (mut s, ids) = loose_layers(&[Rect::new(10, 10, 60, 60)]);
+    select(&mut s, ids[0]);
+    let docs = s.documents().len();
+    let err = s.execute("layer.duplicate", json!({"withLinks": true, "document": "new"})).unwrap_err();
+    assert!(err.to_string().contains("withLinks"), "the error names the option: {err}");
+    assert_eq!(s.documents().len(), docs, "no document is made");
 }

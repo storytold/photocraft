@@ -28,21 +28,26 @@ pub(crate) const OPENTYPE_BUTTONS: [(&str, &str, &str); 8] = [
 
 /// Runs an OpenType toggle command on the Character panel's scope: the edited layer's selected
 /// characters (or its whole text) while typing, else every selected type layer. The new state
-/// is explicit, so it follows the button the user saw rather than the layer's first run.
+/// is explicit, so it follows the button the user saw rather than the layer's first run. The new
+/// state is also new type's (#12463).
 pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool) {
+    let props = OPENTYPE_BUTTONS.iter().find(|(_, command, _)| *command == id).map(|(tag, _, _)| match *tag {
+        "liga" => json!({"ligatures": !shown_on}),
+        "dlig" => json!({"discretionaryLigatures": !shown_on}),
+        _ => json!({"features": { (*tag): !shown_on }}),
+    });
     let Some(mut p) = formatting_params(app) else {
-        if let Some((tag, _, _)) = OPENTYPE_BUTTONS.iter().find(|(_, command, _)| *command == id) {
-            let props = match *tag {
-                "liga" => json!({"ligatures": !shown_on}),
-                "dlig" => json!({"discretionaryLigatures": !shown_on}),
-                _ => json!({"features": { (*tag): !shown_on }}),
-            };
+        if let Some(props) = props {
             apply_defaults(app, &props);
         }
         return;
     };
     p["on"] = json!(!shown_on);
-    let _ = app.run(id, p);
+    if app.run(id, p).is_ok()
+        && let Some(props) = props
+    {
+        apply_defaults(app, &props);
+    }
 }
 
 /// Properties panel sections for a type layer: Character, Paragraph and Type Options (#155).
@@ -58,17 +63,17 @@ pub fn character_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bo
 }
 
 /// The Character and/or Paragraph sections.
-fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, paragraph: bool, show_defaults: bool) {
-    if !show_defaults && target(app).is_none() {
+fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, paragraph: bool, standalone_panel: bool) {
+    if !standalone_panel && target(app).is_none() {
         return;
     }
     let unit = values::doc_unit(app);
     if character {
         // Only the Character panel has the anti-aliasing select; Properties has it in Type Options.
-        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, show_defaults));
+        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, standalone_panel));
     }
     if paragraph {
-        Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit));
+        Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit, standalone_panel));
     }
 }
 
@@ -79,14 +84,35 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     let face = values::face_axes(app);
     let mut font_state = fonts::font_state(app);
     let digits = values::digit_entries();
-    let mut controls = CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).digits(&digits);
-    controls = controls.font_picker(font_state.source());
+    let languages = values::language_entries();
+    // Size and leading shown in points go down to 0.01 pt, as `type.setStyle` takes them (#17864).
+    let mut controls =
+        CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).fine_point_sizes(true).digits(&digits).languages(&languages);
+    controls = controls.rows(values::character_rows()).font_picker(font_state.source());
+    // The size list starts with a greyed Other row; the kerning list sets 0 apart and greys its numbers unless the
+    // text is being edited (#17961).
+    controls = controls.grouped_menus(true);
+    if let Some(editing) = values::editing_text(app) {
+        controls = controls.editing_text(editing);
+    }
     if let Some(face) = &face {
         controls = controls.axes(face.view());
+    }
+    controls = controls.mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
+    // A Type Mask edit has no text colour: the well shows "?", as the options bar's does (#12081).
+    if !super::options_bar::colour_applies(app) {
+        controls = controls.color_placeholder(craft::behavior::IconId::new(super::options_bar::NO_COLOUR_GLYPH));
     }
     let mut out = controls.show(ui);
     fonts::finish_font_state(app, font_state);
     values::apply_character_events(app, &out.edits);
+    // A typed value outside a field's range committed the closest limit (#17864); text that is not a valid number
+    // kept the size (#17865). Either opens its alert once.
+    if let Some(alert) = out.invalid_size.take() {
+        crate::tools::option_cells::invalid_entry_alert(app, ui, &alert);
+    } else if let Some(alert) = out.out_of_range.take() {
+        crate::tools::option_cells::range_alert(app, ui, &alert);
+    }
     values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
@@ -120,8 +146,8 @@ fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     values::apply_bar_events(app, &edits);
 }
 
-fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit) {
-    let shown = values::paragraph_values(app);
+fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
+    let shown = if standalone_panel { values::paragraph_panel_values(app) } else { values::paragraph_values(app) };
     let vertical = values::orientation(app) == TextOrientation::Vertical;
     // PhotoCraft's layout does not hyphenate (#6710): the check box stays hidden.
     let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).hyphenate(false).show(ui);
@@ -149,9 +175,37 @@ fn type_options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 #[cfg(test)]
+#[path = "character_panel_leading_auto_display_tests.rs"]
+mod character_panel_leading_auto_display_tests;
+
+#[cfg(test)]
+#[path = "character_panel_preset_lists_tests.rs"]
+mod character_panel_preset_lists_tests;
+
+#[cfg(test)]
 #[path = "character_panel_digits_tests.rs"]
 mod character_panel_digits_tests;
 
 #[cfg(test)]
 #[path = "character_panel_anti_alias_tests.rs"]
 mod character_panel_anti_alias_tests;
+
+#[cfg(test)]
+#[path = "character_panel_language_tests.rs"]
+mod character_panel_language_tests;
+
+#[cfg(test)]
+#[path = "character_panel_range_alert_tests.rs"]
+mod character_panel_range_alert_tests;
+
+#[cfg(test)]
+#[path = "character_panel_invalid_entry_tests.rs"]
+mod character_panel_invalid_entry_tests;
+
+#[cfg(test)]
+#[path = "character_panel_leading_auto_tests.rs"]
+mod character_panel_leading_auto_tests;
+
+#[cfg(test)]
+#[path = "character_panel_axes_tests.rs"]
+mod character_panel_axes_tests;

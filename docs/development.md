@@ -38,6 +38,8 @@ building locally; the downloaded app is still subject to Windows application-con
 
 On Linux and FreeBSD, PhotoCraft keeps its integrated client-side decorated title bar by default (#4439), including desktop-matched buttons. Enabling **System Title Bar** in Preferences switches to the system frame at the next launch: on GNOME/Wayland, winit provides font-free Adwaita controls; on X11, the window manager supplies the frame. Explicit saved choices are respected and Windows/macOS defaults are unchanged.
 
+A clipboard read waits for the app that owns the clipboard: arboard's Wayland data-control read has no time limit, and its X11 read waits up to 4 s for each format. On Linux and the BSDs, a paste reads the system clipboard on a worker thread with an arboard handle of its own, which the worker opens at its first read (`apps/photocraft/src/services/clipboard_reads.rs`). The window waits at most 2 s for copied files or text and 10 s for a bitmap, including opening that handle and the Wayland read of other image types. A read with no answer in that time fails the paste with an error, and later pastes fail at once until that app answers or a copy in PhotoCraft replaces the clipboard's contents. PhotoCraft keeps at most four such unanswered reads; past that, a copy does not start a new reader, and pastes fail until one of them ends. On X11, and on every backend on the BSDs, quitting within 25 s of an unanswered read waits for that read to end, so the app's own handle is the last one and hands what PhotoCraft copied to the clipboard manager.
+
 ```sh
 cargo run --release -p photocraft -- path/to/image.psd      # desktop app
 cargo run --release -p photocraft -- --control 7878 --control-token-file .private/control.token \
@@ -53,6 +55,29 @@ cargo xtask parity                                         # Photoshop menu cove
 Image code is slow at `opt-level 0`, so the workspace profile builds dependencies at `opt-level 2`. Use `--release` for anything interactive. Test builds compile ui-egui itself at `opt-level 0` (`[profile.test.package.photocraft-ui-egui]` in `Cargo.toml`): it was one of the biggest test-build units, and its tests run no heavy pixel code of their own.
 
 The dev profile builds PhotoCraft's crates with `debug = "line-tables-only"` and dependencies with no debug info: panic backtraces keep file and line in PhotoCraft code, and test binaries link about twice as fast. To inspect local variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=true`.
+
+### Faster local builds
+
+Install [sccache](https://github.com/mozilla/sccache) first, with any wrapper you already have turned off: Cargo runs the wrapper for every compile, so a missing or old one also breaks the install. The `--config` override below turns off a wrapper set in a config file; if your environment sets `RUSTC_WRAPPER`, unset it for the command too, because Cargo prefers it.
+
+```sh
+cargo --config "build.rustc-wrapper=''" install sccache --locked
+```
+
+Then put these settings in your user-level `~/.cargo/config.toml`, not in the repository, so they apply to every checkout on your machine:
+
+```toml
+[build]
+rustc-wrapper = "sccache"          # compile cache shared by all your target directories
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"                # ships with the toolchain; CI's Windows jobs link with it too
+```
+
+- **Compile cache.** sccache reuses compiled dependencies across target directories, branches and worktrees. It does not cache PhotoCraft's own crates in dev builds, because Cargo builds those incrementally. **On Windows, use sccache 0.20.0 or newer.** Since Rust 1.100, Cargo passes one `-L dependency=` path per built crate, so for crates with many dependencies (`craft`, `photocraft-automation`) the compiler command line goes over Windows' 32,767-character limit. Cargo then passes the arguments in a response file, but older sccache versions expand that file and fail with `os error 206` ([#13543](https://github.com/storytold/photocraft/issues/13543)). Check with `sccache --version`, and upgrade with the install command above. To build once without the wrapper, run `cargo --config "build.rustc-wrapper=''" build ...` (the same quoting works in cmd, PowerShell and POSIX shells). With several worktrees or target directories, also list their roots in `SCCACHE_BASEDIRS` (separated by `;` on Windows, `:` elsewhere; sccache 0.21.0 reads it for each compile, while 0.20 reads it only when its server starts, so run `sccache --stop-server` after changing it there), for example in the `[env]` table of the same file. sccache then omits those paths from its cache keys, so one checkout reuses what another compiled. In one measurement, a second target directory got 212 of 212 compiles from the cache with it, and 175 of 212 without.
+- **Linker.** On Windows, rust-lld links the large test binaries and the app faster than `link.exe`; a `photocraft-ui-egui` test rebuild took 25 s instead of 32 s on one machine. The delay-load arguments in `.cargo/config.toml` and the apps' `build.rs` are lld-link options too.
+- **Short target path on Windows.** Every `-L` path above starts with the target directory, so a short `CARGO_TARGET_DIR` (CI uses `D:\t`) keeps the command line shorter. A short path alone is not enough for `craft`: you still need a recent sccache or no wrapper.
+- **Where the time goes.** `cargo build --timings -p photocraft` writes `cargo-timings/cargo-timing.html` in the target directory, with one bar per crate. After a change in a low-layer crate, the chain `photocraft-algo` → `photocraft-engine-core` → `photocraft-ui-egui` → the app usually decides the wall time, and `photocraft-ui-egui` is the largest step. Splitting it is tracked in [#15701](https://github.com/storytold/photocraft/issues/15701).
 
 ### Faster test loops
 
@@ -114,7 +139,7 @@ the opted-in test; an unset variable leaves the ordinary behavior tests availabl
 After review, remove only the two generated PNGs and their owned temporary directory. The same
 Rust test and variable work on Windows with the native shell's environment-variable syntax.
 
-**GPU tests without a GPU.** Linux CI uses the shared `craft-common-actions` gate with Mesa's Vulkan driver installed. The gate builds the tests once into a nextest archive (`cargo xtask ci archive`) and runs them in shards from it (`cargo xtask ci tests`). One shard runs the configured `gpu` group alone, through `python3 scripts/ci-gpu-lavapipe.py`, with `WGPU_BACKEND=vulkan` and the lavapipe ICD explicitly selected; the other shards split the remaining tests. The script requires Vulkan parity evidence in that shard's output and rejects authored skips, except the documented software-adapter timing exceptions. xtask reads the group's filter from `.config/nextest.toml`, so no second filter needs maintaining. To run locally on Linux, install `mesa-vulkan-drivers libvulkan1`, build an archive and run `python3 scripts/ci-gpu-lavapipe.py <extracted>/target/debug/xtask ci tests --from <extracted> --gpu` as `scripts/ci-test-shard.sh` does. Windows uses WARP; this check does not certify Windows skip coverage.
+**GPU tests without a GPU.** Linux CI uses the shared `craft-common-actions` gate with Mesa's Vulkan driver installed. The gate builds the tests once into a nextest archive (`cargo xtask ci archive`) and runs them in shards from it (`cargo xtask ci tests`). One shard first runs the configured `gpu` group, with `WGPU_BACKEND=vulkan` and the lavapipe ICD explicitly selected by `scripts/ci-test-shard.sh`, and pipes its output through `python3 scripts/ci-gpu-lavapipe.py`; then it runs a smaller share of the remaining tests, which the other shards split. The script reads that output from standard input, requires Vulkan parity evidence in it and rejects authored skips, except the documented software-adapter timing exceptions. xtask reads the group's filter from `.config/nextest.toml`, so no second filter needs maintaining. To run locally on Linux, install `mesa-vulkan-drivers libvulkan1`, build an archive and run `scripts/ci-test-shard.sh --gpu-shard` with `NEXTEST_ARCHIVE_FILE`, `GATE_SHARD=1` and `GATE_SHARDS=2` set, as the gate does. Windows uses WARP; this check does not certify Windows skip coverage.
 
 ## Fonts (craft-fonts)
 
@@ -156,9 +181,11 @@ On Windows and Linux the first PhotoCraft holds an exclusive lock on `instance.l
 
 ## Graphics startup and device loss
 
-`--safe-gpu` starts with the CPU renderer for one launch (no GPU canvas; a software adapter for the window where the platform has one: WARP on Windows, llvmpipe over GL on Linux). Before creating the wgpu device the app writes and locks `gpu-starting.json` in the config directory; it clears it once the first frames have rendered. A launch that finds an unlocked marker knows the previous start died inside the graphics driver (#4) and uses the next safer backend (Windows: Vulkan → DX12 → CPU; Linux: Vulkan → GL → CPU; macOS: Metal → CPU), remembering a working hardware backend in `performance.gpuBackend` (Preferences › Performance › GPU Backend, with **Reset GPU Backend**). CPU recovery is temporary until **Keep Using CPU** is chosen in the recovery dialog; dismissing the dialog or quitting without a choice preserves the previous GPU preference (#3483). With `auto`, Intel and Qualcomm (Windows on ARM) adapters on Windows use DX12; when DXGI lists an Intel adapter, the app creates its wgpu instance with DX12 and GL only, so the first start doesn't load the Intel Vulkan driver, and a discrete GPU beside the Intel one also runs on DX12. Help › System Info shows the adapter, backend, driver and fallback state.
+`--safe-gpu` starts with the CPU renderer for one launch (no GPU canvas; a software adapter for the window where the platform has one: WARP on Windows, llvmpipe over GL on Linux). Before creating the wgpu device the app writes and locks `gpu-starting.json` in the config directory; it clears it once the first frames have rendered. A launch that finds an unlocked marker knows the previous start died inside the graphics driver (#4) and uses the next safer backend (Windows: Vulkan → DX12 → CPU; Linux: Vulkan → GL → CPU; macOS: Metal → CPU), remembering a working hardware backend in `performance.gpuBackend` (Preferences › Performance › GPU Backend, with **Reset GPU Backend**). CPU recovery is temporary until **Keep Using CPU** is chosen in the recovery dialog; dismissing the dialog or quitting without a choice preserves the previous GPU preference (#3483). With `auto`, Intel, AMD and Qualcomm (Windows on ARM) adapters on Windows use DX12 (AMD's Vulkan driver stalled the window for seconds on resize); when DXGI lists an Intel adapter, the app creates its wgpu instance with DX12 only, so the first start doesn't load the Intel Vulkan driver, and a discrete GPU beside the Intel one also runs on DX12. Under `auto` and without a `WGPU_BACKEND` override, whenever DXGI lists at least one Direct3D 12 adapter the instance leaves OpenGL out: wgpu's OpenGL backend keeps a hidden window on a thread that pumps no messages, and a keyboard-layout switch through its system hotkey then freezes the app (#9219, #15304). OpenGL stays only where DX12 lists no adapter at all, which on current Windows means no Direct3D 12 runtime at all (Windows 7, a DX12-less GPU; #5191, #1788) - Windows 10 and later list WARP even on old GPUs and in VMs, and WARP already ranks ahead of OpenGL there. Help › System Info shows the adapter, backend, driver and fallback state.
 
 On Linux, on a machine with several GPUs (say an eGPU, a discrete laptop GPU and an iGPU), `auto` takes the first discrete adapter the driver lists; choose another in Preferences › Performance › Advanced › GPU adapter (`performance.gpuAdapter`, Linux; a case-insensitive piece of the adapter's name, empty is automatic), or for one launch with `PHOTOCRAFT_GPU_ADAPTER=nvidia`. An adapter that is missing or can't present to the window falls back to the automatic choice, with a note in System Info.
+
+For automatic Linux launches, startup first checks Vulkan adapter metadata for the NVIDIA NVK/GM108 combination associated with UI corruption. Only when that exact adapter is present does PhotoCraft ensure OpenGL is included in the backend set and take over adapter selection. Other Linux systems keep wgpu's native automatic selection and backend set. If NVK/GM108 is the preferred adapter, the fallback must be surface-compatible and a different physical GPU; the same NVIDIA device exposed through another backend is not considered safe. The configured high-performance, low-power or no-preference ordering is preserved. Explicit backend, adapter and `WGPU_BACKEND` choices are not overridden.
 
 On DX12 the shader compiler is FXC (`d3dcompiler_47.dll`, part of Windows), or a `dxcompiler.dll` placed beside `photocraft.exe`, loaded by its full path. wgpu's default looks `dxcompiler.dll` up by name, which reaches the current directory and `PATH` and loaded other programs' incompatible builds (#712).
 
@@ -170,6 +197,12 @@ keep the marker for recovery.
 If the device is lost while running (#243), every GPU entry point checks the device's health flag first, the canvas switches to the CPU compositor for the rest of the session and a notice says "GPU device was lost; using the CPU renderer." `ui.gpu.simulateLoss` triggers this path from the control channel.
 
 The window itself draws with the same device (or, with the CPU canvas, one it watches), and nothing can draw it once wgpu reports that device lost, for example after a driver reset while the PC slept (#3438). A frame with shapes then panicked inside egui-wgpu ("Failed to create staging buffer", #1215). A frame without any froze the window, and the close button opened an unsaved-changes prompt nobody could see. `gpu_status::check_window` polls the device each frame. Once wgpu reports it lost, frames draw nothing, every unsaved document is written to crash recovery (`Services::flush_autosaves` waits for the writes), and the app closes; the next launch reopens them. `ui.gpu.simulateLoss {destroy: true}` destroys the real device to test this path.
+
+Automatic startup on Windows first scans DXGI vendor IDs. A complete scan without Intel skips
+the D3D12 capability probe. Finding Intel, or any factory, enumeration or adapter-description
+error, retains the original wgpu probe and its capability filtering before deciding whether to
+exclude Vulkan. This keeps legacy Intel and mixed-GPU behavior while avoiding device creation
+just to identify vendors on other systems.
 
 ## Logs
 
@@ -199,7 +232,6 @@ A file dragged in from the desktop logs two lines at `info` (`file_open.rs`; fil
 | `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` | Desktop app only: automation write root (`--automation-write-root`). Headless CLI modes require the flag |
 | `PHOTOCRAFT_IN_WINDOW_MENUS=1` (or `--in-window-menus`) | macOS: keep the menus inside the window instead of the menu bar. `0`, `false`, `no`, `off` or empty is off |
 | `PHOTOCRAFT_CPU_CANVAS=1` | Force the CPU canvas path instead of the wgpu shader canvas |
-| `PHOTOCRAFT_NATIVE_WAYLAND=1` | Linux: stay on native Wayland when a pen is attached (by default the window then opens through Xwayland, because Wayland gives the app no pen input; #639). A pen is an input device with `BTN_TOOL_PEN` and the `ABS_X`/`ABS_Y` axes; virtual keyboards that claim every key are not pens (#1072) |
 | `PHOTOCRAFT_GPU_ADAPTER=nvidia` | Linux: use the graphics adapter whose name contains this (case-insensitive); overrides `performance.gpuAdapter` for one launch |
 | `WGPU_BACKEND=dx12` | Pick the wgpu backend(s) (`vulkan`, `dx12`, `metal`, `gl`); overrides `performance.gpuBackend` and the startup fallback. Tests read it too: on Windows with an Intel GPU, run them with `WGPU_BACKEND=dx12`, since loading the Intel Vulkan driver crashes the test process with `STATUS_ACCESS_VIOLATION` (#4) |
 | `WGPU_DX12_COMPILER=fxc` | DX12 shader compiler (`fxc`, `dxc`, `auto`); `dxc` and `auto` look `dxcompiler.dll` up through the DLL search path |
@@ -276,8 +308,11 @@ cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
 cargo run -p photocraft-cli -- commands --filter blur                    # the command registry
+cargo run -p photocraft-cli -- commands file.automate.photomerge           # parameters for one command ID
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
+
+`commands <ID> --json` returns one registry entry as an object. `commands --json` returns an array, with an optional `--filter` for discovery.
 
 The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 
@@ -323,9 +358,8 @@ At startup the desktop lists recovery metadata, then decodes one document at a t
 
 `photocraft-cli mcp` serves MCP on stdio using `crates/automation`, which is built on `rmcp`:
 
-- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. Use `--headless` in scripts, tests and agent sessions: without it `mcp` works in the open window while the ArtCraft Launcher's agents switch is on, and may start PhotoCraft (When PhotoCraft Is Closed defaults to starting it). It drives an in-process engine session with ordered read directories and one write directory.
+- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. This is the setup for agents (client configuration: [MCP conventions](mcp.md#set-up)); use `--headless` in scripts, tests and agent sessions so the session never reaches a window. It drives an in-process engine session with ordered read directories and one write directory.
 - **Live app:** start `photocraft --control 7878 --control-token-file <private-path> --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`, then run `photocraft-cli mcp --bridge 127.0.0.1:7878 --control-token-file <private-path>`. The desktop process owns the roots; root flags on the bridging CLI are a usage error. See `docs/control-protocol.md#mcp-bridge`.
-- **Live app, no flags:** with the `AI-MCP` flag, turn on ArtCraft Launcher › Settings › AI agents and add the MCP client there; plain `photocraft-cli mcp` then works in the open window. The app publishes its port and token file in `agent-connection.json` in the settings folder; `mcp` reads it on every call. Without a launcher, a scratch `CRAFT_MCP_DIR` with an `apps.json` naming `photocraft` (the format in storytold/craft-ai-integrations, crate `craft-ai-agents`) turns the switch on for a test. See [MCP conventions](mcp.md#connecting-the-desktop-app-no-terminal). Test it against a scratch settings folder with `PHOTOCRAFT_CONFIG_DIR`, which both the app and the CLI honour.
 
 For headless MCP clients, pass absolute paths to deliberately chosen trusted workspace directories in the launch arguments. Desktop `PHOTOCRAFT_AUTOMATION_READ_ROOT` and `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` environment variables do **not** grant headless CLI access. Omitting a root flag deliberately denies that direction of access.
 
@@ -348,7 +382,7 @@ Tools:
 
 - `agent_folders` (where the app opens and saves files for agents: `read_folder`, `write_folder`; a headless session with several read roots adds `read_folders`. With the preferences' folders empty this is the default agent folder, `Documents/ArtCraft/Agents/PhotoCraft`. In `--bridge` mode both are `null`, with a note: the app's own launch decides)
 - `session_list`
-- `doc_open`, `doc_new`, `doc_place`, `doc_replace_smart_object`, `doc_export_layers`, `doc_export_data_sets`, `doc_import_data_sets`, `doc_save`, `doc_export`, `doc_inspect`, `doc_render_preview` (returns a PNG image), `doc_select`, `doc_close`
+- `doc_open`, `doc_new`, `doc_place`, `doc_replace_smart_object`, `doc_export_layers`, `doc_export_data_sets`, `doc_import_data_sets`, `doc_save`, `doc_export`, `doc_inspect`, `render_preview` (returns a PNG image), `doc_select`, `doc_close`
 - `command_list`, `command_run`, `command_batch` (several commands per call)
 - `jobs_list` (running background jobs with progress, then recently finished ones with their result or error), `jobs_cancel` (one job by id, or every running job)
 - bridge only: `ui_inspect`, `ui_screenshot`, `ui_pointer`, `ui_menu_invoke`, `ui_set`, `control_call`
@@ -407,7 +441,7 @@ A typical agent loop (place inputs under a configured read root and outputs unde
 1. `doc_open {path}`
 2. `command_list {filter:"blur"}`
 3. `command_run {id:"filter.blur.gaussianBlur", params:{radius:4}}`
-4. `doc_render_preview` to check the result
+4. `render_preview` to check the result
 5. `doc_save {path:"out.pcraft"}`
 
 ## Colour management
@@ -664,6 +698,7 @@ Running out of memory in the browser: a failed allocation aborts the WebAssembly
 To build and serve the web app entirely in Docker, run from the repository root:
 
 ```sh
+docker login dhi.io   # the base images are Docker Hardened Images
 docker build --load -t photocraft-web:local .
 docker run --rm -p 8080:8080 photocraft-web:local
 ```
@@ -675,7 +710,7 @@ How the web shell (`apps/photocraft-web/src/web.rs`) differs from desktop:
 
 - **File dialogs** use `rfd::AsyncFileDialog`. Chosen file contents arrive asynchronously through `Services::file_dialog`; this includes File › Open and single-file commands such as Place Embedded.
 - **Save / Save As / Export** trigger a browser download of the encoded bytes. The shell does this with a Blob, an object URL and a temporary `<a download>`, all created from Rust. There is no save dialog, so the suggested name becomes the download name.
-- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them. It reads each file with `DroppedFile::bytes_async` and pushes the bytes into `Services::inbox`.
+- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them. It reads each file with `DroppedFile::bytes_async` (files to open in name order) and pushes the bytes into `Services::inbox`.
 - **Startup failures:** `index.html` shows "Loading PhotoCraft…" until the app removes it, or replaces it with the error when the web runner fails to start. If the `.wasm` never downloads or doesn't match the page's `.js` (a stale cached `index.html` after a deploy), no Rust runs at all, so the page itself (CSS only, no script) adds a hint with a Reload link after 20 seconds.
 - **No control server:** browsers can't listen on TCP. To automate the web build, drive headless Chrome with `--remote-debugging-port`. `Page.setInterceptFileChooserDialog` plus `DOM.setFileInputFiles` covers Open, `Input.dispatchDragEvent` with `files` covers drops, and `Browser.setDownloadBehavior` captures downloads.
 - Headless Chrome on macOS (`--headless=new --enable-unsafe-webgpu`) gets a real WebGPU adapter.
@@ -862,14 +897,17 @@ clipped.
 Native desktop platforms use an adaptive memory policy evaluated against currently available
 physical RAM (excluding swap) and, where measurable, system commit headroom:
 - **Hard budget (H)** for known memory, with A the available RAM and C the commit headroom:
-  $\min(\lfloor 3A/4 \rfloor, A - 256 \text{ MiB}, C - r(C), \text{aggregate address-space cap})$, where the
-  commit reserve $r(C) = \min(\max(C/4, 256 \text{ MiB}), 512 \text{ MiB})$. An approved import therefore
-  always leaves at least `LOW_MEMORY_RESERVE` (256 MiB) free.
+  where C is known (Windows), $\min(C - r(C), \text{aggregate address-space cap})$, where the
+  commit reserve $r(C) = \min(\max(C/4, 256 \text{ MiB}), 512 \text{ MiB})$; otherwise
+  $\min(\lfloor 3A/4 \rfloor, A - 256 \text{ MiB}, \text{aggregate address-space cap})$. C counts the page
+  file, which backs what free RAM cannot hold, and Windows refuses an allocation only past it, so
+  there little free RAM asks for approval instead of refusing. An approved import therefore
+  always leaves at least `LOW_MEMORY_RESERVE` (256 MiB) of the measurement that set H.
 - **Soft budget (S)**: $\min(A/2, 8 \text{ GiB}, \max(A - 1 \text{ GiB}, A/4), \max(C - 512 \text{ MiB}, C/4), H)$
   (the commit term only where C is known).
 - The low-memory band: with more than 4/3 GiB free, automatic opening is unchanged (it leaves
   1 GiB free). Below that, up to a quarter of the free RAM opens automatically and the rest goes
-  to approval, up to $\min(3A/4, A - 256 \text{ MiB})$. The commit reserve shrinks from a flat
+  to approval, up to $\min(3A/4, A - 256 \text{ MiB})$ (or the commit room where C is known). The commit reserve shrinks from a flat
   512 MiB to a quarter of the headroom with a 256 MiB floor. At or below 256 MiB of either
   measurement there is no room and every file is refused. For example 1 GiB free gives S = 256 MiB
   and H = 768 MiB; 512 MiB free gives S = 128 MiB and H = 256 MiB.
@@ -932,10 +970,14 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   `total_inactive_file` on v1). A v1 `memsw` limit also caps RAM; per ancestor its swap allowance
   is `memsw limit - memory limit - swap already used`, and those allowances are combined
   separately from RAM headroom. A memory cgroup whose mount, path, membership, limit or usage
-  cannot be read, or whose membership file is malformed or empty, fails closed (available memory
-  is treated as zero, `Some(0)`) rather than falling back to unrestricted host RAM. That reading
-  gives H = 0 from the formula, so it stays refused (only a credited tile share can pass), and
-  the refusal says PhotoCraft measured no free memory or could not read the system's memory limit.
+  cannot be read, or whose membership file is malformed or empty, leaves the host's
+  `MemAvailable` and `SwapFree` (flagged `constraint_unreadable`): an upper bound, as on the
+  platforms that have no cgroup figure at all. Reading it as zero refused every file, even a
+  small JPEG, on machines with plenty of free RAM. PSD/PSB and layered-TIFF admission then treats
+  available RAM as unknown, with the host's free RAM as the headroom: up to 2 GiB opens without
+  asking, more needs approval (with the uncertain-capacity warning above 8 GiB), and nothing past
+  the host's free RAM less its reserve is admitted. Flat imports (`check_fits`) are bounded by the
+  host's free RAM and swap.
 - Applications can lower the admission threshold with `ImportOptions::psd_max_pixel_bytes`; explicit caller limits may lower admission, never bypass the hard boundary.
 - Concurrent PSD decodes are serialized using a process-wide, cancellation-aware admission gate, with nested decodes sharing the enclosing allowance.
 - A pending high-memory approval is bound to one source and one estimate. The engine keeps at
@@ -986,8 +1028,8 @@ Headless RPC and MCP report approval-required memory errors with byte counts (`r
 `softLimit`, `hardLimit`, and `availableRam` when known); here `availableRam` means available
 physical RAM. A hard-budget refusal reports
 `required` and `hardLimit`, plus `available` and `availableRam` when measured free memory set the
-limit (the typed `free_memory` field). Both fields then contain the smaller of available RAM and
-commit headroom (or the one measurement available), so `availableRam` can represent commit
+limit (the typed `free_memory` field). Both fields then contain the commit headroom where it is
+known, else the available RAM, so `availableRam` can represent commit
 headroom rather than physical RAM. There is never a soft limit, because no approval can raise
 that ceiling. A limit set by the caller, the platform cap, or an unknown capacity carries no
 free-memory figure. This holds for `doc.open` and `doc.place` and for the MCP `doc_open` and
@@ -995,8 +1037,7 @@ free-memory figure. This holds for `doc.open` and `doc.place` and for the MCP `d
 command. GUI automation imports currently cross a service boundary that returns string errors.
 
 When measured free memory set the limit, the refusal message gives the free amount and ends with
-"Close other apps and try again"; a reading of zero says PhotoCraft measured no free memory or
-could not read the system's memory limit. The approval prompt warns that PhotoCraft may run out of
+"Close other apps and try again"; a reading of zero says PhotoCraft measured no free memory. The approval prompt warns that PhotoCraft may run out of
 memory when opening the file would leave less than 1 GiB of the measured free RAM
 (`LOW_MEMORY_WARNING_MARGIN`).
 

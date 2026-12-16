@@ -35,8 +35,8 @@ pub use analysis::{CountGroup, Measurement, MeasurementScale, Note, Ruler};
 pub use blend_if::{BlendIf, BlendRange};
 pub use comps::{Artboard, ArtboardBackground, CompAppearance, CompLayerState, LayerComp};
 pub use effects::{
-    Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, Contour, Effect, FxCommon, FxPaint, GlobalLight, Glow, GlowSource, GlowTechnique, Gradient,
-    GradientStyle, Satin, Shadow, StrokeFx, StrokePosition,
+    Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, CANONICAL_KINDS, Contour, Effect, FxCommon, FxPaint, GlobalLight, Glow, GlowSource,
+    GlowTechnique, Gradient, GradientStyle, Satin, Shadow, StrokeFx, StrokePosition, sort_effects_canonical,
 };
 pub use frame::Frame;
 pub use mode::{ColorIndices, ColorTable, Duotone, DuotoneInk, StackMode};
@@ -49,7 +49,8 @@ pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
 pub use variables::{DataSet, DataValue, PixelAlign, PixelMethod, VarKind, VariableDef, Variables};
 pub use vector::{
-    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, ShapeLayer, ShapeStroke, StrokeAlign, Subpath, VectorMask,
+    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, PathSymmetry, ShapeLayer, ShapeStroke, StrokeAlign, Subpath,
+    VectorMask,
 };
 pub use video::{Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
 
@@ -294,7 +295,9 @@ impl LayerMask {
     }
 }
 
-/// Layer styles. Parsed PSD effect data is kept raw until the effects engine lands (M9).
+/// Layer styles. `items` is kept in Photoshop's canonical kind order ([`crate::CANONICAL_KINDS`])
+/// whatever order the effects were added in; parsed PSD effect data is additionally kept raw
+/// (`psd_raw`) for a byte-identical re-export.
 #[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct Effects {
     pub enabled: bool,
@@ -348,6 +351,9 @@ pub enum Fill {
         stops: Vec<(f32, Color)>,
         angle: f32,
         scale: f32,
+        /// Radius along the gradient divided by the perpendicular radius (Radial/Diamond).
+        #[serde(default = "gradient_aspect_default")]
+        aspect_ratio: f32,
         style: GradientStyle,
         reverse: bool,
         /// Opacity stops `(location, opacity)` (both `0..=1`); empty = each colour stop's alpha.
@@ -392,6 +398,10 @@ pub enum Fill {
     },
 }
 
+fn gradient_aspect_default() -> f32 {
+    1.0
+}
+
 impl Fill {
     /// A gradient fill with the classic settings: opaque stops at their alpha, 50 % midpoints,
     /// centred, no dither, aligned with the layer.
@@ -400,6 +410,7 @@ impl Fill {
             stops,
             angle,
             scale,
+            aspect_ratio: 1.0,
             style,
             reverse,
             opacity_stops: Vec::new(),
@@ -445,13 +456,13 @@ impl std::hash::Hash for Fill {
         std::mem::discriminant(self).hash(h);
         match self {
             Fill::Solid(c) => color(h, c),
-            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
+            Fill::Gradient { stops, angle, scale, aspect_ratio, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
                 stops.len().hash(h);
                 for (at, c) in stops {
                     bits(*at).hash(h);
                     color(h, c);
                 }
-                [*angle, *scale, offset.0, offset.1].map(bits).hash(h);
+                [*angle, *scale, *aspect_ratio, offset.0, offset.1].map(bits).hash(h);
                 std::mem::discriminant(style).hash(h);
                 (reverse, dither, align).hash(h);
                 opacity_stops.len().hash(h);
@@ -492,6 +503,9 @@ pub struct TextLayer {
     pub transform: Affine,
     /// Rasterized appearance (from PSD or our text engine).
     pub cache: Option<Surface>,
+    /// Whether the cached pixels were read from a file. Older native documents have no
+    /// reliable origin for their text pixels and use `None`.
+    pub cache_from_file: Option<bool>,
     /// Data of the PSD `TySh` block. On export it replaces the `TySh` entry in
     /// [`Layer::psd_blocks`] (the text engine updates this field when it edits text).
     pub psd_raw: Option<Arc<Vec<u8>>>,
@@ -506,6 +520,8 @@ pub struct TextLayer {
     pub antialias: text::AntiAlias,
     /// Warp Text settings (applied to the glyph outlines when rendering).
     pub warp: Option<text::TextWarp>,
+    /// Dynamic Text layout read from or written to a PSD. `None` = ordinary type.
+    pub dynamic: Option<text::DynamicText>,
 }
 
 impl Default for TextLayer {
@@ -517,6 +533,7 @@ impl Default for TextLayer {
             color: Color::BLACK,
             transform: Affine::IDENTITY,
             cache: None,
+            cache_from_file: Some(false),
             psd_raw: None,
             runs: Vec::new(),
             paragraphs: Vec::new(),
@@ -524,6 +541,7 @@ impl Default for TextLayer {
             orientation: text::Orientation::Horizontal,
             antialias: text::AntiAlias::Smooth,
             warp: None,
+            dynamic: None,
         }
     }
 }
@@ -551,6 +569,15 @@ impl TextLayer {
             runs.push((0, last.style.clone()));
         }
         runs.into_iter().map(|(len, style)| text::ParagraphRun { len, style }).collect()
+    }
+    /// The factor between the layer's own points and the size, leading and steps the Type
+    /// controls show: the length of the transform's vertical axis, as the reference application
+    /// reads a layer scaled 100% wide and 65% high at 65% of its size (#5858). Rotation leaves it
+    /// at 1; a degenerate transform reads 1.
+    pub fn shown_scale(&self) -> f32 {
+        let [_, _, c, d, _, _] = self.transform.m;
+        let k = c.hypot(d) as f32;
+        if k.is_finite() && k > 1e-3 { k } else { 1.0 }
     }
     /// Copies the first run's family, size and colour into the summary fields.
     pub fn sync_summary(&mut self) {
@@ -610,8 +637,12 @@ pub struct SmartObject {
     pub contents_id: SmartContentsId,
     /// Embedded source file bytes (PSD, PNG, …) or linked path.
     pub source: SmartSource,
+    /// Canvas size recorded when a linked source was placed or updated.
+    pub source_size: Option<Size>,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
+    /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
+    pub svgz_as_vector: bool,
     pub transform: Affine,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
@@ -631,6 +662,9 @@ pub struct SmartObject {
     /// Layer › Smart Objects › Stack Mode: when set, the source's top-level layers are combined
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
+    /// Explicit resampling choice for the placement. An imported PSD has no saved sampler,
+    /// so its original filter cache can be reused until a sampler is chosen.
+    pub interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
     /// `transform`, which then holds its affine approximation at the source origin.
@@ -643,7 +677,9 @@ impl SmartObject {
         Self {
             contents_id: SmartContentsId::fresh(),
             source,
+            source_size: None,
             vector_preview: None,
+            svgz_as_vector: false,
             transform,
             smart_filters: Vec::new(),
             cache,
@@ -652,8 +688,14 @@ impl SmartObject {
             filter_mask: None,
             warp: None,
             stack_mode: None,
+            interpolation: None,
             perspective: None,
         }
+    }
+
+    /// Resampling used to render the placement, including imported PSDs with no known sampler.
+    pub fn sampling(&self) -> photocraft_geom::Interpolation {
+        self.interpolation.unwrap_or_default()
     }
 
     /// Where the placed source lands (transform, perspective and warp), as JSON: the placement a
@@ -760,6 +802,10 @@ pub struct Layer {
     /// PSD layer id (`lyid`), kept so ids stay stable across round trips.
     /// Cleared by [`Layer::duplicate`].
     pub psd_id: Option<u32>,
+    /// The layer record's rect as read from a PSD. Export writes it again while the pixels
+    /// still fit inside it, so a resave doesn't crop margins the file stored, as Photoshop
+    /// keeps them.
+    pub psd_rect: Option<Rect>,
     /// Photoshop-rendered pixels for fill layers (see [`FillCache`]).
     pub fill_cache: Option<FillCache>,
     /// Layer › Link Layers: layers sharing a link group move together. `None` = not linked.
@@ -809,6 +855,7 @@ impl Layer {
             frame: None,
             psd_blocks: Vec::new(),
             psd_id: None,
+            psd_rect: None,
             fill_cache: None,
             link_group: None,
             excluded_channels: 0,
@@ -880,8 +927,7 @@ impl Layer {
 pub struct Guides {
     pub horizontal: Vec<f64>,
     pub vertical: Vec<f64>,
-    /// Guides given their own colour (View › Guides › New Guide… › Color). The rest use
-    /// Preferences › Guides, Grid & Slices › Guide colour.
+    /// Stored guide colours. Older files without a colour entry use the current guide preference.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colors: Vec<GuideColor>,
 }
@@ -901,6 +947,18 @@ impl Guides {
     /// The guide's own colour, if it has one.
     pub fn color(&self, vertical: bool, position: f64) -> Option<[u8; 3]> {
         self.colors.iter().find(|c| c.vertical == vertical && c.position == position).map(|c| c.rgb)
+    }
+
+    /// Build one lookup for callers enumerating many guides during a canvas pass.
+    pub fn color_lookup(&self) -> impl Fn(bool, f64) -> Option<[u8; 3]> {
+        let key = |vertical, position: f64| (vertical, if position == 0.0 { 0 } else { position.to_bits() });
+        let mut colors = std::collections::HashMap::with_capacity(self.colors.len());
+        for color in &self.colors {
+            if !color.position.is_nan() {
+                colors.entry(key(color.vertical, color.position)).or_insert(color.rgb);
+            }
+        }
+        move |vertical, position| colors.get(&key(vertical, position)).copied()
     }
 
     /// Give the guide at `position` its own colour (`None` returns it to the preference colour).
@@ -931,7 +989,9 @@ pub enum ColorIndicates {
 
 /// An extra (alpha or spot) channel, also used for the temporary Quick Mask channel.
 ///
-/// The surface is grayscale at the document depth; white = selected (1.0), black = masked.
+/// The surface is grayscale at the document depth. A saved alpha channel stores the gray it shows:
+/// white is selected under Masked Areas, black under Selected Areas ([`Self::selection_strength`]).
+/// The Quick Mask always stores selection strength (white = selected).
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct AlphaChannel {
     pub name: String,
@@ -953,10 +1013,39 @@ impl AlphaChannel {
         Self { name: name.into(), surface, spot: None, color: Self::DEFAULT_COLOR, opacity: 0.5, indicates: ColorIndicates::MaskedAreas }
     }
 
-    /// Overlay coverage (0..1, before opacity) for channel value `v`: spot channels show ink
-    /// where the channel is white, alpha channels follow [`ColorIndicates`].
+    /// Overlay coverage (0..1, before opacity) of the Quick Mask, which stores selection strength:
+    /// the colour follows [`ColorIndicates`]. Spot channels show ink where the channel is white.
     pub fn overlay_coverage(&self, v: f32) -> f32 {
         if self.spot.is_some() || self.indicates == ColorIndicates::SelectedAreas { v } else { 1.0 - v }
+    }
+
+    /// Overlay coverage (0..1, before opacity) of a saved channel, which stores the gray it shows:
+    /// the colour covers its black, the masked or the selected areas as [`ColorIndicates`] names
+    /// them. Spot channels show ink where the channel is white.
+    pub fn saved_overlay_coverage(&self, v: f32) -> f32 {
+        if self.spot.is_some() { v } else { 1.0 - v }
+    }
+
+    /// Selection strength (1 = selected) of value `v` of a saved alpha channel: black is selected
+    /// under Selected Areas. Its own inverse, so it also turns a strength into the stored gray.
+    pub fn selection_strength(&self, v: f32) -> f32 {
+        if self.spot.is_none() && self.indicates == ColorIndicates::SelectedAreas { 1.0 - v } else { v }
+    }
+}
+
+/// Layer Mask Display Options: the colour and opacity of the layer mask rubylith. One setting per
+/// document, shared by all its layer masks; a PSD keeps it in its global layer mask info.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct MaskOverlay {
+    pub color: Color,
+    /// 0..1.
+    pub opacity: f32,
+}
+
+impl Default for MaskOverlay {
+    /// Red at 50 %, as for a new alpha channel.
+    fn default() -> Self {
+        Self { color: AlphaChannel::DEFAULT_COLOR, opacity: 0.5 }
     }
 }
 
@@ -980,6 +1069,10 @@ pub struct Metadata {
     /// Raw PSD global additional-layer-info blocks: (signature, key, data),
     /// e.g. `lnk2` embedded smart-object files, `Patt` patterns, `Txt2`.
     pub psd_global_blocks: Vec<PsdGlobalBlock>,
+    /// Each linked smart object file's size and modification time (nanoseconds since 1970) when
+    /// its layers last read it, by stored path. Saved with the document, so a file that changed
+    /// while the document was closed makes its layers out of date when it is opened (#18180).
+    pub linked_stamps: std::collections::BTreeMap<String, (u64, u128)>,
 }
 
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
@@ -1016,6 +1109,10 @@ pub struct Document {
     /// Quick Mask was entered with no selection, so an untouched white mask (Color Indicates
     /// Masked Areas) leaves no selection rather than Select All.
     pub quick_mask_unselected: bool,
+    /// Layer Mask Display Options as the file had them, or as the session last gave them before a
+    /// save; `None`: a file without them, which opens with the value last confirmed. The session
+    /// keeps the live value outside history (`DocState::mask_overlay`).
+    pub mask_overlay: Option<MaskOverlay>,
     /// Patterns stored with the document (PSD `Patt`/`Pat2`/`Pat3`): those its layers use, plus
     /// any imported with it.
     pub patterns: Vec<Pattern>,
@@ -1111,6 +1208,7 @@ impl Document {
             clipping_path: None,
             quick_mask: None,
             quick_mask_unselected: false,
+            mask_overlay: None,
             patterns: Vec::new(),
             color_table: None,
             color_indices: None,

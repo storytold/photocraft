@@ -14,6 +14,9 @@
 # To remove your names, delete your entry (or set fields empty) in a PR. The next
 # contributors.py run, and the next build, drop them.
 
+[people.ChristianKleineidam]
+sync_github_name = true
+
 [people.chrisringrose]
 sync_github_name = true
 
@@ -206,6 +209,9 @@ sync_github_name = true
 [people.00xJS]
 sync_github_name = true
 
+[people.pivattogui]
+sync_github_name = true
+
 [people.guillehr2]
 real_name = "Guillem Hermida"
 sync_github_name = true
@@ -362,6 +368,9 @@ real_name = "Sven Lafebre"
 [people.kirubhakaran12]
 sync_github_name = true
 
+[people.crastinator]
+sync_github_name = true
+
 [people.qvest-ssels]
 real_name = "Stefan Sels"
 display_name = "tronicum"
@@ -372,3 +381,7 @@ display_name = "mexicann"
 
 [people.webglobepl]
 real_name = "Maciej Malinowski"
+
+[people.Hamza0101]
+real_name = "Hamza Naveed"
+display_name = "Hamza0101"

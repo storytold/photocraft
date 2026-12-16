@@ -597,9 +597,10 @@ fn package_never_overwrites_one_link_copy_with_another() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A second package into the same folder copies its links beside the first one's, never over them.
+/// A second package into the same folder writes nothing without `overwrite`; with it the old
+/// package is replaced, so the link copy keeps its plain name (#14075).
 #[test]
-fn package_keeps_files_already_in_links() {
+fn package_again_needs_overwrite_and_replaces_the_old_links() {
     let dir = tmp("package-again");
     let link = format!("{dir}/art.png");
     let mut src = crate::session();
@@ -610,11 +611,12 @@ fn package_keeps_files_already_in_links() {
     let first = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
     let first = first["links"][0].as_str().unwrap().to_string();
     let kept = std::fs::read(&first).unwrap();
-    let second = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
-    let second = second["links"][0].as_str().unwrap();
-    assert_ne!(second, first);
-    assert!(second.ends_with("Links/art_1.png"), "{second}");
+    assert!(s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).is_err());
     assert_eq!(std::fs::read(&first).unwrap(), kept);
+    let second = s.execute("file.package", json!({"dir": format!("{dir}/pkg"), "overwrite": true})).unwrap();
+    let second = second["links"][0].as_str().unwrap();
+    assert_eq!(second, first, "the copy keeps its plain name");
+    assert!(second.ends_with("Links/art.png"), "{second}");
     assert_eq!(std::fs::read(second).unwrap(), kept);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -645,13 +647,14 @@ fn paths_export_as_illustrator_postscript() {
         let tri = Subpath::polygon(&[(10.0, 10.0), (100.0, 10.0), (50.0, 90.0)]);
         let mut curve = Subpath::polyline(&[(0.0, 0.0), (300.0, 150.0)]);
         curve.knots[0] = Knot::smooth(photocraft_geom::Point::new(0.0, 0.0), photocraft_geom::Point::new(0.0, 0.0), photocraft_geom::Point::new(50.0, 0.0));
-        d.paths.push(NamedPath { name: "Shapes".into(), path: Path::new(vec![tri, curve]), psd_raw: None });
+        d.paths.push(NamedPath { name: "Shapes".into(), path: Path::new(vec![tri, curve]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
     let r = s.execute("file.export.pathsToIllustrator", json!({})).unwrap();
-    let ai = r["ai"].as_str().unwrap();
-    assert!(ai.starts_with("%!PS-Adobe-2.0 EPSF-1.2"));
+    // LF line endings for these checks; the file has CR ones (#13779).
+    let ai = &r["ai"].as_str().unwrap().replace('\r', "\n");
+    assert!(ai.starts_with("%!PS-Adobe-2.0\n"));
     assert!(ai.contains("%%BoundingBox: 0 0 300 150"));
     assert!(ai.contains("1 XR\n10.0000 140.0000 m\n100.0000 140.0000 L\n"), "{ai}");
     assert!(ai.contains("\nn\n*U\n") && ai.contains("\nN\n*U\n"));
@@ -806,12 +809,43 @@ fn disabled_printing_never_spools() {
 fn printers_lists_the_spooler_destinations_without_a_document() {
     let mut s = crate::session();
     *s.printer_source_mut() = Some(test_printers());
-    let r = s.execute("file.printers", json!({})).unwrap();
-    assert_eq!(r["printers"], json!([{"name": "Studio", "default": false}, {"name": "Office", "default": true}]));
-    assert_eq!(r["default"], "Office");
+    for params in [json!({}), json!({"printServer": null}), json!({"printServer": ""})] {
+        let r = s.execute("file.printers", params).unwrap();
+        assert_eq!(r["printers"], json!([{"name": "Studio", "default": false}, {"name": "Office", "default": true}]));
+        assert_eq!(r["default"], "Office");
+    }
     *s.printer_source_mut() = Some(std::sync::Arc::new(Vec::new));
     let r = s.execute("file.printers", json!({})).unwrap();
     assert_eq!((r["printers"].clone(), r["default"].clone()), (json!([]), Value::Null));
+}
+
+#[test]
+fn printer_list_schema_accepts_named_servers() {
+    crate::install().unwrap();
+    let spec = crate::commands::find("file.printers").unwrap();
+    let params = crate::param_schema::of(spec).unwrap();
+    let server = params.param("printServer").unwrap();
+    for address in ["office:631", "/run/cups/cups.sock"] {
+        assert!(server.accepts(&json!(address)), "{address}");
+    }
+}
+
+#[test]
+fn printer_list_rejects_a_misspelled_server_before_querying_the_spooler() {
+    let mut s = crate::session();
+    *s.printer_source_mut() = Some(std::sync::Arc::new(|| panic!("invalid parameters must not query the local spooler")));
+    let err = s.execute("file.printers", json!({"printSever": "office"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `printSever`") && err.contains("printServer"), "{err}");
+}
+
+#[test]
+fn printer_list_rejects_non_string_servers_before_querying_the_spooler() {
+    let mut s = crate::session();
+    *s.printer_source_mut() = Some(std::sync::Arc::new(|| panic!("invalid parameters must not query the local spooler")));
+    for server in [json!(42), json!(false), json!(["office"]), json!({"host": "office"})] {
+        let err = s.execute("file.printers", json!({"printServer": server})).unwrap_err().to_string();
+        assert!(err.contains("`printServer` must be a string"), "{err}");
+    }
 }
 
 /// Threads that list printers at the same time enter the spooler one at a time: the stand-in
@@ -1601,6 +1635,72 @@ fn printed_pdf_uses_winansi_for_labels_and_descriptions() {
     assert!(content.contains(r"(Caf\351 \226 r\351sum\351.psd) Tj"), "{content}");
     assert!(content.contains(r"(Price: \20020 \(proof\)) Tj"), "{content}");
     assert!(content.is_ascii(), "encoded bytes are escaped, never UTF-8 text operands");
+}
+
+/// The linked path is document data: a file the session's gate refuses is packaged as missing,
+/// never copied into the package (#sec).
+#[test]
+fn package_skips_links_the_session_refuses() {
+    fn deny_png_paths(_: &str, p: &Value) -> Result<()> {
+        match p.get("path").and_then(Value::as_str) {
+            Some(path) if path.ends_with(".png") => Err(other(format!("source path refused: {path}"))),
+            _ => Ok(()),
+        }
+    }
+    let dir = tmp("package_refused");
+    let link = format!("{dir}/art.png");
+    let mut src = crate::session();
+    src.execute("file.new", json!({"width": 20, "height": 20, "background": "#ff0000"})).unwrap();
+    crate::file_cmds::save_doc(&src.active().unwrap().doc, &link, None).unwrap();
+    let mut s = session("rgb", 8);
+    s.execute("file.placeLinked", json!({"path": link})).unwrap();
+    s.authorize = Some(deny_png_paths);
+    let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
+    assert_eq!(r["links"], json!([]));
+    assert_eq!(r["missing"], json!([link]));
+    assert!(!std::path::Path::new(&format!("{dir}/pkg/Print Me/Links/art.png")).exists());
+}
+
+/// A gate that allows `file.package` but refuses the command the renderer reads linked files with
+/// still keeps the file out of the package.
+#[test]
+fn package_applies_the_source_read_gate() {
+    fn deny_source_reads(id: &str, _: &Value) -> Result<()> {
+        if id == "layer.smartObjects.updateModifiedContent" { Err(other("source reads are refused")) } else { Ok(()) }
+    }
+    let dir = tmp("package_read_gate");
+    let link = format!("{dir}/art.png");
+    let mut src = crate::session();
+    src.execute("file.new", json!({"width": 20, "height": 20, "background": "#ff0000"})).unwrap();
+    crate::file_cmds::save_doc(&src.active().unwrap().doc, &link, None).unwrap();
+    let mut s = session("rgb", 8);
+    s.execute("file.placeLinked", json!({"path": link})).unwrap();
+    s.authorize = Some(deny_source_reads);
+    let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
+    assert_eq!(r["missing"], json!([link]));
+    s.authorize = None;
+    let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg2")})).unwrap();
+    assert_eq!(r["links"].as_array().map(Vec::len), Some(1), "an ungated package still copies the link");
+}
+
+/// A gate that approves `file.package` by its `dir` still sees that `dir` when the link is checked:
+/// the link's `path` is added to the package params, not put in their place.
+#[test]
+fn package_source_check_keeps_the_package_params() {
+    fn allow_package_with_dir(id: &str, p: &Value) -> Result<()> {
+        if id == "file.package" && p.get("dir").is_none() { Err(other("file.package needs an approved dir")) } else { Ok(()) }
+    }
+    let dir = tmp("package_keeps_params");
+    let link = format!("{dir}/art.png");
+    let mut src = crate::session();
+    src.execute("file.new", json!({"width": 20, "height": 20, "background": "#ff0000"})).unwrap();
+    crate::file_cmds::save_doc(&src.active().unwrap().doc, &link, None).unwrap();
+    let mut s = session("rgb", 8);
+    s.execute("file.placeLinked", json!({"path": link})).unwrap();
+    s.authorize = Some(allow_package_with_dir);
+    let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
+    assert_eq!(r["missing"], json!([]));
+    assert_eq!(r["links"].as_array().map(Vec::len), Some(1));
 }
 
 #[test]

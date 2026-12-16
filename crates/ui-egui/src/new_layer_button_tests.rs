@@ -61,13 +61,18 @@ fn confirm_new_layer(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>)
     h.run_steps(3);
 }
 fn alt_footer(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>) {
-    h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    footer_click(h, Modifiers::ALT);
+}
+
+/// Clicks the footer's New Layer button holding `mods` (Alt among them), which opens the dialog.
+fn footer_click(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) {
+    h.event(egui::Event::ModifiersChanged(mods));
     h.run_steps(1);
     let point = h.get_by_role_and_label(egui::accesskit::Role::Button, "Create a new layer").rect().center();
     for event in [
         egui::Event::PointerMoved(point),
-        egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT },
-        egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT },
+        egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: mods },
+        egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: false, modifiers: mods },
     ] {
         h.event(event);
         h.run_steps(1);
@@ -106,14 +111,17 @@ fn collapsed_artboard_menu_and_shortcuts_create_above_the_board() {
     }
 }
 #[test]
-fn alt_footer_keeps_collapsed_artboard_placement_without_leaking_to_the_menu() {
+fn alt_footer_places_above_a_collapsed_artboard_as_the_menu_does() {
     let mut h = panel();
     let board = collapsed_board(&mut h);
     alt_footer(&mut h);
     confirm_new_layer(&mut h);
     let state = h.state().session.active().unwrap();
-    let child = state.active_layer.unwrap();
-    assert_eq!(state.doc.artboard_of(child), Some(board));
+    let new = state.active_layer.unwrap();
+    // #20886: directly above the board at the top level, as Layer › New › Layer... puts it.
+    assert_eq!(state.doc.artboard_of(new), None);
+    let board_index = state.doc.layers.iter().position(|layer| layer.id == board).unwrap();
+    assert_eq!(state.doc.layers[board_index + 1].id, new);
     assert_eq!(h.state().session.journal.iter().rev().find(|(id, _)| id == "layer.new.layer").unwrap().1[photocraft_engine::new_layer::FOOTER_ORIGIN], true);
     h.state_mut().run("layer.select", json!({"layer":board.0})).unwrap();
     h.run_steps(2);
@@ -125,5 +133,65 @@ fn alt_footer_keeps_collapsed_artboard_placement_without_leaking_to_the_menu() {
     crate::menus::invoke(h.state_mut(), &ctx, "layer.new.layer", json!({})).unwrap();
     confirm_new_layer(&mut h);
     let state = h.state().session.active().unwrap();
-    assert_eq!(state.doc.artboard_of(state.active_layer.unwrap()), None, "footer origin is per-dialog, not remembered");
+    assert_eq!(state.doc.artboard_of(state.active_layer.unwrap()), None, "the menu after the footer");
+}
+
+#[test]
+fn ctrl_alt_footer_keeps_its_earlier_placement_inside_a_collapsed_artboard() {
+    // Not measured by #20886 (Ctrl with Alt): OK still puts the layer inside the collapsed active
+    // board, where Alt alone and the menu now put it above.
+    let mut h = panel();
+    let board = collapsed_board(&mut h);
+    footer_click(&mut h, Modifiers::ALT | Modifiers::COMMAND);
+    confirm_new_layer(&mut h);
+    let state = h.state().session.active().unwrap();
+    assert_eq!(state.doc.artboard_of(state.active_layer.unwrap()), Some(board));
+}
+
+#[test]
+fn new_layer_dialog_refuses_document_modes_that_cannot_create_a_layer() {
+    for (mode, reason) in [
+        ("indexed", "New Layer is not available in Indexed Color mode"),
+        ("bitmap", "New Layer is not available in Bitmap mode"),
+        ("multichannel", "New Layer is not available in Multichannel mode"),
+    ] {
+        let mut session = photocraft_engine::Session::new();
+        let setup_mode = if mode == "bitmap" { "gray" } else { "rgb" };
+        session.execute("file.new", json!({"width": 8, "height": 8, "mode": setup_mode, "depth": 8, "background": "white"})).unwrap();
+        match mode {
+            "indexed" => {
+                session.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap()
+            }
+            "bitmap" => session.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap(),
+            _ => session.execute("image.mode.multichannel", json!({})).unwrap(),
+        };
+        let expected_mode = match mode {
+            "indexed" => photocraft_color::ColorMode::Indexed,
+            "bitmap" => photocraft_color::ColorMode::Bitmap,
+            _ => photocraft_color::ColorMode::Multichannel,
+        };
+        assert_eq!(session.active().unwrap().doc.mode, expected_mode, "fixture mode");
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
+        });
+        h.run_steps(4);
+
+        let ctx = h.ctx.clone();
+        let error = crate::menus::invoke(h.state_mut(), &ctx, "layer.new.layer", json!({})).unwrap_err();
+        assert!(error.to_string().contains(reason), "{mode}: {error}");
+        h.run_steps(2);
+        assert!(!dialog_open(&h), "{mode}: the unavailable dialog must not open");
+
+        let footer = json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true});
+        let error = crate::menus::invoke(h.state_mut(), &ctx, "layer.new.layer", footer).unwrap_err();
+        assert!(error.to_string().contains(reason), "{mode} footer: {error}");
+        assert!(!dialog_open(&h), "{mode}: footer-origin dialog must not open");
+    }
+
+    let mut h = panel();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "layer.new.layer", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(dialog_open(&h), "RGB remains eligible");
 }

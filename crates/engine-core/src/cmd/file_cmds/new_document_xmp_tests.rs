@@ -89,20 +89,20 @@ fn tagged_new_and_preset_documents_write_all_seven_properties_from_their_profile
 }
 
 #[test]
-fn clipboard_and_paste_without_a_document_get_fresh_xmp_without_inheriting_metadata_or_tagging() {
+fn clipboard_documents_get_fresh_xmp_without_inheriting_metadata_or_tagging() {
     for depth in [8, 16, 32] {
-        for paste_without_document in [false, true] {
+        for close_source in [false, true] {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 3, "height": 2, "depth": depth, "profile": "display-p3"})).unwrap();
             Arc::make_mut(s.active_mut().unwrap().doc_mut()).metadata.xmp = Some("<source-only-metadata/>".into());
             s.execute("select.all", json!({})).unwrap();
             s.execute("edit.copy", json!({})).unwrap();
-            if paste_without_document {
+            if close_source {
                 s.execute("file.close", json!({})).unwrap();
                 assert!(s.documents().is_empty());
             }
             let before = Local::now().timestamp();
-            s.execute(if paste_without_document { "edit.paste" } else { "file.newFromClipboard" }, json!({})).unwrap();
+            s.execute("file.newFromClipboard", json!({})).unwrap();
             let after = Local::now().timestamp();
             let doc = &s.active().unwrap().doc;
             assert_eq!((doc.size.width, doc.size.height), (3, 2));
@@ -137,6 +137,11 @@ fn file_info_ok_and_editing_descriptive_fields_preserve_the_starting_dates() {
     let submitted = s.execute("file.fileInfo", json!({})).unwrap();
     s.execute("file.fileInfo", submitted).unwrap();
     assert_eq!(packet(&s), original, "OK without changes keeps the complete starting packet");
+    let history = s.active().unwrap().history.past_len();
+    let error = s.execute("file.fileInfo", json!({"title": "Unapplied", "auther": "Unapplied"})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `auther`"), "{error}");
+    assert_eq!(packet(&s), original, "a typo must refuse the entire metadata edit");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
     s.execute("file.fileInfo", json!({"title": "Before dawn"})).unwrap();
     for name in PROPERTIES {
         assert_eq!(property(packet(&s), name), property(&original, name), "File Info does not rewrite {name}");
