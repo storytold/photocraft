@@ -535,32 +535,60 @@ fn refresh_moved_mockups(doc: &mut Document, ids: &[LayerId], canvas_changed: bo
 
 /// Mockups affected by moving the artwork, one of its inputs, or an enclosing group.
 pub fn affected_mockups(doc: &Document, ids: &[LayerId], canvas_changed: bool) -> Vec<LayerId> {
-    let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();
-    let moved = |path: &[usize]| paths.iter().any(|root| path.starts_with(root));
-    let mut affected = Vec::new();
-    doc.layers.iter().for_each(|layer| collect_mockups(doc, layer, &moved, canvas_changed, &mut affected));
-    affected
-}
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-fn collect_mockups(doc: &Document, layer: &Layer, moved: &impl Fn(&[usize]) -> bool, canvas_changed: bool, affected: &mut Vec<LayerId>) {
-    if let Some(children) = layer.children() {
-        for child in children {
-            collect_mockups(doc, child, moved, canvas_changed, affected);
+    let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();
+    let mut pending = VecDeque::new();
+    let mut inputs = BTreeMap::<LayerId, BTreeSet<LayerId>>::new();
+    let mut consumers = BTreeMap::<LayerId, Vec<LayerId>>::new();
+    for (path, _, layer) in doc.walk() {
+        if paths.iter().any(|root| path.starts_with(root)) {
+            pending.push_back(layer.id);
+        }
+        let LayerContent::Smart(sm) = &layer.content else { continue };
+        let mut filters = sm.smart_filters.iter().filter(|f| sm.filters_enabled && f.visible && f.params["__mockupSurface"] == true).peekable();
+        if filters.peek().is_none() {
+            continue;
+        }
+        if canvas_changed {
+            pending.push_back(layer.id);
+        }
+        let sources = inputs.entry(layer.id).or_default();
+        for filter in filters {
+            for key in ["__mockupBaseLayer", "__mockupDepthLayer"] {
+                if let Some(source) = filter.params[key].as_u64().map(LayerId)
+                    && sources.insert(source)
+                {
+                    consumers.entry(source).or_default().push(layer.id);
+                }
+            }
         }
     }
-    let affected_input = |id| doc.path_of(id).is_some_and(|path| moved(&path)) || affected.contains(&id);
-    if let LayerContent::Smart(sm) = &layer.content
-        && sm.filters_enabled
-        && sm.smart_filters.iter().any(|filter| {
-            filter.visible
-                && filter.params["__mockupSurface"] == true
-                && (canvas_changed
-                    || affected_input(layer.id)
-                    || ["__mockupBaseLayer", "__mockupDepthLayer"].iter().any(|key| filter.params[*key].as_u64().map(LayerId).is_some_and(affected_input)))
-        })
-    {
-        affected.push(layer.id);
+    let mut visited = BTreeSet::new();
+    while let Some(id) = pending.pop_front() {
+        if visited.insert(id) {
+            pending.extend(consumers.get(&id).into_iter().flatten().copied());
+        }
     }
+    visited.retain(|id| inputs.contains_key(id));
+    inputs.retain(|id, sources| {
+        sources.retain(|source| visited.contains(source));
+        visited.contains(id)
+    });
+    let mut ready: VecDeque<_> = inputs.iter().filter(|(_, sources)| sources.is_empty()).map(|(&id, _)| id).collect();
+    let mut ordered = Vec::new();
+    while let Some(id) = ready.pop_front() {
+        ordered.push(id);
+        for consumer in consumers.get(&id).into_iter().flatten() {
+            if let Some(sources) = inputs.get_mut(consumer)
+                && sources.remove(&id)
+                && sources.is_empty()
+            {
+                ready.push_back(*consumer);
+            }
+        }
+    }
+    ordered
 }
 
 /// `dx` and `dy` folded into one `tile`. A tile with no extent leaves the delta unchanged.

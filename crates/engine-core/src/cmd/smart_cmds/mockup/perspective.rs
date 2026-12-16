@@ -8,17 +8,18 @@ use photocraft_algo::transform::{Homography, warp_surface_clipped};
 use super::{Rect, Result, Value, amount};
 use crate::smart_cmds::Surface;
 
-pub(super) fn warp(art: &Surface, canvas: Rect, params: &Value) -> Result<Option<Surface>> {
+pub(super) fn warp(art: &Surface, clip: Rect, params: &Value) -> Result<Option<Surface>> {
+    let canvas = super::sampling_frame(params, clip);
     let strength = f64::from(amount(params, "__mockupPerspective", 100.0, 100.0));
     let bounds = art.content_bounds();
     if params["__mockupMode"] == "fabric" || strength == 0.0 || bounds.is_empty() || canvas.is_empty() {
         return Ok(None);
     }
-    if let Some(result) = calibrated_scene(art, bounds, canvas, params, strength)? {
+    if let Some(result) = calibrated_scene(art, bounds, canvas, clip, params, strength)? {
         return Ok(Some(result));
     }
     if let Some(quad) = calibrated_wall(bounds, params, strength) {
-        return project_quad(art, bounds, canvas, quad);
+        return project_quad(art, bounds, clip, quad);
     }
     let map = &params["__mockupPlaneDepth"];
     let Some(w) = map["w"].as_u64().filter(|w| (8..=192).contains(w)).map(|w| w as usize) else { return Ok(None) };
@@ -37,7 +38,7 @@ pub(super) fn warp(art: &Surface, canvas: Rect, params: &Value) -> Result<Option
     if let Some(guides) = Guides::read(&map["guides"])
         && let Some(joint) = guides.joint(canvas, bounds, w, h, depth)
     {
-        return joint.warp(art, bounds, canvas, strength, scale).map(Some);
+        return joint.warp(art, bounds, clip, strength, scale).map(Some);
     }
     let gx = (x - f64::from(canvas.x0)) / cw * w as f64;
     let gy = (y - f64::from(canvas.y0)) / ch * h as f64;
@@ -119,7 +120,7 @@ pub(super) fn warp(art: &Surface, canvas: Rect, params: &Value) -> Result<Option
         let uy = focal * (along[1] * dx + down[1] * dy) / z;
         *out = [x + (px - bw * 0.5) * (1.0 - strength) + ux * strength, y + (py - bh * 0.5) * (1.0 - strength) + uy * strength];
     }
-    project_quad(art, bounds, canvas, quad)
+    project_quad(art, bounds, clip, quad)
 }
 
 fn project_quad(art: &Surface, bounds: Rect, canvas: Rect, quad: [[f64; 2]; 4]) -> Result<Option<Surface>> {
@@ -534,7 +535,7 @@ pub(super) fn estimate_scene(map: &Value, canvas: Rect) -> Value {
 /// Both planes use the same projective transform along their common edge.
 /// The floor's perpendicular axis converges to the orthogonal vanishing
 /// point implied by the camera center and the wall's vanishing point.
-fn calibrated_scene(art: &Surface, bounds: Rect, canvas: Rect, params: &Value, strength: f64) -> Result<Option<Surface>> {
+fn calibrated_scene(art: &Surface, bounds: Rect, canvas: Rect, clip: Rect, params: &Value, strength: f64) -> Result<Option<Surface>> {
     let wall = &params["__mockupWall"];
     let Some(vx) = wall["x"].as_f64() else { return Ok(None) };
     let Some(base) = wall["base"].as_array().filter(|v| v.len() == 3) else { return Ok(None) };
@@ -586,11 +587,11 @@ fn calibrated_scene(art: &Surface, bounds: Rect, canvas: Rect, params: &Value, s
         }
         let transform = project(floor);
         let Some(rect) = photocraft_algo::transform::warp_output_bounds(bounds, &transform) else { return Ok(None) };
-        let rect = rect.intersect(&canvas);
+        let rect = rect.intersect(&clip);
         if rect.is_empty() {
             continue;
         }
-        let face = warp_surface_clipped(art, bounds, &transform, Interp::Bilinear, canvas)
+        let face = warp_surface_clipped(art, bounds, &transform, Interp::Bilinear, clip)
             .map_err(|e| super::other(format!("Could not project the calibrated scene: {e}")))?;
         for row in (rect.y0..rect.y1).step_by(64) {
             let strip = Rect::new(rect.x0, row, rect.x1, (row + 64).min(rect.y1));

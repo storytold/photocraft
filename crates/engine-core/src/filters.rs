@@ -247,7 +247,7 @@ pub(crate) fn apply_filter_to_surface_in(
     let content = surf.content_bounds();
     let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
     let frame = if id == "filter.distort.displace" && params["__mockupSurface"] == true {
-        canvas
+        crate::smart_cmds::mockup::sampling_frame(params, bounds)
     } else {
         distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
     };
@@ -407,6 +407,9 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
 }
 
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
+    if id == "filter.distort.displace" {
+        crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
+    }
     validate_params(id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);

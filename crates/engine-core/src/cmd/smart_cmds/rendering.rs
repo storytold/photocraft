@@ -249,6 +249,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     let mut params = crate::distort_cmds::placed_puppet_params(&f.command, &f.params, sm);
     let mockup = f.command == "filter.distort.displace" && f.params["__mockupSurface"] == true;
     if mockup {
+        super::mockup::check_render_extent(doc.map_or(canvas, Document::bounds))?;
         let depth = super::mockup::amount(&f.params, "__mockupDepth", 100.0, 200.0);
         for key in ["horizontal", "vertical"] {
             if let Some(scale) = f.params[key].as_f64() {
@@ -256,7 +257,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
             }
         }
     }
-    let projected = if mockup { super::mockup::project_onto_plane(cur, canvas, &f.params)? } else { None };
+    let projected = if mockup { super::mockup::project_onto_plane(cur, doc.map_or(canvas, Document::bounds), &f.params)? } else { None };
 
     let rendered = if let Some(plane) = projected {
         // A flat plane has straight projected lines. Its weave and mortar

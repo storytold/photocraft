@@ -591,8 +591,12 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
         return Err(bad(cmd, format!("moving the document by ({dx}, {dy}) would push its pixels outside the 32-bit coordinate range")));
     }
     for_each_surface(&mut doc.layers, true, &mut |surf, _| *surf = translate_surface(surf, dx, dy));
-    // The stored PSD rects move with the pixels they were read around.
-    for_each_layer(&mut doc.layers, &mut |l| l.psd_rect = l.psd_rect.map(|r| r.translate(dx, dy)));
+    // The stored PSD rects and mockup calibration move with their document coordinates.
+    let canvas = doc.bounds();
+    for_each_layer(&mut doc.layers, &mut |l| {
+        l.psd_rect = l.psd_rect.map(|r| r.translate(dx, dy));
+        crate::smart_cmds::mockup::offset_calibration(l, canvas, dx, dy);
+    });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = translate_surface(&ch.surface, dx, dy);
     }

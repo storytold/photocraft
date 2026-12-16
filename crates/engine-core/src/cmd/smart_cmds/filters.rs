@@ -229,6 +229,9 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let sm = smart(doc, layer_param(s, p)?)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
+        if f.command == DISPLACE {
+            super::mockup::validate_filter_edit(&f.params, &new, replace)?;
+        }
         let nothing = json!({});
         let previous = if replace { &nothing } else { &f.params };
         let edited_params = if f.command == "filter.blur.shapeBlur" {

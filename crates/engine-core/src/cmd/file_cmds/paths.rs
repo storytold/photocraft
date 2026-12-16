@@ -153,7 +153,8 @@ pub fn layered_extension(ext: &str) -> bool {
 /// original is never overwritten with less than it had (#3806).
 pub fn holds(doc: &photocraft_doc::Document, ext: &str) -> bool {
     match ext {
-        "psd" | "psb" | "pcraft" => true,
+        "pcraft" => true,
+        "psd" | "psb" => !has_surface_mockups(doc),
         "ora" => photocraft_io::ora_losses(doc).is_empty(),
         _ => false,
     }
@@ -169,8 +170,15 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
     match extension(path).as_deref() {
         Some("ora") => photocraft_io::ora_losses(doc),
+        Some("psd" | "psb") if has_surface_mockups(doc) => vec!["editable surface mockups".into()],
         _ => Vec::new(),
     }
+}
+
+fn has_surface_mockups(doc: &photocraft_doc::Document) -> bool {
+    doc.walk().iter().any(|(_, _, layer)| {
+        matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.params["__mockupSurface"] == true))
+    })
 }
 
 /// Whether `path` names a document template (.psdt). A template opens as a new untitled document

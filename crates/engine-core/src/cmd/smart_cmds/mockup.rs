@@ -70,6 +70,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     let wall = perspective::calibrate(p)?;
+    let estimate_depth = mode != "fabric" && s.authorize.is_none();
     let (base, depth, art) = layers(s).map_err(other)?;
     super::placing::refuse_open_contents(s, &[art])?;
     let id = s.edit("Convert to Mockup", |doc, active| {
@@ -88,7 +89,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             }
             (fold_map(&height, true), "layer", Value::Null)
         } else {
-            automatic_map(&pixels, mode != "fabric")?
+            automatic_map(&pixels, estimate_depth)?
         };
         if plane_depth.is_object() {
             plane_depth["guides"] = perspective::guide_image(&pixels);
@@ -123,7 +124,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             "__mockupNormals": 0, "__mockupColorMask": 0,
             "__mockupColorTolerance": if fabric { 50 } else { 25 },
             "__mockupDepthLayer": depth.map(|id| id.0),
-            "__mockupWall": wall,
+            "__mockupWall": wall, "__mockupFrame": frame_json(area),
             "__mockupWallReferenceX": f64::from(seed.x0) + f64::from(seed.width()) * 0.5,
             "__mockupMaskColor": color, "__mockupSegmentMap": segment, "__mockupDepthSource": depth_source, "__mockupPlaneDepth": plane_depth
         });
@@ -217,6 +218,80 @@ fn project_surface(w: usize, h: usize, height_field: &[f32]) -> Image {
 
 pub(super) fn amount(params: &Value, key: &str, default: f32, max: f32) -> f32 {
     params[key].as_f64().filter(|v| v.is_finite()).map_or(default, |v| v.clamp(0.0, f64::from(max)) as f32) / 100.0
+}
+
+/// Only Convert to Mockup can create private calibration and input references.
+pub(crate) fn validate_filter_edit(current: &Value, request: &Value, replace: bool) -> Result<()> {
+    let mockup = current["__mockupSurface"] == true;
+    let adjustable = [
+        "__mockupMode",
+        "__mockupDepth",
+        "__mockupPerspective",
+        "__mockupLighting",
+        "__mockupTexture",
+        "__mockupAccent",
+        "__mockupNormals",
+        "__mockupSegmentation",
+        "__mockupColorMask",
+        "__mockupMaskColor",
+        "__mockupColorTolerance",
+    ];
+    let reserved =
+        request.as_object().is_some_and(|params| params.keys().any(|key| key.starts_with("__mockup") && (!mockup || !adjustable.contains(&key.as_str()))));
+    if reserved || (mockup && replace) {
+        return Err(other("Mockup inputs and calibration can only be set by Convert to Mockup."));
+    }
+    if mockup && request["__mockupMode"] == "architecture" && !current["__mockupWall"].is_object() && !current["__mockupPlaneDepth"].is_object() {
+        return Err(other("This mockup has no Architecture calibration."));
+    }
+    Ok(())
+}
+
+pub(super) fn check_render_extent(canvas: Rect) -> Result<()> {
+    if crate::jobs::authorization_installed() && u64::from(canvas.width()) * u64::from(canvas.height()) > MAX_SURFACE_PIXELS {
+        return Err(other("Automation can render mockups on canvases up to 8 megapixels."));
+    }
+    Ok(())
+}
+
+fn frame_json(rect: Rect) -> Value {
+    json!([rect.x0, rect.y0, rect.x1, rect.y1])
+}
+
+pub(crate) fn sampling_frame(params: &Value, fallback: Rect) -> Rect {
+    let parse = || {
+        let coords = params["__mockupFrame"].as_array()?;
+        let [x0, y0, x1, y1] = coords.as_slice() else { return None };
+        let int = |v: &Value| i32::try_from(v.as_i64()?).ok();
+        Some(Rect::new(int(x0)?, int(y0)?, int(x1)?, int(y1)?))
+    };
+    parse().filter(|r| !r.is_empty()).unwrap_or(fallback)
+}
+
+pub(crate) fn offset_calibration(layer: &mut super::Layer, canvas: Rect, dx: i32, dy: i32) {
+    let LayerContent::Smart(sm) = &mut layer.content else { return };
+    for f in sm.smart_filters.iter_mut().filter(|f| f.params["__mockupSurface"] == true) {
+        let p = &mut f.params;
+        let rect = sampling_frame(p, canvas);
+        p["__mockupFrame"] = frame_json(rect.translate(dx, dy));
+        let shift = |v: &mut Value, delta| {
+            if let Some(n) = v.as_f64() {
+                *v = json!(n + f64::from(delta));
+            }
+        };
+        shift(&mut p["__mockupWallReferenceX"], dx);
+        if p["__mockupWall"].is_object() {
+            let wall = &mut p["__mockupWall"];
+            shift(&mut wall["x"], dx);
+            shift(&mut wall["y"], dy);
+            if let Some(base) = wall["base"].as_array_mut()
+                && let [a, b, c] = base.as_mut_slice()
+                && let (Some(a), Some(b), Some(intercept)) = (a.as_f64(), b.as_f64(), c.as_f64())
+            {
+                *c = json!(intercept - a * f64::from(dx) - b * f64::from(dy));
+            }
+        }
+    }
 }
 
 pub(super) fn project_onto_plane(art: &super::Surface, canvas: Rect, params: &Value) -> Result<Option<super::Surface>> {
