@@ -554,6 +554,10 @@ mod notifications_page_tests;
 mod quiet_mode_tests;
 
 #[cfg(test)]
+#[path = "interface_show_menu_colors_tests.rs"]
+mod interface_show_menu_colors_tests;
+
+#[cfg(test)]
 mod language_preview_tests {
     use super::*;
 
