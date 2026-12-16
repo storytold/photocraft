@@ -12,7 +12,8 @@ const SHORT: [Option<&str>; 4] = [Some("layer.quickExportAsPng"), Some("layer.ex
 fn app(transparent: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 8, "height": 8, "background": if transparent { "transparent" } else { "white" }})).unwrap();
-    app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    // An Adaptive palette: since #20107 a transparent Exact conversion makes a Background, and this fixture needs an ordinary layer.
+    app.run("image.mode.indexedColor", json!({"palette": "adaptive", "forced": "none", "dither": "none"})).unwrap();
     app
 }
 
