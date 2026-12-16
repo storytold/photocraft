@@ -198,9 +198,8 @@ pub(super) fn transform_hold(app: &PhotocraftApp) -> TransformHold {
         return TransformHold::default();
     };
     // A box over several layers holds the whole header when any of them is a live shape, not only the primary one.
-    let live_shape = |id: &u64| {
-        st.doc.layer(photocraft_doc::LayerId(*id)).is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if shape.live.is_some()))
-    };
+    let live_shape =
+        |id: &u64| st.doc.layer(photocraft_doc::LayerId(*id)).is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if shape.live.is_some()));
     if transform.layers.iter().any(live_shape) {
         return TransformHold { blend: true, fill: true, filter: true, locks: true };
     }

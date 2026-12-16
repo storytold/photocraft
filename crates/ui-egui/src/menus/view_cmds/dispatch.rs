@@ -653,7 +653,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if let Some(k) = id.strip_prefix("view.show.") {
         app.sync_document_show();
         if k == "all" {
-            let active = app.session.active().map(|d| d.doc.id);
+            let active = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id));
             app.ui.view.tile_bounds_hidden.retain(|d| Some(*d) != active);
             app.ui.view.show = all_shown();
             app.ui.view.extras = true;
@@ -668,7 +668,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         }
         if k == "none" {
             // Every Show item off; rulers stay. Extras master switch is not measured (#18527).
-            if let Some(doc) = app.session.active().map(|d| d.doc.id)
+            if let Some(doc) = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id))
                 && !app.ui.view.tile_bounds_hidden.contains(&doc)
             {
                 app.ui.view.tile_bounds_hidden.push(doc);
