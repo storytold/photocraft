@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
     'select_legs', Path(__file__).with_name('ci-select-pr-legs.py'))
@@ -80,7 +81,7 @@ class Selector(unittest.TestCase):
                                           linux_skip=['photocraft-algo', 'photocraft-io'])['without_heif'])
         self.assertTrue(legs.select_legs(['crates/geom/src/lib.rs'],
                                          linux_skip=['photocraft-algo'])['without_heif'])
-        self.assertTrue(legs.select_legs(['crates/heif/src/lib.rs'], linux_skip=[])['without_heif'])
+        self.assertTrue(legs.select_legs(['crates/io/src/lib.rs'], linux_skip=[])['without_heif'])
 
 
 class Entry(unittest.TestCase):
@@ -106,7 +107,7 @@ class Entry(unittest.TestCase):
         self.assertIn('windows_gpu=true', stdout)
 
     def test_an_unavailable_shallow_diff_base_selects_every_leg(self):
-        # A pull request whose checkout has neither HEAD^1 nor the base commit: fail open.
+        # A root commit has neither the base commit nor a merge parent HEAD^2: fail open.
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / 'repo'
             repo.mkdir()
@@ -128,6 +129,50 @@ class Entry(unittest.TestCase):
             outputs = dict(line.partition('=')[::2]
                            for line in output.read_text(encoding='utf-8').splitlines())
             self.assertEqual(outputs, EVERY_LEG)
+
+    def test_a_depth_2_merge_commit_falls_back_to_head_first_parent(self):
+        gpu_select = legs._load_gpu_select()
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = Path(tmp) / 'origin'
+            origin.mkdir()
+            git = lambda cwd, *a: subprocess.run(
+                ['git', *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+            git(origin, 'init', '-q', '--initial-branch', 'main')
+            git(origin, 'config', 'user.email', 'test@example.com')
+            git(origin, 'config', 'user.name', 'test')
+            (origin / 'README.md').write_text('one\n', encoding='utf-8')
+            git(origin, 'add', '.')
+            git(origin, 'commit', '-q', '-m', 'c1')
+            base_sha = git(origin, 'rev-parse', 'HEAD')
+            git(origin, 'checkout', '-q', '-b', 'pr')
+            (origin / 'README.md').write_text('pr\n', encoding='utf-8')
+            git(origin, 'commit', '-am', 'pr-change', '-q')
+            git(origin, 'checkout', '-q', 'main')
+            (origin / 'OTHER.md').write_text('two\n', encoding='utf-8')
+            git(origin, 'add', 'OTHER.md')
+            git(origin, 'commit', '-q', '-m', 'c2')
+            git(origin, 'merge', '--no-ff', '-q', '-m', 'merge pr', 'pr')
+            shallow = Path(tmp) / 'shallow'
+            git(Path(tmp), 'clone', '--no-local', '--depth', '2', '-q', origin.as_uri(), str(shallow))
+            diff_base, changed = legs.resolve_diff_base(base_sha, gpu_select, cwd=shallow)
+            self.assertEqual(diff_base, 'HEAD^1')
+            self.assertEqual(changed, ['README.md'])
+
+    def test_a_failing_helper_prints_stderr_and_fails_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'github_output'
+            err = io.StringIO()
+            failed = subprocess.CompletedProcess(['ci-windows-gpu-tests.py'], 1,
+                                                 stdout='', stderr='boom: cargo metadata failed\n')
+            with mock.patch.object(legs, 'resolve_diff_base', return_value=('HEAD^1', ['README.md'])), \
+                 mock.patch.object(legs.subprocess, 'run', return_value=failed), \
+                 redirect_stderr(err):
+                rc, out, outputs = run_main(['', 'BASE', 'pull_request', 'false'],
+                                            github_output=output)
+            self.assertEqual(rc, 0)
+            self.assertEqual(outputs, EVERY_LEG)
+            self.assertIn('boom: cargo metadata failed', err.getvalue())
+            self.assertIn('::warning::ci-windows-gpu-tests.py failed', out)
 
     def test_wrong_argument_count_prints_usage(self):
         err = io.StringIO()

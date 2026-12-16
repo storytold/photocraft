@@ -20,8 +20,10 @@ follow the files changed between `base` and HEAD:
 - `without_heif` runs unless the pull request changes nothing photocraft-io depends on (main runs
   it anyway).
 
-When the diff cannot be computed (a shallow checkout without `base`), every leg runs: a wrongly
-skipped leg hides a break until merge, while a redundant one only costs minutes.
+When `base` is absent from a shallow checkout (`fetch-depth: 2`), a merge commit falls back to
+diffing against `HEAD^1`. When neither `base` nor a merge parent is available, or if the
+downstream helper fails, every leg runs: a wrongly skipped leg hides a break until merge, while a
+redundant one only costs minutes.
 """
 
 import importlib.util
@@ -81,12 +83,38 @@ def emit(outputs):
         sys.stdout.write(lines)
 
 
+def resolve_diff_base(base, gpu_select, cwd=None):
+    """Return `(diff_base, changed_files)` from `base`, falling back to `HEAD^1` on merge commits."""
+    try:
+        return base, gpu_select.changed_files(base, cwd=cwd)
+    except (subprocess.CalledProcessError, ValueError):
+        pass
+    is_merge = subprocess.run(
+        ['git', 'rev-parse', '--verify', '-q', 'HEAD^2'],
+        cwd=cwd, check=False, capture_output=True, text=True,
+    )
+    if is_merge.returncode == 0:
+        try:
+            return 'HEAD^1', gpu_select.changed_files('HEAD^1', cwd=cwd)
+        except (subprocess.CalledProcessError, ValueError):
+            pass
+    return None, None
+
+
 def _gpu_cli(flag, base):
     cmd = [sys.executable, str(Path(__file__).with_name('ci-windows-gpu-tests.py'))]
     if flag:
         cmd.append(flag)
     cmd.append(base)
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if proc.returncode != 0:
+        err = proc.stderr or proc.stdout
+        if err:
+            sys.stderr.write(err)
+            if not err.endswith('\n'):
+                sys.stderr.write('\n')
+        raise subprocess.CalledProcessError(proc.returncode, cmd, output=proc.stdout, stderr=proc.stderr)
+    return proc.stdout.strip()
 
 
 def main(argv):
@@ -98,16 +126,20 @@ def main(argv):
         emit(all_legs())
         return 0
     gpu_select = _load_gpu_select()
-    try:
-        changed = gpu_select.changed_files(base)
-    except (subprocess.CalledProcessError, ValueError):
-        print(f"::notice::cannot diff against {base} (shallow checkout without it); "
+    diff_base, changed = resolve_diff_base(base, gpu_select)
+    if diff_base is None:
+        print(f"::notice::cannot diff against {base} (shallow checkout without it or merge parent); "
               f"running every job (main runs them all anyway)")
         emit(all_legs())
         return 0
-    windows_gpu = _gpu_cli('', base)
-    linux_skip = _gpu_cli('--skip-linux', base).split()
-    windows_skip = _gpu_cli('--skip-neutral', base)
+    try:
+        windows_gpu = _gpu_cli('', diff_base)
+        linux_skip = _gpu_cli('--skip-linux', diff_base).split()
+        windows_skip = _gpu_cli('--skip-neutral', diff_base)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        print(f"::warning::ci-windows-gpu-tests.py failed ({exc}); failing open to every job")
+        emit(all_legs())
+        return 0
     legs = select_legs(changed, linux_skip)
     outputs = {'windows': str(legs['windows']).lower(),
                'windows_gpu': windows_gpu,
