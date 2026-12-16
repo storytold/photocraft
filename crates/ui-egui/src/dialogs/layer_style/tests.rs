@@ -685,6 +685,33 @@ fn unedited_outer_glow_keeps_imported_fractional_jitter() {
     }
 }
 
+/// #14925: the same for Inner Glow's Jitter slider.
+#[test]
+fn unedited_inner_glow_keeps_imported_fractional_jitter() {
+    for typed in [None, Some(70.0)] {
+        let mut s = session();
+        s.execute("layer.layerStyle.innerGlow", json!({})).unwrap();
+        s.edit("imported jitter", |doc, active| {
+            let Effect::InnerGlow(g) = &mut doc.layer_mut(active.unwrap()).unwrap().effects.items[0] else { panic!("inner glow") };
+            g.jitter = 0.404;
+            Ok(())
+        })
+        .unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let mut d = LayerStyleDraft::new(drafted(&s));
+        let glow = d.style.instances(EffectKind::InnerGlow).next().unwrap();
+        if let Some(jitter) = typed {
+            d.set_param(glow, "jitter", StyleValue::Number(jitter));
+        }
+        apply(&d.style, id, None, |cmd, p| s.execute(cmd, p).map_err(|e| e.to_string())).unwrap();
+        let Effect::InnerGlow(after) = &layer_effects(&s)[0] else { panic!("inner glow") };
+        match typed {
+            None => assert_eq!(after.jitter, 0.404, "an untouched slider keeps the imported jitter"),
+            Some(_) => assert!(after.jitter > 0.5, "a moved slider applies: {}", after.jitter),
+        }
+    }
+}
+
 fn overlay_color(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> photocraft_color::Color {
     match &doc.layer(layer).unwrap().effects.items[0] {
         Effect::ColorOverlay { color, .. } => *color,
@@ -864,7 +891,8 @@ fn the_glow_page_rows_group_noise_under_opacity() {
     };
     // #14949: Jitter closes the Quality block, below Range.
     assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range", "jitter"]);
-    assert_eq!(row_keys("innerGlow"), ["blend", "opacity", "noise", "color", "technique", "source", "choke", "size", "contour", "range"]);
+    // #14925: and on the Inner Glow page.
+    assert_eq!(row_keys("innerGlow"), ["blend", "opacity", "noise", "color", "technique", "source", "choke", "size", "contour", "range", "jitter"]);
     assert_eq!(
         row_keys("dropShadow"),
         ["blend", "color", "opacity", "angle", "useGlobalLight", "distance", "spread", "size", "contour", "noise", "knocksOut"],

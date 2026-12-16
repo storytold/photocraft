@@ -329,6 +329,7 @@ impl PhotocraftApp {
         } else {
             None
         };
+        let before_paste = self.active_layer_before_paste(id);
         let r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
@@ -338,6 +339,7 @@ impl PhotocraftApp {
         } else {
             jobs_ui::run_typed(self, id, params)
         };
+        self.target_pasted_layer(before_paste, &r);
         if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
             self.ui.tool_options.set_bucket_normal();
         }

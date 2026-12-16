@@ -44,6 +44,8 @@ use crate::state::Tool;
 use crate::{PhotocraftApp, color_picker_ui};
 
 #[cfg(test)]
+mod bevel_range_alert_tests;
+#[cfg(test)]
 mod bevel_reset_angle_tests;
 #[cfg(test)]
 mod blend_mode_list_tests;
@@ -62,6 +64,8 @@ mod gradient_method_tests;
 mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod gradient_overlay_last_values_tests;
+#[cfg(test)]
+mod opacity_alert_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
@@ -192,9 +196,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
             set(&mut v, if matches!(e, Effect::OuterGlow(_)) { "spread" } else { "choke" }, json!((g.spread * 100.0).round()));
             set(&mut v, "size", json!(g.size));
             set(&mut v, "range", json!((g.range * 100.0).round()));
-            if matches!(e, Effect::OuterGlow(_)) {
-                set(&mut v, "jitter", json!((g.jitter * 100.0).round()));
-            }
+            set(&mut v, "jitter", json!((g.jitter * 100.0).round()));
             set(&mut v, "contour", photocraft_engine::layer_style::contour_param(&g.contour));
             set(&mut v, "antiAlias", json!(g.anti_alias));
             set(&mut v, "noise", json!((g.noise * 100.0).round()));
@@ -759,8 +761,8 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                 // #14893: the Drop Shadow's Distance goes up to 30000 px, as the command's range does.
                 *max = DROP_SHADOW_MAX_DISTANCE;
             }
-            if kind == EffectKind::OuterGlow {
-                // #14949: Jitter closes the Quality group, below Range, 0..100 %.
+            if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
+                // #14949, #14925: Jitter closes the Quality group, below Range, 0..100 %.
                 let jitter = EffectField {
                     key: "jitter".into(),
                     label: tl!("Jitter").to_string().into(),
@@ -1031,7 +1033,7 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                     edits.remove("angle");
                 }
             }
-            if kind == "outerGlow"
+            if matches!(kind, "outerGlow" | "innerGlow")
                 && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
                 && let Some(edits) = params.as_object_mut()
             {
