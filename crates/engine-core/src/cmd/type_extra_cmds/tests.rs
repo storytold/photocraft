@@ -878,7 +878,7 @@ fn replacing_missing_family_preserves_a_resolved_run_with_the_same_label() {
 }
 
 /// `source` renamed in memory to `family` with the PostScript name `ps`; no font file is added.
-fn renamed_face(source: &[u8], family: &str, ps: &str) -> Vec<u8> {
+pub(super) fn renamed_face(source: &[u8], family: &str, ps: &str) -> Vec<u8> {
     let mut bytes = source.to_vec();
     let count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
     let record = (0..count).map(|i| 12 + i * 16).find(|r| &bytes[*r..*r + 4] == b"name").unwrap();
