@@ -549,7 +549,10 @@ impl Pane<'_> {
     fn transfer(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings, tool: Tool) {
         let (tr, dd) = (&mut b.transfer, &d.transfer);
         let minimum = Some(tl!("Minimum"));
-        self.dynamic(ui, DynamicRow { id: "brush-opacity-ctl", label: tl!("Opacity Jitter"), angle: false, minimum }, &mut tr.opacity, &dd.opacity);
+        // The Mixer Brush has no opacity: grey the whole Opacity Jitter row, keep the stored values.
+        Stack::new().enabled(tool != Tool::MixerBrush).show(ui, |ui, _| {
+            self.dynamic(ui, DynamicRow { id: "brush-opacity-ctl", label: tl!("Opacity Jitter"), angle: false, minimum }, &mut tr.opacity, &dd.opacity);
+        });
         let flow_enabled = tool != Tool::Pencil && !eraser_ui::pencil_mode(self.app, tool) && !eraser_ui::block_mode(self.app, tool);
         Stack::new().enabled(flow_enabled).show(ui, |ui, _| {
             self.dynamic(ui, DynamicRow { id: "brush-flow-ctl", label: tl!("Flow Jitter"), angle: false, minimum }, &mut tr.flow, &dd.flow);

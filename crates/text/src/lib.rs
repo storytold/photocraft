@@ -35,6 +35,9 @@ pub mod layout;
 pub mod match_font;
 #[cfg(test)]
 mod match_font_recognition_tests;
+pub mod opentype_features;
+#[cfg(test)]
+mod opentype_features_per_language_tests;
 pub mod optical;
 pub mod psd;
 mod psd_path;
@@ -237,6 +240,13 @@ fn new_shared() -> std::sync::Mutex<TextEngine> {
 /// code that runs every UI frame uses [`try_shared`] instead.
 pub fn shared() -> &'static std::sync::Mutex<TextEngine> {
     SHARED.get_or_init(new_shared)
+}
+
+/// A new engine with the fonts [`shared`] starts with (bundled, plus the installed fonts where it
+/// reads them), for work on a thread of its own that must not hold the shared engine's lock (Match
+/// Font's search, [`match_font::MatchFontJob`]).
+pub fn engine_like_shared() -> TextEngine {
+    if uses_system_fonts() { TextEngine::with_system_fonts() } else { TextEngine::new() }
 }
 
 /// [`shared`] without blocking: `None` while the system font scan is still running on its

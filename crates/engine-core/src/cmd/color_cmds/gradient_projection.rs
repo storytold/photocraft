@@ -56,7 +56,7 @@ impl Budget {
 /// document. `cache` must be this source layer's current FillCache::fill. No source is changed
 /// on failure. Other Fill kinds remain the caller's existing fallback.
 pub fn try_project(fill: &Fill, cache: Option<&Fill>, from: ColorMode, to: ColorMode, transform: &Transform, max_bytes: usize) -> Result<Option<Projection>> {
-    let Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } = fill else {
+    let Fill::Gradient { stops, angle, scale, aspect_ratio, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } = fill else {
         return Ok(None);
     };
     let mut budget = Budget { used: 0, limit: max_bytes };
@@ -86,6 +86,7 @@ pub fn try_project(fill: &Fill, cache: Option<&Fill>, from: ColorMode, to: Color
         stops: converted,
         angle: *angle,
         scale: *scale,
+        aspect_ratio: *aspect_ratio,
         style: *style,
         reverse: *reverse,
         opacity_stops: opacity,
@@ -101,11 +102,14 @@ pub fn try_project(fill: &Fill, cache: Option<&Fill>, from: ColorMode, to: Color
 
 /// Ordinary derived PartialEq semantics, including NaN inequality and None/Some metadata.
 fn same_complete_fill(projected: &Fill, retained: Option<&GradientInterpolation>, cache: Option<&Fill>) -> bool {
-    let Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, .. } = projected else { return false };
+    let Fill::Gradient { stops, angle, scale, aspect_ratio, style, reverse, opacity_stops, midpoints, offset, dither, align, .. } = projected else {
+        return false;
+    };
     let Some(Fill::Gradient {
         stops: other_stops,
         angle: other_angle,
         scale: other_scale,
+        aspect_ratio: other_aspect_ratio,
         style: other_style,
         reverse: other_reverse,
         opacity_stops: other_opacity,
@@ -121,8 +125,8 @@ fn same_complete_fill(projected: &Fill, retained: Option<&GradientInterpolation>
     stops == other_stops
         && opacity_stops == other_opacity
         && midpoints == other_mids
-        && (angle, scale, style, reverse, offset, dither, align)
-            == (other_angle, other_scale, other_style, other_reverse, other_offset, other_dither, other_align)
+        && (angle, scale, aspect_ratio, style, reverse, offset, dither, align)
+            == (other_angle, other_scale, other_aspect_ratio, other_style, other_reverse, other_offset, other_dither, other_align)
         && retained == interpolation.as_deref()
 }
 
