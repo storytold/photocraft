@@ -12,7 +12,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 const LABEL: &str = "Interpolation";
 
-/// A 32 x 24 document whose active layer is a smart object made from a red square, scaled to 400 % without naming
+/// A 32 x 24 document whose active layer is a smart object made from a red and a blue half, scaled to 400 % without naming
 /// a sampler (so it renders Bicubic, the default). Returns the app and the smart object's id.
 fn fixture() -> (Box<PhotocraftApp>, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -20,7 +20,9 @@ fn fixture() -> (Box<PhotocraftApp>, LayerId) {
     app.run("layer.new.layer", json!({"name": "SO"})).unwrap();
     app.session
         .edit("setup", |doc, active| {
-            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(12, 8, 20, 16), &[1.0, 0.0, 0.0, 1.0]);
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(photocraft_geom::Rect::new(12, 8, 16, 16), &[1.0, 0.0, 0.0, 1.0]);
+            surface.fill_rect(photocraft_geom::Rect::new(16, 8, 20, 16), &[0.0, 0.0, 1.0, 1.0]);
             Ok(())
         })
         .unwrap();
@@ -62,9 +64,15 @@ fn picking_nearest_neighbor_in_properties_rerenders_the_smart_object() {
     let menu = h.get_by_role_and_label(Role::ComboBox, LABEL);
     assert_eq!(menu.accesskit_node().value().map(|v| v.to_string()).as_deref(), Some("Bicubic"), "an unchosen sampler shows as Bicubic");
     assert!(!menu.accesskit_node().is_disabled());
-    menu.scroll_to_me();
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::ComboBox, LABEL).click();
+    // The Properties pane is short by default: give the menu visible room through the workspace resize a user makes,
+    // rather than clicking a node whose unscrolled bounds fall outside the pane.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "ui.dock", json!({"action": {"ResizeGroup": {"panel": "properties", "height": 600.0}}})).unwrap();
+    h.run_steps(4);
+    let pane = h.get_by_role_and_label(Role::TabPanel, "Properties").rect();
+    let menu = h.get_by_role_and_label(Role::ComboBox, LABEL);
+    assert!(pane.contains_rect(menu.rect()), "the menu {:?} must be inside the visible Properties pane {pane:?}", menu.rect());
+    menu.click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::ListBoxOption, "Nearest Neighbor").click();
     h.run_steps(4);
@@ -79,6 +87,22 @@ fn picking_nearest_neighbor_in_properties_rerenders_the_smart_object() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.run_steps(3);
     assert_eq!(smart(&h, id), before, "one Undo restores the object");
+}
+
+/// Done when: an object with no sampler stored (as an imported one) can be given Bicubic explicitly from the menu.
+#[test]
+fn picking_bicubic_on_an_object_with_no_sampler_stores_it() {
+    let (app, id) = fixture();
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "ui.dock", json!({"action": {"ResizeGroup": {"panel": "properties", "height": 600.0}}})).unwrap();
+    h.run_steps(4);
+    assert_eq!(smart(&h, id).interpolation, None);
+    h.get_by_role_and_label(Role::ComboBox, LABEL).click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Bicubic").click();
+    h.run_steps(4);
+    assert_eq!(smart(&h, id).interpolation, Some(Interpolation::Bicubic));
 }
 
 /// Done when: only a smart object's Properties have the menu; a pixel layer's don't.

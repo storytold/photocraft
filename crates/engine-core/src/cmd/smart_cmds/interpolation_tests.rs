@@ -163,6 +163,46 @@ fn refusals_and_the_same_value_change_nothing() {
     assert_eq!(history(&s), states, "missing link: no History state");
 }
 
+/// Done when: a smart object inside a Lock All group, or under a visible smart filter this build can't apply, refuses
+/// with nothing changed (a render without that filter would drop its effect from the pixels).
+#[test]
+fn a_locked_group_and_an_unsupported_filter_refuse_with_nothing_changed() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = edge_png(temp.path());
+    let mut s = scaled_smart_object("file.placeEmbedded", &path);
+    let smart = s.active().unwrap().active_layer.unwrap();
+    let unchanged_after = |s: &mut Session, what: &str| {
+        let before = s.active().unwrap().doc.clone();
+        let states = history(s);
+        assert!(s.execute(SET, json!({"layer": smart.0, "interpolation": "nearest"})).is_err(), "{what}: refused");
+        assert_eq!(s.active().unwrap().doc, before, "{what}: document unchanged");
+        assert_eq!(history(s), states, "{what}: no History state");
+    };
+
+    s.edit("unsupported filter", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(smart).unwrap().content else { panic!("a smart object") };
+        sm.smart_filters.push(photocraft_doc::SmartFilter {
+            command: photocraft_io::smart_map::UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Camera Raw Filter"}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        Ok(())
+    })
+    .unwrap();
+    unchanged_after(&mut s, "unsupported filter");
+    s.execute("layer.smartFilter.clearSmartFilters", json!({"layer": smart.0})).unwrap();
+
+    let group = s.execute("layer.groupLayers", json!({"layer": smart.0})).unwrap()["layer"].as_u64().unwrap();
+    s.edit("lock group", |doc, _| {
+        doc.layer_mut(photocraft_doc::LayerId(group)).unwrap().locks.all = true;
+        Ok(())
+    })
+    .unwrap();
+    unchanged_after(&mut s, "Lock All group");
+}
+
 fn active_smart_by(s: &Session, id: photocraft_doc::LayerId) -> &SmartObject {
     match &s.active().unwrap().doc.layer(id).unwrap().content {
         LayerContent::Smart(sm) => sm,

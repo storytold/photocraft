@@ -460,7 +460,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
-        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.sampling()),
+        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.interpolation),
         _ => {}
     }
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
@@ -562,8 +562,9 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
 /// The command that sets a smart object's interpolation.
 const SMART_INTERPOLATION: &str = "layer.smartObjects.setInterpolation";
 
-/// A smart object's interpolation choices, as (sampler, the name the command takes, label), in the Free Transform
-/// options bar's order.
+/// A smart object's interpolation choices, as (sampler, the name the command takes, label). The Free Transform options
+/// bar lists them the other way round (Bicubic, Bilinear, Nearest Neighbor); this menu goes from the hardest edge to the
+/// smoothest.
 const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
     (Interpolation::Nearest, "nearest", "Nearest Neighbor"),
     (Interpolation::Bilinear, "bilinear", "Bilinear"),
@@ -573,18 +574,19 @@ const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
 /// The Smart Object section: the resampling the placement is rendered with (#12802). The reference application's
 /// Free Transform bar has no Interpolation menu for a smart object, so this is the one place it changes afterwards. A
 /// pick runs `layer.smartObjects.setInterpolation`, which re-renders the object from its source in one undo step;
-/// `current` is the object's sampler (Bicubic when none was chosen).
-fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Interpolation) {
-    let entries: Vec<Entry<Interpolation>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(*i, tl!(*label).to_string())).collect();
+/// `current` is the sampler stored on the object. With none stored (a new or imported object) the menu shows Bicubic,
+/// the default, but no entry is picked, so choosing Bicubic is a choice like any other and is stored.
+fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Option<Interpolation>) {
+    let entries: Vec<Entry<Option<Interpolation>>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(Some(*i), tl!(*label).to_string())).collect();
     let enabled = app.session.is_enabled(SMART_INTERPOLATION);
     let mut picked = current;
     Section::new(tl!("Smart Object")).show(ui, |ui, _| {
         Field::new(tl!("Interpolation")).enabled(enabled).show(ui, |ui, _| {
-            Select::new(tl!("Interpolation"), Bind::bound(&mut picked), &entries).enabled(enabled).show(ui);
+            Select::new(tl!("Interpolation"), Bind::bound(&mut picked), &entries).unlisted_label(tl!("Bicubic")).enabled(enabled).show(ui);
         });
     });
     if picked != current
-        && let Some((_, name, _)) = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| *i == picked)
+        && let Some((_, name, _)) = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| Some(*i) == picked)
     {
         run(app, SMART_INTERPOLATION, json!({"layer": id.0, "interpolation": name}));
     }

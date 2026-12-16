@@ -140,6 +140,16 @@ fn can_reset_transform(s: &Session) -> std::result::Result<(), String> {
     }
     Ok(())
 }
+/// Layer ▸ Smart Objects ▸ Interpolation (the Properties menu): a smart object that is not locked, itself or through
+/// a group, so the menu greys where the command would refuse (Lock All).
+fn can_set_interpolation(s: &Session) -> std::result::Result<(), String> {
+    active_smart(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.active_layer.is_some_and(|id| d.doc.effective_locks(id).all) {
+        return Err("the smart object is locked (Lock All)".into());
+    }
+    Ok(())
+}
 /// A file embedded in an opened PSD is embedded, though PSD import keeps its uuid as a `Linked` path.
 fn has_linked(s: &Session) -> std::result::Result<(), String> {
     let source = &active_smart(s)?.source;
@@ -314,8 +324,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.setInterpolation",
             "Smart Object Interpolation",
             &[],
-            r##"{"layer":id?,"interpolation":"nearest"|"bilinear"|"bicubic"} → {layer,interpolation} (the resampling the placement is rendered with; the object re-renders from its source in one undo step; the same value again changes nothing; refused with nothing changed when the object can't be re-rendered or is locked (Lock All); the Properties panel's Interpolation menu for a smart object; #12802)"##,
-            has_smart,
+            r##"{"layer":id?,"interpolation":"nearest"|"nearestNeighbor"|"bilinear"|"bicubic"} → {layer,interpolation} (the resampling the placement is rendered with; the object re-renders from its source in one undo step; the same value again changes nothing; refused with nothing changed when the object can't be re-rendered or is locked (Lock All); the Properties panel's Interpolation menu for a smart object; #12802)"##,
+            can_set_interpolation,
             interpolation::set_interpolation
         ),
         spec!("layer.smartObjects.saveContents", "Save Contents", &[], "{} (in an Edit Contents document)", is_smart_child, |s, _| {
