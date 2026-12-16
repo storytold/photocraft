@@ -46,7 +46,7 @@ fn psb_roundtrip() {
     let d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::ALL);
     let r = export(&d, "x.psb", &ExportOptions::default()).unwrap();
     assert_eq!(r.bytes[5], 2);
-    let back = import("x.psd", &r.bytes).unwrap().document;
+    let back = import("x.psb", &r.bytes).unwrap().document;
     assert_docs_eq(&d, &back);
 }
 

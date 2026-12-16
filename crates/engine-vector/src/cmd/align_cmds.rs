@@ -525,11 +525,12 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
         let canvas = doc.bounds();
         let was = Rect::from_xywh(ox, oy, old.width(), old.height());
-        if let Some(bg) = doc.background_mut()
-            && let LayerContent::Raster(surf) = &mut bg.content
-        {
-            let white = photocraft_raster::from_rgba(&surf.format(), [1.0; 4]);
-            crate::image_cmds::fill_background_extension(surf, canvas, was, &white);
+        if let Some(bg) = doc.background_mut() {
+            // A generative Background's variations get it too, or picking another shows a clear border.
+            for surf in crate::image_cmds::background_surfaces(bg) {
+                let white = photocraft_raster::from_rgba(&surf.format(), [1.0; 4]);
+                crate::image_cmds::fill_background_extension(surf, canvas, was, &white);
+            }
         }
     }
     Ok(())
@@ -550,10 +551,14 @@ fn translate_checked(surf: &Surface, by: (i32, i32)) -> Result<Surface> {
     Ok(translate_surface(surf, by.0, by.1))
 }
 
-/// The bytes per pixel of the white border a growing canvas gives the Background: nothing for a
-/// selected Background, which becomes "Layer 0" when the canvas grows and so gets no border.
+/// The bytes per pixel of the white border a growing canvas gives the Background and, when it is a
+/// generative layer, each of its variations: nothing for a selected Background, which becomes
+/// "Layer 0" when the canvas grows and so gets no border.
 fn border_bytes_per_px(doc: &Document, ids: &[LayerId]) -> u64 {
-    doc.background().filter(|l| !ids.contains(&l.id)).and_then(|l| l.surface()).map_or(0, |s| 4 * s.channels() as u64)
+    doc.background().filter(|l| !ids.contains(&l.id)).map_or(0, |l| {
+        let variations = l.generative.iter().flat_map(|g| &g.variations);
+        l.surface().into_iter().chain(variations).map(|s| 4 * s.channels() as u64).fold(0, u64::saturating_add)
+    })
 }
 
 /// Crops `surf` to `canvas` unless it is empty or already inside it.

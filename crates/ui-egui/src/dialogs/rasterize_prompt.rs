@@ -30,7 +30,7 @@ pub enum Kind {
     Shape,
     SmartObject,
     Fill,
-    /// Edit › Generative Fill's layer: its pixels are one of its variations (#17243).
+    /// A generative layer: its pixels are one of its variations (#17243).
     Generative,
 }
 

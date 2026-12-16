@@ -29,6 +29,11 @@ const MAX_VARIATIONS: usize = 1024;
 /// one, so every block it writes reads back, whichever variation is selected.
 const MAX_SIDE: u32 = craft_psd::header::MAX_DIMENSION;
 
+/// Most bytes a block may take. Its length, and the length of the layer record's extra data that
+/// holds it, are 32-bit in PSD and PSB alike, and a longer one fails the whole save; 16 MiB are
+/// left for the record's mask, name and other blocks.
+const MAX_BLOCK_BYTES: u64 = u32::MAX as u64 - (16 << 20);
+
 /// Most bytes per pixel a block may name (five channels of 32-bit samples need 20).
 const MAX_BYTES_PER_PIXEL: usize = 64;
 
@@ -81,8 +86,14 @@ impl From<String> for WriteError {
 /// format); variations in another format are converted to it. A generative layer the reader
 /// could not take back (too many variations, one past the PSD size limit, a default pixel that
 /// is not a finite colour) is an error, so the save can say its variations were not kept, as is a
-/// block that doesn't fit in memory. `ctl` is checked between variations.
+/// block that doesn't fit in memory or past [`MAX_BLOCK_BYTES`]. `ctl` is checked between
+/// variations.
 pub(crate) fn write(g: &Generative, format: PixelFormat, ctl: &Interrupt) -> Result<Vec<u8>, WriteError> {
+    write_within(g, format, ctl, MAX_BLOCK_BYTES)
+}
+
+/// [`write`], for a block of at most `max_bytes` once padded.
+fn write_within(g: &Generative, format: PixelFormat, ctl: &Interrupt, max_bytes: u64) -> Result<Vec<u8>, WriteError> {
     let count = g.variations.len();
     if count == 0 || count > MAX_VARIATIONS {
         return Err(format!("it has {count} variations, and a PSD keeps 1 to {MAX_VARIATIONS}").into());
@@ -142,6 +153,10 @@ pub(crate) fn write(g: &Generative, format: PixelFormat, ctl: &Interrupt) -> Res
         let len = u32_of(out.len() - at - 4)?.to_be_bytes();
         if let Some(slot) = out.get_mut(at..at + 4) {
             slot.copy_from_slice(&len);
+        }
+        // Checked as it grows, so no more variations are compressed into a block that is refused.
+        if out.len().next_multiple_of(4) as u64 > max_bytes {
+            return Err(format!("its variations take more than the {max_bytes} bytes a PSD layer block may").into());
         }
     }
     // Photoshop pads layer-level blocks to a multiple of 4 inside the length.
@@ -456,6 +471,20 @@ mod tests {
         assert!(read(&block, format, &Interrupt::NONE).is_ok());
         let nan = Surface::with_default(format, &[f32::NAN, 0.4, 0.6, 1.0]);
         assert!(matches!(write(&Generative::new("sky", vec![fine, nan]), format, &Interrupt::NONE), Err(WriteError::Refused(_))));
+    }
+
+    /// A block too long for its 32-bit length is refused here, so the save warns and keeps the
+    /// pixels showing instead of failing as a whole. The limit is lowered to the block's size.
+    #[test]
+    fn a_block_past_the_length_limit_is_not_written() {
+        let format = PixelFormat::RGBA8;
+        let mut v = Surface::new(format);
+        v.fill_rect(Rect::new(0, 0, 8, 8), &[1.0, 0.0, 0.0, 1.0]);
+        let g = Generative::new("red", vec![v.clone(), v]);
+        let block = write(&g, format, &Interrupt::NONE).unwrap_or_else(|_| panic!("the block is written"));
+        let len = block.len() as u64;
+        assert!(write_within(&g, format, &Interrupt::NONE, len).is_ok());
+        assert!(matches!(write_within(&g, format, &Interrupt::NONE, len - 1), Err(WriteError::Refused(_))));
     }
 
     /// A block names its colour mode and bit depth, not only its bytes per pixel: RGB variations

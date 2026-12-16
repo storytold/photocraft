@@ -720,7 +720,7 @@ fn apply_transform(
         return Ok(());
     }
     // With a selection only the selected pixels move, and so only the same region of a linked
-    // mask (#205). Groups, type, shapes and smart objects move whole.
+    // mask (#205). Groups, type, shapes, smart objects and generative layers move whole.
     let mask_sel = doc_sel.filter(|_| !moves_whole(l));
     // The masks (and so a fill's frame) move, but a fill layer's cached render isn't warped:
     // drop it, the fill re-renders from its model (as `transform_layer_geometry` does).

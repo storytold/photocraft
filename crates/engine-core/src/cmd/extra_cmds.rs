@@ -1035,7 +1035,7 @@ pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
     let d = s.active()?;
     let l = d.doc.layer(id)?;
     Some(match &l.content {
-        // Edit › Generative Fill's layer: Rasterize › Layer keeps its pixels, drops its variations.
+        // A generative layer: Rasterize › Layer keeps its pixels, drops its variations.
         _ if l.generative.is_some() => "generative",
         LayerContent::Text(_) => "type",
         LayerContent::Shape(_) => "shape",

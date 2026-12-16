@@ -190,9 +190,9 @@ pub(crate) fn smart_render_need(bytes: &[u8]) -> u64 {
 }
 
 /// Image Size to `nw` x `nh`: the resampled pixel surfaces and masks (each layer's tiles scaled
-/// by the change of area, capped at a full canvas) in the document's pixel size, a generative
-/// layer's variations among them, plus every distinct embedded smart object re-rendered from its
-/// source at once.
+/// by the change of area, capped at a full canvas) and a generative layer's variations (each
+/// scaled whole, not capped at the canvas) in the document's pixel size, plus every distinct
+/// embedded smart object re-rendered from its source at once.
 pub(crate) fn image_size_need(doc: &Document, nw: u32, nh: u32) -> u64 {
     let bpp = doc.pixel_format().bytes_per_pixel().max(1) as u64;
     let old_px = (u64::from(doc.size.width) * u64::from(doc.size.height)).max(1);

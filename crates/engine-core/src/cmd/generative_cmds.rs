@@ -1,4 +1,4 @@
-//! A generative layer's own commands (Edit › Generative Fill makes the layer). The layer shows one
+//! A generative layer's own commands. The layer shows one
 //! of its variations: `layer.generative.selectVariation` shows another. Like a smart object it is
 //! its own kind of layer (#17243): a transform moves every variation (`transform_cmds`), painting
 //! its pixels is refused until Layer › Rasterize › Layer makes it a plain pixel layer

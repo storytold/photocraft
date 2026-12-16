@@ -236,7 +236,9 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
         advanced: l.advanced,
         video: l.video.as_ref().map(|v| video_m(v, sink)),
         xmp: l.xmp.as_deref().map(str::to_string),
-        generative: l.generative.as_ref().map(|g| crate::manifest::GenerativeM {
+        // One with no variations, or showing one it doesn't have, would not load again: it is
+        // saved as the pixels it shows.
+        generative: l.generative.as_ref().filter(|g| g.shown().is_some()).map(|g| crate::manifest::GenerativeM {
             prompt: g.prompt.clone(),
             variations: g.variations.iter().map(|v| surface_m(v, sink)).collect(),
             selected: g.selected,

@@ -1,5 +1,5 @@
-//! A generative layer (Edit › Generative Fill): a layer that keeps every variation the model
-//! returned and shows one of them. Like a smart object, it is its own kind of layer: a transform
+//! A generative layer: a layer that keeps every variation a model returned and shows one of
+//! them. Like a smart object, it is its own kind of layer: a transform
 //! moves every variation with it, and it is rasterized before it can be painted on.
 
 use photocraft_raster::Surface;

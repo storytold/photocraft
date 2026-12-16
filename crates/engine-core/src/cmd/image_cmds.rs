@@ -23,7 +23,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 
 /// Applies `f` to every pixel surface of a layer tree: content (raster or
 /// cached text/shape/smart pixels), fill caches, stored video frames (current and original),
-/// and (if `masks`) masks.
+/// a generative layer's variations, and (if `masks`) masks.
 pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
     for l in layers {
         if masks && let Some(m) = &mut l.mask {
@@ -696,7 +696,7 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
 /// The Background's pixels and, when it is a generative layer, every variation (#17243): what
 /// a change to the Background's own pixels (an extension, a cut to the canvas) reaches, so that
 /// picking another variation doesn't undo it.
-fn background_surfaces(bg: &mut Layer) -> Vec<&mut Surface> {
+pub fn background_surfaces(bg: &mut Layer) -> Vec<&mut Surface> {
     let mut out: Vec<&mut Surface> = match &mut bg.generative {
         Some(g) => std::sync::Arc::make_mut(g).variations.iter_mut().collect(),
         None => Vec::new(),

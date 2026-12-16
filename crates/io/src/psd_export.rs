@@ -252,7 +252,7 @@ impl Ex<'_> {
     /// when the default is clear, when the save is cancelled, or (with a warning) when the copy
     /// doesn't fit in memory.
     fn default_written(&mut self, s: &Surface, name: &str) -> Option<Surface> {
-        // A cancelled save is not returned (`export_psd` checks again), so nothing is built for it.
+        // A cancelled save is not returned (`export_stages_with_renderer` checks again), so nothing is built for it.
         if !shows_default(s, self.fmt) || self.ctl.cancelled() {
             return None;
         }
@@ -260,8 +260,14 @@ impl Ex<'_> {
         let shown = if s.format() == self.fmt {
             s
         } else {
+            converted = match s.try_convert(self.fmt) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.warnings.push(format!("layer \"{name}\": the colour it shows outside its pixels could not be written ({e})"));
+                    return None;
+                }
+            };
             self.warnings.push(format!("layer \"{name}\": pixels converted from {:?} to {:?}", s.format(), self.fmt));
-            converted = s.convert(self.fmt);
             &converted
         };
         let mut r = self.canvas.union(&shown.content_bounds());
