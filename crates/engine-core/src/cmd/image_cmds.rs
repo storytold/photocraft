@@ -781,7 +781,7 @@ const ANCHORS: [(&str, (f64, f64)); 9] = [
 /// Resolves an anchor name to its (x, y) factors, matching the nine documented values exactly.
 /// Anything else is an error naming `anchor` and listing them, rather than resolving the two axes
 /// independently (which let a misspelling like `"topleft"` land between two valid anchors, #2946).
-fn anchor_factors(cmd: &str, a: &str) -> Result<(f64, f64)> {
+pub(crate) fn anchor_factors(cmd: &str, a: &str) -> Result<(f64, f64)> {
     ANCHORS.iter().find(|(name, _)| *name == a).map(|&(_, f)| f).ok_or_else(|| {
         let names = ANCHORS.iter().map(|&(n, _)| n).collect::<Vec<_>>().join("|");
         bad(cmd, format!("`anchor` must be one of {names}"))

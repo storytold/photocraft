@@ -161,6 +161,28 @@ pub(crate) fn quick_mask_k(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8
     Some(byte(mask.surface.sample_channel(x, y, 0)))
 }
 
+/// The Color Table index of the pixel at `(x, y)` in an Indexed Color document (#17538): the index
+/// recorded with the pixels while it holds, so entries of one colour stay apart, else the nearest
+/// entry to the pixel's colour (the transparent entry for a clear pixel). `None` without a Color
+/// Table. Indexed documents have one layer: the recorded one, or the first with pixels.
+pub(crate) fn pointer_index(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8> {
+    let doc = &app.session.active()?.doc;
+    let table = doc.color_table.as_ref()?;
+    let known = doc.color_indices.as_ref();
+    let has_pixels = |l: &&photocraft_doc::Layer| l.surface().is_some();
+    let layer = known.and_then(|k| doc.layers.iter().filter(has_pixels).find(|l| l.id == k.layer)).or_else(|| doc.layers.iter().find(has_pixels))?;
+    let surf = layer.surface()?;
+    let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
+    if let Some(&i) = known.and_then(|k| k.known(layer.id, surf, at)).as_deref().and_then(<[u8]>::first) {
+        return Some(i);
+    }
+    let c = surf.rgba(x, y);
+    if c[3] <= 0.0 {
+        return table.transparent;
+    }
+    u8::try_from(table.nearest([c[0], c[1], c[2]])).ok()
+}
+
 /// The Info panel's first colour readout under the pointer: RGB out of Quick Mask, one K row in Quick Mask (#17797).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FirstColorReadout {
@@ -268,6 +290,9 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         None => hover_pixel(app),
     };
     let rgba = pointer.and_then(|p| pointer_sample(app, p));
+    // Indexed Color: an Idx row under R / G / B, blank off the canvas like them (#17538).
+    let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed && st.doc.color_table.is_some());
+    let index = indexed.then(|| pointer.and_then(|p| pointer_index(app, p)));
     let color = if in_quick_mask {
         // First readout: the Quick Mask channel as K. Second readout (CMYK) stays the composite under the
         // pointer, as today (*not measured* for Quick Mask).
@@ -304,7 +329,14 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         _ => ruler.map(|r| r.measure),
     };
     let extent_labels = wh.map(|s| wh_readout(&units, dpi, extent, s).map(Label::from));
-    InfoReadings::new().color(color).position(position).extent(extent_labels).measure(measure).document(Some([size.width, size.height])).samplers(samplers)
+    InfoReadings::new()
+        .color(color)
+        .position(position)
+        .extent(extent_labels)
+        .measure(measure)
+        .document(Some([size.width, size.height]))
+        .samplers(samplers)
+        .index(index)
 }
 
 /// The first `N` entries of the JSON array `v` as bytes; `None` when one is missing or not a byte.
@@ -573,6 +605,11 @@ pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<(bool, bool)> {
     (app.ui.tool == crate::state::Tool::Zoom).then(|| (app.ui.tool_options.zoom_in, crate::canvas::tools::in_gesture(app)))
 }
 
+/// A held Hand or a Move press supersedes the Rotate View hint.
+pub(crate) fn rotate_view_hint_blocked_by_canvas_tool(app: &PhotocraftApp) -> bool {
+    app.ui.tool == crate::state::Tool::RotateView && (crate::hold_keys::reposition_held(app) || app.canvas_tools.mover.has_active_press())
+}
+
 /// Whether a Zoom tool click in direction `inward` changes the active view's zoom: not at the greatest zoom inward
 /// or at the document's least zoom outward (#17964).
 fn zoom_can_step(app: &PhotocraftApp, inward: bool) -> bool {
@@ -683,6 +720,16 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             [Some(hint), None]
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
+        crate::state::Tool::RotateView if hover_pixel(app).is_some() => {
+            let hint = if mods.alt || mods.ctrl || mods.cmd || rotate_view_hint_blocked_by_canvas_tool(app) {
+                None
+            } else if cfg!(target_os = "macos") {
+                Some(tl!("Drag to turn the view in the direction you move.  Hold Option or Command for more options."))
+            } else {
+                Some(tl!("Drag to turn the view in the direction you move.  Hold Alt or Ctrl for more options."))
+            };
+            [hint, None]
+        }
         crate::state::Tool::Brush if !mods.shift && crate::canvas::cursor_policy::alt_samples(crate::state::Tool::Brush, mods) && !mods.cmd => {
             [Some(temporary_eyedropper_hint()), None]
         }
@@ -742,6 +789,10 @@ fn polygon_lasso_hint() -> &'static str {
         tl!("Click to place the selection's points; Shift, Alt and Ctrl add options.")
     }
 }
+
+#[cfg(test)]
+#[path = "../info_rotate_view_hint_tests.rs"]
+mod info_rotate_view_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_tool_hint_tests.rs"]
@@ -907,3 +958,7 @@ mod info_color_picker_hint_tests;
 #[cfg(test)]
 #[path = "info_quick_mask_tests.rs"]
 mod info_quick_mask_tests;
+
+#[cfg(test)]
+#[path = "../info_indexed_idx_tests.rs"]
+mod info_indexed_idx_tests;

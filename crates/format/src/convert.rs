@@ -12,14 +12,26 @@ use photocraft_geom::{TILE_SIZE, TileCoord};
 use photocraft_raster::{Surface, Tile, decode_pixel, encode_pixel};
 
 use crate::manifest::{
-    ChannelM, ColorIndicesM, CompAppearanceM, CompStateM, ContentM, DocM, EffectsM, FillCacheM, Hash, LayerCompM, LayerM, MaskM, MetadataM, NamedPathM,
-    PatternM, SmartSourceM, SurfaceM, TileRef, VectorPreviewM,
+    ChannelM, ColorIndicesM, CompAppearanceM, CompStateM, ContentM, DocM, EffectsM, FillCacheM, Hash, LayerCompM, LayerM, LinkedStampM, MaskM, MetadataM,
+    NamedPathM, PatternM, SmartSourceM, SurfaceM, TileRef, VectorPreviewM,
 };
 use crate::{FormatError, Result};
 
 /// Deepest group nesting a bundle may hold — the one nesting limit every consumer of the layer
 /// tree shares; see [`photocraft_doc::MAX_GROUP_DEPTH`].
 pub use photocraft_doc::MAX_GROUP_DEPTH;
+
+/// A linked file's stamp `(size, nanoseconds since 1970)` as the manifest keeps it; `None` past the year 2554.
+fn linked_stamp_m(path: &str, (size, modified): (u64, u128)) -> Option<LinkedStampM> {
+    const NANOS: u128 = 1_000_000_000;
+    let modified_secs = u64::try_from(modified / NANOS).ok()?;
+    let modified_nanos = u32::try_from(modified % NANOS).ok()?;
+    Some(LinkedStampM { path: path.to_owned(), size, modified_secs, modified_nanos })
+}
+
+fn linked_stamp(l: &LinkedStampM) -> (u64, u128) {
+    (l.size, u128::from(l.modified_secs) * 1_000_000_000 + u128::from(l.modified_nanos))
+}
 
 fn too_deep() -> FormatError {
     FormatError::LimitExceeded(format!("layer groups nested deeper than {MAX_GROUP_DEPTH}"))
@@ -149,6 +161,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             orientation: t.orientation,
             antialias: t.antialias,
             warp: t.warp.clone(),
+            dynamic: t.dynamic.map(photocraft_doc::text::DynamicText::normalized),
         },
         LayerContent::Shape(s) => ContentM::Shape {
             fill: s.fill.clone(),
@@ -181,6 +194,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
                 SmartSource::Embedded { file_name, bytes } => SmartSourceM::Embedded { file_name: file_name.clone(), blob: sink.blob(bytes) },
                 SmartSource::Linked { path } => SmartSourceM::Linked { path: path.clone() },
             },
+            source_size: s.source_size.filter(|_| matches!(s.source, SmartSource::Linked { .. })),
             vector_preview: s.vector_preview.as_ref().map(|preview| VectorPreviewM { source_hash: preview.source_hash, svg: sink.blob(&preview.svg) }),
             svgz_as_vector: s.svgz_as_vector,
             transform: s.transform,
@@ -281,6 +295,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
             text: d.metadata.text.clone(),
             psd_resources: d.metadata.psd_resources.iter().map(|(id, n, b)| (*id, n.clone(), sink.blob(b))).collect(),
             psd_global_blocks: d.metadata.psd_global_blocks.iter().map(|(s, k, b)| (hex(s), hex(k), sink.blob(b))).collect(),
+            linked_stamps: d.metadata.linked_stamps.iter().filter_map(|(path, stamp)| linked_stamp_m(path, *stamp)).collect(),
         },
         global_light: d.global_light,
         paths: d
@@ -532,6 +547,7 @@ impl Loader<'_> {
                 orientation,
                 antialias,
                 warp,
+                dynamic,
             } => LayerContent::Text(TextLayer {
                 text: text.clone(),
                 font_family: font_family.clone(),
@@ -547,6 +563,7 @@ impl Loader<'_> {
                 orientation: *orientation,
                 antialias: *antialias,
                 warp: warp.clone(),
+                dynamic: dynamic.map(photocraft_doc::text::DynamicText::normalized),
             }),
             ContentM::Shape { fill, cache, psd_raw, path, stroke, use_aligned_rendering, live, arrow_live, triangle_live, density, feather } => {
                 LayerContent::Shape(ShapeLayer {
@@ -569,6 +586,7 @@ impl Loader<'_> {
             ContentM::Smart {
                 contents_id,
                 source,
+                source_size,
                 vector_preview,
                 svgz_as_vector,
                 transform,
@@ -587,6 +605,8 @@ impl Loader<'_> {
                     SmartSourceM::Embedded { file_name, blob } => SmartSource::Embedded { file_name: file_name.clone(), bytes: self.fetch.blob(blob)? },
                     SmartSourceM::Linked { path } => SmartSource::Linked { path: path.clone() },
                 },
+                source_size: source_size
+                    .filter(|size| !size.is_empty() && size.width.max(size.height) <= crate::MAX_CANVAS_SIDE && matches!(source, SmartSourceM::Linked { .. })),
                 svgz_as_vector: *svgz_as_vector,
                 vector_preview: match vector_preview {
                     // A display-only preview must not prevent recovery of the native source
@@ -706,6 +726,7 @@ impl Loader<'_> {
             text: m.metadata.text.clone(),
             psd_resources: Vec::new(),
             psd_global_blocks: Vec::new(),
+            linked_stamps: m.metadata.linked_stamps.iter().map(|l| (l.path.clone(), linked_stamp(l))).collect(),
         };
         for (id, n, h) in &m.metadata.psd_resources {
             md.psd_resources.push((*id, n.clone(), self.fetch.blob(h)?));

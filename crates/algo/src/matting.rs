@@ -715,7 +715,7 @@ pub fn refine_surface_with_interrupt(
         let scratch_pixels = (r.width() as usize).checked_mul(r.height() as usize).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
         let scratch_bytes = scratch_pixels.checked_mul(256).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
         let painted = brush
-            .filter(|b| b.tile_coords().any(|tc| !tc.rect().intersect(&r).is_empty()))
+            .filter(|b| b.has_tile_in(r))
             .map(|b| {
                 if scratch_bytes > MAX_SCRATCH_BYTES {
                     return Err(photocraft_raster::AllocationError::NotEnoughMemory { bytes: scratch_bytes });

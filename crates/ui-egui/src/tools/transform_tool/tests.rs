@@ -2909,5 +2909,11 @@ fn an_emptied_paragraph_shows_no_transform_controls() {
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
 
+#[path = "right_click_distance_tests.rs"]
+mod right_click_distance_tests;
+
 #[path = "../../free_transform_smart_filter_preview_tests.rs"]
 mod free_transform_smart_filter_preview_tests;
+
+#[path = "warp_guide_options_tests.rs"]
+mod warp_guide_options_tests;

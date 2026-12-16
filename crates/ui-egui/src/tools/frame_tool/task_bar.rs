@@ -1,5 +1,6 @@
 //! The frame's contextual task bar: Import or Replace Image, fitting actions, and the selected frame's stroke
-//! swatch, width and alignment (#19676). It shares the crop bar's place, pin and Hide setting.
+//! swatch, width and alignment (#19676). It shares the crop bar's place, pin and Hide setting. Its ⋯ menu starts with
+//! More Properties, which brings the Properties panel forward on the frame (#19679).
 
 use super::{Target, report, select, selected, stroke, visible};
 use crate::PhotocraftApp;
@@ -89,7 +90,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
     let mut edit = None;
     let mut place = app.ui.panels.task_bar;
     let key = format!("frame-task-bar:{}:stroke", id.0);
-    let shown = TaskBar::new(tl!("Frame"), &anchor, Bind::bound(&mut place)).show(ui, at, |ui, _| {
+    let shown = TaskBar::new(tl!("Frame"), &anchor, Bind::bound(&mut place)).leading_more_action(tl!("More Properties")).show(ui, at, |ui, _| {
         import |= Button::new(place_image).show(ui).clicks > 0;
         if let Some(label) = fit_content {
             if image_fit {
@@ -118,6 +119,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
     }
     if hide {
         app.ui.panels.context_task_bar = false;
+    }
+    // More Properties: the frame selected, the Properties panel shown and brought forward.
+    if shown.output.leading_action {
+        select(app, id, Target::Frame);
+        let r = crate::menus::invoke(app, &ctx, "window.panel.properties", json!({"show": true}));
+        report(app, r);
     }
     if import {
         select(app, id, Target::Frame);
@@ -171,6 +178,10 @@ pub(crate) fn wanted(app: &PhotocraftApp) -> Option<&Layer> {
     };
     shows.then_some(l)
 }
+
+#[cfg(test)]
+#[path = "task_bar_more_menu_tests.rs"]
+mod task_bar_more_menu_tests;
 
 #[cfg(test)]
 #[path = "task_bar_visibility_tests.rs"]
