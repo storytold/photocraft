@@ -1,7 +1,8 @@
-//! UI tests for the adjustment editors: the whole app (eframe harness, CPU canvas) with an
-//! adjustment layer on a new document, edited through the Properties panel with real pointer and
-//! key input (issue #12: "add an adjustment layer to a new document, edit it, crash"). The
-//! editors' own gestures are the framework's tests; these cover what the app wires around them.
+//! Tests for the adjustment editors (issue #12: "add an adjustment layer to a new document, edit
+//! it, crash"). Most run the whole app (eframe harness, CPU canvas) with an adjustment layer on a
+//! new document, edited through the Properties panel with real pointer and key input; the checks
+//! that run per kind and document setting use a bare engine session, without the app. The editors'
+//! own gestures are the framework's tests; these cover what the app wires around them.
 
 use craft::behavior::dock::Action;
 use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
@@ -34,7 +35,7 @@ const ALL_KINDS: [&str; 16] = [
     "colorLookup",
 ];
 
-/// Kinds whose Properties editor has a slider the first drag of `every_adjustment_layer_edits_through_properties` moves.
+/// Kinds whose Properties editor has a slider; `every_adjustment_control_family_edits_through_properties` drags the first one.
 const SLIDER_KINDS: [&str; 11] = [
     "brightnessContrast",
     "exposure",
@@ -158,8 +159,9 @@ fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
 }
 
 /// Engine-level check (#15940): every adjustment kind, across 8/16/32 bits and RGB, Grayscale,
-/// CMYK and Lab, creates its adjustment layer, applies a non-default `layer.setAdjustment`,
-/// verifies the layer changed and added one history step (undoable), and refuses invalid inputs.
+/// CMYK and Lab, creates its adjustment layer. Each kind with editable fields (all but Invert)
+/// then takes a non-default `layer.setAdjustment`: the layer changes, with one history step that
+/// Undo takes back. An unregistered kind's command and an edit of a missing layer are refused.
 #[test]
 fn every_adjustment_layer_edits_through_engine_commands() {
     use photocraft_engine::adjust_params;
@@ -207,17 +209,80 @@ fn every_adjustment_layer_edits_through_engine_commands() {
                 assert_eq!(undone, before, "{kind} {mode}@{depth}: undo restored prior adjustment");
             }
         }
-        // Unknown kind / invalid layer refusal is explicitly checked.
-        assert!(s.execute("layer.newAdjustmentLayer.nonexistent", json!({})).is_err());
+        let st = s.active().unwrap();
+        let (layers, steps) = (st.doc.layers.len(), st.history.past_len());
+        assert!(s.execute("layer.newAdjustmentLayer.nonexistent", json!({})).is_err(), "{mode}@{depth}: unknown kind");
+        assert!(s.execute("layer.setAdjustment", json!({"layer": u64::MAX, "brightness": 25})).is_err(), "{mode}@{depth}: missing layer");
+        let st = s.active().unwrap();
+        assert_eq!((st.doc.layers.len(), st.history.past_len()), (layers, steps), "{mode}@{depth}: refusals change nothing");
     }
 }
 
-/// Issue #12 / #15940: every adjustment kind opens in the Properties panel on an `rgb@8` document
-/// and takes a real pointer gesture (all 11 `SLIDER_KINDS` + `gradientMap` Reverse, verifying 1
-/// history step, layer change, and preview end), checks widget presence for `curves` (`Input`/
-/// `Output`) and `colorLookup` (`3D LUT File`), and verifies the CMYK Channel Mixer unavailable
-/// notice in Properties. (All 96 `(kind, mode/depth)` combinations are covered by
-/// `every_adjustment_layer_edits_through_engine_commands`.)
+/// The parts of a Properties edit that depend on the document, for every adjustment kind across
+/// 8/16/32 bits and RGB, Grayscale, CMYK and Lab, without booting the app (#15940): the edited
+/// adjustment is read into the editor's value and written back as a Properties commit writes it,
+/// that commit changes the layer in one history step, and the document composites. Invert, Color
+/// Lookup and the CMYK Channel Mixer (refused by the conversion) have no such value; they composite
+/// as created or as edited by the command.
+#[test]
+fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
+    use crate::adjust_editors::values::{self, CMYK_MIXER_UNAVAILABLE, ValueCx};
+    use photocraft_engine::{Session, adjust_params};
+
+    fn adjustment(s: &Session, id: LayerId) -> Adjustment {
+        match &s.active().unwrap().doc.layer(id).unwrap().content {
+            LayerContent::Adjustment(a) => a.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("gray", 8), ("cmyk", 8), ("lab", 16)] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 16, "height": 16, "mode": mode, "depth": depth})).unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+        s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        for (i, kind) in ALL_KINDS.into_iter().enumerate() {
+            if i > 0 {
+                let previous = s.active().unwrap().active_layer.unwrap();
+                s.execute("layer.delete", json!({"layer": previous.0})).unwrap();
+            }
+            s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            let id = s.active().unwrap().active_layer.unwrap();
+            let before = adjustment(&s, id);
+            let committed = adjust_params::to_params(&before);
+            let cx = ValueCx::new(s.active().unwrap().doc.mode, committed.clone());
+            let ink_mixer = kind == "channelMixer" && mode == "cmyk";
+            if ink_mixer {
+                assert_eq!(values::from_params(kind, &committed, &cx).err().as_deref(), Some(CMYK_MIXER_UNAVAILABLE));
+            }
+            if let Some(mut params) = non_default_edit(kind, mode) {
+                params["layer"] = json!(id.0);
+                s.execute("layer.setAdjustment", params).unwrap();
+                if crate::adjust_editors::has_editor(kind) && !ink_mixer {
+                    let edited = adjust_params::to_params(&adjustment(&s, id));
+                    s.execute("edit.undo", json!({})).unwrap();
+                    let value = values::from_params(kind, &edited, &cx).unwrap_or_else(|e| panic!("{kind} {mode}@{depth}: to the editor's value: {e}"));
+                    let mut written = values::to_params(&value, &cx, true);
+                    written["layer"] = json!(id.0);
+                    let steps = s.active().unwrap().history.past_len();
+                    s.execute("layer.setAdjustment", written).unwrap_or_else(|e| panic!("{kind} {mode}@{depth}: commit: {e}"));
+                    assert_ne!(adjustment(&s, id), before, "{kind} {mode}@{depth}: the converted edit changed the layer");
+                    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{kind} {mode}@{depth}: one history step");
+                }
+            }
+            let shown = photocraft_compose::flatten(&s.active().unwrap().doc);
+            assert!(!shown.px.is_empty() && shown.px.iter().flatten().all(|c| c.is_finite()), "{kind} {mode}@{depth}: composites");
+        }
+    }
+}
+
+/// Issue #12 / #15940: every adjustment kind opens in the Properties panel on an `rgb@8` document.
+/// The 11 `SLIDER_KINDS` and `gradientMap` (Reverse) take a real pointer gesture, checked for a layer
+/// change, one history step and the end of the preview. The other kinds are only checked for what
+/// their editor shows: `levels` (Set White Point), `curves` (`Input`/`Output`), `colorLookup`
+/// (`3D LUT File`) and `invert` (its no-settings note). Other modes and depths do not boot the app:
+/// see `every_adjustment_layer_converts_and_composites_in_every_document_setting`.
 #[test]
 fn every_adjustment_control_family_edits_through_properties() {
     let mut h = app_harness(ALL_KINDS[0], "rgb", 8);
@@ -237,6 +302,10 @@ fn every_adjustment_control_family_edits_through_properties() {
         } else if kind == "gradientMap" {
             let r = label_rect(&h, "Reverse").expect("Reverse button");
             click(&mut h, r.center());
+        } else if kind == "levels" {
+            assert!(h.query_all_by_label("Set White Point").next().is_some(), "Levels editor in Properties");
+        } else if kind == "invert" {
+            assert!(label_rect(&h, "Invert has no settings.").is_some(), "Invert note in Properties");
         } else if kind == "curves" {
             assert!(label_rect(&h, "Input").is_some() && label_rect(&h, "Output").is_some(), "Curves point controls in Properties");
         } else if kind == "colorLookup" {
@@ -250,12 +319,6 @@ fn every_adjustment_control_family_edits_through_properties() {
             assert_eq!(history_len(&h), steps + 1, "{kind}: one history step");
         }
     }
-
-    // CMYK Channel Mixer shows the unavailable reason in Properties without touching status.
-    let h_cmyk = app_harness("channelMixer", "cmyk", 8);
-    let why = crate::adjust_editors::values::CMYK_MIXER_UNAVAILABLE;
-    assert!(label_rect(&h_cmyk, why).is_some(), "CMYK channelMixer: Properties says why");
-    assert_ne!(h_cmyk.state().ui.status, why, "CMYK channelMixer: not in status bar");
 }
 
 /// #8047: the framework Channel Mixer editor has red, green and blue outputs only, so a CMYK
