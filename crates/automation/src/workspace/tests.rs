@@ -1476,12 +1476,11 @@ fn path_free_smart_object_commands_do_not_read_linked_files_outside_the_roots() 
     let error = headless.command_run("layer.smartObjects.resetTransform", serde_json::json!({"layer": layer})).unwrap_err();
     assert!(error.to_string().contains("unavailable"), "{error}");
     assert_eq!(headless.session.active().unwrap().doc, before, "nothing changed");
-    // A copy of a linked object whose file can't be read stays linked: no outside bytes embedded.
-    let copy = headless.command_run("layer.smartObjects.newSmartObjectViaCopy", serde_json::json!({"layer": layer})).unwrap();
-    let doc = &headless.session.active().unwrap().doc;
-    let copy = photocraft_doc::LayerId(copy["layer"].as_u64().unwrap());
-    let photocraft_doc::LayerContent::Smart(sm) = &doc.layer(copy).unwrap().content else { panic!("smart object copy") };
-    assert!(matches!(sm.source, photocraft_doc::SmartSource::Linked { .. }), "{:?}", sm.source);
+    // New Smart Object via Copy works on embedded smart objects only (#18459): the linked one is
+    // refused before any read, so no outside bytes get embedded.
+    let error = headless.command_run("layer.smartObjects.newSmartObjectViaCopy", serde_json::json!({"layer": layer})).unwrap_err();
+    assert!(error.to_string().contains("linked"), "{error}");
+    assert_eq!(headless.session.active().unwrap().doc, before, "nothing changed");
 }
 
 #[test]
