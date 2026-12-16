@@ -1424,6 +1424,19 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
     out
 }
 
+/// The transparent Exact Index's locks belong only to Indexed mode: leaving it frees them.
+fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
+    if doc.mode == ColorMode::Indexed
+        && mode != ColorMode::Indexed
+        && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+        && let Some(layer) = doc.background_mut()
+    {
+        layer.locks.transparency = false;
+        layer.locks.position = false;
+        layer.locks.artboard = false;
+    }
+}
+
 /// Image › Mode › RGB/Grayscale/CMYK/Lab through the CMS. Params: `profile` (destination,
 /// default the mode's working profile; Indexed→RGB without an explicit profile instead expands
 /// the already-RGB storage without changing its encoded samples or ICC bytes), `intent`
@@ -1495,6 +1508,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     let untagged = s.color().document_profile(doc);
     if preserve_indexed_rgb {
         s.edit("Mode Change", |doc, _| {
+            clear_indexed_only_locks(doc, mode);
             doc.mode = ColorMode::Rgb;
             doc.color_table = None;
             doc.duotone = None;
@@ -1504,6 +1518,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         // Grayscale flattens first when asked, as the menu's Flatten answer does for a layered document (#23482).
         let flatten = mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
         s.edit("Mode Change", |doc, active| {
+            clear_indexed_only_locks(doc, mode);
             if flatten {
                 flatten_for_conversion(doc, active, "image.mode.grayscale")?;
             } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
@@ -1832,6 +1847,8 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     // even with `discard`.
     let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
     s.edit("Convert to Profile", |doc, active| {
+        // The destination is never Indexed: a transparent Exact Index layer is freed of its Indexed-only locks.
+        clear_indexed_only_locks(doc, ColorMode::Rgb);
         if flatten {
             // Flatten consumes the displayed image; discarded hidden objects need no source read.
             flatten_for_conversion(doc, active, "edit.convertToProfile")?;
