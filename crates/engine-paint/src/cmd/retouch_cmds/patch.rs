@@ -214,11 +214,13 @@ fn refuse(s: &Session, p: &Value, id: Option<LayerId>, sel: &Surface, area: Rect
     }
     let Some(surf) = rendered.or_else(|| layer.surface()) else { return Ok(()) };
     let Some(a) = photocraft_paint::retouch::alpha_index(&surf.format()) else { return Ok(()) };
-    // The pixels the patch would change: selected ones, moved to where they repair. Read from the surface itself,
-    // its default pixel included (an opaque default has no tiles and an empty `content_bounds`), and not from the
-    // bounding rectangle, whose unselected pixels the patch leaves alone (CodeRabbit on #16178).
+    // First preserve the existing check for pixels at the repaired location. Destination mode also copies from the
+    // selection, so an empty translated target is allowed when the selected source has pixels (#24835).
     let repaired = area.translate(dst_shift.0, dst_shift.1).intersect(&st.doc.bounds());
-    let empty = !changes_a_pixel(surf, sel, repaired, dst_shift, a, EMPTY_CHECK_BAND_ROWS);
+    let has_target = changes_a_pixel(surf, sel, repaired, dst_shift, a, EMPTY_CHECK_BAND_ROWS);
+    let has_destination_source =
+        dst_shift != (0, 0) && !has_target && changes_a_pixel(surf, sel, area.intersect(&st.doc.bounds()), (0, 0), a, EMPTY_CHECK_BAND_ROWS);
+    let empty = !has_target && !has_destination_source;
     if empty { Err(EngineError::Other(EMPTY_AREA.into())) } else { Ok(()) }
 }
 
