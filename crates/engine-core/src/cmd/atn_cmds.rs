@@ -215,6 +215,9 @@ mod caf_action_values_tests;
 mod layer_props_tests;
 
 #[cfg(test)]
+mod layer_effects_set_tests;
+
+#[cfg(test)]
 mod layer_list_tests;
 
 #[cfg(test)]
