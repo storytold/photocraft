@@ -19,8 +19,9 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 const PICKER: &str = "Tool Preset Picker";
 const GEAR: &str = "Tool Preset Options";
 
-/// The reference application's gear rows that the Tool Presets panel menu has today, in its order.
-const ROWS: [&str; 11] = [
+/// The reference application's gear rows that the Tool Presets panel menu has today, in its order: #17820 (later)
+/// added the preset set rows after Preset Manager….
+const ROWS: [&str; 18] = [
     "New Tool Preset…",
     "Rename Tool Preset…",
     "Delete Tool Preset",
@@ -32,6 +33,13 @@ const ROWS: [&str; 11] = [
     "Reset Tool",
     "Reset All Tools",
     "Preset Manager…",
+    "Reset Tool Presets…",
+    "Load Tool Presets…",
+    "Save Tool Presets…",
+    "Replace Tool Presets…",
+    "Convert All to Brush Presets…",
+    "Print Size Presets",
+    "Type Size Presets",
 ];
 
 /// The app with a new document, `tool` chosen and the picker open.

@@ -158,6 +158,10 @@ fn the_menu_lists_the_reference_entries_in_order() {
     let mut h = app_harness(app);
     open_menu(&mut h);
     let shown = shown_rows(&h);
+    // Every panel menu starts with the dock's Tab Group ▸ (#19814, measured, later than this test); the Character
+    // panel's own rows follow it.
+    assert!(matches!(shown.first(), Some(Shown::Row { label, submenu: true, .. }) if label == "Tab Group"), "Tab Group first: {shown:?}");
+    let shown = shown[1..].to_vec();
     let want = vec![
         row("Change Text Orientation"),
         greyed_checked("Standard Vertical Roman Alignment"),
