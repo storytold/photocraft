@@ -1378,7 +1378,7 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         empty: Some(if only { tl!("No tool presets are defined for the current tool.") } else { tl!("No tool presets.") }),
         leading: Some(Box::new(leading)),
         list_style: Some(list_style),
-        list_columns: Some(tool_presets_columns(style)),
+        list_columns: Some(tool_presets_columns(style, &Env::of(ui))),
         row_items: Some(Box::new(|key: &PresetKey| tool_preset_row_items(&presets, key))),
         host_version: Some(version.finish()),
         // A right-click below the rows opens nothing, as in the reference application (#19815).
@@ -1449,16 +1449,19 @@ pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Co
     true
 }
 
-/// The Tool Presets list's cell width over its row pitch under `style`, as the reference application measures them
-/// (#19844: 175 by 20, 191 by 24 and 245 by 34 pt). Once the list is as wide as two cells, its rows keep the cell width
-/// and fill a column as tall as the list shows before the next one to the right; a narrower list keeps one column across
-/// its width.
-fn tool_presets_columns(style: ToolPresetsListStyle) -> f32 {
-    match style {
-        ToolPresetsListStyle::TextOnly => 175.0 / 20.0,
-        ToolPresetsListStyle::SmallList => 191.0 / 24.0,
-        ToolPresetsListStyle::LargeList => 245.0 / 34.0,
-    }
+/// The Tool Presets list's cell width over the height of its own rows under `style`: the cells are as wide as the
+/// reference application measures them (#19844: 175, 191 and 245 pt for Text Only, Small List and Large List), and the
+/// list flows a cell as wide as its row height times this ratio. Once the list is as wide as two cells, its rows keep the
+/// cell width and fill a column as tall as the list shows before the next one to the right; a narrower list keeps one
+/// column across its width.
+fn tool_presets_columns(style: ToolPresetsListStyle, env: &Env) -> f32 {
+    let size = &env.tokens.size;
+    let (cell, row) = match style {
+        ToolPresetsListStyle::TextOnly => (175.0, size.row.text),
+        ToolPresetsListStyle::SmallList => (191.0, size.row.item),
+        ToolPresetsListStyle::LargeList => (245.0, size.thumb.fit.sm + 2.0 * env.tokens.space.gap.tight),
+    };
+    cell / row.max(1.0)
 }
 
 /// How the Tool Presets list shows its rows under `style`: names alone, or the tool icon in rows a picked row's height
