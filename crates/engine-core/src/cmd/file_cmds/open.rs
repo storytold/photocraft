@@ -380,7 +380,15 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
         None => open_bytes_as_with_options(s, &path, &bytes, as_ext, Some(path.clone()), approve_high_memory)?,
     };
     if let Some(r) = result.as_object_mut() {
-        r.insert("documentFonts".into(), json!(document_fonts));
+        r.insert("documentFonts".into(), json!(document_fonts.families));
+        if !document_fonts.warnings.is_empty() {
+            match r.get_mut("warnings").and_then(Value::as_array_mut) {
+                Some(warnings) => warnings.extend(document_fonts.warnings.iter().map(|w| json!(w))),
+                None => {
+                    r.insert("warnings".into(), json!(document_fonts.warnings));
+                }
+            }
+        }
     }
     remember_batch_open(s);
     Ok(result)

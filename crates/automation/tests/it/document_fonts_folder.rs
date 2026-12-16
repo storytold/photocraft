@@ -46,8 +46,8 @@ fn a_retargeted_root_link_does_not_grant_the_new_targets_fonts() {
 }
 
 /// The folder and its fonts resolve inside the document's own folder, as the app's open does: a
-/// `Document Fonts` link to a sibling folder of the root is not read, a font linked to a file
-/// beside the document is.
+/// `Document Fonts` link to another folder in the root, beside the document's folder, is not
+/// read, a font linked to a file beside the document is.
 #[cfg(unix)]
 #[test]
 fn document_fonts_resolve_inside_the_documents_folder() {

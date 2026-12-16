@@ -1295,8 +1295,8 @@ impl Session {
         opts.psd_approved_estimate = approved_estimate;
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
         enum WorkResult {
-            // The import, whether it is damaged, and the families of its Document Fonts folder.
-            Decoded(Box<(photocraft_io::ImportResult, bool)>, Vec<String>),
+            // The import, whether it is damaged, and what its Document Fonts folder gave.
+            Decoded(Box<(photocraft_io::ImportResult, bool)>, crate::document_fonts::Activation),
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
         }
         self.start_job_with_spawn(
@@ -1330,7 +1330,7 @@ impl Session {
                         ctx.progress(0.02, "Decoding");
                         let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), Vec::new()),
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported), Default::default()),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.
@@ -1346,7 +1346,12 @@ impl Session {
                     }
                     OpenSource::Path(p) => {
                         // Before decoding, so type laid out while importing already finds them.
-                        let fonts = crate::document_fonts::activate(std::path::Path::new(&p));
+                        // It reads the whole folder, so it reports its progress and stops when cancelled.
+                        let fonts = crate::document_fonts::activate_with(std::path::Path::new(&p), |done, total| {
+                            ctx.progress(0.02 * done as f32 / total.max(1) as f32, "Loading document fonts");
+                            !ctx.cancelled()
+                        });
+                        ctx.check()?;
                         let mut opened = None;
                         let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened));
                         match res {
@@ -1413,6 +1418,8 @@ impl Session {
                 }
                 WorkResult::Decoded(imported, document_fonts) => {
                     let (mut r, damaged) = *imported;
+                    r.warnings.extend(document_fonts.warnings);
+                    let document_fonts = document_fonts.families;
                     crate::file_cmds::tag_exr_colorspace(s, &name_a, &mut r.document);
                     crate::file_cmds::raw_defaults(s, &r.warnings, &mut r.document);
                     let raw = r.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));

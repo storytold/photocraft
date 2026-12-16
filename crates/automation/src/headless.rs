@@ -229,6 +229,7 @@ impl Headless {
         }
         let d = &self.session.documents()[index];
         let mut warnings = o.warnings;
+        warnings.extend(document_fonts.warnings);
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&d.doc));
         Ok(json!({
             "index": index,
@@ -237,7 +238,7 @@ impl Headless {
             "height": d.doc.size.height,
             "layers": d.doc.layer_count(),
             "warnings": warnings,
-            "documentFonts": document_fonts,
+            "documentFonts": document_fonts.families,
         }))
     }
 

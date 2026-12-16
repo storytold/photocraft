@@ -116,51 +116,60 @@ impl AuthorizedWorkspace {
     }
 
     /// Registers the fonts in the `Document Fonts` folder beside the file `path` names and returns
-    /// their families, sorted (#5464). The folder and its fonts are read through a capability for
-    /// the file's own folder, opened through the root that holds the file, never through a
-    /// pathname: a root link retargeted after launch grants nothing new, and the folder and its
-    /// fonts resolve only inside the document's folder, as the app's open does.
-    pub fn activate_document_fonts(&self, path: &str) -> Vec<String> {
+    /// their families, sorted, with warnings for the files left out (#5464). The folder and its
+    /// fonts are read through a capability for the file's own folder, opened through the root that
+    /// holds the file, never through a pathname: a root link retargeted after launch grants
+    /// nothing new, and the folder and its fonts resolve only inside the document's folder, as the
+    /// app's open does.
+    pub fn activate_document_fonts(&self, path: &str) -> photocraft_engine::document_fonts::Activation {
         use photocraft_engine::document_fonts as fonts;
+        let mut skipped = fonts::Skipped::default();
         let Some((root, relative)) = self.read.iter().find_map(|root| {
             let relative = scoped_path(path, root).ok()??;
             root.dir.metadata(&relative).ok()?;
             Some((root, relative))
         }) else {
-            return Vec::new();
+            return fonts::Activation::default();
         };
         let parent = relative.parent().unwrap_or(Path::new(""));
         let base = if parent.as_os_str().is_empty() { root.dir.try_clone() } else { root.dir.open_dir(parent) };
         let Ok(base) = base else {
-            return Vec::new();
+            return fonts::Activation::default();
         };
         let folder = Path::new(fonts::FOLDER);
-        let Ok(entries) = base.read_dir(folder) else {
-            return Vec::new();
+        let entries = match base.read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                skipped.folder = error.kind() != std::io::ErrorKind::NotFound;
+                return fonts::Activation { families: Vec::new(), warnings: skipped.warnings() };
+            }
         };
-        let mut files: Vec<_> = entries
-            .filter_map(|e| Some(e.ok()?.file_name()))
-            .filter(|name| fonts::is_font_file(Path::new(name)))
-            .filter_map(|name| Some((base.metadata(folder.join(&name)).ok().filter(|m| m.is_file())?, name)))
-            .collect();
-        files.sort_by(|a, b| a.1.cmp(&b.1));
-        // Links to one font are read once and take one place in the quota, as the app's open
-        // dedups the paths they resolve to.
+        let mut names: Vec<_> = entries.filter_map(|e| Some(e.ok()?.file_name())).filter(|name| fonts::is_font_file(Path::new(name))).collect();
+        names.sort();
+        let mut files = Vec::new();
+        for name in names {
+            match base.metadata(folder.join(&name)) {
+                Ok(metadata) if metadata.is_file() => files.push((metadata, name)),
+                Ok(_) => {}
+                Err(_) => skipped.unreadable += 1,
+            }
+        }
+        // Links to one font, hard or symbolic, are read once and take one place in the caps, as
+        // the app's open counts them.
         #[cfg(unix)]
         {
             use cap_std::fs::MetadataExt;
             let mut seen = std::collections::HashSet::new();
             files.retain(|(m, _)| seen.insert((m.dev(), m.ino())));
         }
-        files.truncate(fonts::MAX_FILES);
-        let families = files
-            .iter()
-            .flat_map(|(metadata, name)| {
-                let key = root.path.join(parent).join(folder).join(name);
-                fonts::register(key, font_stamp(metadata), || read_font_in(&base, &folder.join(name)))
-            })
-            .collect();
-        fonts::sorted(families)
+        let files = fonts::select(files, |(metadata, _)| metadata.len(), &mut skipped);
+        let mut families = Vec::new();
+        for (metadata, name) in &files {
+            let key = root.path.join(parent).join(folder).join(name);
+            let stamp = font_stamp(metadata);
+            families.extend(skipped.take(fonts::register(key, stamp, || read_font_in(&base, &folder.join(name), stamp))));
+        }
+        fonts::Activation { families: fonts::sorted(families), warnings: skipped.warnings() }
     }
 
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
@@ -428,10 +437,11 @@ fn font_stamp(metadata: &cap_std::fs::Metadata) -> photocraft_engine::document_f
     photocraft_engine::document_fonts::Stamp::new(metadata.len(), metadata.modified().ok().map(|t| t.into_std()), id)
 }
 
-/// One regular font file at `path` below `dir`, if it is no larger than a document font may be.
-/// The open does not wait on a FIFO or device that has no writer; the regular-file check on the
-/// opened handle then refuses it.
-fn read_font_in(dir: &Dir, path: &Path) -> Option<Vec<u8>> {
+/// One regular font file at `path` below `dir`, if the file opened is still the one `stamp`
+/// describes (taken from the handle, so a file replaced after the scan is refused) and it is no
+/// larger than a document font may be. The open does not wait on a FIFO or device that has no
+/// writer; the regular-file check on the opened handle then refuses it.
+fn read_font_in(dir: &Dir, path: &Path, stamp: photocraft_engine::document_fonts::Stamp) -> Option<Vec<u8>> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -441,10 +451,12 @@ fn read_font_in(dir: &Dir, path: &Path) -> Option<Vec<u8>> {
     }
     let mut file = dir.open_with(path, &options).ok()?;
     let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > photocraft_engine::document_fonts::MAX_FILE_BYTES {
+    if !metadata.is_file() || font_stamp(&metadata) != stamp || metadata.len() > photocraft_engine::document_fonts::MAX_FILE_BYTES {
         return None;
     }
-    read_to_observed_length(&mut file, metadata.len()).ok()
+    // A file that grew past the length checked is refused; one that shrank is short of it.
+    let bytes = read_to_observed_length(&mut file, metadata.len()).ok()?;
+    (bytes.len() as u64 == metadata.len()).then_some(bytes)
 }
 
 fn read_to_observed_length(reader: &mut impl Read, observed_length: u64) -> Result<Vec<u8>, AutomationError> {
