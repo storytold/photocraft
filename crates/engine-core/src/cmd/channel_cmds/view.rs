@@ -39,6 +39,11 @@ pub struct ChannelView {
     pub before_quick_mask: Option<ChannelTarget>,
     /// ⌥-click view of the active layer's mask (#196); see [`crate::mask_view_cmds`].
     pub layer_mask: Option<crate::mask_view_cmds::LayerMaskView>,
+    /// The adjustment layer whose own icon, not its mask, is the Layers panel's target (the
+    /// document tab reads "RGB"): targeting the composite sets it, targeting a mask clears it.
+    /// Painting and filling still edit the mask (#4298); only Define Brush Preset and Define
+    /// Pattern read it (#18822).
+    pub adjustment_icon: Option<photocraft_doc::LayerId>,
 }
 
 impl ChannelView {

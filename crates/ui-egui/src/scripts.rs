@@ -730,7 +730,7 @@ fn reply(app: &mut PhotocraftApp, is: impl Fn(&Open) -> bool, value: Value) {
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(refusal) = authorize("file.scripts.run", &json!({}))
     {
-        app.scripts.log_line(&refusal);
+        app.scripts.log_line(&refusal.to_string());
         // Asked again: a dialog the answer closed opens anew, and a ScriptUI window still open
         // waits again as the script left it (the event and the values sent with it dropped, so
         // an agent's edits don't ride on a later click of the user's).
