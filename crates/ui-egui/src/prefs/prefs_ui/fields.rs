@@ -274,6 +274,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "export.lastFolder", |r| r.hidden());
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
+    // Custom UI Scale (%) only applies when UI Scale is set to Custom (#23833).
+    tweak(&mut rules, "interface.uiScaleCustom", |r| r.shown_when("interface.uiScale", "custom"));
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     rules.into_values().collect()
@@ -298,7 +300,7 @@ fn interface_group(key: &str) -> &'static str {
         | "artboardsCanvasColor"
         | "artboardsCanvasCustomColor"
         | "canvasBorder" => "Appearance",
-        "language" | "uiFontSize" | "uiScale" => "Presentation",
+        "language" | "uiFontSize" | "uiScale" | "uiScaleCustom" => "Presentation",
         _ => "Options",
     }
 }
@@ -331,6 +333,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "pngTransparency" => "Transparency",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
+        "uiScaleCustom" => "Custom UI Scale (%)",
         "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",

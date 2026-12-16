@@ -65,7 +65,11 @@ choice!(
 );
 choice!(CanvasColor { Default = "default", Black = "black", DarkGray = "darkGray", MediumGray = "mediumGray", LightGray = "lightGray", Custom = "custom" } default Default);
 choice!(CanvasBorder { DropShadow = "dropShadow", Line = "line", None = "none" } default DropShadow);
-choice!(UiScale { Auto = "auto", P75 = "75", P80 = "80", P85 = "85", P90 = "90", P95 = "95", P100 = "100", P105 = "105", P110 = "110", P115 = "115", P120 = "120", P125 = "125", P150 = "150", P175 = "175", P200 = "200", P250 = "250", P300 = "300" } default Auto);
+/// Bounds for custom UI scale percentages (`interface.uiScaleCustom`), in 1 % increments (#23833).
+pub const UI_SCALE_MIN: u16 = 75;
+pub const UI_SCALE_MAX: u16 = 300;
+
+choice!(UiScale { Auto = "auto", P75 = "75", P80 = "80", P85 = "85", P90 = "90", P95 = "95", P100 = "100", P105 = "105", P110 = "110", P115 = "115", P120 = "120", P125 = "125", P150 = "150", P175 = "175", P200 = "200", P250 = "250", P300 = "300", Custom = "custom" } default Auto);
 choice!(
     /// Graphics backend of the desktop app's window and GPU canvas (applies at next launch).
     /// `auto` lets PhotoCraft pick (DX12 for Intel adapters on Windows); `cpu` composites on the
@@ -400,6 +404,8 @@ pub struct Interface {
     pub language: String,
     pub ui_font_size: UiFontSize,
     pub ui_scale: UiScale,
+    /// Custom UI scale percentage (`75..=300` in 1 % increments), used when `ui_scale` is `Custom` (#23833).
+    pub ui_scale_custom: u16,
     /// Show the repeating dot pattern on the canvas surround (including the empty workspace).
     /// Disable for a uniform background, for example on OLED displays (#2264).
     pub show_canvas_dots: bool,
@@ -485,6 +491,15 @@ impl Interface {
         }
     }
 
+    /// Resolved fixed UI scale percentage, or `None` when following the OS scale (`UiScale::Auto`).
+    pub fn ui_scale_percent(&self) -> Option<u16> {
+        match self.ui_scale {
+            UiScale::Auto => None,
+            UiScale::Custom => Some(self.ui_scale_custom.clamp(UI_SCALE_MIN, UI_SCALE_MAX)),
+            fixed => fixed.name().parse::<u16>().ok(),
+        }
+    }
+
     /// The single-theme preference (`interface.theme`): a theme name or id puts its theme in the
     /// slot of its mode. A name that says a mode also becomes the appearance mode; an id (what
     /// `prefs.get` returns) goes in the slot the appearance mode shows and leaves the mode alone.
@@ -531,6 +546,7 @@ impl Default for Interface {
             show_home_recent_files: true,
             canvas_border: CanvasBorder::DropShadow,
             ui_scale: UiScale::Auto,
+            ui_scale_custom: 100,
             language: "auto".into(),
             ui_font_size: UiFontSize::Small,
             show_channels_in_color: false,

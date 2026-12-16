@@ -428,7 +428,7 @@ impl Framework {
         };
         let mut root = root
             .mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
-            .scale(Scale::new(crate::prefs_ui::interface_zoom(session.prefs().interface.ui_scale, ctx)))
+            .scale(Scale::new(crate::prefs_ui::interface_zoom(&session.prefs().interface, ctx)))
             .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
             .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
