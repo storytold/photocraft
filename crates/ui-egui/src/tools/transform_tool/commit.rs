@@ -221,6 +221,19 @@ pub fn apply_click(app: &mut PhotocraftApp, at: Point) {
     }
 }
 
+/// A plain press past the box's rotation zone, at `at` in document units: it applies a layer transform wherever it
+/// lands, also where only the Background has pixels (measured in the reference application, #25012). Not measured,
+/// so the click rule of [`apply_click`] stays: Transform Selection, a path or mask target, and artboard documents.
+pub fn apply_far_press(app: &mut PhotocraftApp, at: Point) {
+    let Some(t) = app.ui.transform.as_ref() else { return };
+    let layer_box = !t.selection && t.path.is_none() && t.target.is_none();
+    if layer_box && app.session.active().is_some_and(|st| boards_span(&st.doc).is_none()) {
+        commit(app);
+    } else {
+        apply_click(app, at);
+    }
+}
+
 /// Commits the Frame tool's auto-opened session when one of this pass's `edits` ends a box gesture, and clears the
 /// flag. It reads only the edits it is given, so a second pass of a frame commits nothing the first one did.
 /// `true` when it committed.
