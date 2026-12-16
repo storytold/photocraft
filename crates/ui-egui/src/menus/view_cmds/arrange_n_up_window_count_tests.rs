@@ -61,11 +61,12 @@ fn a_second_window_of_a_document_counts_toward_four_up() {
     assert!(!enabled(&mut app, &ctx, SIX_UP), "three documents plus a second window: 6-up is greyed");
 }
 
-/// 2-up keeps counting documents: one document in two windows leaves it as it is with one window.
+/// 2-up counts the views: one document in two windows has two to lay out side by side (main's #16893, later than
+/// #19909; arrange_new_window_tab_tests::arrange_entries_count_views_with_one_document).
 #[test]
 fn two_up_keeps_counting_documents() {
     let (mut app, ctx) = documents(1);
-    let alone = enabled(&mut app, &ctx, "window.arrange.twoUpVertical");
+    assert!(!enabled(&mut app, &ctx, "window.arrange.twoUpVertical"), "one window: nothing to lay out side by side");
     crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    assert_eq!(enabled(&mut app, &ctx, "window.arrange.twoUpVertical"), alone, "a second window of the one document changes nothing");
+    assert!(enabled(&mut app, &ctx, "window.arrange.twoUpVertical"), "a second window of the one document enables 2-up");
 }

@@ -93,7 +93,10 @@ fn the_list_has_the_five_methods_in_order() {
     let ys: Vec<f32> = ["Perceptual", "Linear", "Classic", "Smooth", "Stripes"]
         .iter()
         .map(|l| {
-            h.query_all_by_label(l).filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ListBoxOption).map(|n| n.rect().center().y).fold(f32::MIN, f32::max)
+            h.query_all_by_label(l)
+                .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ListBoxOption)
+                .map(|n| n.rect().center().y)
+                .fold(f32::MIN, f32::max)
         })
         .collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "in the reference order: {ys:?}");
