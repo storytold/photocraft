@@ -96,8 +96,13 @@ fn mockup_move_refreshes_reordered_dependencies_and_translates_calibration() {
     assert_eq!(mockup::sampling_frame(p, canvas), Rect::new(32, 24, 160, 168));
     assert_eq!(p["__mockupWall"]["x"], -8.0);
     assert_eq!(p["__mockupWall"]["y"], 54.0);
+    let line = &p["__mockupWall"]["base"];
+    let length = line[0].as_f64().unwrap().hypot(line[1].as_f64().unwrap());
+    assert!((length - 1.0).abs() < 1e-12);
 
     super::filters::smart_mut(&mut doc, first_id).unwrap().smart_filters[0].params["__mockupBaseLayer"] = json!(second_id.0);
+    assert!(crate::layer_multi_cmds::validate_mockup_dependencies(&doc, first_id).is_err());
+    super::filters::smart_mut(&mut doc, first_id).unwrap().smart_filters[0].visible = false;
     assert!(crate::layer_multi_cmds::validate_mockup_dependencies(&doc, first_id).is_err());
 }
 

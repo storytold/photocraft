@@ -318,10 +318,16 @@ pub(crate) fn scale_calibration(layer: &mut super::Layer, canvas: Rect, sx: f64,
             scale_number(&mut wall["x"], sx);
             scale_number(&mut wall["y"], sy);
             if let Some(base) = wall["base"].as_array_mut()
-                && let [a, b, _] = base.as_mut_slice()
+                && let [a, b, c] = base.as_mut_slice()
+                && let (Some(x), Some(y), Some(intercept)) = (a.as_f64(), b.as_f64(), c.as_f64())
             {
-                scale_number(a, 1.0 / sx);
-                scale_number(b, 1.0 / sy);
+                let (x, y) = (x / sx, y / sy);
+                let length = x.hypot(y);
+                if length > 0.0 {
+                    *a = json!(x / length);
+                    *b = json!(y / length);
+                    *c = json!(intercept / length);
+                }
             }
         }
     }

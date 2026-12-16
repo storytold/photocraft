@@ -124,6 +124,14 @@ impl AuthorizedWorkspace {
         Some(root.configured_path.join(relative))
     }
 
+    /// A UNC write replaces the named entry without following its final component.
+    #[cfg(windows)]
+    pub(crate) fn unc_replacement_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref().filter(|root| is_unc_root(root))?;
+        let relative = scoped_path(path, root).ok()??;
+        Some(below_root(root, &relative))
+    }
+
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
             return Err(AutomationError::PathNotAuthorized(format!("{DENIED}: read authority is absent")));

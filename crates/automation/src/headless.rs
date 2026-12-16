@@ -284,6 +284,16 @@ impl Headless {
         Some(std::fs::canonicalize(&location).unwrap_or(location))
     }
 
+    fn replaces_source(&self, requested: &str, source: &Path) -> bool {
+        #[cfg(windows)]
+        if let Filesystem::Workspace(workspace) = &self.filesystem
+            && let Some(entry) = workspace.unc_replacement_location(requested)
+        {
+            return entry == source || entry.to_string_lossy().eq_ignore_ascii_case(&source.to_string_lossy());
+        }
+        self.saved_source_of(requested).is_some_and(|target| target == source)
+    }
+
     /// The index of the open document read from `source`, if one is open.
     fn open_index_of(&self, source: &Path) -> Option<usize> {
         self.session.documents().iter().position(|d| self.sources.get(&d.doc.id.0).is_some_and(|s| s == source))
@@ -465,8 +475,7 @@ impl Headless {
         let effective = format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| file_cmds::extension(target_text));
         if let Some(ext @ ("psd" | "psb" | "tif" | "tiff")) = effective.as_deref()
             && !file_cmds::losses_at(&doc, &format!("document.{ext}")).is_empty()
-            && (stored_path.as_deref() == Some(target_text)
-                || self.sources.get(&doc.id.0).zip(self.saved_source_of(target_text)).is_some_and(|(source, target)| source == &target))
+            && (stored_path.as_deref() == Some(target_text) || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source)))
         {
             return Err(AutomationError::BadRequest("Export the mockup to a different file to preserve the editable original.".into()));
         }

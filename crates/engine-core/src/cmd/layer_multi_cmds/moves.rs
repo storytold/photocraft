@@ -527,22 +527,24 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
 /// Mockup displacement is anchored to the canvas. Re-render at the new placement
 /// for both the live drag and the committed move.
 fn refresh_moved_mockups(doc: &mut Document, ids: &[LayerId], canvas_changed: bool) -> Result<()> {
-    for id in mockup_dependency_order(doc, ids, canvas_changed)? {
-        crate::smart_cmds::refresh(doc, id)?;
+    for id in mockup_dependency_order(doc, ids, canvas_changed, false)? {
+        if !crate::smart_cmds::refresh(doc, id)? {
+            return Err(EngineError::Other("A mockup could not be refreshed because its Smart Object contents are unavailable.".into()));
+        }
     }
     Ok(())
 }
 
 /// Mockups affected by moving the artwork, one of its inputs, or an enclosing group.
 pub fn affected_mockups(doc: &Document, ids: &[LayerId], canvas_changed: bool) -> Vec<LayerId> {
-    mockup_dependency_order(doc, ids, canvas_changed).unwrap_or_default()
+    mockup_dependency_order(doc, ids, canvas_changed, false).unwrap_or_default()
 }
 
 pub(crate) fn validate_mockup_dependencies(doc: &Document, id: LayerId) -> Result<()> {
-    mockup_dependency_order(doc, &[id], false).map(|_| ())
+    mockup_dependency_order(doc, &[id], false, true).map(|_| ())
 }
 
-fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool) -> Result<Vec<LayerId>> {
+fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
     let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();
@@ -554,7 +556,8 @@ fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool
             pending.push_back(layer.id);
         }
         let LayerContent::Smart(sm) = &layer.content else { continue };
-        let mut filters = sm.smart_filters.iter().filter(|f| sm.filters_enabled && f.visible && f.params["__mockupSurface"] == true).peekable();
+        let mut filters =
+            sm.smart_filters.iter().filter(|f| (include_inactive || (sm.filters_enabled && f.visible)) && f.params["__mockupSurface"] == true).peekable();
         if filters.peek().is_none() {
             continue;
         }

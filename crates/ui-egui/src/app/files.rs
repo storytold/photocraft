@@ -267,6 +267,7 @@ impl PhotocraftApp {
                 || (flat && photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available))
         });
         let suggested = match &st.path {
+            Some(p) if mockup_export_loses_editability(&st.doc, p) => std::path::Path::new(p).with_extension("pcraft").to_string_lossy().into_owned(),
             Some(p) if transparent_jpeg => std::path::Path::new(p).with_extension("png").to_string_lossy().into_owned(),
             Some(p) if writable => p.clone(),
             p => {
@@ -328,7 +329,8 @@ impl PhotocraftApp {
         // A TIFF asks for TIFF Options (compression, pyramid, transparency, layers); the save
         // continues from the prompt, which records the step once answered.
         if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
-            tiff_options_ui::park(self, path.clone(), false, "file.saveAs")?;
+            let copy = self.saves_copy(&path, None)?;
+            tiff_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         let tiff_layers = choices.tiff.and_then(|t| t.layers);
@@ -378,7 +380,8 @@ impl PhotocraftApp {
         }
         // A TIFF asks TIFF Options over its own file too, as Save As does.
         if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
-            tiff_options_ui::park(self, path.clone(), false, "file.save")?;
+            let copy = self.saves_copy(&path, None)?;
+            tiff_options_ui::park(self, path.clone(), copy, "file.save")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         self.save_in_place(path, choices)
@@ -607,6 +610,13 @@ impl PhotocraftApp {
         // The file holds the committed text and its name, not the layer's provisional "Layer N"
         // (#12047).
         crate::type_tool::commit_before_reading(self);
+        let state = self.session.active().ok_or("no document")?;
+        if mockup_export_loses_editability(&state.doc, &path)
+            && state.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_destination(own, &path))
+        {
+            return Err(tl!("Export the mockup to a different file to preserve the editable original.").to_string());
+        }
+        let copy = copy || mockup_export_loses_editability(&state.doc, &path);
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
@@ -938,6 +948,11 @@ impl PhotocraftApp {
 /// Refuses a save that won't fit in memory, before any encoding starts (#10024): on the web a
 /// failed allocation aborts the module and the unsaved document is lost with it. The document
 /// stays open and unchanged, and the message says how to free memory.
+fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path: &str) -> bool {
+    matches!(photocraft_engine::file_cmds::extension(path).as_deref(), Some("psd" | "psb" | "tif" | "tiff"))
+        && !photocraft_engine::file_cmds::losses_at(doc, path).is_empty()
+}
+
 pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str) -> Result<(), String> {
     let name = file_open::display_name(path);
     photocraft_engine::memory_gate::ensure_for_save(&format!("save \u{201c}{name}\u{201d}"), photocraft_io::estimate_export_bytes(doc, path))

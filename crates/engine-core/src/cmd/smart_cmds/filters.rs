@@ -136,6 +136,7 @@ fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnc
         label,
         move |doc, _, ctx| {
             *smart_mut(doc, id)? = edited;
+            crate::layer_multi_cmds::validate_mockup_dependencies(doc, id)?;
             refresh_or_fail_in(doc, id, ctx)
         },
         move |()| json!({"layer": id.0}),
@@ -411,9 +412,10 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             crate::layer_multi_cmds::validate_mockup_dependencies(doc, to)?;
-            refresh_or_fail_in(doc, to, ctx)?;
-            if !copy {
-                refresh_or_fail_in(doc, from, ctx)?;
+            let changed = if copy { vec![to] } else { vec![from, to] };
+            let mockups = crate::layer_multi_cmds::affected_mockups(doc, &changed, false);
+            for &id in changed.iter().filter(|id| !mockups.contains(id)).chain(mockups.iter()) {
+                refresh_or_fail_in(doc, id, ctx)?;
             }
             Ok(())
         },
