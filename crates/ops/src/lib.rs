@@ -44,6 +44,16 @@ pub struct HistoryState {
     pub id: u64,
 }
 
+impl HistoryState {
+    /// A state read back from a document saved with its history (#6053), numbered by
+    /// [`History::restore`]. It records no Color Sampler change: the points live in the session,
+    /// not in the document, so the reopened document has none to step back to. Nor does it hold a stroke
+    /// end: a Shift+click line continues a stroke of the session it was painted in.
+    pub fn restored(label: impl Into<String>, doc: Arc<Document>, layers: LayerTarget, visibility: Vec<LayerId>) -> Self {
+        Self { label: label.into(), doc, layers, visibility, color_samplers: None, stroke_end: None, id: 0 }
+    }
+}
+
 /// The sampler lists on either side of a History step that edits Color Samplers.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
 pub struct ColorSamplerChange {
@@ -936,6 +946,40 @@ impl History {
     /// Number of past states (entries before the current one).
     pub fn past_len(&self) -> usize {
         self.undo.len()
+    }
+
+    /// The past states, oldest first (what a save with history writes, #6053).
+    pub fn past_states(&self) -> impl DoubleEndedIterator<Item = &HistoryState> + ExactSizeIterator {
+        self.undo.iter()
+    }
+
+    /// Label and layers of the current state.
+    pub fn current(&self) -> (&str, &LayerTarget) {
+        (&self.current_label, &self.current_layers)
+    }
+
+    /// Replace the history with `past` (oldest first) leading up to a current document made by
+    /// step `label` with `layers` targeted, as when a document opens with its saved history.
+    /// There is nothing to redo. Only the newest [`History::max_states`] states are kept; the
+    /// caller trims to the byte budget. Every state, the current one included, gets a fresh id
+    /// ([`HistoryState::id`] in `past` is ignored), so no id names an earlier state.
+    pub fn restore(&mut self, past: Vec<HistoryState>, label: impl Into<String>, layers: LayerTarget) {
+        self.clear();
+        let skip = past.len().saturating_sub(self.max_states);
+        self.undo = past
+            .into_iter()
+            .skip(skip)
+            .map(|mut s| {
+                s.id = self.next_id;
+                self.next_id = self.next_id.wrapping_add(1);
+                s
+            })
+            .collect();
+        self.current_id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.current_label = label.into();
+        self.current_layers = layers;
+        self.current_stroke_end = None;
     }
 
     /// Rename the current step (e.g. after folding several steps into one with [`Self::purge_last`]).

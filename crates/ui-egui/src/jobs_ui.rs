@@ -647,7 +647,9 @@ fn start_save_typed(
         app.session.own_mask_overlay(index);
     }
     let st = app.session.active().ok_or_else(|| EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() })?;
-    let (snapshot, doc, revision, previous) = (Arc::clone(&st.doc), st.doc.id, st.revision, st.saved_revision);
+    // With Save History in Document on, the snapshot carries the undo history (#6053).
+    let snapshot = app.session.active_index().and_then(|i| app.session.document_to_save(i)).unwrap_or_else(|| Arc::clone(&st.doc));
+    let (doc, revision, previous) = (st.doc.id, st.revision, st.saved_revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
     let result_path = path.clone();

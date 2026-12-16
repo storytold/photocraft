@@ -13,6 +13,7 @@ mod frame_stroke;
 mod grain_layer;
 mod layer_labels;
 mod roundtrip;
+mod saved_history;
 mod scratch_retry;
 mod smart_contents;
 mod triangle_live;

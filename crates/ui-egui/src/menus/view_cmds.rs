@@ -25,8 +25,8 @@ mod options;
 
 pub(crate) use arrange::{BeforeActivation, document_area_laid_out, document_is_floating, limit_activated_tab};
 pub(crate) use dialogs::{
-    DATA_SETS, nest_artboard_export_options, nest_data_sets_compatibility, nest_layer_comps_export_options, strip_artboard_name_options, write_copy,
-    write_copy_with,
+    DATA_SETS, copy_to_save, nest_artboard_export_options, nest_data_sets_compatibility, nest_layer_comps_export_options, strip_artboard_name_options,
+    write_copy, write_copy_with,
 };
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;

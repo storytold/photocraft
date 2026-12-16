@@ -118,6 +118,7 @@ fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::I
     ctx.check()?;
     ctx.progress(0.9, "Flattening");
     let pixels = flattened_checked(&r.document, r.document.pixel_format(), CMD)?;
+    let bytes = crate::smart_cmds::embeddable(name, bytes)?;
     Ok(Outcome::Decoded(Box::new(Decoded { r, pixels, bytes, damaged: interactive && damaged })))
 }
 

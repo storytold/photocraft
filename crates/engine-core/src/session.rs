@@ -6,6 +6,7 @@ mod documents;
 mod execute;
 mod history;
 mod layers;
+mod saved_history;
 
 pub use documents::{DocInstance, UseOrder, move_item};
 pub use history::fix_selection;

@@ -776,6 +776,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
     tweak(&mut rules, EXPORT_LOCATION, |r| r.custom_rows());
     tweak(&mut rules, "export.lastFolder", |r| r.hidden());
+    tweak(&mut rules, "performance.saveHistoryInDocument", |r| {
+        r.help("Saved .pcraft files also store the earlier steps, with everything you erased, covered or deleted in them. To share a file without them, turn this off and use File › Save a Copy.")
+    });
+    tweak(&mut rules, "performance.historyInDocumentMb", |r| r.shown_when("performance.saveHistoryInDocument", "true"));
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
     tweak(&mut rules, "tools.layerMaskDoubleClickAnswered", |r| r.hidden());
@@ -1275,6 +1279,9 @@ fn label_override(key: &str) -> Option<&'static str> {
         "showReferencePoint" => "Show Reference Point when using Transform",
         "showToolGroupsOnHoverInToolbar" => "Show Tool Groups on Hover in the Toolbar",
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
+        // The label itself says what such a file holds, before anyone shares it (#6053).
+        "saveHistoryInDocument" => "Save History in Document (.pcraft files keep removed content)",
+        "historyInDocumentMb" => "History in Document (MB)",
         "pcraftFullComposite" => "Save Full-Size Composite in .pcraft Files",
         "generatorEnabled" => "Enable Generator",
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
