@@ -277,12 +277,25 @@ fn opentype_tag(key: &str) -> Option<&'static str> {
 /// Standard Ligatures also stands for.
 const OPENTYPE_ROW_TAGS: [&str; 11] = ["liga", "clig", "calt", "dlig", "swsh", "onum", "salt", "titl", "ornm", "ordn", "frac"];
 
-/// Whether a Type › OpenType row is available for the run its checkmark reads (the selection start while editing,
-/// else the layer's first run), when that run has a language: the run's face must offer the row's feature for the
-/// script of the text there and the run's language (#18314). A face that offers no feature any row sets for that
-/// language greys every row, and with them the submenu (`opentype_submenu_availability` in the menu model);
-/// Numerals › Default stays available otherwise. `None` leaves the row to the engine: other ids, no type layer, a run
-/// with no language, a missing font, or while the font scan still runs.
+/// How often a Type › OpenType row was left to the engine because the font engine was busy (a background job holds
+/// it). The menu facts include it, so the held menu is built again, until the engine is free and the rows read its
+/// faces (#18314).
+static OPENTYPE_DEFERRED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`OPENTYPE_DEFERRED`], for the menu facts.
+pub(crate) fn opentype_deferred() -> u64 {
+    OPENTYPE_DEFERRED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a Type › OpenType row is available for the text the command behind it formats (the characters selected
+/// while editing a range, else every run of the layer; every selected type layer otherwise: the scope of
+/// `formatting_params`), when all of those runs have a language: the face of any run must offer the row's feature for
+/// the script of its text and its language (#18314). A selection that mixes languages keeps a row that any of its
+/// runs has the feature for, as the command formats all of them. A face that offers no feature any row sets for those
+/// languages greys every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals ›
+/// Default stays available otherwise. `None` leaves the row to the engine: other ids, no type layer, a run with no
+/// language (the engine's lock is not taken for it), a missing font, while the font scan still runs, or while a
+/// background job holds the font engine (the menu is built again once it is free, see [`opentype_deferred`]).
 fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_engine::type_extra_cmds::{NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
     let key = id.strip_prefix("type.openType.")?;
@@ -291,14 +304,31 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
         Some(style) => NumeralsStyle::from_id(style).map(Some),
         None => opentype_tag(key).map(|_| None),
     }?;
-    let t = crate::type_tool::target_text(app)?;
-    let start = crate::type_tool::target(app).and_then(|(_, range)| range).map_or(0, |r| r[0]);
-    let engine = photocraft_text::try_shared()?;
-    let offered = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.opentype_features_at(t, start)?;
-    // A run with no language keeps today's rows: the font-only result is not looked at here.
-    if !offered.by_language() {
+    let targets = crate::type_tool::formatting_targets(app);
+    // A run with no language keeps today's rows: the font-only result is not looked at, so the engine is not asked.
+    if targets.is_empty() || !targets.iter().all(|(layer, range)| photocraft_text::opentype_features::runs_have_language(layer, *range)) {
         return None;
     }
+    let engine = photocraft_text::try_shared()?;
+    // Never wait for the engine on the UI thread: a job that lays out type holds it for seconds.
+    let mut held = match engine.try_lock() {
+        Ok(held) => held,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            OPENTYPE_DEFERRED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return None;
+        }
+    };
+    let mut offered: Option<photocraft_text::opentype_features::AvailableFeatures> = None;
+    for (layer, range) in targets {
+        let found = held.fonts.opentype_features_over(layer, range)?;
+        match &mut offered {
+            Some(all) => all.merge(&found),
+            None => offered = Some(found),
+        }
+    }
+    drop(held);
+    let offered = offered?;
     let any_row = OPENTYPE_ROW_TAGS.iter().chain(&NUMERAL_FEATURE_TAGS).chain(&STYLISTIC_SET_TAGS).any(|tag| offered.contains(tag));
     let row = match (numerals, key) {
         (Some(style), _) => style.tags().iter().all(|tag| offered.contains(tag)),

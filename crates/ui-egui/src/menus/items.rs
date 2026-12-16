@@ -511,14 +511,21 @@ fn set_scale_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
-/// Type › OpenType is available while one of its rows is (#18314). The in-window bar greys a submenu whose rows are
-/// all greyed by itself, but the native menu reads only the submenu's own state: it would keep the submenu open with
-/// every row greyed inside, for a font that offers none of its features to the text's language.
+/// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
+/// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
+/// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
+/// for a font that offers none of its features to the text's language.
 fn opentype_submenu_availability(bar: &mut MenuBar) {
-    fn any_enabled(node: &Node) -> bool {
+    /// Whether `node` is available, and with it every submenu below that has none of its rows available is greyed.
+    fn settle(node: &mut Node) -> bool {
         match node {
             Node::Item(item) => item.enabled,
-            Node::Submenu { children, enabled, .. } => *enabled && children.iter().any(any_enabled),
+            Node::Submenu { children, enabled, .. } => {
+                // Every child is settled, so no nested submenu is skipped.
+                let any = children.iter_mut().fold(false, |any, child| settle(child) | any);
+                *enabled = *enabled && any;
+                *enabled
+            }
             _ => false,
         }
     }
@@ -527,7 +534,7 @@ fn opentype_submenu_availability(bar: &mut MenuBar) {
         if let Node::Submenu { label, children, enabled, .. } = node
             && label == "OpenType"
         {
-            *enabled = children.iter().any(any_enabled);
+            *enabled = children.iter_mut().fold(false, |any, child| settle(child) | any);
             break;
         }
     }
