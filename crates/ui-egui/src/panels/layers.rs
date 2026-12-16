@@ -78,7 +78,14 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(id) = app.layers_rename {
         panel = panel.start_rename(id);
     }
-    let out = panel.show(ui);
+    // Waiting Remove strokes hold the tool in their own state: the panel runs in a disabled scope,
+    // so it is drawn greyed and takes no pick of the active layer until the bar's Apply or Reset
+    // all strokes answers them (#12545). `panel`'s version in `region_versions` holds this state,
+    // or the memoized body would replay the other look.
+    let waiting = crate::retouch_ui::bar::strokes_wait(app);
+    // The scope only stands while strokes wait: a child scope renames the rows' widget ids, and a press that commits a
+    // pending crop (#17660) lands on rows whose ids the pass before it (the crop's own rows) did not have to match.
+    let out = if waiting { with_env(ui, |set| set.enabled = Some(false), |ui| panel.show(ui)) } else { panel.show(ui) };
     // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
     // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).
     let panel = ui.max_rect();
@@ -103,7 +110,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if filter != before {
         app.ui.layer_filter = filter;
     }
-    if out.hovered.is_some() {
+    // A replay reports no hover: only the real run's says where the pointer is, and a replay keeps the last one.
+    if out.requests_taken {
         app.hover_layer = out.hovered;
     }
     // Preview on Canvas When Reordering Layers: the move the release would make.
@@ -295,3 +303,7 @@ mod no_document_tests;
 #[cfg(test)]
 #[path = "layers_chain_icon_tests.rs"]
 mod chain_icon_tests;
+
+#[cfg(test)]
+#[path = "layers_long_name_row_tests.rs"]
+mod long_name_row_tests;

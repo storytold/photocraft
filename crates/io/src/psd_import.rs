@@ -90,13 +90,27 @@ pub(crate) struct Ctx<'a> {
 /// size decode in one band, larger ones in bands of whole tile rows.
 const BAND_BYTES: usize = 32 << 20;
 
+/// Maps the few channels of one layer or band in file order. Small reads run on the
+/// importing thread to avoid starting workers for each layer.
+fn map_channels<T: Sync, R: Send>(channels: &[T], decoded_bytes: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if decoded_bytes <= crate::pixels::INLINE_PIXEL_BYTES {
+        return channels.iter().map(f).collect();
+    }
+    crate::pixels::par_map(channels.iter().collect(), f)
+}
+
 /// Row ranges (`0..h`, relative to a layer whose first row is at document row `top`) to decode a
 /// layer in: each ends on a tile row boundary, so no tile is written by two bands, and holds
 /// about [`BAND_BYTES`] of `row_bytes`-byte rows.
 fn band_rows(top: i32, h: usize, row_bytes: usize) -> Vec<(usize, usize)> {
+    row_bands(top, h, band_height(row_bytes))
+}
+
+/// Rows in a band of a layer with `row_bytes`-byte interleaved rows: a positive multiple of
+/// `TILE_SIZE`. The memory budget charges a layer's working buffers for this many rows.
+pub(crate) fn band_height(row_bytes: usize) -> usize {
     let tile = TILE_SIZE as usize;
-    let rows = (BAND_BYTES / row_bytes.max(1)).max(tile) / tile * tile;
-    row_bands(top, h, rows)
+    (BAND_BYTES / row_bytes.max(1)).max(tile) / tile * tile
 }
 
 // `rows` is a positive multiple of TILE_SIZE. Mask decoding uses one tile row at a
@@ -273,10 +287,9 @@ impl Ctx<'_> {
         // A decoder per channel present (a ZIP channel is inflated here, the channels side by
         // side); the rows are then decoded and interleaved a band at a time straight into the
         // tiles, so no buffer of the whole layer (planes or interleaved) is ever held.
-        // par_map reuses the crate's worker pool (one OS thread per channel per layer would
-        // spawn thousands on a file with many layers).
+        let row_bytes = w * (self.cc + 1) * s.bytes();
         let decoders: Vec<Option<craft_psd::Result<craft_psd::RowDecoder<'_>>>> =
-            crate::pixels::par_map(ids.to_vec(), |id| rec.channel(id).map(|ch| ch.row_decoder(w, h, depth, version)));
+            map_channels(&ids, h.saturating_mul(row_bytes), |&id| rec.channel(id).map(|ch| ch.row_decoder(w, h, depth, version)));
         let mut failed = false;
         for (&id, d) in ids.iter().zip(&decoders) {
             if let Some(Err(e)) = d {
@@ -300,9 +313,9 @@ impl Ctx<'_> {
         let mut invert = vec![self.cmyk; self.cc];
         invert.push(false);
         let mut surf = Surface::new(self.fmt);
-        for (b0, b1) in band_rows(r.top, h, w * (self.cc + 1) * s.bytes()) {
+        for (b0, b1) in band_rows(r.top, h, row_bytes) {
             let planes: Vec<Option<craft_psd::Result<Vec<u8>>>> =
-                crate::pixels::par_map(decoders.iter().collect(), |d| d.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.rows(b0, b1)));
+                map_channels(&decoders, (b1 - b0).saturating_mul(row_bytes), |d| d.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.rows(b0, b1)));
             let mut refs: Vec<Option<&[u8]>> = Vec::with_capacity(planes.len());
             for (&id, p) in ids.iter().zip(&planes) {
                 match p {
@@ -489,6 +502,8 @@ impl Ctx<'_> {
         // Blend If lives in the layer record's blending ranges.
         l.blend_if = crate::blocks::blend_if_from_ranges(&rec.blending_ranges);
         l.psd_id = rec.layer_id();
+        let r = rec.rect;
+        l.psd_rect = (!r.is_empty()).then(|| Rect::new(r.left, r.top, r.right, r.bottom));
         // The layer's XMP packet (`shmd` › `cust` › `layerXMP`) becomes the field; the rest of
         // `shmd` stays in `psd_blocks`, where export puts the packet back.
         if let Some(i) = l.psd_blocks.iter().position(|(k, _)| k == b"shmd")
@@ -586,6 +601,7 @@ impl Ctx<'_> {
                 let cache = self.record_surface(rec, &name);
                 let drawn = !cache.content_bounds().is_empty() || photocraft_text::psd::engine_text_is_blank(&block.data);
                 t.cache = drawn.then_some(cache);
+                t.cache_from_file = Some(drawn);
                 t.psd_raw = principal(b"TySh");
                 LayerContent::Text(t)
             } else {
@@ -659,7 +675,24 @@ impl Ctx<'_> {
         if !matches!(l.content, LayerContent::Shape(_)) {
             self.apply_vector_mask(&mut l, rec);
         }
+        self.pattern_phase_from_mask(&mut l);
         l
+    }
+
+    /// The file measures a pattern fill's phase from the document origin; the layer from the
+    /// corner of its hide-all mask, so this runs once the masks are in place (#19990). The stored
+    /// pixels stay the rendering of the fill they were read with.
+    fn pattern_phase_from_mask(&self, l: &mut Layer) {
+        let canvas = Rect::new(0, 0, self.file.header.width as i32, self.file.header.height as i32);
+        if let Some((dx, dy)) = blocks::pattern_phase_shift(l, canvas)
+            && let LayerContent::Fill(f) = &mut l.content
+        {
+            let read = f.clone();
+            blocks::shift_pattern_phase(f, (-dx, -dy));
+            if let Some(cache) = l.fill_cache.as_mut().filter(|c| c.fill == read) {
+                cache.fill = f.clone();
+            }
+        }
     }
 
     fn smart_content(&mut self, rec: &LayerRecord, name: &str, k: &[u8; 4], principal: &impl Fn(&[u8; 4]) -> Option<Arc<Vec<u8>>>) -> LayerContent {
@@ -722,8 +755,12 @@ impl Ctx<'_> {
         });
         let mut sm = SmartObject {
             contents_id,
+            // The uuid of the file in the linked-layer blocks, embedded (`liFD`) or not: the bytes stay
+            // in the preserved block, and `linked::is_embedded` tells the two kinds apart.
             source: SmartSource::Linked { path: id },
             vector_preview,
+            // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
+            svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
             transform,
             smart_filters: stack.filters,
             cache: Some(cache),
@@ -1183,13 +1220,23 @@ fn read_initial_metadata(
     warnings: &mut Vec<String>,
 ) -> (bool, Option<String>) {
     let header = &file.header;
+    // An unusable resolution is reported after the loop, once no later resource can set one.
+    let (mut resolution_set, mut unusable_resolution) = (false, None);
     for resource in &file.resources {
         match resource.id {
             ids::RESOLUTION_INFO => {
                 if let Ok(info) = craft_psd::ResolutionInfo::from_bytes(&resource.data) {
                     let (x, y) = (info.h_res(), info.v_res());
-                    doc.resolution_dpi = x as f32;
-                    warnings.extend(crate::unequal_resolution_warning(x, y));
+                    // Below 1 ppi (the low end of the document range) the field is not a usable
+                    // resolution: some converters write the raw integer 1, 1/65536 ppi, and type
+                    // sized in points then lays out under a pixel (#21255). Keep the default.
+                    if x.is_finite() && x >= 1.0 {
+                        doc.resolution_dpi = x as f32;
+                        resolution_set = true;
+                        warnings.extend(crate::unequal_resolution_warning(x, y));
+                    } else {
+                        unusable_resolution = Some((x, y));
+                    }
                 }
             }
             ids::ICC_PROFILE => doc.icc_profile = Some(Arc::new(resource.data.clone())),
@@ -1225,6 +1272,12 @@ fn read_initial_metadata(
             id if MAPPED_RESOURCES.contains(&id) => {}
             id => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
         }
+    }
+    if let (false, Some((x, y))) = (resolution_set, unusable_resolution) {
+        warnings.push(format!(
+            "the stored resolution ({x} ppi horizontal, {y} ppi vertical) is below 1 ppi; the document opens at {} ppi for both",
+            doc.resolution_dpi
+        ));
     }
     crate::guides_map::apply_colors(doc);
     doc.metadata.psd_global_blocks.extend(global.iter().cloned());
@@ -1737,3 +1790,7 @@ fn import_extra_channels(import: DecodedImport<'_>, doc: &mut Document, cx: &mut
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "psd_import_embedded_smart_source_tests.rs"]
+mod embedded_smart_source_tests;

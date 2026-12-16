@@ -50,7 +50,7 @@ fn scratch_doc(doc: &Document) -> Document {
 
 /// Scope linked records to the copied layer tree: a PSD block can also hold files belonging
 /// to unselected or hidden layers, which must not follow this copy into a native save.
-fn copy_linked_sources(source: &Document, copies: &mut Document) -> Result<()> {
+pub(crate) fn copy_linked_sources(source: &Document, copies: &mut Document) -> Result<()> {
     fn collect<'a>(layers: &'a [Layer], depth: usize, paths: &mut std::collections::HashSet<&'a str>) -> Result<()> {
         if depth > photocraft_doc::MAX_GROUP_DEPTH {
             return Err(EngineError::Other("can't copy linked smart objects from layers nested too deeply".into()));
@@ -78,7 +78,7 @@ fn copy_linked_sources(source: &Document, copies: &mut Document) -> Result<()> {
             continue;
         }
         let selected = photocraft_io::linked::select_items(data, &|uuid, _| paths.contains(uuid))
-            .map_err(|e| EngineError::Other(format!("Could not copy smart-object contents: {e}; the clipboard was not changed")))?;
+            .map_err(|e| EngineError::Other(format!("Could not copy smart-object contents: {e}")))?;
         let selected = selected.map(std::sync::Arc::new).unwrap_or_else(|| data.clone());
         if !selected.is_empty() {
             copies.metadata.psd_global_blocks.try_reserve(1).map_err(|_| EngineError::Other("not enough memory to copy smart-object source records".into()))?;
@@ -332,9 +332,12 @@ fn lift_region(src: &Surface, sel: Option<&Surface>, r: Rect, n: usize) -> Resul
 }
 
 /// Merged composite of the visible document as a surface in the document's format.
-fn merged_surface(doc: &Document) -> Surface {
+fn merged_surface(doc: &Document, what: &str) -> Result<Surface> {
     let fmt = doc.pixel_format();
-    photocraft_compose::flatten_to_surface(doc, PixelFormat::new(fmt.mode, fmt.sample, true), None)
+    let fmt = PixelFormat::new(fmt.mode, fmt.sample, true);
+    // The composite is a surface the size of the canvas: one past the budget can't be held.
+    crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, what)?;
+    Ok(photocraft_compose::flatten_to_surface(doc, fmt, None))
 }
 
 /// What [`copy`] reads its pixels from, captured on the UI thread so the reading can run as a
@@ -366,8 +369,8 @@ enum BoardPick {
 /// A copy of at most [`INLINE_COPY_PIXELS`] runs on the calling thread instead, as before: it
 /// takes well under a second, and input after it (a Paste, File › New's Clipboard preset) sees
 /// the new clip at once.
-fn copy(s: &mut Session, merged: bool) -> Result<Value> {
-    let (work, pixels) = plan_copy(s, merged)?;
+fn copy(s: &mut Session, merged: bool, what: &'static str) -> Result<Value> {
+    let (work, pixels) = plan_copy(s, merged, what)?;
     if pixels <= INLINE_COPY_PIXELS {
         let clip = work(&|| Ok(()))?;
         return Ok(install_clip(s, clip));
@@ -386,7 +389,7 @@ fn copy(s: &mut Session, merged: bool) -> Result<Value> {
 
 /// [`copy`] on the calling thread, for Cut, which clears the pixels right after.
 fn copy_now(s: &mut Session) -> Result<Value> {
-    let clip = plan_copy(s, false)?.0(&|| Ok(()))?;
+    let clip = plan_copy(s, false, "Cut")?.0(&|| Ok(()))?;
     Ok(install_clip(s, clip))
 }
 
@@ -410,6 +413,22 @@ fn install_clip(s: &mut Session, clip: Clip) -> Value {
     json!({"bounds": [b.x0, b.y0, b.width(), b.height()]})
 }
 
+/// A raster marquee can include transparent padding around a sprite (#12522).
+/// Select All and soft or irregular masks still take the bounds of the copied pixels.
+fn marquee_bounds(mask: &Surface, canvas: Rect, pixels: Rect, check: &dyn Fn() -> Result<()>) -> Result<Rect> {
+    let area = mask.content_bounds().intersect(&canvas);
+    if area == canvas || area == pixels {
+        return Ok(pixels);
+    }
+    for tc in area.tiles() {
+        check()?;
+        if !crate::pixel_fill::Mask::of(mask, tc).full(tc.rect().intersect(&area)) {
+            return Ok(pixels);
+        }
+    }
+    Ok(area)
+}
+
 /// The pixel work of a planned copy: given a cancel check, it builds the clip.
 trait CopyWork: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static {}
 impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWork for F {}
@@ -419,10 +438,11 @@ impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWo
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
 /// Also returns about how many canvas pixels the work reads: the whole canvas when it flattens
 /// the document, else the copied area rounded out to whole tiles.
-fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
+fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl CopyWork, u64)> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let selection = d.doc.selection.clone();
+    let raster = merged || matches!(d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Raster(_)));
     let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
     let (source, layers, pick) = if merged {
         let boards = d.doc.artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
@@ -459,13 +479,13 @@ fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
     let work = move |check: &dyn Fn() -> Result<()>| {
         let clip = match source {
             CopySource::Merged(doc) => {
-                let flat = merged_surface(&doc);
+                let flat = merged_surface(&doc, what)?;
                 check()?;
                 lift_checked(&flat, selection.as_ref(), canvas, check)?
             }
             CopySource::Layer(surf) => Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? },
             CopySource::Shown(shown) => {
-                let flat = merged_surface(&shown);
+                let flat = merged_surface(&shown, what)?;
                 check()?;
                 let clip = lift_checked(&flat, None, canvas, check)?;
                 let bounds = if clip.bounds.is_empty() { canvas } else { clip.bounds };
@@ -483,7 +503,11 @@ fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
                 boards.into_iter().rev().find(|(_, r)| r.contains(cx, cy))
             }
         };
-        Ok(Clip { resolution: Some(resolution), source: Some(doc_id), board, ..clip })
+        let bounds = match &selection {
+            Some(mask) if raster => marquee_bounds(mask, canvas, clip.bounds, check)?,
+            _ => clip.bounds,
+        };
+        Ok(Clip { bounds, resolution: Some(resolution), source: Some(doc_id), board, ..clip })
     };
     Ok((work, pixels))
 }
@@ -650,6 +674,23 @@ pub(crate) fn clear_area(doc: &mut Document, id: LayerId, area: Rect, sel: Optio
     Ok(())
 }
 
+/// Edit › Clear: [`clear_area`], except that with a selection a layer with transparency loses
+/// each pixel's selection coverage up to all of it, `min(alpha, selection)`, as the Move tool's
+/// cut does (#7655). A selection that follows the pixels' own coverage, such as the outline a
+/// Move leaves (#7538) or the layer's transparency loaded as a selection, then clears them whole
+/// instead of leaving `a·(1 − a)` of every soft edge pixel. Opaque pixels clear as before
+/// (`1 − selection` left), and so does the Background, which takes the background colour (#12927).
+pub(crate) fn clear_coverage(doc: &mut Document, id: LayerId, area: Rect, sel: Option<&Surface>, background: [f32; 4]) -> Result<()> {
+    let Some(sel) = sel.filter(|_| !doc.is_background(id)) else {
+        return clear_area(doc, id, area, sel, background);
+    };
+    doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+    crate::pixels::try_lift_coverage(surf, area, sel)?;
+    surf.prune();
+    Ok(())
+}
+
 /// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). A new raster layer is centred
 /// on the active selection, also when it was copied in this document (#21540). Explicit placement, an artboard
 /// shift and Paste in Place take priority.
@@ -719,6 +760,29 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
 }
 
+/// The `lnk` records of `copies` that `dest` doesn't hold yet: what landing copied smart objects
+/// there must add so the ones naming a PSD-embedded linked file keep their contents (#3584, #16933).
+pub(crate) fn linked_to_land(dest: &Document, copies: &Document, verb: &str) -> Result<Vec<photocraft_doc::PsdGlobalBlock>> {
+    let mut linked = Vec::new();
+    for (signature, key, data) in copies.metadata.psd_global_blocks.iter().filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE")) {
+        if dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && std::sync::Arc::ptr_eq(dd, data)) {
+            continue;
+        }
+        // The clipboard may contain a subset of a destination block. Compare complete records,
+        // so copying one layer in the same document does not duplicate large embedded files.
+        let missing = photocraft_io::linked::select_items(data, &|_, raw| {
+            !dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && photocraft_io::linked::contains_item(dd, raw))
+        })
+        .map_err(|e| EngineError::Other(format!("Could not {verb} smart-object contents: {e}; the document was not changed")))?;
+        let missing = missing.map(std::sync::Arc::new).unwrap_or_else(|| data.clone());
+        if !missing.is_empty() {
+            linked.try_reserve(1).map_err(|_| EngineError::Other(format!("not enough memory to {verb} smart-object source records")))?;
+            linked.push((*signature, *key, missing));
+        }
+    }
+    Ok(linked)
+}
+
 /// Paste of a whole copied layer ([`whole_layer`]): fresh copies (a group's children too),
 /// converted to the document's colour, moved as the pixels would be, above the active layer. A pasted smart object gets its
 /// own contents, independent of the copied one (as across documents). Moved onto `board` (see
@@ -733,23 +797,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     crate::layer_copy_cmds::translate_copies(&mut copies, &d.doc, dx, dy);
     let patterns: Vec<_> = copies.patterns.iter().filter(|pat| !d.doc.patterns.iter().any(|q| q.id == pat.id)).cloned().collect();
     // A copied smart object may name a PSD-embedded linked file; land its `lnk` block too (#3584).
-    let mut linked = Vec::new();
-    for (signature, key, data) in copies.metadata.psd_global_blocks.iter().filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE")) {
-        if d.doc.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && std::sync::Arc::ptr_eq(dd, data)) {
-            continue;
-        }
-        // The clipboard may contain a subset of a destination block. Compare complete records,
-        // so copying one layer in the same document does not duplicate large embedded files.
-        let missing = photocraft_io::linked::select_items(data, &|_, raw| {
-            !d.doc.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && photocraft_io::linked::contains_item(dd, raw))
-        })
-        .map_err(|e| EngineError::Other(format!("Could not paste smart-object contents: {e}; the document was not changed")))?;
-        let missing = missing.map(std::sync::Arc::new).unwrap_or_else(|| data.clone());
-        if !missing.is_empty() {
-            linked.try_reserve(1).map_err(|_| EngineError::Other("not enough memory to paste smart-object source records".into()))?;
-            linked.push((*signature, *key, missing));
-        }
-    }
+    let linked = linked_to_land(&d.doc, &copies, "paste")?;
     let styles = std::mem::take(&mut copies.text_styles);
     let (id, pasted) = s.edit("Paste", |doc, active| {
         doc.patterns.extend(patterns);
@@ -800,9 +848,27 @@ fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value,
     let point = |key| p.get(key).and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
     let center = |bounds: Rect| (mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
     let (cx, cy) = point("center").or_else(|| selection.map(center)).or_else(|| point("viewportCenter")).unwrap_or_else(|| center(canvas));
-    let b = clip.bounds;
+    // A selection in the source document centres the painted pixels (#21540),
+    // even when the clipboard image includes a transparent border.
+    let clamp = p.get("clampToCanvas").and_then(Value::as_bool) != Some(false);
+    let mut b = clip.bounds;
+    if home && selection.is_some() {
+        b = clip.surface.content_bounds();
+    } else if clamp && clip.source.is_some() && clip.layers.is_none() && (b.width() > canvas.width() || b.height() > canvas.height()) {
+        // Aligning an oversized marquee to the canvas origin can hide all the ink.
+        // Keep the cell alignment on each axis where the padding fits.
+        let pixels = clip.surface.content_bounds();
+        if !pixels.is_empty() {
+            if b.width() > canvas.width() {
+                (b.x0, b.x1) = (pixels.x0, pixels.x1);
+            }
+            if b.height() > canvas.height() {
+                (b.y0, b.y1) = (pixels.y0, pixels.y1);
+            }
+        }
+    }
     let (dx, dy) = ((cx - mid(b.x0, b.x1)).round(), (cy - mid(b.y0, b.y1)).round());
-    if p.get("clampToCanvas").and_then(Value::as_bool) == Some(false) || b.is_empty() {
+    if !clamp || b.is_empty() {
         return (dx as i32, dy as i32);
     }
     (clamp_shift(dx, b.x0, b.x1, canvas.x0, canvas.x1), clamp_shift(dy, b.y0, b.y1, canvas.y0, canvas.y1))
@@ -959,7 +1025,7 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         if is_background && visible.len() == doc.layers.len() {
             merged.id = base.id;
         }
-        *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]));
+        *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]))?;
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
         for (i, l) in doc.layers.drain(..).enumerate() {
@@ -1144,9 +1210,7 @@ fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
         && (h.0[6].abs() >= 1e-12 || h.0[7].abs() >= 1e-12)
         && s.active().is_some_and(|st| {
             let selected = crate::transform_cmds::selection_targets(st);
-            crate::transform_cmds::box_targets(&st.doc, &selected)
-                .into_iter()
-                .any(|id| st.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Text(_))))
+            crate::transform_cmds::box_targets(&st.doc, &selected).into_iter().any(|id| st.doc.layer(id).is_some_and(crate::transform_cmds::holds_type))
         })
     {
         return Err("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)".into());
@@ -1454,11 +1518,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 match crate::channel_clip::copy(s, p)? {
                     Some(r) => Ok(r),
-                    None => copy(s, false),
+                    None => copy(s, false, "Copy"),
                 }
             }
         ),
-        spec!("edit.copyMerged", "Copy Merged", &["Edit"], Some("Cmd+Shift+C"), "{}", has_doc, |s, _| copy(s, true)),
+        spec!("edit.copyMerged", "Copy Merged", &["Edit"], Some("Cmd+Shift+C"), "{}", has_doc, |s, _| copy(s, true, "Copy Merged")),
         spec!(
             "edit.paste",
             "Paste",

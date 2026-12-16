@@ -253,6 +253,79 @@ fn active_bounds(s: &Session) -> Rect {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
 }
 
+/// A sprite cell can include a transparent border (#12522). Keep its size and the
+/// position of the painted pixels within it, including when the border comes first.
+#[test]
+fn new_from_clipboard_preserves_marquee_padding() {
+    for command in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 48, "height": 32, "background": "transparent"})).unwrap();
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(17, 8, 32, 24), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 16, "y": 8, "width": 16, "height": 16})).unwrap();
+        s.execute(command, json!({})).unwrap();
+        s.execute("file.newFromClipboard", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().doc.bounds(), Rect::new(0, 0, 16, 16), "{command}");
+        assert_eq!(active_bounds(&s), Rect::new(1, 0, 16, 16), "{command}");
+        s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        assert_eq!(active_bounds(&s), Rect::new(9, 8, 24, 24), "{command}");
+    }
+}
+
+#[test]
+fn paste_centres_painted_pixels_when_marquee_padding_would_hide_them() {
+    for command in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 50, 30), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 90, "height": 90})).unwrap();
+        s.execute(command, json!({})).unwrap();
+        s.execute("file.new", json!({"width": 48, "height": 8})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        // The painted width fits and centres. The taller painted span starts at the top.
+        assert_eq!(active_bounds(&s), Rect::new(4, 0, 44, 20), "{command}");
+        s.execute("file.new", json!({"width": 100, "height": 40})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        assert_eq!(active_bounds(&s), Rect::new(15, 10, 55, 30), "{command}");
+    }
+}
+
+#[test]
+fn copy_keeps_a_partial_selection_tight_even_when_the_gap_is_in_another_tile() {
+    let mut s = session();
+    s.execute("image.canvasSize", json!({"width": 600, "height": 100, "anchor": "topLeft"})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 6, "width": 300, "height": 30})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, Rect::new(8, 6, 308, 36));
+    s.edit("soften", |doc, _| {
+        doc.selection.as_mut().unwrap().write_pixel(300, 10, &[0.5]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, active_bounds(&s));
+}
+
+#[test]
+fn copy_keeps_select_all_tight_and_rejects_a_blank_marquee() {
+    let mut s = session();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let painted = active_bounds(&s);
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, painted);
+    s.execute("select.rect", json!({"x": 60, "y": 60, "width": 16, "height": 16})).unwrap();
+    assert!(s.execute("edit.copy", json!({})).is_err());
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, painted);
+}
+
 /// New from Clipboard takes the copied document's resolution (Photoshop's Clipboard preset),
 /// so a later Image Size by resolution scales from the right size.
 #[test]
@@ -1850,12 +1923,7 @@ fn paste_onto_a_smaller_artboard_keeps_the_offset_and_the_board_clips_the_rest()
     assert!(!(px(315, 35)[0] > 0.99 && px(315, 35)[1] < 0.01), "clipped past S's edge");
 }
 
-/// A clipped group copied without its base is released, including when it joins a board that
-/// already holds a layer (#9736, #9833): Copy drops the clip so the paste does not attach to
-/// whatever it lands on. #10538 used to keep the clip when the destination board already had a
-/// layer; that no longer applies once the base is left behind.
-#[test]
-fn a_clipped_paste_joining_a_board_stays_clipped_only_over_a_layer() {
+fn clipped_group_and_board_targets() -> (Session, LayerId, LayerId, LayerId) {
     let (mut s, red, a, _b) = two_boards();
     s.execute("layer.select", json!({"layer": red.0})).unwrap();
     let g = s.execute("layer.groupLayers", json!({"name": "G"})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
@@ -1874,8 +1942,20 @@ fn a_clipped_paste_joining_a_board_stays_clipped_only_over_a_layer() {
     let held = s.execute("layer.new.layer", json!({"name": "Held"})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
     s.execute("layer.moveTo", json!({"layer": held.0, "target": sb.0, "position": "into"})).unwrap();
     s.execute("layer.select", json!({"layer": g.0})).unwrap();
+    assert!(s.active().unwrap().doc.layer(g).unwrap().clipped, "the source group still has its base");
+    (s, g, sb, eb)
+}
+
+/// Copy without its source base releases a group's clipping (#9736). The actual Copy/Paste
+/// route keeps it released on both a populated destination board and an empty board (#10538).
+#[test]
+fn a_group_copied_without_its_base_pastes_released_on_both_boards() {
+    let (mut s, g, sb, eb) = clipped_group_and_board_targets();
     s.execute("edit.copy", json!({})).unwrap();
     assert!(s.clipboard.as_ref().unwrap().layers.is_some(), "the group is copied whole");
+    let copied = s.clipboard.as_ref().unwrap().layers.as_ref().unwrap();
+    assert_eq!(copied.layers.len(), 1);
+    assert!(!copied.layers[0].clipped, "Copy releases the group without its base (#9736)");
     let paste_on = |s: &mut Session, board: LayerId| {
         s.execute("layer.select", json!({"layer": board.0})).unwrap();
         s.execute("edit.paste", json!({})).unwrap();
@@ -1883,8 +1963,27 @@ fn a_clipped_paste_joining_a_board_stays_clipped_only_over_a_layer() {
         let id = st.active_layer.unwrap();
         (st.doc.artboard_of(id), st.doc.layer(id).unwrap().clipped)
     };
-    assert_eq!(paste_on(&mut s, sb), (Some(sb), false), "released even though S holds a layer");
+    assert_eq!(paste_on(&mut s, sb), (Some(sb), false), "the released copy does not clip to S's unrelated layer");
     assert_eq!(paste_on(&mut s, eb), (Some(eb), false), "E is empty");
+    assert!(s.active().unwrap().doc.layer(g).unwrap().clipped, "Copy and Paste leave the source group unchanged");
+}
+
+/// Paste's board-join contract preserves incoming clipping over an existing base and releases
+/// it on an empty board. Move a valid clipped group from A through populated S to empty E.
+#[test]
+fn paste_board_join_preserves_incoming_clipping_only_over_a_base() {
+    let (mut s, g, sb, eb) = clipped_group_and_board_targets();
+    let join_on = |s: &mut Session, board: LayerId| {
+        s.edit("Paste board join fixture", |doc, _| {
+            let clipped = doc.layer(g).unwrap().clipped;
+            assert!(clipped, "the group has an actual base before joining the next board");
+            join_board(doc, g, board, clipped);
+            Ok((doc.artboard_of(g), doc.layer(g).unwrap().clipped))
+        })
+        .unwrap()
+    };
+    assert_eq!(join_on(&mut s, sb), (Some(sb), true), "S holds a layer to clip to");
+    assert_eq!(join_on(&mut s, eb), (Some(eb), false), "E is empty");
 }
 
 /// A layer copied off every board and pasted with a layer on board B selected goes above B, at
