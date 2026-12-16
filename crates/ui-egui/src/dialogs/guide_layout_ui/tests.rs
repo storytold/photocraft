@@ -269,7 +269,11 @@ fn the_confirmed_layout_survives_a_restart() {
     let id = open_dialog(&mut h);
     set_group(&mut h, id, "columns", |c| {
         c["number"] = json!(3);
+        // The unit is explicit: a first-ever layout seeds the gutter from the
+        // Units & Rulers preference in points, and the remembered layout stores
+        // applied pixels, so an exact round trip needs the unit stated here.
         c["gutter"]["value"] = json!(12);
+        c["gutter"]["unit"] = json!("pixels");
     });
     set_group(&mut h, id, "rows", |r| {
         r["enabled"] = json!(true);
