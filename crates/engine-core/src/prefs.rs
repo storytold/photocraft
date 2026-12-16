@@ -1304,6 +1304,9 @@ pub struct TypePrefs {
     /// Selecting one character of a type layer with the mouse while editing shows a flyout of its glyph alternates
     /// (#17395). Off by default, as in the reference application.
     pub enable_glyph_alternates: bool,
+    /// While a type layer is edited, words the spelling checker does not know get a wavy underline on the canvas
+    /// (#8204). On by default. The underline is drawn over the canvas only, never into the layer, an export or a file.
+    pub check_spelling_as_you_type: bool,
 }
 
 impl Default for TypePrefs {
@@ -1320,6 +1323,7 @@ impl Default for TypePrefs {
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
             enable_glyph_alternates: false,
+            check_spelling_as_you_type: true,
         }
     }
 }

@@ -117,20 +117,32 @@ pub struct LocalizedMisspelling {
     pub suggestions: Vec<String>,
 }
 
+/// Words a check leaves out besides the dictionary's own rules. Spell check as you type (#8204)
+/// skips both; Check Spelling skips neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Skip {
+    /// Words of two or more letters that are all capitals: acronyms and headlines.
+    pub all_caps: bool,
+    /// Words inside a URL or an e-mail address.
+    pub urls: bool,
+}
+
 /// Checks whole words using the language of their first character. Style boundaries never
 /// split a word; normalized character runs and returned ranges both use UTF-8 byte offsets.
 pub fn misspellings_for_layer(layer: &photocraft_doc::TextLayer, user: &HashSet<String>, max: usize) -> Vec<LocalizedMisspelling> {
-    let runs = layer.char_runs();
-    let mut run = 0;
-    let mut end = runs[0].len;
+    misspellings_for_layer_with(layer, user, max, Skip::default())
+}
+
+/// [`misspellings_for_layer`] without the words `skip` leaves out.
+pub fn misspellings_for_layer_with(layer: &photocraft_doc::TextLayer, user: &HashSet<String>, max: usize, skip: Skip) -> Vec<LocalizedMisspelling> {
+    let links = if skip.urls { link_spans(&layer.text) } else { Vec::new() };
     let mut out = Vec::new();
-    for (a, b) in words(&layer.text) {
-        while a >= end && run + 1 < runs.len() {
-            run += 1;
-            end += runs[run].len;
-        }
-        let Some(language) = Language::from_tag(runs[run].style.language.as_deref()) else { continue };
+    for (a, b, tag) in words_with_language(layer) {
+        let Some(language) = Language::from_tag(tag.as_deref()) else { continue };
         let word = &layer.text[a..b];
+        if (skip.all_caps && all_caps(word)) || links.iter().any(|&(s, e)| s <= a && b <= e) {
+            continue;
+        }
         let dictionary = language.dictionary();
         if !dictionary.check(word, user) {
             out.push(LocalizedMisspelling {
@@ -141,6 +153,86 @@ pub fn misspellings_for_layer(layer: &photocraft_doc::TextLayer, user: &HashSet<
         }
     }
     out
+}
+
+/// The language tags of `layer`'s words that no bundled dictionary checks, each once, in text
+/// order. Their words are never reported as misspelled.
+pub fn unchecked_languages(layer: &photocraft_doc::TextLayer) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, _, tag) in words_with_language(layer) {
+        if Language::from_tag(tag.as_deref()).is_none()
+            && let Some(tag) = tag
+            && !out.contains(&tag)
+        {
+            out.push(tag);
+        }
+    }
+    out
+}
+
+/// The words of `layer` (byte ranges) with the language tag of the run their first character is in.
+fn words_with_language(layer: &photocraft_doc::TextLayer) -> Vec<(usize, usize, Option<String>)> {
+    let runs = layer.char_runs();
+    let mut run = 0;
+    let mut end = runs.first().map_or(usize::MAX, |r| r.len);
+    let mut out = Vec::new();
+    for (a, b) in words(&layer.text) {
+        while a >= end && run + 1 < runs.len() {
+            run += 1;
+            end += runs[run].len;
+        }
+        out.push((a, b, runs.get(run).and_then(|r| r.style.language.clone())));
+    }
+    out
+}
+
+/// Whether every letter of `word` is a capital, with at least two letters ("NASA", "SALE", not "I").
+fn all_caps(word: &str) -> bool {
+    let mut letters = 0;
+    for c in word.chars().filter(|c| c.is_alphabetic()) {
+        if !c.is_uppercase() {
+            return false;
+        }
+        letters += 1;
+    }
+    letters >= 2
+}
+
+/// Byte ranges of the URLs and e-mail addresses in `text`: the whitespace-separated tokens
+/// [`is_link`] accepts.
+fn link_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        if c.is_whitespace() {
+            if let Some(s) = start.take()
+                && is_link(&text[s..i])
+            {
+                out.push((s, i));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    out
+}
+
+/// A token that starts with a URL scheme (`https://`, `mailto:`) or `www.`, or an e-mail address
+/// (an `@` with a dotted domain after it). Opening brackets and quotes before it do not count.
+fn is_link(token: &str) -> bool {
+    let t = token.trim_start_matches(['(', '[', '<', '"', '\'', '\u{201C}', '\u{2018}']);
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("www.") || lower.starts_with("mailto:") {
+        return true;
+    }
+    if let Some((scheme, rest)) = lower.split_once("://")
+        && !scheme.is_empty()
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && !rest.is_empty()
+    {
+        return true;
+    }
+    t.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && domain.split_once('.').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()))
 }
 
 /// A word list with frequency levels.

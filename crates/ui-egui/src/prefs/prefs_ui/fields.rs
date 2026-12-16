@@ -200,6 +200,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "type.enableGlyphAlternates", |r| {
         r.label("Enable Type layer glyph alternates").help("Determines whether to show Type layer glyph alternates flyout")
     });
+    tweak(&mut rules, "type.checkSpellingAsYouType", |r| {
+        r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image")
+    });
     // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
     if cfg!(target_os = "windows") {
         tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());

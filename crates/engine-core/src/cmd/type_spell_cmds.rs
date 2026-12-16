@@ -5,7 +5,9 @@
 //! (`userDictionary`). Headless, it lists misspellings with suggestions and changes, changes all,
 //! or adds words to the dictionary; the UI's dialog drives the same actions. Offsets are
 //! character indices. An action records Check Spelling as one `{"allLayers"}` step with its
-//! dialog on, and records none of the corrections.
+//! dialog on, and records none of the corrections. `list` can leave out words in all caps and in
+//! URLs or e-mail addresses (`skipAllCaps`, `skipUrls`: the rules of spell check as you type,
+//! #8204) and names the languages it has no dictionary for (`unchecked`).
 //!
 //! `type.insertText` inserts a string (a glyph) into a type layer at a character position or
 //! over a range.
@@ -13,7 +15,7 @@
 use std::collections::HashSet;
 
 use photocraft_doc::{Document, LayerContent, LayerId};
-use photocraft_text::spell::{Language, misspellings_for_layer};
+use photocraft_text::spell::{Language, Skip, misspellings_for_layer_with, unchecked_languages};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
@@ -103,11 +105,20 @@ fn list(s: &Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let ok = accepted(s, p);
     let max = p.get("suggestions").and_then(Value::as_u64).unwrap_or(5) as usize;
+    // Spell check as you type (#8204) leaves out words in all caps, URLs and e-mail addresses.
+    let skip =
+        Skip { all_caps: p.get("skipAllCaps").and_then(Value::as_bool).unwrap_or(false), urls: p.get("skipUrls").and_then(Value::as_bool).unwrap_or(false) };
     let mut out = Vec::new();
+    let mut unchecked: Vec<String> = Vec::new();
     for id in layers_param(s, p)? {
         let Some(LayerContent::Text(layer)) = st.doc.layer(id).map(|layer| &layer.content) else { continue };
         let t = &layer.text;
-        let found = misspellings_for_layer(layer, &ok, max);
+        for tag in unchecked_languages(layer) {
+            if !unchecked.contains(&tag) {
+                unchecked.push(tag);
+            }
+        }
+        let found = misspellings_for_layer_with(layer, &ok, max, skip);
         // Convert every start/end byte offset to a character offset in one pass over the
         // text, instead of rescanning the prefix with char_at twice per misspelling.
         let mut offsets = Vec::with_capacity(found.len() * 2);
@@ -124,7 +135,13 @@ fn list(s: &Session, p: &Value) -> Result<Value> {
             }));
         }
     }
-    Ok(json!({ "misspellings": out, "count": out.len() }))
+    let mut result = json!({ "misspellings": out, "count": out.len() });
+    // Words in a language with no bundled dictionary are not checked: say which languages, so a
+    // clean list is not taken for correct text.
+    if !unchecked.is_empty() {
+        result["unchecked"] = json!(unchecked);
+    }
+    Ok(result)
 }
 
 /// Replaces one occurrence (verified to still be `word` when given).
@@ -302,7 +319,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Check Spelling…",
             menu: &["Edit"],
             shortcut: None,
-            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true,"layer":id|name? (check one layer),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word]? (Ignore All for this check),"suggestions":n=5; change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word"; suggest: "language":BCP-47? (default en-US; unsupported languages are not flagged)} → list: {"misspellings":[{"layer","start","end","word","suggestions","language","languageName"}],"count"} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
+            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true,"layer":id|name? (check one layer),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word]? (Ignore All for this check),"suggestions":n=5,"skipAllCaps":bool=false (words in all caps),"skipUrls":bool=false (URLs and e-mail addresses); change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word"; suggest: "language":BCP-47? (default en-US; unsupported languages are not flagged)} → list: {"misspellings":[{"layer","start","end","word","suggestions","language","languageName"}],"count","unchecked":[language tag]? (languages with no dictionary, whose words are not checked, absent when every word was checked)} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
             // Any open document, also one without type layers, where it lists nothing.
             enabled: crate::commands::has_doc,
             journal: true,
@@ -517,3 +534,7 @@ mod enabled_tests;
 #[cfg(test)]
 #[path = "type_spell_order_tests.rs"]
 mod order_tests;
+
+#[cfg(test)]
+#[path = "type_spell_as_you_type_tests.rs"]
+mod as_you_type_tests;
