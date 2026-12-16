@@ -2808,8 +2808,9 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
                 // The layer's gradient, under the ringed preset's name.
                 Some(fill) => {
                     let mut params = fill.stops.clone();
+                    // The ringed row's key is qualified for a legacy (subgroup) gradient: the new preset takes its bare name.
                     let name = match &selected {
-                        Some(PresetKey::Item(name)) => name.clone(),
+                        Some(PresetKey::Item(key)) => item_key_parts(key).0,
                         _ => "Custom".to_string(),
                     };
                     params["name"] = json!(name);

@@ -323,4 +323,14 @@ fn a_legacy_subgroup_gradient_picked_for_a_fill_layer_applies_its_stops() {
     assert_eq!(history(&h), history_before + 1, "the pick is one history step");
     let (Fill::Gradient { stops: a, .. }, Fill::Gradient { stops: b, .. }) = (&before, &fill(&h, id)) else { panic!("a gradient fill") };
     assert_ne!(a, b, "the legacy gradient's stops replaced the red to blue ones");
+
+    // New takes the ringed legacy gradient's bare name for the new preset; the legacy one keeps its own.
+    h.get_by_label("New Gradient Preset…").click();
+    h.run_steps(4);
+    let presets = &h.state().session.presets().gradients;
+    let names: Vec<&str> = presets.iter().flat_map(|group| &group.items).map(|preset| preset.name.as_str()).collect();
+    assert!(names.iter().all(|name| !name.contains('\u{1f}')), "no row key as a name: {names:?}");
+    assert!(names.iter().any(|name| name.starts_with("Warm Spectrum")), "the new preset is named after the ringed one: {names:?}");
+    let legacy = presets.iter().flat_map(|group| &group.subgroups).flat_map(|sub| &sub.items).filter(|p| p.name == "Warm Spectrum").count();
+    assert_eq!(legacy, 1, "the legacy Warm Spectrum keeps its name");
 }
