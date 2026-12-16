@@ -102,6 +102,8 @@ fn write_settings(fields: &mut DialogFields, settings: &Settings) {
 /// missing fields with defaults. The printer list is asked for by the dialog's first pass
 /// (`take`). Returns the dialog's id without submitting a print job.
 pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
+    // A new dialog must never inherit a previous discovery answer.
+    app.printer_discovery = None;
     let last = photocraft_engine::print_cmds::last_print(&app.session);
     let mut fields = DialogFields::new();
     let mut state = State::default();
@@ -428,13 +430,31 @@ fn take_printer_lists(app: &mut PhotocraftApp) -> Vec<Printer> {
 /// without the chosen printer replaces it (an empty list leaves no printer chosen), and the driver settings of the
 /// replaced printer are dropped. With no printer chosen (the system's default), the driver settings stay.
 fn refresh_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if photocraft_engine::print_cmds::PrintExt::printer_source(&*app.session).is_none() {
+        if app.printer_discovery.is_some() {
+            return;
+        }
+        match super::PrinterDiscovery::start() {
+            Ok(ticket) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                if let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>()
+                    && dialog.listen(rx)
+                {
+                    app.printer_discovery = Some((tx, ticket));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+            Err(error) => printer_discovery_error(app, ctx, error),
+        }
+        return;
+    }
+
     let (list, listed) = match photocraft_engine::print_cmds::try_with_spooler(|| take_printer_lists(app)) {
         Some(list) => (list, true),
         None => (take_printer_lists(app), false),
     };
     if let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() {
-        let chosen = dialog.json_fields().and_then(|f| f.get("printer").and_then(Value::as_str).map(str::to_owned)).unwrap_or_default();
-        let missing = !chosen.is_empty() && !list.iter().any(|p| p.name == chosen);
+        let missing = chosen_printer_missing(dialog, &list);
         let replaces = listed && missing;
         if listed || !missing {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -447,6 +467,62 @@ fn refresh_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
             dialog.request_refresh();
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+    }
+}
+
+/// Whether `list` leaves out the dialog's chosen printer (with none chosen, the system's default, it does not). A fresh
+/// list that leaves it out replaces it, and the driver settings chosen for it go with it.
+fn chosen_printer_missing(dialog: &HostedPrint, list: &[Printer]) -> bool {
+    let chosen = dialog.json_fields().and_then(|f| f.get("printer").and_then(Value::as_str).map(str::to_owned)).unwrap_or_default();
+    !chosen.is_empty() && !list.iter().any(|p| p.name == chosen)
+}
+
+fn printer_discovery_error(app: &mut PhotocraftApp, ctx: &egui::Context, error: String) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("last_printer_discovery_error"), error.clone()));
+    app.ui.status = error;
+    app.ui.status_error = true;
+}
+
+fn clear_printer_discovery_error(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let id = egui::Id::unique("last_printer_discovery_error");
+    let previous = ctx.data_mut(|data| {
+        let previous = data.get_temp::<String>(id);
+        data.remove_temp::<String>(id);
+        previous
+    });
+    // Other work may have set a newer status while the printer request was running.
+    if app.ui.status_error && previous.as_deref() == Some(app.ui.status.as_str()) {
+        app.ui.status.clear();
+        app.ui.status_error = false;
+    }
+}
+
+// Forward only the current dialog's answer. The shared panel owns pending/selection
+// state and notices a disconnected channel on failure or cancellation.
+fn poll_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some((_, ticket)) = &app.printer_discovery else { return };
+    let Some(answer) = ticket.poll() else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        return;
+    };
+    let Some((tx, _)) = app.printer_discovery.take() else { return };
+    match answer {
+        Ok((system, native)) => {
+            let list = match native {
+                Ok(list) => default_first(list.into_iter().map(|p| (p.name, p.default)).collect()),
+                Err(_) => printer_list(system.get("printers")),
+            };
+            // A discovered list is fresh: when it replaces the chosen printer, that printer's driver settings go, as
+            // in `refresh_printers`.
+            let replaces = app.framework.dialogs.get_mut::<HostedPrint>().is_some_and(|dialog| chosen_printer_missing(dialog, &list));
+            if tx.send(list).is_ok() {
+                if replaces && let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() {
+                    dialog.fields_mut().remove("printerSettings");
+                }
+                clear_printer_discovery_error(app, ctx);
+            }
+        }
+        Err(error) => printer_discovery_error(app, ctx, error),
     }
 }
 
@@ -598,12 +674,22 @@ fn build_sheet(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u6
 /// the last sheet's; the open dialog gets it every pass.
 pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     match app.framework.dialogs.take::<HostedPrint>() {
-        Some(DialogResult::Ok(answer)) => return finish(app, answer),
-        Some(DialogResult::Cancel) => return,
-        // `DialogResult` is non-exhaustive; a result this code does not know files nothing.
-        Some(_) => return,
+        Some(DialogResult::Ok(answer)) => {
+            app.printer_discovery = None;
+            return finish(app, answer);
+        }
+        // Cancellation and unrecognized terminal results both release the discovery ticket.
+        Some(_) => {
+            app.printer_discovery = None;
+            return;
+        }
         None => {}
     }
+    if app.framework.dialogs.get_mut::<HostedPrint>().is_none() {
+        app.printer_discovery = None;
+        return;
+    }
+    poll_printers(app, ctx);
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let refresh = dialog.take_refresh();
     let properties = dialog.take_settings_clicked();
@@ -801,6 +887,103 @@ pub(crate) fn print_status(app: &mut PhotocraftApp, r: &Value) {
         crate::i18n::fmt(tl!(template), &[("path", r["pdf"].as_str().unwrap_or(""))])
     };
     app.ui.status_error = false;
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use photocraft_engine::print_cmds::PrintExt as _;
+
+    #[test]
+    fn pending_discovery_does_not_block_and_completed_result_reaches_only_its_receiver() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.printer_discovery = Some((tx, ticket));
+        poll_printers(&mut app, &ctx);
+        assert!(app.printer_discovery.is_some());
+        assert!(rx.try_recv().is_err());
+        answer.send(Ok((json!({"printers":[{"name":"Studio_Printer","default":true}]}), Err(craft_print::rgb::PrintError::Unsupported)))).unwrap();
+        poll_printers(&mut app, &ctx);
+        let list = rx.try_recv().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "Studio_Printer");
+        assert!(app.printer_discovery.is_none());
+    }
+
+    #[test]
+    fn reopening_print_drops_the_old_discovery_ticket() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.printer_discovery = Some((tx, ticket));
+        open_print(&mut app);
+        assert!(app.printer_discovery.is_none());
+        assert!(answer.send(Err("old dialog".into())).is_err());
+        assert_eq!(rx.try_recv().unwrap_err(), std::sync::mpsc::TryRecvError::Disconnected);
+    }
+
+    #[test]
+    fn successful_discovery_clears_its_prior_error_but_not_an_unrelated_status() {
+        for preserve_other_error in [false, true] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            let ctx = egui::Context::default();
+            printer_discovery_error(&mut app, &ctx, "discovery failed".to_string());
+            if preserve_other_error {
+                app.ui.status = "unrelated error".to_string();
+            }
+            let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.printer_discovery = Some((tx, ticket));
+            answer.send(Ok((json!({"printers": []}), Err(craft_print::rgb::PrintError::Unsupported)))).unwrap();
+            poll_printers(&mut app, &ctx);
+            assert!(rx.try_recv().unwrap().is_empty());
+            assert_eq!(app.ui.status_error, preserve_other_error);
+            assert_eq!(app.ui.status, if preserve_other_error { "unrelated error" } else { "" });
+        }
+    }
+
+    /// A discovered list arrives through the open dialog's channel. When it does not name the remembered printer it
+    /// replaces it, and that printer's driver settings are dropped; when it names it, they stay.
+    #[test]
+    fn a_discovered_printer_list_drops_driver_settings_only_when_it_replaces_the_saved_printer() {
+        for (listed, settings) in [("Other printer", Value::Null), ("Saved printer", json!("0011"))] {
+            let mut app = super::super::tests::app();
+            *app.session.printer_source_mut() = None;
+            app.session.prefs.edit(|p| {
+                p.dialogs.insert(photocraft_engine::print_cmds::REMEMBERED.into(), json!({"printer": "Saved printer", "printerSettings": "0011"}));
+            });
+            let id = open_print(&mut app);
+            // The discovery is in flight before the dialog's first pass, so that pass starts no other one.
+            let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+            let (tx, rx) = std::sync::mpsc::channel();
+            assert!(app.framework.dialogs.get_mut::<HostedPrint>().is_some_and(|dialog| dialog.listen(rx)));
+            app.printer_discovery = Some((tx, ticket));
+            super::super::tests::pass(&mut app);
+            answer.send(Ok((json!({"printers": [{"name": listed, "default": true}]}), Err(craft_print::rgb::PrintError::Unsupported)))).unwrap();
+            super::super::tests::pass(&mut app);
+            super::super::tests::pass(&mut app);
+            assert!(app.printer_discovery.is_none(), "the answer was taken");
+            let dialog = app.framework.dialogs.get_by_id::<HostedPrint>(id).expect("Print is open");
+            assert_eq!(dialog.json_fields().unwrap_or_default()["printer"], json!(listed), "the discovered list chose {listed}");
+            assert_eq!(dialog.fields().get("printerSettings").map_or(Value::Null, |v| serde_json::to_value(v).unwrap()), settings, "{listed}");
+        }
+    }
+
+    #[test]
+    fn discovery_error_disconnects_panel_and_surfaces_failure() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.printer_discovery = Some((tx, ticket));
+        answer.send(Err("discovery failed".into())).unwrap();
+        poll_printers(&mut app, &egui::Context::default());
+        assert_eq!(rx.try_recv().unwrap_err(), std::sync::mpsc::TryRecvError::Disconnected);
+        assert!(app.ui.status_error);
+        assert_eq!(app.ui.status, "discovery failed");
+        assert!(app.printer_discovery.is_none());
+    }
 }
 
 #[cfg(test)]

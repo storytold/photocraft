@@ -1957,11 +1957,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "craft-ipp"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=557499dd934de1ba2eeb203bb70408123fd3afc7#557499dd934de1ba2eeb203bb70408123fd3afc7"
-
-[[package]]
 name = "craft-jpeg"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=557499dd934de1ba2eeb203bb70408123fd3afc7#557499dd934de1ba2eeb203bb70408123fd3afc7"
@@ -6901,7 +6896,6 @@ dependencies = [
  "photocraft-format",
  "photocraft-geom",
  "photocraft-io",
- "photocraft-ipp",
  "photocraft-ops",
  "photocraft-paint",
  "photocraft-plugins",
@@ -7075,13 +7069,6 @@ dependencies = [
  "ttf-parser",
  "zune-core",
  "zune-jpegxl",
-]
-
-[[package]]
-name = "photocraft-ipp"
-version = "0.24.6"
-dependencies = [
- "craft-ipp",
 ]
 
 [[package]]
