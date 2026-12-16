@@ -322,7 +322,12 @@ pub(crate) fn feed(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]]) {
         trail.feed(points, brush.size);
         return;
     }
-    let entry = json!({"size": brush.size, "hardness": brush.hardness * 100.0, "spacing": brush.spacing * 100.0});
+    let entry = json!({
+        "size": brush.size,
+        "hardness": brush.hardness * 100.0,
+        "spacing": brush.spacing * 100.0,
+        "points": points,
+    });
     let dabs_brush = || photocraft_engine::retouch_cmds::stroke_brush(&brush, &entry);
     if tool == Tool::Remove {
         trail.feed_reach(points, dabs_brush);

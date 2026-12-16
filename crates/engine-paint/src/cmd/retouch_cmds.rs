@@ -140,21 +140,42 @@ fn point(p: &Value, k: &str) -> Option<(f64, f64)> {
     Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?))
 }
 
+/// The jitter seed of a retouching stroke: `p`'s `seed` when given, otherwise derived from its
+/// **first** point, so the live preview (which starts with the press point only) and the commit
+/// that receives every point scatter identically (#23964; as `retouch_ui::stroke_seed` does for
+/// the Pattern Stamp and Background Eraser).
+pub(crate) fn stroke_seed(p: &Value) -> u64 {
+    match p.get("seed").and_then(Value::as_u64) {
+        Some(v) => v,
+        None => {
+            let first = p
+                .get("points")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_array)
+                .map(|a| {
+                    let x = a.first().and_then(Value::as_f64).unwrap_or(0.0);
+                    let y = a.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+                    json!([x, y]).to_string()
+                })
+                .unwrap_or_default();
+            photocraft_paint::rng::seed_from_bytes(first.as_bytes())
+        }
+    }
+}
+
 /// The brush a retouching stroke paints with: the tool's brush (`base`, its tip, hardness and
 /// shape dynamics) with the shared params of `p` applied. UI previews of a stroke (the Spot Healing
 /// Brush's trail) render their coverage with it, so they match what the command changes.
 ///
-/// The seed is `p`'s `seed` or derived from its points, as `paint.stroke` resolves it in
-/// `resolve_brush`: the base brush's stored seed would make every stroke scatter and jitter
-/// identically, so a second pass over the same area selected the very same pixels and added
-/// nothing (#23964). Deriving here keeps previews and commits on the same seed for the same params.
+/// The seed is [`stroke_seed`] (`p`'s `seed` or derived from its first point): the base brush's
+/// stored seed would make every stroke scatter and jitter identically, so a second pass over the
+/// same area selected the very same pixels and added nothing (#23964). Deriving from the first
+/// point keeps previews and commits on the same seed for the same stroke.
 pub fn stroke_brush(base: &BrushSettings, p: &Value) -> BrushSettings {
     let pct = |k: &str, d: f32, lo: f32, hi: f32| num(p, k, d).clamp(lo, hi) / 100.0;
     BrushSettings {
-        seed: match p.get("seed").and_then(Value::as_u64) {
-            Some(v) => v,
-            None => photocraft_paint::rng::seed_from_bytes(p.get("points").map(|v| v.to_string()).unwrap_or_default().as_bytes()),
-        },
+        seed: stroke_seed(p),
         size: num(p, "size", base.size).max(1.0),
         hardness: pct("hardness", base.hardness * 100.0, 0.0, 100.0),
         opacity: pct("opacity", 100.0, 1.0, 100.0),
