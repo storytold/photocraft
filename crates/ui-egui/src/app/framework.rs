@@ -319,6 +319,9 @@ fn base_root() -> RootEnv {
     // Dialogs head with a flat title strip: the title centred on an unframed close x in the top corner, which turns
     // red under the pointer (#23779).
     root.values.set(craft::ui::dialog::DialogHeaderLook::Flat);
+    // Menus keep the same gutter at both edges: check marks in the start one, submenu arrows in the end one past the
+    // shortcuts (#25001).
+    root.values.set(craft::ui::menu::MenuGutters::Both);
     root
 }
 
