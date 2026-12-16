@@ -184,3 +184,46 @@ fn a_descender_does_not_push_its_thumbnail_above_a_fractional_row() {
         assert!(first.y1 <= image.y0, "the second thumbnail must not intrude on the previous row");
     }
 }
+
+#[test]
+fn oversized_caption_ink_does_not_escape_dense_rows_or_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Ág", "Éy"] {
+        image(dir.path(), name, 40, 40, "#808080");
+    }
+    let mut s = crate::session();
+    let params = json!({"input":dir.path(),"flatten":false,"units":"pixels","width":100,"height":100,"resolution":72,"columns":1,"rows":2,
+            "font":"Inter","fontStyle":"Regular","fontSize":72,"autoSpacing":false,"horizontal":0,"vertical":0});
+    let reply = s.execute("file.automate.contactSheetII", params.clone()).unwrap();
+    assert_eq!(reply["images"], 2);
+    assert_eq!(reply["errors"], json!([]));
+    assert_eq!(reply["captionWarnings"].as_array().unwrap().len(), 2);
+    let d = &s.active().unwrap().doc;
+    for (name, row) in [("Ág", Rect::new(0, 0, 100, 50)), ("Éy", Rect::new(0, 50, 100, 100))] {
+        assert!(row.contains_rect(&bounds(d, name, false)), "thumbnail must stay in {row:?}");
+        assert!(!d.layers.iter().any(|l| l.name == name && matches!(l.content, LayerContent::Text(_))));
+        assert!(
+            reply["captionWarnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| { w["reason"] == "captionDoesNotFitRow" && w["file"].as_str().is_some_and(|path| stem(path) == name) })
+        );
+    }
+    for (caption, size, flatten) in [(false, 72, true), (true, 12, false)] {
+        let mut control = params.clone();
+        control["caption"] = json!(caption);
+        control["fontSize"] = json!(size);
+        control["flatten"] = json!(flatten);
+        let reply = s.execute("file.automate.contactSheetII", control).unwrap();
+        assert_eq!(reply["images"], 2);
+        assert_eq!(reply["errors"], json!([]));
+        assert!(reply.get("captionWarnings").is_none());
+        let d = &s.active().unwrap().doc;
+        if flatten {
+            assert_eq!(d.layers.len(), 1);
+        } else {
+            assert_eq!(d.layers.iter().filter(|l| matches!(l.content, LayerContent::Text(_))).count(), 2);
+        }
+    }
+}

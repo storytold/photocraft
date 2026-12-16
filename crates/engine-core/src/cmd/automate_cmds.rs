@@ -1086,6 +1086,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let mut docs = Vec::new();
     let mut placed = 0usize;
     let mut errors = Vec::new();
+    let mut caption_warnings = Vec::new();
     // A full sheet continues on the next one; with `groupByFolder` each folder also starts one.
     for (page, chunk) in groups.iter().flat_map(|g| g.chunks(per_page)).enumerate() {
         let name = format!("ContactSheet-{:03}", page + 1);
@@ -1177,7 +1178,8 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 let mut oy = (y0 + (box_h - th) / 2.0).round() as i32;
                 if let Some(limit) = ink_limit.filter(|limit| oy + th as i32 > *limit) {
                     // Only re-fit when the caption needs more room, starting inside the row.
-                    let first = (y0.round() as i32).max(row_top);
+                    let inset_start = (y0.round() as i32).max(row_top);
+                    let first = if limit > inset_start { inset_start } else { row_top };
                     let room = f64::from(limit - first).min(box_h);
                     if room >= 1.0 {
                         (tw, th) = size((box_w / w).min(room / h), room);
@@ -1220,6 +1222,9 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                     let highest = row_bottom - bottom;
                     if lowest <= highest {
                         text["y"] = json!(baseline.clamp(lowest, highest));
+                    } else {
+                        caption_warnings.push(json!({"file": path, "reason": "captionDoesNotFitRow"}));
+                        continue;
                     }
                 }
                 s.execute("type.create", text)?;
@@ -1238,7 +1243,11 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         }
         docs.push(idx);
     }
-    Ok(json!({"documents": docs, "pages": docs.len(), "images": placed, "errors": errors, "width": pw, "height": ph}))
+    let mut reply = json!({"documents": docs, "pages": docs.len(), "images": placed, "errors": errors, "width": pw, "height": ph});
+    if !caption_warnings.is_empty() {
+        reply["captionWarnings"] = json!(caption_warnings);
+    }
+    Ok(reply)
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -1253,7 +1262,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face unless Save Default Type Styles saved another),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
+            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face unless Save Default Type Styles saved another),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images, captionWarnings?: [{file, reason: "captionDoesNotFitRow"}]}"##,
             native,
             contact_sheet
         ),
