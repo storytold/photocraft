@@ -44,7 +44,17 @@ fn show_inactive(app: &mut PhotocraftApp, on: bool) {
 /// it selected, as (vertical, position).
 fn click_on(app: &mut PhotocraftApp, board: LayerId, x: f64, y: f64) -> Option<(bool, f64)> {
     app.run("layer.select", json!({"layer": board.0})).unwrap();
+    click(app, x, y)
+}
+
+/// With no guide selected, a Move-tool click at document point `(x, y)`, as [`click_on`] reports it.
+fn click(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<(bool, f64)> {
     guide_select::clear(app);
+    // Frames before the press pass egui's double-click delay: two clicks on one point would open Preferences.
+    let delay = app.ctx().options(|o| o.input_options.max_double_click_delay);
+    for _ in 0..(delay * 60.0).ceil() as usize + 1 {
+        crate::canvas::testing::frame(app);
+    }
     tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
     tool_event(app, ToolEvent::Up { x, y }, Modifiers::NONE);
     let (vertical, index) = guide_select::selected(app)?;
@@ -86,4 +96,19 @@ fn a_boards_guide_runs_only_across_its_board() {
     assert_eq!(click_on(&mut app, a, 350.0, 100.0), None, "nor across the other board");
     assert_eq!(click_on(&mut app, b, 350.0, 100.0), Some((false, 100.0)), "with the other board active it runs across that one");
     assert_eq!(click_on(&mut app, b, 100.0, 100.0), None);
+}
+
+#[test]
+fn with_no_board_active_every_guide_is_a_canvas_guide() {
+    let (mut app, _, _) = app();
+    guide(&mut app, true, 100.0);
+    guide(&mut app, false, 100.0);
+    app.run("select.deselectLayers", json!({})).unwrap();
+    assert!(app.session.active().unwrap().active_layer.is_none(), "no layer, so no board, is active");
+    assert_eq!(click(&mut app, 100.0, 150.0), Some((true, 100.0)), "a guide on a board still shows and takes the click");
+    app.run("select.deselectLayers", json!({})).unwrap();
+    assert_eq!(click(&mut app, 225.0, 100.0), Some((false, 100.0)), "and it runs beyond its board, as a canvas guide");
+    app.run("select.deselectLayers", json!({})).unwrap();
+    guide(&mut app, true, 350.0);
+    assert_eq!(click(&mut app, 350.0, 150.0), Some((true, 350.0)), "a guide just placed on a board shows too");
 }

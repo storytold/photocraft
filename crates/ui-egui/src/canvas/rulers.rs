@@ -128,10 +128,14 @@ impl Looks {
 /// rect, with whether it is the active one): its look and where it runs along its length, or `None` when it is not
 /// drawn (#8650). A guide belongs to a board when its position falls strictly inside the board across the guide, as
 /// Clear Selected Artboard Guides decides, and then runs only across that board; the active board wins over the
-/// others. A guide on no board is a canvas guide and runs across the whole view, as before.
+/// others. A guide on no board is a canvas guide and runs across the whole view, as before, and so is every guide
+/// while no board is active.
 fn place(boards: &[(bool, DocRect)], looks: &Looks, vertical: bool, position: f64) -> Option<(Look, Option<(f64, f64)>)> {
     let on = |rect: &DocRect| if vertical { rect.x0 < position && position < rect.x1 } else { rect.y0 < position && position < rect.y1 };
     let span = |rect: &DocRect| if vertical { (rect.y0, rect.y1) } else { (rect.x0, rect.x1) };
+    if !boards.iter().any(|(active, _)| *active) {
+        return Some((looks.canvas, None));
+    }
     if let Some((_, rect)) = boards.iter().find(|(active, rect)| *active && on(rect)) {
         return Some((looks.board, Some(span(rect))));
     }
