@@ -1,6 +1,6 @@
 //! The Character panel's leading field on auto leading (#17960): a type layer (or every selected type layer) with
 //! auto leading reads "(Auto)" in the field, as the reference application does, not the worked-out size × 120 %; a
-//! fixed leading still reads its value, and a number typed or Auto picked from the list replaces what the field shows.
+//! fixed leading still reads its value, and a number typed or picked from the list, or Auto picked from it, replaces what the field shows.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, vec2};
@@ -31,10 +31,11 @@ fn layers(leadings: &[Option<f64>]) -> (Box<PhotocraftApp>, Vec<LayerId>) {
         if let Some(points) = leading {
             app.run("type.setStyle", json!({"layer": id.0, "leading": points})).unwrap();
         }
-        let mode = if i == 0 { "replace" } else { "add" };
-        app.run("layer.select", json!({"layer": id.0, "mode": mode})).unwrap();
         ids.push(id);
     }
+    // Select once every layer exists: `type.create` makes the new layer the active one, so selecting layer by layer would
+    // leave only the last one selected.
+    app.run("layer.select", json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()})).unwrap();
     for (id, leading) in ids.iter().zip(leadings) {
         assert_eq!(stored_leading(&app, *id).is_none(), leading.is_none(), "layer {id:?} is set up with the leading asked for");
     }
@@ -64,7 +65,7 @@ fn stored_leading(app: &PhotocraftApp, id: LayerId) -> Option<f32> {
 
 /// What the leading field reads out: its accessible value.
 fn shown(h: &H) -> String {
-    h.get_by_role_and_label(Role::SpinButton, FIELD).value().unwrap_or_default()
+    h.get_by_role_and_label(Role::SpinButton, FIELD).value().expect("the leading field exposes its value")
 }
 
 #[test]
@@ -77,7 +78,7 @@ fn auto_leading_reads_auto_and_a_fixed_leading_reads_its_value() {
     let (app, _) = layers(&[Some(60.0)]);
     let h = harness(app);
     let fixed = shown(&h);
-    assert!(fixed.contains("60"), "a fixed 60 pt leading reads its number: {fixed:?}");
+    assert!(fixed.contains("60") && fixed.contains("pt"), "a fixed 60 pt leading reads its number and unit: {fixed:?}");
     assert!(!fixed.contains("Auto"), "a fixed leading does not read Auto: {fixed:?}");
     assert_ne!(fixed, auto, "the two layers read differently");
 }
@@ -101,7 +102,7 @@ fn a_typed_number_and_the_auto_row_replace_what_the_field_reads() {
     h.get_by_role_and_label(Role::SpinButton, FIELD).click();
     h.run();
     let editing = shown(&h);
-    assert!(!editing.contains("Auto"), "focus starts the edit from a number: {editing:?}");
+    assert!(!editing.contains("Auto") && editing.chars().any(|c| c.is_ascii_digit()), "focus starts the edit from a number: {editing:?}");
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.event(egui::Event::Text("30".into()));
     h.key_press(Key::Enter);
@@ -118,4 +119,21 @@ fn a_typed_number_and_the_auto_row_replace_what_the_field_reads() {
     h.run();
     assert_eq!(stored_leading(h.state(), id), None, "the Auto row sets auto leading");
     assert_eq!(shown(&h), "(Auto)", "the field reads (Auto) again");
+}
+
+#[test]
+fn a_number_picked_from_the_list_replaces_auto() {
+    let (app, ids) = layers(&[None]);
+    let id = ids[0];
+    let mut h = harness(app);
+    assert_eq!(shown(&h), "(Auto)");
+
+    h.get_by_role_and_label(Role::SpinButton, FIELD).get_by_role_and_label(Role::Button, "Presets").click();
+    h.run();
+    h.get_by_label("12 pt").click();
+    h.run();
+    let picked = stored_leading(h.state(), id).expect("a numeric row sets a fixed leading");
+    assert!((picked - 12.0).abs() < 1e-3, "the layer takes the picked leading: {picked}");
+    let fixed = shown(&h);
+    assert!(fixed.contains("12") && !fixed.contains("Auto"), "the field reads the picked leading: {fixed:?}");
 }
