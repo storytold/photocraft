@@ -909,6 +909,34 @@ fn another_button_does_not_end_a_slow_drags_hold() {
     assert!(near(released.gamma, 1.2), "{}", released.gamma);
 }
 
+/// A pass in another viewport (a Navigator or Histogram floated in its own window), whose pointer reports the button as
+/// up, neither ends nor restarts the hold: the canvas keeps what the drag drew.
+#[test]
+fn a_pass_in_another_viewport_does_not_end_a_slow_drags_hold() {
+    let (mut app, layer) = adjustment_layer_app();
+    live_frame(&mut app, 1.0, vec![primary(true)], layer, Some(json!({"gamma": 1.2})), 900.0);
+    let moving = live_frame(&mut app, 1.05, vec![], layer, Some(json!({"gamma": 1.5})), 1.0);
+    assert!(near(moving.gamma, 1.2), "{}", moving.gamma);
+
+    // The floated panel draws the document on its own step, in its own viewport, with its button up.
+    app.live_adjust = Some((layer, json!({"gamma": 1.5})));
+    let ctx = app.ctx().clone();
+    let floated = egui::ViewportId::from_hash_of("floated navigator");
+    let viewports = [(floated, egui::ViewportInfo::default())].into_iter().collect();
+    let input = egui::RawInput { viewport_id: floated, viewports, time: Some(1.06), ..Default::default() };
+    let mut beside = 0.0;
+    crate::testing::run_ui(&ctx, input, |_| {
+        let (doc, _) = crate::canvas::display_doc(&mut app, 0);
+        beside = gamma_of(&doc, layer);
+    });
+    assert!(near(beside, 1.2), "the floated panel reads what the drag shows: {beside}");
+
+    let after = live_frame(&mut app, 1.1, vec![], layer, Some(json!({"gamma": 1.8})), 1.0);
+    assert!(near(after.gamma, 1.2), "the canvas still keeps what it drew, not the committed document: {}", after.gamma);
+    let rested = live_frame(&mut app, 1.1 + LIVE_SETTLE_S + 0.05, vec![], layer, Some(json!({"gamma": 1.8})), 1.0);
+    assert!(near(rested.gamma, 1.8), "{}", rested.gamma);
+}
+
 /// Drawing another document in the same canvas run does not reset what the drag learned: the hold applies in a tiled
 /// or floating layout too.
 #[test]

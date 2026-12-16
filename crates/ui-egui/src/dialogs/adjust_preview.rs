@@ -515,6 +515,8 @@ pub struct LiveAdjust {
     slow: bool,
     /// Whether the primary button was down when [`live_shown`] last looked.
     held: bool,
+    /// The viewport that saw the press `held` stands for.
+    holder: Option<egui::ViewportId>,
     /// Counts the primary presses [`live_shown`] saw, so a gesture is told from the next.
     gesture: u64,
     /// One-time work (ms) the canvas did for this frame's picture before drawing it ([`live_setup`]), which is no part
@@ -534,6 +536,7 @@ impl LiveAdjust {
             timed: None,
             slow: false,
             held: false,
+            holder: None,
             gesture: 0,
             setup_ms: 0.0,
         }
@@ -620,13 +623,21 @@ pub fn live_shown(app: &mut PhotocraftApp, doc: &Document, revision: u64) -> Opt
         return Some((layer, params));
     }
     let ctx = app.ctx().clone();
-    let (now, primary) = ctx.input(|i| (i.time, i.pointer.primary_down()));
+    let viewport = ctx.viewport_id();
+    let (now, down) = ctx.input(|i| (i.time, i.pointer.primary_down()));
     let session = PreviewSession::new(doc.id.0, revision, layer.0);
     let hash = settings_hash(&[params.to_string().as_bytes()]);
     let p = live_state(app, doc.id, revision);
-    // The primary button only: another button going down or up is not another gesture.
-    if primary && !p.held {
+    // The primary button only: another button going down or up is not another gesture. Only the viewport that saw the
+    // press ends the hold: a pass in another viewport (a Navigator or Histogram in its own window, which reports the
+    // button as up) neither ends nor restarts it, and just reads what the drag shows.
+    let primary = down || (p.held && p.holder.is_some_and(|h| h != viewport));
+    if down && !p.held {
         p.gesture += 1;
+        p.holder = Some(viewport);
+    }
+    if !primary {
+        p.holder = None;
     }
     p.held = primary;
     let press = primary.then_some(p.gesture);
@@ -652,7 +663,7 @@ pub fn live_shown(app: &mut PhotocraftApp, doc: &Document, revision: u64) -> Opt
 /// the next one.
 fn live_ended(app: &mut PhotocraftApp) {
     if let Some(p) = app.live_adjust_preview.as_mut() {
-        (p.shown, p.wanted, p.timed, p.slow, p.held, p.setup_ms) = (None, None, None, false, false, 0.0);
+        (p.shown, p.wanted, p.timed, p.slow, p.held, p.holder, p.setup_ms) = (None, None, None, false, false, None, 0.0);
     }
 }
 
