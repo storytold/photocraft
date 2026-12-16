@@ -222,6 +222,9 @@ pub(crate) struct PhotoLayers {
     /// The files embedded in an opened PSD: PSD import keeps
     /// their uuids as `Linked` paths ([`photocraft_io::linked::embedded_uuids`]).
     psd_embedded: HashSet<String>,
+    /// The library graphics an opened PSD links to: PSD import keeps their uuids as `Linked` paths too
+    /// ([`photocraft_io::linked::library_uuids`]). They are neither linked locally nor missing (#18654).
+    psd_library: HashSet<String>,
     /// The type layers that use a font that is not installed; none while the installed-font scan runs.
     missing_fonts: HashSet<LayerId>,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
@@ -246,6 +249,7 @@ impl PhotoLayers {
         // would otherwise hide the PSD-embedded and missing rows (and clear their selection) until a rebuild.
         let missing = app.session.missing_links();
         let psd_embedded = photocraft_io::linked::embedded_uuids(&st.doc.metadata);
+        let psd_library = photocraft_io::linked::library_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
@@ -271,6 +275,7 @@ impl PhotoLayers {
             empty,
             missing,
             psd_embedded,
+            psd_library,
             missing_fonts,
             foreign_drag,
             picked,
@@ -482,6 +487,8 @@ impl LayerTree for PhotoLayers {
                 LayerContent::Smart(sm) => filter.smart.iter().any(|k| match (k, &sm.source) {
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Linked { path }) => self.psd_embedded.contains(path),
                     (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_embedded.contains(path) => false,
+                    // Linked to a library graphic: not linked locally, not missing, not embedded (#18654).
+                    (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_library.contains(path) => false,
                     (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path),
                     (SmartKind::Missing, photocraft_doc::SmartSource::Linked { path }) => self.missing.contains(path),
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Embedded { .. }) => true,
