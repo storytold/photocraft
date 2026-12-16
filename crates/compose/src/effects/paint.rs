@@ -177,18 +177,23 @@ const PRECISE_FULL_COVERAGE: f32 = 0.12;
 /// light their last tap (Size 4 about 33 levels at 4 px out) and lift every soft pixel. Larger
 /// Sizes are measured too (#15001) and deviate from this knee: Size 20's soft pixels paint up to
 /// about 15 levels high (239 for 224), Size 30's about 6. Other Ranges and Spreads are unmeasured.
-/// From Size 2 up to 3 the knee and the floor differ ([`softer_flat_knee`]).
+/// From Size 1 up to 3 the knee and the floor differ ([`softer_flat_knee`]).
 const SOFTER_FULL_COVERAGE: f32 = 0.12;
 
 /// [`softer_flat_edge`]'s reach edge: the coverage past the floor at which it paints in full, and
-/// the floor. [`SOFTER_FULL_COVERAGE`] past [`softer_edge_floor`], except from Size 2 up to 3. At
-/// Size 2 the knee is capped by what one opaque pixel gives the pixel next to it past the floor,
-/// which the reference application paints at 255 (#11651); at Size 3 (no floor) the plain knee
-/// gives that pixel the reference's 157. In between the cap opens to the plain knee and the floor
+/// the floor. [`SOFTER_FULL_COVERAGE`] past [`softer_edge_floor`], except from Size 1 up to 3. From
+/// Size 1 up to 2 the knee is capped by what one opaque pixel gives the pixel next to it past the
+/// floor (`softer_full_coverage` at the Size), so that pixel paints 255 as it did before the floor.
+/// At Size 2 the reference application paints that pixel at 255 (#11651); at Size 3 (no floor) the
+/// plain knee gives it the reference's 157. In between the cap opens to the plain knee and the floor
 /// fades out: the full last tap would take all of a single pixel's coverage by Size 2.5. The
 /// opening is quadratic, so that pixel dims steadily from 255 to 157.
 fn softer_flat_knee(size: f32) -> (f32, f32) {
     let floor = softer_edge_floor(size);
+    if (1.0..2.0).contains(&size) {
+        // The pixel next to a single opaque pixel keeps painting in full, as the base did.
+        return (SOFTER_FULL_COVERAGE.min(softer_full_coverage(size) - floor), floor);
+    }
     if !(2.0..3.0).contains(&size) {
         return (SOFTER_FULL_COVERAGE, floor);
     }

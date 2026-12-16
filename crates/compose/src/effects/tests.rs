@@ -1064,6 +1064,12 @@ fn softer_flat_contour_keeps_a_single_pixel_faint() {
         assert!(v > 0.999, "size 2: ({x}, {y}), next to the dot, paints {v}");
     }
     assert_eq!(m.v[30 * n + 33], 0.0, "size 2: beyond the reach");
+    // Below Size 2 the pixel next to the dot keeps painting in full too (the base tree did).
+    for size in [1.1f32, 1.25, 1.5, 1.75, 1.9, 1.99] {
+        let m = glow_map(&shape, &contour_glow(GlowTechnique::Softer, size, &FLAT), false, (0, 0));
+        let v = m.v[30 * n + 31];
+        assert!(v * 255.0 >= 254.0, "size {size}: next to the dot paints {}", v * 255.0);
+    }
     let mut inner = m.v[30 * n + 31];
     for size in [2.2f32, 2.5, 2.75, 2.9, 3.0] {
         let m = glow_map(&shape, &contour_glow(GlowTechnique::Softer, size, &FLAT), false, (0, 0));
