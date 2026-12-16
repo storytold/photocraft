@@ -251,6 +251,10 @@ fn file_info_iptc_refuses_ambiguous_document_edits_without_a_history_step() {
     let edit = json!({"headline": "New"});
     assert_eq!(read_file_info(Some(packet))["headline"], "");
     assert_eq!(s.execute("file.fileInfo", json!({"headline": ""})).unwrap()["headline"], "");
+    assert_eq!(s.execute("file.fileInfo", json!({"sceneCodes":[]})).unwrap()["sceneCodes"], json!([]));
+    assert_eq!(s.execute("file.fileInfo", json!({"sceneCodes":""})).unwrap()["sceneCodes"], json!([]));
+    s.execute("file.fileInfo", json!({"subjectCodes":"","contactEmails":"","contactWebsites":[],"keywords":"","author":[]})).unwrap();
+    assert!(matches!(s.execute("file.fileInfo", json!({"sceneCodes":"010000"})), Err(crate::EngineError::BadParams { .. })));
     assert!(matches!(s.execute("file.fileInfo", edit.clone()), Err(crate::EngineError::BadParams { .. })));
     let after = s.active().unwrap();
     assert_eq!(after.history.entries().len(), before);

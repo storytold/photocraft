@@ -808,10 +808,17 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if !edits.is_empty() {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        if xmp.as_deref().and_then(iptc::parse).as_ref().is_some_and(iptc::ambiguous_subject)
-            && edits_file_info(&read_file_info(xmp.as_deref()), &Value::Object(edits.clone()))
-        {
-            return Err(bad("The document subject in the XMP packet is ambiguous. File Info was left unchanged.".into()));
+        if xmp.as_deref().and_then(iptc::parse).as_ref().is_some_and(iptc::ambiguous_subject) {
+            let cur = read_file_info(xmp.as_deref());
+            // An unchanged dialog can submit a blank list as text rather than an array.
+            // This is only an ambiguity check; keep normal list writing and creator spelling.
+            edits.retain(|key, value| {
+                let list = matches!(key.as_str(), "author" | "keywords") || iptc::fields().any(|field| field.0 == key && field.3.is_list());
+                !(list && iptc::input_list(value).is_empty() && iptc::input_list(&cur[key]).is_empty())
+            });
+            if edits_file_info(&cur, &Value::Object(edits.clone())) {
+                return Err(bad("The document subject in the XMP packet is ambiguous. File Info was left unchanged.".into()));
+            }
         }
         if iptc::fields().any(|field| edits.contains_key(field.0)) && nonblank_packet(xmp.as_deref()).is_some_and(|packet| iptc::parse(packet).is_none()) {
             for &(key, _, _, kind) in iptc::fields() {
