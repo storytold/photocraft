@@ -393,6 +393,24 @@ pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
     t.cache.is_some() && t.cache_from_file != Some(false) && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
 }
 
+/// Clip a shape cache without materializing the rectangle between sparse tiles.
+pub(crate) fn crop_shape_cache(cache: &Surface, keep: Rect) -> Surface {
+    let mut out = Surface::with_default(cache.format(), &cache.default_pixel());
+    for (coord, tile) in cache.tiles() {
+        let tile_rect = coord.rect();
+        let retained = tile_rect.intersect(&keep);
+        if retained.is_empty() {
+            continue;
+        }
+        if retained == tile_rect {
+            out.put_tiles([(*coord, tile.clone())]);
+            continue;
+        }
+        out.write_interleaved(retained, &cache.to_interleaved(retained));
+    }
+    out
+}
+
 pub fn refresh(doc: &mut Document, what: Refresh) {
     fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh) {
         for l in layers {
@@ -401,7 +419,7 @@ pub fn refresh(doc: &mut Document, what: Refresh) {
                 LayerContent::Shape(sh) => match what {
                     Refresh::CropShapes => {
                         if let Some(cache) = &mut sh.cache {
-                            *cache = photocraft_algo::resample::crop_surface(cache, snapshot.bounds());
+                            *cache = crop_shape_cache(cache, snapshot.bounds());
                         } else {
                             crate::vector_cmds::refresh_shape(snapshot, sh);
                         }
