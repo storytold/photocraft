@@ -96,6 +96,46 @@ fn linked_layers_follow() {
     assert_eq!(listed_bounds(&mut s, b), json!([70, 60, 10, 10]), "moved by the same (10, 20)");
 }
 
+/// Done when: a shape layer partly off the canvas is placed by everything it draws, as Align
+/// measures it, so its top-left corner (not the corner of the part on the canvas) lands on the point.
+#[test]
+fn a_shape_partly_off_the_canvas_is_placed_by_its_whole_extent() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 100, "height": 80})).unwrap();
+    let id = s.execute("shape.create", json!({"kind": "rect", "rect": [-20, 10, 40, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(listed_bounds(&mut s, id), json!([0, 10, 20, 20]), "the listing is clipped to the canvas");
+    s.execute("layer.setPosition", json!({"layer": id, "x": 30, "y": 10})).unwrap();
+    // The drawn extent started at x = -20 and now starts at 30: the visible part is 30..70.
+    assert_eq!(listed_bounds(&mut s, id), json!([30, 10, 40, 20]));
+}
+
+/// Done when: a position lock refuses a placement that would move nothing, as it refuses one that
+/// moves the layer.
+#[test]
+fn a_position_lock_refuses_a_placement_where_the_layer_already_is() {
+    let (mut s, id) = doc_with_block();
+    s.execute("layer.select", json!({"layer": id})).unwrap();
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
+    let steps = past_len(&s);
+    let r = s.execute("layer.setPosition", json!({"layer": id, "x": 5, "y": 5}));
+    assert!(r.as_ref().is_err_and(|e| e.to_string().contains("lock")), "{r:?}");
+    assert_eq!(past_len(&s), steps);
+}
+
+/// Done when: a value of the wrong type is named as such, not reported as missing.
+#[test]
+fn a_value_of_the_wrong_type_is_not_reported_as_missing() {
+    let (mut s, id) = doc_with_block();
+    for (params, want) in [
+        (json!({"layer": id, "x": "40", "y": 1}), "`x` must be a number"),
+        (json!({"layer": id, "x": 1, "y": true}), "`y` must be a number"),
+        (json!({"layer": id, "x": 1, "y": 1, "anchor": 5}), "`anchor` must be a string"),
+    ] {
+        let r = s.execute("layer.setPosition", params.clone());
+        assert!(r.as_ref().is_err_and(|e| e.to_string().contains(want)), "{params}: {r:?}");
+    }
+}
+
 /// Done when: what a move refuses, placing refuses too (a position lock, a hidden layer), and bad
 /// input is an error; none of them moves the layer or adds a step.
 #[test]

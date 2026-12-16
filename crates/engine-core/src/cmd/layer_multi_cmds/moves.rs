@@ -283,24 +283,49 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `layer.setPosition`: moves the layer (the named one, else the active one) so that the `anchor`
-/// point of its bounds lands on the document point (`x`, `y`) (#11265). The bounds are the ones
-/// `layer.list` reports ([`crate::layer_multi_cmds::layer_bounds`]): the layer's pixels as stored,
-/// a group's the union of its children's, with layer effects, masks and a clipping base not
-/// applied. The delta is worked out here, from the document as it is now, and the move itself is
-/// [`translate`]'s, so linked layers, locks and canvas growth behave as for any move, in one
-/// History step. Returns the layer's `bounds` (`[x, y, w, h]`, or null) after the move.
+/// point of its bounds lands on the document point (`x`, `y`) (#11265). The bounds are the layer's
+/// pixels as stored, measured as Align does ([`crate::damage::align_bounds`]: a shape partly off
+/// the canvas by its whole extent, not by its render clipped to the canvas), a group's the union
+/// of its children's, with layer effects, masks and a clipping base not applied. The delta is
+/// worked out here, from the document as it is now, and the move itself is [`translate`]'s, so
+/// linked layers, locks and canvas growth behave as for any move, in one History step. A position
+/// lock refuses the call even when the layer is already there. On a document with artboards,
+/// canvas growth can shift the document's origin, so the anchor ends on (`x`, `y`) as it was
+/// before that shift. Returns the layer's `bounds` (`[x, y, w, h]`, or null) as `layer.list`
+/// reports them after the move, that is the final ones.
 pub fn set_position(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.setPosition";
-    let x = int_i32(CMD, p, "x")?.ok_or_else(|| bad(CMD, "missing `x`"))?;
-    let y = int_i32(CMD, p, "y")?.ok_or_else(|| bad(CMD, "missing `y`"))?;
-    let (fx, fy) = crate::image_cmds::anchor_factors(CMD, p.get("anchor").and_then(Value::as_str).unwrap_or("topLeft"))?;
+    let coord = |key: &str| {
+        if p.get(key).is_none() {
+            return Err(bad(CMD, format!("missing `{key}`")));
+        }
+        int_i32(CMD, p, key)?.ok_or_else(|| bad(CMD, format!("`{key}` must be a number")))
+    };
+    let x = coord("x")?;
+    let y = coord("y")?;
+    let anchor = match p.get("anchor") {
+        None | Some(Value::Null) => "topLeft",
+        Some(v) => v.as_str().ok_or_else(|| bad(CMD, "`anchor` must be a string"))?,
+    };
+    let (fx, fy) = crate::image_cmds::anchor_factors(CMD, anchor)?;
     let id = crate::commands::layer_param(s, p)?;
-    let bounds_of = |s: &Session| -> Result<photocraft_geom::Rect> {
+    // The layer is placed by what it draws, as Align measures it: a shape partly off the canvas by
+    // its whole extent, not by its render clipped to the canvas.
+    let bounds = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        crate::layer_multi_cmds::layer_bounds(l).ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no pixels to position", l.name)))
+        crate::damage::align_bounds(l, doc.bounds(), doc.pixel_format().sample)
+            .ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no pixels to position", l.name)))?
     };
-    let bounds = bounds_of(s)?;
+    // A placement that moves nothing is still refused for a locked layer, as a move is.
+    {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let locks = move_locks(doc, id);
+        if locks.position || locks.all {
+            let name = doc.layer(id).map_or_else(String::new, |l| l.name.clone());
+            return Err(EngineError::Other(format!("layer \"{name}\" is position-locked")));
+        }
+    }
     // The anchor's point on one axis: the near edge, the middle (rounded down) or the far edge.
     let at = |lo: i32, len: u32, f: f64| i64::from(lo) + (f64::from(len) * f).floor() as i64;
     let delta = |to: i32, from: i64, key: &str| {
@@ -310,7 +335,8 @@ pub fn set_position(s: &mut Session, p: &Value) -> Result<Value> {
     let dy = delta(y, at(bounds.y0, bounds.height(), fy), "y")?;
     translate(s, &json!({"layer": id.0, "dx": dx, "dy": dy}))?;
     // The move is done: a layer that has no bounds now still reports success.
-    let moved = bounds_of(s).ok().map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
+    let moved =
+        s.active().and_then(|d| d.doc.layer(id)).and_then(crate::layer_multi_cmds::layer_bounds).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
     Ok(json!({"bounds": moved}))
 }
 
