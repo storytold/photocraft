@@ -119,7 +119,7 @@ fn batch_descriptor(component: &str) -> Descriptor {
 }
 
 /// Preserve the recorded template in the generic registry round-trip witness.
-fn batch_case() -> Value {
+pub(super) fn batch_case() -> Value {
     json!({"input":"/input","output":"/output","action":"Child","set":"S","flatOutput":true,"includeSubfolders":false,"overrideSaveAs":false,"stopOnError":true,"includeNonImages":true,
         "namingComponents":[{"component":"serial3"}],"startingSerial":7,"compatibility":{"macintosh":true,"windows":false,"unix":true},
         "__atnBatch":b64(&batch_descriptor("threeDigit").to_bytes())})
