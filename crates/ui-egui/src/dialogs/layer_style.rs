@@ -63,6 +63,8 @@ mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod gradient_overlay_last_values_tests;
 #[cfg(test)]
+mod opacity_alert_tests;
+#[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod panel_live_tests;
