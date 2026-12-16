@@ -408,6 +408,16 @@ impl Adjustment {
         }
     }
 
+    /// The name a new adjustment layer of this kind takes ("Color and vibrance 1") and the
+    /// history state that makes it ("New Color and vibrance Layer"): the reference application
+    /// calls the Vibrance layer Color and vibrance; every other kind uses [`Self::label`] (#17622).
+    pub fn layer_label(&self) -> &str {
+        match self {
+            Adjustment::Vibrance { .. } => "Color and vibrance",
+            other => other.label(),
+        }
+    }
+
     pub fn default_hue_saturation() -> Self {
         Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None }
     }

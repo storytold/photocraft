@@ -386,4 +386,8 @@ mod tests;
 mod image_size_scale_styles_tests;
 
 #[cfg(test)]
+#[path = "number_field_letters_layers_image_size_tests.rs"]
+mod number_field_letters_layers_image_size_tests;
+
+#[cfg(test)]
 mod canvas_sticky_tests;

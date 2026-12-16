@@ -552,6 +552,9 @@ impl GradientMapping {
             GradientStyle::Reflected => ((along - corner) / (self.chord / 2.0)).abs(),
             GradientStyle::Radial => (dx * dx + dy * dy).sqrt() / (self.len / 2.0),
             GradientStyle::Diamond => (along.abs() + across.abs()) / if self.overlay { (self.len / 2.0 - 1.0).max(0.5) } else { self.len / 2.0 },
+            // A fill's point on the start ray takes the start colour, as the painted gradient's does (#13061); the
+            // angle's rounding would otherwise put some of them at the far end of the sweep. Overlays weren't measured.
+            GradientStyle::Angle if !self.overlay && along >= 0.0 && across.abs() <= 1e-5 * (dx.abs() + dy.abs()) => 0.0,
             // Clockwise sweep starting at the gradient angle.
             GradientStyle::Angle => ((self.angle.to_radians() - (-dy).atan2(dx)) / std::f32::consts::TAU).rem_euclid(1.0),
         };

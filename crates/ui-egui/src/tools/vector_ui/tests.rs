@@ -600,6 +600,20 @@ fn align_edges_snaps_a_fractional_weight_to_the_nearest_pixel() {
     }
 }
 
+/// A Weight under 1 px, which the field takes, is the drawn line's weight: Align Edges doesn't raise it to 1 px.
+#[test]
+fn a_line_weight_under_one_pixel_is_kept() {
+    for weight in [0.0f32, 0.5] {
+        for end in [[70.0, 23.0], [10.0, 80.0], [70.0, 60.0]] {
+            let mut app = app();
+            app.ui.tool_options.line_weight = weight;
+            shape_drag(&mut app, Tool::Line, [10.0, 23.0], end);
+            let info = app.run("shape.info", json!({})).unwrap();
+            assert_eq!(info["live"]["weight"].as_f64(), Some(f64::from(weight)), "{weight} to {end:?}: {info}");
+        }
+    }
+}
+
 /// CodeRabbit on #9506: a ⇧-drag line (a 45° geometry) stays at 45° when its ends snap to whole
 /// pixels, even a short one (rounding each end on its own turned 10.1,10.49 → 11.3,11.69 into a 1 × 2 step).
 #[test]
@@ -651,13 +665,22 @@ fn shape_preview_is_the_committed_path() {
         let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("{tool:?}: no shape layer") };
         assert_eq!(sh.path, shown, "{tool:?}");
     }
+    // A drag narrower than a pixel: the drag lands its box on whole pixels (one pixel wide here), so whatever the
+    // preview shows is again what the release commits, and no preview means no new layer.
     app.ui.tool = Tool::Rectangle;
+    let layers = app.session.active().unwrap().doc.layers.len();
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 10.0, pressure: 1.0 }, none);
     tool_event(&mut app, ToolEvent::Move { x: 10.2, y: 40.0, pressure: 1.0 }, none);
-    if let Some((kind, geometry)) = running(&app) {
-        assert!(shape_preview(&app, kind, &geometry).is_none(), "too thin to draw");
-    }
+    let shown = running(&app).and_then(|(kind, geometry)| shape_preview(&app, kind, &geometry)).map(|s| s.path);
     tool_event(&mut app, ToolEvent::Up { x: 10.2, y: 40.0 }, none);
+    let st = app.session.active().unwrap();
+    match shown {
+        Some(path) => {
+            let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("the thin drag made no shape layer") };
+            assert_eq!(sh.path, path, "the thin drag's preview is its committed path");
+        }
+        None => assert_eq!(st.doc.layers.len(), layers, "too thin to draw: no preview and no layer"),
+    }
 }
 
 #[test]
