@@ -61,7 +61,9 @@ fn an_out_of_range_ratio_alerts_once_and_keeps_a_value_in_range() {
     // Each typed value keeps the end it is past.
     for (typed, closest) in [("0.125", RATIO_MIN), ("300001", RATIO_MAX)] {
         let mut h = harness();
-        type_ratio_width(&mut h, typed);
+        // Typed with the system's decimal mark, as a user types it (a comma locale reads "0.125" as no number).
+        let mark = craft::i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
+        type_ratio_width(&mut h, &typed.replace('.', &mark.to_string()));
         h.run_steps(5);
         let kept = ratio_width(&h);
         assert_eq!(kept, closest, "{typed}: the closest end is kept");

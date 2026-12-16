@@ -122,5 +122,10 @@ fn open_preferences_redraws_grid_and_slices_until_cancel_or_ok() {
     crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
     h.run_steps(3);
     assert!(marks(&h, DRAFT_GRID) > 0 && marks(&h, DRAFT_SLICE) > 0 && !badge(&h, &slice_number));
-    assert!(marks(&h, DRAFT_GUIDE) > 0, "OK applies the guide colour");
+    // The guide colour applies on OK to guides made afterwards only; the existing guide keeps its own (#18988,
+    // measured, later than this test).
+    assert!(marks(&h, GUIDE) > 0 && marks(&h, DRAFT_GUIDE) == 0, "OK leaves the existing guide its colour");
+    h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 250})).unwrap();
+    h.run_steps(3);
+    assert!(marks(&h, DRAFT_GUIDE) > 0, "a guide made after OK takes the new colour");
 }
