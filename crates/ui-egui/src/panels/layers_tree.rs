@@ -1173,7 +1173,7 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
 }
 
 /// The Adjustments panel's kind of `adj`, whose glyph its Layers panel row shows; none for an adjustment kept as
-/// imported, which keeps the generic glyph.
+/// imported, and for Clarity and Dehaze, which the panel's kinds don't have yet: both keep the generic glyph.
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
         Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
@@ -1192,7 +1192,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::Unsupported { .. } => return None,
+        Adjustment::ClarityDehaze { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 

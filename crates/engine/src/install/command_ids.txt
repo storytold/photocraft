@@ -83,6 +83,7 @@ layer.newAdjustmentLayer.selectiveColor
 image.adjustments.selectiveColor
 layer.newAdjustmentLayer.colorLookup
 image.adjustments.colorLookup
+layer.newAdjustmentLayer.clarityDehaze
 layer.layerStyle.dropShadow
 layer.layerStyle.innerShadow
 layer.layerStyle.outerGlow

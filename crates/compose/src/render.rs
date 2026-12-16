@@ -3,8 +3,8 @@ use super::content::RENDER_TILE;
 use super::ctx::{Ctx, RenderVectorMasks, prepare_effects_with, prepare_tones};
 use super::prefix::Prepared;
 use super::{
-    Buffer, BufferAlloc, Document, FallibleBufferAlloc, InfallibleBufferAlloc, Layer, PrefixCache, Rect, Surface, adjust, advanced, cmyk, multichannel, native,
-    native_lab, pattern, psblend,
+    Buffer, BufferAlloc, Document, FallibleBufferAlloc, InfallibleBufferAlloc, Layer, LayerContent, PrefixCache, Rect, Surface, adjust, advanced, cmyk,
+    multichannel, native, native_lab, pattern, psblend,
 };
 
 /// Every layer the compositor draws, groups before their children: hidden layers and everything
@@ -60,9 +60,67 @@ pub fn render_cached(doc: &Document, rect: Rect, cache: &PrefixCache) -> Buffer 
     }
 }
 
+/// Largest margin [`spatial_margin`] gives a tile: a tile of 256² px then renders at most
+/// 1280² px. Deeper stacks of spatial adjustments can seam where their reaches add up past it.
+pub const MAX_SPATIAL_MARGIN: i32 = 512;
+
+/// The margin every tile of `doc` is rendered with so that its spatial adjustment layers
+/// ([`adjust::spatial_reach`], e.g. Clarity and Dehaze) see the pixels around the tile: the sum
+/// of the reaches of the visible ones (stacked, each reads what the one below made), capped at
+/// [`MAX_SPATIAL_MARGIN`]. 0 for a document without any.
+pub fn spatial_margin(doc: &Document) -> i32 {
+    visible_layers(&doc.layers)
+        .iter()
+        .filter_map(|l| match &l.content {
+            LayerContent::Adjustment(a) => Some(adjust::spatial_reach(a)),
+            _ => None,
+        })
+        .fold(0i32, i32::saturating_add)
+        .min(MAX_SPATIAL_MARGIN)
+}
+
+/// The area a tile `t` is rendered over with `margin`: `t` grown by it, cut where the canvas ends
+/// (a spatial adjustment repeats the canvas edge, as over the whole document).
+fn margin_area(doc: &Document, t: Rect, margin: i32) -> Rect {
+    if margin <= 0 || t.is_empty() {
+        return t;
+    }
+    t.inflate(margin).intersect(&doc.bounds().union(&t))
+}
+
+/// The pixels of `b` inside `t` (which `b` covers).
+fn crop<A: BufferAlloc>(b: &Buffer, t: Rect, alloc: &A) -> Result<Buffer, A::Error> {
+    let mut out = alloc.filled(t, [0.0; 4])?;
+    let (bw, tw) = (b.rect.width() as usize, t.width() as usize);
+    if tw == 0 {
+        return Ok(out);
+    }
+    let x = (t.x0 - b.rect.x0) as usize;
+    for (row, dst) in out.px.chunks_exact_mut(tw).enumerate() {
+        let start = ((t.y0 - b.rect.y0) as usize + row) * bw + x;
+        dst.copy_from_slice(&b.px[start..start + tw]);
+    }
+    Ok(out)
+}
+
 /// Tile `t` of `doc`: its backdrop and the root stack, through `prefix` (the cache and the root
-/// layer index this render captures at) when given.
-fn render_tile<A: BufferAlloc>(doc: &Document, t: Rect, cx: &Ctx, prefix: Option<(&PrefixCache, Prepared)>, alloc: &A) -> Result<Buffer, A::Error> {
+/// layer index this render captures at) when given. With a spatial `margin` the tile is rendered
+/// over [`margin_area`] and cut back to `t`; the prefix cache holds tiles without one, so it is
+/// not used then.
+fn render_tile<A: BufferAlloc>(
+    doc: &Document,
+    t: Rect,
+    margin: i32,
+    cx: &Ctx,
+    prefix: Option<(&PrefixCache, Prepared)>,
+    alloc: &A,
+) -> Result<Buffer, A::Error> {
+    let area = margin_area(doc, t, margin);
+    if area != t {
+        let mut b = multichannel::backdrop_with(doc, area, alloc)?;
+        composite_stack_at_with(&doc.layers, &mut b, cx, advanced::Scope::ROOT, alloc)?;
+        return crop(&b, t, alloc);
+    }
     let Some((cache, p)) = prefix else {
         let mut b = multichannel::backdrop_with(doc, t, alloc)?;
         composite_stack_at_with(&doc.layers, &mut b, cx, advanced::Scope::ROOT, alloc)?;
@@ -146,16 +204,23 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
     {
         return Ok(buf);
     }
-    cx.set_fx_clip(rect);
-    let prefix = cache.and_then(|c| c.prepare(doc).map(|p| (c, p)));
-    let run = |t: Rect| photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, cx, prefix, alloc)));
+    // Spatial adjustment layers need every tile rendered with a margin (see `render_tile`); the
+    // effect maps then cover the margins too.
+    let margin = spatial_margin(doc);
+    let area = margin_area(doc, rect, margin);
+    cx.set_fx_clip(area);
+    // The prefix cache holds tiles without a margin, so it sits out such a render (and every
+    // layer's effect maps are prepared below, not only those above a cached composite).
+    let prefix = if margin > 0 { None } else { cache.and_then(|c| c.prepare(doc).map(|p| (c, p))) };
+    let run =
+        |t: Rect| photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, margin, cx, prefix, alloc)));
     if i64::from(rect.width()) <= i64::from(tile) && i64::from(rect.height()) <= i64::from(tile) {
         return run(rect);
     }
     // Effect maps are built once, here, before any tile needs them (#276): only those of the
     // layers above the cached composite when it covers every tile.
     let skip = prefix.filter(|&(c, p)| c.covers(tile_rects(rect, tile), p)).map_or(0, |(_, p)| p.at);
-    prepare_effects_with(&doc.layers[skip..], rect, cx, alloc, |f| {
+    prepare_effects_with(&doc.layers[skip..], area, cx, alloc, |f| {
         photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, f))
     })?;
     // Tiles are written straight into the output, one row of tiles (a band) at a time, so the

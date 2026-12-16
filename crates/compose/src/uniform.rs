@@ -103,7 +103,8 @@ impl<'a> UniformAreas<'a> {
     }
 }
 
-/// Whether adjustment `a` maps each pixel on its own (dithered ones vary with the position).
+/// Whether adjustment `a` maps each pixel on its own (dithered ones vary with the position, and
+/// spatial ones such as Clarity and Dehaze read the pixels around it).
 fn per_pixel(a: &Adjustment) -> bool {
-    !matches!(a, Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. })
+    !matches!(a, Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. }) && crate::adjust::spatial_reach(a) == 0
 }
