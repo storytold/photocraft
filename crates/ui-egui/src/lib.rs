@@ -708,8 +708,10 @@ pub struct PhotocraftApp {
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
     /// (`vector_ui::pen_resume_on_undo`).
     pub(crate) finished_pens: Vec<vector_ui::FinishedPen>,
-    /// Type tool layout cache: ((doc, revision, layer), layout).
-    pub(crate) type_layout: Option<((u64, u64, u64), std::sync::Arc<photocraft_text::TextLayout>)>,
+    /// Type tool layout cache: the layouts of one document revision, ((doc, revision), layer id -> layout). The hit test
+    /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
+    /// again every frame (#5400).
+    pub(crate) type_layout: Option<((u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>)>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,
