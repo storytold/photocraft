@@ -43,13 +43,16 @@ fn stroke_gradient_style(s: &str) -> Option<GradientStyle> {
     }
 }
 
-/// `Err` when a stroke's `style` is not a gradient style name, or its `fillType` is not one of
-/// [`STROKE_FILL_TYPES`].
+/// `Err` when a stroke's `style` is not a gradient style name, its `fillType` is not one of
+/// [`STROKE_FILL_TYPES`], or its `pattern` is not the id or name of one (a string).
 fn check_stroke_style(p: &Value, cmd: &str) -> Result<()> {
     if let Some(fill) = p.get("fillType")
         && !fill.as_str().is_some_and(|fill| STROKE_FILL_TYPES.contains(&fill))
     {
         return Err(bad(cmd, format!("unknown stroke fillType {fill} (color, gradient or pattern)")));
+    }
+    if let Some(pattern) = p.get("pattern").filter(|v| !v.is_null() && !v.is_string()) {
+        return Err(bad(cmd, format!("stroke pattern {pattern} is not a pattern id or name (see pattern.list)")));
     }
     match p.get("style").and_then(Value::as_str) {
         Some(name) if stroke_gradient_style(name).is_none() => {
@@ -1168,7 +1171,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
             Some(fx_json) => {
                 let mut fx: Effect = serde_json::from_value(fx_json.clone()).map_err(|err| bad(CMD, format!("bad effect snapshot: {err}")))?;
                 unresolved_kept = matches!(&fx, Effect::Stroke(st) if matches!(&st.paint, FxPaint::Pattern { name, id, .. } if name.is_empty() && id.is_empty()))
-                    && !params.get("pattern").is_some_and(Value::is_string);
+                    && !crate::pattern_cmds::names_stroke_pattern(&params);
                 if kind_of(&fx) != kind {
                     return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", kind_of(&fx))));
                 }
@@ -1396,7 +1399,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "stroke",
             "Stroke…",
-            r##"{"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (edits that paint in place; without it from/stops build a new gradient and color a solid colour),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
+            r##"{"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
         style_cmd!(
             "colorOverlay",

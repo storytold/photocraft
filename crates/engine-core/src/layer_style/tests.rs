@@ -748,6 +748,31 @@ fn stroke_fill_type_gradient_takes_align_dither_and_method() {
     assert!(after.reverse);
     assert_eq!((&after.stops, after.style, &edited.fill), (&g.stops, g.style, &st.fill));
 }
+/// A stroke's `pattern` is read only with the Pattern Fill Type, and only as a string: without the Fill Type it does
+/// not resolve the stroke's pattern again, and a number is refused instead of taking the default pattern (#24408
+/// review).
+#[test]
+fn stroke_pattern_param_needs_the_fill_type_and_a_string() {
+    let mut s = session();
+    let missing = Effect::Stroke(StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Pattern { name: "Gone".into(), id: "gone".into(), scale: 1.0 },
+        overprint: false,
+        fill: Default::default(),
+    });
+    let replace = |s: &mut Session, params: Value| {
+        s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&missing), "params": params}]}))
+    };
+    replace(&mut s, json!({"pattern": "Other"})).unwrap();
+    assert!(matches!(&effects(&s)[0], Effect::Stroke(StrokeFx { paint: FxPaint::Pattern { id, .. }, .. }) if id == "gone"));
+    let before = effects(&s);
+    assert!(replace(&mut s, json!({"fillType": "pattern", "pattern": 3})).is_err());
+    assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": 3})).is_err());
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+}
+
 /// The stored order is Photoshop's canonical list order: each kind's rank is its place in
 /// `CANONICAL_KINDS` (the dialog's list), so the two tables cannot drift apart.
 #[test]

@@ -257,7 +257,9 @@ fn parse_stroke(d: &Descriptor) -> StrokeFx {
             };
             // Link with Layer (`Lnkd`, on unless false) and the phase, as the Layer Style page edits them (#16766).
             fill.link = !matches!(d.get("Lnkd"), Some(Value::Boolean(false)));
-            fill.phase = get_desc(d, "phase").map_or((0.0, 0.0), |p| (f(p, "Hrzn", 0.0), f(p, "Vrtc", 0.0)));
+            // A non-finite phase would render as NaN and make the document unsavable: that axis reads as 0.
+            let axis = |p: &Descriptor, k: &str| Some(f(p, k, 0.0)).filter(|v| v.is_finite()).unwrap_or(0.0);
+            fill.phase = get_desc(d, "phase").map_or((0.0, 0.0), |p| (axis(p, "Hrzn"), axis(p, "Vrtc")));
             FxPaint::Pattern { name: text("Nm  "), id: text("Idnt"), scale: pct(d, "Scl ", 1.0) }
         }
         _ => FxPaint::Color(color(d, "Clr ")),

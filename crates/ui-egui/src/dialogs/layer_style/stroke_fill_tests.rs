@@ -556,3 +556,49 @@ fn a_saved_custom_gradient_default_shows_the_first_stop_the_command_paints() {
     let first = stops.first().and_then(|s| s.get(1)).and_then(serde_json::Value::as_str).map(str::to_ascii_lowercase);
     assert_eq!(first.as_deref(), Some(painted.as_str()), "the page starts where the command's stroke does: {stops:?}");
 }
+
+/// Make Default in the open dialog, then a stroke of another Fill Type on the page, which rebuilds the dialog's specs: a
+/// new effect of a kind that starts from the last OK still starts from the default just made (#24408 review).
+#[test]
+fn a_make_default_in_the_open_dialog_survives_a_fill_type_change() {
+    let kind = EffectKind::InnerGlow;
+    let mut app = app_with_rect();
+    craft::ui::runtime::memory::set_saved_value(app.ctx(), &super::last_committed_key(kind), Some(json!({"size": 40.0})));
+    let id = open(&mut app, Some(kind.key())).unwrap();
+    let glow = first_of(&app, id, kind);
+    edit(&mut app, id, |d| d.set_param(glow, "size", StyleValue::Number(7.0)));
+    let mut h = harness(app);
+    h.get_by_role_and_label(Role::Button, "Make Default").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+
+    let gradient = super::style_params(EffectKind::Stroke, &json!({"fillType": "gradient"}), None);
+    edit(h.state_mut(), id, |d| {
+        d.style.effects.retain(|e| e.id != glow);
+        d.add_instance(EffectKind::Stroke, &gradient);
+        d.open_on(EffectKind::Stroke);
+    });
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Style").is_some(), "the gradient stroke's page shows");
+
+    h.get_by_role_and_label(Role::CheckBox, "Inner Glow").click();
+    h.run_steps(4);
+    let new = first_of(h.state(), id, kind);
+    assert_eq!(param(&draft(h.state(), id).style, new, "size"), Some(StyleValue::Number(7.0)));
+}
+
+/// A stroke default saved before Fill Type existed with `stops` and a `method`: the command took such stops as they
+/// are, so a new stroke from it paints them without the method's curve (#24408 review).
+#[test]
+fn a_saved_default_without_a_fill_type_keeps_its_stops_whatever_its_method() {
+    let mut app = app_with_rect();
+    let saved = json!({"size": 6, "position": "outside", "method": "perceptual", "stops": [[0, "#ff0000"], [1, "#0000ff"]]});
+    let mut command = app_with_rect();
+    command.run("layer.layerStyle.stroke", saved.clone()).unwrap();
+    app.run("layer.layerStyle.makeDefault", json!({"kind": "stroke", "params": saved})).unwrap();
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let (FxPaint::Gradient(g), FxPaint::Gradient(as_before)) = (the_stroke(&app).paint, the_stroke(&command).paint) else { panic!("gradient strokes") };
+    assert_eq!(g.stops.len(), as_before.stops.len(), "no curve is baked between the saved stops");
+}

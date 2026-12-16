@@ -229,6 +229,11 @@ fn stroke_fill_settings_round_trip() {
     assert!(!p.fill.link, "Link with Layer");
     assert_eq!(p.fill.phase, (3.0, -2.0), "phase");
 
+    let hostile = [stroke(pattern.clone(), StrokeFill { phase: (f32::NAN, f32::INFINITY), ..StrokeFill::default() })];
+    let (_, back) = parse_lfx2(&write_lfx2(false, &hostile)).unwrap();
+    let [Effect::Stroke(p)] = back.as_slice() else { panic!("{back:?}") };
+    assert_eq!(p.fill.phase, (0.0, 0.0), "a non-finite phase is not read");
+
     let plain = [stroke(FxPaint::Gradient(Gradient::default()), StrokeFill::default()), stroke(pattern, StrokeFill::default())];
     let (_, back) = parse_lfx2(&write_lfx2(false, &plain)).unwrap();
     let [Effect::Stroke(g), Effect::Stroke(p)] = back.as_slice() else { panic!("{back:?}") };

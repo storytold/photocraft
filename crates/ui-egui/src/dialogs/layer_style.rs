@@ -157,7 +157,7 @@ fn hex(c: &photocraft_doc::Color) -> String {
 }
 
 /// Current values of an existing effect, in the command's parameter units —
-/// only the keys this dialog models. Everything else (imported contours, a gradient's offset)
+/// only the keys this dialog models. Everything else (such as imported contour curves)
 /// is left out so the apply overlay can't clobber it.
 /// `light` is the document's global light angle: an effect that uses it shows that angle.
 fn values_of(e: &Effect, light: f32) -> Value {
@@ -578,7 +578,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .preview_thumb(preview_thumb(app))
         .canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(hosted);
-    stroke_fill::remember(&ctx, id, fill);
+    stroke_fill::opened(&ctx, id, fill);
     app.layer_style_target = Some((id, doc, layer_id));
     app.layer_style_loaded = loaded;
     Some(id)
@@ -1243,6 +1243,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                         if kind == EffectKind::OuterGlow {
                             set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
                         }
+                        stroke_fill::made_default(app.ctx(), id, kind, &params);
                         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
                             dialog.set_defaults(kind, params);
                         }

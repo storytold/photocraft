@@ -2377,6 +2377,20 @@ fn layer_effects_every_kind() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// A group whose mask reveals everything lays its effects out over the canvas, so a gradient stroke
+/// with Align with Layer off spans the canvas on the GPU too, not its children's bounds (#24408 review).
+#[test]
+fn unaligned_gradient_stroke_on_a_reveal_all_group_spans_the_canvas() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(96, 80, SampleType::U8);
+    let mut group = Layer::group("group", vec![blob("child", d.pixel_format(), 46.0, 40.0, 14.0, [0.9, 0.4, 0.2])]);
+    group.blend = BlendMode::Normal;
+    group.mask = Some(LayerMask::reveal_all());
+    group.effects.items = vec![Effect::Stroke(stroke(6.0, StrokePosition::Center, FxPaint::Gradient(Gradient { align: false, ..gradient() })))];
+    d.layers.push(group);
+    fx_check(&mut g, &d, "unaligned gradient stroke on a reveal-all group");
+}
+
 /// A Normal inside or center stroke replaces the layer beneath it instead of blending with it
 /// (#6513): opaque red under a 50 % green stroke ends as green at 50 % alpha, on the GPU as on
 /// the CPU (`effects.rs`: `layer * (1 - coverage) + stroke * opacity * coverage`).

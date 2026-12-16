@@ -24,7 +24,8 @@ use crate::PhotocraftApp;
 pub(super) const KEY: &str = "fillType";
 /// A solid colour (the `color` parameter).
 pub(super) const COLOR: &str = "color";
-/// A gradient: `stops`, `opacityStops`, `reverse`, `dither`, `style`, `align`, `angle`, `scale`, `method`, `offset`.
+/// A gradient: `stops`, `opacityStops`, `reverse`, `dither`, `style`, `align`, `angle`, `scale`, `method`, `smoothness`,
+/// `offset`.
 pub(super) const GRADIENT: &str = "gradient";
 /// A pattern: `pattern`, `patternScale`, `link`.
 pub(super) const PATTERN: &str = "pattern";
@@ -32,7 +33,8 @@ pub(super) const PATTERN: &str = "pattern";
 /// The Stroke page's rows above Fill Type, whatever the type.
 const STRUCTURE: [&str; 5] = ["size", "position", "blend", "opacity", "overprint"];
 
-/// The parameters only a Gradient Fill Type uses: a loaded stroke of another type does not send them ([`entry`]).
+/// The gradient's parameters a loaded stroke of another Fill Type does not send ([`entry`]). `dither` is a gradient's
+/// too, but is not listed: a stroke keeps it whatever its type.
 const GRADIENT_ONLY: [&str; 10] =
     [gradient_field::KEY, gradient_field::OPACITY_KEY, "reverse", "style", "align", "angle", "scale", "method", "smoothness", "offset"];
 
@@ -124,13 +126,37 @@ fn configured_key(id: DialogId) -> egui::Id {
 }
 
 /// Notes that the Layer Style dialog `id` has the Stroke page of a `fill` stroke.
-pub(super) fn remember(ctx: &egui::Context, id: DialogId, fill: &'static str) {
+fn remember(ctx: &egui::Context, id: DialogId, fill: &'static str) {
     ctx.data_mut(|data| data.insert_temp(configured_key(id), fill));
 }
 
+/// The defaults made with Make Default in an open Layer Style dialog, by kind.
+type MadeDefaults = Vec<(EffectKind, StyleParams)>;
+
+/// Where the [`MadeDefaults`] of the Layer Style dialog `id` are kept.
+fn made_key(id: DialogId) -> egui::Id {
+    egui::Id::unique("photocraft.layerStyle.madeDefaults").with(id.value())
+}
+
+/// Notes that the Layer Style dialog `id` opened with the Stroke page of a `fill` stroke and no Make Default yet.
+pub(super) fn opened(ctx: &egui::Context, id: DialogId, fill: &'static str) {
+    ctx.data_mut(|data| data.remove::<MadeDefaults>(made_key(id)));
+    remember(ctx, id, fill);
+}
+
+/// Notes a Make Default of `kind` to `params` in the Layer Style dialog `id`, for [`refresh`] to replay.
+pub(super) fn made_default(ctx: &egui::Context, id: DialogId, kind: EffectKind, params: &StyleParams) {
+    ctx.data_mut(|data| {
+        let made = data.get_temp_mut_or_default::<MadeDefaults>(made_key(id));
+        made.retain(|(k, _)| *k != kind);
+        made.push((kind, params.clone()));
+    });
+}
+
 /// Once per pass: when the page shows a stroke whose Fill Type is not the one the Stroke page has the rows of, the
-/// dialog gets the Stroke page of that type. Only the field tables change: the draft, its history, the open child and
-/// every other setting of the dialog stay.
+/// dialog gets the Stroke page of that type. The specs are rebuilt as the dialog opened with them, with the defaults made
+/// in the dialog since replayed over them (a rebuild alone would put the last OK's values back over those); the draft,
+/// its history, the open child and every other setting of the dialog stay.
 pub(super) fn refresh(app: &mut PhotocraftApp, id: DialogId) {
     let Some((fill, light)) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(id).and_then(|d| Some((shown(d.draft())?, d.draft().style.global_light)))
     else {
@@ -142,6 +168,11 @@ pub(super) fn refresh(app: &mut PhotocraftApp, id: DialogId) {
     }
     let mut specs = super::dialog_specs(app, light);
     configure_all(&mut specs, fill);
+    for (kind, params) in ctx.data(|data| data.get_temp::<MadeDefaults>(made_key(id))).unwrap_or_default() {
+        if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == kind) {
+            spec.defaults = params;
+        }
+    }
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) else { return };
     // The host takes its field tables only as it is built: the dialog is moved out, given them and moved back.
     let placeholder = HostedLayerStyle::new(String::new(), LayerStyleDraft::new(LayerStyle::default()), Vec::new());
@@ -153,7 +184,8 @@ pub(super) fn refresh(app: &mut PhotocraftApp, id: DialogId) {
 
 /// The page's factory values of the Gradient and Pattern rows, added to the engine's stroke defaults in `values`: the
 /// black to white Linear gradient with the reference application's Classic method, Align with Layer on and Dither
-/// off; the first pattern at 100 %, linked.
+/// off; no pattern named (the engine takes the Patterns panel's selected pattern, else the first library pattern) at
+/// 100 %, linked.
 pub(super) fn defaults(values: &mut Value) {
     gradient_values(values, &Gradient::default(), None);
     values["method"] = json!("classic");
@@ -165,10 +197,11 @@ pub(super) fn defaults(values: &mut Value) {
 
 /// The Fill Type of stroke parameters `saved` that name none, over the factory values in `values` (Color): a stroke
 /// default saved before Fill Type existed, which the command made a gradient stroke from by its `stops` or its
-/// `from`/`to` ends, stays a gradient, its ends as its stops and, without a `method`, its stops as they are (as the
-/// command took them). Parameters that name the Gradient Fill Type with `from`/`to` ends get them as their stops too,
-/// so the page shows the gradient the command builds: the ends alone, or laid over the first and last of their `stops`
-/// (as the command lays them); other parameters are left as they are.
+/// `from`/`to` ends, stays a gradient, as the command took it: its `stops` as they are whatever its `method`, or else
+/// its ends as its stops, straight without a `method`. Parameters that name the Gradient Fill Type with `from`/`to` ends
+/// get them as their stops too, so the page shows the gradient the command builds: the ends alone, or laid over the
+/// first and last of their `stops` (as the command lays them). Parameters that name another Fill Type lose their ends,
+/// which would override the page's stops if the stroke is switched to Gradient; other parameters are left as they are.
 pub(super) fn legacy_fill_type(values: &mut Value, saved: &Value) {
     let Some(saved) = saved.as_object() else { return };
     let (stops, from, to) = (saved.get(gradient_field::KEY), saved.get("from"), saved.get("to"));
@@ -176,11 +209,12 @@ pub(super) fn legacy_fill_type(values: &mut Value, saved: &Value) {
         return;
     }
     let explicit = match saved.get(KEY) {
-        Some(fill) if fill.as_str() != Some(GRADIENT) => return,
+        Some(fill) if fill.as_str() != Some(GRADIENT) => return drop_ends(values),
         Some(_) => true,
         None => {
             values[KEY] = json!(GRADIENT);
-            if !saved.contains_key("method") {
+            // The command baked a `method` only between `from`/`to` ends and ignored it with `stops`.
+            if stops.is_some() || !saved.contains_key("method") {
                 values["method"] = json!("custom");
             }
             false
@@ -215,7 +249,11 @@ pub(super) fn legacy_fill_type(values: &mut Value, saved: &Value) {
             }
         }
     }
-    // The page edits the stop list; a From/To pair would override it in the command.
+    drop_ends(values);
+}
+
+/// `values` without a From/To pair: the page edits the stop list, which the pair would override in the command.
+fn drop_ends(values: &mut Value) {
     if let Some(o) = values.as_object_mut() {
         o.remove("from");
         o.remove("to");

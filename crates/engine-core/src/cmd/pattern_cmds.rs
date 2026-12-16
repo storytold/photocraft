@@ -153,8 +153,14 @@ pub fn resolve_effect(s: &Session, fx: photocraft_doc::Effect) -> Result<(photoc
     }
 }
 
+/// Whether stroke `params` name the pattern to paint with: `"pattern"` with the Pattern Fill Type,
+/// the only one that reads it.
+pub(crate) fn names_stroke_pattern(params: &Value) -> bool {
+    params.get("fillType").and_then(Value::as_str) == Some("pattern") && params.get("pattern").is_some_and(Value::is_string)
+}
+
 /// Resolves the pattern of a pattern stroke into a real pattern (#16766) when its `params` name one
-/// (`"pattern"`), or when the stroke has none yet (a stroke just switched to Pattern: the Patterns
+/// ([`names_stroke_pattern`]), or when the stroke has none yet (a stroke just switched to Pattern: the Patterns
 /// panel's selected pattern, else the first library pattern, as [`resolve`] picks for an empty key).
 /// Returns the stroke with the pattern's name and id filled in, plus the pattern to copy into the
 /// document. Any other effect, and a stroke that keeps the pattern it had (an imported one
@@ -166,13 +172,13 @@ pub fn resolve_stroke_pattern(s: &Session, fx: photocraft_doc::Effect, params: &
         Effect::Stroke(stroke) => stroke,
         other => return Ok((other, None)),
     };
-    let asked = params.get("pattern").is_some_and(Value::is_string);
+    let asked = names_stroke_pattern(params);
     let key = match &stroke.paint {
         FxPaint::Pattern { name, id, .. } if asked || (name.is_empty() && id.is_empty()) => Some(if id.is_empty() { name.clone() } else { id.clone() }),
         _ => None,
     };
     let Some(key) = key else { return Ok((Effect::Stroke(stroke), None)) };
-    let pat = resolve(s, &key).ok_or_else(|| bad(CMD, format!("no pattern \"{key}\" (see pattern.list)")))?;
+    let pat = resolve_or_named(s, &key, &Value::Null).map_err(|e| bad(CMD, e))?;
     let pat = paintable(CMD, pat)?;
     if let FxPaint::Pattern { name, id, .. } = &mut stroke.paint {
         *name = pat.name.clone();
