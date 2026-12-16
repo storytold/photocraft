@@ -40,6 +40,15 @@ fn u64_param(p: &Value, key: &str) -> Option<u64> {
     p.get(key).and_then(Value::as_u64)
 }
 
+/// `app.save`'s `documentSave`: a document save unless `false` (the MCP bridge's `doc_export`, #16838).
+fn document_save_param(p: &Value) -> std::result::Result<bool, String> {
+    match p.get("documentSave") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err("expected boolean for `documentSave`".into()),
+    }
+}
+
 pub(super) fn wait_param(p: &Value) -> bool {
     p.get("wait").and_then(Value::as_bool).unwrap_or(true)
 }
@@ -1754,11 +1763,15 @@ fn app_save(app: &mut PhotocraftApp, params: &Value) -> Reply {
         Ok(choices) => choices,
         Err(error) => return err(error),
     };
+    let document_save = match document_save_param(params) {
+        Ok(document_save) => document_save,
+        Err(error) => return invalid_params(error),
+    };
     let path = str_param(params, "path").map(str::to_string);
     run_waiting_command(app, wait_param(params), move |app| {
         // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
         crate::type_box_preview::end_drag(app);
-        app.save_automation_typed(path, choices, quality_percent)
+        app.save_automation_typed(path, choices, quality_percent, document_save)
     })
 }
 
