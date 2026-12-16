@@ -865,11 +865,10 @@ fn opening_and_restoring_a_stored_smart_warp_does_not_prompt() {
     assert!(super::unsaved_transform(&app).is_none(), "opening the stored Warp is clean");
     let opening = session_warp(&app).clone();
     assert!(opening.stored, "the existing Smart Warp is stored");
-    let now = app.nudge_bundle.now;
-    app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Warp(SessionWarp::new(Warp::none(opening.warp.bounds), false).stored()), now);
+    set_warp(&mut app, Warp::none(opening.warp.bounds));
     assert_eq!(super::unsaved_transform(&app), Some(app.session.active().unwrap().doc.id), "a different stored Warp is dirty");
-    app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Warp(opening), now);
-    assert!(super::unsaved_transform(&app).is_none(), "restoring the exact opening Warp is clean");
+    set_warp(&mut app, opening.warp);
+    assert!(super::unsaved_transform(&app).is_none(), "authoring the opening Warp values restores the clean draft");
 }
 
 /// #1099: cancel, frame cleanup and a commit before the next frame all belong to the

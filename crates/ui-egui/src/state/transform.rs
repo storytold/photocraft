@@ -191,7 +191,9 @@ impl FreeTransform {
     pub(crate) fn warp_differs_from_opening(&self) -> bool {
         let Some(opening) = &self.warp_opening else { return true };
         self.session.warp().is_none_or(|warp| {
-            warp != &opening.warp
+            warp.warp != opening.warp.warp
+                || warp.mesh != opening.warp.mesh
+                || warp.on_type != opening.warp.on_type
                 || self.session.quad().map(|p| [p.x, p.y]) != opening.quad
                 || {
                     let r = self.session.rect();
