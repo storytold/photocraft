@@ -133,11 +133,12 @@ fn flat_colour_stops_store_linear_cie_y() {
 
 #[test]
 fn rgb32_and_integer_gray_masks_keep_today() {
-    // RGB32 Smooth still stores display-referred grey (~0.3847), not linear Y.
+    // RGB32 Smooth stores the reference grey #18671 measured (midpoint 0.3021), not this item's
+    // linear Y; #18671 landed after this test and set that level on purpose.
     let mut rgb = mask_doc("rgb", 32);
     let p = paint(&mut rgb, json!({"method": "smooth"}));
     let mid = sample(&rgb, &p)[10];
-    assert!((mid - 0.3847).abs() <= 0.02, "rgb32 smooth mid {mid}");
+    assert!((mid - 0.3021).abs() <= 0.02, "rgb32 smooth mid {mid}");
 
     for depth in [8u32, 16] {
         let mut s = mask_doc("gray", depth);
