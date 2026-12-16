@@ -43,13 +43,18 @@ fn shown(h: &AppHarness, label: &str) -> bool {
     h.query_all_by_label_contains(label).next().is_some()
 }
 
-/// Picks `mode` the way the box's right-click menu does: the menu's own entry, applied to the open session.
+/// Picks `mode` the way the box's right-click menu does: the menu's own entry, applied to the open session. A smart
+/// object's placement menu has no Free Transform row (#16732), so Free goes through the same session edit unlisted.
 fn pick_from_box_menu(h: &mut AppHarness, mode: TransformMode) {
     let now = h.ctx.input(|i| i.time);
     let t = h.state_mut().ui.transform.as_mut().unwrap();
     let words = Words::english();
     let entry = t.session.menu(&words.set::<TransformMenuWords>()).into_iter().find(|e| e.value() == Some(&TransformChoice::Mode(mode)));
-    assert!(entry.is_some_and(|e| e.is_enabled()), "the box menu offers {mode:?}");
+    if mode == TransformMode::Free {
+        assert!(entry.is_none(), "the placement menu lists no Free Transform row");
+    } else {
+        assert!(entry.is_some_and(|e| e.is_enabled()), "the box menu offers {mode:?}");
+    }
     t.session.apply(TransformEdit::Mode(mode), now);
     h.run_steps(4);
     assert_eq!(h.state().ui.transform.as_ref().unwrap().session.current_mode(), mode);

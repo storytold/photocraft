@@ -1,23 +1,28 @@
-//! Live canvas preview for hovered fonts in the Type tool's font picker (#2315).
+//! Live canvas preview for hovered fonts in the Type tool's font picker (#2315), and for the face
+//! a Match Font row shows on the selected type layers (#17510).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use photocraft_doc::{DocId, Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
 const TAG: u64 = 1 << 60;
 
-/// The live preview of a hovered family: the layer as it would look in that family.
+/// The live preview of a hovered family: the layers as they would look in that family.
 pub struct TypeFontPreview {
     document: DocId,
     revision: u64,
-    layer: LayerId,
+    /// The previewed type layers: the font picker's one, or Match Font's selected ones.
+    layers: Vec<LayerId>,
+    /// Characters of the one layer (the font picker's selection); `None`: the whole text.
     range: Option<[usize; 2]>,
     family: Option<String>,
+    /// The character keys the preview applies: the family, and for Match Font also its style.
+    props: Value,
     shown: Option<Arc<Document>>,
     key: u64,
     original_area: Rect,
@@ -65,11 +70,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     // Clone the original document to avoid mutating the session's document
     let original_doc = st.doc.clone();
     let mut doc = (*st.doc).clone();
-    let layer = p.layer;
-    let params = json!({"font": family});
+    let layers = p.layers.clone();
+    let params = p.props.clone();
     let range = p.range;
 
-    {
+    let mut area = Rect::EMPTY;
+    for layer in layers {
         let l = doc.layer_mut(layer)?;
         if let LayerContent::Text(t) = &mut l.content {
             let (start, end) = range.map_or((0, t.text.len()), |[a, b]| (photocraft_text::byte_index(&t.text, a), photocraft_text::byte_index(&t.text, b)));
@@ -80,9 +86,9 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         } else {
             return None;
         }
+        area = area.union(&doc.layer(layer)?.surface().map_or(Rect::EMPTY, |surface| surface.tile_bounds()));
     }
 
-    let area = doc.layer(layer)?.surface().map_or(Rect::EMPTY, |surface| surface.tile_bounds());
     let shown = Arc::new(photocraft_engine::mode_cmds::display_document(&doc).unwrap_or(doc));
     let key = p.key;
     if let Some(p) = app.type_font_preview.as_mut() {
@@ -115,18 +121,45 @@ pub(crate) fn set(app: &mut PhotocraftApp, family: String) {
         return;
     }
     photocraft_text::served::request(&family);
-    if app.type_font_preview.as_ref().is_some_and(|p| {
-        p.family.as_deref() == Some(family.as_str()) && p.document == st.doc.id && p.revision == st.revision && p.layer == layer && p.range == range
-    }) {
+    let props = json!({"font": family});
+    show(app, vec![layer], range, family, props);
+}
+
+/// Previews the face a Match Font row stands for on `layers` (the selected type layers); `props`
+/// are its character keys (`type_match_font_cmds::Face::props`). The document is not touched.
+pub(crate) fn set_face(app: &mut PhotocraftApp, layers: Vec<LayerId>, family: String, props: Value) {
+    let Some(st) = app.session.active() else {
+        clear(app);
+        return;
+    };
+    if layers.is_empty() || !layers.iter().all(|id| matches!(st.doc.layer(*id).map(|l| &l.content), Some(LayerContent::Text(_)))) {
+        clear(app);
         return;
     }
-    let doc_id = st.doc.id;
-    let revision = st.revision;
-    let original_area = st.doc.layer(layer).and_then(|l| l.surface()).map_or(Rect::EMPTY, |s| s.tile_bounds());
-    let previous = app.type_font_preview.take().filter(|p| p.document == doc_id && p.revision == revision && p.layer == layer && p.range == range);
+    show(app, layers, None, family, props);
+}
+
+fn show(app: &mut PhotocraftApp, layers: Vec<LayerId>, range: Option<[usize; 2]>, family: String, props: Value) {
+    let Some(st) = app.session.active() else {
+        clear(app);
+        return;
+    };
+    let (doc_id, revision) = (st.doc.id, st.revision);
+    let same_target = |p: &TypeFontPreview| p.document == doc_id && p.revision == revision && p.layers == layers && p.range == range;
+    if app.type_font_preview.as_ref().is_some_and(|p| p.family.as_deref() == Some(family.as_str()) && p.props == props && same_target(p)) {
+        return;
+    }
+    let original_area = layers.iter().filter_map(|id| st.doc.layer(*id).and_then(|l| l.surface())).fold(Rect::EMPTY, |all, s| all.union(&s.tile_bounds()));
+    let previous = app.type_font_preview.take().filter(|p| same_target(p));
     let (areas, original_area) = previous.map_or((VecDeque::new(), original_area), |p| (p.areas, p.original_area));
-    let key = preview_key(revision, layer, range, &family);
-    app.type_font_preview = Some(TypeFontPreview { document: doc_id, revision, layer, range, family: Some(family), shown: None, key, original_area, areas });
+    let key = preview_key(revision, &layers, range, &family, &props);
+    app.type_font_preview =
+        Some(TypeFontPreview { document: doc_id, revision, layers, range, family: Some(family), props, shown: None, key, original_area, areas });
+}
+
+/// The family the preview shows now, if any.
+pub(crate) fn shown_family(app: &PhotocraftApp) -> Option<&str> {
+    app.type_font_preview.as_ref().and_then(|p| p.family.as_deref())
 }
 
 pub(crate) fn clear(app: &mut PhotocraftApp) {
@@ -153,9 +186,11 @@ pub(crate) fn damage(app: &PhotocraftApp, doc: DocId, revision: u64, before: u64
     Some(area(before)?.union(&area(after)?))
 }
 
-fn preview_key(revision: u64, layer: LayerId, range: Option<[usize; 2]>, family: &str) -> u64 {
+fn preview_key(revision: u64, layers: &[LayerId], range: Option<[usize; 2]>, family: &str, props: &Value) -> u64 {
     let range_key = range.map_or(0, |[start, end]| (start as u64).rotate_left(17) ^ end as u64);
-    let h = family.bytes().fold(revision.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ layer.0 ^ range_key, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
+    let layer_key = layers.iter().fold(0u64, |h, id| h.wrapping_mul(0x100_0000_01b3) ^ id.0);
+    let seed = revision.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ layer_key ^ range_key;
+    let h = family.bytes().chain(props.to_string().into_bytes()).fold(seed, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
     // Without the Type Mask preview's tag bit, so clearing it in [`damage`] gives this key back.
     (h & (TAG - 1) & !crate::canvas::TYPE_MASK_PREVIEW) | TAG
 }

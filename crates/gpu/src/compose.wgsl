@@ -899,7 +899,14 @@ fn gradient_t(d: vec2<i32>) -> f32 {
         case 1: { t = sqrt(dx * dx + dy * dy) / (len / 2.0); }                  // Radial
         // Angle; the centre pixel (an overlay's, or any on an odd-sized frame) samples (0, 0)
         // exactly, where Rust's atan2 is 0 and Metal's is not.
-        case 2: { t = rem_euclid((a - select(atan2(-dy, dx), 0.0, dx == 0.0 && dy == 0.0)) / 6.28318530718, 1.0); }
+        // A point on the start ray (and the centre) takes the start colour, as effects::gradient_t has it (#13061).
+        case 2: {
+            if (!overlay && along >= 0.0 && abs(across) <= 1e-5 * (abs(dx) + abs(dy))) {
+                t = 0.0;
+            } else {
+                t = rem_euclid((a - select(atan2(-dy, dx), 0.0, dx == 0.0 && dy == 0.0)) / 6.28318530718, 1.0);
+            }
+        }
         case 3: { t = abs((along - corner) / (chord / 2.0)); }                  // Reflected
         case 4: { t = (abs(along) + abs(across)) / select(len / 2.0, max(len / 2.0 - 1.0, 0.5), overlay); } // Diamond
         default: { t = (along - corner) / chord + 0.5; }                        // Linear
@@ -907,6 +914,31 @@ fn gradient_t(d: vec2<i32>) -> f32 {
     t = clamp(t, 0.0, 1.0);
     if (op.p0.z > 0.5) { t = 1.0 - t; }
     return t;
+}
+
+// Only genuine elliptical fills need perpendicular scaling. Keep the shared gradient
+// function for circular fills, other styles, and overlays.
+fn ellipse_fill_t(d: vec2<i32>, style: i32, ratio: f32) -> f32 {
+    let w = max(op.p1.z, 1.0);
+    let h = max(op.p1.w, 1.0);
+    let cx = op.p1.x + w / 2.0 + op.p2.x * w;
+    let cy = op.p1.y + h / 2.0 + op.p2.y * h;
+    let a = radians(op.p0.x);
+    let s = sin(a);
+    let c = cos(a);
+    let dx = f32(d.x) + 0.5 - cx;
+    let dy = f32(d.y) + 0.5 - cy;
+    let along = dx * c - dy * s;
+    let across = (dx * s + dy * c) * ratio;
+    let len = max(sqrt((c * w) * (c * w) + (s * h) * (s * h)), 1.0) * max(op.p0.y, 1e-3);
+    var reach: f32;
+    if (style == 1) {
+        reach = sqrt(along * along + across * across);
+    } else {
+        reach = abs(along) + abs(across);
+    }
+    let t = clamp(reach / (len / 2.0), 0.0, 1.0);
+    return select(t, 1.0 - t, op.p0.z > 0.5);
 }
 
 // photocraft_color::dither_noise: the gradient dither's position hash, in [0, 1).
@@ -920,7 +952,14 @@ fn dither_noise(d: vec2<i32>) -> f32 {
 
 fn layer_texel(d: vec2<i32>) -> vec4<f32> {
     if ((op.flags & F_GRADIENT) != 0u) {
-        let t = gradient_t(d);
+        let style = i32(op.p0.w);
+        let ratio = clamp(op.p3.x, 1.0, 20.0);
+        var t: f32;
+        if (ratio > 1.0 && (style == 1 || style == 4)) {
+            t = ellipse_fill_t(d, style, ratio);
+        } else {
+            t = gradient_t(d);
+        }
         var c = vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t));
         // p2.w: dither (gradient fills), rounded to p2.z levels on integer documents.
         if (op.p2.w > 0.5) {

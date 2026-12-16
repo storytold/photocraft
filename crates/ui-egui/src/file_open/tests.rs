@@ -1682,6 +1682,51 @@ fn export_as_is_recorded_and_replayed() {
     assert!(!app.dialog_open(), "no dialog on playback");
 }
 
+/// #19865: a Save a Copy step with Alpha Channels off, played in the window, leaves the Quick Mask and the alpha
+/// channels out of the copy as `file.saveACopy` does; without it the copy keeps them. The open document stays in
+/// Quick Mask either way.
+#[test]
+fn a_played_save_a_copy_with_alpha_channels_off_leaves_out_the_quick_mask() {
+    type Exported = Rc<RefCell<Vec<(String, bool, usize)>>>;
+    let exported: Exported = Rc::default();
+    let e = exported.clone();
+    let services = Services {
+        export: Some(Box::new(move |doc: &Document, path: &str, _s: &crate::ExportSettings| {
+            e.borrow_mut().push((path.to_string(), doc.quick_mask.is_some(), doc.channels.len()));
+            Ok((b"out".to_vec(), Vec::new()))
+        })),
+        write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.session.execute("select.saveSelection", json!({"name": "Alpha 1"})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let steps = [("/pics/off.psd", json!(false)), ("/pics/on.psd", json!(true)), ("/pics/default.psd", serde_json::Value::Null)];
+    for (path, alpha) in &steps {
+        let mut params = json!({"path": path});
+        if !alpha.is_null() {
+            params["alphaChannels"] = alpha.clone();
+        }
+        app.session
+            .actions_mut()
+            .list
+            .push(craft::automation::actions::Action::new(*path, vec![craft::automation::actions::ActionStep::new("file.saveACopy", params)]))
+            .unwrap();
+    }
+    for index in 0..steps.len() {
+        let played = app.run("actions.play", json!({"action": index})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+    }
+    assert_eq!(
+        *exported.borrow(),
+        [("/pics/off.psd".to_string(), false, 0), ("/pics/on.psd".to_string(), true, 1), ("/pics/default.psd".to_string(), true, 1)]
+    );
+    let st = app.session.active().unwrap();
+    assert!(st.doc.quick_mask.is_some() && st.doc.channels.len() == 1, "the open document keeps its Quick Mask and channel");
+}
+
 /// #4400: a new document saved under a name is listed in Open Recent (and on the Home screen),
 /// as opening it is; a Save a Copy isn't, since the document doesn't live there.
 #[test]
