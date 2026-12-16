@@ -4235,3 +4235,71 @@ fn extreme_horizontal_scale_keeps_the_line_start_finite() {
         assert!(l.glyphs.iter().all(|g| g.x.is_finite()), "{align:?}: {:?}", l.glyphs);
     }
 }
+
+/// A right-to-left paragraph's wrapped lines of Latin words keep the right edge or the centre
+/// although the space they wrap at is scaled: it hangs on the right of their last word.
+#[test]
+fn scaled_rtl_paragraph_of_latin_words_keeps_its_alignment() {
+    let mut e = TextEngine::new();
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+    let text = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt";
+    let tail = text.len() - 2;
+    let scaled = |hs: f32| CharStyle { horizontal_scale: hs, ..base.clone() };
+    for (name, runs) in [
+        ("plain", vec![TextRun { len: text.len(), style: base.clone() }]),
+        ("uniform", vec![TextRun { len: text.len(), style: scaled(1.5) }]),
+        ("tail", vec![TextRun { len: tail, style: base.clone() }, TextRun { len: 2, style: scaled(1.5) }]),
+    ] {
+        for (align, factor, edge) in [(TextAlign::Right, 1.0, 200.0), (TextAlign::Center, 0.5, 100.0), (TextAlign::JustifyLeft, 1.0, 200.0)] {
+            let boxed = TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 400.0 };
+            let t = TextLayer { text: text.into(), runs: runs.clone(), shape: boxed, ..Default::default() };
+            let l = e.layout(&with_para(t, ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+            assert!(l.lines.len() >= 3, "{name}: the paragraph wraps: {:?}", l.lines);
+            for li in 0..l.lines.len() - 1 {
+                // The space a line wraps at is not part of its ink.
+                let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+                for c in l.clusters.iter().filter(|c| c.line == li && c.advance > 0.0 && text.get(c.range.clone()).is_some_and(|s| !s.trim().is_empty())) {
+                    (x0, x1) = (x0.min(c.x), x1.max(c.x + c.advance));
+                }
+                let at = if align == TextAlign::JustifyLeft { x1 } else { x0 + (x1 - x0) * factor };
+                assert!((at - edge).abs() < 0.05, "{name} {align:?} line {li}: ink {x0}..{x1}");
+            }
+        }
+    }
+}
+
+/// Kerning wider than the box leaves a right-aligned or centred line on its edge or centre when the
+/// line fits without it, as line breaking doesn't count kerning.
+#[test]
+fn kerned_lines_keep_their_alignment_when_wider_than_the_box() {
+    let mut e = TextEngine::new();
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, kern: 50.0, ..Default::default() };
+    let latin = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt";
+    let hebrew = ["שלום"; 12].join(" ");
+    for (direction, text) in [(TextDirection::Ltr, latin), (TextDirection::Rtl, hebrew.as_str())] {
+        // The spaces take no kerning: one hanging beside the ink would be counted in its centre.
+        let plain = CharStyle { kern: 0.0, ..base.clone() };
+        let runs: Vec<TextRun> = text
+            .split_inclusive(' ')
+            .flat_map(|w| [TextRun { len: w.trim_end().len(), style: base.clone() }, TextRun { len: w.len() - w.trim_end().len(), style: plain.clone() }])
+            .filter(|r| r.len > 0)
+            .collect();
+        for (align, factor, edge) in [(TextAlign::Right, 1.0, 200.0), (TextAlign::Center, 0.5, 100.0)] {
+            let boxed = TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 400.0 };
+            let t = TextLayer { text: text.into(), runs: runs.clone(), shape: boxed, ..Default::default() };
+            let l = e.layout(&with_para(t, ParagraphStyle { align, direction, ..Default::default() }), 72.0);
+            assert!(l.lines.len() >= 3, "{direction:?}: the paragraph wraps: {:?}", l.lines);
+            let mut wide = 0;
+            for (li, ln) in l.lines.iter().enumerate().take(l.lines.len() - 1) {
+                let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+                for c in l.clusters.iter().filter(|c| c.line == li && c.advance > 0.0 && text.get(c.range.clone()).is_some_and(|s| !s.trim().is_empty())) {
+                    (x0, x1) = (x0.min(c.x), x1.max(c.x + c.advance));
+                }
+                wide += usize::from(x1 - x0 > 200.0);
+                let at = x0 + (x1 - x0) * factor;
+                assert!((at - edge).abs() < 0.05, "{direction:?} {align:?} line {li}: ink {x0}..{x1} ({ln:?})");
+            }
+            assert!(wide > 0, "{direction:?} {align:?}: kerning makes a line wider than the box");
+        }
+    }
+}

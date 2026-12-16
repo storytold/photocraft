@@ -179,21 +179,23 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
     slots
 }
 
-/// The whitespace that hangs left of a right-to-left line, `trailing` px before horizontal scale:
-/// how many slots it takes, their scaled advance and what horizontal scale adds to it.
-fn hanging_space(slots: &[KernSlot], trailing: f32) -> (usize, f32, f32) {
-    let (mut n, mut advance, mut growth) = (0, 0.0f32, 0.0f32);
+/// The whitespace at the end of a right-to-left line's text, `trailing` px before horizontal
+/// scale: the indices of its slots. It hangs on the left of the line, or on the right of a
+/// left-to-right word the line wraps after.
+fn hanging_space(slots: &[KernSlot], trailing: f32) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..slots.len()).collect();
+    order.sort_by_key(|&j| std::cmp::Reverse(slots[j].text_range.start));
     let mut unscaled = 0.0f32;
-    for s in slots.iter().take_while(|s| s.blank) {
-        if unscaled + 1e-3 >= trailing {
+    let mut hung = Vec::new();
+    for j in order {
+        let s = &slots[j];
+        if !s.blank || unscaled + 1e-3 >= trailing {
             break;
         }
-        n += 1;
-        advance += s.advance;
-        growth += s.growth;
+        hung.push(j);
         unscaled += s.advance - s.growth;
     }
-    (n, advance, growth)
+    hung
 }
 
 /// Both characters of a pair kern optically: a mode change splits shaping runs, which ends
@@ -376,8 +378,9 @@ impl Para<'_> {
     /// align center/right lines within their available span instead of around that anchor.
     /// `line_kern` is the kerning and horizontal-scale growth along the line, which parley's
     /// alignment didn't see; `rtl` is whether the paragraph's base direction is right-to-left;
+    /// `kerning` is the part of `line_kern` that is kerning, which line breaking doesn't count;
     /// `hang` is the scaled width of the whitespace hanging left of a right-to-left line.
-    fn line_start(&self, f: &LineFrame, m: &parley::LineMetrics, line_kern: f32, rtl: bool, hang: f32) -> f32 {
+    fn line_start(&self, f: &LineFrame, m: &parley::LineMetrics, line_kern: f32, kerning: f32, rtl: bool, hang: f32) -> f32 {
         let (offset, adv) = (m.offset, m.advance - m.trailing_whitespace);
         // Parley offset a right-to-left line left by its unscaled hanging whitespace, times `scale`
         // once the offset is scaled below; the whitespace takes its own scale.
@@ -404,13 +407,14 @@ impl Para<'_> {
         let free = m.inline_max_coord - m.inline_min_coord - indent - adv;
         let aligned = free > 0.0;
         // Whether a right or centred line fits is up to its real width: the width parley aligned
-        // it in is narrower than the box by the paragraph's largest scale.
+        // it in is narrower than the box by the paragraph's largest scale. Line breaking doesn't
+        // count kerning, so a line that fits without it stays aligned, however wide it kerns.
         let kern_of = |factor: f32| {
             let scaled_free = free * self.break_scale;
             let real_free = scaled_free - unseen;
             let start = if rtl { 1.0 } else { 0.0 };
             let parley = if aligned { factor } else { start };
-            let real = if real_free > 0.0 { factor } else { start };
+            let real = if real_free + kerning > 0.0 { factor } else { start };
             scaled_free * parley - real_free * real
         };
         let own_slack = f.last && matches!(self.ps.align, TextAlign::JustifyCenter | TextAlign::JustifyRight);
@@ -441,7 +445,7 @@ impl Para<'_> {
     /// Parley justified this line to the box width divided by the paragraph's largest horizontal
     /// scale, so where the scaled glyphs are narrower it stops short of the box: the rest goes to
     /// the spaces between its words (after its last tab, which keeps its stop).
-    fn justify_scaled_line(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], trailing: std::ops::Range<usize>) {
+    fn justify_scaled_line(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], trailing: &[usize]) {
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll)
             && !f.last
             && !matches!(line.break_reason(), parley::BreakReason::None | parley::BreakReason::Explicit);
@@ -515,21 +519,29 @@ impl Para<'_> {
         let slots = collect_kern_slots(line, self);
         let mut kern_px = self.kerning(optical, &slots);
         let (trailing_tabs, mut trailing_growth) = self.apply_tab_stops(&slots, &mut kern_px, f.index);
-        // A right-to-left line's trailing whitespace is on its left.
-        let (hanging, hang, hang_growth) = if rtl { hanging_space(&slots, m.trailing_whitespace) } else { (0, 0.0, 0.0) };
-        let trailing = if rtl {
-            trailing_growth = hang_growth;
-            0..hanging
+        // A right-to-left line's trailing whitespace is on its left, or on the right of a
+        // left-to-right word at its end.
+        let trailing: Vec<usize> = if rtl {
+            hanging_space(&slots, m.trailing_whitespace)
         } else {
-            slots.iter().rposition(|s| !s.blank).map_or(0, |k| k + 1)..slots.len()
+            let from = slots.iter().rposition(|s| !s.blank).map_or(0, |k| k + 1);
+            (from..slots.len()).collect()
         };
-        self.justify_scaled_line(line, f, &slots, &mut kern_px, trailing);
+        if rtl {
+            trailing_growth = trailing.iter().map(|&j| slots[j].growth).sum();
+        }
+        // The part that hangs left of the ink.
+        let first_inked = slots.iter().position(|s| !s.blank).unwrap_or(slots.len());
+        let left: Vec<usize> = if rtl { trailing.iter().copied().filter(|&j| j < first_inked).collect() } else { Vec::new() };
+        let hang: f32 = left.iter().map(|&j| slots[j].advance).sum();
+        self.justify_scaled_line(line, f, &slots, &mut kern_px, &trailing);
         let line_kern: f32 = kern_px.iter().sum::<f32>() - trailing_tabs;
         let growth = slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth;
         // An extreme horizontal scale overflows the width it adds; the line start stays finite.
         let finite_or = |v: f32, or: f32| if v.is_finite() { v } else { or };
         let line_extra = finite_or(line_kern + growth, finite_or(line_kern, 0.0));
-        let dx = self.line_start(f, &m, line_extra, rtl, finite_or(hang, 0.0));
+        let kerning = finite_or(line_kern, 0.0);
+        let dx = self.line_start(f, &m, line_extra, kerning, rtl, finite_or(hang, 0.0));
         let dx = finite_or(dx, self.line_origin + self.indent_start);
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0) = (out.glyphs.len(), out.clusters.len());
@@ -552,7 +564,7 @@ impl Para<'_> {
         let lr = line.text_range();
         // A right-to-left line's hanging whitespace (with its kerning) sits left of its ink and
         // outside its extent, like a left-to-right line's trailing whitespace on the right.
-        let hang_kern: f32 = kern_px.iter().take(hanging).sum();
+        let hang_kern: f32 = left.iter().map(|&j| kern_px[j]).sum();
         let lead = finite_or(hang + hang_kern, 0.0);
         let x0 = dx + m.offset + lead;
         out.lines.push(LineInfo {
