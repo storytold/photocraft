@@ -23,8 +23,9 @@ pub(super) fn take_editor_focus(ctx: &egui::Context) {
 /// application (#15084). egui reports both as `Key::Enter`; the keypad's press carries `Key::NumpadEnter` as its
 /// physical key, on the desktop and the web. Before the frame takes its input, that press gets Cmd held while the type
 /// editor has the keyboard, so it is the editor's Commit Text chord (Ctrl+Enter, ⌘Return): it ends the session as that
-/// chord does, and waits as it does while an input method composes. With the keyboard in a panel field the keypad
-/// Enter stays that field's Enter.
+/// chord does, and waits as it does while an input method composes. Any Shift or Alt held with it is dropped, as the
+/// Commit chord is exactly Cmd+Enter and the others would reach the path shortcuts. With the keyboard in a panel
+/// field the keypad Enter stays that field's Enter.
 pub(crate) fn keypad_enter_commits(app: &PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
     let keypad_enter = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::NumpadEnter), .. });
     if app.ui.text_edit.is_none() || !raw.events.iter().any(keypad_enter) {
@@ -36,8 +37,7 @@ pub(crate) fn keypad_enter_commits(app: &PhotocraftApp, ctx: &egui::Context, raw
     let platform = craft::keymap::egui::platform(ctx);
     for event in &mut raw.events {
         if let egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::NumpadEnter), modifiers, .. } = event {
-            let held = craft::keymap::Mods::from_egui(modifiers, platform);
-            *modifiers = craft::keymap::Mods { cmd: true, ..held }.to_egui(platform);
+            *modifiers = craft::keymap::Mods { cmd: true, ..Default::default() }.to_egui(platform);
         }
     }
 }

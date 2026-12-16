@@ -38,8 +38,12 @@ fn start_typing(h: &mut Harness<'_, Box<PhotocraftApp>>) {
 /// A press and release of Enter at the physical key `physical` (`Key::Enter` for the main key, `Key::NumpadEnter` for
 /// the keypad's), without modifiers, as egui-winit and the web runner report them.
 fn enter(h: &mut Harness<'_, Box<PhotocraftApp>>, physical: Key) {
+    enter_with(h, physical, Modifiers::NONE);
+}
+
+fn enter_with(h: &mut Harness<'_, Box<PhotocraftApp>>, physical: Key, modifiers: Modifiers) {
     for pressed in [true, false] {
-        h.event(egui::Event::Key { key: Key::Enter, physical_key: Some(physical), pressed, repeat: false, modifiers: Modifiers::NONE });
+        h.event(egui::Event::Key { key: Key::Enter, physical_key: Some(physical), pressed, repeat: false, modifiers });
     }
     h.run_steps(3);
 }
@@ -74,6 +78,21 @@ fn keypad_enter_commits_where_the_main_enter_breaks_the_line() {
         if matches!(tool, Tool::Type | Tool::VerticalType) {
             assert_eq!(layer_text(h.state(), layer), typed, "{tool:?}: the keypad Enter keeps the text and adds no line break");
         }
+    }
+}
+
+/// Shift or Alt held with the keypad Enter does not turn it into another chord (the path shortcuts): it still commits.
+#[test]
+fn keypad_enter_with_shift_or_alt_still_commits_the_edit() {
+    for modifiers in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT] {
+        let mut h = harness(Tool::Type);
+        start_typing(&mut h);
+        let layer = LayerId(h.state().ui.text_edit.as_ref().expect("a text edit is live").layer);
+        let typed = edited_text(&mut h);
+
+        enter_with(&mut h, Key::NumpadEnter, modifiers);
+        assert!(h.state().ui.text_edit.is_none(), "{modifiers:?}: the keypad Enter ends the edit");
+        assert_eq!(layer_text(h.state(), layer), typed, "{modifiers:?}: the text is kept with no line break");
     }
 }
 
