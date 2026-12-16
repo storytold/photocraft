@@ -101,19 +101,26 @@ fn layers_param(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     Ok(type_layers(&st.doc, start))
 }
 
+/// An optional boolean parameter: false when absent, an error when present and not a boolean.
+fn bool_option(p: &Value, key: &str) -> Result<bool> {
+    match p.get(key) {
+        None => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| bad("edit.checkSpelling", format!("`{key}` must be a boolean"))),
+    }
+}
+
 fn list(s: &Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let ok = accepted(s, p);
     let max = p.get("suggestions").and_then(Value::as_u64).unwrap_or(5) as usize;
     // Spell check as you type (#8204) leaves out words in all caps, URLs and e-mail addresses.
-    let skip =
-        Skip { all_caps: p.get("skipAllCaps").and_then(Value::as_bool).unwrap_or(false), urls: p.get("skipUrls").and_then(Value::as_bool).unwrap_or(false) };
+    let skip = Skip { all_caps: bool_option(p, "skipAllCaps")?, urls: bool_option(p, "skipUrls")? };
     let mut out = Vec::new();
     let mut unchecked: Vec<String> = Vec::new();
     for id in layers_param(s, p)? {
         let Some(LayerContent::Text(layer)) = st.doc.layer(id).map(|layer| &layer.content) else { continue };
         let t = &layer.text;
-        for tag in unchecked_languages(layer) {
+        for tag in unchecked_languages(layer, skip) {
             if !unchecked.contains(&tag) {
                 unchecked.push(tag);
             }

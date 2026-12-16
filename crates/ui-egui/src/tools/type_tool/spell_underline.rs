@@ -13,13 +13,12 @@
 use std::collections::{BTreeSet, HashSet};
 use std::hash::{Hash, Hasher};
 
-use craft::text::ui::editor::TextEditorHost as _;
 use photocraft_text::spell::{Skip, misspellings_for_layer_with, unchecked_languages};
 
 use super::host::LayerHost;
 use super::{LayerId, PhotocraftApp, text_layer};
 
-/// The wave's height either side of its centre line and the length of one of its strokes, in screen points.
+/// The wave's height either side of its centre line and the length of one of its strokes, in widths of its line.
 const WAVE_AMPLITUDE: f32 = 1.5;
 const WAVE_STEP: f32 = 2.0;
 /// The notice for words no dictionary checks, its `{languages}` the language tags.
@@ -33,8 +32,12 @@ pub(crate) struct SpellState {
     key: Option<(u64, u64, u64, u64)>,
     /// The misspelled words of the edited text, as character ranges, in text order.
     found: Vec<[usize; 2]>,
+    /// The languages of the edited text that no dictionary checks, as of `found`.
+    unchecked: Vec<String>,
     /// The words underlined in the last pass, as character ranges.
     marked: Vec<[usize; 2]>,
+    /// The document, layer and edit session `marked` was drawn for.
+    marked_for: Option<(u64, u64, String)>,
     /// The words Ignore All took this run, in the checker's lowercase form. Never saved.
     ignored: BTreeSet<String>,
     /// The edit session whose notice named these languages without a dictionary.
@@ -44,6 +47,7 @@ pub(crate) struct SpellState {
 /// Underlines the misspelled words of the edited layer `id` over the canvas `canvas`. Runs after the text editor.
 pub(super) fn show(app: &mut PhotocraftApp, ui: &egui::Ui, canvas: egui::Rect, view: &craft::behavior::CanvasView, id: LayerId) {
     app.canvas_tools.type_tool.spell.marked.clear();
+    app.canvas_tools.type_tool.spell.marked_for = None;
     if !app.session.prefs().type_.check_spelling_as_you_type {
         return;
     }
@@ -58,25 +62,28 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &egui::Ui, canvas: egui::Rect, v
     if marked.is_empty() {
         return;
     }
-    let (ink, halo) = {
+    let (ink, halo, ink_width, halo_width) = {
         let env = craft::ui::runtime::env::Env::of(ui);
-        let colors = &env.tokens.tokens().color;
-        (color32(colors.status.bad.solid), color32(colors.overlay.halo))
+        let tokens = env.tokens.tokens();
+        let colors = &tokens.color;
+        (color32(colors.status.bad.solid), color32(colors.overlay.halo), tokens.stroke.medium, tokens.stroke.heavy)
     };
     let painter = ui.painter_at(canvas);
-    let mut host = LayerHost::new(app, id);
-    for &[a, b] in &marked {
-        for [p, q] in host.underline_segments(a..b) {
-            let points = wave(view.to_screen(p), view.to_screen(q));
-            if points.len() < 2 {
-                continue;
-            }
-            // The halo under the wave keeps it readable on any image.
-            painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(3.0, halo)));
-            painter.add(egui::Shape::line(points, egui::Stroke::new(1.0, ink)));
+    // One layout and one pass over its clusters serve every marked word.
+    let ranges: Vec<std::ops::Range<usize>> = marked.iter().map(|&[a, b]| a..b).collect();
+    let segments = LayerHost::new(app, id).underline_segments_of(&ranges);
+    for [p, q] in segments.into_iter().flatten() {
+        let points = wave(view.to_screen(p), view.to_screen(q), ink_width);
+        if points.len() < 2 {
+            continue;
         }
+        // The halo under the wave keeps it readable on any image.
+        painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(halo_width, halo)));
+        painter.add(egui::Shape::line(points, egui::Stroke::new(ink_width, ink)));
     }
-    app.canvas_tools.type_tool.spell.marked = marked;
+    let spell = &mut app.canvas_tools.type_tool.spell;
+    spell.marked = marked;
+    spell.marked_for = app.session.active().map(|st| (st.doc.id.0, id.0, ed.session.clone()));
 }
 
 /// Checks the edited text again when it, the user dictionary or the ignored words changed, and posts the notice for
@@ -91,16 +98,20 @@ fn refresh(app: &mut PhotocraftApp, id: LayerId, session: &str) {
     ignored.hash(&mut hasher);
     let key = (st.doc.id.0, st.revision, id.0, hasher.finish());
     if app.canvas_tools.type_tool.spell.key == Some(key) {
+        // The same text in another edit session is still owed its notice.
+        let unchecked = app.canvas_tools.type_tool.spell.unchecked.clone();
+        notice_unchecked(app, session, unchecked);
         return;
     }
     let mut accepted: HashSet<String> = user.iter().map(|w| w.to_lowercase()).collect();
     accepted.extend(ignored.iter().cloned());
     let found = misspellings_for_layer_with(layer, &accepted, 0, Skip { all_caps: true, urls: true });
     let found = char_ranges(&layer.text, found.iter().map(|m| (m.misspelling.start, m.misspelling.end)));
-    let unchecked = unchecked_languages(layer);
+    let unchecked = unchecked_languages(layer, Skip { all_caps: true, urls: true });
     let spell = &mut app.canvas_tools.type_tool.spell;
     spell.key = Some(key);
     spell.found = found;
+    spell.unchecked = unchecked.clone();
     notice_unchecked(app, session, unchecked);
 }
 
@@ -136,8 +147,10 @@ fn notice_unchecked(app: &mut PhotocraftApp, session: &str, languages: Vec<Strin
     }
 }
 
-/// A zigzag along the screen segment `p`–`q`, on the side below the text.
-fn wave(p: egui::Pos2, q: egui::Pos2) -> Vec<egui::Pos2> {
+/// A zigzag along the screen segment `p`–`q`, drawn with a line `width` points wide: it alternates between the two sides
+/// of the segment, which itself lies below the text.
+fn wave(p: egui::Pos2, q: egui::Pos2, width: f32) -> Vec<egui::Pos2> {
+    let (amplitude, step) = (WAVE_AMPLITUDE * width, (WAVE_STEP * width).max(1.0));
     let along = q - p;
     let length = along.length();
     if !length.is_finite() || length < f32::EPSILON {
@@ -145,10 +158,10 @@ fn wave(p: egui::Pos2, q: egui::Pos2) -> Vec<egui::Pos2> {
     }
     let dir = along / length;
     let normal = egui::vec2(-dir.y, dir.x);
-    let steps = (length / WAVE_STEP).ceil().clamp(1.0, 4096.0) as usize;
+    let steps = (length / step).ceil().clamp(1.0, 4096.0) as usize;
     (0..=steps)
         .map(|i| {
-            let side = if i % 2 == 0 { -WAVE_AMPLITUDE } else { WAVE_AMPLITUDE };
+            let side = if i % 2 == 0 { -amplitude } else { amplitude };
             p + along * (i as f32 / steps as f32) + normal * side
         })
         .collect()
@@ -173,10 +186,14 @@ pub(crate) fn ignore_all(app: &mut PhotocraftApp, word: &str) {
 /// The words underlined in the last pass, as character ranges `[start, end]` of the edited text: `ui.inspect`'s
 /// `misspelledWords`, so an agent reads what the canvas shows. Empty without an edit.
 pub(crate) fn marked_words(app: &PhotocraftApp) -> Vec<[usize; 2]> {
-    if app.ui.text_edit.is_none() {
-        return Vec::new();
+    let (Some(ed), Some(st)) = (app.ui.text_edit.as_ref(), app.session.active()) else { return Vec::new() };
+    let spell = &app.canvas_tools.type_tool.spell;
+    // The ranges belong to the edit they were drawn for, not to a later one on another layer or document.
+    if spell.marked_for.as_ref().is_some_and(|(doc, layer, session)| *doc == st.doc.id.0 && *layer == ed.layer && *session == ed.session) {
+        spell.marked.clone()
+    } else {
+        Vec::new()
     }
-    app.canvas_tools.type_tool.spell.marked.clone()
 }
 
 /// The words Ignore All took this run, as `edit.checkSpelling`'s `ignore` takes them.

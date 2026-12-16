@@ -135,14 +135,10 @@ pub fn misspellings_for_layer(layer: &photocraft_doc::TextLayer, user: &HashSet<
 
 /// [`misspellings_for_layer`] without the words `skip` leaves out.
 pub fn misspellings_for_layer_with(layer: &photocraft_doc::TextLayer, user: &HashSet<String>, max: usize, skip: Skip) -> Vec<LocalizedMisspelling> {
-    let links = if skip.urls { link_spans(&layer.text) } else { Vec::new() };
     let mut out = Vec::new();
-    for (a, b, tag) in words_with_language(layer) {
+    for (a, b, tag) in examined_words(layer, skip) {
         let Some(language) = Language::from_tag(tag.as_deref()) else { continue };
         let word = &layer.text[a..b];
-        if (skip.all_caps && all_caps(word)) || links.iter().any(|&(s, e)| s <= a && b <= e) {
-            continue;
-        }
         let dictionary = language.dictionary();
         if !dictionary.check(word, user) {
             out.push(LocalizedMisspelling {
@@ -156,16 +152,41 @@ pub fn misspellings_for_layer_with(layer: &photocraft_doc::TextLayer, user: &Has
 }
 
 /// The language tags of `layer`'s words that no bundled dictionary checks, each once, in text
-/// order. Their words are never reported as misspelled.
-pub fn unchecked_languages(layer: &photocraft_doc::TextLayer) -> Vec<String> {
+/// order. Their words are never reported as misspelled. Only words a check with `skip` would
+/// examine count: numbers, and the words `skip` leaves out, do not name their language. An empty
+/// tag names no language and is not listed.
+pub fn unchecked_languages(layer: &photocraft_doc::TextLayer, skip: Skip) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (_, _, tag) in words_with_language(layer) {
+    for (_, _, tag) in examined_words(layer, skip) {
         if Language::from_tag(tag.as_deref()).is_none()
             && let Some(tag) = tag
+            && !tag.trim().is_empty()
             && !out.contains(&tag)
         {
             out.push(tag);
         }
+    }
+    out
+}
+
+/// The words of `layer` (byte ranges) with the language tag of the run their first character is in,
+/// less the words a check examines nowhere: those `skip` leaves out and those every dictionary
+/// accepts (digits, no letters).
+fn examined_words(layer: &photocraft_doc::TextLayer, skip: Skip) -> Vec<(usize, usize, Option<String>)> {
+    let links = if skip.urls { link_spans(&layer.text) } else { Vec::new() };
+    // Words and link spans are both in text order, so one cursor over the links serves every word.
+    let mut link = 0;
+    let mut out = Vec::new();
+    for (a, b, tag) in words_with_language(layer) {
+        let word = &layer.text[a..b];
+        while link < links.len() && links[link].1 < b {
+            link += 1;
+        }
+        let in_link = links.get(link).is_some_and(|&(s, e)| s <= a && b <= e);
+        if in_link || (skip.all_caps && all_caps(word)) || is_exempt(stem(&normalize(word))) {
+            continue;
+        }
+        out.push((a, b, tag));
     }
     out
 }
@@ -378,9 +399,8 @@ impl Dictionary {
     /// Whether `word` is spelled correctly (also accepting `user` words, compared without case).
     pub fn check(&self, word: &str, user: &HashSet<String>) -> bool {
         let w = normalize(word);
-        let w = w.strip_suffix("'s").or_else(|| w.strip_suffix("'S")).filter(|b| !b.is_empty()).unwrap_or(&w);
-        let w = w.trim_matches('\'');
-        if w.is_empty() || w.chars().any(|c| c.is_numeric()) || !w.chars().any(char::is_alphabetic) {
+        let w = stem(&w);
+        if is_exempt(w) {
             return true;
         }
         let lower = w.to_lowercase();
@@ -491,6 +511,17 @@ impl Dictionary {
 /// Typographic apostrophes → `'`.
 fn normalize(w: &str) -> String {
     w.replace(['\u{2019}', '\u{2018}', '\u{02BC}'], "'")
+}
+
+/// `w` (already normalized) without a possessive ending and outer apostrophes: the form a check looks up.
+fn stem(w: &str) -> &str {
+    let w = w.strip_suffix("'s").or_else(|| w.strip_suffix("'S")).filter(|b| !b.is_empty()).unwrap_or(w);
+    w.trim_matches('\'')
+}
+
+/// Whether a check accepts the stem `w` whatever the dictionary: empty, with digits or with no letters.
+fn is_exempt(w: &str) -> bool {
+    w.is_empty() || w.chars().any(|c| c.is_numeric()) || !w.chars().any(char::is_alphabetic)
 }
 
 fn capitalize(w: &str) -> String {

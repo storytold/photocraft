@@ -35,6 +35,37 @@ impl<'a> LayerHost<'a> {
         if range.is_empty() || is_vertical(self.app, self.layer) || !uniform(text, range) { by } else { by * 0.5 }
     }
 
+    /// The underline segments of each of `ranges` (character ranges in text order, not overlapping), from one layout
+    /// and one pass over its clusters: the same segments `underline_segments` gives for each range alone.
+    pub(super) fn underline_segments_of(&mut self, ranges: &[Range<usize>]) -> Vec<Vec<[Point; 2]>> {
+        let mut out = vec![Vec::new(); ranges.len()];
+        let Some(g) = self.laid_out() else { return out };
+        let bytes: Vec<(usize, usize)> = ranges.iter().map(|r| (byte_of(&g.text, r.start), byte_of(&g.text, r.end))).collect();
+        // The extent of the clusters each range covers on each line, keyed by range and line.
+        let mut extents: std::collections::BTreeMap<(usize, usize), (f32, f32)> = std::collections::BTreeMap::new();
+        for c in &g.l.clusters {
+            let at = bytes.partition_point(|&(a, _)| a <= c.range.start);
+            let Some(index) = at.checked_sub(1).filter(|&i| c.range.end <= bytes[i].1) else { continue };
+            let e = extents.entry((index, c.line)).or_insert((f32::MAX, f32::MIN));
+            *e = (e.0.min(c.x), e.1.max(c.x + c.advance));
+        }
+        for ((index, li), (x0, x1)) in extents {
+            let (a, b) = bytes[index];
+            let Some(ln) = g.l.lines.get(li) else { continue };
+            if x0 >= x1 {
+                continue;
+            }
+            let y = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end)) + ln.descent * 0.5;
+            // On a path the run is cut into short pieces so the line bends with it.
+            let n = if g.warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
+            for i in 0..n {
+                let (p, q) = (x0 + (x1 - x0) * i as f32 / n as f32, x0 + (x1 - x0) * (i + 1) as f32 / n as f32);
+                out[index].push([g.at(p, y), g.at(q, y)]);
+            }
+        }
+        out
+    }
+
     fn laid_out(&mut self) -> Option<Laid> {
         let (l, aff, text) = layout(self.app, self.layer)?;
         let warp = path_warp(self.app, self.layer, &l);
@@ -237,27 +268,7 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn underline_segments(&mut self, range: Range<usize>) -> Vec<[Point; 2]> {
-        let Some(g) = self.laid_out() else { return Vec::new() };
-        let (a, b) = (byte_of(&g.text, range.start), byte_of(&g.text, range.end));
-        let mut out = Vec::new();
-        for (li, ln) in g.l.lines.iter().enumerate() {
-            let (x0, x1) =
-                g.l.clusters
-                    .iter()
-                    .filter(|c| c.line == li && c.range.start >= a && c.range.end <= b)
-                    .fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c.x), hi.max(c.x + c.advance)));
-            if x0 >= x1 {
-                continue;
-            }
-            let y = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end)) + ln.descent * 0.5;
-            // On a path the run is cut into short pieces so the line bends with it.
-            let n = if g.warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
-            for i in 0..n {
-                let (p, q) = (x0 + (x1 - x0) * i as f32 / n as f32, x0 + (x1 - x0) * (i + 1) as f32 / n as f32);
-                out.push([g.at(p, y), g.at(q, y)]);
-            }
-        }
-        out
+        self.underline_segments_of(&[range]).into_iter().flatten().collect()
     }
 
     fn lines(&mut self) -> Vec<HostLine> {

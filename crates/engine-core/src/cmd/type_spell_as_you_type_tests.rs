@@ -56,3 +56,35 @@ fn languages_without_a_dictionary_are_named_and_not_checked() {
     assert_eq!(words(&r), ["Teh"], "the French words are not flagged");
     assert_eq!(r["unchecked"], json!(["fr"]));
 }
+
+#[test]
+fn only_words_a_check_would_examine_name_their_language() {
+    let (mut s, id) = session("2024 PARIS www.zqxvshop.com bonjuor");
+    s.execute("type.setStyle", json!({"layer": id, "range": [0, 28], "language": "fr"})).unwrap();
+    let r = s.execute(CMD, json!({"layer": id, "skipAllCaps": true, "skipUrls": true})).unwrap();
+    assert!(r.get("unchecked").is_none(), "no French word is left unchecked: {r}");
+    let r = s.execute(CMD, json!({"layer": id})).unwrap();
+    assert_eq!(r["unchecked"], json!(["fr"]), "Check Spelling alone skips none of them: {r}");
+    // A French word makes the language count.
+    s.execute("type.setStyle", json!({"layer": id, "range": [28, 35], "language": "fr"})).unwrap();
+    let r = s.execute(CMD, json!({"layer": id, "skipAllCaps": true, "skipUrls": true})).unwrap();
+    assert_eq!(r["unchecked"], json!(["fr"]));
+}
+
+#[test]
+fn an_empty_language_tag_names_no_language() {
+    let (mut s, id) = session("zqxv bonjuor");
+    s.execute("type.setStyle", json!({"layer": id, "range": [0, 12], "language": ""})).unwrap();
+    let r = s.execute(CMD, json!({"layer": id})).unwrap();
+    assert!(r.get("unchecked").is_none(), "{r}");
+}
+
+#[test]
+fn a_skip_option_that_is_not_a_boolean_is_refused() {
+    let (mut s, id) = session("Teh");
+    for key in ["skipAllCaps", "skipUrls"] {
+        for value in [json!("true"), json!(1)] {
+            assert!(s.execute(CMD, json!({"layer": id, key: value})).is_err(), "{key}");
+        }
+    }
+}
