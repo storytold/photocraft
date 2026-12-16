@@ -14,7 +14,8 @@
 //! - With two or more layers or a group selected, no bar is shown.
 //! - On the Background layer, Free Transform is greyed.
 //! - On a locked layer, Remove background is greyed: it takes unlocked pixel or smart object layers.
-//! - On a video layer with Lock All on or hidden, Free Transform is greyed; a plain pixel layer keeps it.
+//! - On a video layer with Lock All on or hidden (by itself or by a group around it), Free Transform is greyed where it
+//!   would move the layer; a plain pixel layer keeps it.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -87,10 +88,20 @@ fn can_remove_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.mode != photocraft_doc::ColorMode::Indexed) && crate::menus::is_enabled(app, "layer.removeBackground")
 }
 
-/// Whether `layer` is a video layer whose Free Transform the bar greys: with Lock All on or the layer hidden, the
-/// reference greys that one control on a video layer and leaves the others as they are (#19743).
-fn video_transform_held(layer: &photocraft_doc::Layer) -> bool {
-    layer.video.is_some() && (layer.locks.all || !layer.visible)
+/// Whether `layer` is a video layer whose Free Transform the bar greys: with Lock All on or the layer hidden, itself or
+/// by a group around it, the reference greys that control on a video layer (#19743). A targeted path, unlinked mask or
+/// Quick Mask transforms instead of the layer, so it keeps the control live.
+fn video_transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> bool {
+    if layer.video.is_none() {
+        return false;
+    }
+    let Some(path) = doc.path_of(layer.id) else { return false };
+    if !doc.effective_locks(layer.id).all && doc.shown_at(&path) {
+        return false;
+    }
+    let target = crate::canvas::paint_target(app);
+    crate::vector_ui::free_transform_path(app).is_none()
+        && matches!(photocraft_engine::transform_cmds::lone_target(doc, Some(layer.id), &json!({ "target": target })), Ok(None))
 }
 
 // ── anchor ──────────────────────────────────────────────────────────────────
@@ -190,7 +201,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         let can_cutout = not_indexed;
         let can_remove = can_remove_background(app);
         // On Background, Free Transform is greyed, and so it is on a locked or hidden video layer.
-        let can_transform = not_indexed && !st.doc.is_background(active_id) && !video_transform_held(layer);
+        let can_transform = not_indexed && !st.doc.is_background(active_id) && !video_transform_held(app, &st.doc, layer);
 
         // 1. Remove background (text button)
         if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {
