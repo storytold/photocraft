@@ -564,6 +564,12 @@ fn the_move_preview_matches_the_move() {
     let shown = moved(&before, &ids, 7, 4).unwrap();
     s.execute("layer.translate", json!({"layer": a.0, "dx": 7, "dy": 4})).unwrap();
     assert_eq!(layer_bounds(shown.layer(a).unwrap()), Some(bounds(&s, a)));
+    // Each frame says it holds the drag start's pixels moved (#22295): the GPU compositor then
+    // moves the layer's effect maps with it without reading its shape again.
+    let start = before.layer(a).unwrap().surface().unwrap().generation();
+    let frame = |dx: i32, dy: i32| moved(&before, &ids, dx, dy).unwrap().layer(a).unwrap().surface().unwrap().shifted_from();
+    assert_eq!(frame(7, 4), (start, 7, 4));
+    assert_eq!(frame(-3, 9), (start, -3, 9));
     // Locked layers don't move in the preview either.
     let mut locked = (*before).clone();
     locked.layer_mut(a).unwrap().locks.position = true;

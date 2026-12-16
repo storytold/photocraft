@@ -2754,6 +2754,52 @@ fn layer_effects_move_with_a_layer_overhanging_the_canvas() {
 }
 
 #[test]
+fn layer_effects_follow_a_move_drag_without_reading_the_shape() {
+    // A layer with a layer style and a mask, dragged with the Move tool (#22295): every frame
+    // shows it moved from where the drag started (`Surface::shifted`). The maps move with it without the effect
+    // shape being read again, and the result still matches the CPU. A frame whose pixels changed
+    // too, or whose mask stayed put, is checked and rebuilt.
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(200, 150, SampleType::U8);
+    let mut l = noise_layer("photo", PixelFormat::RGBA8, Rect::new(30, 20, 150, 110), 3, 0.6);
+    let mut m = LayerMask::reveal_all();
+    m.surface = photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[1.0]);
+    m.surface.fill_rect(Rect::new(60, 40, 90, 70), &[0.0]);
+    l.mask = Some(m);
+    l.effects.items = vec![
+        Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 120.0, 6.0, 5.0, 0.0)),
+        Effect::Stroke(stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0)))),
+    ];
+    d.layers.push(l);
+    let first = fx_check(&mut g, &d, "initial");
+    assert!(first.fx_programs > 0 && first.fx_shapes == 1, "{first:?}");
+    let frame = |dx: i32, dy: i32, with_mask: bool| {
+        let mut f = d.clone();
+        let l = &mut f.layers[1];
+        let s = l.surface().unwrap();
+        let moved = s.shifted(dx, dy, photocraft_raster::Surface::content_bounds);
+        *l.surface_mut().unwrap() = moved;
+        if let Some(m) = l.mask.as_mut().filter(|_| with_mask) {
+            m.surface = m.surface.shifted(dx, dy, |_| Rect::new(-100, -100, 300, 250));
+        }
+        f
+    };
+    for (dx, dy) in [(3, 2), (9, -4), (-5, 7), (1, 1)] {
+        let s = fx_check(&mut g, &frame(dx, dy, true), &format!("dragged by ({dx}, {dy})"));
+        assert_eq!((s.fx_checked, s.fx_shapes, s.fx_programs), (0, 0, 0), "dragged by ({dx}, {dy}): {s:?}");
+    }
+    // The layer moved without its mask: its content still comes from the cached pixels, but the
+    // mask did not move with them, so its shape changed.
+    let s = fx_check(&mut g, &frame(6, 2, false), "dragged without the mask");
+    assert!(s.fx_checked > 0 && s.fx_shapes == 1, "{s:?}");
+    // Painted on as well: the shape is read and the maps rebuilt.
+    let mut painted = frame(4, 3, true);
+    painted.layers[1].surface_mut().unwrap().fill_rect(Rect::new(100, 60, 120, 80), &[0.0, 0.0, 0.0, 0.0]);
+    let s = fx_check(&mut g, &painted, "dragged and painted");
+    assert!(s.fx_checked > 0 && s.fx_shapes == 1, "{s:?}");
+}
+
+#[test]
 fn layer_effects_move_with_a_layer_much_larger_than_the_canvas() {
     // A pasted photo far larger than the canvas, with layer effects, dragged with the Move tool
     // (#11236): its effect region is cut to the canvas window, so it keeps its place while every
