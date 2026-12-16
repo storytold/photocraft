@@ -117,9 +117,9 @@ fn copy_renames_the_open_type_edit_history_step() {
     let id = app.run("type.create", json!({"text": "Ab", "font": "Inter", "size": 18, "x": 10, "y": 40})).unwrap()["layer"].as_u64().unwrap();
     begin_edit(&mut app, LayerId(id));
     assert!(LayerHost::new(&mut app, LayerId(id)).replace(2..2, "c", EditKind::Typed).is_some());
-    assert_eq!(undo_label(&app).as_deref(), Some("Edit Type"));
+    assert_eq!(undo_label(&app).as_deref(), Some("Edit Type Layer"));
     super::remember_selection(&mut app, TextSelection::new(0, 2));
-    assert_eq!(undo_label(&app).as_deref(), Some("Edit Type"));
+    assert_eq!(undo_label(&app).as_deref(), Some("Edit Type Layer"));
     assert_eq!(app.ui.styled_text_clipboard.clone().expect("stored").text, "Ab");
 }
 

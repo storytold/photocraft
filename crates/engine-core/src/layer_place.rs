@@ -55,6 +55,9 @@ pub enum Place {
     /// Never on an artboard its content is centred off, even beside a layer on that board: it goes
     /// above the board, or onto a higher board it is centred on, which would otherwise hide it.
     AutoEditable,
+    /// Editable content that must go above the artboard itself, using the same clipping rules as
+    /// editable content placed off an artboard.
+    AboveArtboard,
     /// Directly above the anchor, never inside it: a layer made from another layer, or the second
     /// and later of several new layers.
     Above,
@@ -147,9 +150,9 @@ pub fn insert_new(doc: &mut Document, anchor: Option<LayerId>, mut layer: Layer,
                 index += 1;
             }
             layer.clipped = false;
-        } else if matches!(place, Place::AutoEditable | Place::AboveNew)
+        } else if matches!(place, Place::AutoEditable | Place::AboveArtboard | Place::AboveNew)
             && index > 0
-            && sib.get(index - 1).is_some_and(|below| below.artboard().is_some() && (place == Place::AutoEditable || Some(below.id) != anchor))
+            && sib.get(index - 1).is_some_and(|below| below.artboard().is_some() && (place != Place::AboveNew || Some(below.id) != anchor))
         {
             // New content placed directly above an artboard (pasted off its board, or beside a
             // board that doesn't take it): never clipped to it, where the board would clip it
