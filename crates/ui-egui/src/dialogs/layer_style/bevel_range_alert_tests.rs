@@ -33,11 +33,24 @@ fn type_and_tab(h: &mut H, label: &str, text: &str) {
     h.run_steps(4);
 }
 
+/// `text` with every grouping mark between two digits removed (`1.000`, `1,000`, `1 000`, `1’000`), whatever
+/// the machine's number format, and the minus sign made plain. The full stop that ends a sentence stays.
+fn plain_digits(text: &str) -> String {
+    const GROUPING: [char; 7] = [',', '.', ' ', '\u{a0}', '\u{202f}', '\u{2019}', '\''];
+    let chars: Vec<char> = text.chars().map(|c| if c == '\u{2212}' { '-' } else { c }).collect();
+    let mut plain = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        let between_digits = i > 0 && chars[i - 1].is_ascii_digit() && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+        if !(GROUPING.contains(&c) && between_digits) {
+            plain.push(c);
+        }
+    }
+    plain
+}
+
 /// The messages of the alerts on screen, with the digit grouping and minus sign made plain.
 fn alerts(h: &H) -> Vec<String> {
-    h.query_all_by_role(Role::AlertDialog)
-        .map(|alert| alert.accesskit_node().description().unwrap_or_default().replace(',', "").replace('\u{2212}', "-"))
-        .collect()
+    h.query_all_by_role(Role::AlertDialog).map(|alert| plain_digits(&alert.accesskit_node().description().unwrap_or_default())).collect()
 }
 
 fn value(h: &H, id: craft::ui::dialog::DialogId, key: &str) -> Option<f64> {
