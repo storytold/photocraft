@@ -2,11 +2,15 @@ use super::edit::{
     TEMPLATE_NODES, all_copies_fit, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object,
     with_modes,
 };
-use super::import::{OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real};
+use super::import::{
+    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
+    pair_runs, parse_txt2, postscript_for, real,
+};
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
     TySh, UnicodeString, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
+use photocraft_doc::text::{DynamicLayout, DynamicText};
 
 /// A fill colour as EngineData and `Txt2` store it: the colour type (0 gray, 1 RGB, 2 CMYK) and
 /// its values, alpha first.
@@ -21,13 +25,18 @@ fn fill_color(c: &Color) -> (i64, Vec<E>) {
     }
 }
 
+/// `tag` as Photoshop's on/off flag for it: the style's first entry for the tag, on at value 1 (the
+/// first alternate). A character's own alternate (`import::txt2_alternate`), which Photoshop keeps
+/// apart from the flags, follows that entry, so it never decides the flag. `None` when the style
+/// doesn't set the feature.
+fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
+    s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1)
+}
+
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
     let (color_type, values) = fill_color(&s.color);
-    let mut opentype: Vec<(String, E)> = OPENTYPE_KEYS
-        .iter()
-        .filter(|(_, tag)| s.features.iter().any(|f| f.tag == *tag && f.value > 0))
-        .map(|(key, _)| (key.to_string(), E::Bool(true)))
-        .collect();
+    let mut opentype: Vec<(String, E)> =
+        OPENTYPE_KEYS.iter().filter(|(_, tag)| flag_feature(s, tag) == Some(true)).map(|(key, _)| (key.to_string(), E::Bool(true))).collect();
     let mut dict = vec![
         ("Font".into(), E::Int(font as i64)),
         ("FontSize".into(), real(s.size_pt / k)),
@@ -261,7 +270,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
             paint.set("0", E::Int(kind));
             paint.set("1", E::Array(values));
         }
-        let feature = |tag: &str| s.features.iter().find(|f| f.tag == tag).map(|f| f.value > 0);
+        let feature = |tag: &str| flag_feature(s, tag);
         for (key, tag) in TXT2_FEATURES {
             style.set(key, E::Bool(feature(tag).unwrap_or(tag == "calt")));
         }
@@ -384,7 +393,7 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
             }
         }
     }
-    let feature = |tag: &str| s.features.iter().find(|f| f.tag == tag).map(|f| f.value > 0);
+    let feature = |tag: &str| flag_feature(s, tag);
     if !TXT2_FEATURES.iter().all(|&(key, tag)| flag(key, feature(tag).unwrap_or(tag == "calt"))) {
         return false;
     }
@@ -481,7 +490,7 @@ fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
             }
         }
     }
-    let feature = |tag: &str| s.features.iter().find(|f| f.tag == tag).map(|f| f.value > 0);
+    let feature = |tag: &str| flag_feature(s, tag);
     if !TD_FEATURES.iter().all(|&(key, tag)| flag(key, feature(tag).unwrap_or(tag == "calt"))) {
         return false;
     }
@@ -571,7 +580,7 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
             paint.set("Type", E::Int(kind));
             paint.set("Values", E::Array(values));
         }
-        let feature = |tag: &str| s.features.iter().find(|f| f.tag == tag).map(|f| f.value > 0);
+        let feature = |tag: &str| flag_feature(s, tag);
         for (key, tag) in TD_FEATURES {
             features.set(key, E::Bool(feature(tag).unwrap_or(tag == "calt")));
         }
@@ -754,7 +763,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     let template = prev_objects.iter().rev().find(|o| names_one_frame(o) && fits(o, &mut { TEMPLATE_NODES }) && edited_object(o, "\r").is_some());
     // The frame each written object is drawn in, with its layer's shape (type on a path lives
     // only in the frame, #7962).
-    let mut frame_shapes: Vec<(usize, &TextShape)> = Vec::new();
+    let mut frame_shapes: Vec<(usize, usize, &TextShape)> = Vec::new();
     // A new or rebuilt object must not be drawn in a frame another object is drawn in: the two
     // layers would share one shape. The frames the file's objects name are taken; a free one is
     // found past the frame list and the slots (`pad_frames` adds it).
@@ -899,7 +908,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         }
         object.set("0", model);
         if let Some(frame) = object_frame(&object, true) {
-            frame_shapes.push((frame, &layer.shape));
+            frame_shapes.push((at, frame, &layer.shape));
         }
         if slots.len() <= at {
             slots.resize(at + 1, E::dict());
@@ -919,20 +928,25 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         ])
     });
     pad_frames(&mut outer, slots.len().max(frames_needed));
-    // A path layer's frame holds its path; a layer taken off its path loses its path frame. An
-    // unchanged path leaves the file's frame as it was, and so does a frame the file already had
-    // more than one object drawn in (which layer's shape it should hold is unknown).
+    // A frame follows its layer's shape. Never rewrite a shared frame: unexported objects kept
+    // from the input block can still use it.
     let mut claims: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    for (at, _) in &frame_shapes {
-        *claims.entry(*at).or_default() += 1;
+    for frame in slots.iter().filter_map(|object| object_frame(object, true)) {
+        *claims.entry(frame).or_default() += 1;
     }
     if let Some(E::Array(frames)) = outer.get_mut("0").and_then(|v| v.get_mut("8")).and_then(|v| v.get_mut("0")) {
-        for (at, shape) in frame_shapes {
-            if claims.get(&at) != Some(&1) {
+        for (slot, frame, shape) in frame_shapes {
+            if claims.get(&frame) != Some(&1) {
                 continue;
             }
-            if let Some(entry) = frames.get_mut(at) {
+            if let Some(entry) = frames.get_mut(frame) {
+                let box_to_point =
+                    matches!(shape, TextShape::Point) && entry.get("0").is_some_and(|frame| crate::psd_path::frame_kind(frame) == crate::psd_path::BOX_FRAME);
                 crate::psd_path::update_frame(entry, shape);
+                if box_to_point && let Some(E::Dict(object)) = slots.get_mut(slot) {
+                    // Pen positions laid out in the old paragraph rectangle no longer apply.
+                    object.retain(|(key, _)| key != "21");
+                }
             }
         }
     }
@@ -1398,6 +1412,7 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     set(&mut text, "bounds", rect("bounds"));
     set(&mut text, "boundingBox", rect("boundingBox"));
     set(&mut text, "EngineData", D::RawData(ed::write(&e)));
+    write_dynamic(&mut text, layer.dynamic);
     let warp = match (&layer.warp, old.as_ref().and_then(|o| o.warp.clone())) {
         (Some(w), _) => Some(
             Descriptor::new("warp")
@@ -1414,6 +1429,53 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     let warped = warp.as_ref().is_some_and(|w| enum_value(w, "warpStyle").is_some_and(|s| s != "warpNone"));
     let bounds = if warped { [l, t, r, b] } else { [0.0; 4] };
     write_tysh(&TySh { transform: layer.transform, text, warp, bounds })
+}
+
+/// Writes `dynamic` as the type descriptor's `textDynamic*` keys. Keys that already read as
+/// `dynamic` stay as they are (offsets and key order included), and so do malformed keys on a
+/// layer without a layout; a layer whose layout was turned off keeps only
+/// `textDynamicMagicPath = false`.
+fn write_dynamic(text: &mut Descriptor, dynamic: Option<DynamicText>) {
+    let dynamic = dynamic.map(DynamicText::normalized);
+    let read = dynamic_text(text);
+    if read == dynamic {
+        return;
+    }
+    let items = match dynamic {
+        Some(d) => dynamic_items(text, d, read.map(|r| r.layout) == Some(d.layout)),
+        None => vec![(Id::new("textDynamicMagicPath"), D::Boolean(false))],
+    };
+    text.items.retain(|(k, _)| !k.as_bytes().starts_with(DYNAMIC_PREFIX.as_bytes()));
+    text.items.extend(items);
+}
+
+/// The `textDynamic*` keys of `d`, in the order the reference application writes them. The path
+/// offsets come from `old` when it has the same layout (`same_layout`), else 0 and the end
+/// offset a new conversion gets.
+fn dynamic_items(old: &Descriptor, d: DynamicText, same_layout: bool) -> Vec<(Id, D)> {
+    // A value written from an f32 setting, without the f32's binary noise (0.37, not 0.370000005).
+    let number = |v: f32| D::Double((f64::from(v) * 1e6).round() / 1e6);
+    let key = |k: &str, v: D| (Id::new(k), v);
+    let convert = DYNAMIC_LAYOUTS.iter().find(|(l, _)| *l == d.layout).map_or("textDynamicToBlockType", |(_, v)| *v);
+    let mut items = vec![key("textDynamicConvert", enumv("textDynamicConvert", convert))];
+    if d.layout.is_path() {
+        let (alignment, to) =
+            DYNAMIC_POSITIONS.iter().find(|(p, _, _)| *p == d.position).map_or(("textDynamicPathAlignmentHorizontalOrCenter", "Top"), |(_, a, t)| (*a, *t));
+        let offset = |k: &str| if same_layout { old.get(k).cloned() } else { None };
+        let end = if d.layout == DynamicLayout::Circle { 3.94 } else { 2.0 };
+        items.extend([
+            key("textDynamicPathAlignment", enumv("textDynamicPathAlignment", alignment)),
+            key("textDynamicPathDirection", enumv("textDynamicPathDirection", if d.reverse { "CounterClockwise" } else { "Clockwise" })),
+            key("textDynamicPathAlignTo", enumv("textDynamicPathAlignTo", to)),
+            key("textDynamicPathStartOffset", offset("textDynamicPathStartOffset").unwrap_or(D::Double(0.0))),
+            key("textDynamicPathEndOffset", offset("textDynamicPathEndOffset").unwrap_or(D::Double(end))),
+        ]);
+    } else {
+        items.push(key("textDynamicLineGap", number(d.line_spacing)));
+        items.push(key("textDynamicWordGapV2", number(d.word_spacing)));
+    }
+    items.push(key("textDynamicMagicPath", D::Boolean(true)));
+    items
 }
 
 #[cfg(test)]

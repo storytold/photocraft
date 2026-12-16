@@ -152,6 +152,11 @@ pub struct ExportSettings {
     /// Read and embed the files linked smart objects name ([`photocraft_io::ExportOptions::read_linked_files`]).
     /// Off for automation saves, which are granted only their target.
     pub read_linked_files: bool,
+    /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): always
+    /// keep the alpha channel. The layer document these exports build already stores the area it
+    /// never painted as white with a zero alpha, from the layer's own geometry (#14990). Off for
+    /// whole-document exports, which keep their RGB file for an opaque composite.
+    pub layer_alpha: bool,
 }
 
 impl Default for ExportSettings {
@@ -179,6 +184,7 @@ impl Default for ExportSettings {
             document_path: None,
             pcraft_cache: None,
             read_linked_files: true,
+            layer_alpha: false,
         }
     }
 }
@@ -217,6 +223,7 @@ impl ExportSettings {
         opts.document_path = self.document_path.clone();
         opts.pcraft_cache = self.pcraft_cache.clone();
         opts.read_linked_files = self.read_linked_files;
+        opts.layer_alpha = self.layer_alpha;
         opts
     }
 }
@@ -402,8 +409,15 @@ pub type ClipboardGetFn = Box<dyn FnMut() -> Result<Option<(u32, u32, Vec<u8>)>,
 /// Read original SVG markup for an explicit Paste As. A read error preserves the internal copy.
 pub type ClipboardGetSvgFn = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String>>;
 
+/// Read plain text from the OS clipboard: for an explicit paste action, and for a type-edit paste that no window paste
+/// reply answers (automation). `Ok(None)`: no text there.
+pub type ClipboardGetTextFn = Box<dyn FnMut() -> Result<Option<String>, String>>;
+
 /// Whether the last clipboard read found no way to reach the OS clipboard at all.
 pub type ClipboardUnreadableFn = Box<dyn Fn() -> bool>;
+
+/// Whether the OS clipboard currently holds pasteable content of a given kind (#18253).
+pub type ClipboardHasFn = Box<dyn Fn() -> bool>;
 
 /// An editor selected by the user, never an executable supplied by document metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -571,8 +585,8 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
-    /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion);
-    /// `None` on the web and in tests that install none, where no file moves.
+    /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
+    /// menu set's `.mnu` file); `None` on the web and in tests that install none.
     pub trash: Option<TrashFn>,
     /// Size and modification time of a file (native); `None` on the web, where Save never
     /// writes back to a file.
@@ -638,9 +652,21 @@ pub struct Services {
     /// SVG text copied by another app: imported only by an explicit pixels/path/shape paste,
     /// and read after an ordinary paste too, only to remember which SVG came with that image.
     pub clipboard_get_svg: Option<ClipboardGetSvgFn>,
+    /// Plain text on the OS clipboard, read only by explicit text pastes, never while drawing a menu; also by a type-edit
+    /// paste that no window paste reply answers: `ui.key` Ctrl+V and `ui.menu.invoke edit.paste` under automation
+    /// (#18254). `None` where the host has no reader: the type-edit paste then asks the window.
+    pub clipboard_get_text: Option<ClipboardGetTextFn>,
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
+    /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
+    /// text from image content (#18253); `None` when the host can't probe.
+    pub clipboard_has_text: Option<ClipboardHasFn>,
+    /// Whether the OS clipboard holds content the image getter pastes although it also holds text (copied image
+    /// files, SVG source): a `true` keeps image Paste enabled beside text. `false` or `None`: enablement falls back
+    /// to `clipboard_get_image` being installed, except when [`Self::clipboard_has_text`] reports text (#18253).
+    /// Both probes run when the window gains focus or the app copies, never on idle frames.
+    pub clipboard_has_image: Option<ClipboardHasFn>,
     /// Preferences persistence: the platform config directory on native, browser storage on
     /// the web (see `prefs_ui`).
     #[cfg(target_arch = "wasm32")]

@@ -31,6 +31,7 @@ mod commit;
 mod draw;
 mod options_bar;
 mod preview;
+mod sharp_type;
 mod warp;
 
 pub(crate) use begin::moving_layers;
@@ -41,21 +42,23 @@ pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, leave_warp, warps_active_layer,
     warps_type,
 };
-pub(crate) use begin::{begin_content_aware, begin_from_controls};
+pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, committing};
+pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, unsaved_transform};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 pub use draw::{SessionShown, show_in_canvas};
-pub(crate) use draw::{moves_selection, selection_map};
-pub(crate) use options_bar::{bar_key, bar_layout_key};
+pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
+pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
-pub(crate) use preview::solo_layer;
-use preview::{Above, composite_image, show_only};
+pub(crate) use preview::show_only;
+use preview::{Above, composite_image};
 #[cfg(test)]
 use preview::{covering, preview_image};
+pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
 pub(crate) use preview::{poll_preview, read_surface};
+pub(crate) use sharp_type::sharpen_type;
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
@@ -163,8 +166,12 @@ pub struct OpenPreview {
     /// The moving layer's clipping group (#6700), composited through `styled`.
     clip: Option<clip::ClipPreview>,
     /// The document area `textures` cover when it is more than the box's frame: a paragraph's
-    /// letters that draw outside its text box. They are mapped through the frame's transform.
+    /// letters that draw outside its text box, or point type's ink past its text box (faux italic,
+    /// baseline shift, overhanging glyphs, #20036). They are mapped through the frame's transform.
     texture_rect: Option<photocraft_geom::Rect>,
+    /// The layers under a moving layer whose blend mode reaches them, rendered for its composite
+    /// (#11588).
+    backdrop: crate::transform_fx::Backdrop,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -201,7 +208,12 @@ impl OpenPreview {
             several: None,
             clip: None,
             texture_rect: None,
+            backdrop: crate::transform_fx::Backdrop::default(),
         }
+    }
+
+    pub(crate) fn backdrop(&self) -> &crate::transform_fx::Backdrop {
+        &self.backdrop
     }
 }
 
@@ -223,6 +235,11 @@ struct Several {
     /// The document area the texture covers: the frame grown by the reach of the moving layers'
     /// styles, so a shadow, glow or outside stroke past their content moves with the box.
     rect: photocraft_geom::Rect,
+    /// Each moving layer on its own over `rect`, from the bottom up, when a shown layer that
+    /// stays lies between two of them in the stack (#17842): the preview then composites the
+    /// stack with them where the box puts them ([`preview::StackSource`]), so the layer between
+    /// keeps its place. `None` otherwise: one texture moves over the layers it covers.
+    stack: Option<Vec<(LayerId, egui::ColorImage)>>,
 }
 
 /// Preview preparation can outlive the automation request that opened the box. Respect the
@@ -294,6 +311,10 @@ impl Several {
             .filter(|b| !b.is_empty())
             .fold(extent, |a, b| a.union(&b));
         self.rect = ink.inflate(style_reach(&self.moving, &self.ids));
+        if self.stack.is_some() {
+            let alone = self.ids.iter().map(|id| (*id, composite_image(&preview::alone(&self.moving, *id), self.rect, self.max_side).0)).collect();
+            self.stack = Some(alone);
+        }
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
         PreviewPixels::new(image, uv)
     }
@@ -473,6 +494,9 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sharp_type_tests;
 
 #[cfg(test)]
 mod reference_point_pref_tests;

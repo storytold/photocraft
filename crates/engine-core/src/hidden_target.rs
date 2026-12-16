@@ -61,6 +61,7 @@ const GATED: &[&str] = &[
     "paint.cloneStamp",
     "paint.healingBrush",
     "paint.spotHealing",
+    "paint.redEye",
     "paint.patch",
     "paint.dodge",
     "paint.burn",
@@ -71,6 +72,7 @@ const GATED: &[&str] = &[
     "paint.historyBrush",
     "paint.artHistoryBrush",
     "layer.translate",
+    "layer.setPosition",
 ];
 
 /// Whether the Art History Brush answers a layer's pixels with its 16-bit alert (`ART_HISTORY_BITS16`) in place
@@ -148,14 +150,11 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if shown(&st.doc, layer.id) {
         return None;
     }
-    // The Art History Brush's text was measured on a layer's pixels only.
+    // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
+    // alpha channels and the Quick Mask keep the shared text (not measured).
     Some(match id {
-        "paint.artHistoryBrush" if target == Target::Pixels => {
-            if art_history_bits16_first(&st.doc, layer.id) {
-                ART_HISTORY_BITS16
-            } else {
-                ART_HISTORY_HIDDEN
-            }
+        "paint.artHistoryBrush" if target == Target::Pixels || (target == Target::Mask && art_history_mask_measured(layer)) => {
+            if target == Target::Pixels && art_history_bits16_first(&st.doc, layer.id) { ART_HISTORY_BITS16 } else { ART_HISTORY_HIDDEN }
         }
         // Indexed and Bitmap documents and Erase to History were not measured (#12850): they keep the
         // generic hidden refusal.
@@ -171,6 +170,12 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         "paint.patch" if target == Target::Pixels => PATCH_HIDDEN,
         _ => HIDDEN,
     })
+}
+
+/// Whether the Art History Brush's measured mask texts (#18337) apply to `layer`'s raster mask: an enabled mask on a
+/// layer that is not a group. A group's mask and a disabled mask keep the shared texts (not measured).
+pub fn art_history_mask_measured(layer: &photocraft_doc::Layer) -> bool {
+    !layer.is_group() && layer.mask.as_ref().is_some_and(|mask| mask.enabled)
 }
 
 /// A filter mask and the unmeasured colour modes keep the ordinary hidden-layer error.

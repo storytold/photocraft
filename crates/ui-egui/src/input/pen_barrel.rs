@@ -46,8 +46,8 @@ struct RightPress {
     origin: Pos2,
     /// The pen went past [`JITTER`]: a right-drag, whose moves all pass.
     dragging: bool,
-    /// Made in the air with the button alone (the tip never pressed): a click however far the pen
-    /// moves, so all its moves are held back.
+    /// Made in the air with the button alone (the tip never pressed) and no Alt: a click however
+    /// far the pen moves, so all its moves are held back.
     tipless: bool,
 }
 
@@ -70,9 +70,11 @@ impl BarrelRightClick {
             self.used = false;
         }
         let active = input.held || input.pressed;
-        // The tip pressed after all: a tap, whose moves may make a right-drag again.
+        // Alt+right is a drag (brush resize, the colour HUD), so a press in the air with Alt held may drag as a tap does.
+        let alt = modifiers.alt;
+        // The tip pressed after all, or Alt went down: a tap, whose moves may make a right-drag again.
         if let Some(r) = self.press.as_mut() {
-            r.tipless &= input.tipless;
+            r.tipless &= input.tipless && !alt;
         }
         // A contact that also lifts in this batch is over before the pen's pressure is read, so that reading (0 once
         // the tip is up) cannot tell a tap from a press in the air: its moves decide, as for a tap.
@@ -93,7 +95,7 @@ impl BarrelRightClick {
                     out.push(e);
                 }
                 Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers } if active && self.press.is_none() => {
-                    self.press = Some(RightPress { origin: pos, dragging: false, tipless: input.tipless && !lifts });
+                    self.press = Some(RightPress { origin: pos, dragging: false, tipless: input.tipless && !lifts && !alt && !modifiers.alt });
                     self.used = true;
                     self.last_pos = Some(pos);
                     out.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers });

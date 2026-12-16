@@ -39,11 +39,13 @@ fn tiles_with_corner_gap() -> Session {
 }
 
 #[test]
-fn the_filled_layer_is_named_after_the_first_source() {
+fn a_fully_covered_filled_merge_names_the_top_layer_and_leaves_no_selection() {
     let s = merged(true);
-    let top = s.active().unwrap().doc.layers.last().unwrap();
+    let d = &s.active().unwrap().doc;
+    let top = d.layers.last().unwrap();
     assert_eq!(top.name, "t1.tif (merged)");
     assert!(top.mask.is_none(), "the merged layer has no mask");
+    assert!(d.selection.is_none(), "a fully covered canvas leaves no selection");
 }
 
 #[test]
@@ -55,12 +57,6 @@ fn the_selection_is_the_transparent_area_the_fill_filled() {
     assert!(sel.rgba(b.x1 - 20, b.y0 + 10)[0] > 0.5, "a pixel in the transparent corner is selected");
     assert!(sel.rgba((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2)[0] < 0.5, "a pixel in the middle of the image is not");
     assert!(sel.rgba(b.x0 + 100, b.y0 + 150)[0] < 0.5, "a pixel inside the first tile is not");
-}
-
-#[test]
-fn a_fully_covered_canvas_leaves_no_selection() {
-    let s = merged(true);
-    assert!(s.active().unwrap().doc.selection.is_none());
 }
 
 #[test]
