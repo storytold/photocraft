@@ -223,9 +223,15 @@ fn properties_preview_does_not_cross_documents_with_the_same_layer_id() {
     let second_document = app.session.active().unwrap().doc.id;
     assert_ne!(first_document, second_document);
     // New layer ids are process-global, so explicitly make this fresh document's fill collide with A.
-    let second_state = app.session.document_mut(second_document).unwrap();
-    second_state.doc.layer_mut(second_layer).unwrap().id = first_layer;
-    second_state.active_layer = Some(first_layer);
+    assert!(app.session.set_active(1));
+    app.session
+        .edit("Set up colliding document layer id", |doc, active_layer| {
+            let layer = doc.layer_mut(second_layer).ok_or_else(|| photocraft_engine::EngineError::Other("fixture gradient layer is missing".into()))?;
+            layer.id = first_layer;
+            *active_layer = Some(first_layer);
+            Ok(())
+        })
+        .unwrap();
     let second_doc = app.session.tracked(second_document).unwrap();
     assert!(second_doc.doc.path_of(first_layer).is_some());
     assert!(
