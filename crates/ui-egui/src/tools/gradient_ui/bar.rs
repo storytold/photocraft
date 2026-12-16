@@ -204,10 +204,13 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     Some(None) => blank = true,
                     None => {}
                 }
-                // Escape in the open slider cancels its edit: the cancel carries the value from before it opened. Another
-                // cancel (the field not drawn, a changed host) leaves the opacity as it is.
+                // Escape in the open slider cancels its edit: the cancel carries the value from before it opened, as does a
+                // drag the window's focus loss ends. A field no longer drawn (the bar away) leaves the opacity as it is, so
+                // a value set meanwhile stays.
                 for event in &shown.edit.events {
-                    if let EditEvent::Cancel { reason: CancelReason::Escape, before: Some(Mixed::Same(Some(before))), .. } = event {
+                    if let EditEvent::Cancel { reason, before: Some(Mixed::Same(Some(before))), .. } = event
+                        && *reason != CancelReason::Removed
+                    {
                         app.ui.tool_options.fill_opacity = *before as f32;
                     }
                 }
