@@ -193,6 +193,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "performance.memoryUsageAuto", |r| {
+        r.label("Automatic Memory Usage").help(
+            "On: PhotoCraft may use most of the memory the system has free, not a fixed share of it. Memory Usage and its percentage then only bound each document and its History. Off: the percentage (or the limit above, with no percentage) caps the whole process.",
+        )
+    });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")

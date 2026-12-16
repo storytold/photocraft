@@ -50,7 +50,7 @@ impl Serialize for SavedPrefs {
 
 impl craft::settings::Settings for SavedPrefs {
     const APP_ID: &'static str = "photocraft";
-    const SCHEMA_VERSION: u32 = 2;
+    const SCHEMA_VERSION: u32 = 3;
 
     fn migrate(from: u32, doc: &mut craft::settings::DocumentMut) -> Result<(), craft::settings::MigrateError> {
         if from == 1
@@ -64,6 +64,15 @@ impl craft::settings::Settings for SavedPrefs {
             {
                 doc["tools"]["showReferencePoint"] = legacy;
             }
+        }
+        // As [`migrate_memory_auto`] does for `preferences.json`: a file from before Auto keeps its limits as caps.
+        if from == 2
+            && let Some(performance) = doc.get_mut("performance").and_then(|v| v.as_table_like_mut())
+            && !performance.contains_key("memoryUsageAuto")
+            && let Ok(mut off) = "memoryUsageAuto = false".parse::<craft::settings::DocumentMut>()
+            && let Some(off) = off.remove("memoryUsageAuto")
+        {
+            performance.insert("memoryUsageAuto", off);
         }
         Ok(())
     }
@@ -113,6 +122,7 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
         migrate_integrations(integrations);
     }
     migrate_reference_point(&mut v);
+    migrate_memory_auto(&mut v);
     remap_command_ids(&mut v);
     let color = v.as_object_mut().and_then(|m| m.remove("colorSettings"));
     let presets = v.as_object_mut().and_then(|m| m.remove("presets")).unwrap_or(Value::Null);
@@ -120,6 +130,14 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
     let prefs: Preferences = read_lenient(v, &[], &mut invalid);
     let color_settings = color.map(|c| read_lenient(c, &["colorSettings"], &mut invalid)).unwrap_or_default();
     Ok((SavedPrefs { prefs, color_settings, presets }, invalid))
+}
+
+/// Memory Usage's Auto came after files that hold their limits as caps: such a file says Auto is off. Written into the
+/// file before it is read, so a lenient read (some other value bad) doesn't take the new install's Auto instead.
+fn migrate_memory_auto(v: &mut Value) {
+    if let Some(performance) = v.get_mut("performance").and_then(Value::as_object_mut) {
+        performance.entry("memoryUsageAuto").or_insert(json!(false));
+    }
 }
 
 /// The transform bar's remembered visibility became a Tools preference. A file that already
