@@ -394,16 +394,19 @@ pub(super) fn stroke_dist_outside(s: &Map, m: Metric) -> Vec<f32> {
                     let len = dx.hypot(dy);
                     let j = (sy * wi + sx) as usize;
                     let c = lc[j];
-                    best = best.min(if !partial_seed(c) {
-                        // A full seed keeps its alpha correction, as in `dist_outside_by` and the
-                        // fallback below: a hard-edged seed at reduced opacity is placed by its alpha.
-                        metric_len(m, dx, dy) - (a.min(1.0) - 0.5)
-                    } else {
+                    let edge = if partial_seed(c) { sharp.get(j) } else { None };
+                    best = best.min(if let Some(e) = edge {
                         partial = true;
                         // The same alpha correction for the shape's opacity, which the local
                         // coverage leaves out: `a / c` is the neighbourhood's maximum alpha.
                         let shortfall = 1.0 - (a / c).min(1.0);
-                        sharp.get(j).and_then(|e| e.straight(dx, dy, false)).unwrap_or_else(|| len - edge_offset([dx / len, dy / len], c)) + shortfall
+                        e.straight(dx, dy, false).unwrap_or_else(|| len - edge_offset([dx / len, dy / len], c)) + shortfall
+                    } else {
+                        // A full seed, or a partly covered one on a soft ramp (no sharp edge: its
+                        // neighbours are faint, so the shortfall would read the ramp as opacity),
+                        // keeps its alpha correction, as in `dist_outside_by` and the fallback
+                        // below: it is placed by its alpha.
+                        metric_len(m, dx, dy) - (a.min(1.0) - 0.5)
                     });
                 }
             }

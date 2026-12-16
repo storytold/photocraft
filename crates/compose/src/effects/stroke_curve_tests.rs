@@ -162,6 +162,33 @@ mod corners {
         }
     }
 
+    /// A soft-edged shape (a soft brush, a feathered mask) has no sharp edge pixel: its faint
+    /// outer ramp is not opacity, so the stroke measures as `dist_outside_by` does and keeps its
+    /// width.
+    #[test]
+    fn a_soft_edged_shape_keeps_its_stroke_width() {
+        for ramp in [4.0f32, 8.0] {
+            // A linear ramp up the top side, over `ramp` px ending at y = 60 + ramp.
+            let v: Vec<f32> = (0..N * N)
+                .map(|i| {
+                    let (x, y) = ((i % N) as f32, (i / N) as f32);
+                    let across = |lo: f32, hi: f32, p: f32| ((p + 0.5 - lo) / ramp).min((hi - p - 0.5) / ramp).clamp(0.0, 1.0);
+                    across(60.0, 140.0, x) * across(60.0, 140.0, y)
+                })
+                .collect();
+            let map = Map { w: N, h: N, v };
+            for (m, name) in [(Metric::Chamfer, "chamfer"), (Metric::Euclidean, "exact")] {
+                let field = stroke_dist_outside(&map, m);
+                let plain = super::super::distance::dist_outside_by(&map, m);
+                for (i, (a, b)) in field.iter().zip(&plain).enumerate() {
+                    if *b < 19.0 {
+                        assert!((a - b).abs() < 0.1, "ramp {ramp}, {name} at ({}, {}): {a} against {b}", i % N, i / N);
+                    }
+                }
+            }
+        }
+    }
+
     /// A full seed of a translucent hard-edged shape keeps its alpha correction when a partly
     /// covered pixel is near: a quarter-alpha square with two faint pixels two rows above it.
     #[test]
