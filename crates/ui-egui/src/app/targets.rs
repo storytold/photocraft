@@ -4,6 +4,9 @@ use super::{PhotocraftApp, Value, mask_thumbs_ui};
 #[path = "quick_mask_undo_mask_target_tests.rs"]
 mod quick_mask_undo_mask_target_tests;
 
+/// The paste commands, which write into a targeted mask instead of making a layer (#1035).
+const PASTE_IDS: [&str; 4] = ["edit.paste", "edit.pasteSpecial.pasteInPlace", "edit.pasteSpecial.pasteInto", "edit.pasteSpecial.pasteOutside"];
+
 /// The active layer is an adjustment layer. It has no pixels, so painting and filling it edit its
 /// mask even when its icon thumbnail, not the mask, is the Layers panel's target, as in
 /// Photoshop (#4298).
@@ -44,6 +47,12 @@ impl PhotocraftApp {
     /// mode wins, as the engine routes those itself.
     pub fn with_mask_target(&self, id: &str, params: Value) -> Value {
         if !photocraft_engine::channel_cmds::follows_target(id) || params.get("target").is_some() {
+            return params;
+        }
+        // Paste on an adjustment layer makes a new layer above it: a new adjustment layer targets its mask, and
+        // ⌘V there wrote the pasted picture into that mask (#9863). A shown mask (⌥-click) or one targeted in the
+        // Channels panel still takes the paste, as the engine routes those itself (#1035).
+        if PASTE_IDS.contains(&id) && self.session.active().is_some_and(adjustment_layer_active) {
             return params;
         }
         // The panel's mask target is the active layer's: Rotate/Flip on a named layer turns that
