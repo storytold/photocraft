@@ -303,3 +303,20 @@ fn a_recorded_resolution_alone_saves_to_an_action_file() {
     assert_eq!(saved["skipped"], json!([]), "no step is left out");
     assert_eq!(doc_size(&app), photocraft_doc::Size::new(400, 200), "the pixels stay");
 }
+
+/// A percentage typed into one side of a narrow image shows on both sides, and OK runs that percentage: what the
+/// dialog shows is what the document and a recorded step become (CodeRabbit on #24996).
+#[test]
+fn a_typed_percentage_shows_what_ok_runs() {
+    for field in ["width", "height"] {
+        let mut app = app_with(100, 10_000, 72);
+        let id = open_hosted(&mut app, "image.imageSize");
+        set(&mut app, id, "unit", unit(UnitKind::Percent));
+        set(&mut app, id, field, json!(1.5));
+        let fields = image_fields(&app, id);
+        let shown = |key: &str| fields[key].as_f64().unwrap_or(f64::NAN);
+        assert!((shown("height") - shown("width")).abs() < 1e-6, "{field}: both sides show the typed percentage: {fields}");
+        confirm_by_id(&mut app, id);
+        assert_eq!(doc_size(&app), photocraft_doc::Size::new(2, 150), "{field}: 1.5 % of each side");
+    }
+}
