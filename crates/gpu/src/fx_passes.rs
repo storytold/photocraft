@@ -119,7 +119,7 @@ impl Compositor {
         // Shape over the damage, sampled at the source for displaced shadows.
         if !damage.is_empty() {
             stats.fx_shapes += 1;
-            let v = fresh.take().filter(|_| damage == region).unwrap_or_else(|| fx::shape(doc, layer, damage));
+            let v = fresh.take().filter(|_| damage == region).unwrap_or_else(|| shape(damage));
             // Kept maps: changed tiles need not change the shape. A layer much larger than its
             // effect window replaces every tile on each Move-tool step while the window often
             // sees the same coverage (#11236); only where the shape differs is redone.
