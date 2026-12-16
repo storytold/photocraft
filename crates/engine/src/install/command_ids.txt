@@ -35,6 +35,7 @@ layer.setAdjustment
 layer.replaceAdjustment
 layer.moveTo
 layer.translate
+layer.setPosition
 image.imageRotation.flipCanvasHorizontal
 image.imageRotation.flipCanvasVertical
 image.imageRotation.180
@@ -226,6 +227,7 @@ layer.fill.solidColor.set
 layer.fill.pattern.set
 type.create
 type.edit
+type.editStep
 type.setStyle
 type.rasterize
 type.info
@@ -291,6 +293,8 @@ path.deleteSegment
 path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
+path.copyComponents
+path.pasteComponents
 select.quick
 select.object
 select.subject
@@ -364,6 +368,7 @@ paint.backgroundEraser
 brush.presets.importAbr
 brush.presets.importImage
 gradient.presets.importGrd
+gradient.presets.exportGrd
 style.presets.importAsl
 style.presets.exportAsl
 actions.replace
@@ -922,6 +927,8 @@ tool.presets.new
 tool.presets.select
 tool.presets.edit
 tool.presets.reset
+tool.presets.sortByTool
+tool.presets.convertAll
 cloneSource.list
 cloneSource.select
 cloneSource.set
@@ -1034,6 +1041,7 @@ layer.setEffectsVisible
 view.layerMask
 layer.toggleMaskOverlay
 layer.layerMask.edit
+layer.layerMask.reset
 actions.setHistory
 actions.setPlayback
 actions.move

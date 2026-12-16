@@ -1389,6 +1389,36 @@ fn only_stored_previews_refuse_unreadable_embedded_images() {
     assert!(import_svg_preview_with_work("preview", svg.as_bytes(), MAX_RASTER_PIXELS).is_err());
 }
 
+/// A drawing app's SVG 1.1 export declares its namespaces as entities in an internal subset;
+/// such a file opens, as a drawing and as an embedded image.
+#[test]
+fn a_subset_of_namespace_entities_still_opens() {
+    let svg = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+        <!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [\n\
+        \t<!ENTITY ns_extend \"http://ns.example.com/Extensibility/1.0/\">\n\
+        \t<!ENTITY ns_ai \"http://ns.example.com/Drawing/10.0/\">\n\
+        \t<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n\
+        \t<!ENTITY ns_xlink \"http://www.w3.org/1999/xlink\">\n\
+        ]>\n\
+        <svg version=\"1.1\" xmlns=\"&ns_svg;\" xmlns:xlink=\"&ns_xlink;\" xmlns:x=\"&ns_extend;\" xmlns:i=\"&ns_ai;\" \
+        width=\"4\" height=\"4\"><rect width=\"4\" height=\"4\" fill=\"red\"/></svg>";
+    assert!(import_svg("export", svg.as_bytes()).is_ok());
+    let embedded = image_svg(&embedded_image("image/svg+xml", svg.as_bytes()));
+    assert!(import_svg_preview_with_work("export", embedded.as_bytes(), MAX_RASTER_PIXELS).is_ok());
+}
+
+/// usvg parses with DTDs on: an internal subset's entities would expand into markup the depth
+/// check never counted, for both the top-level drawing and embedded SVG images.
+#[test]
+fn internal_dtd_subsets_are_refused_before_parsing() {
+    let deep = format!("<!DOCTYPE svg [<!ENTITY g \"{}{}\">]>", "<g>".repeat(8), "</g>".repeat(8));
+    let svg = format!("{deep}<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\">&g;</svg>");
+    let error = import_svg("dtd", svg.as_bytes()).unwrap_err().to_string();
+    assert!(error.contains("entity holding markup"), "{error}");
+    let embedded = image_svg(&embedded_image("image/svg+xml", svg.as_bytes()));
+    assert!(import_svg_preview_with_work("dtd", embedded.as_bytes(), MAX_RASTER_PIXELS).is_err());
+}
+
 fn drawing(w: u32, h: u32, body: &str) -> String {
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><defs><filter id=\"f\"><feOffset dx=\"1\"/></filter><pattern id=\"p\" patternUnits=\"userSpaceOnUse\" width=\"TILE\" height=\"TILE\"><rect width=\"4\" height=\"4\"/></pattern></defs>{body}</svg>"

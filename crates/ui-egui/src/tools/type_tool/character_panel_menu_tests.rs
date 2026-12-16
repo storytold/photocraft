@@ -183,7 +183,7 @@ fn the_menu_lists_the_reference_entries_in_order() {
         Shown::Separator,
         greyed("Middle Eastern Features"),
         Shown::Separator,
-        greyed("Reset Character"),
+        row("Reset Character"),
     ];
     let labels = |rows: &[Shown]| rows.iter().map(|r| if let Shown::Row { label, .. } = r { label.clone() } else { "―".into() }).collect::<Vec<_>>();
     // The menu's own rows, then the dock's, Close and Close Tab Group among them.
@@ -295,16 +295,7 @@ fn change_text_orientation_turns_the_selected_layers_and_back() {
 #[test]
 fn entries_without_a_command_are_greyed_and_change_nothing() {
     let (mut app, _) = app();
-    for label in [
-        C::StandardVerticalRomanAlignment,
-        C::TateChuYoko,
-        C::CharacterAlignment,
-        C::FractionalWidths,
-        C::SystemLayout,
-        C::NoBreak,
-        C::MiddleEasternFeatures,
-        C::ResetCharacter,
-    ] {
+    for label in [C::TateChuYoko, C::CharacterAlignment, C::FractionalWidths, C::SystemLayout, C::NoBreak, C::MiddleEasternFeatures] {
         assert_eq!(state(&app, label), state(&app, label).enabled(false), "{label:?} is greyed");
         let revision = app.session.active().unwrap().revision;
         fire(&mut app, label);
@@ -312,11 +303,113 @@ fn entries_without_a_command_are_greyed_and_change_nothing() {
     }
 }
 
+/// #16375: with vertical type selected, Standard Vertical Roman Alignment is live and unchecked while the roman text
+/// stands upright; checking it turns the roman text of both selected layers along the column in one history state,
+/// and unchecking it sets them upright again.
 #[test]
-fn without_a_type_layer_change_text_orientation_is_greyed() {
+fn standard_vertical_roman_alignment_turns_the_roman_text_of_vertical_layers() {
+    let (mut app, ids) = app();
+    let label = C::StandardVerticalRomanAlignment;
+    fire(&mut app, C::ChangeTextOrientation);
+    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "live and unchecked over upright vertical type");
+    let steps = app.session.active().unwrap().history.past_len();
+    fire(&mut app, label);
+    assert!(ids.iter().all(|&id| style(&app, id).rotate_roman), "both selected layers turn their roman text");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "one history state");
+    assert!(checked(&app, label), "checked while the roman text is turned");
+    fire(&mut app, label);
+    assert!(ids.iter().all(|&id| !style(&app, id).rotate_roman), "upright again");
+    assert!(!checked(&app, label), "unchecked again");
+}
+
+/// Over horizontal type the row stays greyed with its check, as the reference shows it, and changes nothing.
+#[test]
+fn standard_vertical_roman_alignment_is_greyed_for_horizontal_type() {
+    let (mut app, ids) = app();
+    let label = C::StandardVerticalRomanAlignment;
+    assert_eq!(state(&app, label), state(&app, label).enabled(false).checked(true));
+    let revision = app.session.active().unwrap().revision;
+    fire(&mut app, label);
+    assert_eq!(app.session.active().unwrap().revision, revision, "nothing changes");
+    assert!(ids.iter().all(|&id| !style(&app, id).rotate_roman));
+}
+
+/// With horizontal and vertical type selected together, the row is live, reads its check from the vertical layer and
+/// changes only that layer, whichever of the two is active.
+#[test]
+fn standard_vertical_roman_alignment_acts_on_the_vertical_layers_of_a_mixed_selection() {
+    let label = C::StandardVerticalRomanAlignment;
+    for vertical_active in [true, false] {
+        let (mut app, [vertical, horizontal]) = app();
+        app.run("layer.select", json!({"layer": vertical.0, "mode": "replace"})).unwrap();
+        fire(&mut app, C::ChangeTextOrientation);
+        let (first, active) = if vertical_active { (horizontal, vertical) } else { (vertical, horizontal) };
+        app.run("layer.select", json!({"layer": first.0, "mode": "replace"})).unwrap();
+        app.run("layer.select", json!({"layer": active.0, "mode": "add"})).unwrap();
+        assert_eq!(app.session.active().unwrap().active_layer, Some(active));
+        assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "live and unchecked, vertical active: {vertical_active}");
+        fire(&mut app, label);
+        assert!(style(&app, vertical).rotate_roman, "the vertical layer turns, vertical active: {vertical_active}");
+        assert!(!style(&app, horizontal).rotate_roman, "the horizontal layer is left alone, vertical active: {vertical_active}");
+        assert!(checked(&app, label), "the horizontal layer's runs don't count, vertical active: {vertical_active}");
+        fire(&mut app, label);
+        assert!(!style(&app, vertical).rotate_roman, "upright again, vertical active: {vertical_active}");
+    }
+}
+
+/// Without a type layer the row sets the next type's style, which the Type tool hands to `type.create`.
+#[test]
+fn without_a_type_layer_standard_vertical_roman_alignment_sets_the_next_types_style() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    let label = C::StandardVerticalRomanAlignment;
+    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "new type stands upright");
+    fire(&mut app, label);
+    assert!(checked(&app, label), "the row follows the default it set");
+    let mut params = super::super::defaults::default_style_params(&app, &app.ui.tool_options);
+    assert_eq!(params["rotateRoman"], json!(true), "the next type turns its roman text: {params}");
+    params["text"] = json!("ab");
+    params["x"] = json!(100);
+    params["y"] = json!(20);
+    params["orientation"] = json!("vertical");
+    let made = LayerId(app.run("type.create", params).unwrap()["layer"].as_u64().unwrap());
+    assert!(style(&app, made).rotate_roman, "and the new vertical layer turns its roman text");
+}
+
+#[test]
+fn reset_character_uses_the_type_tool_size_for_both_selected_layers() {
+    let (mut app, ids) = app();
+    app.ui.tool_options.type_size = 50.0;
+    fire(&mut app, C::FauxBold);
+    assert!(ids.iter().all(|&id| style(&app, id).faux_bold));
+
+    fire(&mut app, C::ResetCharacter);
+
+    for id in ids {
+        let reset = style(&app, id);
+        assert_eq!(reset.size_pt, 50.0);
+        assert!(!reset.faux_bold);
+    }
+}
+
+#[test]
+fn reset_character_is_greyed_during_an_inline_type_edit() {
+    let (mut app, ids) = app();
+    let ctx = app.ctx().clone();
+    super::super::edit_active(&mut app, &ctx).unwrap();
+    assert!(app.ui.text_edit.is_some());
+    assert_eq!(state(&app, C::ResetCharacter), state(&app, C::ResetCharacter).enabled(false));
+    fire(&mut app, C::ResetCharacter);
+    assert!(ids.iter().all(|&id| style(&app, id).size_pt == 24.0));
+}
+
+#[test]
+fn without_a_type_layer_whole_layer_commands_are_greyed() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    assert_eq!(state(&app, C::ChangeTextOrientation), state(&app, C::ChangeTextOrientation).enabled(false));
+    for command in [C::ChangeTextOrientation, C::ResetCharacter] {
+        assert_eq!(state(&app, command), state(&app, command).enabled(false));
+    }
     assert_eq!(state(&app, C::FauxBold), state(&app, C::FauxBold).enabled(true), "the toggles set the next type's style, as the panel's buttons do");
 }
 

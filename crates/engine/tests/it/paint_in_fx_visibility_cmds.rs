@@ -66,14 +66,15 @@ fn the_effects_row_eye_hides_and_shows_the_whole_list() {
 #[test]
 fn one_effect_eye_hides_only_that_effect_and_undoes() {
     let (mut s, a, _) = session();
-    assert_eq!(s.execute("layer.setEffectsVisible", json!({"layer": a, "index": 1})).unwrap()["visible"], false);
-    assert_eq!(state(&s, a), (true, vec![true, false]));
+    // Stored in the canonical list order, so the overlay is row 0 and the shadow row 1.
+    assert_eq!(s.execute("layer.setEffectsVisible", json!({"layer": a, "index": 0})).unwrap()["visible"], false);
+    assert_eq!(state(&s, a), (true, vec![false, true]));
     assert_eq!(s.active().unwrap().history.undo_label(), Some("Hide Color Overlay"));
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(state(&s, a), (true, vec![true, true]));
     s.execute("edit.redo", json!({})).unwrap();
-    assert_eq!(state(&s, a), (true, vec![true, false]));
-    s.execute("layer.setEffectsVisible", json!({"layer": a, "index": 1, "visible": true})).unwrap();
+    assert_eq!(state(&s, a), (true, vec![false, true]));
+    s.execute("layer.setEffectsVisible", json!({"layer": a, "index": 0, "visible": true})).unwrap();
     assert_eq!(state(&s, a), (true, vec![true, true]));
 }
 
