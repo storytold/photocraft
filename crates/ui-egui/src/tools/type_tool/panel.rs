@@ -164,3 +164,7 @@ mod character_panel_language_tests;
 #[cfg(test)]
 #[path = "character_panel_axes_tests.rs"]
 mod character_panel_axes_tests;
+
+#[cfg(test)]
+#[path = "character_panel_leading_auto_display_tests.rs"]
+mod character_panel_leading_auto_display_tests;
