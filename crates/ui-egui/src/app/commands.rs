@@ -12,7 +12,27 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
-        let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
+        let mut params = match id {
+            "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
+            crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),
+            _ => params,
+        };
+        // Type Mask deliberately keeps the original layer active. Its default text query
+        // still describes the live editor, without selecting the hidden working layer.
+        // Explicit layer selectors, stale edits and another document retain engine targeting.
+        if id == "type.info"
+            && (params.is_null() || params.is_object())
+            && params.get("layer").is_none_or(Value::is_null)
+            && let Some(edit) = crate::type_tool::active_edit(self).filter(|edit| edit.mask)
+        {
+            let layer = edit.layer;
+            if params.is_null() {
+                params = json!({});
+            }
+            if let Some(fields) = params.as_object_mut() {
+                fields.insert("layer".into(), json!(layer));
+            }
+        }
         let library_change = matches!(id, "actions.clearAll" | "actions.reset" | "actions.replace" | "actions.undoLibrary");
         if library_change && let Err(error) = actions::library::idle(self, id) {
             self.ui.status = error.clone();
@@ -29,6 +49,9 @@ impl PhotocraftApp {
             return self.run_command_typed("tools.setBrush", json!({"hardness": next}));
         }
         if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
+            return result.map_err(EngineError::Other);
+        }
+        if let Some(result) = crate::dialogs::convert_layers_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
@@ -88,6 +111,12 @@ impl PhotocraftApp {
         {
             crate::layer_filter_ui::find::apply(self, reply);
         }
+        // Isolate Layers is the Layers panel filter's Selected type, however it runs (#10882).
+        if id == crate::layer_filter_ui::selected::ISOLATE
+            && let Ok(reply) = &result
+        {
+            crate::layer_filter_ui::selected::follow(self, reply);
+        }
         // A Gradient Map whose method isn't known draws Classic; the reply says so and so does the window.
         if matches!(id, "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" | "layer.setAdjustment")
             && let Ok(reply) = &result
@@ -121,15 +150,23 @@ impl PhotocraftApp {
     }
 
     /// Whether a script's reply holds a successful step that ends the chain: a script runs its
-    /// steps on the session, past [`Self::run_command`]. The reply has no step parameters, so a
-    /// `tools.setColors` step counts only through the colors the endpoint captures.
-    pub(crate) fn script_resets_pencil_chain(reply: &Value) -> bool {
+    /// steps on the session, past [`Self::run_command`]. The reply has no step parameters; an
+    /// explicit `tools.setColors` step is found in the journal instead.
+    fn script_reply_resets_pencil_chain(reply: &Value) -> bool {
         reply["results"].as_array().is_some_and(|steps| {
             steps.iter().filter(|step| step.get("error").is_none()).any(|step| {
                 let id = step["command"].as_str().unwrap_or_default();
-                Self::command_resets_pencil_chain(id, &Value::Null) || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(&step["result"]))
+                Self::command_resets_pencil_chain(id, &Value::Null) || (id == "file.scripts.browse" && Self::script_reply_resets_pencil_chain(&step["result"]))
             })
         })
+    }
+
+    /// Whether a successful `file.scripts.browse` ended the chain. Its color steps are journaled
+    /// with their parameters from `journal_start` on, so setting the color it already had counts
+    /// too (#17572); sampler adds are view state, not journaled, so they come from the reply.
+    pub(crate) fn script_resets_pencil_chain(&self, reply: &Value, journal_start: usize) -> bool {
+        Self::script_reply_resets_pencil_chain(reply)
+            || self.session.journal.iter().skip(journal_start).any(|(id, params)| Self::color_command_resets_pencil_chain(id, params))
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
@@ -137,12 +174,17 @@ impl PhotocraftApp {
     }
 
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+        // View › Snap To belongs to the document active now, also between commands of one batch
+        // with no frame in between, so a document this command creates starts with its targets (#19610).
+        // `run` reaches here past `run_command`, so the sync sits on the path both take.
+        crate::view_cmds::sync_snap_to(self);
         let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
+        let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
-        if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(reply))) {
+        if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && self.script_resets_pencil_chain(reply, journal_start))) {
             self.last_pencil_auto_erase = None;
         }
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
@@ -163,6 +205,7 @@ impl PhotocraftApp {
 
     fn run_command_at_depth(&mut self, id: &str, params: Value) -> EngineResult<Value> {
         self.sync_document_snap();
+        self.sync_document_show();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
         // it). The dialog shows it again on the next frame.
         crate::panels::apply_data_set_ui::end_preview(self);
@@ -564,6 +607,65 @@ impl PhotocraftApp {
         }
     }
 
+    /// Reconciles per-document View › Show flags and initialises newly attached documents (#18534).
+    pub(crate) fn sync_document_show(&mut self) {
+        let active = self.session.active().map(|st| st.doc.id);
+        let generation = self.session.documents_generation();
+        if self.ui.document_show.active == active && self.ui.document_show.generation == generation {
+            return;
+        }
+        if let Some(previous) = self.ui.document_show.active {
+            let live = crate::view_cmds::PerDocShow::from_ui(&self.ui);
+            self.ui.document_show.values.insert(previous, live);
+        }
+        let docs = self.session.documents();
+        self.ui.document_show.values.retain(|id, _| docs.iter().any(|st| st.doc.id == *id));
+        let defaults = self.ui.document_show.defaults;
+        for st in docs {
+            self.ui.document_show.values.entry(st.doc.id).or_insert_with(|| crate::view_cmds::PerDocShow::for_new(defaults));
+        }
+        let next = active.and_then(|id| self.ui.document_show.values.get(&id).copied()).unwrap_or_else(|| crate::view_cmds::PerDocShow::for_new(defaults));
+        next.apply_to_ui(&mut self.ui);
+        self.ui.document_show.active = active;
+        self.ui.document_show.generation = generation;
+    }
+
+    pub(crate) fn document_show(&self, document: Option<DocId>) -> crate::view_cmds::PerDocShow {
+        let ds = &self.ui.document_show;
+        match document {
+            Some(id) if ds.active == Some(id) => crate::view_cmds::PerDocShow::from_ui(&self.ui),
+            Some(id) => ds.values.get(&id).copied().unwrap_or_else(|| crate::view_cmds::PerDocShow::for_new(ds.defaults)),
+            None if ds.active.is_none() => crate::view_cmds::PerDocShow::from_ui(&self.ui),
+            None => crate::view_cmds::PerDocShow::for_new(ds.defaults),
+        }
+    }
+
+    pub(crate) fn active_show(&self) -> crate::view_cmds::PerDocShow {
+        self.document_show(self.session.active().map(|st| st.doc.id))
+    }
+
+    pub(crate) fn set_show_grid(&mut self, on: bool) {
+        self.sync_document_show();
+        self.ui.extras.grid = on;
+        self.ui.document_show.defaults.grid = on;
+    }
+
+    pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {
+        self.sync_document_show();
+        self.ui.view.show.canvas_guides = canvas;
+        self.ui.view.show.artboard_guides = artboard;
+        self.ui.extras.guides = canvas || artboard;
+        self.ui.document_show.defaults.canvas_guides = canvas;
+        self.ui.document_show.defaults.artboard_guides = artboard;
+    }
+
+    pub(crate) fn set_show_canvas_guides(&mut self, on: bool) {
+        self.sync_document_show();
+        self.ui.view.show.canvas_guides = on;
+        self.ui.extras.guides = self.ui.view.show.canvas_guides || self.ui.view.show.artboard_guides;
+        self.ui.document_show.defaults.canvas_guides = on;
+    }
+
     /// Bring the shell's per-document state back in line with the engine's open documents, after
     /// a command may have opened, closed or reordered them: tool work in progress that belongs to
     /// another document or tool is cancelled, each view and window follows its document to its new
@@ -573,6 +675,7 @@ impl PhotocraftApp {
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
+        self.sync_document_show();
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
         // without a newer revision is a reopened document, even with the same ID.
@@ -651,7 +754,7 @@ impl PhotocraftApp {
             for id in new_docs {
                 // A document already in a floating window keeps it.
                 if !crate::view_cmds::document_is_floating(self, id) {
-                    crate::view_cmds::invoke(self, &ctx, "window.arrange.floatInWindow", &json!({"document": id.0}));
+                    crate::view_cmds::invoke(self, &ctx, "window.arrange.floatInWindow", &json!({"document": id.0, "opening": true}));
                 }
             }
         }

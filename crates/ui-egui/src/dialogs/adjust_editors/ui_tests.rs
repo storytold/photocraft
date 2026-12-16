@@ -492,7 +492,7 @@ fn color_balance_properties_history_and_reset_like_photoshop() {
 
 /// #19660: consecutive Properties edits of a Vibrance layer make one history state, one Undo
 /// returns to the values before them, and Reset is a state of its own, "Reset Vibrance", after
-/// which the next edit starts a new "Modify Vibrance Layer" state.
+/// which the next edit starts a new "Modify Color and vibrance Layer" state.
 #[test]
 fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
     let mut h = app_harness("vibrance", "rgb", 8);
@@ -523,7 +523,7 @@ fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
     assert_eq!(entries(&h).last().map(String::as_str), Some("Reset Vibrance"));
     click(&mut h, at(0.25));
     assert_eq!(history_len(&h), before + 2, "the edit after Reset starts a new state");
-    assert_eq!(entries(&h).last().map(String::as_str), Some("Modify Vibrance Layer"));
+    assert_eq!(entries(&h).last().map(String::as_str), Some("Modify Color and vibrance Layer"));
 }
 
 /// #19660: a change of the active layer ends a run of Vibrance edits, so an edit after showing

@@ -48,6 +48,12 @@ pub(crate) enum CharacterMenuCommand {
     Ordinals,
     #[command(label = "Fractions")]
     Fractions,
+    #[command(label = "Proportional Metrics")]
+    ProportionalMetrics,
+    #[command(label = "Kana")]
+    Kana,
+    #[command(label = "Roman Italics")]
+    RomanItalics,
     #[command(label = "Faux Bold")]
     FauxBold,
     #[command(label = "Faux Italic")]
@@ -92,6 +98,15 @@ const OPENTYPE: [C; 8] = [
     C::Fractions,
 ];
 
+/// The Japanese rows after [`OPENTYPE`], in Type › OpenType's order (#18312), with the command each mirrors. They
+/// read their check and availability from that menu: Proportional Metrics greyed and checked, Kana and Roman Italics
+/// only for Japanese text in a font that has the feature.
+const JAPANESE: [(C, &str); 3] = [
+    (C::ProportionalMetrics, photocraft_engine::type_extra_cmds::PROPORTIONAL_METRICS_COMMAND),
+    (C::Kana, "type.openType.kana"),
+    (C::RomanItalics, "type.openType.romanItalics"),
+];
+
 /// The character toggles, in menu order.
 const TOGGLES: [C; 8] = [C::FauxBold, C::FauxItalic, C::AllCaps, C::SmallCaps, C::Superscript, C::Subscript, C::Underline, C::Strikethrough];
 
@@ -107,6 +122,9 @@ const GREYED: [(C, bool); 6] = [
 
 /// The Type › OpenType command the OpenType row `command` mirrors.
 fn opentype_id(command: C) -> Option<&'static str> {
+    if let Some(&(_, id)) = JAPANESE.iter().find(|(c, _)| *c == command) {
+        return Some(id);
+    }
     let at = OPENTYPE.iter().position(|c| *c == command)?;
     OPENTYPE_BUTTONS.get(at).map(|(_, id, _)| *id)
 }
@@ -121,7 +139,7 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
         PanelRow::Separator,
         command(C::CharacterAlignment),
         PanelRow::Separator,
-        PanelRow::Submenu(tl!("OpenType").to_string().into(), OPENTYPE.into_iter().map(command).collect()),
+        PanelRow::Submenu(tl!("OpenType").to_string().into(), OPENTYPE.into_iter().chain(JAPANESE.map(|(c, _)| c)).map(command).collect()),
     ];
     rows.extend(TOGGLES[..6].iter().copied().map(command));
     rows.extend([
@@ -155,6 +173,9 @@ const ROMAN_LIVE: u32 = 1 << 2;
 const ROMAN_TURNED: u32 = 1 << 3;
 const TOGGLE_AT: u32 = 4;
 const OPENTYPE_AT: u32 = TOGGLE_AT + TOGGLES.len() as u32;
+/// The Japanese rows' checks, then their availability.
+const JAPANESE_AT: u32 = OPENTYPE_AT + OPENTYPE.len() as u32;
+const JAPANESE_ENABLED_AT: u32 = JAPANESE_AT + JAPANESE.len() as u32;
 
 impl Shown {
     fn of(app: &PhotocraftApp) -> Shown {
@@ -190,6 +211,10 @@ impl Shown {
             };
             bits |= u32::from(on) << (OPENTYPE_AT as usize + i);
         }
+        for (i, (_, id)) in JAPANESE.iter().enumerate() {
+            bits |= u32::from(crate::view_cmds::checked(app, id).unwrap_or(false)) << (JAPANESE_AT as usize + i);
+            bits |= u32::from(crate::menus::is_enabled(app, id)) << (JAPANESE_ENABLED_AT as usize + i);
+        }
         Shown(bits)
     }
 
@@ -205,6 +230,9 @@ impl Shown {
         if let Some(i) = OPENTYPE.iter().position(|c| *c == command) {
             return bit(OPENTYPE_AT + i as u32);
         }
+        if let Some(i) = JAPANESE.iter().position(|(c, _)| *c == command) {
+            return bit(JAPANESE_AT + i as u32);
+        }
         GREYED.iter().any(|(c, on)| *c == command && *on)
     }
 
@@ -215,6 +243,10 @@ impl Shown {
         states.push((CommandRef::from(roman), CommandState::new().enabled(self.0 & ROMAN_LIVE != 0).checked(self.checked(roman))));
         for command in OPENTYPE.into_iter().chain(TOGGLES) {
             states.push((CommandRef::from(command), CommandState::new().checked(self.checked(command))));
+        }
+        for (i, (command, _)) in JAPANESE.into_iter().enumerate() {
+            let enabled = self.0 & (1 << (JAPANESE_ENABLED_AT + i as u32)) != 0;
+            states.push((CommandRef::from(command), CommandState::new().enabled(enabled).checked(self.checked(command))));
         }
         for (command, on) in GREYED {
             states.push((CommandRef::from(command), CommandState::new().enabled(false).checked(on)));

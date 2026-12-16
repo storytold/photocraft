@@ -131,16 +131,23 @@ struct UiRuleFacts<'a> {
     zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
+    /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
+    clipboard_kinds: (bool, bool),
     /// Help's manual update check needs an updater for this launch.
     updates_available: bool,
     /// The locked workspace greys the panel commands that move, float or close panels.
     workspaces_locked: bool,
-    /// Window › Arrange: the docked and floating document windows.
-    document_windows: (usize, usize),
+    /// Window › Arrange: the docked and floating document windows, and the views they show (a second window of a
+    /// document joins a group without adding one, and 4-up and 6-up count it, #19909).
+    document_windows: (usize, usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
     /// Edit › Copy: path components are selected, so it copies them.
     components_selected: bool,
+    /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
+    /// Selection Edges follow the pin warp session.
+    path_targeted: bool,
+    pin_warp: bool,
 }
 
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
@@ -168,6 +175,8 @@ struct ShownFacts<'a> {
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
     free_transform_path: bool,
+    /// View › Pixel Aspect Ratio's list: the deleted factory entries and the saved ratios, folded into one value.
+    pixel_aspects: u64,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -205,6 +214,7 @@ impl<'a> MenuFacts<'a> {
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),
+                pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
             },
         }
     }
@@ -283,11 +293,14 @@ impl<'a> RuleFacts<'a> {
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
+                clipboard_kinds: super::state::clipboard_kinds(app),
                 updates_available: app.updates_rt.available(),
                 workspaces_locked: app.workspaces.set.locked,
-                document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),
+                document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len(), crate::canvas::tabs::view_count(app)),
                 batch_action: crate::actions::selected_action(app).is_some(),
                 components_selected: crate::path_components::copies(app),
+                path_targeted: crate::view_cmds::active_path_targeted(app),
+                pin_warp: app.distort.puppet.is_some(),
             },
         }
     }
