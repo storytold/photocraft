@@ -280,6 +280,16 @@ fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) 
             w = w.or(Some(ow * pc / 100.0));
             h = h.or(Some(oh * pc / 100.0));
         }
+        // Only a new resolution with Keep Print Size: the pixels follow it, as the command scales them.
+        let own = f64::from(d.resolution_dpi);
+        if p.get("keepPrintSize").and_then(Value::as_bool) == Some(true)
+            && p.get("resample").and_then(Value::as_str) != Some("none")
+            && (w, h) == (None, None)
+            && let Some(r) = side("resolution").filter(|r| *r != own)
+        {
+            w = Some(ow * r / own.max(1.0));
+            h = Some(oh * r / own.max(1.0));
+        }
         // A missing side keeps the aspect ratio, from the other side before rounding, as the command derives it.
         match (w, h) {
             (Some(w), None) => (Some(w), Some(w * oh / ow.max(1.0))),

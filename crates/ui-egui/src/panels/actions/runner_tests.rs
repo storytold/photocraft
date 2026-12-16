@@ -1315,6 +1315,8 @@ fn an_unchanged_sizing_dialog_applies_the_recorded_step() {
         (&large, "image.imageSize", json!({"percent": 1.5})),
         (&large, "image.imageSize", json!({"width": 1.5, "units": "pt"})),
         (&small, "image.imageSize", json!({"width": 30, "height": 10})),
+        // Keep Print Size with only a resolution: the pixels follow it, whatever the ruler unit.
+        (&large, "image.imageSize", json!({"resolution": 144, "resample": "bicubic", "keepPrintSize": true})),
         (&small, "image.canvasSize", json!({"width": 25, "units": "percent"})),
         (&small, "image.canvasSize", json!({"width": 50, "units": "percent", "relative": true, "anchor": "topLeft", "extensionColor": "white"})),
         (&small, "image.canvasSize", json!({"height": 10, "relative": true, "anchor": "bottom", "extensionColor": "foreground"})),
@@ -1324,6 +1326,8 @@ fn an_unchanged_sizing_dialog_applies_the_recorded_step() {
     for (document, command, params) in cases {
         let run = |dialog: bool| {
             let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            // Pixel rulers: a dialog in a print unit would keep the print size by itself.
+            app.session.prefs.edit(|p| p.units_and_rulers.rulers = photocraft_engine::prefs::Unit::Pixels);
             app.run("file.new", document.clone()).unwrap();
             app.run("edit.fill", json!({"color": [0.25, 0.25, 0.25]})).unwrap();
             let mut a = new_action("Size", vec![(command.into(), params.clone())]);
