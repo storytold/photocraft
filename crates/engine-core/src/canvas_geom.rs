@@ -377,6 +377,9 @@ fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_re
 pub enum Refresh {
     /// Shapes only (their pixels are clipped to the canvas, which may have grown).
     Shapes,
+    /// After a crop: keep existing shape cache pixels inside the canvas, clip pixels outside it,
+    /// and render only shapes without a cache.
+    CropShapes,
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
     /// so does imported type set in a font that isn't installed ([`keeps_own_pixels`]), which
@@ -395,7 +398,16 @@ pub fn refresh(doc: &mut Document, what: Refresh) {
         for l in layers {
             match &mut l.content {
                 LayerContent::Group(g) => rec(snapshot, &mut g.children, what),
-                LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(snapshot, sh),
+                LayerContent::Shape(sh) => match what {
+                    Refresh::CropShapes => {
+                        if let Some(cache) = &mut sh.cache {
+                            *cache = photocraft_algo::resample::crop_surface(cache, snapshot.bounds());
+                        } else {
+                            crate::vector_cmds::refresh_shape(snapshot, sh);
+                        }
+                    }
+                    Refresh::Shapes | Refresh::All => crate::vector_cmds::refresh_shape(snapshot, sh),
+                },
                 LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
                 LayerContent::Smart(_) if what == Refresh::All => {
                     let _ = crate::smart_cmds::refresh_layer(snapshot, l);
