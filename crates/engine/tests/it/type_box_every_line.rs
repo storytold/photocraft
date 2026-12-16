@@ -152,3 +152,200 @@ fn single_line_composer_paragraph_fills_each_line() {
     });
     assert!(!room, "a line left room for the next word: {lines:?}");
 }
+
+/// Sets every paragraph's composer.
+fn set_composer(s: &mut Session, id: LayerId, every_line: bool) {
+    s.edit("Set the composer", |doc, _| {
+        let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("not a type layer") };
+        t.paragraphs.iter_mut().for_each(|p| p.style.every_line_composer = every_line);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The lines of `text` in a box `width` px wide with the single-line composer (every line filled as
+/// far as it goes).
+fn greedy_lines(text: &str, width: f32) -> Vec<String> {
+    let mut s = session();
+    let id = box_text(&mut s, text, width);
+    set_composer(&mut s, id, false);
+    lines(&s, id)
+}
+
+/// The words of each line.
+fn words(lines: &[String]) -> Vec<Vec<String>> {
+    lines.iter().map(|l| l.split_whitespace().map(str::to_string).collect()).collect()
+}
+
+/// Text breaks where a line may break other than after a space, as single-line breaking does: a
+/// hyphenated compound is split at its hyphens instead of moving down whole, which left a line
+/// more than the single-line composer needs.
+#[test]
+fn paragraph_text_breaks_after_hyphens_and_slashes() {
+    for (text, width) in [
+        ("alpha beta state-of-the-art delta epsilon", 140.0),
+        ("alpha beta path/to/somewhere delta epsilon", 130.0),
+        ("gamma\u{2014}delta\u{2014}epsilon zeta eta", 120.0),
+    ] {
+        let mut s = session();
+        let id = box_text(&mut s, text, width);
+        let every = lines(&s, id);
+        let greedy = greedy_lines(text, width);
+        assert!(every.len() <= greedy.len(), "{text:?}: {every:?} takes more lines than {greedy:?}");
+    }
+}
+
+/// A planned break after a hyphen is where the line ends: the compound is split, not moved down
+/// whole.
+#[test]
+fn a_hyphenated_compound_is_split_at_its_hyphens() {
+    let text = "alpha beta state-of-the-art delta epsilon";
+    let mut s = session();
+    let id = box_text(&mut s, text, 140.0);
+    let every = lines(&s, id);
+    assert_eq!(every.len(), greedy_lines(text, 140.0).len(), "{every:?}");
+    assert!(every.iter().any(|l| l.ends_with('-')), "no line ends at a hyphen: {every:?}");
+}
+
+/// The plan never takes more lines than single-line breaking: the last line of a box that used to
+/// fit would fall below it (box text drops a line whose baseline is below the box).
+#[test]
+fn the_plan_never_takes_more_lines_than_single_line_breaking() {
+    let text = "understanding in the and a a in by in internationalization and in of and internationalization and the";
+    let mut s = session();
+    let id = box_text(&mut s, text, 193.0);
+    let every = lines(&s, id);
+    let greedy = greedy_lines(text, 193.0);
+    assert!(every.len() <= greedy.len(), "{every:?} against {greedy:?}");
+    assert_eq!(every.join(" "), text);
+}
+
+/// The x of each word's first glyph, per line.
+fn word_xs(t: &TextLayer) -> Vec<Vec<f32>> {
+    let layout = photocraft_text::TextEngine::new().layout(t, 72.0);
+    layout
+        .lines
+        .iter()
+        .map(|line| {
+            let r = line.range.clone();
+            let starts_word = |i: usize| t.text.as_bytes()[i] != b' ' && (i == r.start || t.text.as_bytes()[i - 1] == b' ');
+            layout.glyphs.iter().zip(&layout.glyph_ranges).filter(|(_, range)| r.contains(&range.start) && starts_word(range.start)).map(|(g, _)| g.x).collect()
+        })
+        .collect()
+}
+
+/// Every gap of a justified line is as wide as the others, and a line with one gap is justified
+/// too: the replayed line takes its trailing space as fitting.
+#[test]
+fn justified_lines_stretch_every_gap_alike() {
+    for (text, width) in [(TEXT.to_string(), 260.0), (["wonderful elephants"; 6].join(" "), 185.0)] {
+        let mut s = session();
+        let id = box_text(&mut s, &text, width);
+        let left = word_xs(&text_layer(&s, id));
+        s.edit("Justify", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("not a type layer") };
+            t.paragraphs.iter_mut().for_each(|p| p.style.align = photocraft_doc::text::TextAlign::JustifyLeft);
+            Ok(())
+        })
+        .unwrap();
+        let justified = word_xs(&text_layer(&s, id));
+        assert_eq!(left.len(), justified.len());
+        let mut checked = 0;
+        for (l, j) in left.iter().zip(&justified).take(left.len() - 1) {
+            assert_eq!(l.len(), j.len());
+            // How much each gap grew.
+            let growth: Vec<f32> = (1..l.len()).map(|k| (j[k] - j[k - 1]) - (l[k] - l[k - 1])).collect();
+            let Some(first) = growth.first() else { continue };
+            assert!(*first > 0.5, "a line with {} gaps was not justified: {growth:?}", growth.len());
+            assert!(growth.iter().all(|g| (g - first).abs() < 0.05), "the gaps of a justified line differ: {growth:?}");
+            checked += 1;
+        }
+        assert!(checked > 0, "{text:?} had no line to justify");
+    }
+}
+
+/// Two spaces where a line wraps keep the plan, as one space does.
+#[test]
+fn two_spaces_where_a_line_wraps_keep_the_planned_breaks() {
+    let one = {
+        let mut s = session();
+        let id = box_text(&mut s, TEXT, 260.0);
+        words(&lines(&s, id))
+    };
+    let two = {
+        let mut s = session();
+        let id = box_text(&mut s, &TEXT.replace("language ", "language  "), 260.0);
+        words(&lines(&s, id))
+    };
+    assert_eq!(one, two);
+}
+
+/// A paragraph of some 20 KB keeps its planned breaks: the running sums of the candidate advances
+/// don't lose the slack the replay fits the planned lines with.
+#[test]
+fn a_long_paragraph_keeps_the_planned_breaks() {
+    let text = [TEXT; 150].join(" ");
+    let mut s = session();
+    let id = box_text(&mut s, &text, 260.0);
+    let every = lines(&s, id);
+    assert_ne!(every, greedy_lines(&text, 260.0), "{} lines filled as far as they go", every.len());
+}
+
+/// One word wider than the line breaks only its own hard line greedily; the others keep the plan.
+#[test]
+fn an_over_wide_word_leaves_the_other_hard_lines_planned() {
+    let planned = {
+        let mut s = session();
+        let id = box_text(&mut s, TEXT, 260.0);
+        lines(&s, id)
+    };
+    let text = format!("{TEXT}\n{}\n{TEXT}", "x".repeat(80));
+    let mut s = session();
+    let id = box_text(&mut s, &text, 260.0);
+    let all = lines(&s, id);
+    assert!(all.len() > planned.len() * 2, "{all:?}");
+    assert_eq!(all[..planned.len()], planned[..], "the first hard line lost its planned breaks");
+    assert_eq!(all[all.len() - planned.len()..], planned[..], "the last hard line lost its planned breaks");
+}
+
+/// A space that is not an ordinary one (an en space) ends a planned line like any other break.
+#[test]
+fn a_planned_break_at_an_en_space_keeps_the_plan() {
+    let plain = {
+        let mut s = session();
+        let id = box_text(&mut s, TEXT, 260.0);
+        words(&lines(&s, id))
+    };
+    let en = {
+        let mut s = session();
+        let id = box_text(&mut s, &TEXT.replace("language ", "language\u{2002}"), 260.0);
+        words(&lines(&s, id))
+    };
+    assert_eq!(plain, en);
+}
+
+/// A paragraph loaded from a native file that stored no composer for it (saved before the setting
+/// existed) takes the one its layer's kept PSD data holds when the document is opened, not the
+/// model's default: the next edit would otherwise lay it out, and write it back, as every-line.
+#[test]
+fn a_paragraph_without_a_stored_composer_opens_with_the_kept_psd_composer() {
+    use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
+    use photocraft_doc::{Document, Layer};
+    let file = TextLayer {
+        text: "Hello".into(),
+        paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle { every_line_composer: false, ..Default::default() } }],
+        ..Default::default()
+    };
+    let kept = std::sync::Arc::new(photocraft_text::psd::build_tysh(&file, 72.0, None).unwrap());
+    let loaded =
+        TextLayer { psd_raw: Some(kept), paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle::default() }], composer_unstored: vec![true], ..file };
+    let mut doc = Document::new("composer", photocraft_doc::Size::new(10, 10), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let layer = Layer::new("Type", LayerContent::Text(loaded));
+    let id = layer.id;
+    doc.layers.push(layer);
+    let mut s = Session::new();
+    s.add_document(doc, None);
+    let t = text_layer(&s, id);
+    assert!(!t.paragraphs[0].style.every_line_composer, "the kept data's single-line composer was replaced by the default");
+    assert!(t.composer_unstored.is_empty());
+}

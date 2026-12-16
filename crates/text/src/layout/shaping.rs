@@ -468,7 +468,7 @@ impl<'a> Para<'a> {
                 // breaking, and so does text with tabs (their widths settle after breaking) and a
                 // paragraph set to the single-line composer, which fills each line as far as it goes.
                 Some(avail) if !self.ps.hyphenate && self.ps.every_line_composer && self.tabs.is_empty() => {
-                    break_every_line(layout, avail, self.first_indent / self.break_scale)
+                    break_every_line(layout, &self.ptext, avail, self.first_indent / self.break_scale)
                 }
                 avail => layout.break_all_lines(avail),
             }

@@ -286,6 +286,24 @@ fn add_txt2_features(style: &mut CharStyle, txt2_style: &E) {
     }
 }
 
+/// Gives each paragraph of `layer` that was loaded without a stored `every_line_composer`
+/// ([`TextLayer::composer_unstored`]) the composer its kept `TySh` data holds for that paragraph,
+/// and clears the marks. A paragraph the kept data doesn't cover keeps the model's value.
+pub fn resolve_unstored_composers(layer: &mut TextLayer) {
+    let unstored = std::mem::take(&mut layer.composer_unstored);
+    if !unstored.contains(&true) {
+        return;
+    }
+    let Some(kept) = layer.psd_raw.as_deref().and_then(|raw| text_layer_from_tysh(raw, 72.0)) else { return };
+    for (i, run) in layer.paragraphs.iter_mut().enumerate() {
+        if unstored.get(i).copied().unwrap_or(false)
+            && let Some(p) = kept.paragraphs.get(i)
+        {
+            run.style.every_line_composer = p.style.every_line_composer;
+        }
+    }
+}
+
 /// Builds a [`TextLayer`] (model, text and transform; no cache, no `psd_raw`) from `TySh` data.
 pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
     let t = parse_tysh(data)?;
