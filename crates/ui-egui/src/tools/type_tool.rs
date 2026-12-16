@@ -22,7 +22,7 @@ mod editing;
 mod fonts;
 mod glyph_alternates;
 mod host;
-mod insertion_style;
+pub(crate) mod insertion_style;
 mod layout;
 mod options_bar;
 #[cfg(test)]

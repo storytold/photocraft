@@ -646,12 +646,14 @@ pub struct Services {
     /// OS clipboard images: copies go out, screenshots and images from other apps come in.
     pub clipboard_set_image: Option<ClipboardSetFn>,
     pub clipboard_get_image: Option<ClipboardGetFn>,
+    /// Nonblocking text-format availability; false stops the probe while no text edit is active.
+    pub clipboard_has_text: Option<Box<dyn Fn(bool) -> bool>>,
     /// SVG text copied by another app: imported only by an explicit pixels/path/shape paste,
     /// and read after an ordinary paste too, only to remember which SVG came with that image.
     pub clipboard_get_svg: Option<ClipboardGetSvgFn>,
-    /// Plain text on the OS clipboard, read by a type-edit paste that no window paste reply answers: `ui.key` Ctrl+V and
-    /// `ui.menu.invoke edit.paste` under automation (#18254). `None` where the host has no reader: the paste then asks
-    /// the window.
+    /// Plain text for an explicit Paste Without Formatting or a regular type-edit paste that no window paste reply
+    /// answers (`ui.key` Ctrl+V and `ui.menu.invoke edit.paste` under automation, #18254). Never called while drawing a
+    /// menu. `None` where the host has no reader: the paste then asks the window.
     pub clipboard_get_text: Option<ClipboardGetTextFn>,
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.

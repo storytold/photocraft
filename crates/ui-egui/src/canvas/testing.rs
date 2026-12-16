@@ -280,9 +280,12 @@ pub(crate) fn modifiers(app: &mut PhotocraftApp, mods: Modifiers) {
 /// before the dock (a pending crop left by a tool switch, the tablet settings, landed redraws), then the area. Every
 /// harness that shows the area without the window shows it through this.
 pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    super::document_area::each_pass(app, ui.ctx());
-    super::document_area(app, ui);
-    crate::layer_transfer::finish(app, ui.ctx());
+    // The canvas-only host captures the same pre-measure clipboard state as the app's ui_frame.
+    crate::type_tool::insertion_style::with_plain_paste_availability(app, |app| {
+        super::document_area::each_pass(app, ui.ctx());
+        super::document_area(app, ui);
+        crate::layer_transfer::finish(app, ui.ctx());
+    });
 }
 
 /// Gives every open document a view that opens exactly fitted, as a document opened before #17927 did (it now opens on
