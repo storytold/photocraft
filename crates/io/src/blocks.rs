@@ -831,11 +831,14 @@ pub(crate) fn placed_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h
 }
 
 /// The source-space box a projective (Distort / Perspective) placement maps onto its corners: a
-/// cylinder's control-point box, as for an affine placement (#4112), else the source rect. A
-/// custom warp keeps the source rect here: there is no Photoshop reference for that combination.
+/// custom warp's or a cylinder's control-point box, as for an affine placement (#3677, #4112),
+/// else the source rect. Framing the source rect under a custom warp whose control points don't
+/// span it re-rendered the art smaller and shifted inside its corners, so Replace Contents with
+/// the object's own contents changed the picture (#16445).
 pub(crate) fn perspective_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h: f64) -> [f64; 4] {
+    use photocraft_geom::warp::WarpStyle;
     match warp {
-        Some(wp) if wp.style == photocraft_geom::warp::WarpStyle::Cylinder => placed_frame(warp, w, h),
+        Some(wp) if matches!(wp.style, WarpStyle::Custom | WarpStyle::Cylinder) => placed_frame(warp, w, h),
         _ => [0.0, 0.0, w, h],
     }
 }
