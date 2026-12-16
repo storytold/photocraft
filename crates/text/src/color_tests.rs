@@ -721,14 +721,35 @@ fn an_svg_glyphs_root_view_box_is_scaled_into_the_em() {
     let inter = fonts::INTER_REGULAR.as_slice();
     let h = gid(inter, 'H');
     let u = upem(inter);
-    let boxed =
-        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g id="glyph{h}"><rect width="100" height="100" fill="red"/></g></svg>"#);
+    let boxed = |size: &str| {
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"{size}><g id="glyph{h}"><rect width="100" height="100" fill="red"/></g></svg>"#)
+    };
     let sized = svg_doc(h, &format!(r#"<rect width="{u}" height="{u}" fill="red"/>"#));
     let ink = |doc: &str| {
         let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
         ink_rect(&layout_with("H", font, Color::BLACK), &Affine::IDENTITY)
     };
-    let (boxed, sized) = (ink(&boxed), ink(&sized));
+    let sized = ink(&sized);
     assert!(sized.width() > 40, "{sized:?}");
-    assert!(boxed.width().abs_diff(sized.width()) <= 1 && boxed.height().abs_diff(sized.height()) <= 1, "{boxed:?} vs {sized:?}");
+    // Percentages are of the em square, as a size left out is.
+    for size in ["", r#" width="100%" height="100%""#, r#" width="100%""#, r#" height="100%""#] {
+        let boxed = ink(&boxed(size));
+        assert!(boxed.width().abs_diff(sized.width()) <= 1 && boxed.height().abs_diff(sized.height()) <= 1, "{size}: {boxed:?} vs {sized:?}");
+    }
+}
+
+#[test]
+fn an_svg_document_is_charged_for_what_its_uses_expand_to() {
+    let paths = r#"<path d="M0 0 L10 0 L10 10 Z"/>"#.repeat(100);
+    let doc = |uses: usize| {
+        let text = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="p">{paths}</g></defs><g id="glyph1">{}</g></svg>"##,
+            r##"<use href="#p"/>"##.repeat(uses)
+        );
+        crate::svg_glyphs::parse(text.as_bytes(), 1000, crate::svg_glyphs::NEUTRAL, false).map(|d| (text.len(), d.cost))
+    };
+    let (one_text, one) = doc(1).expect("parses");
+    let (many_text, many) = doc(100).expect("parses");
+    assert!(many_text < one_text * 2, "{one_text} vs {many_text}");
+    assert!(many > one * 20, "{one} vs {many}");
 }
