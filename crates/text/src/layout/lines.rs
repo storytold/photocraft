@@ -301,6 +301,25 @@ impl<'a> Stretch<'a> {
     }
 }
 
+/// Translates a line's placed clusters, glyphs and decorations along the line axis.
+fn shift_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), vertical: bool, shift: f32) {
+    for c in &mut out.clusters[c0..] {
+        c.x += shift;
+    }
+    for g in &mut out.glyphs[g0..] {
+        g.x += shift;
+    }
+    for d in &mut out.decorations[d0..] {
+        if vertical {
+            d.y0 += shift;
+            d.y1 += shift;
+        } else {
+            d.x0 += shift;
+            d.x1 += shift;
+        }
+    }
+}
+
 /// Distributes `slack` between the clusters of the line from `c0` (and their glyphs from `g0`, its
 /// decorations from `d0`); returns what was added to the line's length.
 fn justify_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32) -> f32 {
@@ -546,7 +565,7 @@ impl Para<'_> {
     }
 
     /// Appends one line's clusters, glyphs, decorations and `LineInfo` to `out`.
-    pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame) {
+    pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame, rtl: bool) {
         let env = self.env;
         let m = *line.metrics();
         let slots = collect_kern_slots(line, self);
@@ -567,22 +586,34 @@ impl Para<'_> {
         if env.vertical {
             state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..]);
         }
+        let mut justified_added = 0.0;
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
             let slack = self.justify_avail(f) - (adv + state.extra);
-            state.extra += justify_line(out, (c0, g0, d0), &state.owners, env.vertical, slack);
+            justified_added = justify_line(out, (c0, g0, d0), &state.owners, env.vertical, slack);
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
         // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
         if env.wraps && justified && !f.last && self.text_of(line.text_range()).ends_with('\n') {
             let slack = self.justify_avail(f) - (adv + state.extra);
-            state.extra += justify_spaces(out, (c0, g0, d0), &state.owners, env.vertical, slack, env.text);
+            justified_added = justify_spaces(out, (c0, g0, d0), &state.owners, env.vertical, slack, env.text);
         }
+        state.extra += justified_added;
+        // Parley start-aligns lines it leaves unjustified, placing an RTL line at the right edge;
+        // once justification stretches it, pull its start back to the box's left edge so it fills
+        // the box instead of overflowing past the right edge.
+        let rtl_shift = if rtl && justified_added > 0.0 {
+            let shift = -(m.offset + m.trailing_whitespace) * self.break_scale;
+            shift_line(out, (c0, g0, d0), env.vertical, shift);
+            shift
+        } else {
+            0.0
+        };
         if env.vertical {
             rotate_to_text_space(&mut out.glyphs[g0..], &state.vinfo, f.baseline);
         }
         let lr = line.text_range();
-        let x0 = dx + m.offset;
+        let x0 = dx + m.offset + rtl_shift;
         out.lines.push(LineInfo {
             range: self.map_offset(lr.start)..self.map_offset(lr.end).min(self.content_end),
             baseline: f.baseline,

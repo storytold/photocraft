@@ -397,6 +397,7 @@ impl Layouter {
             flow.pending_space += para.ps.space_before_pt * env.k;
         }
         let nlines = layout.len();
+        let rtl = layout.is_rtl();
         for (li, line) in layout.lines().enumerate() {
             // Area type: the slot the breaker gave this line.
             let slot = area_slots.get(li).copied();
@@ -408,7 +409,7 @@ impl Layouter {
                 flow.stop = true;
                 break;
             };
-            para.place_line(&mut self.optical, out, &line, &frame);
+            para.place_line(&mut self.optical, out, &line, &frame, rtl);
         }
         if area_full {
             // The shape is full: later paragraphs are hidden too.
