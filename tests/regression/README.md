@@ -2,7 +2,7 @@
 
 The existing PhotoCraft Release workflow reads [brush-pressure.json](brush-pressure.json) after packaging and verifying the universal macOS DMG. The catalog runs only in the release profile. Brush pressure is required. The broader suite is advisory while the macOS Actions runner is qualified.
 
-The shared runner checks the package hash and verifies its embedded build commit. It mounts that DMG and runs the app or CLI inside it. The desktop cases use an isolated settings folder, temporary documents, and authenticated loopback control. The MCP case runs the bundled CLI in headless mode. The PhotoCraft build and its download are the inputs to the suite. The CI uploads evidence separately.
+The shared Python runner checks the package hash and embedded build commit, mounts the DMG, and invokes one named Rust test from the manifest. Each test drives the app or CLI inside the mounted DMG and writes its check results and evidence for the runner to collect. The desktop cases use an isolated settings folder, temporary documents, and authenticated loopback control. The MCP case runs the bundled CLI in headless mode. The PhotoCraft build and its download are the inputs to the suite. The CI uploads evidence separately.
 
 ## Coverage
 
@@ -18,11 +18,15 @@ The shared runner checks the package hash and verifies its embedded build commit
 
 These are Apple Silicon slices. The plan also calls for platform-specific installs, real-device behavior, native input, a broader PSD corpus, recovery permissions and migration, and comparisons against reference behavior. The published Dec 15 Nightly disables desktop control. Use a control-enabled release package for this catalog.
 
-The synthetic [pressure samples](fixtures/brush-pressure.json) and [marker geometry](fixtures/transform-marker.json) are authored for PhotoCraft under its repository license. The [PNG generator](document_smoke.py) and PhotoCraft itself create all documents used by the new scenarios at runtime.
+The synthetic [pressure samples](fixtures/brush-pressure.json) and [marker geometry](fixtures/transform-marker.json) are authored for PhotoCraft under its repository license. The [Rust fixture helpers](tests/it/document.rs) and PhotoCraft create the test documents at runtime.
+
+## Test crate
+
+[Cargo.toml](Cargo.toml) builds one integration-test binary for all seven scenarios. The crate is outside the app workspace and uses the same pinned Craft libraries as PhotoCraft for PNG fixtures, MCP, and control protocol helpers. Each scenario keeps its own working directory and verdict. Cargo reuses the test binary across the catalog run. The macOS Release job invokes the catalog after packaging.
 
 ## Run locally
 
-Use a logged-in Apple Silicon desktop, Python 3.9+, and the pinned Rust toolchain for the small standalone brush-pressure test crate. Run from the checkout that matches the DMG's embedded build commit. For a previously published package, copy the test suite into a disposable worktree at that commit.
+Use a logged-in Apple Silicon desktop, Python 3.9+, and the pinned Rust toolchain for the standalone release test crate. Run from the checkout that matches the DMG's embedded build commit. For a previously published package, copy the test suite into a disposable worktree at that commit.
 
 ```sh
 runner=/path/to/craft-common-actions/scripts/craft-regression.py

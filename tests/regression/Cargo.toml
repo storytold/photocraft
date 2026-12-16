@@ -11,8 +11,17 @@ publish = false
 unsafe_code = "forbid"
 
 [dev-dependencies]
+base64 = "0.22"
+craft-control-protocol = { git = "https://github.com/storytold/craft-libs", rev = "a7dccb62a08887643d84b1e85b37834d6ffc2de0" }
+craft-plist = { git = "https://github.com/storytold/craft-libs", rev = "a7dccb62a08887643d84b1e85b37834d6ffc2de0" }
+craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "a7dccb62a08887643d84b1e85b37834d6ffc2de0", features = ["image", "mcp"] }
+hex = "0.4"
+hmac = "0.12"
+serde = { version = "1", features = ["derive"] }
 serde_json = "=1.0.154"
+sha2 = "0.10"
+tempfile = "3"
 
 [[test]]
-name = "brush_pressure"
+name = "release"
 path = "tests/it/main.rs"

@@ -40,13 +40,18 @@
       "fixtures": ["brush-pressure"],
       "artifacts": ["macos-universal-dmg"],
       "checks": ["pressure-changes-width", "width-survives-reopen"],
-      "adapter_files": ["Cargo.toml", "Cargo.lock", "tests/it/main.rs", "tests/it/session.rs"],
+      "adapter_files": [
+        "Cargo.toml", "Cargo.lock",
+        "tests/it/agent.rs", "tests/it/brush.rs", "tests/it/desktop.rs", "tests/it/document.rs",
+        "tests/it/editor.rs", "tests/it/harness.rs", "tests/it/main.rs", "tests/it/recovery.rs",
+        "tests/it/session.rs", "tests/it/workspace.rs"
+      ],
       "command": [
         "{python}", "-B", "-m", "craft_regression.macos",
         "{artifact:macos-universal-dmg}", "{work}", "{fixture:brush-pressure}",
         "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
         "cargo", "test", "--locked", "--manifest-path", "tests/regression/Cargo.toml", "--target-dir",
-        "target", "--test", "brush_pressure"
+        "target", "--test", "release", "--", "brush::brush_pressure_changes_width_and_survives_reopening", "--exact"
       ],
       "timeout_seconds": 240
     },
@@ -65,12 +70,18 @@
         "free-transform-moves-marker",
         "saved-transform-survives-reopen"
       ],
-      "adapter_files": ["document_smoke.py"],
+      "adapter_files": [
+        "Cargo.toml", "Cargo.lock",
+        "tests/it/agent.rs", "tests/it/brush.rs", "tests/it/desktop.rs", "tests/it/document.rs",
+        "tests/it/editor.rs", "tests/it/harness.rs", "tests/it/main.rs", "tests/it/recovery.rs",
+        "tests/it/session.rs", "tests/it/workspace.rs"
+      ],
       "command": [
         "{python}", "-B", "-m", "craft_regression.macos",
         "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
         "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
-        "{python}", "-B", "tests/regression/document_smoke.py", "{work}"
+        "cargo", "test", "--locked", "--manifest-path", "tests/regression/Cargo.toml", "--target-dir",
+        "target", "--test", "release", "--", "document::document_save_smoke", "--exact"
       ],
       "timeout_seconds": 100,
       "required": false
@@ -87,12 +98,18 @@
       "fixtures": ["transform-marker"],
       "artifacts": ["macos-universal-dmg"],
       "checks": ["psd-reopens-with-live-rectangle", "reopened-rectangle-remains-editable"],
-      "adapter_files": ["psd_live_shape.py", "document_smoke.py"],
+      "adapter_files": [
+        "Cargo.toml", "Cargo.lock",
+        "tests/it/agent.rs", "tests/it/brush.rs", "tests/it/desktop.rs", "tests/it/document.rs",
+        "tests/it/editor.rs", "tests/it/harness.rs", "tests/it/main.rs", "tests/it/recovery.rs",
+        "tests/it/session.rs", "tests/it/workspace.rs"
+      ],
       "command": [
         "{python}", "-B", "-m", "craft_regression.macos",
         "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
         "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
-        "{python}", "-B", "tests/regression/psd_live_shape.py", "{work}"
+        "cargo", "test", "--locked", "--manifest-path", "tests/regression/Cargo.toml", "--target-dir",
+        "target", "--test", "release", "--", "document::psd_live_shape_roundtrip", "--exact"
       ],
       "timeout_seconds": 60
     },
@@ -123,12 +140,18 @@
         "symmetry-renders-both-brush-strokes",
         "disabling-symmetry-stops-mirroring"
       ],
-      "adapter_files": ["editor_release.py", "document_smoke.py"],
+      "adapter_files": [
+        "Cargo.toml", "Cargo.lock",
+        "tests/it/agent.rs", "tests/it/brush.rs", "tests/it/desktop.rs", "tests/it/document.rs",
+        "tests/it/editor.rs", "tests/it/harness.rs", "tests/it/main.rs", "tests/it/recovery.rs",
+        "tests/it/session.rs", "tests/it/workspace.rs"
+      ],
       "command": [
         "{python}", "-B", "-m", "craft_regression.macos",
         "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
         "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
-        "{python}", "-B", "tests/regression/editor_release.py", "{work}"
+        "cargo", "test", "--locked", "--manifest-path", "tests/regression/Cargo.toml", "--target-dir",
+        "target", "--test", "release", "--", "editor::desktop_pixels_and_masks", "--exact"
       ],
       "timeout_seconds": 100
     },
@@ -155,12 +178,18 @@
         "undo-redo-keeps-the-point-type-edit",
         "paragraph-text-survives-psd-reopen"
       ],
-      "adapter_files": ["workspace_release.py", "document_smoke.py"],
+      "adapter_files": [
+        "Cargo.toml", "Cargo.lock",
+        "tests/it/agent.rs", "tests/it/brush.rs", "tests/it/desktop.rs", "tests/it/document.rs",
+        "tests/it/editor.rs", "tests/it/harness.rs", "tests/it/main.rs", "tests/it/recovery.rs",
+        "tests/it/session.rs", "tests/it/workspace.rs"
+      ],
       "command": [
         "{python}", "-B", "-m", "craft_regression.macos",
         "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
         "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
-        "{python}", "-B", "tests/regression/workspace_release.py", "{work}"
+        "cargo", "test", "--locked", "--manifest-path", "tests/regression/Cargo.toml", "--target-dir",
+        "target", "--test", "release", "--", "workspace::desktop_actions_type_and_windows", "--exact"
       ],
       "timeout_seconds": 100
     },
@@ -185,12 +214,18 @@
         "mcp-quality-settings-change-export-bytes",
         "mcp-rejects-invalid-parameters-without-losing-the-document"
       ],
-      "adapter_files": ["automation_release.py", "document_smoke.py"],
+      "adapter_files": [
+        "Cargo.toml", "Cargo.lock",
+        "tests/it/agent.rs", "tests/it/brush.rs", "tests/it/desktop.rs", "tests/it/document.rs",
+        "tests/it/editor.rs", "tests/it/harness.rs", "tests/it/main.rs", "tests/it/recovery.rs",
+        "tests/it/session.rs", "tests/it/workspace.rs"
+      ],
       "command": [
         "{python}", "-B", "-m", "craft_regression.macos",
         "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
         "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
-        "{python}", "-B", "tests/regression/automation_release.py", "{work}"
+        "cargo", "test", "--locked", "--manifest-path", "tests/regression/Cargo.toml", "--target-dir",
+        "target", "--test", "release", "--", "agent::bundled_agent_document_flow", "--exact"
       ],
       "timeout_seconds": 60
     },
@@ -202,12 +237,18 @@
       "fixtures": ["transform-marker"],
       "artifacts": ["macos-universal-dmg"],
       "checks": ["unsaved-edit-autosaved-before-forced-stop", "fresh-process-recovers-unsaved-pixels"],
-      "adapter_files": ["autosave_recovery.py", "document_smoke.py"],
+      "adapter_files": [
+        "Cargo.toml", "Cargo.lock",
+        "tests/it/agent.rs", "tests/it/brush.rs", "tests/it/desktop.rs", "tests/it/document.rs",
+        "tests/it/editor.rs", "tests/it/harness.rs", "tests/it/main.rs", "tests/it/recovery.rs",
+        "tests/it/session.rs", "tests/it/workspace.rs"
+      ],
       "command": [
         "{python}", "-B", "-m", "craft_regression.macos",
         "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
         "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
-        "{python}", "-B", "tests/regression/autosave_recovery.py", "{work}"
+        "cargo", "test", "--locked", "--manifest-path", "tests/regression/Cargo.toml", "--target-dir",
+        "target", "--test", "release", "--", "recovery::autosave_crash_recovery", "--exact"
       ],
       "timeout_seconds": 440
     }

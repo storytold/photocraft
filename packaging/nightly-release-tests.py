@@ -407,12 +407,16 @@ class TrustedSourcePreparation(unittest.TestCase):
             "packaging/nightly-tests.py",
             "packaging/windows/nightly-package-tests.ps1",
             "packaging/windows/nightly-signing-tests.ps1",
-            "tests/regression/automation_release.py",
-            "tests/regression/autosave_recovery.py",
-            "tests/regression/document_smoke.py",
-            "tests/regression/editor_release.py",
-            "tests/regression/psd_live_shape.py",
-            "tests/regression/workspace_release.py",
+            "tests/regression/tests/it/agent.rs",
+            "tests/regression/tests/it/brush.rs",
+            "tests/regression/tests/it/desktop.rs",
+            "tests/regression/tests/it/document.rs",
+            "tests/regression/tests/it/editor.rs",
+            "tests/regression/tests/it/harness.rs",
+            "tests/regression/tests/it/main.rs",
+            "tests/regression/tests/it/recovery.rs",
+            "tests/regression/tests/it/session.rs",
+            "tests/regression/tests/it/workspace.rs",
         }
         self.assertEqual(set(entries), expected, "use explicit paths to packaging fixtures and release tests")
         self.assertEqual(len(entries), len(expected), "duplicate test classification")
