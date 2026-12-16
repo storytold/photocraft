@@ -108,6 +108,7 @@ pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<(End, bool)>, bool) {
 /// Each pass applies the commit or cancel its own bar took; a second pass of a frame applies none of the first pass's.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let tool = app.ui.tool;
+    let hint = crate::layer_style::canvas_drag_hint(app);
     let ending = ending(app, tool);
     // The bar's right end stays for every tool. It reads only copies of the app's state: the body holds the app.
     let searching = app.ui.palette.open;
@@ -139,7 +140,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             cx.publish(BarCommands::Commit, CommandState::new().enabled(answers));
             cx.publish(BarCommands::Cancel, CommandState::new().enabled(answers));
         }
-        with_env(ui, |set| set.wheel = Some(WheelScope::Bar), |ui| body(app, ui))
+        with_env(ui, |set| set.wheel = Some(WheelScope::Bar), |ui| body(app, ui, hint))
     });
     if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
         app.ui.status = e;
@@ -234,10 +235,11 @@ fn answer(app: &mut PhotocraftApp, ui: &egui::Ui, tool: Tool, end: End, out: &Ba
 }
 
 /// The bar's members in order: Home, the tool icon, then the active tool's options.
-fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    lead(app, ui);
-    // A Layer Style page a drag on the image edits says so (#14985).
-    if let Some(h) = crate::dialogs::canvas_input::drag_hint(app) {
+fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) {
+    lead(app, ui, hint.is_some());
+    // A Layer Style page a drag on the image edits says so (#14985). Gradient Overlay's and Drop Shadow's hint
+    // (`hint`) comes with the Move tool's lead; Satin's keeps the bar's own.
+    if let Some(h) = hint.or_else(|| crate::dialogs::canvas_input::drag_hint(app)) {
         crate::option_cells::hint(ui, h);
         return;
     }
@@ -307,6 +309,7 @@ struct LeadProps<'a> {
     tool: Tool,
     /// The tool picker is greyed while warping, as in the reference.
     warping: bool,
+    repositioning: bool,
     /// The tool preset picker the tool icon opens.
     picker: tool_preset_picker::PickerProps,
     out: Outbox<'a, LeadEvent>,
@@ -323,7 +326,7 @@ enum LeadEvent {
 }
 
 /// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu and its tool preset picker.
-fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui, repositioning: bool) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
     let on = app.ui.chrome.shows_home(documents, app.session.documents_generation(), auto);
@@ -332,8 +335,9 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         home_on: on,
         // Escape can reveal an empty workspace even while auto-show remains on.
         home_enabled: documents > 0 || !on,
-        tool: app.ui.tool,
+        tool: if repositioning { Tool::Move } else { app.ui.tool },
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
+        repositioning,
         picker: tool_preset_picker::PickerProps::of(app),
         out: Outbox::new(&mut sent),
     };
@@ -359,8 +363,13 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         if home.events.value().is_some() {
             props.out.send(LeadEvent::Home);
         }
-        let tool =
-            BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).preset_picker(props.picker.open()).show(ui);
+        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned())
+            .enabled(!props.warping && !props.repositioning)
+            .preset_picker(props.picker.open())
+            .show(ui);
+        if props.repositioning {
+            return;
+        }
         // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
         let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
         if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {

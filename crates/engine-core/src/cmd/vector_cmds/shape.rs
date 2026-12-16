@@ -579,7 +579,7 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 }
 
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool additions keep the tool's History name; the Polygon tool's press-time additions take
+/// Line Tool and Custom Shape Tool additions keep the tool's History name; the Polygon tool's press-time additions take
 /// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
@@ -602,7 +602,7 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(target) = add_to {
         let op = p.get("op").and_then(Value::as_str).map_or(Some(PathOp::Combine), op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
         let id = LayerId(target);
-        let label = if kind == "line" && label == "Line Tool" { label } else { add_label };
+        let label = if (kind == "line" && label == "Line Tool") || label == "Custom Shape Tool" { label } else { add_label };
         with_shape(s, id, label, |sh, _| {
             // An addition keeps the target layer's Align Edges unless the param says otherwise.
             if let Some(enabled) = use_aligned_rendering {

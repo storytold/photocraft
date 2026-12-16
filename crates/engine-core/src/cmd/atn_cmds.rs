@@ -10,7 +10,10 @@
 //! interchangeable in Photoshop. The table ([`EVENTS`]) is bidirectional: a step that was
 //! imported exports to the same event. Events outside it become `actions.photoshopStep` steps,
 //! which fail at playback with the step's Photoshop name, so an action never silently skips
-//! work; tool selections and other steps with no document effect are imported switched off.
+//! work. The reserved `photocraftCommand` event carries a PhotoCraft command id and JSON
+//! parameters for library round trips; malformed instances remain verbatim
+//! `actions.photoshopStep` steps. Tool selections and other steps with no document effect are
+//! imported switched off.
 //!
 //! Layer references by name (`select` of layer "Shadow") become `{"layer": "Shadow"}`, which
 //! `commands::layer_param` resolves in whatever document the action plays on (#219). A switch
@@ -161,7 +164,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Actions…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".atn file"? (else the bytes come back as base64 `data`),"set":name? (that set's actions, none for an empty New Set set; default: every action, as the set "PhotoCraft Actions"),"action":name|index? (one action),"skipUnsupported":bool=false (leave out steps with no Photoshop equivalent instead of failing)} → {set, actions:[names], steps, bytes, skipped:[{action, step, id}], path|data}"##,
+            params: r##"{"path":".atn file"? (else the bytes come back as base64 `data`),"set":name? (that set's actions, none for an empty New Set set; default: every action, as the set "PhotoCraft Actions"),"action":name|index? (one action),"skipUnsupported":bool=false (leave out steps with no Photoshop equivalent instead of storing them as PhotoCraft library events)} → {set, actions:[names], steps, bytes, skipped:[{action, step, id}], path|data}"##,
             enabled: always,
             run: save,
             journal: false,
@@ -231,6 +234,9 @@ mod frame_section_tests;
 
 #[cfg(test)]
 mod recorded_tools_tests;
+
+#[cfg(test)]
+mod default_gradient_fill_step_tests;
 
 #[cfg(test)]
 mod mode_change_tests;

@@ -472,7 +472,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
-        guides = super::rulers::show(app, ui, host, ruler_guide(&body.env));
+        let ruler = ruler_guide(&body.env);
+        super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
+        guides = super::rulers::show(app, ui, host, ruler);
         if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
             // The ordinary Type selection stays visible over the tint. The glyphs are the shown
             // document's, so a type preview moves them before it is applied (#20797).
@@ -623,6 +625,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     }
     if let Some(rulers) = &shown.output.rulers {
         super::rulers::run_rulers(app, rulers);
+        if app.session.active_index() == Some(idx) {
+            super::rulers::zero_pointer(ctx, rect, rulers);
+        }
     }
     let canvas_output = shown.output;
     // The active canvas now has a current keyboard stop. Take it once, after a layer box was shown.
