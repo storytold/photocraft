@@ -452,6 +452,18 @@ fn gradient_stroke_spans_the_strokes_extent() {
 }
 
 #[test]
+fn an_unaligned_gradient_stroke_layout_spans_the_canvas() {
+    let mut d = doc(40, 40);
+    let mut l = Layer::raster("sq", PixelFormat::RGBA8);
+    l.surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+    let g = Gradient { align: false, ..Gradient::default() };
+    l.effects.items = vec![stroke(4.0, StrokePosition::Outside, FxPaint::Gradient(g))];
+    d.layers.push(l);
+    let layout = crate::gradient_stroke_layout(&d, &d.layers[1]).unwrap();
+    assert_eq!(layout.frames, vec![d.bounds()]);
+}
+
+#[test]
 fn several_strokes_stack_top_instance_first() {
     // Multiple instances: the first listed is on top; an outer wider stroke shows past it.
     let mut d = doc(60, 60);

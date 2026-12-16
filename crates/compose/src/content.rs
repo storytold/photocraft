@@ -160,7 +160,13 @@ pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::
             || effect_maps(&source, doc.bounds(), &cx),
         )
     });
-    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect::<Option<Vec<_>>>()?;
+    let frames = strokes
+        .iter()
+        .map(|st| match &st.paint {
+            photocraft_doc::FxPaint::Gradient(g) if !g.align => Some(doc.bounds()),
+            _ => maps.stroke_frame(st),
+        })
+        .collect::<Option<Vec<_>>>()?;
     Some(effects::GradientStrokeLayout { shape: maps.gradient_shape()?.clone(), frames })
 }
 

@@ -209,37 +209,40 @@ fn changed_gradient_mappings_cover_all_styles_offsets_align_and_reference() {
         ("diamond", 40.0, 70.0, false),
         ("linear", 25.0, 73.0, true),
     ] {
-        let (mut s, id) = mapping_session(style, angle, scale);
-        s.edit("stored gradient geometry", |doc, _| {
-            let layer = doc.layer_mut(id).unwrap();
-            layer.effects.reference = Some((7.0, 11.0));
-            for effect in &mut layer.effects.items {
-                if let photocraft_doc::Effect::GradientOverlay { gradient, .. } = effect {
-                    gradient.align = false;
-                    gradient.offset = (0.125, -0.25);
-                    gradient.reverse = true;
+        // Aligned gradients follow the growing layer; unaligned ones stay on the canvas.
+        for align in [true, false] {
+            let (mut s, id) = mapping_session(style, angle, scale);
+            s.edit("stored gradient geometry", |doc, _| {
+                let layer = doc.layer_mut(id).unwrap();
+                layer.effects.reference = Some((7.0, 11.0));
+                for effect in &mut layer.effects.items {
+                    if let photocraft_doc::Effect::GradientOverlay { gradient, .. } = effect {
+                        gradient.align = align;
+                        gradient.offset = (0.125, -0.25);
+                        gradient.reverse = true;
+                    }
                 }
-            }
-            if stroke {
-                let overlay = layer.effects.items.remove(0);
-                let photocraft_doc::Effect::GradientOverlay { common, gradient, .. } = overlay else { panic!("fixture overlay") };
-                layer.effects.items.push(photocraft_doc::Effect::Stroke(photocraft_doc::StrokeFx {
-                    common,
-                    size: 4.0,
-                    position: photocraft_doc::StrokePosition::Inside,
-                    paint: photocraft_doc::FxPaint::Gradient(gradient),
-                    overprint: false,
-                }));
-            }
-            Ok(())
-        })
-        .unwrap();
-        let mut live = LiveStroke::begin(&s, &live_params(744.0, 32.0)).unwrap();
-        let mut shown = render(&live.doc, live.doc.bounds());
-        let damage = live.push(&[StrokePoint::new(896.0, 32.0, 1.0)]).unwrap();
-        assert!(damage.contains_rect(&Rect::new(256, 24, 272, 40)), "{style}: align/reference do not fix this frame");
-        apply_damage(&mut shown, &live.doc, damage.inflate(2));
-        same(&shown, &render(&live.doc, live.doc.bounds()));
+                if stroke {
+                    let overlay = layer.effects.items.remove(0);
+                    let photocraft_doc::Effect::GradientOverlay { common, gradient, .. } = overlay else { panic!("fixture overlay") };
+                    layer.effects.items.push(photocraft_doc::Effect::Stroke(photocraft_doc::StrokeFx {
+                        common,
+                        size: 4.0,
+                        position: photocraft_doc::StrokePosition::Inside,
+                        paint: photocraft_doc::FxPaint::Gradient(gradient),
+                        overprint: false,
+                    }));
+                }
+                Ok(())
+            })
+            .unwrap();
+            let mut live = LiveStroke::begin(&s, &live_params(744.0, 32.0)).unwrap();
+            let mut shown = render(&live.doc, live.doc.bounds());
+            let damage = live.push(&[StrokePoint::new(896.0, 32.0, 1.0)]).unwrap();
+            assert_eq!(damage.contains_rect(&Rect::new(256, 24, 272, 40)), align, "{style}: only an aligned gradient moves");
+            apply_damage(&mut shown, &live.doc, damage.inflate(2));
+            same(&shown, &render(&live.doc, live.doc.bounds()));
+        }
     }
 }
 
