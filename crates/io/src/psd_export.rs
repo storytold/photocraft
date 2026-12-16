@@ -783,18 +783,22 @@ impl Ex<'_> {
         }
     }
 
-    /// Keeps, regenerates or removes the `vmsk`/`vsms` block of a non-shape layer.
+    /// Keeps, regenerates or removes the `vmsk`/`vsms` block of a non-shape layer, dropping any
+    /// preserved `vogk` block when the vector mask is modified or removed.
     fn vector_mask_block(&mut self, l: &Layer, raw: &mut Vec<([u8; 4], Vec<u8>)>) {
         let (w, h) = (self.canvas.width(), self.canvas.height());
         let pos = raw.iter().position(|(k, _)| k == b"vsms" || k == b"vmsk");
         match (&l.vector_mask, pos) {
-            (None, Some(_)) => raw.retain(|(k, _)| k != b"vsms" && k != b"vmsk"),
+            (None, Some(_)) => raw.retain(|(k, _)| k != b"vsms" && k != b"vmsk" && k != b"vogk"),
             (None, None) => {}
             (Some(vm), Some(i)) if crate::vector_map::vector_mask_block_matches(&raw[i].1, vm, w, h) => {}
             (Some(vm), pos) => {
                 let data = crate::vector_map::vector_mask_bytes(vm, w, h);
                 match pos {
-                    Some(i) => raw[i].1 = data,
+                    Some(i) => {
+                        raw[i].1 = data;
+                        raw.retain(|(k, _)| k != b"vogk");
+                    }
                     None => raw.push((*b"vmsk", data)),
                 }
             }

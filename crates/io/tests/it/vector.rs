@@ -427,6 +427,100 @@ fn moved_and_scaled_rectangles_open_live() {
     assert_eq!(opened(&path, &uneven).live, None);
 }
 
+/// Moving or transforming a PSD shape whose `vogk` does not decode to a `LiveShape` (for example a
+/// rotated shape, a multi-subpath shape, or an unevenly scaled rounded rectangle) updates `vsms` /
+/// `vmsk`. Keeping the old `vogk` beside the moved path causes Photoshop to snap the shape back to
+/// its pre-move coordinates (or outside its artboard) when selected or nudged.
+#[test]
+fn moving_non_live_shape_drops_stale_vogk_instead_of_preserving_it() {
+    use craft_psd::descriptor::{Descriptor, Value, VersionedDescriptor};
+
+    let path = photocraft_vector::shapes::rect(8.0, 14.0, 22.0, 22.0);
+    let rotated_vogk = transformed_vogk([8.0, 14.0, 22.0, 22.0], 0.0, [0.0, 1.0, -1.0, 0.0, 60.0, 0.0]);
+    let vsms = vector_map::vmsk_bytes(&path, 0, 256, 256);
+
+    // 1. Unedited non-live shape keeps `vogk` byte-identical.
+    let mut sh = opened(&path, &rotated_vogk);
+    assert_eq!(sh.live, None);
+    let mut raw = vec![(*b"vsms", vsms.clone()), (*b"vogk", rotated_vogk.clone())];
+    vector_map::shape_blocks(&sh, &mut raw, 256, 256, 72.0);
+    assert!(raw.iter().any(|(k, d)| k == b"vogk" && *d == rotated_vogk), "unedited non-live shape keeps vogk");
+
+    // 2. Moving the path updates `vsms` and drops the now-stale `vogk`.
+    sh.path = sh.path.transform(&photocraft_geom::Affine::translate(80.0, 20.0));
+    sh.psd_raw = None;
+    vector_map::shape_blocks(&sh, &mut raw, 256, 256, 72.0);
+    assert!(!raw.iter().any(|(k, _)| k == b"vogk"), "moved non-live shape must not keep stale vogk");
+    let saved_vsms = raw.iter().find(|(k, _)| k == b"vsms").expect("vsms kept").1.as_slice();
+    assert_eq!(vector_map::path_from_vmsk(saved_vsms, 256, 256).unwrap().0, sh.path);
+
+    // 3. Multi-subpath `vogk` (2 entries in `keyDescriptorList`) behaves the same way.
+    let multi_desc = Descriptor::new("null").with(
+        "keyDescriptorList",
+        Value::List(vec![
+            Value::Descriptor(Descriptor::new("null").with("keyOriginType", Value::Integer(1)).with("keyOriginIndex", Value::Integer(0))),
+            Value::Descriptor(Descriptor::new("null").with("keyOriginType", Value::Integer(1)).with("keyOriginIndex", Value::Integer(1))),
+        ]),
+    );
+    let mut multi_vogk = 1u32.to_be_bytes().to_vec();
+    multi_vogk.extend(VersionedDescriptor::new(multi_desc).to_bytes());
+    let mut multi_sh = opened(&path, &multi_vogk);
+    assert_eq!(multi_sh.live, None);
+    let mut multi_raw = vec![(*b"vsms", vsms.clone()), (*b"vogk", multi_vogk.clone())];
+    vector_map::shape_blocks(&multi_sh, &mut multi_raw, 256, 256, 72.0);
+    assert!(multi_raw.iter().any(|(k, d)| k == b"vogk" && *d == multi_vogk));
+    multi_sh.path = multi_sh.path.transform(&photocraft_geom::Affine::translate(40.0, 0.0));
+    multi_sh.psd_raw = None;
+    vector_map::shape_blocks(&multi_sh, &mut multi_raw, 256, 256, 72.0);
+    assert!(!multi_raw.iter().any(|(k, _)| k == b"vogk"), "moved multi-subpath shape must drop stale vogk");
+
+    // 4. End-to-end PSD export of a layer whose preserved `psd_blocks` hold `vsms` + `vogk`.
+    let mut d = doc();
+    let mut layer = shape_layer(opened(&path, &rotated_vogk));
+    layer.psd_blocks.push((*b"vsms", std::sync::Arc::new(vsms)));
+    layer.psd_blocks.push((*b"vogk", std::sync::Arc::new(rotated_vogk.clone())));
+    d.layers.push(layer);
+    let unedited = document_to_psd(&d).unwrap();
+    assert_eq!(unedited.layers()[1].block(b"vogk").map(|b| &b.data), Some(&rotated_vogk));
+    if let LayerContent::Shape(s) = &mut d.layers[1].content {
+        s.path = s.path.transform(&photocraft_geom::Affine::translate(64.0, 32.0));
+        s.psd_raw = None;
+    }
+    let moved = document_to_psd(&d).unwrap();
+    assert!(moved.layers()[1].block(b"vogk").is_none(), "moved PSD shape layer must not export stale vogk");
+}
+
+/// Editing or removing a non-shape layer's vector mask must drop any preserved `vogk` block so
+/// Photoshop does not keep stale origination coordinates beside the updated or removed mask.
+#[test]
+fn editing_or_removing_vector_mask_drops_stale_vogk() {
+    let path = photocraft_vector::shapes::rect(10.0, 10.0, 40.0, 40.0);
+    let vogk = transformed_vogk([10.0, 10.0, 40.0, 40.0], 0.0, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    let vm = VectorMask::new(path.clone());
+    let vmsk = vector_map::vector_mask_bytes(&vm, 256, 256);
+
+    let mut d = doc();
+    let mut raster = Layer::new("masked", LayerContent::Raster(photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8)));
+    raster.vector_mask = Some(vm);
+    raster.psd_blocks.push((*b"vmsk", std::sync::Arc::new(vmsk)));
+    raster.psd_blocks.push((*b"vogk", std::sync::Arc::new(vogk.clone())));
+    d.layers.push(raster);
+
+    let unedited = document_to_psd(&d).unwrap();
+    assert_eq!(unedited.layers()[1].block(b"vogk").map(|b| &b.data), Some(&vogk), "unedited vector mask keeps vogk");
+
+    let mut moved_doc = d.clone();
+    moved_doc.layers[1].vector_mask.as_mut().unwrap().path = path.transform(&photocraft_geom::Affine::translate(30.0, 15.0));
+    let moved = document_to_psd(&moved_doc).unwrap();
+    assert!(moved.layers()[1].block(b"vogk").is_none(), "moved vector mask must drop stale vogk");
+
+    let mut removed_doc = d;
+    removed_doc.layers[1].vector_mask = None;
+    let removed = document_to_psd(&removed_doc).unwrap();
+    assert!(removed.layers()[1].block(b"vmsk").is_none());
+    assert!(removed.layers()[1].block(b"vogk").is_none(), "removed vector mask must drop vogk");
+}
+
 /// #6180: Appearance fill and stroke alphas survive PSD save/load, and a redraw
 /// (move/crop) uses those values instead of snapping to opaque.
 #[test]
