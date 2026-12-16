@@ -170,9 +170,12 @@ fn stack_mode_frames_are_held_to_memory_usage() {
     let e = check_stack_frames(30, photo, rgb, rgb, false, 8 * GIB).unwrap_err().to_string();
     assert!(e.contains("Stack Mode") && e.contains("Memory Usage") && e.contains("the document was not changed"), "{e}");
     // The same stack as SVG shapes is held to 1 GiB, whatever Memory Usage allows.
-    assert!(check_stack_frames(10, photo, rgb, rgb, true, 8 * GIB).is_err());
+    let e = check_stack_frames(10, photo, rgb, rgb, true, 8 * GIB).unwrap_err().to_string();
+    assert!(e.contains("1024 MB an SVG source may take") && !e.contains("Memory Usage"), "{e}");
     assert!(check_stack_frames(10, 1 << 20, rgb, rgb, true, 8 * GIB).is_ok());
-    // One frame of exactly the budget fits alone, but not with the combined output next to it.
+    // One frame of GIB / 16 px is 1 GiB of floats. Its frames (with the combined one) take 2 GiB,
+    // which a 2 GiB budget holds; converting the combined frame to the document's format takes
+    // 2.5 GiB at its peak, which fits 3 GiB but not 2.
     let frame = GIB / 16;
     assert!(check_stack_frames(1, frame, rgb, rgb, false, 3 * GIB).is_ok());
     assert!(check_stack_frames(1, frame, rgb, rgb, false, 2 * GIB).is_err());

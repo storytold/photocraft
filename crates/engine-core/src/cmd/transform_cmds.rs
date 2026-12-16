@@ -381,9 +381,11 @@ pub fn transform_bounds_of(doc: &Document, ids: &[LayerId]) -> Rect {
     ids.iter().filter_map(|id| doc.layer(*id)).map(|l| transform_bounds(doc, l)).filter(|b| !b.is_empty()).fold(Rect::EMPTY, |a, b| a.union(&b))
 }
 
-/// The memory (bytes) a single Free Transform warp's result may take: Preferences › Performance ›
-/// Memory Usage, which [`Session::apply_prefs`] sets, rather than a fixed 2³⁰ px, so a stitched
-/// layer of a few gigapixels transforms on a machine that has the memory for it (#7807). Only the
+/// Preferences › Performance › Memory Usage, in bytes, which [`Session::apply_prefs`] sets. It is
+/// what one Free Transform warp's result may take, and it also bounds Stack Mode's frames and the
+/// dense staging buffers (`allocation::capacity`, `filled`, `read_region`), blending and the Lens
+/// Blur depth read (through `active_budget`). A Free Transform is held to it rather than to a fixed
+/// 2³⁰ px, so a stitched layer of a few gigapixels transforms on a machine that has the memory for it (#7807). Only the
 /// size of the result counts, not where it lands, so moving a layer far off the canvas stays
 /// allowed as far as the warp reaches ([`WARP_REACH`]). A scale past it is refused rather than
 /// clipped (#3773): the warp would otherwise fill every tile of a result up to 2²¹ px on a side
@@ -395,12 +397,12 @@ pub fn set_budget(bytes: u64) {
     BUDGET.store(bytes, Ordering::Relaxed);
 }
 
-/// The memory (bytes) one transform's result may take: Memory Usage.
+/// The memory (bytes) Memory Usage allows: one transform's result, Stack Mode's frames and dense staging.
 pub fn budget() -> u64 {
     BUDGET.load(Ordering::Relaxed)
 }
 
-/// What [`check_budget`] and the dense staging checks hold a buffer to: [`budget`].
+/// What [`check_budget`], Stack Mode and the dense staging checks hold a buffer to: [`budget`].
 #[cfg(not(test))]
 pub(crate) fn active_budget() -> u64 {
     budget()

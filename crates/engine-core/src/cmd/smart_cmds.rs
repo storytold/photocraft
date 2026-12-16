@@ -243,7 +243,7 @@ pub use rendering::{SourceCacheStatistics, source_cache_statistics};
 pub use rendering::{
     apply_smart_filters, object_bounds, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image,
 };
-pub(crate) use rendering::{render_with_warnings, source_box};
+pub(crate) use rendering::{render_with_warnings, source_box, source_box_checked};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
 #[cfg(test)]

@@ -212,7 +212,9 @@ pub(crate) fn apply_filter_to_surface_in(
     // Replays bypass command dispatch; nested paths must still obey the requesting session's
     // authority, including adjustment LUTs and plug-ins, before any resolver can read them.
     crate::jobs::authorize_render_command(id, params)?;
-    // Liquify / Puppet Warp / Perspective Warp smart filters (distort_cmds).
+    // Liquify / Puppet Warp / Perspective Warp smart filters (distort_cmds). A stored warp past the
+    // plane limit is refused, as a new call is, rather than left unwarped.
+    crate::distort_cmds::check_plane_count(id, params)?;
     if let Some(out) = crate::distort_cmds::apply_to_surface(id, params, surf, canvas) {
         return Ok(Some(out));
     }

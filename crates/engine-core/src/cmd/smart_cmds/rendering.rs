@@ -84,9 +84,16 @@ pub(super) fn check_stack_frames(visible: u64, area: u64, src: PixelFormat, fmt:
     let frames = visible.saturating_add(1).saturating_mul(FRAME_PX_BYTES);
     let converting = FRAME_PX_BYTES + staging + px(src) + px(fmt);
     let bytes = frames.max(converting).saturating_mul(area);
-    let limit = if svg { budget.min(SVG_LIMIT) } else { budget };
-    if bytes > limit {
-        return Err(crate::allocation::over_budget(&format!("Stack Mode over {visible} layers"), bytes, limit));
+    let purpose = format!("Stack Mode over {visible} layers");
+    if bytes > budget {
+        return Err(crate::allocation::over_budget(&purpose, bytes, budget));
+    }
+    // The import's own cap is a fixed 1 GiB, not a setting: Memory Usage cannot lift it.
+    if svg && bytes > SVG_LIMIT {
+        return Err(crate::allocation::error(
+            &purpose,
+            &format!("{} MB needed, more than the {} MB an SVG source may take", bytes.div_ceil(1 << 20), SVG_LIMIT >> 20),
+        ));
     }
     Ok(())
 }
@@ -418,22 +425,33 @@ pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<
 }
 
 /// The box of a smart object's source in source pixels (what its warp's `us`/`vs` span), or `None`
-/// when the source can't be read.
+/// when the source can't be read ([`source_box_checked`] says why).
 ///
 /// A plain SVG (or a native source's SVG preview) without Stack Mode is rendered by the bounded
 /// whole-drawing path, so its box only needs the canvas bounds: no editable layer caches are
 /// built, and a drawing whose layer caches exceed the budget still gets a warp frame. For other
 /// sources, including SVGZ, use the same import admission as the existing object's render.
 pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    let (name, bytes) = source_bytes(&doc.metadata, &sm.source)?;
+    source_box_checked(doc, sm).ok()
+}
+
+/// [`source_box`] with the reason it is `None`: a Stack Mode refused for Memory Usage keeps its
+/// refusal, which names the setting; any other failure reads as unavailable contents.
+pub(crate) fn source_box_checked(doc: &Document, sm: &SmartObject) -> Result<[f64; 4]> {
+    let unavailable = || other("the smart object's contents are unavailable");
+    let (name, bytes) = source_bytes(&doc.metadata, &sm.source).ok_or_else(unavailable)?;
     let bytes = display_source(sm, &bytes);
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
-        None if photocraft_io::svg::is_svg(&bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
-        Some(mode) => stack_image(&name, &bytes, fmt, mode).ok()?.bounds,
-        None => super::source::source_image_classified(&name, &bytes, fmt, false).ok()?.bounds,
+        None if photocraft_io::svg::is_svg(&bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).map_err(|_| unavailable())?,
+        Some(mode) => match stack_image(&name, &bytes, fmt, mode) {
+            Ok(img) => img.bounds,
+            Err(e) if crate::allocation::is_memory_refusal(&e) => return Err(e),
+            Err(_) => return Err(unavailable()),
+        },
+        None => super::source::source_image_classified(&name, &bytes, fmt, false).map_err(|_| unavailable())?.bounds,
     };
-    Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
+    Ok([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }
 
 /// Renders a smart object from its source. `Ok(None)` when the source is unavailable (a missing

@@ -32,7 +32,9 @@ pub(crate) fn read_file_within(path: impl AsRef<std::path::Path>, max: u64) -> s
     Ok(out)
 }
 
-/// Reserve a vector for a known number of operation results.
+/// Reserve a vector for a known number of operation results. Refuses, before allocating, a buffer
+/// larger than Memory Usage (`active_budget`); [`filled`] and [`read_region`] go through the same
+/// check, so dense staging over a sparse surface's content bounds is held to it too.
 pub fn capacity<T>(len: usize, purpose: &str) -> Result<Vec<T>> {
     let bytes = len.checked_mul(std::mem::size_of::<T>()).ok_or_else(|| error(purpose, "requested size overflowed"))?;
     // Staging covers a surface's content bounds, which two distant tiles can make enormous:
@@ -110,6 +112,11 @@ pub fn check_dense(area: photocraft_geom::Rect, bytes_per_px: u64, purpose: &str
 /// The refusal for `bytes` of working memory past the Memory Usage `budget`: nothing was allocated.
 pub(crate) fn over_budget(purpose: &str, bytes: u64, budget: u64) -> EngineError {
     error(purpose, &format!("{} MB needed, more than the {} MB Memory Usage allows (Preferences › Performance)", bytes.div_ceil(1 << 20), budget >> 20))
+}
+
+/// Whether `e` is one of this module's refusals (not enough memory, or over Memory Usage).
+pub(crate) fn is_memory_refusal(e: &EngineError) -> bool {
+    matches!(e, EngineError::Other(m) if m.starts_with("not enough memory for "))
 }
 
 pub fn error(purpose: &str, detail: &str) -> EngineError {

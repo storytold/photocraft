@@ -2,7 +2,7 @@ use super::rendering::{refresh_or_fail, unapplied_filters};
 use super::source::{SourceImage, buffer_to_surface, cache_put, source_bytes, source_cache_key};
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, Layer, LayerContent, LayerId, PLACED_KEYS, Rect, Result, Session, Size, SmartContentsId,
-    SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
+    SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, source_box_checked, translate_surface,
 };
 use photocraft_algo::transform::Interp;
 
@@ -120,7 +120,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"layer": id.0, "transform": sm.transform.m}));
     }
     // The contents' own box in source pixels: 100 % maps it one-to-one onto the document.
-    let [x0, y0, x1, y1] = source_box(&st.doc, sm).ok_or_else(|| other("the smart object's contents are unavailable"))?;
+    let [x0, y0, x1, y1] = source_box_checked(&st.doc, sm)?;
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let old = placement(sm);
     // The object stays where it is: the average of the placement's four corners, which is its
