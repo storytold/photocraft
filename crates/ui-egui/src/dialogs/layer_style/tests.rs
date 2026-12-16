@@ -978,3 +978,32 @@ fn layer_style_checkbox_drag_clears_then_checks_without_touching_the_next_effect
     fast_checkbox_drag(&mut h, [shadow, stroke, bevel]);
     assert_eq!(states(h.state()), [true; 4]);
 }
+
+/// The picker lists the framework's contour presets and the engine has its own table of the same names: a preset
+/// crosses the command parameter by name in both directions, whatever either table's points.
+#[test]
+fn every_contour_preset_survives_both_directions() {
+    use super::contour::{from_param, to_param};
+    for preset in craft::imaging::layer_style::Contour::presets() {
+        let param = to_param(&preset);
+        assert_eq!(param, json!(preset.name), "{} is sent by name", preset.name);
+        assert_eq!(from_param(&param).as_ref(), Some(&preset), "{} comes back as the picker's preset", preset.name);
+    }
+}
+
+#[test]
+fn the_engines_built_in_contour_is_the_picker_preset_of_that_name() {
+    use super::contour::from_param;
+    use photocraft_engine::layer_style::{builtin_contour, contour_param};
+    for preset in craft::imaging::layer_style::Contour::presets() {
+        let Some(built_in) = builtin_contour(&preset.name) else { panic!("{} is not an engine built-in", preset.name) };
+        assert_eq!(from_param(&contour_param(&built_in)).as_ref(), Some(&preset), "{} from the engine's curve", preset.name);
+    }
+}
+
+#[test]
+fn an_edited_contour_preset_is_sent_as_its_curve() {
+    let mut edited = craft::imaging::layer_style::Contour::preset("Ring").unwrap();
+    edited.points[1].output += 0.01;
+    assert!(super::contour::to_param(&edited).is_object());
+}
