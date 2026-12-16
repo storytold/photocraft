@@ -379,11 +379,16 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                             // and save the snapshot as it was.
                             crate::commands::check_f32_values(CMD, params)?;
                             crate::layer_style::overlay_effect(&mut fx, params);
+                            // Colour midpoints are refused here as the layer commands refuse them, not stored for the
+                            // renderer to drop or fill in (#14911).
+                            crate::layer_style::check_midpoints(&fx, params, CMD)?;
                             Ok(fx)
                         }
                         None => {
                             crate::layer_style::check_glow_opacity_stops(kind, params, false, CMD)?;
-                            effect_from_params(kind, params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))
+                            let fx = effect_from_params(kind, params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
+                            crate::layer_style::check_midpoints(&fx, params, CMD)?;
+                            Ok(fx)
                         }
                     }
                 })
