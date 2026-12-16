@@ -115,8 +115,9 @@ fn softer_edge_floor(size: f32) -> f32 {
 /// - Softer from the Edge with Spread 0 and a contour that paints above 0 at coverage 0 (the
 ///   flat one, #15006): a fixed coverage too, [`SOFTER_FULL_COVERAGE`], over the coverage past
 ///   [`softer_edge_floor`] (the even-width tent's last tap, which paints nothing, as for the
-///   Linear contour in [`softer_edge_lut`]); `u` is taken past the floor as well. A straight edge
-///   then fades over its last pixels as the reference application's does at Sizes 2 to 10.
+///   Linear contour in [`softer_edge_lut`]). The `u` of `max(edge, u)` is taken past the floor as
+///   well; `contour(u)` is still read at the unshifted coverage. A straight edge then fades over
+///   its last pixels as the reference application's does at Sizes 2 to 10.
 /// - Every other Softer glow: coverage is a tent blur, and the same coverage means a different
 ///   distance for a straight edge and a single pixel, so no coverage-only model gives the
 ///   distance. The edge reaches 1 at the coverage one opaque pixel gives one pixel inside its
@@ -174,16 +175,26 @@ const PRECISE_FULL_COVERAGE: f32 = 0.12;
 /// `255 x5, 213, 127, 64, 21`. The tent's coverage past the floor at those pixels over 0.12 gives
 /// each within 1 level (Size 4's 133: `(5/64 − 1/64) / 0.12`). Without the floor the even Sizes
 /// light their last tap (Size 4 about 33 levels at 4 px out) and lift every soft pixel. Larger
-/// Sizes (#15001) and other Ranges and Spreads are unmeasured. Size 2 takes a lower knee
-/// ([`softer_flat_full_coverage`]).
+/// Sizes are measured too (#15001) and deviate from this knee: Size 20's soft pixels paint up to
+/// about 15 levels high (239 for 224), Size 30's about 6. Other Ranges and Spreads are unmeasured.
+/// From Size 2 up to 3 the knee and the floor differ ([`softer_flat_knee`]).
 const SOFTER_FULL_COVERAGE: f32 = 0.12;
 
-/// The coverage past `floor` at which [`softer_flat_edge`]'s reach edge paints in full:
-/// [`SOFTER_FULL_COVERAGE`], capped at Size 2 by what one opaque pixel gives the pixel next to it
-/// past the floor, which the reference application paints at 255 (#11651). A straight edge at
-/// Size 2 is far above either knee, and its outer pixel is the floor itself.
-fn softer_flat_full_coverage(size: f32, floor: f32) -> f32 {
-    if size == 2.0 { SOFTER_FULL_COVERAGE.min(softer_full_coverage(size) - floor) } else { SOFTER_FULL_COVERAGE }
+/// [`softer_flat_edge`]'s reach edge: the coverage past the floor at which it paints in full, and
+/// the floor. [`SOFTER_FULL_COVERAGE`] past [`softer_edge_floor`], except from Size 2 up to 3. At
+/// Size 2 the knee is capped by what one opaque pixel gives the pixel next to it past the floor,
+/// which the reference application paints at 255 (#11651); at Size 3 (no floor) the plain knee
+/// gives that pixel the reference's 157. In between the cap opens to the plain knee and the floor
+/// fades out: the full last tap would take all of a single pixel's coverage by Size 2.5. The
+/// opening is quadratic, so that pixel dims steadily from 255 to 157.
+fn softer_flat_knee(size: f32) -> (f32, f32) {
+    let floor = softer_edge_floor(size);
+    if !(2.0..3.0).contains(&size) {
+        return (SOFTER_FULL_COVERAGE, floor);
+    }
+    let cap = SOFTER_FULL_COVERAGE.min(softer_full_coverage(2.0) - softer_edge_floor(2.0));
+    let t = size - 2.0;
+    (cap + (SOFTER_FULL_COVERAGE - cap) * t * t, floor * (1.0 - t))
 }
 
 /// Entries in a glow's transfer table: the GPU's `compose.wgsl` `lut` reads 4096, linearly
@@ -209,16 +220,13 @@ fn glow_reach_edge(per_coverage: f32, v: f32) -> f32 {
 /// the floor up keeps the coverage at the floor itself at 0).
 ///
 /// - Precise: full at [`PRECISE_FULL_COVERAGE`], no floor.
-/// - Softer, measured flat-contour case ([`softer_flat_edge`]): full at
-///   [`softer_flat_full_coverage`] past [`softer_edge_floor`].
+/// - Softer, measured flat-contour case ([`softer_flat_edge`]): the knee and floor of
+///   [`softer_flat_knee`].
 /// - Every other Softer glow: full at [`softer_full_coverage`], no floor.
 fn glow_edge(g: &Glow, lut: &[f32]) -> (f32, usize) {
     let (full, floor) = match g.technique {
         GlowTechnique::Precise => (PRECISE_FULL_COVERAGE, 0.0),
-        GlowTechnique::Softer if softer_flat_edge(g, lut) => {
-            let floor = softer_edge_floor(g.size);
-            (softer_flat_full_coverage(g.size, floor), floor)
-        }
+        GlowTechnique::Softer if softer_flat_edge(g, lut) => softer_flat_knee(g.size),
         GlowTechnique::Softer => (softer_full_coverage(spread_split(g.size, g.spread).1), 0.0),
     };
     let steps = (GLOW_LUT_LEN - 1) as f32;

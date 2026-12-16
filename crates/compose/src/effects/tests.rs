@@ -1051,7 +1051,8 @@ fn flat_contour_outer_glow_is_a_solid_band_with_one_soft_pixel() {
 /// Size 10 `19 ... 4, 2`), not solid. On the straight edge's knee the dot's glow stays at or under
 /// the measured row (ours is fainter still: the even-width floor the straight edge needs takes
 /// more off a dot), fades outwards and ends within the reach. At Size 2 the knee is capped so the
-/// pixel next to the dot paints the measured 255.
+/// pixel next to the dot paints the measured 255, and that pixel dims steadily to Size 3's 157 at
+/// the Sizes between.
 #[test]
 fn softer_flat_contour_keeps_a_single_pixel_faint() {
     let n = 60;
@@ -1063,6 +1064,14 @@ fn softer_flat_contour_keeps_a_single_pixel_faint() {
         assert!(v > 0.999, "size 2: ({x}, {y}), next to the dot, paints {v}");
     }
     assert_eq!(m.v[30 * n + 33], 0.0, "size 2: beyond the reach");
+    let mut inner = m.v[30 * n + 31];
+    for size in [2.2f32, 2.5, 2.75, 2.9, 3.0] {
+        let m = glow_map(&shape, &contour_glow(GlowTechnique::Softer, size, &FLAT), false, (0, 0));
+        let v = m.v[30 * n + 31];
+        assert!(v < inner && v * 255.0 >= 154.0, "size {size}: next to the dot paints {}, after {} at the Size below", v * 255.0, inner * 255.0);
+        inner = v;
+    }
+    assert!((inner * 255.0 - 157.0).abs() <= 3.0, "size 3: next to the dot paints {}", inner * 255.0);
     // (size, reach R in pixels, the brightest measured pixel next to the dot, of 255).
     for (size, reach, brightest) in [(4.0f32, 4usize, 100.0f32), (10.0, 10, 19.0)] {
         let m = glow_map(&shape, &contour_glow(GlowTechnique::Softer, size, &FLAT), false, (0, 0));
