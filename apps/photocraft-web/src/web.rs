@@ -17,6 +17,8 @@ use wasm_bindgen::JsCast as _;
 use crate::preset_bridge::{ActionRecovery, SaveWarning};
 use crate::web_keys::{FindBindings, active_find_bindings};
 
+mod type_clipboard;
+
 type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 type PlaceInbox = photocraft_ui_egui::PlaceInbox;
 
@@ -629,6 +631,7 @@ impl eframe::App for WebShell {
 
 fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egui::CursorPosFn) -> Services {
     Services {
+        type_clipboard: Some(Box::new(type_clipboard::Browser::listen())),
         import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
         })),
