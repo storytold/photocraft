@@ -420,6 +420,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .into_iter()
         // Optional parameters the generic dialog can't express keep their defaults.
         .filter(|p| {
+            // The desktop Auto-Blend dialog leaves the byte budget to the engine.
+            if command == "edit.autoBlendLayers" && p.key == "memoryBudget" {
+                return false;
+            }
             // This answer belongs to the confirmation, never a remembered form setting.
             if command == CONVERT_PROFILE && p.key == "adjustmentLayers" {
                 return false;
