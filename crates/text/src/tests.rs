@@ -3191,6 +3191,24 @@ fn txt2_frame_scale_leaves_the_type_size() {
     }
 }
 
+/// A `Txt2` frame matrix that stretches or skews is no uniform scale: it keeps being folded whole
+/// into the layer transform, as before.
+#[test]
+fn txt2_frame_non_uniform_matrix_keeps_the_whole_matrix() {
+    for m in [[2.0, 0.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0]] {
+        let mut t = point("2", 100.0);
+        t.transform = Affine::translate(-1000.0, -2000.0);
+        let tysh = with_text_index(&crate::psd::build_tysh(&t, 72.0, Some([1100.0, 1980.0, 1160.0, 2050.0])).unwrap(), 0);
+        let frame = [m[0], m[1], m[2], m[3], 1100.0 - 1000.0 * m[0] - 2100.0 * m[2], 2050.0 - 1000.0 * m[1] - 2100.0 * m[3]];
+        let txt2 = crate::psd::parse_txt2(&txt2_with_frame("2", Some([1000.0, 2100.0]), frame)).unwrap();
+        let mut l = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        let before = l.transform;
+        crate::psd::apply_txt2_frame(&mut l, &tysh, &txt2);
+        let whole = Affine { m: frame }.mul(&Affine::translate(1000.0, 2100.0));
+        assert_eq!(l.transform, before.mul(&whole), "matrix {m:?}: the whole frame matrix is folded in");
+    }
+}
+
 /// Preferences ▸ Type ▸ Missing Glyph Protection: off, only the default family is in the
 /// fallback stack, so a face without the glyph shows the missing-glyph box instead of a
 /// fallback's glyph (#1909).

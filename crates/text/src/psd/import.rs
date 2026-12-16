@@ -264,6 +264,12 @@ fn unscaled_frame(shape: &TextShape, to_text: &Affine, scale: f64) -> Option<(Af
         return None;
     }
     let [a, b, c, d, e, f] = to_text.m;
+    // Only a uniform scale (both axes of the linear part as long as `scale`, so no stretch and
+    // no skew) is the frame's placement; any other matrix keeps the whole of it.
+    let uniform = |len: f64| (len - scale).abs() <= 1e-6 * scale;
+    if !uniform(a.hypot(b)) || !uniform(c.hypot(d)) {
+        return None;
+    }
     let (a, b, c, d) = (a / scale, b / scale, c / scale, d / scale);
     match *shape {
         // Point text: the anchor is the layer origin; it stays at the frame's anchor.
