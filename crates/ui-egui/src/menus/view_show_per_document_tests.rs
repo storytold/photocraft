@@ -46,6 +46,22 @@ fn create_doc(app: &mut PhotocraftApp, name: &str) {
     app.sync_views();
 }
 
+/// A new document with a selection: Selection Edges greys and shows no check with nothing to show (#18528, later
+/// than these tests), so a document whose Selection Edges flag is read has one.
+fn create_selected_doc(app: &mut PhotocraftApp, name: &str) {
+    create_doc(app, name);
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+}
+
+/// A new document with a count and a note, so Count and Notes have something to show (#18528) and their checks read.
+fn create_counted_doc(app: &mut PhotocraftApp, name: &str) {
+    create_doc(app, name);
+    app.run("count.add", json!({"x": 20, "y": 20})).unwrap();
+    app.run("notes.add", json!({"x": 40, "y": 40})).unwrap();
+    app.sync_views();
+}
+
 fn add_paint_selection_and_guide(app: &mut PhotocraftApp) {
     app.run("layer.new.layer", json!({"name": "Layer 1"})).unwrap();
     app.run("select.rect", json!({"x": 40, "y": 40, "width": 100, "height": 80})).unwrap();
@@ -170,7 +186,7 @@ fn new_document_uses_fixed_defaults_and_last_set_grid_smart_guides_and_guides() 
 
     // Doc B gets fixed defaults for Layer Edges/Slices/Selection Edges/Target Path
     // and last-set values for Grid, Smart Guides and the guide kinds.
-    create_doc(&mut app, "Doc B");
+    create_selected_doc(&mut app, "Doc B");
     assert_menu_flags(
         &app,
         &[
@@ -224,7 +240,7 @@ fn new_document_uses_fixed_defaults_and_last_set_grid_smart_guides_and_guides() 
         app.run("file.close", json!({"document": index, "save": "discard"})).unwrap();
     }
     assert!(app.session.documents().is_empty());
-    create_doc(&mut app, "Doc C");
+    create_selected_doc(&mut app, "Doc C");
     assert_menu_flags(
         &app,
         &[
@@ -254,7 +270,7 @@ fn new_document_uses_fixed_defaults_and_last_set_grid_smart_guides_and_guides() 
         p.view_extras["show"]["targetPath"] = json!(false);
     });
     let mut restarted = PhotocraftApp::new(session, Services::default());
-    create_doc(&mut restarted, "Doc D");
+    create_selected_doc(&mut restarted, "Doc D");
     assert_menu_flags(
         &restarted,
         &[
@@ -275,8 +291,8 @@ fn new_document_uses_fixed_defaults_and_last_set_grid_smart_guides_and_guides() 
 #[test]
 fn app_wide_show_items_stay_shared_across_documents() {
     let mut app = PhotocraftApp::new(Session::new(), Services::default());
-    create_doc(&mut app, "Doc A");
-    create_doc(&mut app, "Doc B");
+    create_counted_doc(&mut app, "Doc A");
+    create_counted_doc(&mut app, "Doc B");
 
     for id in [COUNT, NOTES, MESH, EDIT_PINS] {
         assert!(checked(&app, id), "{id} starts on");
@@ -288,7 +304,7 @@ fn app_wide_show_items_stay_shared_across_documents() {
         assert!(!checked(&app, id), "{id} stays app-wide on Doc A");
     }
 
-    create_doc(&mut app, "Doc C");
+    create_counted_doc(&mut app, "Doc C");
     for id in [COUNT, NOTES, MESH, EDIT_PINS] {
         assert!(!checked(&app, id), "{id} stays app-wide on new Doc C");
     }

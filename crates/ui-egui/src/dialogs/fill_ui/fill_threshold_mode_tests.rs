@@ -46,7 +46,8 @@ fn greyed_contents(app: &PhotocraftApp) -> Vec<&'static str> {
 fn indexed_and_bitmap_list_threshold_first_with_only_their_modes_enabled() {
     for (mode, want) in [("indexed", &["Threshold", "Dissolve"][..]), ("bitmap", &["Threshold", "Dissolve", "Darken", "Lighten"][..])] {
         let (all, enabled) = modes(&app(mode));
-        assert_eq!(all.len(), BlendMode::LAYER_MODES.len(), "{mode}: every mode stays listed");
+        // Fill also lists Behind and Clear after the layer modes (#17488's Fill modes, later than this test).
+        assert_eq!(all.len(), BlendMode::LAYER_MODES.len() + 2, "{mode}: every mode stays listed");
         assert_eq!(all[0], (BlendMode::Normal.key().to_string(), "Threshold".to_string()), "{mode}");
         assert_eq!(enabled, want, "{mode}");
     }
@@ -63,7 +64,9 @@ fn rgb_keeps_normal_and_every_entry() {
     let app = app("rgb");
     let (all, enabled) = modes(&app);
     assert_eq!(all[0].1, "Normal");
-    assert_eq!(enabled.len(), all.len());
+    // Every entry but Behind and Clear, which need transparency the Background doesn't have.
+    let greyed: Vec<&str> = all.iter().filter(|(_, l)| !enabled.contains(l)).map(|(_, l)| l.as_str()).collect();
+    assert_eq!(greyed, ["Behind", "Clear"]);
     assert!(greyed_contents(&app).is_empty());
 }
 

@@ -81,13 +81,15 @@ fn six_documents_enable_four_up_and_six_up() {
     enabled(&rows, &FOUR_AND_SIX_UP, "six documents");
 }
 
-/// Four and five documents were not measured, so 4-up and 6-up keep the state they had there: enabled.
+/// Four and five documents: 4-up is enabled and 6-up waits for a sixth document window, as #19909 measured later
+/// (arrange_n_up_window_count_tests::six_up_waits_for_the_sixth_document_window).
 #[test]
 fn four_and_five_documents_keep_four_up_and_six_up_enabled() {
     for n in [4usize, 5] {
         let (mut app, ctx) = documents(n);
         let rows = menu_rows(&mut app, &ctx);
-        enabled(&rows, &FOUR_AND_SIX_UP, &format!("{n} documents (not measured, kept as today)"));
+        enabled(&rows, &FOUR_AND_SIX_UP[..1], &format!("{n} documents"));
+        greyed(&rows, &FOUR_AND_SIX_UP[1..], &format!("{n} documents"));
     }
 }
 
@@ -159,6 +161,10 @@ fn only_the_arrange_rows_react_to_the_window_state() {
         assert!(floating.iter().any(|(row_id, _)| row_id == id), "{id} disappears from the menu when the documents float");
     }
     crate::menus::invoke(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
-    let back = menu_rows(&mut app, &ctx);
+    let mut back = menu_rows(&mut app, &ctx);
+    // Each row's state, whatever order the Window menu lists the documents in after consolidating (not measured).
+    let mut tabbed = tabbed;
+    back.sort();
+    tabbed.sort();
     assert_eq!(back, tabbed, "taking the documents back to tabs gives the menu its states again");
 }

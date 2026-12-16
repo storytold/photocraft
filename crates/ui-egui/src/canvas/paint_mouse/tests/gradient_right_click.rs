@@ -65,7 +65,8 @@ fn a_double_click_selects_the_preset_and_closes_without_a_history_state() {
     right_click(&mut h, Modifiers::NONE);
     let at = h.get_by_label("Black, White").rect().center();
     double_click(&mut h, at);
-    assert_eq!(selects(&h).last(), Some(&json!({"preset": "Black, White"})), "the tool's gradient");
+    // The picker sets only the tool's gradient, not a selected layer's (applyToLayer false, #12199's picker).
+    assert_eq!(selects(&h).last(), Some(&json!({"preset": "Black, White", "applyToLayer": false})), "the tool's gradient");
     assert!(gradient_picker_at(&h).is_none(), "the double click closed the picker");
     assert_eq!(history(&h), before, "picking a gradient is no history state");
 }

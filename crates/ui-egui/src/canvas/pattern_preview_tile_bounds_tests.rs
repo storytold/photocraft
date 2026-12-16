@@ -42,8 +42,9 @@ fn enabled(app: &PhotocraftApp) -> bool {
 fn the_item_follows_pixel_grid_and_is_greyed_without_a_document_or_pattern_preview() {
     let mut app = app_with(0);
     let rows = show_rows(&app);
-    let grid = rows.iter().position(|id| id == "view.show.pixelGrid").expect("Pixel Grid in View › Show");
-    assert_eq!(rows.get(grid + 1).map(String::as_str), Some(TILE_BOUNDS), "right after Pixel Grid: {rows:?}");
+    // #18526 (measured) takes Pixel Grid out of View › Show; the item sits right after Notes.
+    let notes = rows.iter().position(|id| id == "view.show.notes").expect("Notes in View › Show");
+    assert_eq!(rows.get(notes + 1).map(String::as_str), Some(TILE_BOUNDS), "right after Notes: {rows:?}");
     assert!(!enabled(&app), "greyed with no document");
     assert!(menu(&mut app, TILE_BOUNDS).is_err(), "refused with no document");
 
