@@ -25,9 +25,16 @@ pub(crate) struct Prepared {
     texture_rect: Option<photocraft_geom::Rect>,
     texture_frame: Option<craft::behavior::kurbo::Rect>,
     source_authorize: Option<crate::services::AutomationAuthorizeFn>,
+    /// The layer View › Show Active Layer Only showed when the covering layers were planned ([`covers_of`]).
+    view: Option<LayerId>,
 }
 
 impl Prepared {
+    pub(super) fn with_view(mut self, view: Option<LayerId>) -> Self {
+        self.view = view;
+        self
+    }
+
     pub(super) fn with_authorization(mut self, authorize: Option<crate::services::AutomationAuthorizeFn>) -> Self {
         self.source_authorize = authorize;
         self
@@ -64,7 +71,7 @@ impl Prepared {
         preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
-        preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
+        preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids), view: self.view });
         app.transform_preview = Some(preview);
     }
 }
@@ -164,7 +171,8 @@ pub(super) fn open_preview(
     );
     let mut preview = OpenPreview::new(session, doc, textures, app.ui.tool);
     preview.preparation = Preparation::Pending(pending);
-    preview.follow = selected.map(|ids| Follow { revision, hidden: Vec::new(), selected: Some(ids) });
+    let view = app.session.active().and_then(view_of);
+    preview.follow = selected.map(|ids| Follow { revision, hidden: Vec::new(), selected: Some(ids), view });
     app.transform_preview = Some(preview);
     app.ui.transform = Some(transform);
     Ok(())
@@ -271,6 +279,7 @@ pub(super) fn prepare_layer(
     Ok(Prepared {
         texture_frame,
         source_authorize: None,
+        view: None,
         doc: if frame_only { doc.clone() } else { Arc::new(pd) },
         pixels: PreviewPixels::new(image, uv),
         above: (!frame_only).then(|| Above::from_plan(max_side, plan, above)),
@@ -287,10 +296,13 @@ pub(super) fn prepare_layer(
 /// The document the layers covering the moving one are planned from ([`AbovePlan`], [`Above`]): `doc` as the canvas
 /// draws it, so under View › Show Active Layer Only the layers the view hides don't come back over the box (#9705).
 pub(super) fn covers_of(st: &photocraft_engine::DocState, doc: &Arc<Document>) -> Arc<Document> {
-    st.active_layer
-        .filter(|_| st.active_layer_only)
-        .and_then(|layer| photocraft_engine::select_extra_cmds::active_layer_only(doc, doc, layer))
-        .map_or_else(|| doc.clone(), Arc::new)
+    view_of(st).and_then(|layer| photocraft_engine::select_extra_cmds::active_layer_only(doc, doc, layer)).map_or_else(|| doc.clone(), Arc::new)
+}
+
+/// The layer View › Show Active Layer Only shows of `st`'s document; `None` while the view is off. The box's covering
+/// layers and its clipping group follow it ([`covers_of`], `follow_edits`).
+pub(super) fn view_of(st: &photocraft_engine::DocState) -> Option<LayerId> {
+    st.active_layer.filter(|_| st.active_layer_only)
 }
 
 pub(super) fn prepare_several(
@@ -345,6 +357,7 @@ pub(super) fn prepare_several(
     Ok(Prepared {
         texture_frame: None,
         source_authorize: None,
+        view: None,
         doc: Arc::new(under),
         pixels,
         above: Some(above),
@@ -388,6 +401,7 @@ pub(super) fn prepare_lone(
     Ok(Prepared {
         texture_frame: None,
         source_authorize: None,
+        view: None,
         doc: Arc::new(pd),
         pixels: read_surface(&lifted, b, max_side),
         above: None,

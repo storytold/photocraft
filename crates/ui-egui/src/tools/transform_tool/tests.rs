@@ -1260,6 +1260,13 @@ fn free_transform_draws_no_hidden_layer_over_the_box_under_show_active_layer_onl
     app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
     begin(&mut app, &ctx).unwrap();
     assert!(app.transform_preview.as_ref().unwrap().above.as_ref().unwrap().shown.is_none(), "the view hides it");
+    // Turning the view off under the open box brings the layer back over it, and on again takes it away.
+    app.session.execute("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    follow_edits(&mut app);
+    assert!(app.transform_preview.as_ref().unwrap().above.as_ref().unwrap().shown.is_some(), "the view is off: the layer covers the box");
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    follow_edits(&mut app);
+    assert!(app.transform_preview.as_ref().unwrap().above.as_ref().unwrap().shown.is_none(), "the view is on again");
     cancel(&mut app);
 }
 

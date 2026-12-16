@@ -508,7 +508,10 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         return;
     }
     let Some(follow) = pv.follow.as_mut() else { return };
-    let Some(st) = app.session.active().filter(|st| st.doc.id == pv.doc.id && st.revision != follow.revision) else { return };
+    let Some(st) = app.session.active().filter(|st| st.doc.id == pv.doc.id && (st.revision != follow.revision || super::preview::view_of(st) != follow.view))
+    else {
+        return;
+    };
     let ids = moving_layers(t);
     let mut pd = (*st.doc).clone();
     for id in &ids {
@@ -563,6 +566,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         pv.opacity = if live.visible { live.opacity * live.fill_opacity } else { 0.0 };
     }
     follow.revision = st.revision;
+    follow.view = super::preview::view_of(st);
     pv.doc = Arc::new(pd);
 }
 

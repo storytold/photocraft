@@ -8,7 +8,7 @@ use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
 use super::draw::texture_quad;
 use super::preview::{
     Above, AbovePlan, LayerPreview, Prepared, covers_of, finish_preview, has_rendered_smart_filters, open_preview, prepare_layer, prepare_lone,
-    prepare_several, preview_image,
+    prepare_several, preview_image, view_of,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
@@ -244,6 +244,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // Keyboard entry keeps the large-layer job and its progress window. A handle already owns
     // a gesture, so it opens the session immediately and prepares the pixels independently.
     let covers = app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc));
+    let view = app.session.active().and_then(view_of);
     let plan = (entry == Entry::Command).then(|| AbovePlan::new(&covers, id));
     // The layers of its clipping group are rendered too (#6700).
     let big = plan
@@ -259,7 +260,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
             LayerPreview::Cached
         };
         photocraft_engine::smart_cmds::with_source_context(document_path.as_deref(), authorize, || {
-            prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize))
+            prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize).with_view(view))
         })
     };
     if entry == Entry::Controls || !big || !app.background_jobs {
@@ -445,9 +446,10 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
     let covers = app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc));
+    let view = app.session.active().and_then(view_of);
     let prepare = move |canceled: &dyn Fn() -> bool| {
         photocraft_engine::smart_cmds::with_source_context(path.as_deref(), authorize, || {
-            prepare_several(&source, &covers, ids, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize))
+            prepare_several(&source, &covers, ids, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize).with_view(view))
         })
     };
     // Filtered pixels can cover far less than the source, even no pixels at all. Every source
@@ -622,7 +624,7 @@ pub(crate) fn begin_content_aware(
     app.transform_preview = Some(OpenPreview {
         opacity: layer.opacity * layer.fill_opacity,
         above: Some(above),
-        follow: Some(Follow { revision, hidden: Vec::new(), selected: None }),
+        follow: Some(Follow { revision, hidden: Vec::new(), selected: None, view: app.session.active().and_then(view_of) }),
         content_aware: Some(live),
         ..OpenPreview::new(session, Arc::new(pd), textures, app.ui.tool)
     });
