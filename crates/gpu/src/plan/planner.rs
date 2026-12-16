@@ -1218,6 +1218,9 @@ impl<'a> Planner<'a> {
 
     /// adjust::apply_with on a slot (consumes it).
     fn adjust(&mut self, adj: &Adjustment, src: Slot) -> Result<Slot, Unsupported> {
+        if photocraft_compose::adjust::spatial_reach(adj) > 0 {
+            return Err(Unsupported(format!("{} reads the pixels around each pixel (evaluated on the CPU)", adj.label())));
+        }
         if !adjustment_on_gpu(adj, self.cx.mode) {
             return Err(Unsupported(format!("{} on CMYK/Lab channels (evaluated on the CPU)", adj.label())));
         }

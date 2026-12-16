@@ -42,6 +42,17 @@ fn grayscale_gradient_map_at_8_and_16_bits_falls_back_to_the_cpu() {
 }
 
 #[test]
+fn clarity_and_dehaze_is_composited_on_the_cpu() {
+    // The shader works pixel by pixel; Clarity and Dehaze read the pixels around each one (#22746).
+    let mut doc = Document::new("clarity", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("clarity", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 40.0, dehaze: 0.0 })));
+    assert!(plan(&doc).unwrap_err().0.contains("Clarity and Dehaze"));
+    // Both at 0 change nothing, and nothing keeps the document off the GPU.
+    doc.layers[0].content = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 0.0 });
+    assert!(plan(&doc).is_ok());
+}
+
+#[test]
 fn lab_channel_adjustments_defer_to_the_cpu_in_lab_documents() {
     let lab_rules = [
         Adjustment::Invert,

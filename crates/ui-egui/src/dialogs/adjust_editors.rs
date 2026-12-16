@@ -159,6 +159,11 @@ pub enum AdjustValue {
         /// The value.
         value: SelectiveColor,
     },
+    /// Clarity and Dehaze (#22746): Clarity, Dehaze.
+    ClarityDehaze {
+        /// The two rows.
+        values: Vec<f64>,
+    },
 }
 
 impl Default for AdjustValue {
@@ -340,6 +345,11 @@ fn curves_preset_menu(ui: &mut Ui, setup: &EditorSetup) -> Option<CurvesPresetAs
 
 fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: bool) -> BrightnessContrast {
     if reset && value.legacy != previous_legacy { BrightnessContrast::new(0.0, 0.0, value.legacy) } else { value }
+}
+
+/// Clarity and Dehaze's rows (#22746): Clarity and Dehaze, −100..100, default 0; keys `clarity`, `dehaze`.
+fn clarity_dehaze_fields() -> [AdjustField; 2] {
+    [AdjustField::new("clarity", tl!("Clarity").to_string(), -100.0..=100.0, 0.0), AdjustField::new("dehaze", tl!("Dehaze").to_string(), -100.0..=100.0, 0.0)]
 }
 
 /// Shows the editor of `kind` over `value` for one pass.
@@ -533,6 +543,11 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
         ("selectiveColor", AdjustValue::SelectiveColor { value }) => {
             let out = SelectiveColorEditor::new("Selective Color", Bind::bound(value)).context(context).show(ui);
             lifted(out.edit.events, |value| AdjustValue::SelectiveColor { value })
+        }
+        ("clarityDehaze", AdjustValue::ClarityDehaze { values }) => {
+            let fields = clarity_dehaze_fields();
+            let out = AdjustSliders::new(tl!("Clarity and Dehaze").to_string(), &fields, Bind::bound(values)).context(context).show(ui);
+            lifted(out.events, |values| AdjustValue::ClarityDehaze { values })
         }
         // A value of another kind than the editor's: nothing to draw.
         _ => AdjustOut::default(),
