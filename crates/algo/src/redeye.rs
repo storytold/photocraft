@@ -199,7 +199,13 @@ fn find_pupil(
             continue;
         }
         let leaked: Vec<bool> = plain.iter().zip(&mask).map(|(&p, &m)| p && !m).collect();
-        if peel_skin(px, &mut mask, &leaked, w) && is_pupil_shaped(&mask, w, h, origin, click, context) {
+        if !peel_skin(px, &mut mask, &leaked, w) {
+            continue;
+        }
+        // Peeling can split the region; keep only the part nearest the click.
+        let Some(seed) = nearest_seed(&mask, w, h, origin, click, radius) else { continue };
+        flood_keep(&mut mask, w, h, seed);
+        if is_pupil_shaped(&mask, w, h, origin, click, context) {
             return Some(mask);
         }
     }

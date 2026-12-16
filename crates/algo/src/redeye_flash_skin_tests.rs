@@ -61,3 +61,27 @@ fn a_pupil_under_an_eyelid_of_flash_lit_skin_is_corrected_and_the_skin_is_not() 
         assert!(px == once);
     }
 }
+
+#[test]
+fn peeling_the_skin_between_two_red_blocks_corrects_only_the_clicked_one() {
+    // S flash skin, R red, B redder skin, N grey; a click at (2,3). Peeling B leaves two blocks.
+    let rows = ["SSSSSSSSSS", "SSSSSSSSSS", "SSRRBBRRSS", "NNRRNNRRNN", "NNNNNNNNNN", "NNNNNNNNNN"];
+    let before: Vec<[f32; 4]> = rows
+        .iter()
+        .flat_map(|row| row.chars())
+        .map(|c| match c {
+            'S' => FLASH_SKIN,
+            'R' => RED,
+            'B' => [225.0 / 255.0, 150.0 / 255.0, 140.0 / 255.0, 1.0],
+            _ => [0.5, 0.5, 0.5, 1.0],
+        })
+        .collect();
+    let mut px = before.clone();
+    assert!(apply_in_window(&mut px, (10, 6), (2, 3), (0, 0), 64.0, 50.0, 50.0) > 0);
+    for y in 2..4 {
+        assert!(px[y * 10 + 2] != before[y * 10 + 2], "the clicked block changes");
+        for x in 4..8 {
+            assert_eq!(px[y * 10 + x], before[y * 10 + x], "({x},{y}) stays");
+        }
+    }
+}
