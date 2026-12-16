@@ -2,7 +2,7 @@
 //! that opens the gradient presets, the style, then Mode and Opacity when painting a layer mask or using Classic
 //! gradient, followed by Reverse and Dither.
 
-use craft::behavior::{EditEvent, IconId, Mixed, NumberCodec};
+use craft::behavior::{CancelReason, EditEvent, IconId, Mixed, NumberCodec};
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::ui::buttons::IconButton;
@@ -194,6 +194,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     .popup_slider(1.0..=100.0)
                     // The open slider is one edit: Escape puts back the value from before it opened, also while a
                     // track drag is held; Enter, a press outside and a drag's release keep the value (#18643).
+                    .step(1.0)
                     .popup_slider_escape(PopupSliderEscape::Restore)
                     .codec(codec)
                     .show(ui);
@@ -203,9 +204,10 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     Some(None) => blank = true,
                     None => {}
                 }
-                // Escape in the open slider cancels its edit: the cancel carries the value from before it opened.
+                // Escape in the open slider cancels its edit: the cancel carries the value from before it opened. Another
+                // cancel (the field not drawn, a changed host) leaves the opacity as it is.
                 for event in &shown.edit.events {
-                    if let EditEvent::Cancel { before: Some(Mixed::Same(Some(before))), .. } = event {
+                    if let EditEvent::Cancel { reason: CancelReason::Escape, before: Some(Mixed::Same(Some(before))), .. } = event {
                         app.ui.tool_options.fill_opacity = *before as f32;
                     }
                 }
