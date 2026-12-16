@@ -207,7 +207,8 @@ pub const PASTEBOARD_MOVE_MENU: &[Row] = &[
 /// measured reference order (#19575): the edit rows act on the text (its selection, the OS
 /// clipboard), the type rows on the layer, as the Type menu's do. Faux Bold and Faux Italic are the
 /// Character panel's toggles (this menu's own ids, run as `type.setStyle`). Clear deletes the
-/// selected characters. Only the Convert row the edited text's shape allows is listed. The layer
+/// selected characters. Show Alternates for Selection follows Clear in a group of its own (#19579).
+/// Only the Convert row the edited text's shape allows is listed. The layer
 /// rows (Rasterize Type, Create Work Path, Convert to Shape, the orientation) stay in the type
 /// layer menu.
 macro_rules! type_edit_menu {
@@ -219,6 +220,8 @@ macro_rules! type_edit_menu {
             Some(("Copy", "edit.copy")),
             Some(("Paste", "edit.paste")),
             Some(("Clear", EDIT_CLEAR)),
+            None,
+            Some(("Show Alternates for Selection", SHOW_ALTERNATES)),
             None,
             Some(("Check Spelling…", "edit.checkSpelling")),
             Some(("Find and Replace Text…", "edit.findAndReplaceText")),
@@ -252,6 +255,9 @@ pub const TYPE_EDIT_MENU_OTHER: &[Row] =
 
 /// The type edit menu's Clear row: deletes the selected characters of the running edit (#19575).
 pub const EDIT_CLEAR: &str = "edit.clear";
+/// The type edit menu's Show Alternates for Selection row (this menu's own id): opens the glyph alternates popup
+/// under the selection, live for a selection within one line (#19579).
+pub const SHOW_ALTERNATES: &str = "type.showAlternatesForSelection";
 
 /// The right-click menu while a Type Mask tool edits its mask text (#12084): the type edit rows
 /// without the type layer rows a mask has no layer for (Rasterize Type, Create Work Path, Convert
@@ -1788,6 +1794,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 FAUX_BOLD | FAUX_ITALIC => app.ui.text_edit.is_some(),
                 // #19575: Clear deletes the selected characters; with only a caret it greys.
                 EDIT_CLEAR if listed(menu, EDIT_CLEAR) => crate::type_tool::selected_range(app).is_some(),
+                // #19579: live for selected characters within one line; greyed at a caret or over several lines.
+                SHOW_ALTERNATES => listed(menu, SHOW_ALTERNATES) && crate::type_tool::selection_in_one_line(app),
                 c if indexed_antialias_row(app, c) => false,
                 c => listed(menu, c) && crate::menus::is_enabled(app, c),
             };
@@ -2273,6 +2281,8 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
         EDIT_CLEAR if app.ui.text_edit.is_some() => clear_selected_text(app)?,
+        // #19579: the alternates popup under the selection; the edit stays live.
+        SHOW_ALTERNATES if app.ui.text_edit.is_some() => crate::type_tool::show_for_selection(app)?,
         _ => {
             if ENDS_TYPE_EDIT.contains(&command) {
                 crate::type_tool::commit(app);
