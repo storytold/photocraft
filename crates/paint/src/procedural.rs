@@ -69,16 +69,19 @@ pub fn pattern(style: PatternStyle, size: u32, seed: u32) -> PatternImage {
                 PatternStyle::Wash => {
                     // Pools: gentle darker and lighter areas a few stroke widths apart.
                     let pool = fbm(fx, fy, s, 6, 3, salt) - 0.5;
-                    // Blooms: lighter patches where water pushed the pigment back, each rimmed
-                    // by the darker line it dried along.
-                    let g = fbm(fx + 0.37 * s, fy + 0.61 * s, s, 8, 4, salt ^ 0x5A);
-                    let bloom = smooth(((g - 0.55) / 0.06).clamp(0.0, 1.0));
-                    let rim = (1.0 - ((g - 0.55) / 0.025).abs()).clamp(0.0, 1.0);
+                    // Blooms: softly lighter patches where water pushed the pigment back, a few
+                    // big ones and many small, each with a faint darker rim where it dried.
+                    let g1 = fbm(fx + 0.37 * s, fy + 0.61 * s, s, 8, 4, salt ^ 0x5A);
+                    let big = smooth(((g1 - 0.5) / 0.16).clamp(0.0, 1.0));
+                    let big_rim = (1.0 - ((g1 - 0.5) / 0.03).abs()).clamp(0.0, 1.0);
+                    let g2 = fbm(fx + 0.71 * s, fy + 0.23 * s, s, 20, 3, salt ^ 0xA5);
+                    let small = smooth(((g2 - 0.55) / 0.12).clamp(0.0, 1.0));
+                    let small_rim = (1.0 - ((g2 - 0.55) / 0.03).abs()).clamp(0.0, 1.0);
                     // Cold-press tooth and per-pixel grain, and sparse darker granulation specks.
                     let tooth = fbm(fx, fy, s, 48, 2, salt ^ 0x33) - 0.5;
                     let grain = hash2(x as i32, y as i32, salt ^ 0x55) - 0.5;
-                    let speck = if hash2(x as i32, y as i32, salt ^ 0x77) < 0.05 { 0.2 } else { 0.0 };
-                    (0.72 + pool * 0.25 - bloom * 0.28 + rim * 0.2 + tooth * 0.16 + grain * 0.12 + speck).clamp(0.0, 1.0)
+                    let speck = if hash2(x as i32, y as i32, salt ^ 0x77) < 0.05 { 0.15 } else { 0.0 };
+                    (0.74 + pool * 0.16 - big * 0.18 + big_rim * 0.06 - small * 0.12 + small_rim * 0.05 + tooth * 0.12 + grain * 0.1 + speck).clamp(0.0, 1.0)
                 }
             };
             data[y * n + x] = v;
@@ -157,6 +160,22 @@ pub fn wet_blot_tip(n: u32, seed: u32, band: f32) -> GrayTile {
         }
         let cover = (inside + 0.5).clamp(0.0, 1.0);
         cover * if inside < band * c { 0.2 } else { 0.6 }
+    })
+}
+
+/// A solid disc with a ragged outline, for the Dual Brush of a watercolour stroke: multiplied
+/// over dense dabs of a round tip it bites a fine, irregular edge into the stroke's silhouette.
+pub fn ragged_disc_tip(n: u32, seed: u32) -> GrayTile {
+    let salt = u64::from(seed) + 1313;
+    let c = n as f32 / 2.0;
+    GrayTile::from_fn(n, n, |x, y| {
+        let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
+        let r = (dx * dx + dy * dy).sqrt() / c;
+        let a = (dy.atan2(dx) + std::f32::consts::PI) / std::f32::consts::TAU;
+        let lobes = value_noise(a * 3.0, 0.5, 3, salt);
+        let jag = value_noise(a * 41.0, 0.5, 41, salt ^ 0x3C);
+        let edge = 0.76 + 0.16 * lobes + 0.06 * jag;
+        ((edge - r) * c + 0.5).clamp(0.0, 1.0)
     })
 }
 
@@ -373,6 +392,7 @@ mod tests {
             chalk_tip(48, 1),
             spatter_tip(48, 1, 12),
             wet_blot_tip(48, 1, 0.1),
+            ragged_disc_tip(48, 1),
             salt_tip(48, 1, 20),
             bristle_tip(48, 1),
             charcoal_tip(48, 1),

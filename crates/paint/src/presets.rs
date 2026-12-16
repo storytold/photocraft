@@ -8,7 +8,9 @@ use crate::brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
     Smoothing, Texture, TipShape, Transfer,
 };
-use crate::procedural::{bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, rake_tip, salt_tip, spatter_tip, sponge_tip, star_tip, wet_blot_tip};
+use crate::procedural::{
+    bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, ragged_disc_tip, rake_tip, salt_tip, spatter_tip, sponge_tip, star_tip, wet_blot_tip,
+};
 
 /// Preset groups, in panel order (#17654).
 pub const GROUPS: [&str; 4] = ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"];
@@ -78,9 +80,24 @@ fn watercolor(size: f32, band: f32, spacing: f32, texture: Texture, base: &Brush
         tip: TipShape::Sampled(wet_blot_tip(256, 3, band)).into(),
         spacing,
         wet_edges: true,
-        shape_dynamics: ShapeDynamics { enabled: true, angle: Dynamic::jitter(1.0), ..Default::default() },
+        shape_dynamics: ShapeDynamics { enabled: true, angle: Dynamic::jitter(1.0), size: Dynamic::jitter(0.06), ..Default::default() },
+        // A little scatter and size jitter make the silhouette finely irregular; the dried line
+        // follows it.
+        scattering: Scattering { enabled: true, scatter: Dynamic::jitter(0.05), both_axes: true, ..Default::default() },
         transfer: transfer(pressure_min(0.35), Dynamic::default()),
         texture,
+        // A ragged disc with slow lobes, scattered a little, bites into the silhouette too.
+        dual_brush: DualBrush {
+            enabled: true,
+            tip: TipShape::Sampled(ragged_disc_tip(256, 7)),
+            size,
+            spacing: 0.05,
+            scatter: 0.08,
+            both_axes: true,
+            flip: true,
+            mode: MaskMode::Multiply,
+            ..Default::default()
+        },
         ..base.clone()
     }
 }
@@ -261,6 +278,7 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
             BrushSettings {
                 shape_dynamics: ShapeDynamics { enabled: true, size: pressure_min(0.08), angle: Dynamic::jitter(1.0), ..Default::default() },
                 transfer: transfer(pressure_min(0.5), Dynamic::default()),
+                dual_brush: DualBrush::default(),
                 ..watercolor(20.0, 0.15, 0.03, wash_texture(0.3, 0.0), base)
             },
         ),
