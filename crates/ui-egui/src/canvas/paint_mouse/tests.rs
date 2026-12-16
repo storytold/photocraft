@@ -623,3 +623,25 @@ fn held_tilde_on_the_background_paints_the_background_colour() {
     let px = st.doc.layer(bg).unwrap().surface().unwrap().rgba((d.x + v.center[0]) as i32, (d.y + v.center[1]) as i32);
     assert!(px[1] > 0.9 && px[0] < 0.1 && px[2] < 0.1, "the background green, not the foreground blue: {px:?}");
 }
+
+#[test]
+fn remove_starts_with_pressure_size_off_then_remembers_its_own_choice() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.tool = Tool::Healing;
+    sync_tool_brush(&mut app);
+    app.session.tools.brush.pressure_size = true;
+    assert!(!app.ui.tool_brushes.iter().any(|(tool, _)| *tool == Tool::Remove));
+
+    app.ui.tool = Tool::Remove;
+    sync_tool_brush(&mut app);
+    assert!(!app.session.tools.brush.pressure_size);
+    assert_eq!(app.session.tools.brush.size, REMOVE_TOOL_SIZE);
+
+    app.session.tools.brush.pressure_size = true;
+    app.ui.tool = Tool::Healing;
+    sync_tool_brush(&mut app);
+    app.session.tools.brush.pressure_size = false;
+    app.ui.tool = Tool::Remove;
+    sync_tool_brush(&mut app);
+    assert!(app.session.tools.brush.pressure_size, "returning to Remove keeps its own choice");
+}
