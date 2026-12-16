@@ -463,7 +463,7 @@ impl LayerTree for PhotoLayers {
         }
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
-            info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
+            info.icon = adjustment_icon(photocraft_engine::commands::adjustment_kind(adj));
         }
         if let Some(m) = &l.mask {
             info.masks.push(MaskInfo::new(LayerPart::LayerMask, m.enabled, m.linked));
@@ -637,8 +637,8 @@ impl LayerTree for PhotoLayers {
                 .filter_map(|c| {
                     let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
                     let entry = Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string());
-                    Some(match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
-                        Some(kind) => entry.icon(IconSpec::svg(kind.icon())),
+                    Some(match adjustment_icon(key) {
+                        Some(icon) => entry.icon(IconSpec::svg(icon)),
                         None => entry,
                     })
                 })
@@ -924,10 +924,12 @@ fn text_formatting_rows(app: &PhotocraftApp, text: &TextLayer) -> [MenuRow<Strin
 fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<String> {
     let current = photocraft_engine::commands::adjustment_kind(current);
     let enabled = crate::menus::is_enabled(app, "layer.replaceAdjustment");
-    let rows = crate::menu_catalog::CATALOG.iter().filter_map(|&(path, label, _, id)| {
-        if path != ["Layer", "New Adjustment Layer"] {
-            return None;
-        }
+    let catalog = crate::menu_catalog::CATALOG.iter().filter(|(path, ..)| *path == ["Layer", "New Adjustment Layer"]);
+    let items = catalog.flat_map(|&(_, label, _, id)| {
+        let placed = crate::menus::placed_after(id).filter_map(photocraft_engine::commands::find).map(|c| (c.label, c.id));
+        std::iter::once((label, id)).chain(placed)
+    });
+    let rows = items.filter_map(|(label, id)| {
         // Kinds the menu shows greyed for lack of a command (Clarity and dehaze, Grain) can't be a replacement.
         photocraft_engine::commands::find(id)?;
         let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
@@ -1210,28 +1212,14 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         .collect()
 }
 
-/// The Adjustments panel's kind of `adj`, whose glyph its Layers panel row shows; none for an adjustment kept as
+/// The glyph of the adjustment `key` in its Layers panel row and the menu that adds it: the one of its Adjustments
+/// panel button, or Hue Curves' own, which the framework's panel doesn't offer. None for an adjustment kept as
 /// imported, which keeps the generic glyph.
-pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
-    Some(match adj {
-        Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
-        Adjustment::Levels { .. } => AdjustmentKind::Levels,
-        Adjustment::Curves { .. } => AdjustmentKind::Curves,
-        Adjustment::Exposure { .. } => AdjustmentKind::Exposure,
-        Adjustment::Vibrance { .. } => AdjustmentKind::Vibrance,
-        Adjustment::HueSaturation { .. } => AdjustmentKind::HueSaturation,
-        Adjustment::ColorBalance { .. } => AdjustmentKind::ColorBalance,
-        Adjustment::BlackWhite { .. } => AdjustmentKind::BlackWhite,
-        Adjustment::PhotoFilter { .. } => AdjustmentKind::PhotoFilter,
-        Adjustment::ChannelMixer { .. } => AdjustmentKind::ChannelMixer,
-        Adjustment::ColorLookup { .. } => AdjustmentKind::ColorLookup,
-        Adjustment::Invert => AdjustmentKind::Invert,
-        Adjustment::Posterize { .. } => AdjustmentKind::Posterize,
-        Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
-        Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
-        Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::Unsupported { .. } => return None,
-    })
+pub(super) fn adjustment_icon(key: &str) -> Option<IconId> {
+    if key == "hueCurves" {
+        return Some(IconId::new("spline"));
+    }
+    AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key).map(AdjustmentKind::icon)
 }
 
 /// The thumbnails of the active document's rows.

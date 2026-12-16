@@ -67,6 +67,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Lookup…",
             r##"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"dataOrder":"rgb|bgr"="rgb","tableOrder":"rgb|bgr"="bgr","interpolation":"trilinear|tetrahedral"="tetrahedral","dither":bool=true,"data":text,"dataEncoding":"text|base64"="text","fileName":text,"lutFormat":"auto|cube|3dl|look"="auto"} (file: LUT path; data: file text or encoded bytes; lutFormat overrides format detection, auto detects it; dataOrder/tableOrder: how a 3D .cube's lines and nodes are ordered, ignored for other files)"##,
         ),
+        (
+            "hueCurves",
+            "Hue Curves…",
+            r##"{"hue":json?,"saturation":json?,"luminance":json?} (hue, saturation and luminance as curves over the pixel's hue; each curve [[hue 0..360, value], …], at most 32 points, periodic through 360° with smooth transitions, [] neutral: hue = hue shift -180..180°, saturation = factor 0..2 (1 unchanged), luminance = lightness change -100..100 %; anchor neighbouring hues at the neutral value to keep an edit local, e.g. {"hue":[[0,30],[60,0],[120,0],[180,0],[240,0],[300,0]]} turns reds orange and leaves the other hues; saved to PSD as a Color Lookup layer that approximates it)"##,
+        ),
     ];
     /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`) belong immediately
     /// after the adjustment's input object. Notes after that object (`(stops …)`) must not come first:

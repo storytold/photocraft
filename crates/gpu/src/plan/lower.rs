@@ -180,6 +180,13 @@ pub(super) fn row_key(adj: &Adjustment, depth: photocraft_color::SampleType) -> 
                 tone.map(f32::to_bits).hash(&mut h);
             }
         }
+        // compose::hue_curves::tables, at any depth.
+        Adjustment::HueCurves { hue, saturation, luminance } => {
+            4u8.hash(&mut h);
+            for c in [hue, saturation, luminance] {
+                curve(&mut h, c);
+            }
+        }
         _ => return None,
     }
     Some(h.finish())
@@ -399,9 +406,22 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither { 1.0 } else { 0.0 }, 0.0];
             (16, p, Some(rows))
         }
+        Adjustment::HueCurves { hue, saturation, luminance } => hue_curves_program(adj, depth, [hue, saturation, luminance]),
         // Identity on the CPU too (not evaluated there).
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => (0, p, None),
     }
+}
+
+/// Hue Curves as Hue/Saturation's range edits with neutral master settings, the curves as the
+/// hue-indexed rows (compose::hue_curves::tables). Neutral curves change nothing, as on the CPU.
+fn hue_curves_program(adj: &Adjustment, depth: SampleType, [hue, saturation, luminance]: [&[photocraft_doc::adjust::CurvePoint]; 3]) -> Program {
+    let mut p = [[0.0f32; 4]; 4];
+    if photocraft_compose::hue_curves::is_identity(hue, saturation, luminance) {
+        return (0, p, None);
+    }
+    p[1][0] = 1.0;
+    let rows = || photocraft_compose::hue_curves::tables(hue, saturation, luminance).iter().map(|t| to_row(t)).collect();
+    (8, p, Some(cached_rows(adj, depth, rows)))
 }
 
 /// A gradient's colour and alpha as four 4096-entry LUT rows (`lut_tex`).

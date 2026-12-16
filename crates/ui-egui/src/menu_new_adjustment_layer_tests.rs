@@ -42,11 +42,12 @@ fn the_submenu_has_the_four_measured_groups_with_the_missing_kinds_greyed() {
             last.push(label.as_str());
         }
     }
-    // Brightness/Contrast… holds Light…'s place until PhotoCraft has a Light kind.
+    // Brightness/Contrast… holds Light…'s place until PhotoCraft has a Light kind. Hue Curves… is
+    // PhotoCraft's own (#6241), placed right after Hue/Saturation….
     let expected: Vec<Vec<&str>> = vec![
         vec!["Brightness/Contrast…", "Color and vibrance…", "Clarity and dehaze…", "Grain…"],
         vec!["Levels…", "Curves…", "Exposure…"],
-        vec!["Hue/Saturation…", "Color Balance…", "Black & White…", "Photo Filter…", "Channel Mixer…", "Color Lookup…", "Selective Color…"],
+        vec!["Hue/Saturation…", "Hue Curves…", "Color Balance…", "Black & White…", "Photo Filter…", "Channel Mixer…", "Color Lookup…", "Selective Color…"],
         vec!["Invert…", "Posterize…", "Threshold…", "Gradient Map…"],
     ];
     assert_eq!(groups, expected);
