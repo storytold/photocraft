@@ -2564,6 +2564,46 @@ fn undo_after_an_ordinary_warp_on_a_masked_stored_warp_previews_the_unwarped_sou
     assert_eq!(texels(&app), [24, 24], "the source without the stored warp, not the render with it");
 }
 
+/// Warp switched off by the options bar's toggle or the box's menu (an edit through the session, not
+/// [`leave_warp`]) brings the box's texels back too: they leave the unlinked mask to the composite, and a
+/// second Warp shows the mask again.
+#[test]
+fn warp_switched_off_by_an_edit_brings_the_boxs_texels_back() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 64), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    let hidden = |app: &PhotocraftApp| {
+        let img = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap().0;
+        img.pixels.iter().any(|p| p.a() == 0)
+    };
+    assert!(!hidden(&app), "the box's texels leave the mask to the composite");
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    assert!(open(&app).session.warp().is_some(), "in Warp");
+    assert!(hidden(&app), "Warp's texels carry the mask");
+    for _ in 0..2 {
+        super::begin::apply_edit(&mut app, TransformEdit::LeaveWarp, 0.0);
+        assert!(open(&app).session.warp().is_none(), "Warp is off");
+        assert!(!hidden(&app), "the box's texels are back, without the mask");
+        enter_warp(&mut app, &ctx);
+        settle(&mut app);
+        assert!(open(&app).session.warp().is_some(), "in Warp again");
+        assert!(hidden(&app), "Warp shows the mask again");
+    }
+}
+
 /// A cylinder on a pixel layer commits as previewed: the pixels wrap round between the
 /// silhouettes and the ones on the back are hidden.
 #[test]

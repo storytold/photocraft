@@ -1,6 +1,6 @@
 use craft::behavior::geometry::{BoxAllow, BoxState};
 use craft::behavior::kurbo::Rect;
-use craft::draw::ui::transform::{TransformEdit, TransformSession};
+use craft::draw::ui::transform::{TransformEdit, TransformRequest, TransformSession};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 
 use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
@@ -1186,6 +1186,29 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // A paragraph's box is not the warp's bounds: the session takes them as its frame while in Warp
     // and gives the box back on leaving it, as for a smart object's stored warp.
     report_warp(app, warp, true, reframed);
+}
+
+/// Applies one edit to the open session. An edit that leaves Warp (the options bar's toggle)
+/// brings the box's texels back ([`swap_texels_if_warp_left`]).
+pub(super) fn apply_edit(app: &mut PhotocraftApp, edit: TransformEdit<SessionWarp>, now: f64) -> Option<TransformRequest<SessionWarp>> {
+    let t = app.ui.transform.as_mut()?;
+    let had_warp = t.session.warp().is_some();
+    let request = t.session.apply(edit, now);
+    swap_texels_if_warp_left(app, had_warp);
+    request
+}
+
+/// Brings the box's texels back when the session was in Warp (`had_warp`) and is not any more, as
+/// [`leave_warp`] does: Warp's texels carry the unlinked masks (the box's composite applies them in
+/// place) and a stored warp's show the source without it. The options bar's toggle and the box's
+/// menu leave Warp through the session alone.
+pub(super) fn swap_texels_if_warp_left(app: &mut PhotocraftApp, had_warp: bool) {
+    if had_warp
+        && app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_none())
+        && let Some(pv) = app.transform_preview.as_mut()
+    {
+        swap_mode_texels(pv);
+    }
 }
 
 /// Leave Warp mode (back to the box; warp edits are dropped, like Photoshop's mode toggle on an
