@@ -14,6 +14,7 @@
 //! - With two or more layers or a group selected, no bar is shown.
 //! - On the Background layer, Free Transform is greyed.
 //! - On a locked layer, Remove background is greyed: it takes unlocked pixel or smart object layers.
+//! - On a video layer with Lock All on or hidden, Free Transform is greyed; a plain pixel layer keeps it.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -84,6 +85,12 @@ pub fn eligible(app: &PhotocraftApp) -> bool {
 /// a locked layer or unsupported layer kind).
 fn can_remove_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.mode != photocraft_doc::ColorMode::Indexed) && crate::menus::is_enabled(app, "layer.removeBackground")
+}
+
+/// Whether `layer` is a video layer whose Free Transform the bar greys: with Lock All on or the layer hidden, the
+/// reference greys that one control on a video layer and leaves the others as they are (#19743).
+fn video_transform_held(layer: &photocraft_doc::Layer) -> bool {
+    layer.video.is_some() && (layer.locks.all || !layer.visible)
 }
 
 // ── anchor ──────────────────────────────────────────────────────────────────
@@ -182,8 +189,8 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         let not_indexed = st.doc.mode != photocraft_doc::ColorMode::Indexed;
         let can_cutout = not_indexed;
         let can_remove = can_remove_background(app);
-        // On Background, Free Transform is greyed.
-        let can_transform = not_indexed && !st.doc.is_background(active_id);
+        // On Background, Free Transform is greyed, and so it is on a locked or hidden video layer.
+        let can_transform = not_indexed && !st.doc.is_background(active_id) && !video_transform_held(layer);
 
         // 1. Remove background (text button)
         if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {
@@ -226,6 +233,10 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     // 5. The ••• menu
     cx.more_menu(ui);
 }
+
+#[cfg(test)]
+#[path = "../task_bar_video_layer_tests.rs"]
+mod task_bar_video_layer_tests;
 
 #[cfg(test)]
 mod tests {
