@@ -107,13 +107,6 @@ pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     Some((kind, id))
 }
 
-/// The Classic gradient's alert on a type layer, as measured in the reference application (#12016).
-pub(crate) const GRADIENT_TYPE_ALERT: &str =
-    "Could not use the gradient tool because the pixels in a type layer cannot be edited without first rasterizing the layer.";
-
-/// The Classic gradient's alert on a Smart Object, as measured in the reference application (#12016).
-pub(crate) const GRADIENT_SMART_OBJECT_ALERT: &str = "Could not use the gradient tool because the smart object is not directly editable.";
-
 /// The tag of the Classic gradient's Smart Object alert: its Learn More opens the help page about
 /// painting on a Smart Object (#12584).
 pub(crate) struct GradientSmartObjectAlert;
@@ -136,7 +129,11 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
         (Tool::Remove, Kind::SmartObject) => return false,
         // OK only (#12584): the same message again while it is up adds nothing (`alerts::show`).
         (Tool::Gradient, Kind::Type) => {
-            let _ = alerts::alert(app, tl!(GRADIENT_TYPE_ALERT));
+            // The reference application's wording, as measured (#12016).
+            let _ = alerts::alert(
+                app,
+                tl!("Could not use the gradient tool because the pixels in a type layer cannot be edited without first rasterizing the layer."),
+            );
             return true;
         }
         (Tool::Gradient, Kind::SmartObject) => {
@@ -153,7 +150,8 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
 /// help page about painting on a Smart Object and closes the alert (#12584). Escape answers OK. A
 /// prompt already open (this one, on a second press) keeps the input and nothing else opens.
 fn gradient_smart_object_alert(app: &mut PhotocraftApp) {
-    let prompt = StandardPrompt::custom(tl!(GRADIENT_SMART_OBJECT_ALERT).to_owned())
+    // The reference application's wording, as measured (#12016).
+    let prompt = StandardPrompt::custom(tl!("Could not use the gradient tool because the smart object is not directly editable.").to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Alternate, tl!("Learn More").to_owned())

@@ -6,7 +6,7 @@ order: 60
 
 A Smart Object keeps its original contents, so painting tools can't change its pixels directly. Edit its contents, paint on a new layer above it, or rasterize it.
 
-The Brush and the other painting tools ask whether to rasterize the Smart Object first. The Classic gradient shows "Could not use the gradient tool because the smart object is not directly editable." and changes nothing; **Learn More** in that message opens this page.
+The Brush and most other painting tools ask whether to rasterize the Smart Object first. The Remove tool doesn't ask: it puts its fill on a new layer above the Smart Object. The Classic gradient shows "Could not use the gradient tool because the smart object is not directly editable." and changes nothing; **Learn More** in that message opens this page.
 
 ## Edit the contents
 
