@@ -202,6 +202,7 @@ store expose and persist the same setting; scripts keep using canonical command 
 | `channel.target` / `channel.setVisible` | Channels panel target and eyes (`"composite"`, colour name, alpha index or name, `"quickMask"`). `document.inspect` (and `channel.list`) report `channels`: composite/colour/alpha rows with visibility, channel options, `quickMask`, `target`. Pixel commands without a `target` param follow the targeted channel |
 | `channel.options` | `{"channel":index\|name\|"quickMask"\|"mask",…}`: Channel Options (name, `indicates`, overlay `color`, `opacity`/`solidity`). On `"mask"` it is Layer Mask Display Options: the `color` and `opacity` of every layer mask's rubylith (`\`, ⇧⌥-click), kept in the preferences as `layerMaskOverlay` (not an undo step) and returned under that key |
 | `layer.setProps` | `{"layer":id?,"name":…,"visible":…,"opacity":0..1,"blend":"Multiply"}` |
+| `layer.setPosition` | `{"layer":id?,"x":px,"y":px,"anchor":"topLeft\|top\|topRight\|left\|center\|right\|bottomLeft\|bottom\|bottomRight"?}` → `{"bounds":[x,y,w,h]\|null}`: moves the layer (default: the active one) so the anchor point of its `layer.list` bounds lands on document point `(x, y)` (default anchor `topLeft`; `center` is the middle rounded down; `right` and `bottom` are the far edges). One Move step, run as `layer.translate` with the delta worked out from the layer's bounds at that moment, so linked layers follow, a position-locked or hidden layer refuses it, and a layer with no pixels is an error |
 | `layer.fill.solidColor.set` | `{"layer":id?,"document":id?,"color":"#rrggbb"}`: edit a Solid Color Fill in one undo step; RGB without alpha preserves the fill's alpha. Float RGB arrays and a stored `Color` are also accepted. `document` rejects stale dialog targets. |
 | `layer.fill.pattern.set` | `{"layer":id?,"document":id?,"pattern":id\|name?,"scale":1..1000?,"angle":-180..180?,"link":bool?,"phase":[x,y]?}`: edit a Pattern Fill (the Pattern Fill dialog's OK) in one undo step; omitted values keep the layer's, `phase` `[0,0]` is Snap to Origin. `layer.newFillLayer.pattern` from a menu (no params) and `layer.layerContentOptions` on a Pattern Fill layer open the Pattern Fill dialog. |
 | `layer.layerMask.edit` | `{"layer":id?,"document":id?,"density":0..100?,"feather":0..1000?}`: edit pixel-mask Density (%) and Feather (px) without changing mask pixels, including adjustment masks. At least one setting is required; `document` rejects stale targets. A shared `coalesce` key groups slider updates into one undo step. |
@@ -627,6 +628,9 @@ stdio, and a value that is not a port is a usage error naming the variable. Impl
 surface and no rendered pixels returns `[0, 0, 0, 0]`. If the text layer has no surface,
 the value is `null`. Their legacy `bounds` field holds the same value. The layer entries in `doc.inspect` and
 `document.inspect` keep `bounds` as `[x, y, width, height]` or `null`.
+Layer `bounds` are the layer's pixels as stored: layer effects (a drop shadow, a stroke), the layer's masks and a
+clipping base are not applied, so they are not the visible extent. `layer.list` gives a group the union of its
+children's bounds; `layer.setPosition` places a layer by these bounds.
 
 An `index` targets that one call: `doc.place`, `doc.exportLayers`, `doc.exportDataSets`,
 `doc.importDataSets`, `doc.save`, `doc.inspect` and `doc.render` act on the document at `index`

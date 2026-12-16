@@ -470,6 +470,15 @@ fn placement() -> Vec<CommandSpec> {
             has_layer,
             crate::layer_multi_cmds::translate
         ),
+        cmd!(
+            "layer.setPosition",
+            "Set Layer Position",
+            [],
+            None,
+            r##"{"layer":id?,"x":i32,"y":i32,"anchor":"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight"="topLeft"} → {bounds:[x,y,w,h]|null} (no layer: the active one; moves the layer so the anchor point of its bounds, as layer.list reports them, lands on document point x, y: center is the middle rounded down, right and bottom the far edges; bounds are the layer's pixels as stored, a group's those of its children, with layer effects, masks and a clipping base not applied; one Move step through layer.translate, so linked layers follow, a position lock or a hidden layer refuses it and an empty layer is an error)"##,
+            has_layer,
+            crate::layer_multi_cmds::set_position
+        ),
     ]
 }
 

@@ -113,6 +113,7 @@ mod layer_mask_depth;
 mod layer_props_several;
 mod layer_range_panel_order;
 mod layer_row_history_names;
+mod layer_set_position;
 mod layers_thumbnail_history_names;
 mod live_dab_matches_replay;
 mod live_gradient_frame_damage;
