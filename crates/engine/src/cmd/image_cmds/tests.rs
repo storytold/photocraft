@@ -1292,7 +1292,7 @@ fn trim_and_duplicate_merged_on_too_large_document_fail_gracefully_without_panic
 /// "Mode Change" / "Bit Depth".
 #[test]
 fn mode_conversions_name_history_after_menu_item() {
-    let mut s = Session::new();
+    let mut s = session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     for (cmd, label) in [
         ("image.mode.grayscale", "Grayscale"),
