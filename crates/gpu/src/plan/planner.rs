@@ -1,6 +1,6 @@
 use super::lower::{
-    Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, gradient_rows, placement, shapeless_blend,
-    single_content_pass, stroke_widths, style_index,
+    Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, gradient_rows, overlay_placement, placement,
+    shapeless_blend, single_content_pass, stroke_widths, style_index,
 };
 use super::types::{Checkpoint, DocCtx, FxLayer, Kernel, MapRef, MaskUse, Pass, Role, SurfaceRef, TexUse, Unsupported};
 use crate::textures::TexKind;
@@ -95,8 +95,13 @@ pub const F_NO_LAYER: u32 = 32;
 /// carries the layer's alpha in `.g`).
 pub const F_OUTLINE: u32 = 131072;
 
-/// Shape layer (outside strokes never show inside it).
+/// Shape layer (outside strokes never show inside it, but for the part of an edge pixel the
+/// outline's estimated coverage leaves).
 pub const F_VECTOR: u32 = 64;
+
+/// Outside stroke on an unfilled shape: fill beneath its edge pixels, their coverage estimated
+/// (`effects::estimates_edge`).
+pub const F_ESTIMATE_EDGE: u32 = 33_554_432;
 
 /// Merge onto an opaque clipping base, keeping its alpha.
 pub const F_ATOP: u32 = 128;
@@ -222,6 +227,35 @@ pub const INIT_OUTLINE: i32 = 7;
 
 /// `MapRef::item` of the layer's effect shape (`compose::layer_shape`) instead of an effect map.
 pub const SHAPE_MAP: usize = usize::MAX;
+
+/// Patterns drawn below 1 / `MAX_TAPS` sample a box-blurred copy of their tile on the CPU
+/// (`compose::pattern::needs_prefilter`, #11304), which the GPU's pattern texture does not hold:
+/// such a layer is composited on the CPU.
+fn check_minified_pattern(scale: f32) -> Result<(), Unsupported> {
+    if photocraft_compose::pattern::needs_prefilter(scale) {
+        return Err(Unsupported(format!("pattern drawn at {:.1} % (composited on the CPU)", f64::from(scale) * 100.0)));
+    }
+    Ok(())
+}
+
+/// `check_minified_pattern` for every pattern an effect paints: overlays, pattern strokes and
+/// glows, and bevel textures.
+fn check_effect_patterns(items: &[&Effect]) -> Result<(), Unsupported> {
+    for effect in items {
+        let scale = match effect {
+            Effect::PatternOverlay { scale, .. } => Some(*scale),
+            Effect::Stroke(photocraft_doc::StrokeFx { paint: FxPaint::Pattern { scale, .. }, .. })
+            | Effect::OuterGlow(Glow { paint: FxPaint::Pattern { scale, .. }, .. })
+            | Effect::InnerGlow(Glow { paint: FxPaint::Pattern { scale, .. }, .. }) => Some(*scale),
+            Effect::BevelEmboss(bevel) => bevel.texture.as_ref().map(|t| t.scale),
+            _ => None,
+        };
+        if let Some(scale) = scale {
+            check_minified_pattern(scale)?;
+        }
+    }
+    Ok(())
+}
 
 fn check_effect_gradients(items: &[&Effect]) -> Result<(), Unsupported> {
     for effect in items {
@@ -1050,6 +1084,7 @@ impl<'a> Planner<'a> {
                 // when missing), then the layer's masks.
                 let empty = self.clear();
                 let Some(pat) = photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) else { return Ok(empty) };
+                check_minified_pattern(*scale)?;
                 let frame = self.fill_frame(layer);
                 let anchor = if frame.is_empty() { (0.0, 0.0) } else { (f64::from(frame.x0), f64::from(frame.y0)) };
                 let paint = Paint::Pattern(pat, placement(anchor, *link, *phase, *scale, *angle));
@@ -1106,7 +1141,7 @@ impl<'a> Planner<'a> {
                 let rgb = c.to_rgb();
                 p.color = [rgb[0], rgb[1], rgb[2], c.alpha];
             }
-            Fill::Gradient { stops, opacity_stops, angle, scale, style, reverse, offset, dither, .. } => {
+            Fill::Gradient { stops, opacity_stops, angle, scale, aspect_ratio, style, reverse, offset, dither, .. } => {
                 check_gradient_stops(stops)?;
                 check_gradient_stops(opacity_stops)?;
                 p.gradient = true;
@@ -1120,6 +1155,9 @@ impl<'a> Planner<'a> {
                 // position hash, see the shader).
                 let quantum = photocraft_compose::adjustment_quantum(self.cx.depth).unwrap_or(0.0);
                 p.params[2] = [offset.0, offset.1, quantum, if *dither { 1.0 } else { 0.0 }];
+                // Fill-only perpendicular scaling. Effects also call the shader's gradient function,
+                // but their p3 holds different data and must retain the existing geometry.
+                p.params[3][0] = if aspect_ratio.is_finite() { aspect_ratio.clamp(1.0, 20.0) } else { 1.0 };
                 self.luts.set(self.luts.get() + 1);
                 if self.luts.get() > MAX_PLAN_LUTS {
                     return Err(Unsupported("too many gradient fills to plan for the GPU (composited on the CPU)".into()));
@@ -1277,6 +1315,7 @@ impl<'a> Planner<'a> {
     fn effects(&mut self, layer: &'a Layer, clipped: &[&'a Layer], backdrop: Slot, atop: bool) -> Result<Slot, Unsupported> {
         let items: Vec<&'a Effect> = layer.effects.items.iter().filter(|e| e.enabled()).collect();
         check_effect_gradients(&items)?;
+        check_effect_patterns(&items)?;
         let canvas = self.cx.canvas;
         let region = bounds::effect_region(layer, canvas);
         let sb = photocraft_compose::paint_bounds(layer).unwrap_or_else(|| bounds::layer_bounds(layer, canvas));
@@ -1456,7 +1495,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::OuterGlow(g) = e {
-                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g), anchor, false);
+                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g, false), anchor, false);
                 // Match CPU exterior knockout: a see-through fill must not reveal the
                 // glow through its own shape. The shader applies m × (1 − alpha × k).
                 let see_through = 1.0 - layer.fill_opacity.clamp(0.0, 1.0);
@@ -1534,7 +1573,7 @@ impl<'a> Planner<'a> {
             if let Effect::PatternOverlay { common, name, id, scale, angle, link, phase } = e
                 && let Some(pat) = photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable())
             {
-                let paint = Paint::Pattern(pat, placement(anchor, *link, *phase, *scale, *angle));
+                let paint = Paint::Pattern(pat, overlay_placement(anchor, *link, *phase, *scale, *angle));
                 l = self.paint(l, content, Cov::One, &paint, common.blend, common.opacity, F_GATE, clip, sb);
             }
         }
@@ -1565,7 +1604,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::InnerGlow(g) = e {
-                let paint = self.glow_paint(g, 0.0, anchor, true);
+                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g, true), anchor, true);
                 l = self.paint(l, content, Cov::Map(map(i, 0), 0.0), &paint, g.common.blend, g.common.opacity, F_REL, clip, sb);
             }
         }
@@ -1701,6 +1740,7 @@ impl<'a> Planner<'a> {
         let anchor = work.anchor;
         let outline = work.outline;
         let vector_shape = work.vector_shape;
+        let estimate_edge = self.fx.get(fx).is_some_and(|f| photocraft_compose::effects::estimates_edge(&f.layer));
         let map = |item: usize, map: usize| MapRef { fx, item, map };
         // Outside stroke parts lie beneath the layer and blend onto the exterior result with their
         // own mode; a higher stroke covers the ones below it (each takes its coverage × opacity
@@ -1713,16 +1753,20 @@ impl<'a> Planner<'a> {
             .filter(|(_, st)| stroke_widths(st).1 > 0.0)
             .collect();
         if !outs.is_empty() {
-            let (mut acc, mut cover): (Option<Slot>, Option<Slot>) = (None, None);
-            if outline || !vector_shape {
-                // The layer's alpha rides along the coverage: `effects::outline_share`, and for
-                // pixel layers the stroke's share beneath a partly covering layer (fill < 100 %).
-                let ll = self.retain(l);
-                cover = Some(self.fx_init(clip, ll, None, INIT_COVER, 1.0));
-            }
+            // The layer's alpha rides along the coverage: `effects::outline_share`, the stroke's
+            // share beneath a partly covering layer (fill < 100 %) and under the edge pixels of
+            // a shape's estimated outline. The stroke pass reads it unconditionally, so a shape
+            // layer whose only effect is an outside stroke now pays this one init pass too.
+            let mut acc: Option<Slot> = None;
+            let ll = self.retain(l);
+            let mut cover: Option<Slot> = Some(self.fx_init(clip, ll, None, INIT_COVER, 1.0));
             for (n, &(i, st)) in outs.iter().enumerate() {
                 let paint = self.fx_paint(&st.paint, anchor);
-                let flags = F_STROKE_OUT | if vector_shape { F_VECTOR } else { 0 } | if outline { F_OUTLINE } else { 0 } | if n == 0 { F_FIRST } else { 0 };
+                let flags = F_STROKE_OUT
+                    | if vector_shape { F_VECTOR } else { 0 }
+                    | if estimate_edge { F_ESTIMATE_EDGE } else { 0 }
+                    | if outline { F_OUTLINE } else { 0 }
+                    | if n == 0 { F_FIRST } else { 0 };
                 let frame = self.fx.get(fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(sb);
                 // Share × blended colour, then coverage (both read the coverage so far).
                 let mut p = self.fx_pass_kernel(Kernel::FxStroke, w, content, &paint, st.common.blend, st.common.opacity, flags, clip, frame);
@@ -1868,7 +1912,7 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// A glow's paint; `jitter` is Outer Glow's Jitter (0 for Inner Glow, as `effects::paint_glow`) and
+    /// A glow's paint; `jitter` is the glow's measured Jitter (`effects::measured_glow_jitter`) and
     /// `inner` makes the gradient colour the whole shape.
     fn glow_paint(&self, g: &'a Glow, jitter: f32, anchor: (f64, f64), inner: bool) -> Paint<'a> {
         match &g.paint {

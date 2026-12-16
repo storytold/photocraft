@@ -26,7 +26,7 @@ struct Entry {
 enum Kind {
     /// Pixels that differ from the default pixel.
     Content,
-    /// 8-bit pixels with alpha of at least half (128 of 255).
+    /// 8- and 16-bit pixels with alpha of at least half (128 of 255, 32768 of 65535).
     HalfOpaque,
 }
 
@@ -73,14 +73,20 @@ pub fn content_bounds(s: &Surface) -> Rect {
     cached_bounds(s, Kind::Content, &dp, |t| t.content_bounds(&dp))
 }
 
-/// The bounds of an 8-bit surface's pixels with alpha of at least half (128 of 255), cached per
-/// tile like [`content_bounds`]: the box a Gradient Overlay aligned with the layer spans in the
-/// reference application (#14910). `None` where that rule is not measured or cannot hold: other
-/// bit depths, a surface without alpha, or a default pixel that is itself half opaque (the box
-/// would be unbounded). `Some(Rect::EMPTY)` when no pixel is half opaque.
+/// The bounds of an 8- or 16-bit surface's pixels with alpha of at least half (128 of 255, 32768
+/// of 65535), cached per tile like [`content_bounds`]: the box a Gradient Overlay aligned with the
+/// layer spans in the reference application, at 8 bit (#14910) and 16 bit alike (#16805). `None`
+/// where that rule is not measured or cannot hold: 32 bit, a surface without alpha, or a default
+/// pixel that is itself half opaque (the box would be unbounded). `Some(Rect::EMPTY)` when no
+/// pixel is half opaque.
 pub fn half_opaque_bounds(s: &Surface) -> Option<Rect> {
     let fmt = s.format();
-    if fmt.sample != photocraft_color::SampleType::U8 || !fmt.alpha || s.default_pixel().last().is_none_or(|a| *a >= HALF_OPAQUE_F32) {
+    let wide = match fmt.sample {
+        photocraft_color::SampleType::U8 => false,
+        photocraft_color::SampleType::U16 => true,
+        photocraft_color::SampleType::F32 => return None,
+    };
+    if !fmt.alpha || s.default_pixel().last().is_none_or(|a| *a >= HALF_OPAQUE) {
         return None;
     }
     if s.tile_count() == 0 {
@@ -88,25 +94,29 @@ pub fn half_opaque_bounds(s: &Surface) -> Option<Rect> {
     }
     let bpp = fmt.bytes_per_pixel();
     let size = vec![0u8; bpp];
-    Some(cached_bounds(s, Kind::HalfOpaque, &size, |t| half_opaque_tile_bounds(&t.bytes(), bpp)))
+    Some(cached_bounds(s, Kind::HalfOpaque, &size, |t| half_opaque_tile_bounds(&t.bytes(), bpp, wide)))
 }
 
-/// 8-bit alpha at or above this is half opaque: a 50 % fill (127.5, stored as 128) is inside the
-/// box, 49 % (125) is not.
+/// Normalised alpha at or above this is half opaque. At 8 bit a 50 % fill (127.5, stored as 128)
+/// is inside the box and 49 % (125) is not; at 16 bit 50 % stores 32768 (inside) and 49 % 32113.
+const HALF_OPAQUE: f32 = 0.5;
+/// [`HALF_OPAQUE`] as a stored 8-bit alpha.
 const HALF_OPAQUE_U8: u8 = 128;
-/// [`HALF_OPAQUE_U8`] as a normalised default-pixel alpha.
-const HALF_OPAQUE_F32: f32 = 127.5 / 255.0;
+/// [`HALF_OPAQUE`] as a stored 16-bit alpha.
+const HALF_OPAQUE_U16: u16 = 32768;
 
-/// Tile-local bounds of the pixels of an 8-bit tile (`bpp` bytes each, alpha last) whose alpha is
-/// at least [`HALF_OPAQUE_U8`].
-fn half_opaque_tile_bounds(bytes: &[u8], bpp: usize) -> Option<(u16, u16, u16, u16)> {
+/// Tile-local bounds of the pixels of a tile (`bpp` bytes each, alpha last; 16-bit native-endian
+/// samples when `wide`, else 8-bit) whose alpha is at least [`HALF_OPAQUE`].
+fn half_opaque_tile_bounds(bytes: &[u8], bpp: usize, wide: bool) -> Option<(u16, u16, u16, u16)> {
     if bpp == 0 {
         return None;
     }
     let ts = photocraft_geom::TILE_SIZE as usize;
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     for (y, row) in bytes.chunks_exact(ts * bpp).enumerate() {
-        let opaque = |px: &[u8]| px.last().is_some_and(|a| *a >= HALF_OPAQUE_U8);
+        let opaque = |px: &[u8]| {
+            if wide { px.last_chunk::<2>().is_some_and(|a| u16::from_ne_bytes(*a) >= HALF_OPAQUE_U16) } else { px.last().is_some_and(|a| *a >= HALF_OPAQUE_U8) }
+        };
         let Some(first) = row.chunks_exact(bpp).position(opaque) else { continue };
         let last = row.chunks_exact(bpp).rposition(opaque).unwrap_or(first);
         x0 = x0.min(first);
@@ -239,9 +249,27 @@ mod tests {
     }
 
     #[test]
-    fn half_opaque_bounds_are_unmeasured_past_8_bit_or_without_alpha() {
+    fn half_opaque_bounds_start_at_half_alpha_at_16_bit() {
         use photocraft_color::PixelFormat;
-        for fmt in [PixelFormat::RGBA16, PixelFormat::RGBA32F, PixelFormat::GRAY8] {
+        let mut s = Surface::new(PixelFormat::RGBA16);
+        s.fill_rect(Rect::new(10, 10, 20, 20), &[1.0, 0.0, 0.0, 1.0]);
+        // 49 % stays out; 50 % (stored as 32768) is in.
+        s.fill_rect(Rect::new(300, 5, 310, 15), &[1.0, 0.0, 0.0, 0.49]);
+        assert_eq!(half_opaque_bounds(&s), Some(Rect::new(10, 10, 20, 20)));
+        s.fill_rect(Rect::new(300, 5, 310, 15), &[1.0, 0.0, 0.0, 0.5]);
+        assert_eq!(half_opaque_bounds(&s), Some(Rect::new(10, 5, 310, 20)));
+        let mut g = Surface::new(PixelFormat::new(photocraft_color::ColorMode::Grayscale, photocraft_color::SampleType::U16, true));
+        g.fill_rect(Rect::new(-40, 0, -30, 3), &[0.2, 0.6]);
+        g.fill_rect(Rect::new(0, 0, 5, 5), &[0.9, 0.3]);
+        assert_eq!(half_opaque_bounds(&g), Some(Rect::new(-40, 0, -30, 3)));
+    }
+
+    #[test]
+    fn half_opaque_bounds_are_unmeasured_at_32_bit_or_without_alpha() {
+        use photocraft_color::PixelFormat;
+        for fmt in
+            [PixelFormat::RGBA32F, PixelFormat::GRAY8, PixelFormat::new(photocraft_color::ColorMode::Grayscale, photocraft_color::SampleType::U16, false)]
+        {
             let mut s = Surface::new(fmt);
             s.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 1.0, 1.0, 1.0]);
             assert_eq!(half_opaque_bounds(&s), None, "{fmt:?}");

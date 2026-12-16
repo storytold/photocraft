@@ -139,7 +139,7 @@ fn run(app: &mut PhotocraftApp, id: &str, params: Value) {
 }
 
 /// The layer's Transform box as it is now, read again after an edit of the same pass.
-fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64; 4]> {
+pub(crate) fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64; 4]> {
     let doc = app.session.active()?.doc.clone();
     let layer = doc.layer(id)?;
     let surface = layer.surface()?;
@@ -303,7 +303,6 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     let mut groups = TransformGroups::NONE;
     groups.position = true;
     groups.size = true;
-    groups.angle = line.is_some();
     let (rect, row) = match &line {
         Some((rect, row, _)) => (*rect, *row),
         None => {
@@ -341,6 +340,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
                     fields = fields.length_decimals(|unit| (*unit.decimals().end()).max(2));
                 }
                 let out = fields.show(ui);
+                if is_line {
+                    angle_field(ui, row, rect);
+                }
                 let flip = if is_line { flip_buttons(ui) } else { None };
                 (out, flip)
             },
@@ -378,6 +380,21 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     if let Some(id) = flip {
         run(app, id, json!({"target": "pixels"}));
     }
+}
+
+/// A live line's angle (#13265), shown read-only (#24702): what a typed angle does to a line was not
+/// measured, so the field only shows it. The fields' read-only state covers all of them, so the
+/// angle is fields of its own under W, H, X and Y, the way the section shows it beside them.
+fn angle_field(ui: &mut egui::Ui, row: TransformRow, rect: Rect) {
+    let mut groups = TransformGroups::NONE;
+    groups.angle = true;
+    craft::ui::runtime::env::with_env(
+        ui,
+        |set| set.read_only = Some(true),
+        |ui| {
+            let _ = TransformFields::new(tl!("Angle"), Bind::given(row), rect, Bind::given(false)).groups(groups).show(ui);
+        },
+    );
 }
 
 /// A live line's Flip Horizontal and Flip Vertical buttons (#13265); the command id of the one
@@ -434,11 +451,12 @@ pub(crate) fn changed_type_box_key(app: &PhotocraftApp) -> Option<[u64; 4]> {
 /// Properties body for a non-adjustment layer: Transform, Align and Distribute, the kind's own
 /// sections (Character/Paragraph/Type Options for type, Appearance/Shape for shapes), then Quick
 /// Actions, all with the same collapsible headers (#155). `components`: the Transform of selected path components is
-/// already shown, in place of the layer's.
-pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
+/// already shown, in place of the layer's. `several`: the box of several selected layers together, which the Transform
+/// section shows in place of the active layer's own (#17862).
+pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
     if !components && let Some(s) = layer.surface() {
-        match changed_type_box(app, layer) {
-            Some(bb) => transform_section(app, ui, layer, bb, true),
+        match several.map(|bb| (bb, false)).or_else(|| changed_type_box(app, layer).map(|bb| (bb, true))) {
+            Some((bb, type_box)) => transform_section(app, ui, layer, bb, type_box),
             None => {
                 let bb = frame(layer, app.layer_frame_bounds(layer, s));
                 transform_section(app, ui, layer, bb, false);
@@ -452,7 +470,15 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
         align_and_distribute(app, ui);
     }
     match &layer.content {
-        LayerContent::Text(_) => crate::type_tool::type_properties(app, ui),
+        LayerContent::Text(_) => {
+            // While a Type Mask is edited, Properties shows the layer that stayed active (#12078), so its
+            // Character and Paragraph rows read and edit that layer, not the mask's hidden working layer.
+            let mask = app.ui.text_edit.take_if(|ed| ed.mask && ed.layer != layer.id.0);
+            crate::type_tool::type_properties(app, ui);
+            if app.ui.text_edit.is_none() {
+                app.ui.text_edit = mask;
+            }
+        }
         LayerContent::Shape(_) => {
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);

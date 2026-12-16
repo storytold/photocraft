@@ -218,13 +218,24 @@ pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> pho
     if id == "file.automate.batch" {
         app.session.set_batch_failure_questions(app.background_jobs && !app.programmatic_playback && !app.automation_input && !app.control_invoked);
     }
+    // A synchronous script calls Session::execute for its nested queries, bypassing the shell's
+    // top-level type.info adapter. Carry only this live worker's query target, never its edit target.
+    let query_worker = (id == "file.scripts.browse")
+        .then(|| crate::type_tool::active_edit(app).filter(|edit| edit.mask).map(|edit| photocraft_doc::LayerId(edit.layer)))
+        .flatten();
     // A place is also a job where there are no threads (the web build): the session steps it a
     // slice per frame, and every other command stays synchronous there.
     let place = matches!(id, "file.placeEmbedded" | "file.placeLinked") && place_in_background(app);
     if !app.background_jobs && !place {
-        return app.session.execute(id, params);
+        return match query_worker {
+            Some(worker) => app.session.with_type_info_target(worker, |session| session.execute(id, params)),
+            None => app.session.execute(id, params),
+        };
     }
-    let started = app.session.start(id, params);
+    let started = match query_worker {
+        Some(worker) => app.session.with_type_info_target(worker, |session| session.start(id, params)),
+        None => app.session.start(id, params),
+    };
     // A Batch the engine refused, or ran without a worker, never consumed the opt-in: drop it
     // here so a later Batch from another route cannot park on a question no one answers.
     app.session.set_batch_failure_questions(false);
@@ -327,6 +338,7 @@ pub fn start_open(
     let name = &app.open_name(source_name);
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
     app.sync_document_snap();
+    app.sync_document_show();
     // A pathless open (drop, paste) of a raw has nothing to read again: keep its bytes until the job
     // ends so Camera Raw can re-develop it (#12415). Any other file holds no second copy.
     let kept = match (&source, &path) {
@@ -496,7 +508,7 @@ fn start_save_typed(
         app.session.own_mask_overlay(index);
     }
     let st = app.session.active().ok_or_else(|| EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() })?;
-    let (snapshot, doc, revision) = (Arc::clone(&st.doc), st.doc.id, st.revision);
+    let (snapshot, doc, revision, previous) = (Arc::clone(&st.doc), st.doc.id, st.revision, st.saved_revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
     let result_path = path.clone();
@@ -520,7 +532,7 @@ fn start_save_typed(
             if automation {
                 app.saved_automation(doc, revision, &path, &warnings, copy);
             } else {
-                app.saved(doc, revision, &path, &warnings, copy);
+                app.saved(doc, crate::services::saved_revision_after_write(!app.services.write_unconfirmed, revision, previous), &path, &warnings, copy);
             }
             Ok(Some((path, warnings)))
         }
@@ -555,9 +567,14 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
     match outcome {
         JobOutcome::Done(v) => {
             if save.automation {
+                // The control session's write root stores the bytes, as for an inline automation save.
                 app.saved_automation(save.doc, save.revision, &save.path, &warnings_of(&v), save.copy);
             } else {
-                app.saved(save.doc, save.revision, &save.path, &warnings_of(&v), save.copy);
+                // A writer that can't confirm the bytes were stored leaves the document unsaved,
+                // as an inline save does (#4962).
+                let previous = app.session.documents().iter().find(|st| st.doc.id == save.doc).map_or(save.revision, |st| st.saved_revision);
+                let revision = crate::services::saved_revision_after_write(!app.services.write_unconfirmed, save.revision, previous);
+                app.saved(save.doc, revision, &save.path, &warnings_of(&v), save.copy);
             }
             if !save.copy {
                 crate::discard_ui::saved_document(app, ctx, save.doc);
@@ -595,6 +612,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // The active document can have changed since the frame began. Finished
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
+    app.sync_document_show();
     for e in app.session.poll_jobs() {
         on_event(app, ctx, e);
     }
