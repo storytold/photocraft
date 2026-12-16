@@ -1201,8 +1201,9 @@ fn convert_gradient_source(
     source.stops.iter_mut().for_each(|s| cc(&mut s.1));
 }
 
-/// Applies `cc` to every colour value of `l` (fill, text, shape, stroke and effect colours), recursing
-/// into groups. `from` is the mode whose colours `cc` converts.
+/// Applies `cc` to every colour value of `l` (fill, text, shape and effect colours), recursing
+/// into groups. `from` is the mode whose colours `cc` converts. A stroke layer's stroke colours are
+/// not among them: they are converted with its pixels ([`crate::stroke_layer::apply_color_probe`]).
 fn convert_layer_colors(l: &mut Layer, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
     let mut touched_fx = false;
     for e in &mut l.effects.items {

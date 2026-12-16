@@ -347,7 +347,7 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
         ch.surface = warp_gray(&ch.surface, h, interp, clip, canvas)?;
     }
     doc.selection = None;
-    crate::canvas_geom::transform_perspective_crop_geometry(doc, &nearest_affine(q, f64::from(w), f64::from(ht)), h);
+    crate::canvas_geom::transform_perspective_crop_geometry(doc, &nearest_affine(q, f64::from(w), f64::from(ht)), h)?;
     // Only a rectangle crop keeps shape layers (#11800); every other quad rasterized them.
     scale_strokes(&mut doc.layers, stroke_scale(q, f64::from(w), f64::from(ht)));
     doc.size = Size::new(w, ht);
@@ -422,6 +422,9 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .map(|(_, _, l)| l.id)
         .collect();
+    // The stroke layers among them, which the result names: they are no longer editable.
+    let rasterized_strokes: Vec<LayerId> =
+        d.doc.walk().iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Strokes(_)) && !keeps_strokes).map(|(_, _, l)| l.id).collect();
     let map = quad_to_rect(&q, f64::from(w), f64::from(h)).ok_or_else(|| bad("the corners don't define a perspective"))?;
     let bg = s.tools.background;
     // The Color Sampler points follow their pixels through the homography, which the edit's
@@ -452,7 +455,7 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
         d.color_samplers = kept;
     }
     let dpi = s.active().map(|d| d.doc.resolution_dpi);
-    Ok(json!({"width": w, "height": h, "resolution": dpi, "corners": q}))
+    Ok(crate::image_cmds::with_rasterized(json!({"width": w, "height": h, "resolution": dpi, "corners": q}), &rasterized_strokes))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -461,7 +464,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Perspective Crop",
         menu: &[],
         shortcut: None,
-        params: r##"{"corners":[[x,y],[x,y],[x,y],[x,y]] (top-left, top-right, bottom-right, bottom-left; a convex quad, document px),"width":px,"height":px,"resolution":ppi,"interpolation":"bicubicAutomatic|bicubicSmoother|bicubicSharper|bicubic|bilinear|nearest"=general.imageInterpolation,"center":[x,y]? (optical centre in document px for automatic size; default: document centre)} → {width,height,resolution,corners} (the quad is mapped onto an upright width x height canvas, all layers, one undo step; no width/height: the rectangle the quad shows in perspective, one alone keeps its proportions; when the quad is a rectangle at any angle, rectangle shape layers and Color Fill layers are kept, their stroke widths scaled by the mean axis scale, and other shape and fill layers are rasterized; any other quad holding a shape or fill layer rasterizes every layer's vector data, vector masks included, and without one vector masks follow the closest affine map; refused with the tool's alert, and nothing changes: a document holding a type layer or a smart object anywhere, hidden or inside a group included, answers "Could not use the perspective crop tool because the image contains unsupported layers types.", a Bitmap mode document "Could not use the perspective crop tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).")"##,
+        params: r##"{"corners":[[x,y],[x,y],[x,y],[x,y]] (top-left, top-right, bottom-right, bottom-left; a convex quad, document px),"width":px,"height":px,"resolution":ppi,"interpolation":"bicubicAutomatic|bicubicSmoother|bicubicSharper|bicubic|bilinear|nearest"=general.imageInterpolation,"center":[x,y]? (optical centre in document px for automatic size; default: document centre)} → {width,height,resolution,corners,rasterizedStrokeLayers?} (the quad is mapped onto an upright width x height canvas, all layers, one undo step; no width/height: the rectangle the quad shows in perspective, one alone keeps its proportions; when the quad is a rectangle at any angle, rectangle shape layers and Color Fill layers are kept, their stroke widths scaled by the mean axis scale, and other shape and fill layers are rasterized; stroke layers are kept too when the quad is a rectangle and the crop scales evenly (their round tips stay round) and are otherwise rasterized, their ids listed in rasterizedStrokeLayers when there are any; any other quad rasterizes every stroke layer, and holding a shape or fill layer rasterizes every layer's vector data, vector masks included, and without one vector masks follow the closest affine map; refused with the tool's alert, and nothing changes: a document holding a type layer or a smart object anywhere, hidden or inside a group included, answers "Could not use the perspective crop tool because the image contains unsupported layers types.", a Bitmap mode document "Could not use the perspective crop tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).")"##,
         enabled: has_doc,
         run: perspective_crop,
         journal: true,

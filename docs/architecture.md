@@ -295,6 +295,7 @@ pub enum LayerContent {
     Text(TextLayer /* runs, paragraph styles, warp; cached raster */),
     Shape(ShapeLayer /* vector paths + fill/stroke */),
     Smart(SmartObject /* embedded or linked source + transform + smart filters */),
+    Strokes(StrokeLayer /* brush strokes kept as paths, with their drawn pixels */),
 }
 ```
 

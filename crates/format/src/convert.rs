@@ -42,6 +42,11 @@ pub(crate) trait Sink {
 }
 
 pub(crate) trait Fetch {
+    /// Charge `n` bytes the loader holds beyond what a fetch charged (a decoded copy of a blob) to
+    /// the load's memory budget.
+    fn charge(&mut self, n: usize) -> Result<()>;
+    /// The most bytes the whole load may hold, which what it would draw from what it read must fit.
+    fn budget(&self) -> u64;
     /// Canonical (little-endian) tile bytes of the given expected length.
     fn tile(&mut self, hash: &str, len: usize) -> Result<Vec<u8>>;
     fn blob(&mut self, hash: &str) -> Result<Arc<Vec<u8>>>;
@@ -380,6 +385,85 @@ fn comp_m(c: &LayerComp, sink: &mut dyn Sink) -> LayerCompM {
 // Load
 // ---------------------------------------------------------------------------
 
+/// How far from the origin stroke pixels are drawn (px, each way), as
+/// `photocraft_vector::strokes::STROKE_REACH`: strokes past it are cut there.
+const STROKE_REACH: f64 = (1 << 20) as f64;
+
+/// The most tile visits [`strokes_fit_tiles`] makes before it gives up (and refuses).
+const MAX_TILE_VISITS: u64 = 1 << 28;
+
+/// Whether drawing `strokes` touches at most `max` tiles of the stroke reach. A superset of the
+/// tiles their swept tips can reach: the squares around dabs at most half a tile apart along each
+/// segment, each grown by the dab's radius and a quarter tile; so a long thin stroke counts the
+/// tiles along it, not its bounding box. The count stops at the first tile past `max`.
+fn strokes_fit_tiles(strokes: &[photocraft_doc::VectorStroke], max: usize) -> bool {
+    let size = f64::from(TILE_SIZE);
+    let mut tiles: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+    let mut visits = 0u64;
+    // Adds the tiles of the square of half-side `r` around `(x, y)` that lie in reach.
+    let mut add = |x: f64, y: f64, r: f64| -> bool {
+        let span = |c: f64| {
+            let (lo, hi) = (c - r, c + r);
+            (hi >= -STROKE_REACH && lo < STROKE_REACH).then(|| {
+                let tile = |v: f64| (v.clamp(-STROKE_REACH, STROKE_REACH - 1.0) / size).floor() as i32;
+                (tile(lo), tile(hi))
+            })
+        };
+        let (Some((tx0, tx1)), Some((ty0, ty1))) = (span(x), span(y)) else { return true };
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                visits += 1;
+                tiles.insert((ty, tx));
+                if tiles.len() > max || visits > MAX_TILE_VISITS {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    for stroke in strokes {
+        for part in stroke.polylines() {
+            let radius = |p: &photocraft_doc::StrokePoint| f64::from(p.width) / 2.0 + 1.0 + size / 4.0;
+            for (i, p) in part.iter().enumerate() {
+                let (x, y) = (f64::from(p.x), f64::from(p.y));
+                if !add(x, y, radius(p)) {
+                    return false;
+                }
+                let Some(prev) = i.checked_sub(1).and_then(|j| part.get(j)) else { continue };
+                let (px, py) = (f64::from(prev.x), f64::from(prev.y));
+                let r = radius(p).max(radius(prev));
+                // The part of the segment within reach of the area, so a segment that runs far
+                // outside it is not walked past it.
+                let (dx, dy) = (x - px, y - py);
+                let lim = STROKE_REACH + r;
+                let (mut t0, mut t1) = (0.0f64, 1.0f64);
+                for (from, d) in [(px, dx), (py, dy)] {
+                    if d.abs() < 1e-12 {
+                        if from.abs() > lim {
+                            t1 = -1.0;
+                        }
+                    } else {
+                        let (u, v) = ((-lim - from) / d, (lim - from) / d);
+                        t0 = t0.max(u.min(v));
+                        t1 = t1.min(u.max(v));
+                    }
+                }
+                if t0 > t1 {
+                    continue;
+                }
+                let steps = ((t1 - t0) * dx.hypot(dy) / (size / 2.0)).ceil().max(1.0) as u64;
+                for k in 1..steps {
+                    let t = t0 + (t1 - t0) * k as f64 / steps as f64;
+                    if !add(px + dx * t, py + dy * t, r) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
 pub(crate) struct Loader<'a> {
     pub fetch: &'a mut dyn Fetch,
     pub preserve_ids: bool,
@@ -393,7 +477,8 @@ pub(crate) struct Loader<'a> {
     /// (#3315). Grouped by sample type: in-memory byte order depends on it.
     pub tiles: std::collections::HashMap<SampleType, std::collections::HashMap<Hash, Arc<Tile>>>,
     /// Decoded stroke points by blob hash: strokes that name the same blob share one decoded list,
-    /// so a load holds each distinct blob's points once, as it holds and charges its bytes once.
+    /// so a load holds each distinct blob's points once, and charges them once (beside the blob's
+    /// own bytes, which the fetch charges and keeps).
     pub stroke_points: std::collections::HashMap<Hash, Arc<Vec<photocraft_doc::StrokePoint>>>,
 }
 
@@ -408,10 +493,15 @@ impl Loader<'_> {
     }
 
     /// A stroke layer's stroke: its points from their blob, each finite, with a width of at least 0
-    /// and an opacity within 0..=1, as `paint.stroke` makes them; a damaged blob is refused.
+    /// and an opacity within 0..=1, and a finite colour, as `paint.stroke` makes them; a damaged
+    /// blob is refused.
     fn stroke(&mut self, k: &StrokeM) -> Result<photocraft_doc::VectorStroke> {
         if !k.hardness.is_finite() {
             return Err(FormatError::corrupt("a stroke's hardness is not a finite number"));
+        }
+        // A JSON number past the `f32` range reads as infinity; a transform or a redraw would fail on it.
+        if !k.color.c.iter().chain([&k.color.alpha]).all(|v| v.is_finite()) {
+            return Err(FormatError::corrupt("a stroke's colour is not a finite number"));
         }
         let points = self.stroke_points(&k.points)?;
         let stroke = photocraft_doc::VectorStroke { points, color: k.color, hardness: k.hardness.clamp(0.0, 1.0), parts: Arc::new(k.parts.clone()) };
@@ -419,6 +509,23 @@ impl Loader<'_> {
             return Err(FormatError::corrupt("a stroke's parts do not start at increasing points inside it"));
         }
         Ok(stroke)
+    }
+
+    /// Refuses a stroke layer whose strokes would draw more pixels than the load may hold. Every
+    /// whole-layer redraw (an artboard edit, a mode change, a crop) draws all of them, so strokes
+    /// that reach far or wide (a width of 1e7 covers the whole reach) would hang or exhaust memory
+    /// on an unrelated edit after opening the file.
+    fn admit_stroke_tiles(&self, strokes: &[photocraft_doc::VectorStroke], format: PixelFormat) -> Result<()> {
+        let tile_bytes = tile_len(&PixelFormat { alpha: true, ..format }).max(1) as u64;
+        let max = usize::try_from(self.fetch.budget() / tile_bytes).unwrap_or(usize::MAX);
+        if strokes_fit_tiles(strokes, max) {
+            return Ok(());
+        }
+        Err(FormatError::LimitExceeded(format!(
+            "a stroke layer's strokes would draw more than {} bytes of pixels, beyond what this load may hold ({} bytes)",
+            max as u64 * tile_bytes,
+            self.fetch.budget()
+        )))
     }
 
     /// The points of blob `hash`, decoded once per load and shared by every stroke naming it.
@@ -440,6 +547,8 @@ impl Loader<'_> {
             }
             points.push(p);
         }
+        // The decoded list is held beside the blob it came from.
+        self.fetch.charge(points.len() * std::mem::size_of::<photocraft_doc::StrokePoint>())?;
         let points = Arc::new(points);
         self.stroke_points.insert(hash.clone(), points.clone());
         Ok(points)
@@ -571,6 +680,7 @@ impl Loader<'_> {
             ContentM::Raster { surface, strokes: None } => LayerContent::Raster(self.surface(surface)?),
             ContentM::Raster { surface, strokes: Some(strokes) } => {
                 let strokes = strokes.iter().map(|k| self.stroke(k)).collect::<Result<Vec<_>>>()?;
+                self.admit_stroke_tiles(&strokes, surface.format)?;
                 LayerContent::Strokes(photocraft_doc::StrokeLayer { strokes: Arc::new(strokes), cache: self.surface(surface)? })
             }
             ContentM::Group { expanded, artboard, frame_stroke, .. } => {
@@ -914,6 +1024,73 @@ mod tests {
         assert_eq!(unhex("ff").unwrap(), vec![0xff]);
         assert_eq!(unhex("0123456789abcdef").unwrap(), vec![0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
         assert_eq!(unhex("FF").unwrap(), vec![0xff]);
+    }
+
+    /// A fetch that serves one blob of stroke points, and counts what the loader charges.
+    struct OneBlob {
+        bytes: Arc<Vec<u8>>,
+        charged: usize,
+    }
+
+    impl Fetch for OneBlob {
+        fn charge(&mut self, n: usize) -> Result<()> {
+            self.charged += n;
+            Ok(())
+        }
+        fn budget(&self) -> u64 {
+            1 << 30
+        }
+        fn tile(&mut self, _: &str, _: usize) -> Result<Vec<u8>> {
+            Err(FormatError::corrupt("no tiles"))
+        }
+        fn blob(&mut self, _: &str) -> Result<Arc<Vec<u8>>> {
+            Ok(self.bytes.clone())
+        }
+        fn blob_bounded(&mut self, _: &str, _: usize) -> Result<Arc<Vec<u8>>> {
+            Ok(self.bytes.clone())
+        }
+    }
+
+    fn load_stroke(fetch: &mut OneBlob, color: photocraft_color::Color) -> Result<photocraft_doc::VectorStroke> {
+        let mut loader = Loader {
+            fetch,
+            preserve_ids: false,
+            id_map: Default::default(),
+            contents_id_map: Default::default(),
+            legacy_linked_contents: Default::default(),
+            tiles: Default::default(),
+            stroke_points: Default::default(),
+        };
+        loader.stroke(&StrokeM { points: "h".into(), color, hardness: 1.0, parts: Vec::new() })
+    }
+
+    /// A stroke's colour is checked as its points are: an infinity (a JSON number past the `f32`
+    /// range) would fail every later transform of the layer and put NaN into its pixels.
+    #[test]
+    fn a_stroke_colour_that_is_not_finite_is_refused() {
+        let mut bytes = Vec::new();
+        for v in [1.0f32, 2.0, 3.0, 1.0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut fetch = OneBlob { bytes: Arc::new(bytes), charged: 0 };
+        assert!(load_stroke(&mut fetch, photocraft_color::Color::rgb(1.0, 0.0, 0.0)).is_ok());
+        for bad in [f32::INFINITY, f32::NAN] {
+            let mut color = photocraft_color::Color::rgb(1.0, 0.0, 0.0);
+            color.c[1] = bad;
+            assert!(load_stroke(&mut fetch, color).is_err(), "{bad}");
+            let mut color = photocraft_color::Color::rgb(1.0, 0.0, 0.0);
+            color.alpha = bad;
+            assert!(load_stroke(&mut fetch, color).is_err(), "alpha {bad}");
+        }
+    }
+
+    /// The decoded points are held beside the blob they came from, so the load is charged for them.
+    #[test]
+    fn decoded_stroke_points_are_charged_to_the_load() {
+        let bytes: Vec<u8> = [1.0f32, 2.0, 3.0, 1.0].iter().cycle().take(8).flat_map(|v| v.to_le_bytes()).collect();
+        let mut fetch = OneBlob { bytes: Arc::new(bytes), charged: 0 };
+        load_stroke(&mut fetch, photocraft_color::Color::BLACK).unwrap();
+        assert_eq!(fetch.charged, 2 * STROKE_POINT_BYTES, "two points of 16 bytes");
     }
 
     #[test]

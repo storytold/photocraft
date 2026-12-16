@@ -1,5 +1,5 @@
-//! "Rasterize?" prompt: painting the pixels of a type, shape, Smart Object or fill layer with a
-//! pixel tool asks first, as Photoshop does ("This type layer must be rasterized before
+//! "Rasterize?" prompt: painting the pixels of a type, shape, Smart Object, fill or stroke layer
+//! with a pixel tool asks first, as Photoshop does ("This type layer must be rasterized before
 //! proceeding. Its text will no longer be editable. Rasterize the type?"), instead of failing
 //! with a status-bar message.
 //!
@@ -85,7 +85,8 @@ pub fn paints_pixels(app: &PhotocraftApp, tool: Tool) -> bool {
 
 /// The active layer's kind when painting its pixels needs rasterizing first: the tool targets
 /// the layer's pixels (not its mask, an alpha channel or the Quick Mask) and the layer is a
-/// type, shape, Smart Object or fill layer that isn't locked.
+/// type, shape, Smart Object, fill or stroke layer that isn't locked (the Brush on a stroke layer
+/// is let through by [`intercept`], not asked about).
 pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     if crate::canvas::paint_target(app) != json!("pixels") {
         return None;
@@ -111,8 +112,9 @@ pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
 
 /// A tool's pointer press: when it would paint a layer that must be rasterized first, open the
 /// prompt, or drop the press (the Remove tool on a type layer), and return true (the tool must not
-/// see the press). The Remove tool on a Smart Object layer is the one press that goes on without an
-/// answer: its fill lands on a new layer above the smart object, which keeps its content (#12555).
+/// see the press). Two presses go on without an answer: the Remove tool on a Smart Object layer,
+/// whose fill lands on a new layer above the smart object, which keeps its content (#12555), and
+/// the Brush on a stroke layer, which adds a stroke kept as a path (#6821).
 pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: f32) -> bool {
     if !paints_pixels(app, tool) {
         return false;

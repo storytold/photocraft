@@ -34,8 +34,8 @@ fn bad(msg: impl Into<String>) -> EngineError {
 }
 
 /// Layers a transform moves as a whole, even with a selection: groups, and the kinds that keep the
-/// transform instead of pixels (type, shapes, smart objects). Only pixel layers move just the
-/// selected pixels.
+/// transform instead of pixels (type, shapes, smart objects, stroke layers: their strokes are
+/// mapped, not cut). Only pixel layers move just the selected pixels.
 pub fn moves_whole(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_) | LayerContent::Strokes(_))
 }

@@ -153,7 +153,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let size = s.edit("Rotate Canvas", |doc, _| {
             // Clear the selection before the exact turn so it is dropped in the same history step.
             doc.selection = None;
-            canvas_geom::keeping_count_points(doc, |doc| canvas_geom::turn_canvas(doc, turn));
+            canvas_geom::keeping_count_points(doc, |doc| canvas_geom::turn_canvas(doc, turn))?;
             if !keep_guides {
                 doc.guides = Default::default();
             }
@@ -218,7 +218,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
                 warp_unlinked_masks(l, &h, interp)?;
             }
             // What Free Transform leaves alone: unlinked vector masks, gradient angles, artboards…
-            crate::canvas_geom::transform_layer_geometry(l, &a, false, dpi);
+            crate::canvas_geom::transform_layer_geometry(l, &a, false, dpi)?;
         }
         let guides_before = doc.guides.clone();
         if image_rotation {
