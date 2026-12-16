@@ -386,6 +386,14 @@ Headless CLI/MCP sessions and the web build keep brush presets and the action li
 only, unless a store is attached. Gradient presets (including imported `.grd` groups) persist with
 the preferences.
 
+`brush.presets.exportAbr` writes brushes to an `.abr` file that `brush.presets.importAbr` reads back:
+`{"presets":["Chalk 2"],"groups":["Ink",["Kit","Wet"]],"path":"kit.abr"}` takes exact brush names, group
+names and folder paths (with the folders below them) and keeps the folders in the file; with neither
+`presets` nor `groups` it writes the current preset. Without `path`
+the bytes come back as base64 in `data`; under an automation workspace `path` is refused, so use
+`data` there. `warnings` names each setting the format can't hold (response curves, the brush colour and
+a few more) and the brushes it was dropped from.
+
 `brush.presets.importAbr` and `gradient.presets.importGrd` never overwrite a group by default: a
 file whose group name is already taken imports beside it as `<group> (2)`, `<group> (3)`…, and the
 result's `group` names the one it landed in. Pass `"replace": true` to delete that group's own

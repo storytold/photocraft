@@ -459,7 +459,7 @@ fn gear_rows(ui: &mut egui::Ui, section: GearSection) {
         GearSection::Parts => pending_row(ui, "Show Additional Preset Info", Some(true)),
         GearSection::Library => {
             pending_row(ui, "Append Default Brushes…", None);
-            pending_row(ui, "Export Selected Brushes…", None);
+            crate::brush_panel::export::menu_row(ui);
         }
         GearSection::End => {
             pending_row(ui, "Get More Brushes…", None);

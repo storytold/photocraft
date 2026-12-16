@@ -1,4 +1,4 @@
-//! Photoshop brushes (`.abr`) → brush presets.
+//! Photoshop brushes (`.abr`) → brush presets; [`export`] writes them.
 //!
 //! [`craft_psd::abr`] reads the file; this module maps its tips and `brushPreset`
 //! descriptors onto [`BrushSettings`] (Brush Tip Shape, Shape Dynamics, Scattering, Texture,
@@ -7,15 +7,20 @@
 //! [`AbrImport::warnings`] instead of being dropped silently. Descriptor key names follow the
 //! publicly documented ABR v6+ layout.
 
+pub mod export;
+
 use std::collections::BTreeSet;
 
 use craft_psd::abr::{self, AbrFile, AbrSample, LegacyTip};
 use craft_psd::descriptor::{Descriptor, Value};
 use craft_psd::patterns::PsdPattern;
+use photocraft_color::BlendMode;
 use photocraft_paint::{
     BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle, Pose, PresetCaptures, ShapeDynamics,
     TipShape, Transfer,
 };
+
+use crate::effects_map::blend_from_id;
 
 /// Largest sampled tip edge kept as is; bigger tips are downsampled to it.
 pub const MAX_TIP_EDGE: u32 = 2500;
@@ -143,7 +148,11 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                         builtin: false,
                         group: group.to_string(),
                         folder,
-                        captures: PresetCaptures { tool_settings: obj(d, "toolOptions").is_some(), ..Default::default() },
+                        captures: PresetCaptures {
+                            size: boolean(d, "useBrushSize").unwrap_or(true),
+                            tool_settings: obj(d, "toolOptions").is_some(),
+                            ..Default::default()
+                        },
                     });
                 }
                 None => {
@@ -271,6 +280,7 @@ const KNOWN: &[&str] = &[
     "Nose",
     "Rpt ",
     "useLegacy",
+    "useBrushSize",
     "useBrushPose",
     "overridePoseAngle",
     "overridePoseTiltX",
@@ -457,7 +467,7 @@ impl Mapper<'_> {
                 match self.tip_shape(t) {
                     Some((tip, sampled_size)) => {
                         dual.tip = tip;
-                        dual.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(dual.size).clamp(1.0, 5000.0);
+                        dual.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(dual.size).clamp(0.01, 5000.0);
                     }
                     None => {
                         self.warnings.insert("a dual brush tip is missing from the file; a round tip stands in".into());
@@ -549,16 +559,17 @@ impl Mapper<'_> {
                 b.smoothing.adjust_for_zoom = v;
             }
             self.mixer_options(to, &mut b.mixer);
-            if mask_blend_is_set(to) {
-                self.warnings.insert("tool blend modes stored with presets are not applied".into());
+            if let Some(mode) = enum_value(to, "Md  ") {
+                match blend_from_id(mode.as_bytes()).filter(|m| *m != BlendMode::PassThrough) {
+                    Some(mode) => b.mode = mode,
+                    None => {
+                        self.warnings.insert(format!("the tool blend mode \"{mode}\" isn't known; Normal stands in"));
+                    }
+                }
             }
         }
         Some(b)
     }
-}
-
-fn mask_blend_is_set(to: &Descriptor) -> bool {
-    enum_value(to, "Md  ").is_some_and(|m| m != "Nrml")
 }
 
 /// Box-downsample a `w × h` plane so neither side exceeds `max`.

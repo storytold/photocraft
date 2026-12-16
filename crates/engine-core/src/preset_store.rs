@@ -392,12 +392,18 @@ fn entry_key(p: &BrushPreset) -> (String, Option<String>) {
 }
 
 impl crate::ToolState {
+    /// The index in `presets` of the current preset, told from others of its name.
+    pub fn current_preset_index(&self) -> Option<usize> {
+        let name = self.current_preset.as_deref()?;
+        self.presets.iter().enumerate().filter(|(_, p)| p.name.eq_ignore_ascii_case(name)).nth(self.current_preset_occurrence).map(|(i, _)| i)
+    }
+
     pub fn remembered_preset_entry(&self) -> Option<(Option<String>, usize)> {
         let name = self.current_preset.as_deref()?;
         if let Some(entry) = &self.pending_preset_entry {
             return Some(entry.clone());
         }
-        let i = self.presets.iter().enumerate().filter(|(_, p)| p.name.eq_ignore_ascii_case(name)).nth(self.current_preset_occurrence)?.0;
+        let i = self.current_preset_index()?;
         let picked = &self.presets[i];
         let earlier = self.presets[..i].iter().filter(|p| p.name.eq_ignore_ascii_case(name) && p.builtin == picked.builtin && p.group == picked.group).count();
         Some(((!picked.builtin).then(|| picked.group.clone()), earlier))

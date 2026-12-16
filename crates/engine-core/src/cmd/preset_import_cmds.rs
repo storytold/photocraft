@@ -7,6 +7,8 @@
 //! - `brush.presets.importImage` turns an image file (anything File › Open reads: PNG, JPEG,
 //!   TIFF, PSD…) into a sampled-tip brush preset, as Edit › Define Brush Preset does with a
 //!   selection: dark pixels paint, white and transparent ones don't (TOOL-213-12).
+//! - `brush.presets.exportAbr` writes chosen brushes, groups or folders as an `.abr` file
+//!   (version 6) that the import reads back, with their tips, textures and folders.
 //! - `gradient.presets.importGrd` adds the gradients of a `.grd` file (version 5) to the
 //!   Gradients panel library under its file group, preserving nested folder paths.
 //!
@@ -232,6 +234,65 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
     Ok(json!({ "group": group, "imported": names, "count": names.len(), "folders": folders, "version": imp.version, "warnings": imp.warnings }))
 }
 
+const EXPORT_ABR: &str = "brush.presets.exportAbr";
+
+/// Writes the brushes named in `presets` and those in `groups` (a folder includes the folders
+/// below it), in library order, each inside its group's folder of the file. With neither, it writes
+/// the current preset.
+fn export_abr(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = export_path(p, EXPORT_ABR)?;
+    let groups = selected_groups(p, EXPORT_ABR)?;
+    let names = selected_names(p, "presets", EXPORT_ABR)?;
+    let current = if p.get("presets").is_none() && p.get("groups").is_none() { s.tools.current_preset_index() } else { None };
+    let mut missing_groups = groups.clone();
+    let mut missing_names = names.clone();
+    let mut picked = Vec::new();
+    for (i, preset) in s.tools.presets.iter().enumerate() {
+        let folder: Vec<&str> = std::iter::once(preset.group.as_str()).filter(|g| !g.is_empty()).chain(preset.folder.iter().map(String::as_str)).collect();
+        let mut chosen = current == Some(i) || names.contains(preset.name.as_str());
+        missing_names.remove(preset.name.as_str());
+        // An ungrouped brush's folders are no group's, so `groups` can't name them.
+        if !preset.group.is_empty() {
+            for depth in 1..=folder.len() {
+                missing_groups.remove(&folder[..depth]);
+                chosen |= groups.contains(&folder[..depth]);
+            }
+        }
+        if chosen {
+            picked.push((i, folder.into_iter().map(str::to_owned).collect::<Vec<_>>()));
+        }
+    }
+    if let Some(path) = missing_groups.first() {
+        return Err(bad(EXPORT_ABR, format!("unknown brush group {}", group_label(path))));
+    }
+    if let Some(name) = missing_names.first() {
+        return Err(bad(EXPORT_ABR, format!("unknown brush preset {name:?}")));
+    }
+    if picked.is_empty() {
+        return Err(bad(EXPORT_ABR, "select at least one brush"));
+    }
+    let mut writer = photocraft_io::abr_map::export::AbrWriter::default();
+    for (i, folder) in picked {
+        let Some(mut preset) = s.tools.presets.get(i).cloned() else { continue };
+        // The library keeps previews of stored tips (#1843): the file needs the real ones.
+        s.load_brush_tips(&mut preset.brush).map_err(|e| bad(EXPORT_ABR, format!("brush preset {:?}: {e}", preset.name)))?;
+        writer.add(&preset, folder).map_err(|e| bad(EXPORT_ABR, e))?;
+    }
+    let file = writer.finish().map_err(|e| bad(EXPORT_ABR, e))?;
+    // Never write a file the import refuses.
+    if file.bytes.len() as u64 > MAX_ABR_FILE_BYTES {
+        return Err(bad(EXPORT_ABR, format!("the file would be too large (the limit is {}): export fewer brushes at a time", bytes_text(&MAX_ABR_FILE_BYTES))));
+    }
+    let mut result = json!({ "count": file.count, "bytes": file.bytes.len(), "warnings": file.warnings });
+    if let Some(path) = path {
+        super::file_cmds::write_file(path, &file.bytes)?;
+        result["path"] = json!(path);
+    } else {
+        result["data"] = json!(photocraft_paint::tile::b64_encode(&file.bytes));
+    }
+    Ok(result)
+}
+
 /// Largest canvas (268 MP) a brush may be made from.
 const MAX_BRUSH_SOURCE_PIXELS: u64 = 1 << 28;
 
@@ -350,6 +411,16 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
         },
         CommandSpec {
+            id: EXPORT_ABR,
+            label: "Export Selected Brushes…",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"path":".abr file"?, "presets":[string]? (exact brush names), "groups":[string | [string]]? (exact group names or full folder paths, with the folders below them)} → {count, bytes, warnings (settings the format can't hold), path? or data (base64 with no path)}"##,
+            enabled: always,
+            run: export_abr,
+            journal: false,
+        },
+        CommandSpec {
             id: "gradient.presets.importGrd",
             label: "Import Gradients…",
             menu: &[],
@@ -376,42 +447,57 @@ pub fn specs() -> Vec<CommandSpec> {
 
 const EXPORT_GRD: &str = "gradient.presets.exportGrd";
 
-fn selected_names<'a>(p: &'a Value, key: &str) -> Result<std::collections::BTreeSet<&'a str>> {
+/// The exact preset names listed under `key`, for an export command `cmd`.
+fn selected_names<'a>(p: &'a Value, key: &str, cmd: &str) -> Result<std::collections::BTreeSet<&'a str>> {
     let Some(value) = p.get(key) else { return Ok(Default::default()) };
-    let invalid = || bad(EXPORT_GRD, format!("`{key}` must be an array of non-empty names"));
-    value.as_array().ok_or_else(invalid)?.iter().map(|entry| gradient_selection_name(entry).ok_or_else(invalid)).collect()
+    let invalid = || bad(cmd, format!("`{key}` must be an array of non-empty names"));
+    value.as_array().ok_or_else(invalid)?.iter().map(|entry| selection_name(entry).ok_or_else(invalid)).collect()
 }
 
-fn gradient_selection_name(value: &Value) -> Option<&str> {
+fn selection_name(value: &Value) -> Option<&str> {
     value.as_str().filter(|name| !name.trim().is_empty())
 }
 
-fn selected_gradient_groups(p: &Value) -> Result<std::collections::BTreeSet<Vec<&str>>> {
+/// The groups and folder paths listed under `groups`, for an export command `cmd`.
+fn selected_groups<'a>(p: &'a Value, cmd: &str) -> Result<std::collections::BTreeSet<Vec<&'a str>>> {
     let Some(value) = p.get("groups") else { return Ok(Default::default()) };
-    let invalid = || bad(EXPORT_GRD, "`groups` must be an array of non-empty names or folder paths");
+    let invalid = || bad(cmd, "`groups` must be an array of non-empty names or folder paths");
     value
         .as_array()
         .ok_or_else(invalid)?
         .iter()
         .map(|entry| match entry {
             Value::String(name) if !name.trim().is_empty() => Ok(vec![name.as_str()]),
-            Value::Array(path) if !path.is_empty() => path.iter().map(|part| gradient_selection_name(part).ok_or_else(invalid)).collect(),
+            Value::Array(path) if !path.is_empty() => path.iter().map(|part| selection_name(part).ok_or_else(invalid)).collect(),
             _ => Err(invalid()),
         })
         .collect()
+}
+
+/// The file an export command `cmd` writes; `None` (no `path`, or null) asks for the bytes instead.
+fn export_path<'a>(p: &'a Value, cmd: &str) -> Result<Option<&'a str>> {
+    match p.get("path") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(path)) if !path.trim().is_empty() => Ok(Some(path)),
+        Some(_) => Err(bad(cmd, "`path` must be a non-empty string")),
+    }
+}
+
+/// How an error names the unknown group or folder `path`.
+fn group_label(path: &[&str]) -> String {
+    match path {
+        [name] => format!("{name:?}"),
+        _ => format!("{path:?}"),
+    }
 }
 
 fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
     use crate::presets::gradients::StopColor;
     use craft_psd::grd::{GrdColor, GrdGradient, GrdStop};
 
-    let path = match p.get("path") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(path)) if !path.trim().is_empty() => Some(path),
-        Some(_) => return Err(bad(EXPORT_GRD, "`path` must be a non-empty string")),
-    };
-    let groups = selected_gradient_groups(p)?;
-    let presets = selected_names(p, "presets")?;
+    let path = export_path(p, EXPORT_GRD)?;
+    let groups = selected_groups(p, EXPORT_GRD)?;
+    let presets = selected_names(p, "presets", EXPORT_GRD)?;
     let mut missing_groups = groups.clone();
     let mut missing_presets = presets.clone();
     let mut gradients = Vec::new();
@@ -457,11 +543,7 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     if let Some(path) = missing_groups.first() {
-        let label = match path.as_slice() {
-            [name] => format!("{name:?}"),
-            _ => format!("{path:?}"),
-        };
-        return Err(bad(EXPORT_GRD, format!("unknown gradient group {label}")));
+        return Err(bad(EXPORT_GRD, format!("unknown gradient group {}", group_label(path))));
     }
     if let Some(name) = missing_presets.first() {
         return Err(bad(EXPORT_GRD, format!("unknown gradient preset {name:?}")));
