@@ -104,20 +104,25 @@ fn softer_edge_floor(size: f32) -> f32 {
 /// rectangle. Here coverage `v` is also turned into how much of the pixel the reach covers
 /// (`glow_reach_edge`, 0 at and beyond the reach, 1 from a pixel inside it), and the transfer is
 /// `min(contour(u), max(edge, u))`, with `u = min(v / range, 1)` what a Linear contour paints.
-/// The edge is linear in `v` from 0 until it reaches 1 (`glow_edge_per_coverage`), so the
-/// table's linear interpolation follows it, its first step from entry 0 included (the knee is
-/// rounded down to a table entry for both techniques); the coverage where it reaches 1 is per
+/// The edge is linear in `v` from a floor (0 unless noted below) until it reaches 1
+/// (`glow_edge`), so the table's linear interpolation follows it, its first step included (the
+/// floor is rounded up and the knee down to a table entry); the coverage where it reaches 1 is per
 /// technique:
 ///
 /// - Precise: a fixed coverage, [`PRECISE_FULL_COVERAGE`]. The falloff is linear in distance, so
 ///   at Spread 0 the band fades over its last `0.24 · (size + 1)` px: about one soft pixel at
 ///   Size 4, two to three at Size 10, as Photoshop's flat-contour band.
-/// - Softer: coverage is a tent blur, and the same coverage means a different distance for a
-///   straight edge and a single pixel, so no coverage-only model gives the distance. The edge
-///   reaches 1 at the coverage one opaque pixel gives one pixel inside its reach along a row
-///   (`softer_full_coverage`): every pixel a row or column inside any opaque feature's reach
-///   paints at full strength, and the soft step is the reach's outermost pixel (or, near a
-///   feature's diagonal corners, where the tent's coverage is lower still).
+/// - Softer from the Edge with Spread 0 and a contour that paints above 0 at coverage 0 (the
+///   flat one, #15006): a fixed coverage too, [`SOFTER_FULL_COVERAGE`], over the coverage past
+///   [`softer_edge_floor`] (the even-width tent's last tap, which paints nothing, as for the
+///   Linear contour in [`softer_edge_lut`]); `u` is taken past the floor as well. A straight edge
+///   then fades over its last pixels as the reference application's does at Sizes 2 to 10.
+/// - Every other Softer glow: coverage is a tent blur, and the same coverage means a different
+///   distance for a straight edge and a single pixel, so no coverage-only model gives the
+///   distance. The edge reaches 1 at the coverage one opaque pixel gives one pixel inside its
+///   reach along a row (`softer_full_coverage`): every pixel a row or column inside any opaque
+///   feature's reach paints at full strength, and the soft step is the reach's outermost pixel
+///   (or, near a feature's diagonal corners, where the tent's coverage is lower still).
 ///
 /// So:
 ///
@@ -137,15 +142,18 @@ pub fn glow_paint_lut(g: &Glow, inner: bool) -> Option<Vec<f32>> {
     }
     let lut = lut?;
     let range = if g.range.is_finite() { g.range.clamp(0.01, 1.0) } else { 1.0 };
-    let per_coverage = glow_edge_per_coverage(g);
+    let (per_coverage, floor) = glow_edge(g, &lut);
+    let steps = (GLOW_LUT_LEN - 1) as f32;
     // The GPU samples a 4096-entry table (`compose.wgsl` `lut`), as `ranged_lut` builds.
     Some(
         (0..GLOW_LUT_LEN)
             .map(|k| {
-                let v = k as f32 / (GLOW_LUT_LEN - 1) as f32;
+                let v = k as f32 / steps;
                 let c = lut_at(&lut, v);
-                let linear = (v / range).min(1.0);
-                c.min(glow_reach_edge(per_coverage, v).max(linear))
+                // The coverage past the floor, counted in whole table steps (all of `v` without one).
+                let reached = k.saturating_sub(floor) as f32 / steps;
+                let linear = (reached / range).min(1.0);
+                c.min(glow_reach_edge(per_coverage, reached).max(linear))
             })
             .collect(),
     )
@@ -158,6 +166,16 @@ pub fn glow_paint_lut(g: &Glow, inner: bool) -> Option<Vec<f32>> {
 /// `155, 123, 92`). Other Ranges and Spreads are unmeasured. Tying the knee to the distance
 /// instead (`1 / (2·soft)`, the reach's last pixel) left the pixel at Size px out solid.
 const PRECISE_FULL_COVERAGE: f32 = 0.12;
+
+/// The Softer coverage, past [`softer_edge_floor`], at which a flat contour's reach edge paints in
+/// full (#15006), whatever the Size. Measured on a straight edge with Range 50 %, Spread 0 and the
+/// flat contour, read outwards from the shape (#11651, #15001): Size 2 `255` then nothing, Size 4
+/// `255, 255, 133` then nothing at 4 px out, Size 6 `255 x3, 177, 59`, Size 10
+/// `255 x5, 213, 127, 64, 21`. The tent's coverage past the floor at those pixels over 0.12 gives
+/// each within 1 level (Size 4's 133: `(5/64 − 1/64) / 0.12`). Without the floor the even Sizes
+/// light their last tap (Size 4 about 33 levels at 4 px out) and lift every soft pixel. Larger
+/// Sizes (#15001) and other Ranges and Spreads are unmeasured.
+const SOFTER_FULL_COVERAGE: f32 = 0.12;
 
 /// Entries in a glow's transfer table: the GPU's `compose.wgsl` `lut` reads 4096, linearly
 /// interpolated, as the CPU's [`lut_at`] does.
@@ -174,20 +192,38 @@ fn glow_reach_edge(per_coverage: f32, v: f32) -> f32 {
     if edge.is_finite() { edge.clamp(0.0, 1.0) } else { 1.0 }
 }
 
-/// The slope of [`glow_reach_edge`]: `1 / (the coverage at which the edge reaches 1)`, that
-/// coverage rounded down to a whole table step (at least one), so the knee lands on a table entry
-/// and the table interpolates the edge exactly (rounding down only widens what paints in full).
+/// The reach edge of an outer glow with a custom contour whose table is `lut` ([`glow_lut`]):
+/// the slope of [`glow_reach_edge`], `1 / (the coverage at which the edge reaches 1)`, and the
+/// floor, in whole table steps, below which nothing reaches. The knee is rounded down to a whole
+/// table step (at least one) and the floor up, so both land on table entries and the table
+/// interpolates the edge exactly (rounding the knee down only widens what paints in full; rounding
+/// the floor up keeps the coverage at the floor itself at 0).
 ///
-/// - Precise: full at [`PRECISE_FULL_COVERAGE`].
-/// - Softer: full at [`softer_full_coverage`].
-fn glow_edge_per_coverage(g: &Glow) -> f32 {
-    let full = match g.technique {
-        GlowTechnique::Precise => PRECISE_FULL_COVERAGE,
-        GlowTechnique::Softer => softer_full_coverage(spread_split(g.size, g.spread).1),
+/// - Precise: full at [`PRECISE_FULL_COVERAGE`], no floor.
+/// - Softer, measured flat-contour case ([`softer_flat_edge`]): full at [`SOFTER_FULL_COVERAGE`]
+///   past [`softer_edge_floor`].
+/// - Every other Softer glow: full at [`softer_full_coverage`], no floor.
+fn glow_edge(g: &Glow, lut: &[f32]) -> (f32, usize) {
+    let (full, floor) = match g.technique {
+        GlowTechnique::Precise => (PRECISE_FULL_COVERAGE, 0.0),
+        GlowTechnique::Softer if softer_flat_edge(g, lut) => (SOFTER_FULL_COVERAGE, softer_edge_floor(g.size)),
+        GlowTechnique::Softer => (softer_full_coverage(spread_split(g.size, g.spread).1), 0.0),
     };
     let steps = (GLOW_LUT_LEN - 1) as f32;
     // `max` also turns a NaN (never expected) into the one-step minimum.
-    steps / (full * steps).floor().max(1.0)
+    let per_coverage = steps / (full * steps).floor().max(1.0);
+    let floor = (floor * steps).ceil();
+    // A floor is a tent tap, below 1; anything else (never expected) means no floor.
+    let floor = if floor.is_finite() && floor > 0.0 && floor < steps { floor as usize } else { 0 };
+    (per_coverage, floor)
+}
+
+/// Whether an outer glow takes the measured Softer flat-contour edge (#15006): Softer from the
+/// Edge with Spread 0, the case [`softer_edge_lut`] covers for the Linear contour, with a contour
+/// that paints above 0 at coverage 0 (`lut`'s first entry), as the measured flat ones do. A
+/// contour that starts at 0 (Gaussian, Cone, a straight line) keeps [`softer_full_coverage`].
+fn softer_flat_edge(g: &Glow, lut: &[f32]) -> bool {
+    g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge && g.spread == 0.0 && lut.first().is_some_and(|c| *c > 0.0)
 }
 
 /// The coverage the Softer blur of width `bw` (the tent `blur` runs, of radius `R` taps) gives
