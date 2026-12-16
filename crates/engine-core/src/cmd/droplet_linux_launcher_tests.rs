@@ -1,6 +1,7 @@
 //! Create Droplet on Linux writes a `.desktop` entry beside the `.pcdroplet` that file managers take
 //! drops on and that starts `photocraft-cli droplet` on the dropped paths (#25039). A shell script
 //! there never received the dropped files.
+#![cfg(all(unix, not(target_os = "macos")))]
 
 use super::*;
 use std::os::unix::fs::PermissionsExt;

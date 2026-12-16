@@ -1402,7 +1402,7 @@ mod droplet_destination_tests;
 #[cfg(test)]
 #[path = "droplet_errors_tests.rs"]
 mod droplet_errors_tests;
-#[cfg(all(test, unix, not(target_os = "macos")))]
+#[cfg(test)]
 #[path = "droplet_linux_launcher_tests.rs"]
 mod droplet_linux_launcher_tests;
 #[cfg(test)]
