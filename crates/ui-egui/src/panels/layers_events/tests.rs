@@ -595,6 +595,71 @@ fn row_lock_layers_opens_the_dialog() {
     assert!(layer(&app, group).locks.any(), "Lock Group locks the group at once");
 }
 
+/// An invalid panel lock action is prechecked before the Type session can commit.
+#[test]
+fn rejected_panel_lock_all_keeps_the_active_type_session_open() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let mut app = app_of(s);
+    app.ui.tool = crate::state::Tool::Type;
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 50.0, y: 30.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 50.0, y: 30.0 }, egui::Modifiers::NONE);
+    let edit = app.ui.text_edit.clone().expect("a new Type session started");
+    app.run("type.edit", json!({"layer": edit.layer, "text": "Hi", "coalesce": edit.session})).unwrap();
+    let ctx = app.ctx().clone();
+
+    super::run_actions(
+        &mut app,
+        &ctx,
+        vec![(super::COMMIT_TYPE_BEFORE_LOCK_ALL.into(), json!({"layer": edit.layer, "locks": {"all": true}, "invalid": true}))],
+    );
+
+    assert!(app.ui.text_edit.is_some(), "a rejected command must not end the Type session");
+    assert_eq!(layer(&app, edit.layer).name, "Layer 1", "the provisional name remains while editing");
+    assert!(!layer(&app, edit.layer).locks.all, "the rejected lock does not apply");
+    assert!(app.ui.status_error, "the preflight rejection reaches the status bar");
+}
+
+/// Lock All keeps its target and session when an empty new Type layer would be deleted on commit.
+#[test]
+fn panel_lock_all_preserves_an_empty_new_type_layer() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let mut app = app_of(s);
+    app.ui.tool = crate::state::Tool::Type;
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 50.0, y: 30.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 50.0, y: 30.0 }, egui::Modifiers::NONE);
+    let edit = app.ui.text_edit.clone().expect("a new Type session started");
+    app.run("type.edit", json!({"layer": edit.layer, "text": "", "coalesce": edit.session})).unwrap();
+    let ctx = app.ctx().clone();
+
+    super::run_actions(&mut app, &ctx, vec![(super::COMMIT_TYPE_BEFORE_LOCK_ALL.into(), json!({"layer": edit.layer, "locks": {"all": true}}))]);
+
+    assert!(app.ui.text_edit.is_some(), "the empty Type session stays open");
+    assert!(layer(&app, edit.layer).locks.all, "Lock All applies to the still-existing target");
+}
+
+/// Indexed Color commits convert horizontal point text to a selection, so Lock All must not precommit it.
+#[test]
+fn panel_lock_all_preserves_an_indexed_type_conversion_target() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
+    let mut app = app_of(s);
+    app.run("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
+    app.ui.tool = crate::state::Tool::Type;
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 50.0, y: 30.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 50.0, y: 30.0 }, egui::Modifiers::NONE);
+    let edit = app.ui.text_edit.clone().expect("a new Type session started");
+    app.run("type.edit", json!({"layer": edit.layer, "text": "Hi", "coalesce": edit.session})).unwrap();
+    let ctx = app.ctx().clone();
+
+    super::run_actions(&mut app, &ctx, vec![(super::COMMIT_TYPE_BEFORE_LOCK_ALL.into(), json!({"layer": edit.layer, "locks": {"all": true}}))]);
+
+    assert!(app.ui.text_edit.is_some(), "the conversion-capable session stays open");
+    assert!(layer(&app, edit.layer).locks.all, "Lock All applies to the existing Type layer");
+    assert!(app.session.active().unwrap().doc.layer(LayerId(edit.layer)).is_some(), "the lock target survives");
+}
+
 // ------------------------------------------------------------------------------------ activation
 
 /// An activation opens the right editor: a filter row's Blending Options part its blending dialog, the

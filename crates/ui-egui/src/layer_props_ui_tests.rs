@@ -1,6 +1,7 @@
 //! The Layers panel's blend mode, Opacity, Fill and lock controls change every selected layer,
 //! as in Photoshop, not only the active one.
 
+use egui::Modifiers;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -17,6 +18,30 @@ fn app() -> Harness<'static, Box<PhotocraftApp>> {
     });
     h.run_steps(6);
     h
+}
+
+/// The actual Layers panel's Lock all control finishes a new Type layer before applying the lock.
+#[test]
+fn panel_lock_all_commits_a_new_type_name_before_locking() {
+    let mut h = app();
+    let state = h.state_mut();
+    state.ui.tool = crate::state::Tool::Type;
+    crate::canvas::testing::tool_event(state, crate::canvas::ToolEvent::Down { x: 50.0, y: 30.0, pressure: 1.0 }, Modifiers::NONE);
+    crate::canvas::testing::tool_event(state, crate::canvas::ToolEvent::Up { x: 50.0, y: 30.0 }, Modifiers::NONE);
+    let edit = state.ui.text_edit.clone().expect("a new Type session started");
+    assert!(edit.created);
+    state.run("type.edit", json!({"layer": edit.layer, "text": "Hi", "coalesce": edit.session})).unwrap();
+    let id = edit.layer;
+    h.run_steps(3);
+
+    h.get_by_label("Lock all").click();
+    h.run_steps(3);
+
+    let state = h.state();
+    let layer = state.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap();
+    assert!(state.ui.text_edit.is_none(), "the panel action ends the Type session");
+    assert_eq!(layer.name, "Hi", "the layer takes its text-derived name before locking");
+    assert!(layer.locks.all, "the panel's requested Lock All still applies");
 }
 
 /// The Layers panel's lock buttons change every selected layer (as do blend mode, Opacity and
