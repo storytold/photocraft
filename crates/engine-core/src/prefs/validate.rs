@@ -2,13 +2,14 @@ use super::shortcuts::normalize_shortcut;
 use super::{
     AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata,
     FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor,
-    PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RawSharpenAmount, RenderingMode,
-    RightClickPaint, TabletInput, TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
+    PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount,
+    RenderingMode, RightClickPaint, TabletInput, TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
 pub const SECTIONS: [(&str, &str); 18] = [
     ("general", "General"),
+    ("integrations", "AI Integrations"),
     ("interface", "Interface"),
     ("workspace", "Workspace"),
     ("tools", "Tools"),
@@ -25,7 +26,6 @@ pub const SECTIONS: [(&str, &str); 18] = [
     ("type", "Type"),
     ("enhancedControls", "Enhanced Controls"),
     ("rawDefaults", "RAW Defaults"),
-    ("integrations", "Integrations"),
 ];
 
 /// Preferences that nothing reads yet, so Edit › Preferences doesn't show them: a control that
@@ -76,6 +76,27 @@ pub(super) fn check_gridline_range(grid: &super::GuidesGridAndSlices) -> std::re
     Ok(())
 }
 
+/// Normalize Global Light to finite bounds matching `layer.layerStyle.globalLight`:
+/// `angle` in `-180..=180` (wrapping 180 as 180) and `altitude` in `0..=90`, falling back
+/// to defaults for non-finite numbers.
+pub fn normalize_global_light(light: photocraft_doc::GlobalLight) -> photocraft_doc::GlobalLight {
+    let def = photocraft_doc::GlobalLight::default();
+    let angle = if !light.angle.is_finite() {
+        def.angle
+    } else if (-180.0..=180.0).contains(&light.angle) {
+        light.angle
+    } else {
+        let raw = f64::from(light.angle);
+        let mut wrapped = (raw + 180.0).rem_euclid(360.0) - 180.0;
+        if wrapped == -180.0 && raw > 0.0 {
+            wrapped = 180.0;
+        }
+        wrapped as f32
+    };
+    let altitude = if light.altitude.is_finite() { light.altitude.clamp(0.0, 90.0) } else { def.altitude };
+    photocraft_doc::GlobalLight { angle, altitude }
+}
+
 /// The Preset row tells workflow presets apart by name, so a list may hold each name once (#17777).
 pub(super) fn check_workflow_presets(presets: &[super::RawWorkflowPreset]) -> std::result::Result<(), String> {
     for (i, preset) in presets.iter().enumerate() {
@@ -102,7 +123,9 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "general.imageInterpolation" => Interpolation::NAMES,
         "interface.appearanceMode" => AppearanceMode::NAMES,
         "interface.density" => UiDensity::NAMES,
-        "interface.canvasColor" => CanvasColor::NAMES,
+        "interface.canvasColor" | "interface.fullScreenWithMenusCanvasColor" | "interface.fullScreenCanvasColor" | "interface.artboardsCanvasColor" => {
+            CanvasColor::NAMES
+        }
         "interface.canvasBorder" => CanvasBorder::NAMES,
         "interface.uiScale" => UiScale::NAMES,
         "interface.uiFontSize" => UiFontSize::NAMES,
@@ -128,6 +151,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "type.fontPreview" => FontPreview::NAMES,
         "rawDefaults.colorSpace" => RawColorSpace::NAMES,
         "rawDefaults.bitDepth" => RawDepth::NAMES,
+        "rawDefaults.resolutionUnit" => RawResolutionUnit::NAMES,
         "rawDefaults.sharpenFor" => RawSharpen::NAMES,
         "rawDefaults.sharpenAmount" => RawSharpenAmount::NAMES,
         "rawDefaults.demosaic" => RawDemosaic::NAMES,
@@ -163,6 +187,8 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
         "layerMaskOverlay.opacity" => (0.0, 100.0),
         "type.recentFonts" => (0.0, 100.0),
+        "globalLight.angle" => (-180.0, 180.0),
+        "globalLight.altitude" => (0.0, 90.0),
         "integrations.controlPort" => (0.0, 65535.0),
         _ => return None,
     })
@@ -170,7 +196,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
 
 /// Is this preference a `#rrggbb` colour?
 pub fn is_color(path: &str) -> bool {
-    if choices(path).is_some() || path.starts_with("shortcuts.") || path.starts_with("alternateShortcuts.") || path.starts_with("menus.") {
+    if choices(path).is_some() || keyed(path).is_some() || path.starts_with("menus.") {
         return false;
     }
     if path == "layerMaskOverlay.color" {
@@ -186,6 +212,9 @@ pub fn is_color(path: &str) -> bool {
             | "gridColor"
             | "sliceColor"
             | "canvasCustomColor"
+            | "fullScreenWithMenusCanvasCustomColor"
+            | "fullScreenCanvasCustomColor"
+            | "artboardsCanvasCustomColor"
             | "brushPreviewColor"
             | "brushLeashColor"
             | "gamutWarningColor"
@@ -195,8 +224,9 @@ pub fn is_color(path: &str) -> bool {
 }
 
 pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
-    let s = s.trim().trim_start_matches('#');
-    if s.len() != 6 {
+    let s = s.trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
+    if s.len() != 6 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let b = |i: usize| s.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok());
@@ -205,10 +235,9 @@ pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
 
 // ------------------------------------------------------------------ JSON paths
 
-/// Map keys that are command ids (which contain dots): `shortcuts.<id>`,
-/// `alternateShortcuts.<id>`, `menus.colors.<id>`.
+/// Free-form map keys, including command ids and folder names that contain dots.
 pub(super) fn keyed(path: &str) -> Option<(&str, &str)> {
-    for prefix in ["shortcuts.", "alternateShortcuts.", "menus.colors."] {
+    for prefix in ["shortcuts.", "alternateShortcuts.", "menus.colors.", "collapsedActionSets."] {
         if let Some(id) = path.strip_prefix(prefix) {
             return Some((&prefix[..prefix.len() - 1], id));
         }
@@ -324,6 +353,16 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
             }
         }
     }
+    if path == "globalLight" {
+        let obj = v.as_object().ok_or("`globalLight` must be an object")?;
+        for (k, val) in obj {
+            match k.as_str() {
+                "angle" => check_value("globalLight.angle", val)?,
+                "altitude" => check_value("globalLight.altitude", val)?,
+                _ => return Err(format!("unknown preference `globalLight.{k}`")),
+            }
+        }
+    }
     if let Some(sc) = path.strip_prefix("shortcuts.") {
         let s = v.as_str().ok_or_else(|| format!("shortcut for `{sc}` must be a string"))?;
         if !s.is_empty() && normalize_shortcut(s).is_none() {
@@ -331,4 +370,16 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hex;
+
+    #[test]
+    fn plus_sign_is_not_hex() {
+        assert_eq!(parse_hex("#+f+f+f"), None);
+        assert_eq!(parse_hex("##ffffff"), None);
+        assert_eq!(parse_hex("#ffffff"), Some([255, 255, 255]));
+    }
 }

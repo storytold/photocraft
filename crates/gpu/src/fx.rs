@@ -19,7 +19,9 @@
 //!   threads itself;
 //! - each program re-runs only over the damage grown by its own reach, and only for effects
 //!   whose settings changed; an unrelated edit (another layer, an adjustment, the effect's colour
-//!   or opacity) reuses everything.
+//!   or opacity) reuses everything. The exception is a move: when the kept maps move with the
+//!   layer, every program that samples a pattern by document position re-runs over the whole
+//!   region even though its settings are the same.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -342,7 +344,7 @@ pub(crate) fn program_with(e: &Effect, light: &GlobalLight, stroke_shape: Stroke
 // CPU inputs: shape and distance fields
 
 /// Row-major crop of the region-sized `shape` to `r` (inside `region`).
-fn crop(shape: &[f32], region: Rect, r: Rect) -> Vec<f32> {
+pub(crate) fn crop(shape: &[f32], region: Rect, r: Rect) -> Vec<f32> {
     let sw = region.width() as usize;
     let mut out = Vec::with_capacity(r.width() as usize * r.height() as usize);
     for y in r.y0..r.y1 {
@@ -474,6 +476,28 @@ pub(crate) fn paste(shape: &mut [f32], region: Rect, r: Rect, v: &[f32]) {
         let o = (r.y0 - region.y0) as usize * sw + row * sw + (r.x0 - region.x0) as usize;
         shape[o..o + w].copy_from_slice(src);
     }
+}
+
+/// The smallest rectangle inside `r` holding every pixel where `v` (row-major over `r`) differs
+/// from the region-sized `shape`; empty when they are the same. Bits are compared, so a value
+/// that is not a number never passes for unchanged.
+pub(crate) fn changed(shape: &[f32], region: Rect, r: Rect, v: &[f32]) -> Rect {
+    let (sw, w) = (region.width() as usize, r.width() as usize);
+    let mut d = Rect::EMPTY;
+    if w == 0 {
+        return d;
+    }
+    for (row, src) in v.chunks_exact(w).enumerate() {
+        let o = (r.y0 - region.y0) as usize * sw + row * sw + (r.x0 - region.x0) as usize;
+        let Some(old) = shape.get(o..o + w) else { return r };
+        let same = |i: &usize| src[*i].to_bits() == old[*i].to_bits();
+        let Some(first) = (0..w).find(|i| !same(i)) else { continue };
+        let last = (0..w).rev().find(|i| !same(i)).unwrap_or(first);
+        let y = r.y0 + row as i32;
+        let line = Rect::new(r.x0 + first as i32, y, r.x0 + last as i32 + 1, y + 1);
+        d = if d.is_empty() { line } else { d.union(&line) };
+    }
+    d
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -629,6 +653,13 @@ pub(crate) fn group_key(layer: &Layer, light: &GlobalLight, pin: &mut dyn FnMut(
         _ => walk(layer, &mut h, pin),
     }
     h.finish()
+}
+
+/// The tiles [`group_key`] hashes, for a cache entry to reserve their addresses.
+pub(crate) fn group_pins(layer: &Layer, light: &GlobalLight) -> Vec<std::sync::Weak<Tile>> {
+    let mut pin = Vec::new();
+    group_key(layer, light, &mut |t| pin.push(Arc::downgrade(t)));
+    pin
 }
 
 #[cfg(test)]

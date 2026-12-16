@@ -17,11 +17,14 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 
 use crate::brush::{BrushSettings, MaskMode, Pattern, TipShape};
-use crate::dynamics::{DabGenerator, grid_cell};
+use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies, pencil_pressure_minimum};
 use crate::retouch::{Footprint, alpha_index, over_native};
 use crate::rng::hash2;
 use crate::tile::{Mips, PatternImage};
 use crate::{Dab, StrokePoint, TipProfile};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod round_batches;
 
 /// Salt of the 8-bit dither's per-pixel noise.
 const DITHER_SALT: u64 = 0x0000_6469_7468_6572;
@@ -29,11 +32,13 @@ const DITHER_SALT: u64 = 0x0000_6469_7468_6572;
 /// Before a stroke's result is quantised to 8 bits, offset every channel of the pixel by the same
 /// deterministic noise of under half a level, so fractional values round up or down in proportion
 /// (a soft, low-flow stroke's fine gradient survives as grain instead of bands). A value already on
-/// an 8-bit level still rounds back to itself, and because the noise depends only on the pixel's
-/// position, the live preview, the commit and a replay all agree.
+/// an 8-bit level still rounds back to itself. The noise depends on the pixel's position and the
+/// stroke's `seed`, so the live preview, the commit and a replay all agree, while each stroke
+/// rounds differently: with one pattern for every stroke, overlapping soft strokes rounded the
+/// same pixels up every time and built up a fixed grain (#9156).
 #[inline]
-fn dither8(px: &mut [f32], x: i32, y: i32) {
-    let d = (hash2(x, y, DITHER_SALT) - 0.5) / 255.0;
+fn dither8(px: &mut [f32], x: i32, y: i32, seed: u64) {
+    let d = (hash2(x, y, DITHER_SALT ^ seed) - 0.5) / 255.0;
     for v in px.iter_mut() {
         *v += d;
     }
@@ -71,6 +76,17 @@ fn parallel(pixels: usize) -> bool {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn set_parallel_min_pixels(n: usize) {
     PARALLEL_MIN_PIXELS.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether writing `pixels` back to a surface is worth the thread pool (never on the web).
+fn parallel_write(pixels: usize) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return parallel(pixels);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = pixels;
+        false
+    }
 }
 
 /// `f` over `items`, in parallel when `pixels` are worth it.
@@ -119,6 +135,28 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
     let n = if diameter.is_finite() { diameter.round().max(1.0) as i64 } else { 1 };
     let snap = |v: f64| if n % 2 == 1 { grid_cell(v, 0.5) } else { v.round() };
     (snap(x) as f32, snap(y) as f32)
+}
+
+/// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
+/// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
+/// Brush Projection retains its existing center: these extents do not include its compression.
+fn aliased_dab_center(d: &Dab, enlarged: bool) -> (f32, f32) {
+    if !enlarged || d.roundness >= 1.0 || d.radius <= 0.0 || d.proj_scale < 0.999 {
+        return grid_center(d.center.x, d.center.y, 2.0 * d.radius);
+    }
+    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
+    let (sn, cs) = d.angle.sin_cos();
+    let width = 2.0 * d.radius * cs.hypot(ro * sn);
+    let height = 2.0 * d.radius * sn.hypot(ro * cs);
+    (grid_center(d.center.x, d.center.y, width).0, grid_center(d.center.x, d.center.y, height).1)
+}
+
+/// The measured F32 shrink must not remove a qualifying low-pressure minimum at or just
+/// above the floor. Half/full pressure retains the existing measured float-tip behavior.
+fn float_radius_with_pencil_minimum(b: &BrushSettings, d: &Dab) -> Option<f32> {
+    let adjusted = float_aliased_radius(d.radius)?;
+    let loses_minimum = d.pressure < 0.5 && pencil_pressure_minimum(b).is_some_and(|minimum| d.radius >= minimum * 0.5 && adjusted < minimum * 0.5);
+    (!loses_minimum).then_some(adjusted)
 }
 
 /// The whole-pixel square `[x0, y0, x1, y1]` an aliased dab of `diameter` pixels at (`x`, `y`)
@@ -338,6 +376,38 @@ pub(crate) fn rect_around(d: &Dab, reach: f32) -> Rect {
     Rect::new(cx.saturating_sub(rr), cy.saturating_sub(rr), cx.saturating_add(rr).saturating_add(1), cy.saturating_add(rr).saturating_add(1))
 }
 
+/// Shared renderer eligibility; cursor metadata must not guess a different painted path.
+pub(crate) fn sampled_pixel_hotspot_applies(
+    b: &BrushSettings,
+    binary: bool,
+    dimensions: Option<(usize, usize)>,
+    d: &Dab,
+    dual: bool,
+    pixel_hotspot: bool,
+) -> bool {
+    // Only binary, static native/enlarged primary tips were measured. Pressure and effectful
+    // Shape Dynamics keep the legacy mapping as size or pose changes; an enabled but inert
+    // section remains static. The cursor shares this eligibility.
+    pixel_hotspot
+        && binary
+        && !dual
+        && !b.dual_brush.enabled
+        && !b.aliased
+        && d.angle == 0.0
+        && d.roundness == 1.0
+        && !d.flip_x
+        && !d.flip_y
+        && d.proj_scale >= 0.999
+        && !b.pressure_size
+        && !b.shape_dynamics.is_active()
+        && dimensions.is_some_and(|(w, h)| 2.0 * d.radius >= w.max(h) as f32)
+}
+
+/// Source edge-space coordinates of the centre texel, independently on each axis.
+pub(crate) fn sampled_pixel_hotspot(width: f32, height: f32) -> (f32, f32) {
+    ((width * 0.5).floor() + 0.5, (height * 0.5).floor() + 0.5)
+}
+
 impl BrushContext {
     /// This context for a target of `fmt`: a 32-bit RGB or Grayscale target gets the smaller
     /// aliased round tip the reference paints there (#17560). Only measured 8/16-bit painting
@@ -367,40 +437,13 @@ impl BrushContext {
     }
 
     fn uses_pixel_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> bool {
-        // Only binary, untransformed native/enlarged primary tips were measured. Keep grey,
-        // transformed, jittered, dual and reduced-size mip sampling on their existing mapping.
-        let b = &self.brush;
-        let sd = &b.shape_dynamics;
-        self.pixel_hotspot
-            && m.binary
-            && !dual
-            && !b.dual_brush.enabled
-            && !b.aliased
-            && !b.pressure_size
-            && d.angle == 0.0
-            && d.roundness == 1.0
-            && !d.flip_x
-            && !d.flip_y
-            && d.proj_scale >= 0.999
-            // Eligibility belongs to the stroke, not an accidentally axis-aligned dab. Otherwise
-            // Direction or flip jitter switches between anchors by half a scaled source pixel.
-            && (!sd.enabled
-                || (sd.size.control == crate::Control::Off
-                    && sd.size.jitter == 0.0
-                    && sd.angle.control == crate::Control::Off
-                    && sd.angle.jitter == 0.0
-                    && sd.roundness.control == crate::Control::Off
-                    && sd.roundness.jitter == 0.0
-                    && !sd.flip_x_jitter
-                    && !sd.flip_y_jitter
-                    && !sd.brush_projection))
-            && m.levels.first().is_some_and(|(w, h, _)| 2.0 * d.radius >= *w.max(h) as f32)
+        sampled_pixel_hotspot_applies(&self.brush, m.binary, m.levels.first().map(|(w, h, _)| (*w, *h)), d, dual, self.pixel_hotspot)
     }
 
     fn sampled_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> (f32, f32) {
         let (w, h, _) = &m.levels[0];
         let (x, y) = (*w as f32 * 0.5, *h as f32 * 0.5);
-        if self.uses_pixel_hotspot(m, d, dual) { (x.floor() + 0.5, y.floor() + 0.5) } else { (x, y) }
+        if self.uses_pixel_hotspot(m, d, dual) { sampled_pixel_hotspot(*w as f32, *h as f32) } else { (x, y) }
     }
 
     /// The hardness the Wet Edges profile follows: #17316 measured a plain round brush at full flow and opacity,
@@ -543,7 +586,7 @@ impl BrushContext {
         let wet = b.wet_edges && !dual && depth.is_none();
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
-        let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
+        let (cx, cy) = if aliased { aliased_dab_center(d, pencil_pressure_floor_applies(b, d.pressure)) } else { (d.center.x as f32, d.center.y as f32) };
         // The Block's square is anchored on the pointer, not centred on the grid (#17667).
         let block = if aliased && b.square { block_square(d.center.x, d.center.y, 2.0 * d.radius).map(|v| v as i32) } else { [0; 4] };
         let (sn, cs) = d.angle.sin_cos();
@@ -556,8 +599,14 @@ impl BrushContext {
         });
         let r = d.radius;
         let (ro, axis_rm) = dab_axes(d, aliased, mips.is_some());
-        let float_round = aliased && self.float_target && mips.is_none() && !b.square && d.roundness.max(0.5 / r).min(1.0) >= 1.0 && d.angle == 0.0;
-        let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or(axis_rm);
+        let float_round = aliased
+            && self.float_target
+            && mips.is_none()
+            && !b.square
+            && d.roundness.max(0.5 / r).min(1.0) >= 1.0
+            && d.angle == 0.0
+            && !pencil_pressure_floor_applies(b, d.pressure);
+        let rm = float_round.then(|| float_radius_with_pencil_minimum(b, d)).flatten().unwrap_or(axis_rm);
         let profile = if b.erase && b.build_up && !dual && self.u8_target {
             TipProfile::eraser_build_up(rm.max(0.5), hardness)
         } else {
@@ -597,7 +646,7 @@ impl BrushContext {
             && d.alpha.is_finite()
             && w > 0
         {
-            rasterize_round(d, rect, out, profile, aliased, rm);
+            rasterize_round(d, rect, out, profile, aliased, rm, (cx, cy));
             return;
         }
         if w == 0 {
@@ -986,6 +1035,25 @@ impl DabValues<'_> {
     #[inline(always)]
     fn tile(self, tr: Rect, (tx, ty): (i32, i32), tile: &mut CovTile) {
         let DabValues { vals, rect, w, ceil, color, depth, nc } = self;
+        if color.is_none() && depth.is_none() {
+            // A plain dab can update contiguous coverage spans without per-pixel channel checks.
+            let width = tr.width() as usize;
+            let x = (tr.x0 - rect.x0) as usize;
+            let tile_x = (tr.x0 - tx * COV_TILE) as usize;
+            for y in tr.y0..tr.y1 {
+                let start = (y - rect.y0) as usize * w + x;
+                let tile_start = (y - ty * COV_TILE) as usize * COV_TILE as usize + tile_x;
+                let row = &vals[start..start + width];
+                let coverage = &mut tile.cov[tile_start..tile_start + width];
+                for (&value, dst) in row.iter().zip(coverage) {
+                    let old = *dst;
+                    let next = old + value * (ceil - old);
+                    let unchanged = (value <= 0.0) | (next <= old);
+                    *dst = if (ceil > old) & !unchanged { next } else { old };
+                }
+            }
+            return;
+        }
         for y in tr.y0..tr.y1 {
             let row = (y - rect.y0) as usize * w;
             let trow = ((y - ty * COV_TILE) * COV_TILE) as usize;
@@ -1048,6 +1116,9 @@ pub struct StrokeRenderer {
     dual_area_left: u64,
     /// A dab was left out for want of budget.
     refused: bool,
+    /// Bitmap-mode 50 % `opacity × selection` switch: every pixel covered by the stroke turns
+    /// fully painted when `opacity × selection >= 0.5` and stays untouched otherwise (#17703).
+    bitmap_threshold: bool,
 }
 
 /// Most dab-rectangle pixels one stroke rasterizes: past it the stroke stops painting, so a very
@@ -1087,6 +1158,13 @@ impl Clone for RegionPool {
 }
 
 impl StrokeRenderer {
+    /// Brush/Pencil Clear uses erasing compositing with the ordinary tool response,
+    /// without the Eraser-specific light-pressure accumulation ceiling.
+    pub fn with_brush_clear(mut self, clear: bool) -> Self {
+        self.generator = self.generator.with_brush_clear(clear);
+        self
+    }
+
     /// History Brush coverage, including its measured very-light hard pressure-size drop-off.
     /// Keep this opt-in separate from Brush, Eraser, and other retouching tools.
     pub fn for_history_brush(brush: &BrushSettings) -> Self {
@@ -1189,6 +1267,7 @@ impl StrokeRenderer {
                         area_left: p.area_left,
                         dual_area_left: p.dual_area_left,
                         refused: p.refused,
+                        bitmap_threshold: p.bitmap_threshold,
                     })
                 }
                 Some(m) => {
@@ -1223,9 +1302,18 @@ impl StrokeRenderer {
         live.bounds = after;
         dmg
     }
-    /// `fmt` = target pixel format (needed for per-dab colour); `zoom` for smoothing.
+    /// `fmt` supplies the target's tip geometry and colour format. `zoom` is used for smoothing.
     pub fn new(brush: &BrushSettings, fmt: Option<PixelFormat>, zoom: f32) -> Self {
         let per_dab_color = brush.color_dynamics.enabled && !brush.erase && fmt.is_some();
+        Self::new_with_dab_color(brush, fmt, zoom, per_dab_color)
+    }
+
+    /// Build a coverage-only renderer with the target's tip geometry.
+    pub fn for_coverage(brush: &BrushSettings, fmt: Option<PixelFormat>, zoom: f32) -> Self {
+        Self::new_with_dab_color(brush, fmt, zoom, false)
+    }
+
+    fn new_with_dab_color(brush: &BrushSettings, fmt: Option<PixelFormat>, zoom: f32, per_dab_color: bool) -> Self {
         let nc = if per_dab_color { fmt.map_or(0, |f| f.mode.color_channels()) } else { 0 };
         Self {
             ctx: BrushContext::new(brush).for_format(fmt),
@@ -1245,6 +1333,7 @@ impl StrokeRenderer {
             area_left: MAX_STROKE_DAB_AREA,
             dual_area_left: MAX_STROKE_DAB_AREA,
             refused: false,
+            bitmap_threshold: false,
         }
     }
 
@@ -1262,6 +1351,13 @@ impl StrokeRenderer {
     /// inside `clip` come out exactly as without it.
     pub fn with_clip(mut self, clip: Rect) -> Self {
         self.clip = Some(clip);
+        self
+    }
+
+    /// Enable the Bitmap 50 % `opacity × selection` switch for this stroke: every covered pixel
+    /// is painted in full when `opacity × selection >= 0.5`, otherwise left unchanged (#17703).
+    pub fn with_bitmap_threshold(mut self, enabled: bool) -> Self {
+        self.bitmap_threshold = enabled;
         self
     }
 
@@ -1295,28 +1391,16 @@ impl StrokeRenderer {
     }
 
     fn raster_pending(&mut self) {
-        let mut dabs = std::mem::take(&mut self.dab_buf);
-        let mut duals = std::mem::take(&mut self.dual_buf);
-        let wet = self.ctx.brush.wet_edges;
-        let mut native = [0.0f32; 8];
-        for d in &dabs {
-            let rect = self.ctx.dab_rect(d, false);
-            if !admit(self.clip, &mut self.area_left, &mut self.refused, rect) {
-                continue;
+        let dabs = std::mem::take(&mut self.dab_buf);
+        let duals = std::mem::take(&mut self.dual_buf);
+        #[cfg(not(target_arch = "wasm32"))]
+        let batched = self.raster_round_batches(&dabs);
+        #[cfg(target_arch = "wasm32")]
+        let batched = false;
+        if !batched {
+            for d in &dabs {
+                self.raster_primary_dab(d, self.ctx.dab_rect(d, false));
             }
-            // Wet Edges acts on the whole stroke (#2088): the dab records how deep it reaches each
-            // pixel and the stroke darkens its own rim when composited, not every dab's.
-            self.ctx.rasterize_into(d, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
-            let col = match (self.per_dab_color, self.fmt) {
-                (true, Some(f)) => {
-                    from_rgba_into(&f, d.color, &mut native);
-                    Some(&native[..f.mode.color_channels()])
-                }
-                _ => None,
-            };
-            self.cov.accumulate(rect, &self.scratch, d.opacity, col, wet.then_some(&self.depth_scratch[..]));
-            // Bounds track the full dab rectangle (even fully transparent parts), like the damage.
-            self.cov.bounds = self.cov.bounds.union(&rect);
         }
         if let Some(dm) = self.dual.as_mut() {
             for d in &duals {
@@ -1332,10 +1416,29 @@ impl StrokeRenderer {
         if let Some(all) = self.all_dabs.as_mut() {
             all.extend_from_slice(&dabs);
         }
-        dabs.clear();
-        duals.clear();
         self.dab_buf = dabs;
         self.dual_buf = duals;
+        self.dab_buf.clear();
+        self.dual_buf.clear();
+    }
+
+    fn raster_primary_dab(&mut self, dab: &Dab, rect: Rect) {
+        if !admit(self.clip, &mut self.area_left, &mut self.refused, rect) {
+            return;
+        }
+        // Wet Edges acts on the whole stroke (#2088): the dab records how deep it reaches each
+        // pixel and the stroke darkens its own rim when composited, not every dab's.
+        let wet = self.ctx.brush.wet_edges;
+        self.ctx.rasterize_into(dab, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
+        let mut native = [0.0f32; 8];
+        let col = match (self.per_dab_color, self.fmt) {
+            (true, Some(fmt)) => {
+                from_rgba_into(&fmt, dab.color, &mut native);
+                Some(&native[..fmt.mode.color_channels()])
+            }
+            _ => None,
+        };
+        self.cov.accumulate(rect, &self.scratch, dab.opacity, col, wet.then_some(&self.depth_scratch[..]));
     }
 
     /// See [`DabGenerator::wants_time`].
@@ -1343,10 +1446,29 @@ impl StrokeRenderer {
         self.generator.wants_time()
     }
 
+    /// See [`DabGenerator::build_up_wants_time`].
+    pub fn build_up_wants_time(&self) -> bool {
+        self.generator.build_up_wants_time()
+    }
+
+    /// Use the airbrush clock only while the pointer rests. Moving samples retain the untimed
+    /// smoothing and distance spacing of an Erase to History drag.
+    #[must_use]
+    pub fn with_stationary_airbrush(mut self) -> Self {
+        self.generator.use_stationary_airbrush();
+        self
+    }
+
     /// The string between the brush and the pointer while smoothing lags (see
     /// [`Smoother::string`](crate::dynamics::Smoother::string)).
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
         self.generator.smoothing_string()
+    }
+
+    /// Finish with a primary dab at the endpoint if distance spacing stopped short.
+    pub fn with_endpoint_dab(mut self) -> Self {
+        self.generator = self.generator.with_endpoint_dab();
+        self
     }
 
     /// Pulled String Mode's brush end and string length (see
@@ -1422,6 +1544,7 @@ impl StrokeRenderer {
             area_left: self.area_left,
             dual_area_left: self.dual_area_left,
             refused: self.refused,
+            bitmap_threshold: self.bitmap_threshold,
         };
         t.raster_pending();
         // Tiles whose coverage the tail doesn't change still composite the same: redraw them all.
@@ -1636,8 +1759,23 @@ impl StrokeRenderer {
                         let m = self.ctx.stroke_mask_wet(c, tile.depth.get(ti).copied(), dual.map(|t| t.map_or(0.0, |t| t.cov[ti])), x, y);
                         let s = sel.as_ref().map_or(1.0, |(sc, v)| v[i * sc]);
                         let mut k = (m * opacity * s).min(1.0);
+                        if self.bitmap_threshold {
+                            if m <= 0.0 || opacity * s < 0.5 {
+                                continue;
+                            }
+                            k = 1.0;
+                        }
                         if k <= 0.0 {
                             continue;
+                        }
+                        if b.threshold_opacity {
+                            // A 50 % switch (#17557) on the dab and its opacity: all or nothing,
+                            // never a blend. The selection's coverage still scales the result as
+                            // at 100 %, so a feathered edge paints the same at 50 % as at 100 %.
+                            if m * opacity < 0.5 {
+                                continue;
+                            }
+                            k = s.min(1.0);
                         }
                         if b.mode == BlendMode::Dissolve {
                             k = if hash2(x, y, b.seed) < k { 1.0 } else { 0.0 };
@@ -1651,7 +1789,7 @@ impl StrokeRenderer {
                                 px[a] *= 1.0 - k;
                             }
                             if dither {
-                                dither8(px, x, y);
+                                dither8(px, x, y, b.seed);
                             }
                             continue;
                         }
@@ -1693,7 +1831,7 @@ impl StrokeRenderer {
                             px.copy_from_slice(&enc[..n]);
                         }
                         if dither {
-                            dither8(px, x, y);
+                            dither8(px, x, y, b.seed);
                         }
                     }
                 }
@@ -1702,13 +1840,21 @@ impl StrokeRenderer {
             for_each_item(&mut items, batch.len() * (COV_TILE * COV_TILE) as usize, |item| {
                 photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || composite_tile(item))
             });
-            for (_, tr, region) in items {
-                if !tr.is_empty() {
-                    target.write_region(tr, &region);
-                    dmg = dmg.union(&tr);
+            // The tiles' rectangles are disjoint, so their writes go to the target in parallel
+            // too: one thread converting a big dab's pixels back took as long as compositing
+            // them on all cores (#2619).
+            let written: Vec<(Rect, &[f32])> = items.iter().filter(|(_, tr, _)| !tr.is_empty()).map(|(_, tr, region)| (*tr, &region[..])).collect();
+            let written_pixels = written.iter().map(|(tr, _)| tr.width() as usize * tr.height() as usize).sum();
+            if parallel_write(written_pixels) {
+                target.write_regions_par(&written);
+            } else {
+                for (tr, region) in &written {
+                    target.write_region(*tr, region);
                 }
-                pool.push(region);
             }
+            dmg = written.iter().fold(dmg, |d, (tr, _)| d.union(tr));
+            drop(written);
+            pool.extend(items.into_iter().map(|(_, _, region)| region));
         }
         self.regions.0 = pool;
         if all { bounds } else { dmg }
@@ -1740,8 +1886,39 @@ pub fn render_stroke_clipped(
     if points.is_empty() {
         return Rect::EMPTY;
     }
+    let renderer = StrokeRenderer::new(brush, Some(target.format()), zoom);
+    render_with_renderer(target, renderer, points, selection, lock_transparency, clip)
+}
+
+/// [`render_stroke_clipped`] for Brush/Pencil Clear mode rather than the Eraser.
+pub fn render_brush_clear_stroke_clipped(
+    target: &mut Surface,
+    brush: &BrushSettings,
+    points: &[StrokePoint],
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    zoom: f32,
+    clip: Option<Rect>,
+) -> Rect {
+    if points.is_empty() {
+        return Rect::EMPTY;
+    }
+    let renderer = StrokeRenderer::new(brush, Some(target.format()), zoom).with_brush_clear(true);
+    render_with_renderer(target, renderer, points, selection, lock_transparency, clip)
+}
+
+fn render_with_renderer(
+    target: &mut Surface,
+    mut r: StrokeRenderer,
+    points: &[StrokePoint],
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    clip: Option<Rect>,
+) -> Rect {
+    if points.is_empty() {
+        return Rect::EMPTY;
+    }
     let pre = target.clone();
-    let mut r = StrokeRenderer::new(brush, Some(target.format()), zoom);
     if let Some(c) = clip {
         r = r.with_clip(c);
     }
@@ -1761,15 +1938,12 @@ fn dab_axes(d: &Dab, aliased: bool, sampled: bool) -> (f32, f32) {
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
-fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32) {
-    let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
-    let (ro, _) = dab_axes(d, aliased, false);
+fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32, center: (f32, f32)) {
     let w = rect.width() as usize;
     if w == 0 {
         return;
     }
-    let reach = if aliased { rm } else { profile.reach().max(rm) };
-    let tip = RoundTip { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha: d.alpha, aliased, x0: rect.x0, y0: rect.y0 };
+    let tip = RoundTip::new(d, rect, profile, aliased, rm, center);
     // Rows are independent: a large tip's rows run in parallel, to the same values. The serial
     // path stays a plain loop over an inlined row: the same code as before the threads (a closure
     // passed to a helper cost a small tip half its rasterization time).
@@ -1800,6 +1974,13 @@ struct RoundTip {
 }
 
 impl RoundTip {
+    fn new(d: &Dab, rect: Rect, profile: TipProfile, aliased: bool, rm: f32, center: (f32, f32)) -> Self {
+        let (cx, cy) = center;
+        let (ro, _) = dab_axes(d, aliased, false);
+        let reach = if aliased { rm } else { profile.reach().max(rm) };
+        Self { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha: d.alpha, aliased, x0: rect.x0, y0: rect.y0 }
+    }
+
     /// Row `yy` of the tip's rectangle into `row`.
     #[inline(always)]
     fn row(self, yy: usize, row: &mut [f32]) {
@@ -1819,6 +2000,17 @@ impl RoundTip {
             }
         }
     }
+}
+
+/// The six Pencil tips measured in the reference for #17759: (size, angle in degrees, roundness) =
+/// 4, 5, 6, 7 and 9 px at 30° / 25 %, and 5 px at 45° / 50 %. Other thin rotated tips were not
+/// measured and keep the plain ellipse test.
+fn measured_thin_tip(r: f32, ro: f32, angle: f32) -> bool {
+    const SIZES_30_25: [f32; 5] = [4.0, 5.0, 6.0, 7.0, 9.0];
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let size = r * 2.0;
+    let deg = angle.to_degrees();
+    (near(deg, 30.0) && near(ro, 0.25) && SIZES_30_25.iter().any(|&n| near(size, n))) || (near(deg, 45.0) && near(ro, 0.5) && near(size, 5.0))
 }
 
 /// The general rasterizer's per-dab state, one row at a time (see [`BrushContext::rasterize_into`]).
@@ -1986,6 +2178,19 @@ impl GeneralTip<'_> {
                         }
                     }
                     (sum / (SUBPIXEL.len() * SUBPIXEL.len()) as f32, d2.sqrt() / rm)
+                }
+                // The reference's Pencil keeps a squashed tip at least 3 px across its short axis
+                // (the long axis stays the tip's size), so a thin rotated tip isn't a broken line
+                // (#17759). Only the six tips measured there take this; every other tip (sizes 2
+                // and 3, tips already 3 px across, angle 0, and unmeasured thin tips) keeps the
+                // test below. The tip is picked by its own roundness: `ro` is raised to 0.5 / radius,
+                // which turns a 10 % tip of size 4 into 25 %.
+                None if aliased && ro < 1.0 && d.angle != 0.0 && d.radius > 1.5 && d.radius * ro < 1.5 && measured_thin_tip(d.radius, d.roundness, d.angle) => {
+                    let e2 = (u / d.radius).powi(2) + (v / 1.5).powi(2);
+                    if e2.is_nan() || e2 > 1.0 {
+                        continue;
+                    }
+                    (1.0, e2.sqrt())
                 }
                 None => {
                     let d2 = (u * ro).powi(2) + v * v;
