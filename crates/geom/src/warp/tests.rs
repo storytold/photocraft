@@ -210,6 +210,45 @@ fn unapply_takes_a_warped_point_back_to_where_it_came_from() {
     }
 }
 
+/// The same with vertical distortion, where a root search that clamps loses the point.
+#[test]
+fn unapply_inverts_warps_with_distortion() {
+    for style in WarpStyle::PRESETS {
+        for (bend, vd) in [(-50.0, -60.0), (30.0, -60.0), (100.0, -60.0), (100.0, 0.0), (30.0, 0.0)] {
+            let Some(w) = StyleWarp::new(style, bend, 0.0, vd, false, B) else { continue };
+            for i in 0..=8 {
+                for j in 0..=4 {
+                    let p = (B[0] + (B[2] - B[0]) * f64::from(i) / 8.0, B[1] + (B[3] - B[1]) * f64::from(j) / 4.0);
+                    let drawn = w.apply(p.0, p.1);
+                    let back = w.unapply(drawn.0, drawn.1);
+                    let again = w.apply(back.0, back.1);
+                    let off = (again.0 - drawn.0).hypot(again.1 - drawn.1);
+                    assert!(off < 0.05, "{style:?} {bend} {vd}: {p:?} drawn at {drawn:?} is {off} off after unapply");
+                }
+            }
+        }
+    }
+}
+
+/// A point off the warped box maps to a point of the box no farther than any other the warp draws.
+#[test]
+fn unapply_finds_the_nearest_point_off_the_box() {
+    let w = StyleWarp::new(WarpStyle::Flag, 50.0, 0.0, 0.0, false, B).unwrap();
+    for p in [(170.0, -20.0), (-30.0, 90.0), (60.0, -40.0), (60.0, 120.0), (140.0, 45.0)] {
+        let back = w.unapply(p.0, p.1);
+        let got = w.apply(back.0, back.1);
+        let dist = |q: (f64, f64)| (q.0 - p.0).hypot(q.1 - p.1);
+        let mut brute = f64::MAX;
+        for i in 0..=100 {
+            for j in 0..=100 {
+                let q = w.apply(B[0] + (B[2] - B[0]) * f64::from(i) / 100.0, B[1] + (B[3] - B[1]) * f64::from(j) / 100.0);
+                brute = brute.min(dist(q));
+            }
+        }
+        assert!(dist(got) < brute + 0.5, "{p:?}: unapply reaches {} away, the nearest point of the surface is {brute}", dist(got));
+    }
+}
+
 #[test]
 fn styles_parse_and_round_trip_names() {
     for s in WarpStyle::all() {

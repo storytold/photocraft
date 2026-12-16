@@ -217,9 +217,12 @@ impl TextEditorHost for LayerHost<'_> {
                 g.l.clusters.iter().filter(|c| c.line == li && c.range.start >= a && c.range.end <= b).map(|c| (c.x, c.x + c.advance)).collect();
             let (mut x0, mut x1) = xs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), (p, q)| (lo.min(*p), hi.max(*q)));
             // A selected line break shows as a small sliver past the line end.
+            let mut sliver = None;
             if b > ln.range.end && a <= ln.range.end {
-                x1 = x1.max(ln.x1 + (ln.ascent + ln.descent) * 0.25);
+                let end = ln.x1 + (ln.ascent + ln.descent) * 0.25;
+                x1 = x1.max(end);
                 x0 = x0.min(ln.x1);
+                sliver = Some((ln.x1, end));
             }
             let baseline = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end));
             let (top, bot) = (baseline - ln.ascent, baseline + ln.descent);
@@ -227,6 +230,10 @@ impl TextEditorHost for LayerHost<'_> {
             if let Some(w) = &g.warp {
                 // On a path or warped each glyph bends on its own; glyphs past the path's end are not drawn, so neither is their highlight.
                 for (p, q) in xs.into_iter().filter(|&(p, q)| w.place_glyph(f64::from(p + q) / 2.0) != Placement::Hidden) {
+                    out.push(quad(p, q));
+                }
+                // The break has no glyph of its own: its sliver bends with the line, so a selected break or empty line shows.
+                if let Some((p, q)) = sliver.filter(|&(p, q)| w.place_glyph(f64::from(p + q) / 2.0) != Placement::Hidden) {
                     out.push(quad(p, q));
                 }
             } else if x0 < x1 {

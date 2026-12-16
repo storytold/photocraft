@@ -147,7 +147,7 @@ fn doc_pt(p: photocraft_geom::Point) -> kurbo::Point {
 }
 
 /// The outline of what a text edit is laid out in, when it has no frame box: the shape an area wraps inside, or a
-/// line under each line of point or path text (the line bends with the path).
+/// line under each line of point or path text (the line bends with the path or the Warp Text style).
 fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
     let Some(shape) = app.session.active().and_then(|st| text_layer(&st.doc, id).map(|t| t.shape.clone())) else { return };
     let Some((l, aff, _)) = layout(app, id) else { return };

@@ -306,7 +306,7 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
         if edited_at.is_some() { (hit_quads(app, id, 0.0), hit_quads(app, id, slop), line_quads(app, id)) } else { Default::default() };
     let edited_deformed = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(photocraft_text::warp::deforms);
     // What `hit_layer` finds the edited text on: its lines, or for deformed text the pixels its glyphs cover (kept to the
-    // frame's reach, which is all the areas are kept to). Only a layer above it is cut by them.
+    // edit area, the drawn frame, which is all the areas are kept to). Only a layer above it is cut by them.
     let mut edited_cover = edited_lines.clone();
     if edited_deformed && edited_at.is_some_and(|at| at > 0) {
         let xs = edit_area.map(|p| p.x);
@@ -548,7 +548,7 @@ pub(super) fn hit_at(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64) -> (u
         Some(warp) => match warp.unapply(f64::from(tx), f64::from(ty)) {
             // Warped type: the glyph drawn at the point is the one whose unbent place the warp takes there (#9701).
             Some((ux, uy)) => (ux as f32, uy as f32),
-            // Type on a path: the point's place along the path is the position in the (single) line.
+            // Type on a path (or a point that is not finite): the point's place along the path is the position in the (single) line.
             None => warp.path_text_x_near_text(f64::from(tx), f64::from(ty), text_end).map_or((tx, ty), |offset| l.to_text(offset as f32, -1.0)),
         },
         None => (tx, ty),
