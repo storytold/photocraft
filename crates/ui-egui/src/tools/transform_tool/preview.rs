@@ -1138,8 +1138,8 @@ pub(super) fn detach_unkept_clips(layers: &mut [photocraft_doc::Layer], keep: &[
     let mut i = 0;
     while let Some(base) = layers.get(i) {
         let base_clipped = base.clipped;
-        let mut base_kept = keep.iter().any(|k| contains(base, *k));
-        let base_lifted = lifted.contains(&base.id);
+        let mut base_kept = keep.contains(&base.id) || group_moves_whole(base, keep);
+        let base_lifted = lifted.iter().any(|k| contains(base, *k));
         let mut j = i + 1;
         while !base_clipped && layers.get(j).is_some_and(|l| l.clipped) {
             j += 1;
@@ -1167,6 +1167,14 @@ pub(super) fn detach_unkept_clips(layers: &mut [photocraft_doc::Layer], keep: &[
         }
         i = j;
     }
+}
+
+/// Whether `l` is a group that moves in full without being in `keep` itself: every visible child
+/// moves. A group that moves only some of its children shows only those in the moving image, so
+/// layers clipped to it would vanish over the children left on the canvas.
+fn group_moves_whole(l: &photocraft_doc::Layer, keep: &[LayerId]) -> bool {
+    let LayerContent::Group(g) = &l.content else { return false };
+    g.children.iter().any(|c| c.visible) && g.children.iter().all(|c| !c.visible || keep.contains(&c.id) || group_moves_whole(c, keep))
 }
 
 /// Leave only `id`, its descendants and the groups holding it visible. Every layer on that path

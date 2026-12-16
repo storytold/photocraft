@@ -1930,6 +1930,59 @@ fn several_preview_keeps_nested_whole_layers_over_the_unselected_part_of_a_lifte
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the nested group shows over the unselected part of the base");
 }
 
+/// A group base that moves only some of its children shows only those in the moving image, so a
+/// layer clipped to it must not be clipped to that part: it would vanish over the children left behind.
+#[test]
+fn several_preview_detaches_layers_clipped_to_a_partly_moving_group_base() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(4, 4, 28, 60));
+    let st = app.session.active_mut().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let moving = doc.layers.pop().unwrap();
+    let moving_id = moving.id;
+    let mut staying = Layer::raster("staying", PixelFormat::RGBA8);
+    staying.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(36, 4, 60, 60), &[0.0, 0.0, 1.0, 1.0]);
+    doc.layers.push(Layer::group("base group", vec![moving, staying]));
+    let mut clip = Layer::raster("clip", PixelFormat::RGBA8);
+    clip.clipped = true;
+    clip.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 64, 64), &[0.0, 1.0, 0.0, 1.0]);
+    let clip_id = clip.id;
+    doc.layers.push(clip);
+
+    let shown = Several::shown(doc, &[moving_id, clip_id], &[]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[32 * image.size[0] + 48], Color32::GREEN, "the clipped layer shows over the group child left on the canvas");
+}
+
+/// A group base whose child lifts only its selected pixels leaves the rest of that child on the
+/// canvas, so a layer clipped to the group that moves whole must not be clipped to the lifted part.
+#[test]
+fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lifted_group_child() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 64})).unwrap();
+    let st = app.session.active_mut().unwrap();
+    let sel = st.doc.selection.clone().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let child = doc.layers.pop().unwrap();
+    let child_id = child.id;
+    let (part, _) = photocraft_engine::transform_cmds::split_selected(child.surface().unwrap(), &sel).unwrap();
+    doc.layers.push(Layer::group("base group", vec![child]));
+    let mut clip = Layer::raster("clip", PixelFormat::RGBA8);
+    clip.clipped = true;
+    clip.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 60, 60), &[0.0, 1.0, 0.0, 1.0]);
+    let clip_id = clip.id;
+    doc.layers.push(clip);
+
+    let shown = Several::shown(doc, &[child_id, clip_id], &[(child_id, part)]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the clipped layer shows over the unselected part of the group child");
+}
+
 #[test]
 fn unknown_preview_target_keeps_the_previous_document_fallback() {
     let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
