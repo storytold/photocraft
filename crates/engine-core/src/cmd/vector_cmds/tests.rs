@@ -1624,8 +1624,8 @@ fn arrowhead_dimensions_reject_invalid_values_without_mutation() {
     let original_history = s.active().unwrap().history.past_len();
 
     for (key, invalids) in [
-        ("arrowWidth", [json!("52"), json!(null), json!([]), json!(0), json!(4097)]),
-        ("arrowLength", [json!("50"), json!(null), json!([]), json!(0), json!(4097)]),
+        ("arrowWidth", [json!("52"), json!(null), json!([]), json!(0), json!(10_001)]),
+        ("arrowLength", [json!("50"), json!(null), json!([]), json!(0), json!(50_001)]),
         ("arrowConcavity", [json!("0"), json!(null), json!([]), json!(-51), json!(51)]),
     ] {
         for invalid in invalids {
@@ -1646,6 +1646,30 @@ fn arrowhead_dimensions_reject_invalid_values_without_mutation() {
             assert_eq!(s.active().unwrap().history.past_len(), original_history, "{key} edit changed history");
         }
     }
+}
+
+/// The engine takes every size the arrowhead fields take, and a head under 1 px stays live when scaled.
+#[test]
+fn arrowhead_dimensions_take_the_field_ranges() {
+    let mut s = session(160, 120, 8);
+    for (width, length) in [(0.1, 0.1), (0.5, 20_000.0), (5_000.0, 10.0), (10_000.0, 50_000.0)] {
+        let created = s
+            .execute("shape.create", json!({"kind": "line", "from": [10, 20], "to": [120, 20], "arrowEnd": true, "arrowWidth": width, "arrowLength": length}))
+            .unwrap();
+        let id = created["layer"].as_u64().unwrap();
+        s.execute("shape.edit", json!({"layer": id, "arrowWidth": width, "arrowLength": length})).unwrap();
+    }
+    let created = s
+        .execute(
+            "shape.create",
+            json!({"kind": "line", "from": [10, 20], "to": [120, 20], "weight": 2, "arrowEnd": true, "arrowWidth": 0.5, "arrowLength": 0.5}),
+        )
+        .unwrap();
+    let id = created["layer"].as_u64().unwrap();
+    s.execute("shape.edit", json!({"layer": id, "transform": [1, 0, 0, 1, 5, 5]})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let Some(LayerContent::Shape(sh)) = doc.layer(LayerId(id)).map(|l| &l.content) else { panic!("expected a shape layer") };
+    assert!(matches!(sh.live, Some(LiveShape::ArrowLine { width, length, .. }) if width < 1.0 && length < 1.0), "{:?}", sh.live);
 }
 
 /// Concavity takes -50..50 % (#13258); a shape saved with the old 0..100 range still edits.

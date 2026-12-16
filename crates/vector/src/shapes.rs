@@ -313,8 +313,8 @@ pub fn arrow_line(a: (f64, f64), b: (f64, f64), weight: f64, start: bool, end: b
     }
     let (ux, uy) = (dx / distance, dy / distance);
     let (vx, vy) = (-uy, ux);
-    let size = (if length.is_finite() { length.max(1.0) } else { 1.0 }).min(distance * if start && end { 0.49 } else { 0.9 });
-    let half = (if width.is_finite() { width.max(1.0) } else { 1.0 }) / 2.0;
+    let size = (if length.is_finite() { length.max(0.1) } else { 1.0 }).min(distance * if start && end { 0.49 } else { 0.9 });
+    let half = (if width.is_finite() { width.max(0.1) } else { 1.0 }) / 2.0;
     // The rear edge's bend toward the tip as a fraction of `size` (negative: away from the tip).
     let notch = if concavity.is_finite() { concavity.clamp(-50.0, 50.0) / 100.0 } else { 0.0 };
     let hw = weight.max(0.1) / 2.0;

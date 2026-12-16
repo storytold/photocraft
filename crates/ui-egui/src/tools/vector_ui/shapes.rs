@@ -131,8 +131,11 @@ pub(super) fn align_line_edges(a: [f64; 2], b: [f64; 2], weight: f64, keep_angle
     };
     if let Some(i) = across {
         // Whole pixels across: the weight snaps to the nearest pixel (so 1.99 and 2.01 both fill
-        // 2, not 1 and 3), then the low side moves down to the edge at or before it.
-        weight = weight.round().max(1.0);
+        // 2, not 1 and 3), then the low side moves down to the edge at or before it. A weight
+        // under 1 px (0 is a line only its stroke shows) stays as entered.
+        if weight >= 1.0 {
+            weight = weight.round();
+        }
         let lo = (a[i] - weight / 2.0).floor();
         (a[i], b[i]) = (lo + weight / 2.0, lo + weight / 2.0);
     }
@@ -174,7 +177,7 @@ fn snapped(geometry: &ShapeGeometry, keep_angle: bool, whole: bool) -> Option<Sh
             if from.distance(*to) < 1.0 {
                 return None;
             }
-            let (a, b, weight) = align_line_edges([from.x, from.y], [to.x, to.y], weight.max(1.0), keep_angle)?;
+            let (a, b, weight) = align_line_edges([from.x, from.y], [to.x, to.y], *weight, keep_angle)?;
             ShapeGeometry::Line { from: Point::new(a[0], a[1]), to: Point::new(b[0], b[1]), weight }
         }
         other => other.clone(),

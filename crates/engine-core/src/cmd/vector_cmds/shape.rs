@@ -316,9 +316,9 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         if !weight.is_finite()
             || *weight < 0.1
             || !width.is_finite()
-            || *width < 1.0
+            || *width < 0.1
             || !length.is_finite()
-            || *length < 1.0
+            || *length < 0.1
             || !original_length.is_finite()
             || original_length < 1.0
         {
@@ -446,9 +446,9 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         if !weight.is_finite()
             || *weight < 0.1
             || !width.is_finite()
-            || *width < 1.0
+            || *width < 0.1
             || !length.is_finite()
-            || *length < 1.0
+            || *length < 0.1
             || !line_length.is_finite()
             || line_length < 1.0
         {
