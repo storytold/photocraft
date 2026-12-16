@@ -206,6 +206,7 @@ mod prefs_usage;
 mod quick_mask_swatch_pair_fill;
 mod rasterize_psd_reopen;
 mod rasterize_selected_layers;
+mod raw_develop_layer;
 mod rendering_preferences;
 mod ruler_origin_history;
 mod save_keeps_encoding;
