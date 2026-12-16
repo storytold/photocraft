@@ -187,7 +187,7 @@ pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm:
         crate::filter_dialog::open_smart_edit_with_spec(
             app,
             "filter.mockup.settings",
-            &tl!("Mockup Settings").to_string(),
+            tl!("Mockup Settings"),
             r#"{"surface":"architecture|fabric","depth":0..200=100,"perspective":0..100=100,"environmentLighting":0..100=75,"fineTexture":0..100=65,"accentHighlightsAndShadows":0..100=0,"surfaceNormals":0..100=0,"colorSegmentation":0..100=0,"colorMasking":0..100=0,"color":color,"colorTolerance":0..100=25}"#,
             &recorded,
             target,

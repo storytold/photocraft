@@ -9,6 +9,53 @@ mod stack_cache;
 mod svg_profile;
 mod svg_stack_completeness;
 
+#[test]
+fn mockup_inputs_follow_moves_and_replacements_and_psd_keeps_the_appearance() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": 8})).unwrap();
+    let base = s.active().unwrap().active_layer.unwrap();
+    let art = s
+        .edit("Mockup fixture", |doc, _| {
+            let fmt = doc.pixel_format();
+            let base = doc.layer_mut(base).unwrap();
+            base.locks = Default::default();
+            base.surface_mut().unwrap().fill_rect(Rect::new(0, 0, W, H), &[0., 0., 0., 1.]);
+            let mut art = Layer::raster("Artwork", fmt);
+            art.surface_mut().unwrap().fill_rect(Rect::new(8, 12, 24, 28), &[1., 1., 1., 1.]);
+            let id = art.id;
+            doc.layers.push(art);
+            Ok(id)
+        })
+        .unwrap();
+    s.execute("layer.select", json!({"layers": [base.0, art.0]})).unwrap();
+    assert!(s.execute("layer.convertToMockup", json!({"mode": "architecture", "wallGuides": [[0, 0, 32, 0], [8, 0, 40, 0]]})).is_err());
+    let converted = s.execute("layer.convertToMockup", json!({"mode": "fabric"})).unwrap();
+    let mockup = LayerId(converted["layer"].as_u64().unwrap());
+    assert_eq!(converted["depthSource"], "luminance");
+    s.execute("layer.smartFilter.setParams", json!({"layer": mockup.0, "index": 0, "params": {"__mockupDepth": 0}})).unwrap();
+
+    let read = |doc: &Document| doc.layer(mockup).unwrap().surface().unwrap().rgba(16, 20);
+    let doc = &s.active().unwrap().doc;
+    let before = read(doc);
+    let preview = crate::layer_multi_cmds::moved(doc, &[base], 32, 0).unwrap();
+    s.execute("layer.translate", json!({"layer": base.0, "dx": 32, "dy": 0})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(read(doc)[0] > before[0]);
+    assert_eq!(read(doc), read(&preview));
+
+    let replaced = s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": base.0})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let LayerContent::Smart(sm) = &doc.layer(mockup).unwrap().content else { panic!("expected a mockup") };
+    assert_eq!(sm.smart_filters[0].params["__mockupBaseLayer"], replaced["layer"]);
+
+    let exported = photocraft_io::export(doc, "test.psd", &Default::default()).unwrap();
+    assert!(exported.warnings.iter().any(|w| w.contains("mockup written as pixels")));
+    let reopened = photocraft_io::import("test.psd", &exported.bytes).unwrap().document;
+    let layer = reopened.layers.iter().find(|layer| layer.name == "Artwork").unwrap();
+    assert!(matches!(layer.content, LayerContent::Raster(_)));
+    assert_eq!(layer.surface().unwrap().rgba(16, 20), read(doc));
+}
+
 const DEPTHS: [u64; 3] = [8, 16, 32];
 const W: i32 = 64;
 const H: i32 = 48;

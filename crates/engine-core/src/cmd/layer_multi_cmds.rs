@@ -25,8 +25,8 @@ pub use moves::shift_surface;
 #[cfg(test)]
 pub(crate) use moves::with_links;
 pub use moves::{
-    MoveAim, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, set_position, split_move, translate,
-    wrapped_delta,
+    MoveAim, affected_mockups, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, set_position,
+    split_move, translate, wrapped_delta,
 };
 pub(crate) use moves::{wrap_path, wrap_surface, wraps_linked_masks};
 pub use selection::targets;

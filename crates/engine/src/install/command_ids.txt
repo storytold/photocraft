@@ -597,6 +597,7 @@ type.hitTest
 type.caret
 type.navigate
 layer.smartObjects.convertToSmartObject
+layer.convertToMockup
 filter.convertForSmartFilters
 layer.smartObjects.newSmartObjectViaCopy
 layer.smartObjects.rasterize

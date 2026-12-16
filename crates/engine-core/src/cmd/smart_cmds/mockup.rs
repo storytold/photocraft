@@ -43,6 +43,22 @@ fn layers(s: &Session) -> std::result::Result<(LayerId, Option<LayerId>, LayerId
     Ok((base, depth, art))
 }
 
+/// Keep live filter inputs attached when a command replaces a layer.
+pub(crate) fn retarget_inputs(doc: &mut super::Document, from: LayerId, to: LayerId) {
+    let ids: Vec<_> = doc.walk().into_iter().map(|(_, _, layer)| layer.id).collect();
+    for id in ids {
+        let Some(layer) = doc.layer_mut(id) else { continue };
+        let LayerContent::Smart(sm) = &mut layer.content else { continue };
+        for filter in sm.smart_filters.iter_mut().filter(|filter| filter.params["__mockupSurface"] == true) {
+            for key in ["__mockupBaseLayer", "__mockupDepthLayer"] {
+                if filter.params[key].as_u64() == Some(from.0) {
+                    filter.params[key] = json!(to.0);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
     layers(s).map(|_| ())
 }
@@ -72,7 +88,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             }
             (fold_map(&height, true), "layer", Value::Null)
         } else {
-            automatic_map(&pixels)?
+            automatic_map(&pixels, mode != "fabric")?
         };
         if plane_depth.is_object() {
             plane_depth["guides"] = perspective::guide_image(&pixels);
@@ -92,6 +108,9 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         let wall = if wall.is_object() { wall } else { perspective::estimate_scene(&plane_depth, area) };
         let mode = if mode == "auto" { if wall.is_object() { "architecture" } else { "fabric" } } else { mode };
         let fabric = mode == "fabric";
+        if !fabric && !wall.is_object() && !plane_depth.is_object() {
+            return Err(other("Could not calibrate the surface for Architecture. Supply wall guides or use Fabric."));
+        }
         let settings = json!({
             "horizontal": scale, "vertical": scale, "__mockupSurface": true,
             "__mockupBaseLayer": base.0, "__mockupMode": mode,
@@ -126,9 +145,9 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "depthSource": source}))
 }
 
-fn automatic_map(base: &photocraft_compose::Buffer) -> Result<(Image, &'static str, Value)> {
+fn automatic_map(base: &photocraft_compose::Buffer, _estimate_depth: bool) -> Result<(Image, &'static str, Value)> {
     #[cfg(windows)]
-    if let Some((w, h, heights)) = depth::estimate(base)? {
+    if _estimate_depth && let Some((w, h, heights)) = depth::estimate(base)? {
         let depth: Vec<_> = heights.iter().map(|v| (v * 255.0).round() as u8).collect();
         return Ok((project_surface(w, h, &heights), "estimated", json!({"w": w, "h": h, "depth": depth})));
     }

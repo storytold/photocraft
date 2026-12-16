@@ -417,6 +417,7 @@ pub(super) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId
     for slice in doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)) {
         slice.layer = Some(to);
     }
+    super::mockup::retarget_inputs(doc, from, to);
 }
 
 // ---------- contents ----------

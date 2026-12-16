@@ -238,7 +238,7 @@ macro_rules! spec {
 
 mod contents;
 mod filters;
-mod mockup;
+pub(crate) mod mockup;
 mod placing;
 mod rendering;
 #[cfg(test)]

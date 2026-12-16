@@ -246,7 +246,11 @@ pub(crate) fn apply_filter_to_surface_in(
     let sel_bounds = selection.map(photocraft_raster::Surface::content_bounds);
     let content = surf.content_bounds();
     let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
-    let frame = distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
+    let frame = if id == "filter.distort.displace" && params["__mockupSurface"] == true {
+        canvas
+    } else {
+        distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
+    };
     algo::try_apply_in_with(surf, &fp, area, frame, selection, canvas.union(&content), &ctl).map(Some).map_err(filter_error)
 }
 

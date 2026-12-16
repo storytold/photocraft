@@ -103,7 +103,9 @@ pub fn move_locks(doc: &Document, id: LayerId) -> Locks {
 /// vector content (shapes, linked vector masks) all move together. `before` is `doc` as it was
 /// before any of the moves (the edit's starting document), read when type and shapes re-render.
 pub(crate) fn move_layers(doc: &mut Document, before: &Document, moves: &[(LayerId, i32, i32)]) -> Result<()> {
-    move_layers_wrapped(doc, before, moves, None)
+    move_layers_wrapped(doc, before, moves, None)?;
+    let ids: Vec<_> = moves.iter().filter(|(_, dx, dy)| (*dx, *dy) != (0, 0)).map(|(id, _, _)| *id).collect();
+    refresh_moved_mockups(doc, &ids, false)
 }
 
 /// [`move_layers`]. `wrap` is the canvas when View › Pattern Preview is on: raster pixels and
@@ -120,7 +122,6 @@ pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: 
         }
         crate::commands::translate_layer_wrapped(before, l, dx, dy, wrap);
         crate::vector_cmds::translate_vectors_wrapped(before, l, dx as f64, dy as f64, wrap);
-        refresh_moved_mockups(before, l)?;
     }
     Ok(())
 }
@@ -274,6 +275,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         // isn't cut off (#23473).
         let (lx, ly) = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &moved_whole);
         shift = (shift.0.saturating_add(lx), shift.1.saturating_add(ly));
+        refresh_moved_mockups(doc, &ids, doc.bounds() != before.bounds() || shift != (0, 0))?;
         Ok(nested)
     })?;
     crate::artboard_cmds::follow_shift(s, shift);
@@ -517,26 +519,48 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
             continue;
         }
         shift_shown(doc, l, dx, dy, wrap);
-        refresh_moved_mockups(doc, l)?;
     }
+    refresh_moved_mockups(&mut out, ids, false)?;
     Ok(out)
 }
 
 /// Mockup displacement is anchored to the canvas. Re-render at the new placement
 /// for both the live drag and the committed move.
-fn refresh_moved_mockups(doc: &Document, layer: &mut Layer) -> Result<()> {
-    match &mut layer.content {
-        LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible && f.params["__mockupSurface"] == true) => {
-            crate::smart_cmds::refresh_layer(doc, layer)?;
-        }
-        LayerContent::Group(group) => {
-            for child in &mut group.children {
-                refresh_moved_mockups(doc, child)?;
-            }
-        }
-        _ => {}
+fn refresh_moved_mockups(doc: &mut Document, ids: &[LayerId], canvas_changed: bool) -> Result<()> {
+    for id in affected_mockups(doc, ids, canvas_changed) {
+        crate::smart_cmds::refresh(doc, id)?;
     }
     Ok(())
+}
+
+/// Mockups affected by moving the artwork, one of its inputs, or an enclosing group.
+pub fn affected_mockups(doc: &Document, ids: &[LayerId], canvas_changed: bool) -> Vec<LayerId> {
+    let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();
+    let moved = |path: &[usize]| paths.iter().any(|root| path.starts_with(root));
+    let mut affected = Vec::new();
+    doc.layers.iter().for_each(|layer| collect_mockups(doc, layer, &moved, canvas_changed, &mut affected));
+    affected
+}
+
+fn collect_mockups(doc: &Document, layer: &Layer, moved: &impl Fn(&[usize]) -> bool, canvas_changed: bool, affected: &mut Vec<LayerId>) {
+    if let Some(children) = layer.children() {
+        for child in children {
+            collect_mockups(doc, child, moved, canvas_changed, affected);
+        }
+    }
+    let affected_input = |id| doc.path_of(id).is_some_and(|path| moved(&path)) || affected.contains(&id);
+    if let LayerContent::Smart(sm) = &layer.content
+        && sm.filters_enabled
+        && sm.smart_filters.iter().any(|filter| {
+            filter.visible
+                && filter.params["__mockupSurface"] == true
+                && (canvas_changed
+                    || affected_input(layer.id)
+                    || ["__mockupBaseLayer", "__mockupDepthLayer"].iter().any(|key| filter.params[*key].as_u64().map(LayerId).is_some_and(affected_input)))
+        })
+    {
+        affected.push(layer.id);
+    }
 }
 
 /// `dx` and `dy` folded into one `tile`. A tile with no extent leaves the delta unchanged.

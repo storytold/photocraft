@@ -537,19 +537,15 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             .map(|scale| (scale.abs().min(999.0) * 2.56).ceil() as i32)
             .max()
             .unwrap_or(0);
-        let plane_projection = moving.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
+        let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
+        let dependent = mockups.iter().any(|id| !moving.contains(id));
+        let plane_projection = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
             matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
-                f.visible && f.params["__mockupPlaneDepth"].is_object() && f.params["__mockupPerspective"].as_f64().unwrap_or(100.0) > 0.0
+                f.visible && f.params["__mockupMode"] == "architecture" && f.params["__mockupPerspective"].as_f64().unwrap_or(100.0) > 0.0
             ))
         });
-        let bounds = bounds.map(|b| {
-            if b.is_empty() {
-                b
-            } else {
-                let perspective_reach = if plane_projection { b.width().max(b.height()) as i32 } else { 0 };
-                b.inflate(reach.saturating_add(perspective_reach))
-            }
-        });
+        let bounds = if dependent || plane_projection { None } else { bounds };
+        let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
         let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
         // Preview tiles the canvas, which one picture can't follow: those drags keep the outline.
