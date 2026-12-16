@@ -217,3 +217,70 @@ fn image_size_draws_width_and_height_with_values_and_unit() {
     assert!(value_of(&h, "Width").iter().any(|v| v == "800"), "Width: {:?}", value_of(&h, "Width"));
     assert!(value_of(&h, "Height").iter().any(|v| v == "500"), "Height follows: {:?}", value_of(&h, "Height"));
 }
+
+/// Records Image Size with `edit` on a 400 x 200 px image and plays the action on a 100 x 300 px one.
+fn play_recorded_on_portrait(edit: impl Fn(&mut PhotocraftApp, DialogId)) -> photocraft_doc::Size {
+    let mut app = app_with(400, 200, 72);
+    app.run("actions.record", json!({"name": "Resize"})).unwrap();
+    let id = open_hosted(&mut app, "image.imageSize");
+    edit(&mut app, id);
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    app.session.execute("file.new", json!({"width": 100, "height": 300, "resolution": 72})).unwrap();
+    app.run("actions.play", json!({"action": "Resize"})).unwrap();
+    doc_size(&app)
+}
+
+/// #11722, #15451, #11721: with Constrain Proportions on, a recorded Image Size keeps what was typed, so played on an
+/// image of another orientation it keeps that image's proportions instead of forcing the recording image's size.
+#[test]
+fn a_recorded_image_size_keeps_each_images_proportions() {
+    let portrait = |size: photocraft_doc::Size| (f64::from(size.height) / f64::from(size.width) - 3.0).abs() < 0.05;
+    let width = play_recorded_on_portrait(|app, id| set(app, id, "width", json!(200)));
+    assert!(portrait(width) && width.width == 200, "a typed width alone: {width:?}");
+    let height = play_recorded_on_portrait(|app, id| set(app, id, "height", json!(150)));
+    assert!(portrait(height) && height.height == 150, "a typed height alone: {height:?}");
+    let percent = play_recorded_on_portrait(|app, id| {
+        set(app, id, "unit", unit(UnitKind::Percent));
+        set(app, id, "width", json!(50));
+    });
+    assert!(portrait(percent) && percent.width == 50, "a percentage scales the other image: {percent:?}");
+    let resolution = play_recorded_on_portrait(|app, id| {
+        set(app, id, "unit", unit(UnitKind::Pixels));
+        set(app, id, "resolution", json!(96));
+    });
+    assert_eq!(resolution, photocraft_doc::Size::new(100, 300), "a new resolution alone keeps the pixels");
+    let print = play_recorded_on_portrait(|app, id| {
+        set(app, id, "unit", unit(UnitKind::Inches));
+        set(app, id, "resolution", json!(144));
+    });
+    assert_eq!(print, photocraft_doc::Size::new(200, 600), "the pixels follow the resolution in a physical unit");
+    // Unlinked sides are a fixed size, as before.
+    let fixed = play_recorded_on_portrait(|app, id| {
+        set(app, id, "constrain", json!(false));
+        set(app, id, "width", json!(200));
+    });
+    assert_eq!(fixed, photocraft_doc::Size::new(200, 200), "unlinked sides record both");
+}
+
+/// A recorded step reopened with its dialog (Record Again, a step played with its dialog) and confirmed unchanged
+/// records the same kind of step: played on a landscape image, one side keeps its proportions, a percentage scales it,
+/// both sides stay fixed and a print-size step follows the resolution.
+#[test]
+fn a_reopened_step_records_the_same_kind_of_step() {
+    for (params, want) in [
+        (json!({"width": 200, "resample": "bicubic"}), (200, 67)),
+        (json!({"percent": 50, "resample": "bicubic"}), (150, 50)),
+        (json!({"width": 200, "height": 100, "resample": "bicubic"}), (200, 100)),
+        (json!({"resolution": 144, "keepPrintSize": true, "resample": "bicubic"}), (600, 200)),
+    ] {
+        let mut app = app_with(100, 300, 72);
+        app.run("actions.record", json!({"name": "Again"})).unwrap();
+        let id = open_with(&mut app, "image.imageSize", &params).expect("a document is open");
+        confirm_by_id(&mut app, id);
+        app.run("actions.stop", json!({})).unwrap();
+        app.session.execute("file.new", json!({"width": 300, "height": 100, "resolution": 72})).unwrap();
+        app.run("actions.play", json!({"action": "Again"})).unwrap();
+        assert_eq!(doc_size(&app), photocraft_doc::Size::new(want.0, want.1), "{params}");
+    }
+}

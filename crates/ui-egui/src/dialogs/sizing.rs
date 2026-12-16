@@ -9,6 +9,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{
     CanvasExtension, CanvasSize, CanvasSizeResult, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues, Resample,
+    TypedSide,
 };
 use craft::ui::runtime::env::{ColumnSize, Label, UnitKind};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
@@ -210,9 +211,17 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
 pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
-    let seeded = params.get("width").is_some() || params.get("height").is_some();
-    // A recorded size is in pixels, whatever the ruler unit.
-    let unit = if seeded { UnitKind::Pixels } else { pref_unit(ur.rulers) };
+    let percent = command == IMAGE_COMMAND && recorded_percent(params).is_some();
+    let seeded = params.get("width").is_some() || params.get("height").is_some() || percent;
+    // A recorded size is in pixels, whatever the ruler unit; a recorded percentage in percent. A step whose pixels
+    // follow its resolution opens in inches, where a new resolution moves the pixels (#11722).
+    let keep_print_size = params.get("keepPrintSize").and_then(Value::as_bool) == Some(true);
+    let unit = match pref_unit(ur.rulers) {
+        _ if percent => UnitKind::Percent,
+        _ if seeded => UnitKind::Pixels,
+        UnitKind::Pixels | UnitKind::Percent if keep_print_size => UnitKind::Inches,
+        unit => unit,
+    };
     let points = ur.point_size.per_inch();
     let columns = ColumnSize::new(ur.column_width, ur.gutter);
     let interpolation = prefs.general.image_interpolation;
@@ -248,13 +257,27 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     Some(id)
 }
 
+/// The percentage a step without a side scales both sides by (an explicit side wins, as in the command).
+fn recorded_percent(params: &Value) -> Option<&Value> {
+    params.get("percent").filter(|value| value.is_number() && params.get("width").is_none() && params.get("height").is_none())
+}
+
 /// Sets the recorded fields of `params` on the dialog `id`. A value the dialog refuses leaves the opening one.
 fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
     let ctx = app.ctx().clone();
     // Resample first: it decides which fields take input.
-    let keys: &[&str] = if image { &["resample", "resolution", "width", "height", "scaleStyles"] } else { &["width", "height"] };
+    let keys: &[&str] = if image { &["resample", "constrain", "resolution", "width", "height", "scaleStyles"] } else { &["width", "height"] };
+    // A step with both sides is a fixed size: with the sides linked, the height would move the width again, and OK
+    // would record the height alone. A percentage is typed into the Width, which the dialog opened in percent.
+    let both = params.get("width").is_some() && params.get("height").is_some();
+    let percent = recorded_percent(params).filter(|_| image);
     for key in keys {
-        let Some(value) = params.get(*key) else { continue };
+        let value = match *key {
+            "constrain" if image && both => Some(Value::Bool(false)),
+            "width" => params.get("width").or(percent).cloned(),
+            key => params.get(key).cloned(),
+        };
+        let Some(value) = value else { continue };
         let value = match (*key, value.as_str()) {
             ("resample", Some("none")) => Value::Null,
             ("resample", Some(name)) => resample_from_key(name).and_then(|m| serde_json::to_value(m).ok()).unwrap_or_else(|| value.clone()),
@@ -308,16 +331,38 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 
 /// The `image.imageSize` parameters of a result. While the resolution is the opening one the
 /// document keeps its own, which may lie outside the dialog's range (#9260).
+///
+/// The size is what the user asked for, so that a recorded step does the same to an image of another size (#11722,
+/// #15451, #11721): with the sides linked, the side typed alone (its pixels) or the percentage typed; no size when the
+/// size stayed; `keepPrintSize` when the pixels only followed a new resolution. Otherwise both sides.
 fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
-    let own = app.session.active().map(|st| f64::from(st.doc.resolution_dpi));
+    let doc = app.session.active().map(|st| (st.doc.size, f64::from(st.doc.resolution_dpi)));
+    let own = doc.map(|(_, dpi)| dpi);
     let resolution = if r.resolution_changed { r.pixels_per_inch } else { own.unwrap_or(r.pixels_per_inch) };
-    json!({
-        "width": r.size.width,
-        "height": r.size.height,
+    let mut params = json!({
         "resolution": resolution,
         "resample": r.resample.map_or("none", resample_key),
         "scaleStyles": r.scale_styles,
-    })
+    });
+    let size = match (r.linked && r.resample.is_some(), r.typed, doc) {
+        (true, Some(TypedSide { unit: UnitKind::Percent, value, .. }), _) => json!({"percent": value}),
+        (true, Some(TypedSide { width: true, .. }), _) => json!({"width": r.size.width}),
+        (true, Some(_), _) => json!({"height": r.size.height}),
+        (_, None, Some((size, _))) if (size.width, size.height) == (r.size.width, r.size.height) => json!({}),
+        (true, None, Some((size, dpi))) if r.resolution_changed && follows_resolution(size, dpi, r) => json!({"keepPrintSize": true}),
+        _ => json!({"width": r.size.width, "height": r.size.height}),
+    };
+    if let (Some(params), Value::Object(size)) = (params.as_object_mut(), size) {
+        params.extend(size);
+    }
+    params
+}
+
+/// Whether `r`'s size is `size` at `dpi` scaled to `r`'s resolution: the print size kept, as Image Size does in a
+/// physical unit with Resample on.
+fn follows_resolution(size: photocraft_doc::Size, dpi: f64, r: &ImageSizeResult) -> bool {
+    let scaled = |side: u32| (f64::from(side) * r.pixels_per_inch / dpi.max(1.0)).round();
+    scaled(size.width) == f64::from(r.size.width) && scaled(size.height) == f64::from(r.size.height)
 }
 
 /// The `image.canvasSize` parameters of a result: the size is absolute.
