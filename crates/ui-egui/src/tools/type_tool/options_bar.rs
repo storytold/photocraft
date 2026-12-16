@@ -104,6 +104,15 @@ fn size_gesture_key(id: &craft::behavior::GestureId) -> egui::Id {
     egui::Id::unique("photocraft.auto-type-size-before").with(id)
 }
 
+/// The Type tool's kept character settings as a gesture began, so a cancelled gesture puts them
+/// back after the cancel itself re-applied the layer's original value as a style step (#12463).
+#[derive(Clone, Default)]
+struct StyleDefaultsGesture(serde_json::Map<String, serde_json::Value>);
+
+fn style_defaults_key(id: &craft::behavior::GestureId) -> egui::Id {
+    egui::Id::unique("photocraft.type-style-defaults-before").with(id)
+}
+
 /// A gesture belongs to its original document even if another tab becomes active.
 pub(super) fn gesture_matches_document<T>(app: &PhotocraftApp, event: &EditEvent<T>) -> bool {
     event
@@ -115,6 +124,12 @@ pub(super) fn gesture_matches_document<T>(app: &PhotocraftApp, event: &EditEvent
 /// Remember automatic-vs-explicit state before either the Character panel or bar applies a gesture.
 /// Keep this separate from its default writeback: Cancel restores the document state after that writeback.
 pub(super) fn begin_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEvent<T>]) {
+    for event in events {
+        if let EditEvent::Begin { id, .. } = event {
+            let saved = StyleDefaultsGesture(app.ui.tool_options.type_style_defaults.clone());
+            app.ctx().data_mut(|data| data.insert_temp(style_defaults_key(id), saved));
+        }
+    }
     let Some(document) = app.session.active_tracked().map(|st| st.source()) else { return };
     for event in events {
         if let EditEvent::Begin { id, .. } = event {
@@ -133,11 +148,18 @@ pub(super) fn finish_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEve
     for event in events {
         let Some(id) = event.id() else { continue };
         let draft = size_gesture_key(&id);
+        let defaults = style_defaults_key(&id);
         match event {
             EditEvent::Commit { .. } => {
-                app.ctx().data_mut(|data| data.remove_temp::<SizeGesture>(draft));
+                app.ctx().data_mut(|data| {
+                    data.remove_temp::<SizeGesture>(draft);
+                    data.remove_temp::<StyleDefaultsGesture>(defaults);
+                });
             }
             EditEvent::Cancel { .. } => {
+                if let Some(StyleDefaultsGesture(saved)) = app.ctx().data_mut(|data| data.remove_temp::<StyleDefaultsGesture>(defaults)) {
+                    app.ui.tool_options.type_style_defaults = saved;
+                }
                 if let Some(saved) = app.ctx().data_mut(|data| data.remove_temp::<SizeGesture>(draft)) {
                     // A different active tab does not itself replace the shared default.
                     // A later choice (even the same numeric size) or a reset does.

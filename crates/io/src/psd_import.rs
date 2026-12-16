@@ -521,6 +521,21 @@ impl Ctx<'_> {
         l.mask = self.record_mask(rec, &name);
     }
 
+    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn` says
+    /// whether the layer shows the file's pixels (else it is drawn as ordinary type).
+    fn warn_dynamic_layout(&mut self, name: &str, layout: photocraft_doc::text::DynamicLayout, drawn: bool) {
+        use photocraft_doc::text::DynamicLayout;
+        let layout = match layout {
+            DynamicLayout::Block => "block",
+            DynamicLayout::Circle => "circle",
+            DynamicLayout::Arch => "arch",
+            DynamicLayout::Bow => "bow",
+        };
+        let shown =
+            if drawn { "the text shows the file's pixels until it is edited" } else { "the file has no pixels for it, so it is drawn as ordinary type" };
+        self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but not drawn yet; {shown}"));
+    }
+
     fn layer_from_record(&mut self, rec: &LayerRecord) -> Layer {
         let name = rec.name();
         let fill_key = [b"SoCo", b"GdFl", b"PtFl"].into_iter().find(|k| rec.block(k).is_some());
@@ -601,6 +616,9 @@ impl Ctx<'_> {
                 let cache = self.record_surface(rec, &name);
                 let drawn = !cache.content_bounds().is_empty() || photocraft_text::psd::engine_text_is_blank(&block.data);
                 t.cache = drawn.then_some(cache);
+                if let Some(d) = t.dynamic {
+                    self.warn_dynamic_layout(&name, d.layout, drawn);
+                }
                 t.cache_from_file = Some(drawn);
                 t.psd_raw = principal(b"TySh");
                 LayerContent::Text(t)
@@ -675,7 +693,24 @@ impl Ctx<'_> {
         if !matches!(l.content, LayerContent::Shape(_)) {
             self.apply_vector_mask(&mut l, rec);
         }
+        self.pattern_phase_from_mask(&mut l);
         l
+    }
+
+    /// The file measures a pattern fill's phase from the document origin; the layer from the
+    /// corner of its hide-all mask, so this runs once the masks are in place (#19990). The stored
+    /// pixels stay the rendering of the fill they were read with.
+    fn pattern_phase_from_mask(&self, l: &mut Layer) {
+        let canvas = Rect::new(0, 0, self.file.header.width as i32, self.file.header.height as i32);
+        if let Some((dx, dy)) = blocks::pattern_phase_shift(l, canvas)
+            && let LayerContent::Fill(f) = &mut l.content
+        {
+            let read = f.clone();
+            blocks::shift_pattern_phase(f, (-dx, -dy));
+            if let Some(cache) = l.fill_cache.as_mut().filter(|c| c.fill == read) {
+                cache.fill = f.clone();
+            }
+        }
     }
 
     fn smart_content(&mut self, rec: &LayerRecord, name: &str, k: &[u8; 4], principal: &impl Fn(&[u8; 4]) -> Option<Arc<Vec<u8>>>) -> LayerContent {
@@ -1439,6 +1474,7 @@ fn finish_import(mut doc: Document, mut cx: Ctx<'_>, ctl: &photocraft_raster::In
     cx.warnings.extend(warnings);
     crate::slices_map::import(&mut doc);
     cx.warnings.extend(crate::text_styles_map::import(&mut doc));
+    cx.warnings.extend(crate::timeline_map::import(&mut doc));
     if ctl.cancelled() {
         return None;
     }
@@ -1777,3 +1813,7 @@ mod tests;
 #[cfg(test)]
 #[path = "psd_import_embedded_smart_source_tests.rs"]
 mod embedded_smart_source_tests;
+
+#[cfg(test)]
+#[path = "psd_import_library_link_tests.rs"]
+mod library_link_tests;

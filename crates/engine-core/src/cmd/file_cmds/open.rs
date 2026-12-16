@@ -486,7 +486,7 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::BadParams { cmd: "file.approveMemory".into(), msg: "expected boolean for \"approve\"".into() });
         }
     };
-    let _background = match p.get("background") {
+    let background = match p.get("background") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(b)) => *b,
         Some(_) => {
@@ -514,14 +514,19 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
         let free_memory = budget.refusal_free_memory(preflight.required);
         return Err(EngineError::PsdHardBudget { name: preflight.name, required: preflight.required, limit: budget.hard_limit, free_memory });
     }
-    let started = s.start_open_approved_with_background(
-        &preflight.name,
-        preflight.source,
-        preflight.confirm_damage,
-        Some(preflight.required),
-        Some(preflight.fingerprint),
-        _background,
-    )?;
+    // A file asked for by Open as Smart Object opens as one once approved (#12262).
+    let started = if preflight.smart_object {
+        super::open_as_smart_object::start_approved(s, preflight, background)?
+    } else {
+        s.start_open_approved_with_background(
+            &preflight.name,
+            preflight.source,
+            preflight.confirm_damage,
+            Some(preflight.required),
+            Some(preflight.fingerprint),
+            background,
+        )?
+    };
     match started {
         crate::jobs::Started::Done(v) => Ok(json!({"id": id, "approved": true, "result": v})),
         crate::jobs::Started::Job(job_id) => Ok(json!({"id": id, "approved": true, "job": job_id.0})),
@@ -588,6 +593,9 @@ pub(crate) struct PlaceInput {
     /// The frame the image goes into: the active layer's, `"frame"` in the params, or none
     /// (`"frame": false`). Its image renders through a smart object.
     pub(super) frame: Option<(LayerId, photocraft_doc::Frame)>,
+    /// The part of a PDF the Import PDF answers picked ("Page 2", "Image 1"), once the file is
+    /// read and known to be a PDF ([`PlaceInput::apply_page`]).
+    pub(super) page: Option<String>,
 }
 
 impl PlaceInput {
@@ -654,19 +662,11 @@ impl PlaceInput {
                 return Err(EngineError::BadParams { cmd: "file.placeEmbedded".into(), msg: "expected boolean for \"approveHighMemory\"".into() });
             }
         };
+        // The Import PDF answers (`page`, `resolution`, `crop`…) are read once the file's bytes are
+        // and it is known to be a PDF: see [`PlaceInput::apply_page`].
         let mut opts = crate::jobs::import_options(prefs);
         opts.psd_high_memory_approved = approve;
         opts.psd_approved_estimate = None;
-        opts.pdf = pdf_options(p)?;
-        // A linked smart object keeps only the path, so Update Modified Content would reopen the
-        // PDF with the defaults (page 1, 300 ppi) and lose these answers. Refuse rather than drift.
-        if linked.is_some() && opts.pdf.is_some() {
-            return Err(EngineError::BadParams {
-                cmd: "file.placeLinked".into(),
-                msg: "Import PDF options (page, resolution, crop, mode, depth, image, password…) aren't kept with a linked file yet; place it embedded instead"
-                    .into(),
-            });
-        }
         Ok(Self {
             name: name.to_string(),
             canvas,
@@ -687,6 +687,7 @@ impl PlaceInput {
             params,
             file,
             linked,
+            page: None,
         })
     }
 
@@ -698,6 +699,47 @@ impl PlaceInput {
     /// The command this place stands for.
     pub(crate) fn command(&self) -> &'static str {
         if self.linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" }
+    }
+
+    /// Applies the Import PDF answers (`page`, `resolution`, `crop`, `mode`, `depth`, `image`…;
+    /// #14109) once the file's `bytes` are read (a path is read on the job's worker, not before
+    /// the job starts): a file the PDF importer reads ([`photocraft_io::imports_as_pdf`]) places
+    /// the page or image they pick, over Preferences ▸ File Handling's page range. Other files
+    /// ignore them, whatever their values.
+    ///
+    /// Place Linked refuses them for a PDF (#13136): a linked smart object keeps only the path and
+    /// renders its file again (after a transform, when the file changes) with the defaults.
+    pub(super) fn apply_page(&mut self, bytes: &[u8]) -> Result<()> {
+        if !photocraft_io::imports_as_pdf(&self.name, bytes) {
+            return Ok(());
+        }
+        let Some(pdf) = pdf_options(&self.params)? else {
+            return Ok(());
+        };
+        if self.linked.is_some() {
+            return Err(EngineError::BadParams {
+                cmd: self.command().into(),
+                msg: "Import PDF options (page, resolution, crop, mode, depth, image, password…) aren't kept with a linked file yet; place it embedded instead"
+                    .into(),
+            });
+        }
+        self.page = Some(match pdf.image {
+            Some(n) => format!("Image {n}"),
+            None => format!("Page {}", pdf.page),
+        });
+        // `page` alone places that page as Preferences ▸ File Handling reads PDFs (its page box
+        // and resolution), as a multi-page PDF dropped on the canvas is placed page by page
+        // (#13136). Any other answer goes through Import PDF.
+        let only_page = ["resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"]
+            .iter()
+            .all(|k| self.params.get(*k).is_none_or(Value::is_null));
+        if only_page {
+            let page = u32::try_from(pdf.page).unwrap_or(u32::MAX);
+            self.opts.pdf_pages = Some((page, page));
+        } else {
+            self.opts.pdf = Some(pdf);
+        }
+        Ok(())
     }
 }
 

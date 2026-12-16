@@ -141,6 +141,16 @@ pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<
     Cursor::Painted(PaintedCursor::arrow(!over))
 }
 
+/// Direct Selection's own pointer off the path overlay's parts (#13220): its hollow arrow, Path Selection's solid one
+/// while Ctrl/Cmd is held (the reference draws it over a segment), and the crosshair for Precise Other Cursors (or Caps
+/// Lock, `precise`). Shift and Ctrl+Alt were not measured, so they keep the hollow arrow.
+pub(crate) fn direct_selection_cursor(mods: Mods, precise: bool) -> Cursor {
+    if precise {
+        return Cursor::Painted(PaintedCursor::Crosshair);
+    }
+    Cursor::Painted(PaintedCursor::arrow(!mods.cmd))
+}
+
 /// Tools on which holding ⌥ (Alt) switches to the Eyedropper: a click or drag sets the
 /// foreground colour, as with the Eyedropper itself (#417, the Background Eraser #11906, the Color
 /// Replacement tool #11914).

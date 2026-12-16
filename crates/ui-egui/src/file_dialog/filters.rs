@@ -6,15 +6,15 @@ use std::path::{Path, PathBuf};
 use craft::host::PickRequest;
 use photocraft_color::{ColorMode, SampleType};
 
-/// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, PDF, EPS, and
-/// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), patterns (.pat), swatches (.aco, .act, .ase) and
+/// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, PDFs, flat images,
+/// EPS, and Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), patterns (.pat), swatches (.aco, .act, .ase) and
 /// keyboard shortcut sets (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
 pub(super) const OPEN_EXTS: &[&str] = &[
     "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "dib",
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
-    "svgz", "pdf", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr",
-    "fff", "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls",
+    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr", "fff",
+    "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls", "pdf",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -47,7 +47,8 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("OpenRaster", &["ora"]),
     ("Paint.NET", &["pdn"]),
     ("PCX", &["pcx"]),
-    ("Photoshop PDF", &["pdf"]),
+    // Dropped PDFs always opened; the picker hid them (#15532).
+    ("PDF", &["pdf"]),
     // Any file read as pixel bytes after Raw Options says how (#14051).
     ("Photoshop Raw", &["raw"]),
     ("PNG", &["png", "apng"]),

@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-10 · **Change:** minor (G10: PDF read through the Import PDF dialog on craft-pdf, #2541; G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-10 · **Change:** minor (G10: PDF read through the Import PDF dialog on craft-pdf, #2541; point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -98,6 +98,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 - **Estimate:** 80–140 h.
 
 ### G8. Type depth
+- **2026-11-07 (#9945).** Point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment. Subsequent typing can use that space.
 - **Missing:** type on a path beyond rigid glyph placement (TYPE-218-1 partial, #4365; the Type tool's click on a shown path landed;
   PSD path text in a new document still saves as point text, while Photoshop's path text opens on its path
   and saves back into the file's `Txt2` since 2026-10-21, #7962),
@@ -511,6 +512,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
 | 2026-11-08 | minor | G9: Units & Rulers › Column Size takes effect as the Columns width unit of Image Size and Canvas Size (#6214); preferences that do nothing 10 → 8 of 199 |
 | 2026-11-08 | minor | Clarified that all gap estimates retain the historical effort calibration on current main; numerical estimates unchanged |
+| 2026-11-07 | minor | Point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). Regressions cover later input and conversion placement. |
 | 2026-10-27 | minor | G5: Warp mode edits Photoshop's Cylinder warp (#4112): the Warp menu lists it after the presets, five handles set its silhouettes, edges, ellipse depths and wrap as in the reference (Bend, H and V stay greyed), and a smart object's stored cylinder opens in Warp mode as a cylinder and commits back as one; no estimate changed |
 | 2026-11-07 | minor | G14: Hasselblad 3FR/FFF, the X2D II 100C's uncompressed CFA, decodes; compressed 3FR still opens as the embedded preview |
 | 2026-11-06 | minor | G1: Replace Contents fills the frame each instance had and keeps filling it, for a chain of replacements and for the frame read back from a .pcraft or PSD save, carries the contents' warp into their new source space, and reports a frame it couldn't measure or a shape it had to stretch (#11529); an AI, PDF or EPS replacement file is refused with a message naming `layer.smartObjects.updateVectorSource`; no estimate changed |

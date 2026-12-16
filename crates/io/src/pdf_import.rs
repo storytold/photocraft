@@ -186,6 +186,11 @@ impl CropTo {
     }
 }
 
+/// How many pages the PDF `bytes` has, without rendering any; `None` when it can't be read.
+pub fn page_count(bytes: &[u8]) -> Option<usize> {
+    craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).ok().map(|pdf| pdf.pages().len())
+}
+
 /// What the Import PDF dialog asked for.
 #[derive(Clone, PartialEq)]
 pub struct PdfOpenOptions {

@@ -263,17 +263,20 @@ fn fixed(v: f32) -> [u8; 4] {
 /// "Heavy" (900, 100) names itself `InstanceTest-Black`. Outlines do not vary, but an `HVAR` table
 /// (see [`width_hvar`]) narrows every advance on `wdth`, so layout width shows which instance drew.
 fn instance_font(source: &[u8]) -> Vec<u8> {
-    let names = [
-        (1u16, "Instance Test"),
-        (2, "Regular"),
-        (6, "InstanceTest-Regular"),
-        (16, "Instance Test"),
-        (256, "Weight"),
-        (257, "Width"),
-        (258, "Light Condensed"),
-        (259, "InstanceTest-Black"),
-        (260, "Heavy"),
-    ];
+    instance_font_with_prefix(source, None)
+}
+
+/// [`instance_font`], with a variations PostScript name prefix (name 25) when `prefix` is given:
+/// the derived name of "Light Condensed" is then `<prefix>-LightCondensed`.
+fn instance_font_with_prefix(source: &[u8], prefix: Option<&str>) -> Vec<u8> {
+    instance_font_named(source, "Instance Test", prefix, "Light Condensed")
+}
+
+/// [`instance_font_with_prefix`] with its family name and the subfamily name of its first instance.
+fn instance_font_named(source: &[u8], family: &str, prefix: Option<&str>, subfamily: &str) -> Vec<u8> {
+    let mut names = vec![(1u16, family), (2, "Regular"), (6, "InstanceTest-Regular"), (16, family)];
+    names.extend(prefix.map(|p| (25, p)));
+    names.extend([(256, "Weight"), (257, "Width"), (258, subfamily), (259, "InstanceTest-Black"), (260, "Heavy")]);
     let mut name = Vec::new();
     let mut strings = Vec::new();
     for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
@@ -409,6 +412,48 @@ fn postscript_name_of_a_named_instance_selects_its_axis_values() {
     assert_eq!(instance_axes(&mut db, "InstanceTest-Missing", vec![]), axes(&[]));
     let own = vec![FontVariation { axis: "wght".into(), value: 350.0 }];
     assert_eq!(instance_axes(&mut db, "InstanceTest-LightCondensed", own), axes(&[("wdth", 75.0), ("wght", 350.0)]));
+}
+
+/// #11527, #10265: a PSD names an instance of a variable font with the variations prefix (name 25)
+/// the font declares, as Google Fonts' variable fonts with an italic companion do
+/// ("JosefinSansRoman-Bold" for the family "Josefin Sans"). No face has that PostScript name and the
+/// family guessed from it is not installed, so the font was reported missing although installed.
+/// It now resolves exactly to the installed family at the instance's weight. Only the full name
+/// counts in this search of every family: another family's name with the same style does not.
+#[test]
+fn postscript_name_with_the_variations_prefix_resolves_to_the_installed_family() {
+    let mut db = FontDb::new();
+    db.register_font_data(instance_font_with_prefix(&INTER_REGULAR, Some("InstanceTestRoman")));
+    let ps = "InstanceTestRoman-LightCondensed";
+    assert!(!db.has_family(&guess_from_postscript(ps).family), "the guessed family is not installed");
+    let resolved = db.resolve_postscript(ps);
+    let default_weight = db.faces("Instance Test")[0].weight;
+    assert!(resolved.exact, "{resolved:?}");
+    assert!(db.has_family(&resolved.family), "{resolved:?}");
+    assert!(f32::from(resolved.weight) < default_weight, "the light instance is lighter than the default: {resolved:?}");
+    for other in ["InstanceTestRoman-Missing", "OtherFamily-LightCondensed"] {
+        assert!(!db.resolve_postscript(other).exact, "{other}");
+    }
+}
+
+/// The search of every family compares names literally, hyphen included, before the loose
+/// comparison without punctuation: "InstanceTestLight-Condensed" is the name of the family whose
+/// prefix is "InstanceTestLight", not of another family whose "InstanceTest" prefix and "Light
+/// Condensed" subfamily only match once the hyphen is dropped, whichever family is searched first.
+#[test]
+fn postscript_name_prefers_the_family_that_matches_literally() {
+    let own = instance_font_named(&INTER_REGULAR, "Instance Test Light", Some("InstanceTestLight"), "Condensed");
+    let other = instance_font_named(&INTER_REGULAR, "Instance Test", Some("InstanceTest"), "Light Condensed");
+    let ps = "InstanceTestLight-Condensed";
+    for fonts in [[own.clone(), other.clone()], [other, own]] {
+        let mut db = FontDb::new();
+        for font in fonts {
+            db.register_font_data(font);
+        }
+        let resolved = db.resolve_postscript(ps);
+        assert!(resolved.exact, "{resolved:?}");
+        assert_eq!(resolved.family, "Instance Test Light", "{resolved:?}");
+    }
 }
 
 /// A static face whose PostScript name matches exactly is selected as before (#8797 only adds

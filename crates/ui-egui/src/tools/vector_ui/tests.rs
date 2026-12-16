@@ -15,6 +15,10 @@ use crate::canvas::testing;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::direct_select::PathRef;
 
+// #13461: the Custom Shape tool's History step names (this file is a sibling of `tests`).
+#[path = "custom_shape_history_name_tests.rs"]
+mod custom_shape_history_name_tests;
+
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
@@ -592,6 +596,20 @@ fn align_edges_snaps_a_fractional_weight_to_the_nearest_pixel() {
             assert_eq!(w, want, "weight {weight}");
             let (lo, hi) = (from[i] - w / 2.0, from[i] + w / 2.0);
             assert!(lo.fract() == 0.0 && hi.fract() == 0.0 && from[i] == to[i], "weight {weight}: sides {lo}..{hi}");
+        }
+    }
+}
+
+/// A Weight under 1 px, which the field takes, is the drawn line's weight: Align Edges doesn't raise it to 1 px.
+#[test]
+fn a_line_weight_under_one_pixel_is_kept() {
+    for weight in [0.0f32, 0.5] {
+        for end in [[70.0, 23.0], [10.0, 80.0], [70.0, 60.0]] {
+            let mut app = app();
+            app.ui.tool_options.line_weight = weight;
+            shape_drag(&mut app, Tool::Line, [10.0, 23.0], end);
+            let info = app.run("shape.info", json!({})).unwrap();
+            assert_eq!(info["live"]["weight"].as_f64(), Some(f64::from(weight)), "{weight} to {end:?}: {info}");
         }
     }
 }

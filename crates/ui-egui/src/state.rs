@@ -79,6 +79,8 @@ pub enum TaskBarContext {
     Image { doc: u64, layer: u64 },
     /// The Adjustment Brush's bar for one document (#17621).
     AdjustmentBrush { doc: u64 },
+    /// A targeted layer mask's bar for that layer (#16753).
+    Mask { doc: u64, layer: u64 },
 }
 
 /// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
@@ -510,6 +512,10 @@ pub struct UiState {
     /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
     #[serde(skip)]
     pub tool_preset_picker: bool,
+    /// The tool preset picker's size, in points, the last time it was shown (#19786), for `ui.inspect`. The picker
+    /// saves the size the user leaves it at itself; this is only its report.
+    #[serde(skip)]
+    pub tool_preset_picker_size: Option<egui::Vec2>,
     /// Photoshop's HUD Color Picker (#6098), open while Shift+Alt+right-click is held on the
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
@@ -801,6 +807,7 @@ impl Default for UiState {
             brush_picker: None,
             brush_picker_state: Tracked::default(),
             tool_preset_picker: false,
+            tool_preset_picker_size: None,
             color_hud: None,
             canvas_tool_menu: None,
             selected_guide: None,

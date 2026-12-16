@@ -5,10 +5,12 @@
 //!
 //! The toggles and the OpenType rows do what the panel's own buttons do: they set the selected characters while
 //! typing, else every selected type layer, else the next type's style, and show their state as a check mark. Change
-//! Text Orientation runs Type › Orientation on the selected layers. The rows PhotoCraft has no command for yet are
-//! greyed, Standard Vertical Roman Alignment and Fractional Widths with the check the reference shows for horizontal
-//! type. A panel menu submenu can't be greyed (`PanelRow::Submenu` has no enabled state), so Character Alignment and
-//! Middle Eastern Features are greyed rows of their own.
+//! Text Orientation runs Type › Orientation on the selected layers. Standard Vertical Roman Alignment is checked while
+//! vertical type's roman text runs turned 90° along the column, the standard roman alignment; new vertical text stands
+//! upright, one character per em (#9470), and the row turns it (#16375). It is greyed, with its check, for horizontal
+//! type, as the reference shows it. The rows PhotoCraft has no command for yet are greyed, Fractional Widths with the
+//! check the reference shows for horizontal type. A panel menu submenu can't be greyed (`PanelRow::Submenu` has no
+//! enabled state), so Character Alignment and Middle Eastern Features are greyed rows of their own.
 
 use craft::text::ui::character::{BaselinePosition, Caps};
 use craft::ui::menu::PanelRow;
@@ -93,9 +95,8 @@ const OPENTYPE: [C; 8] = [
 /// The character toggles, in menu order.
 const TOGGLES: [C; 8] = [C::FauxBold, C::FauxItalic, C::AllCaps, C::SmallCaps, C::Superscript, C::Subscript, C::Underline, C::Strikethrough];
 
-/// The rows PhotoCraft has no command for yet: greyed, the first with its check.
-const GREYED: [(C, bool); 7] = [
-    (C::StandardVerticalRomanAlignment, true),
+/// The rows PhotoCraft has no command for yet: greyed, Fractional Widths with its check.
+const GREYED: [(C, bool); 6] = [
     (C::TateChuYoko, false),
     (C::CharacterAlignment, false),
     (C::FractionalWidths, true),
@@ -140,18 +141,24 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     rows
 }
 
-/// What the menu's marks read, as bits: a type target, its orientation, each toggle's and each OpenType row's check.
+/// What the menu's marks read, as bits: a type target, its orientation, the roman alignment, each toggle's and each
+/// OpenType row's check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Shown(u32);
 
 const TARGET: u32 = 1;
 const CAN_RESET_CHARACTER: u32 = 1 << 1;
-const TOGGLE_AT: u32 = 2;
+/// Standard Vertical Roman Alignment is live: no type target (it sets the next type's style), or vertical type among
+/// the targeted layers, which alone take its change.
+const ROMAN_LIVE: u32 = 1 << 2;
+/// Its check: every described character turns its roman text along the column; greyed for horizontal type, checked.
+const ROMAN_TURNED: u32 = 1 << 3;
+const TOGGLE_AT: u32 = 4;
 const OPENTYPE_AT: u32 = TOGGLE_AT + TOGGLES.len() as u32;
 
 impl Shown {
     fn of(app: &PhotocraftApp) -> Shown {
-        let v = values::character_values(app);
+        let (v, roman) = values::character_values_and_roman(app);
         let toggles = [
             v.faux_bold == Some(true),
             v.faux_italic == Some(true),
@@ -166,6 +173,11 @@ impl Shown {
         if can_reset_character(app) {
             bits |= CAN_RESET_CHARACTER;
         }
+        bits |= match roman {
+            Some(false) => ROMAN_LIVE,
+            Some(true) => ROMAN_LIVE | ROMAN_TURNED,
+            None => ROMAN_TURNED,
+        };
         for (i, on) in toggles.into_iter().enumerate() {
             bits |= u32::from(on) << (TOGGLE_AT as usize + i);
         }
@@ -184,6 +196,9 @@ impl Shown {
     /// Whether `command`'s row shows its check.
     fn checked(self, command: C) -> bool {
         let bit = |at: u32| self.0 & (1 << at) != 0;
+        if command == C::StandardVerticalRomanAlignment {
+            return self.0 & ROMAN_TURNED != 0;
+        }
         if let Some(i) = TOGGLES.iter().position(|c| *c == command) {
             return bit(TOGGLE_AT + i as u32);
         }
@@ -196,6 +211,8 @@ impl Shown {
     fn states(self) -> Vec<(CommandRef, CommandState)> {
         let mut states = vec![(CommandRef::from(C::ChangeTextOrientation), CommandState::new().enabled(self.0 & TARGET != 0))];
         states.push((CommandRef::from(C::ResetCharacter), CommandState::new().enabled(self.0 & CAN_RESET_CHARACTER != 0)));
+        let roman = C::StandardVerticalRomanAlignment;
+        states.push((CommandRef::from(roman), CommandState::new().enabled(self.0 & ROMAN_LIVE != 0).checked(self.checked(roman))));
         for command in OPENTYPE.into_iter().chain(TOGGLES) {
             states.push((CommandRef::from(command), CommandState::new().checked(self.checked(command))));
         }
@@ -250,6 +267,14 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), S
         let vertical = super::target_text(app).ok_or("No type layer is selected")?.orientation == photocraft_doc::text::Orientation::Vertical;
         let id = if vertical { "type.orientation.horizontal" } else { "type.orientation.vertical" };
         crate::menus::invoke(app, ctx, id, json!({}))?;
+        return Ok(());
+    }
+    if command == C::StandardVerticalRomanAlignment {
+        // Checking turns the roman text along the column; unchecking sets it upright again, one character per em.
+        if shown.0 & ROMAN_LIVE != 0 {
+            let vertical = |t: &photocraft_doc::TextLayer| t.orientation == photocraft_doc::text::Orientation::Vertical;
+            super::defaults::apply_to_layers(app, json!({"rotateRoman": !shown.checked(command)}), None, vertical);
+        }
         return Ok(());
     }
     if let Some(props) = toggle_props(command, shown.checked(command)) {

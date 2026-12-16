@@ -663,6 +663,34 @@ fn an_old_files_shift_tool_switch_migration_is_saved_with_the_new_version() {
 }
 
 #[test]
+fn an_old_files_font_names_in_english_takes_the_new_default() {
+    // #10321: Show Font Names in English is off by default, as in the reference application, so a non-English
+    // interface lists fonts by their own names. A settings file from before schema version 3, and a legacy file before
+    // version 3, holds `true` only because that was the old default: it loads off, its other type settings kept. A file
+    // at the current version keeps its choice, and turning it on after the migration stays on.
+    let ctx = egui::Context::default();
+    let saved = json!({"type": {"showFontNamesInEnglish": true, "smartQuotes": false}});
+    let (old_file, _) = app_with_json_at(&saved, Some(2));
+    let (old_legacy, _) = app_with_legacy_json(&saved, Some(2));
+    let (no_version, _) = app_with_legacy_json(&saved, None);
+    for (name, app) in [("config.toml", &old_file), ("legacy", &old_legacy), ("legacy without version", &no_version)] {
+        assert!(!app.session.prefs().type_.show_font_names_in_english, "{name}");
+        assert!(!app.session.prefs().type_.smart_quotes, "{name}: the other type settings are kept");
+    }
+    let (current, _) = app_with_json(&saved);
+    assert!(current.session.prefs().type_.show_font_names_in_english, "a file at the current version keeps its choice");
+
+    let (mut app, store) = app_with_json_at(&saved, Some(2));
+    tick(&mut app, &ctx);
+    app.run("prefs.set", json!({"values": {"type.showFontNamesInEnglish": true}})).unwrap();
+    tick(&mut app, &ctx);
+    assert_eq!(stored(&store)["schema_version"], json!(<prefs::SavedPrefs as Settings>::SCHEMA_VERSION));
+    let mut next = app_on(&store);
+    tick(&mut next, &ctx);
+    assert!(next.session.prefs().type_.show_font_names_in_english, "turned on, it stays on");
+}
+
+#[test]
 fn legacy_floating_panel_ids_allow_preferences_and_workspaces_to_save() {
     // 0.23.1 gave the floating Properties pane this ID, outside TOML's integer range.
     const PROPERTIES_ID: u64 = (1 << 63) | 0x5052_4f50;

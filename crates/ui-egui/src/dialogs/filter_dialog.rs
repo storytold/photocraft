@@ -32,6 +32,7 @@ mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
+mod warp_text_styles;
 pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
@@ -500,6 +501,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
             }
+            // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
+            if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
+                p = warp_text_styles::style_row(p);
+            }
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -830,6 +835,19 @@ fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
     let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
     saved.set("opacity", opacity);
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
+/// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
+fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
+    if command == "image.applyImage" {
+        // A disabled Preserve Transparency row sends false, while its preference belongs to the next enabled open.
+        crate::dialogs::blend_options::remember_blending(ctx, result);
+    } else {
+        result.remember(ctx);
+    }
+    if command == super::fade_modes::COMMAND {
+        remember_fade_opacity(ctx, &result.fields);
+    }
 }
 
 /// What Fade's Reset remembers between the dialog's builds.
@@ -1761,11 +1779,17 @@ mod define_brush_empty_area_tests;
 /// and shows a notice or a command-specific alert if it fails.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     use photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA;
+    use photocraft_engine::pattern_cmds::EMPTY_AREA_ERROR;
 
     let command = result.key.clone();
     if let Err(error) = run_command(app, ctx, &command, result) {
         if command == "edit.defineBrushPreset" && error == EMPTY_BRUSH_AREA {
             crate::dialogs::alerts::alert(app, tl!(EMPTY_BRUSH_AREA));
+        } else if command == "edit.definePattern" && error.contains(EMPTY_AREA_ERROR) {
+            // The failed run put the error in the status bar; the alert that says it takes its place.
+            app.ui.status.clear();
+            app.ui.status_error = false;
+            crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
         } else if !auto_align_no_match(app, &command, &error) {
             crate::notices::error(app, error);
         }
@@ -1906,10 +1930,7 @@ pub(super) fn finish(
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
-        result.remember(ctx);
-        if cmd == super::fade_modes::COMMAND {
-            remember_fade_opacity(ctx, &result.fields);
-        }
+        remember_successful_dialog_options(ctx, &cmd, result);
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;
@@ -2411,3 +2432,7 @@ mod assign_profile_32bit_tests;
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "filter_dialog/warp_text_styles_tests.rs"]
+mod warp_text_styles_tests;

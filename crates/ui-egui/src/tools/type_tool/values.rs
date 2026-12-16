@@ -64,16 +64,31 @@ fn covering<S>(runs: impl Iterator<Item = (usize, S)>, a: usize, b: usize) -> Ve
 /// The character and paragraph styles the controls describe: the selected characters, the caret's style, every run
 /// of the selected type layers, else the tool defaults. Neither list is empty.
 fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
+    let (chars, paras, _) = target_styles_and_roman(app);
+    (chars, paras)
+}
+
+/// The target's character and paragraph styles, and whether the vertical type among them turns its roman text along
+/// the column; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
+type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<bool>);
+
+fn target_styles_and_roman(app: &PhotocraftApp) -> TargetStyles {
     runs_at_target(app).unwrap_or_else(|| {
         let (mut c, p) = default_styles(app);
         if let Some(size) = super::options_bar::new_type_size(app) {
             c.size_pt = size;
         }
-        (vec![c], vec![p])
+        let roman = roman_at_target(app, std::slice::from_ref(&c));
+        (vec![c], vec![p], roman)
     })
 }
 
-fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphStyle>)> {
+/// Whether all of `chars` turn their roman text, for a target of one orientation; `None` for horizontal type.
+fn roman_at_target(app: &PhotocraftApp, chars: &[CharStyle]) -> Option<bool> {
+    target_text(app).is_none_or(|t| t.orientation == photocraft_doc::text::Orientation::Vertical).then(|| chars.iter().all(|style| style.rotate_roman))
+}
+
+fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
     let (layer, range) = target(app)?;
     let st = target_doc(app)?;
     if app.ui.text_edit.is_some() {
@@ -82,7 +97,8 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
             let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
             let paras = covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b);
-            return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras));
+            let roman = roman_at_target(app, &chars);
+            return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
         let (mut c, p) = styles_at(app)?;
         // At a caret the kerning is the pair before it.
@@ -90,16 +106,26 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
             c.kerning = mode;
             c.kern = kern;
         }
-        return Some((vec![c], vec![p]));
+        let roman = roman_at_target(app, std::slice::from_ref(&c));
+        return Some((vec![c], vec![p], roman));
     }
     let texts: Vec<_> = st.selected_layers().iter().copied().filter_map(|id| text_layer(&st.doc, id)).collect();
     if texts.is_empty() {
         let (c, p) = styles_at(app)?;
-        return Some((vec![c], vec![p]));
+        let roman = roman_at_target(app, std::slice::from_ref(&c));
+        return Some((vec![c], vec![p], roman));
     }
-    let chars: Vec<CharStyle> = texts.iter().flat_map(|t| t.char_runs().into_iter().map(|r| r.style)).collect();
+    let mut chars: Vec<CharStyle> = Vec::new();
+    let mut roman = None;
+    for t in &texts {
+        let runs = t.char_runs();
+        if t.orientation == photocraft_doc::text::Orientation::Vertical {
+            roman = Some(roman.unwrap_or(true) && runs.iter().all(|r| r.style.rotate_roman));
+        }
+        chars.extend(runs.into_iter().map(|r| r.style));
+    }
     let paras: Vec<ParagraphStyle> = texts.iter().flat_map(|t| t.paragraph_runs().into_iter().map(|r| r.style)).collect();
-    (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras))
+    (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman))
 }
 
 /// The Character panel's Digits choices: the engine's `digits` name of each style and its label.
@@ -117,16 +143,19 @@ pub(crate) fn digit_entries() -> Vec<(String, String)> {
         (Digits::Telugu, tl!("Telugu")),
         (Digits::Kannada, tl!("Kannada")),
         (Digits::Malayalam, tl!("Malayalam")),
+        (Digits::ArabicIndic, tl!("Arabic-Indic")),
+        (Digits::Persian, tl!("Persian")),
     ]
     .into_iter()
     .map(|(d, label)| (digit_name(d).to_string(), label.to_string()))
     .collect()
 }
 
-/// The Character panel's Language choices: the BCP 47 tag the type command's `language` key takes and the language's
-/// name in the interface language, in alphabetical order of the name.
-pub(crate) fn language_entries() -> Vec<(String, String)> {
-    let mut entries: Vec<(String, String)> = [
+/// The Character panel's languages, 59 as in the reference application (#20244): the BCP 47 tag the type command's
+/// `language` key takes and the language's name in the interface language. A language with several variants lists
+/// first the one new text takes when the interface is in that language ([`locale_language`]).
+fn languages() -> [(&'static str, &'static str); 59] {
+    [
         ("ar", tl!("Arabic")),
         ("bg", tl!("Bulgarian")),
         ("bn", tl!("Bengali")),
@@ -134,10 +163,13 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
         ("cs", tl!("Czech")),
         ("da", tl!("Danish")),
         ("de-DE", tl!("German")),
+        ("de-1901", tl!("German (Traditional Spelling)")),
         ("de-CH", tl!("German (Switzerland)")),
+        ("de-CH-1901", tl!("German (Switzerland, Traditional Spelling)")),
         ("el", tl!("Greek")),
         ("en-US", tl!("English (US)")),
         ("en-GB", tl!("English (UK)")),
+        ("en-CA", tl!("English (Canada)")),
         ("es", tl!("Spanish")),
         ("et", tl!("Estonian")),
         ("fa", tl!("Persian")),
@@ -150,6 +182,7 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
         ("hr", tl!("Croatian")),
         ("hu", tl!("Hungarian")),
         ("id", tl!("Indonesian")),
+        ("is", tl!("Icelandic")),
         ("it", tl!("Italian")),
         ("ja", tl!("Japanese")),
         ("ka", tl!("Georgian")),
@@ -183,11 +216,32 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
         ("zh-Hans", tl!("Chinese (Simplified)")),
         ("zh-Hant", tl!("Chinese (Traditional)")),
     ]
-    .into_iter()
-    .map(|(tag, name)| (tag.to_string(), name.to_string()))
-    .collect();
+}
+
+/// The Character panel's Language choices: [`languages`] as `(tag, name)` pairs, in alphabetical order of the name.
+pub(crate) fn language_entries() -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = languages().into_iter().map(|(tag, name)| (tag.to_string(), name.to_string())).collect();
     entries.sort_by_cached_key(|(_, name)| name.to_lowercase());
     entries
+}
+
+/// [`character_values`], with the state of the Character panel menu's Standard Vertical Roman Alignment (#16375) from
+/// the same styles: whether the targeted vertical type's roman text is turned, `None` where no vertical type is targeted.
+pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<bool>) {
+    let (chars, _, roman) = target_styles_and_roman(app);
+    let missing = fonts_missing(app, &chars);
+    (shown_character_values(app, &chars, missing), roman)
+}
+
+/// The language new text takes when the interface is in `code` (an `interface.language` code such as `en`, `pt-br` or
+/// `sr-latn`): the listed tag equal to it, else the first listed variant of its language (`en` reads `en-US`).
+/// `None` for a language the list does not have.
+pub(super) fn locale_language(code: &str) -> Option<&'static str> {
+    fn primary(tag: &str) -> &str {
+        tag.split('-').next().unwrap_or(tag)
+    }
+    let tags = languages().map(|(tag, _)| tag);
+    tags.iter().find(|tag| tag.eq_ignore_ascii_case(code)).or_else(|| tags.iter().find(|tag| primary(tag).eq_ignore_ascii_case(primary(code)))).copied()
 }
 
 /// The character values at the target: equal values shown, differing ones mixed. Sizes show as the layer appears

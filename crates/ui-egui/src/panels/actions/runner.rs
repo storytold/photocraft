@@ -492,7 +492,13 @@ impl ActionRunner for ShellRunner<'_> {
 
     /// The gate judges the step before its dialog opens: a denied step neither runs nor pauses.
     fn authorize(&mut self, step: &ActionStep) -> Result<(), String> {
-        let resolved = actions_cmds::playback_params(&self.app.session, &step.command, &step.params).map_err(|e| e.to_string())?;
+        let resolved = match actions_cmds::playback_params(&self.app.session, &step.command, &step.params) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                self.failure_code = (step.command == "actions.play").then(|| error.automation_code());
+                return Err(error.to_string());
+            }
+        };
         if let Some(gate) = self.app.session.authorize
             && let Err(error) = gate(&step.command, &resolved)
         {
@@ -831,7 +837,7 @@ fn step_error(error: &str) -> std::borrow::Cow<'_, str> {
         )
         .into();
     }
-    // The refusals the status bar spells out (Global Light's Background-only reason, #14681).
+    // Translate recognized command refusals without changing the action step prefix.
     crate::app::translated_refusal(error).map_or(error.into(), Into::into)
 }
 
