@@ -2407,7 +2407,7 @@ fn clear_selected_text(app: &mut PhotocraftApp) -> Result<(), String> {
 /// Serializes a copied `CharStyle` for `type.pasteTextAttributes`, dropping imported metrics
 /// outside the command's accepted bounds so the rest of the style still applies.
 fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json::Value {
-    use photocraft_doc::text::{Caps, Digits, FontBaseline, Kerning};
+    use photocraft_doc::text::{Caps, FontBaseline, Kerning};
     let rgb = style.color.to_rgb();
     let mut obj = json!({
         "font": style.font_family,
@@ -2428,20 +2428,7 @@ fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json
         "features": style.features.iter().map(|f| (f.tag.clone(), json!(f.value))).collect::<serde_json::Map<_, _>>(),
         "variations": style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>(),
         "language": style.language.as_ref().map_or(serde_json::Value::Null, |lang| json!(lang)),
-        "digits": match style.digits {
-            Digits::AsTyped => "asTyped",
-            Digits::Western => "western",
-            Digits::Contextual => "contextual",
-            Digits::Devanagari => "devanagari",
-            Digits::Bengali => "bengali",
-            Digits::Gurmukhi => "gurmukhi",
-            Digits::Gujarati => "gujarati",
-            Digits::Odia => "odia",
-            Digits::Tamil => "tamil",
-            Digits::Telugu => "telugu",
-            Digits::Kannada => "kannada",
-            Digits::Malayalam => "malayalam",
-        },
+        "digits": crate::panels::type_panels_ui::style_options::digit_name(style.digits),
     });
     if !style.font_style.is_empty() {
         obj["fontStyle"] = json!(style.font_style);
