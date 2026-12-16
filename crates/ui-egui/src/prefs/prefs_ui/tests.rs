@@ -663,6 +663,43 @@ fn an_old_files_shift_tool_switch_migration_is_saved_with_the_new_version() {
 }
 
 #[test]
+fn an_old_files_font_names_in_english_takes_the_new_default() {
+    // #10321: Show Font Names in English is off by default, as in the reference application, so a non-English
+    // interface lists fonts by their own names. A settings file from before schema version 3, and a legacy file before
+    // version 3, holds `true` only because that was the old default: it loads off, its other type settings kept. A file
+    // at the current version keeps its choice, and turning it on after the migration stays on.
+    let ctx = egui::Context::default();
+    let saved = json!({"type": {"showFontNamesInEnglish": true, "smartQuotes": false}});
+    let (old_file, _) = app_with_json_at(&saved, Some(2));
+    let (old_legacy, _) = app_with_legacy_json(&saved, Some(2));
+    let (no_version, _) = app_with_legacy_json(&saved, None);
+    for (name, app) in [("config.toml", &old_file), ("legacy", &old_legacy), ("legacy without version", &no_version)] {
+        assert!(!app.session.prefs().type_.show_font_names_in_english, "{name}");
+        assert!(!app.session.prefs().type_.smart_quotes, "{name}: the other type settings are kept");
+    }
+    let (current, _) = app_with_json(&saved);
+    assert!(current.session.prefs().type_.show_font_names_in_english, "a file at the current version keeps its choice");
+
+    let (mut app, store) = app_with_json_at(&saved, Some(2));
+    tick(&mut app, &ctx);
+    app.run("prefs.set", json!({"values": {"type.showFontNamesInEnglish": true}})).unwrap();
+    tick(&mut app, &ctx);
+    assert_eq!(stored(&store)["schema_version"], json!(<prefs::SavedPrefs as Settings>::SCHEMA_VERSION));
+    let mut next = app_on(&store);
+    tick(&mut next, &ctx);
+    assert!(next.session.prefs().type_.show_font_names_in_english, "turned on, it stays on");
+}
+
+#[test]
+fn changing_the_layer_mask_double_click_row_answers_the_first_use_question() {
+    let key = "tools.doubleClickLayerMaskLaunchesSelectAndMask";
+    let (values, _) = super::fields::PrefPages::edits_to_values(vec![(key.to_string(), Some(true))]);
+    assert_eq!(values["tools.layerMaskDoubleClickAnswered"], true);
+    let (values, _) = super::fields::PrefPages::edits_to_values(vec![("tools.showTooltips".to_string(), Some(false))]);
+    assert!(values.get("tools.layerMaskDoubleClickAnswered").is_none(), "other rows leave the question to come");
+}
+
+#[test]
 fn legacy_floating_panel_ids_allow_preferences_and_workspaces_to_save() {
     // 0.23.1 gave the floating Properties pane this ID, outside TOML's integer range.
     const PROPERTIES_ID: u64 = (1 << 63) | 0x5052_4f50;
@@ -2021,9 +2058,9 @@ fn guide_and_artboard_rows_come_before_smart_guide_grid_and_slice_rows() {
     let (_, store) = app_with_store();
     let h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 1400.0), |_| {});
     let top = |label: &str| h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label}")).rect().top();
-    let guides = ["Guide color", "Guide style", "Artboard guide color", "Show Inactive Artboard Guides", "Inactive artboard guide color"];
+    let guides = ["Canvas guide color", "Canvas guide style", "Artboard guide color", "Show Inactive Artboard Guides", "Inactive artboard guide color"];
     let lowest_guide = guides.iter().map(|label| top(label)).fold(f32::MIN, f32::max);
-    for label in ["Smart guide color", "Grid color", "Slice color"] {
+    for label in ["Smart guide color", "Grid color", "Slice line color"] {
         assert!(top(label) > lowest_guide, "{label} is drawn above a guide row");
     }
 }
@@ -2119,7 +2156,7 @@ fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_co
     let h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
     let texts = painted_texts(&h);
     let at = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
-    let order = ["Appearance", "Appearance Mode", "Canvas color", "Presentation", "Language", "UI font size", "UI scale", "Options", "Show tooltips"];
+    let order = ["Appearance", "Appearance Mode", "Canvas color", "Presentation", "Language", "UI font size", "UI scale", "Options"];
     let tops: Vec<f32> = order.iter().map(|name| at(name).top()).collect();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "top to bottom {order:?}: {tops:?}");
     let ends: Vec<f32> = ["Appearance Mode", "Language", "Notification Duration (seconds)"].iter().map(|name| at(name).right()).collect();
@@ -2300,3 +2337,11 @@ fn collapsed_action_set_folders_survive_a_restart() {
     tick(&mut again, &ctx);
     assert_eq!(again.ui.actions.panel.settings.collapsed_sets, ["Portrait"]);
 }
+
+// The page's own tests, in a file of their own; this module is compiled only for tests.
+#[path = "guides_grid_page_layout_tests.rs"]
+mod guides_grid_page_layout_tests;
+
+// Preferences › Tools hover texts (#19008); this module is test-only already, so the file needs no gate of its own.
+#[path = "tools_tooltips_tests.rs"]
+mod tools_tooltips_tests;

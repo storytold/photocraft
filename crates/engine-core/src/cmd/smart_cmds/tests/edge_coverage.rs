@@ -27,6 +27,36 @@ fn a_scaled_down_opaque_source_keeps_its_border_opaque() {
     }
 }
 
+/// A placement only scaled and moved is drawn in its box snapped out to whole pixels and nothing
+/// past it. Measured in the reference application (#13273): a 40 x 40 px square scaled 55.5 %
+/// from its top-left at a 0.3 px offset covers exactly x and y 20..=42, transparent outside.
+#[test]
+fn a_scaled_placement_draws_nothing_past_its_snapped_box() {
+    let image = photocraft_codecs::Image::from_u8(40, 40, photocraft_codecs::ChannelLayout::Rgb, [200, 90, 40].repeat(40 * 40)).unwrap();
+    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("square.png");
+    std::fs::write(&path, &png).unwrap();
+    for depth in DEPTHS {
+        for interpolation in ["bicubic", "bilinear"] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": depth})).unwrap();
+            s.execute("file.placeEmbedded", json!({"path": path, "scale": 100, "center": [40, 40], "smartObject": true})).unwrap();
+            s.execute("edit.transform", json!({"scaleX": 55.5, "scaleY": 55.5, "reference": "topLeft", "dx": 0.3, "dy": 0.3, "interpolation": interpolation}))
+                .unwrap();
+            let state = s.active().unwrap();
+            let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
+            let b = surface.content_bounds();
+            assert_eq!(b, Rect::new(20, 20, 43, 43), "depth {depth}, {interpolation}: drawn outside the snapped box");
+            for i in 20..=42 {
+                for (x, y) in [(20, i), (42, i), (i, 20), (i, 42)] {
+                    assert!(surface.rgba(x, y)[3] > 0.0, "depth {depth}, {interpolation}: edge pixel ({x}, {y}) of the box left empty");
+                }
+            }
+        }
+    }
+}
+
 /// Convert to Layers keeps that border too when a linked mask reveals the contents up to the
 /// canvas edge: the mask repeats the canvas edge as the pixels do, instead of fading to its
 /// hidden default (#16932).
