@@ -80,11 +80,12 @@ class TestCiTestBudget(unittest.TestCase):
             self.assertIn("::warning::slow test photocraft-geom::tests::rect_intersect", err.getvalue())
 
     def test_enforce_emits_error_when_warn_secs_exceeds_fail_secs(self):
-        xml = """\
+        took, warn_limit, fail_limit = 45, 60, 30
+        xml = f"""\
 <?xml version="1.0" encoding="UTF-8"?>
 <testsuites>
-  <testsuite name="suite" tests="1" failures="0" errors="0" time="45.00">
-    <testcase name="slow_45s" classname="suite" time="45.00"/>
+  <testsuite name="suite" tests="1" failures="0" errors="0" time="{took}.00">
+    <testcase name="slow_test" classname="suite" time="{took}.00"/>
   </testsuite>
 </testsuites>
 """
@@ -94,22 +95,26 @@ class TestCiTestBudget(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with mock.patch.dict(os.environ, _without_github_actions(), clear=True):
                 with redirect_stdout(out), redirect_stderr(err):
-                    rc = budget.main(["--warn-secs", "60", "--fail-secs", "30", "--enforce", "--top", "0", str(p)])
+                    rc = budget.main(["--warn-secs", str(warn_limit), "--fail-secs", str(fail_limit), "--enforce",
+                                      "--top", "0", str(p)])
             self.assertEqual(rc, 1)
-            self.assertIn("error: test suite::slow_45s took 45.00s (exceeds --fail-secs 30.00s)", err.getvalue())
+            # The message reports the measured duration and the limit the run was given.
+            self.assertIn(f"error: test suite::slow_test took {took:.2f}s (exceeds --fail-secs {fail_limit:.2f}s)",
+                          err.getvalue())
             self.assertNotIn("warning:", err.getvalue())
 
     def test_max_total_secs_without_enforce_does_not_emit_per_test_error(self):
-        xml = """\
+        took, warn_limit, total_limit = 35, 10, 20
+        xml = f"""\
 <?xml version="1.0" encoding="UTF-8"?>
 <testsuites>
-  <testsuite name="suite" tests="1" failures="0" errors="0" time="35.00">
-    <testcase name="slow_35s" classname="suite" time="35.00"/>
+  <testsuite name="suite" tests="1" failures="0" errors="0" time="{took}.00">
+    <testcase name="slow_test" classname="suite" time="{took}.00"/>
   </testsuite>
 </testsuites>
 """
         cases = budget.parse_report(xml)
-        res = budget.evaluate_budget(cases, max_total_secs=20.0)
+        res = budget.evaluate_budget(cases, max_total_secs=float(total_limit))
         self.assertFalse(res["per_test_failed"])
         self.assertTrue(res["total_exceeded"])
         self.assertTrue(res["failed"])
@@ -120,11 +125,11 @@ class TestCiTestBudget(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with mock.patch.dict(os.environ, _without_github_actions(), clear=True):
                 with redirect_stdout(out), redirect_stderr(err):
-                    rc = budget.main(["--max-total-secs", "20", str(p)])
+                    rc = budget.main(["--warn-secs", str(warn_limit), "--max-total-secs", str(total_limit), str(p)])
             self.assertEqual(rc, 1)
             stderr = err.getvalue()
-            self.assertIn("warning: slow test suite::slow_35s took 35.00s (> 10.00s)", stderr)
-            self.assertIn("error: total test time 35.00s exceeds --max-total-secs 20.00s", stderr)
+            self.assertIn(f"warning: slow test suite::slow_test took {took:.2f}s (> {warn_limit:.2f}s)", stderr)
+            self.assertIn(f"error: total test time {took:.2f}s exceeds --max-total-secs {total_limit:.2f}s", stderr)
             self.assertNotIn("exceeds --fail-secs", stderr)
 
     def test_junit_missing_durations_fail_an_enforced_run(self):
@@ -156,8 +161,11 @@ class TestCiTestBudget(unittest.TestCase):
                     rc = budget.main(["--enforce", str(p)])
             self.assertEqual(rc, 1)
             stderr = err.getvalue()
-            self.assertIn("no duration reported for 2 executed test(s): suite::bad_time_attr, suite::no_time_attr",
+            # The two executed tests without a usable time are named; the skipped one is not.
+            unmeasured = ["suite::bad_time_attr", "suite::no_time_attr"]
+            self.assertIn(f"no duration reported for {len(unmeasured)} executed test(s): {', '.join(unmeasured)}",
                           stderr)
+            self.assertNotIn("skipped_no_time", stderr)
             self.assertIn("the enforced budget cannot be measured", stderr)
 
     def test_json_missing_durations_fail_an_enforced_run(self):
