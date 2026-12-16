@@ -12,6 +12,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use photocraft_algo::face_liquify::{FaceSliders, Landmarks, apply_faces, validate_landmarks};
 use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, apply_liquify, apply_liquify_with, auto_cell};
 use photocraft_algo::perspective::{PerspectiveMap, Plane, Straighten, straighten};
 use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp_with_mask_with, warp_with_mesh_with};
@@ -59,6 +60,114 @@ pub fn liquify_params(cmd: &str, p: &Value, canvas: Rect) -> Result<(Vec<Liquify
         }
     };
     Ok((strokes, cell))
+}
+
+/// One face of Liquify's Face Reshape: its landmarks (or the index of a detected face) and its
+/// sliders.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceSpec {
+    pub index: usize,
+    pub landmarks: Option<Landmarks>,
+    pub sliders: FaceSliders,
+}
+
+/// The most faces one Liquify takes (`faces`). A group photo has a few dozen at most.
+pub const MAX_FACES: usize = 64;
+
+/// Face Reshape params: `faces`, each `{"face": n?, "landmarks": [[x,y]×5]?, sliders…}`.
+pub fn liquify_faces(cmd: &str, p: &Value) -> Result<Vec<FaceSpec>> {
+    let Some(v) = p.get("faces") else { return Ok(Vec::new()) };
+    let list = v.as_array().ok_or_else(|| bad(cmd, "`faces` must be a list"))?;
+    // Every face runs up to two dozen warps over the field: a script must not ask for thousands.
+    if list.len() > MAX_FACES {
+        return Err(bad(cmd, format!("at most {MAX_FACES} faces (got {})", list.len())));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for (i, f) in list.iter().enumerate() {
+        let mut o = f.as_object().cloned().ok_or_else(|| bad(cmd, "each face is an object of sliders"))?;
+        let index = match o.remove("face") {
+            None => i,
+            Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`face` is the index of a detected face"))?,
+        };
+        let landmarks = match o.remove("landmarks") {
+            None => None,
+            Some(v) => {
+                let lm: Landmarks = serde_json::from_value(v).map_err(|_| bad(cmd, "`landmarks` must be five [x, y] points (eyes, nose, mouth corners)"))?;
+                validate_landmarks(&lm).map_err(|e| bad(cmd, e))?;
+                Some(lm)
+            }
+        };
+        let sliders: FaceSliders = serde_json::from_value(Value::Object(o)).map_err(|e| bad(cmd, format!("bad face sliders: {e}")))?;
+        sliders.validate().map_err(|e| bad(cmd, e))?;
+        out.push(FaceSpec { index, landmarks, sliders });
+    }
+    Ok(out)
+}
+
+/// The landmarks and sliders of each face that changes something: given ones as they are, the
+/// others from `detect` (called at most once). Faces with neutral sliders are left out, so they
+/// never start detection or fail on a face that isn't there.
+pub fn resolve_faces(cmd: &str, specs: &[FaceSpec], detect: impl FnOnce() -> Result<Vec<Landmarks>>) -> Result<Vec<(Landmarks, FaceSliders)>> {
+    let mut found: Option<Vec<Landmarks>> = None;
+    let mut detect = Some(detect);
+    let mut out = Vec::with_capacity(specs.len());
+    for f in specs.iter().filter(|f| !f.sliders.is_neutral()) {
+        let lm = match f.landmarks {
+            Some(lm) => lm,
+            None => {
+                if found.is_none() {
+                    found = Some(detect.take().map_or_else(|| Ok(Vec::new()), |d| d())?);
+                }
+                let faces = found.as_deref().unwrap_or_default();
+                *faces.get(f.index).ok_or_else(|| bad(cmd, format!("no face {} (found {})", f.index, faces.len())))?
+            }
+        };
+        out.push((lm, f.sliders));
+    }
+    Ok(out)
+}
+
+/// `p` with the landmarks `resolve_faces` used written into each face that changes something, so a
+/// smart filter replays the same warp without detecting again. `specs` is `liquify_faces(p)`, one
+/// per entry of `p["faces"]`; `faces` is what `resolve_faces` made of them.
+fn with_resolved_landmarks(p: &Value, specs: &[FaceSpec], faces: &[(Landmarks, FaceSliders)]) -> Value {
+    let mut out = p.clone();
+    let Some(list) = out.get_mut("faces").and_then(Value::as_array_mut) else { return out };
+    let mut resolved = faces.iter();
+    for (v, spec) in list.iter_mut().zip(specs) {
+        if spec.sliders.is_neutral() {
+            continue;
+        }
+        let (Some((lm, _)), Value::Object(o)) = (resolved.next(), v) else { break };
+        o.remove("face");
+        o.insert("landmarks".into(), json!(lm));
+    }
+    out
+}
+
+/// Landmarks of the faces in `surf` over `canvas`, best first.
+fn surface_faces(surf: &Surface, canvas: Rect) -> Result<Vec<Landmarks>> {
+    let found = crate::faces::in_surface(surf, canvas, crate::faces::MIN_SCORE)?;
+    Ok(found.iter().map(|f| f.landmarks.map(|[x, y]| [f64::from(x), f64::from(y)])).collect())
+}
+
+/// The Liquify field: the faces' sliders first, then the strokes in order. Checks `ctl` before the
+/// field is allocated, between warps and as [`LiquifyField::from_strokes_with`] does;
+/// `Err(Cancelled)` once it is cancelled.
+fn liquify_field(canvas: Rect, cell: f64, faces: &[(Landmarks, FaceSliders)], strokes: &[LiquifyStroke], ctl: &Interrupt) -> Result<LiquifyField> {
+    if faces.is_empty() {
+        return LiquifyField::from_strokes_with(canvas, cell, strokes, ctl).ok_or(EngineError::Cancelled);
+    }
+    if ctl.cancelled() {
+        return Err(EngineError::Cancelled);
+    }
+    let mut field = LiquifyField::new(canvas, cell);
+    apply_faces(&mut field, faces, ctl).ok_or(EngineError::Cancelled)?;
+    if ctl.cancelled() {
+        return Err(EngineError::Cancelled);
+    }
+    field.replay_with(strokes, ctl).ok_or(EngineError::Cancelled)?;
+    Ok(field)
 }
 
 /// Puppet Warp params.
@@ -283,7 +392,14 @@ pub fn apply_to_surface_with(id: &str, params: &Value, surf: &Surface, canvas: R
     match id {
         LIQUIFY => {
             let (strokes, cell) = liquify_params(id, params, canvas).ok()?;
-            let Some(field) = LiquifyField::from_strokes_with(canvas, cell, &strokes, ctl) else { return Some(Err(EngineError::Cancelled)) };
+            let specs = liquify_faces(id, params).ok()?;
+            // The command stores the landmarks it used; params edited since may name a face to
+            // detect instead. One that can't be found leaves the smart object as it is.
+            let faces = resolve_faces(id, &specs, || surface_faces(surf, canvas)).ok()?;
+            let field = match liquify_field(canvas, cell, &faces, &strokes, ctl) {
+                Ok(field) => field,
+                Err(e) => return Some(Err(e)),
+            };
             Some(cancelled().and_then(|()| apply_liquify_with(surf, &field, ctl).ok_or(EngineError::Cancelled)))
         }
         // A stored warp too far to render leaves the smart object as it is (#1019).
@@ -417,8 +533,9 @@ type MaskFn = Option<Box<dyn Fn(&Surface, Option<&Surface>, &Interrupt) -> Resul
 /// An `Err` leaves the layer as it was.
 type LayerFn = Box<dyn Fn(&Surface, Option<&Surface>, Rect, &Interrupt) -> Result<Option<Surface>> + Send>;
 /// Work run on the worker before a smart object records its smart filter (Liquify measures its
-/// field there for the result).
-type SmartFn = Option<Box<dyn FnOnce(&Interrupt) -> Result<()> + Send>>;
+/// field there for the result). Takes the params to record and gives them back, completed with what
+/// that work found (Liquify's detected faces).
+type SmartFn = Option<Box<dyn FnOnce(Value, &Interrupt) -> Result<Value> + Send>>;
 
 /// Whether `cmd` deforms the mask or channel `p` targets instead of the layer, as in Photoshop:
 /// Liquify a layer mask, alpha channel or the Quick Mask (#10457), Puppet Warp a layer mask (Adobe
@@ -518,11 +635,12 @@ fn run_on_layer(
                 // As filters do: a pixel or full lock refuses the smart filter (the position lock
                 // doesn't, since the smart object itself stays put).
                 check_locks(l, group, false)?;
-                let sf = SmartFilter { command: cmd, params, blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
                 ctx.stage(0.0, 1.0, &name, |ctl| {
-                    if let Some(smart) = smart {
-                        smart(ctl)?;
-                    }
+                    let params = match smart {
+                        Some(smart) => smart(params, ctl)?,
+                        None => params,
+                    };
+                    let sf = SmartFilter { command: cmd, params, blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
                     // The job's context, so Cancel and progress reach the re-render.
                     crate::smart_cmds::add_smart_filter_in(&mut doc, id, sf, selection.as_ref(), ctx)
                 })?;
@@ -561,22 +679,38 @@ fn run_on_layer(
     )
 }
 
+fn landmarks_of(faces: &[(Landmarks, FaceSliders)]) -> Vec<Landmarks> {
+    faces.iter().map(|(lm, _)| *lm).collect()
+}
+
 fn liquify(s: &mut Session, p: &Value) -> Result<Value> {
     let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
     let (strokes, cell) = liquify_params(LIQUIFY, p, canvas)?;
+    let specs = liquify_faces(LIQUIFY, p)?;
     let id = target(s, p)?;
-    if strokes.is_empty() {
+    if strokes.is_empty() && specs.iter().all(|f| f.sliders.is_neutral()) {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
     let t0 = Stopwatch::start();
-    // The field is built on the worker with the warp: replaying the strokes over a large canvas
-    // takes a while. Its largest displacement comes back with the result. A smart object's
-    // filter builds its own field when it renders, so for the result it is measured on the
-    // worker too, before the filter is recorded.
-    let found: Arc<OnceLock<f32>> = Arc::default();
+    // The field is built on the worker with the warp: finding the faces and replaying the strokes
+    // over a large canvas takes a while. Its largest displacement and the faces it used come back
+    // with the result. A smart object's filter builds its own field when it renders, so for the
+    // result it is measured on the worker too, before the filter is recorded.
+    let found: Arc<OnceLock<(f32, Vec<Landmarks>)>> = Arc::default();
     let report = found.clone();
     let measured = found.clone();
-    let smart_strokes = strokes.clone();
+    // The faces are those of the layer's pixels, also when Liquify works on its mask or a channel.
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let build = move |ctl: &Interrupt| -> Result<_> {
+        let faces = resolve_faces(LIQUIFY, &specs, || match doc.layer(id).and_then(Layer::surface) {
+            Some(surf) => surface_faces(surf, canvas),
+            None => Err(EngineError::Other("Face Reshape needs a layer with pixels to find faces in".into())),
+        })?;
+        let field = liquify_field(canvas, cell, &faces, &strokes, ctl)?;
+        Ok((field, faces, specs.clone()))
+    };
+    let build = Arc::new(build);
+    let build_smart = build.clone();
     run_on_layer(
         s,
         LIQUIFY,
@@ -586,8 +720,8 @@ fn liquify(s: &mut Session, p: &Value) -> Result<Value> {
         Box::new(move |surf, sel, _, ctl| {
             // Checked before the field is allocated and between strokes, so Cancel stops the
             // replay instead of waiting for the rest of the strokes.
-            let field = LiquifyField::from_strokes_with(canvas, cell, &strokes, ctl).ok_or(EngineError::Cancelled)?;
-            let _ = report.set(field.max_displacement());
+            let (field, faces, _) = build(ctl)?;
+            let _ = report.set((field.max_displacement(), landmarks_of(&faces)));
             if field.is_identity() {
                 return Ok(None);
             }
@@ -598,17 +732,21 @@ fn liquify(s: &mut Session, p: &Value) -> Result<Value> {
             }))
         }),
         None,
-        Some(Box::new(move |ctl: &Interrupt| {
-            let field = LiquifyField::from_strokes_with(canvas, cell, &smart_strokes, ctl).ok_or(EngineError::Cancelled)?;
+        Some(Box::new(move |params: Value, ctl: &Interrupt| {
+            let (field, faces, specs) = build_smart(ctl)?;
             if ctl.cancelled() {
                 return Err(EngineError::Cancelled);
             }
-            let _ = measured.set(field.max_displacement());
-            Ok(())
+            let _ = measured.set((field.max_displacement(), landmarks_of(&faces)));
+            // The filter stores the landmarks it was made with, not face indices to detect again.
+            Ok(with_resolved_landmarks(&params, &specs, &faces))
         })),
         move |mut r| {
-            if let Some(max) = found.get() {
+            if let Some((max, faces)) = found.get() {
                 r["maxDisplacement"] = json!(max);
+                if !faces.is_empty() {
+                    r["faces"] = json!(faces);
+                }
             }
             r["ms"] = json!(t0.ms());
             r
@@ -714,7 +852,7 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    const L: &str = r##"{"strokes":[{"tool":"forwardWarp|reconstruct|smooth|twirlCw|twirlCcw|pucker|bloat|pushLeft|freeze|thaw|lassoMask|reconstructAll","size":px=100,"density":0-100=50,"pressure":0-100=100,"rate":0-100=80,"points":[[x,y,pressure?,ms?]…] (ms: milliseconds since the previous point; a point with it follows the pointer exactly and times the stationary tools in real time, as the dialog records them),"amount":%? (twirlCcw: twirlCw reversed, what an Alt-drag with Twirl Clockwise records; reconstructAll; lassoMask: 1 freezes the polygon in points, 0 thaws it)}…],"meshSize":px? (field resolution, px per node; default 2, or 4 above 4 MP),"layer":id?} — strokes replay in order on a fresh field; a selection limits the effect; on a smart object it becomes a smart filter"##;
+    const L: &str = r##"{"strokes":[{"tool":"forwardWarp|reconstruct|smooth|twirlCw|twirlCcw|pucker|bloat|pushLeft|freeze|thaw|lassoMask|reconstructAll","size":px=100,"density":0-100=50,"pressure":0-100=100,"rate":0-100=80,"points":[[x,y,pressure?,ms?]…] (ms: milliseconds since the previous point; a point with it follows the pointer exactly and times the stationary tools in real time, as the dialog records them),"amount":%? (twirlCcw: twirlCw reversed, what an Alt-drag with Twirl Clockwise records; reconstructAll; lassoMask: 1 freezes the polygon in points, 0 thaws it)}…],"meshSize":px? (field resolution, px per node; default 2, or 4 above 4 MP),"faces":[{"face":n? (index of a detected face; default its place in the list),"landmarks":[[x,y]×5]? (eyes, nose, mouth corners, image left first; instead of detecting),"eyeSize","eyeHeight","eyeWidth","eyeTilt": -100..100 or [left,right],"eyeDistance","noseHeight","noseWidth","smile","upperLip","lowerLip","mouthWidth","mouthHeight","forehead","chinHeight","jawline","faceWidth": -100..100=0}…] (Face Reshape, at most 64; applied before the strokes),"layer":id?} — strokes replay in order on a fresh field; a selection limits the effect; on a smart object it becomes a smart filter"##;
     const P: &str = r##"{"pins":[{"src":[x,y],"dst":[x,y],"rotate":deg?,"depth":n?}…],"mode":"rigid|normal|distort"="normal","density":"fewer|normal|more"="normal","expansion":px=2,"interpolation":"bicubic|bilinear|nearest","layer":id?} — mesh over the opaque region, as-rigid-as-possible; on a smart object it becomes a smart filter"##;
     const Q: &str = r##"{"planes":[{"src":[[x,y]×4],"dst":[[x,y]×4]}…] (corners clockwise from top-left; corners that coincide in src are linked),"straighten":"horizontal|vertical|auto"?,"interpolation":"bicubic|bilinear|nearest","layer":id?}"##;
     vec![

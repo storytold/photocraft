@@ -1,53 +1,14 @@
-//! Face detection (#3603): the faces in the document, with their box and five landmarks, from
-//! [`photocraft_algo::faces`]. Select › Color Range's Detect Faces and Face-Aware Liquify read
-//! faces through [`faces_in`]; `image.detectFaces` reports them to scripts and agents.
+//! Face detection (#3603): `image.detectFaces` reports the faces in the document, with their box and
+//! five landmarks, to scripts and agents. [`photocraft_engine_core::faces`] finds them.
 
 use photocraft_algo::faces::{self, Face};
-use photocraft_doc::{Document, LayerId};
+use photocraft_engine_core::faces::{UNAVAILABLE, in_document};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-/// Faces scoring below this are left out unless asked for (libfacedetection's own threshold for a
-/// reliable face).
-pub const MIN_SCORE: f32 = 0.5;
-
-/// Why there are no faces in the browser build (see [`photocraft_algo::faces`]).
-const UNAVAILABLE: &str = "face detection isn't available in the browser version of PhotoCraft; use the desktop app";
-
-/// The faces in `px` (`w × h` straight RGBA), as [`faces::detect`] finds them.
-pub fn detect(px: &[[f32; 4]], w: usize, h: usize, min_score: f32) -> Result<Vec<Face>> {
-    if !faces::AVAILABLE {
-        return Err(EngineError::Other(UNAVAILABLE.into()));
-    }
-    faces::detect(px, w, h, min_score).ok_or_else(|| EngineError::Other("face detection failed".into()))
-}
-
-/// The faces in `doc`, best first: in the composite, or in the active layer's pixels when
-/// `all_layers` is off. Coordinates are document pixels.
-pub fn faces_in(doc: &Document, active: Option<LayerId>, all_layers: bool, min_score: f32) -> Result<Vec<Face>> {
-    let area = doc.bounds();
-    // Both paths hold the whole canvas as straight RGBA f32, however few tiles the layers store:
-    // refuse a canvas past the working budget before allocating it.
-    crate::allocation::check_dense(area, 16, "face detection")?;
-    let (w, h) = (area.width() as usize, area.height() as usize);
-    let surface = active.and_then(|id| doc.layer(id)).and_then(|l| l.surface()).filter(|_| !all_layers);
-    let px = match surface {
-        Some(surf) => {
-            let mut px = vec![[0.0f32; 4]; w * h];
-            surf.read_rgba_into(area, &mut px);
-            px
-        }
-        None => photocraft_compose::render(doc, area).into_px(),
-    };
-    let found = detect(&px, w, h, min_score)?;
-    let (x0, y0) = (area.x0 as f32, area.y0 as f32);
-    Ok(found
-        .into_iter()
-        .map(|f| Face { rect: [f.rect[0] + x0, f.rect[1] + y0, f.rect[2], f.rect[3]], landmarks: f.landmarks.map(|[x, y]| [x + x0, y + y0]), ..f })
-        .collect())
-}
+pub use photocraft_engine_core::faces::MIN_SCORE;
 
 fn face_json(f: &Face) -> Value {
     let pt = |i: usize| json!([f.landmarks[i][0], f.landmarks[i][1]]);
@@ -70,7 +31,7 @@ fn detect_faces(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_bool().ok_or_else(|| bad("sampleAllLayers must be true or false"))?,
     };
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let found = faces_in(&d.doc, d.active_layer, all_layers, min_score)?;
+    let found = in_document(&d.doc, d.active_layer, all_layers, min_score)?;
     Ok(json!({ "faces": found.iter().map(face_json).collect::<Vec<_>>() }))
 }
 
