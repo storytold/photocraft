@@ -1974,10 +1974,12 @@ fn content_aware_move_samples_all_layers_onto_an_empty_layer() {
     paint_layer(&mut s, with_object(20, 26));
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
-    // Without Sample All Layers the empty layer has nothing to move.
-    s.execute("paint.contentAwareMove", json!({"offset": [70, 0]})).unwrap();
+    // Without Sample All Layers the empty layer is refused: nothing is written and no History step.
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("paint.contentAwareMove", json!({"offset": [70, 0]})).unwrap_err().to_string();
+    assert_eq!(err, super::content_aware_move::REFUSAL_EMPTY);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
     assert!(rgba(&s, 95, 31)[3] < 0.01);
-    s.execute("edit.undo", json!({})).unwrap();
     s.execute("paint.contentAwareMove", json!({"offset": [70, 0], "sampleAllLayers": true})).unwrap();
     assert!(is_object(rgba(&s, 95, 31)), "the object is painted onto the empty layer: {:?}", rgba(&s, 95, 31));
     let fill = rgba(&s, 25, 31);
@@ -2448,7 +2450,7 @@ fn live_dab_batches_match_the_accumulating_renderer() {
     // 8 bits (integers, and the measured Smudge mode only 8-bit RGB gets in `dab.rs`) and 32 bits (floats): 16 bits
     // differs from 8 only in the raster's shared encode, which the live and the reference renderer both use (#15652).
     for depth in [8, 32] {
-        let mut s = session(200, 90, depth, "rgb");
+        let mut s = session(100, 45, depth, "rgb");
         s.execute("layer.new.layer", json!({})).unwrap();
         paint_layer(&mut s, |x, y| {
             let mut c = texture(x, y);
@@ -2457,6 +2459,9 @@ fn live_dab_batches_match_the_accumulating_renderer() {
         });
         let id = s.active().unwrap().active_layer.unwrap();
         let pre = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
+
+        // A fixed region containing all dabs plus their read neighbourhoods.
+        let orig = Region::read(&pre, Rect::new(-64, -64, 192, 128));
         for case in ["soft", "hard", "sampled", "dynamics", "smoothing", "smoothing_catch_up"] {
             *s.tools.brush = BrushSettings::default();
             match case {
@@ -2470,7 +2475,7 @@ fn live_dab_batches_match_the_accumulating_renderer() {
                     b.shape_dynamics.angle.jitter = 0.7;
                     b.shape_dynamics.size.jitter = 0.3;
                     b.dual_brush.enabled = true;
-                    b.dual_brush.size = 12.0;
+                    b.dual_brush.size = 6.0;
                     b.wet_edges = true;
                     b.noise = true;
                     b.texture.enabled = true;
@@ -2485,23 +2490,22 @@ fn live_dab_batches_match_the_accumulating_renderer() {
                 _ => {}
             }
             let points = [
-                StrokePoint::new(-5.0, 30.0, 0.3),
-                StrokePoint::new(70.0, 40.0, 1.0),
-                StrokePoint::new(150.0, 55.0, 0.6),
-                StrokePoint::new(60.0, 35.0, 0.8),
-                StrokePoint::new(61.0, 35.5, 0.2),
+                StrokePoint::new(-2.5, 15.0, 0.3),
+                StrokePoint::new(35.0, 20.0, 1.0),
+                StrokePoint::new(75.0, 27.5, 0.6),
+                StrokePoint::new(30.0, 17.5, 0.8),
+                StrokePoint::new(30.5, 17.75, 0.2),
             ];
             for (cmd, extra) in dab_cases() {
-                let mut p = dab_opts(&[[-5.0, 30.0]], if case == "hard" { 100 } else { 0 }, &extra);
-                p["points"] = json!([[-5.0, 30.0, 0.3]]);
+                let mut p = dab_opts(&[[-2.5, 15.0]], if case == "hard" { 100 } else { 0 }, &extra);
+                p["points"] = json!([[-2.5, 15.0, 0.3]]);
+                p["size"] = json!(20);
                 p["opacity"] = json!(57);
                 p["flow"] = json!(63);
                 let (stroke, _) = parse_brush(&s, &p, cmd).unwrap();
                 let (tool, _) = DabTool::parse(&s, cmd, &p, &stroke).unwrap();
                 let mut effect = tool.effect(pre.format(), stroke.brush.spacing, false);
                 let mut reference = StrokeRenderer::new(&stroke.brush, None, 1.0).record_dabs();
-                // A fixed region containing all dabs plus their read neighbourhoods.
-                let orig = Region::read(&pre, Rect::new(-128, -128, 384, 256));
                 let mut work = orig.clone();
                 let mut shown = pre.clone();
                 let mut done = 0;
@@ -2667,6 +2671,76 @@ fn remove_open_strokes_and_the_selection_limit_what_changes() {
     let err = s.execute("paint.remove", json!({"points": [[46, 30]], "size": 20})).unwrap_err().to_string();
     assert!(err.contains("check the selection"), "{err}");
     assert!(!near(rgba(&s, 46, 30), bg, 0.05));
+}
+
+/// The fringe outside the selection outline is only partly selected (#8975).
+fn feathered_remove_session(depth: u64) -> (Session, f32) {
+    let mut s = square_session(depth, "rgb");
+    s.execute("select.rect", json!({"x": 42, "y": 18, "width": 24, "height": 24, "feather": 4})).unwrap();
+    let weight = s.active().unwrap().doc.selection.as_ref().unwrap().sample_channel(41, 30, 0);
+    assert!(weight > 0.0 && weight < 0.5, "outside the outline: {weight}");
+    (s, weight)
+}
+
+#[test]
+fn remove_blends_the_feather_once_and_undo_restores_the_edge() {
+    for depth in DEPTHS {
+        let (mut s, weight) = feathered_remove_session(depth);
+        let before = rgba(&s, 41, 30);
+        let background = rgba(&s, 10, 10);
+        s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16})).unwrap();
+        let expected = std::array::from_fn(|i| before[i] * (1.0 - weight) + background[i] * weight);
+        let edge = rgba(&s, 41, 30);
+        assert!(near(edge, expected, 0.03), "{depth}-bit: {edge:?} vs {expected:?} at {weight}");
+        assert!(near(rgba(&s, 50, 30), background, 0.03));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(rgba(&s, 41, 30), before);
+    }
+}
+
+#[test]
+fn remove_feather_limits_alpha_on_new_and_empty_layers() {
+    for new_layer in [true, false] {
+        let (mut s, weight) = feathered_remove_session(8);
+        let background = rgba(&s, 10, 10);
+        if !new_layer {
+            s.execute("layer.new.layer", json!({})).unwrap();
+        }
+        s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "sampleAllLayers": true, "newLayer": new_layer})).unwrap();
+        let edge = rgba(&s, 41, 30);
+        assert!((edge[3] - weight).abs() <= tol(8), "new layer {new_layer}: {edge:?} at {weight}");
+        assert!((edge[0] - background[0]).abs() < 0.03, "straight colour survives the feather");
+        assert_eq!(rgba(&s, 30, 30)[3], 0.0, "outside the selection");
+    }
+}
+
+#[test]
+fn remove_keeps_locked_alpha_at_a_feathered_edge() {
+    let (mut s, weight) = feathered_remove_session(8);
+    let background = rgba(&s, 10, 10);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("lock", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.surface_mut().unwrap().write_pixel(41, 30, &[0.0, 0.0, 0.0, 0.5]);
+        layer.locks.transparency = true;
+        Ok(())
+    })
+    .unwrap();
+    let alpha = rgba(&s, 41, 30)[3];
+    s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "sampleAllLayers": true})).unwrap();
+    let edge = rgba(&s, 41, 30);
+    assert_eq!(edge[3], alpha);
+    assert!((edge[0] - background[0] * weight).abs() < 0.03, "{edge:?}");
+    assert_eq!(rgba(&s, 46, 30), [0.0; 4], "locked clear pixels stay untouched");
+}
+
+#[test]
+fn remove_stroke_crossing_a_hard_boundary_stops_at_the_selection() {
+    let mut s = square_session(8, "rgb");
+    s.execute("select.rect", json!({"x": 42, "y": 18, "width": 24, "height": 24})).unwrap();
+    s.execute("paint.remove", json!({"points": [[38, 30], [54, 30]], "size": 16, "newLayer": true})).unwrap();
+    assert_eq!(rgba(&s, 41, 30)[3], 0.0);
+    assert_eq!(rgba(&s, 42, 30)[3], 1.0);
 }
 
 #[test]

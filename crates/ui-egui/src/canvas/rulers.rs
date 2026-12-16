@@ -3,7 +3,7 @@
 //! every change runs as an undoable engine command (`view.newGuide` / `view.moveGuide` / `view.deleteGuide`).
 
 use craft::behavior::kurbo::{Point, Rect as DocRect, Vec2};
-use craft::behavior::{Axis, EditEvent, RulerUnits, Ticks};
+use craft::behavior::{Axis, EditEvent, GesturePhase, RulerUnits, Ticks};
 use craft::theme::Rgba;
 use craft::ui::canvas::{Guide, GuideDrag, GuideKey, GuideLine, RulerText, Rulers};
 use craft::ui::canvas_controls::{CanvasGrid, GridLine, Guides, GuidesOutput};
@@ -110,7 +110,7 @@ fn guides_of(list: &photocraft_doc::Guides, color: [u8; 3], line: GuideLine, loc
 /// Whether `tool` takes guides with the platform command key held: the selection tools and every tool on which ⌘ is
 /// the Move tool (`tools::takes_command_stand_in`), not while a lasso outline is open, Free Transform runs or type
 /// is being edited. A tool's own drag holds the pointer, so the guides get no press during one.
-fn moves_with_command(app: &PhotocraftApp, tool: Tool) -> bool {
+pub(crate) fn moves_with_command(app: &PhotocraftApp, tool: Tool) -> bool {
     let takes = crate::canvas::tools::takes_command_stand_in(tool) || crate::canvas::tools::family(tool) == Family::Selection;
     let idle = !app.canvas_tools.selection.outline_open() && app.ui.transform.is_none() && app.ui.text_edit.is_none();
     takes && idle
@@ -130,11 +130,37 @@ pub(crate) fn texts(app: &PhotocraftApp, idx: usize) -> Option<(RulerText, Ruler
 /// The rulers of document `host.idx`'s canvas, which the canvas shows along its top and left edges while View >
 /// Rulers is on: the view lies inside them. `zero` holds the zero point they edit; the document's own is set here.
 /// Only the active document's canvas takes the pointer. [`run_rulers`] runs what they reported.
+/// A right-click on the corner opens no menu (either ruler still opens the units menu), and the pointer over the
+/// rulers and the corner is the plain arrow, as in the reference application (#19590).
 pub(crate) fn strips<'a>(app: &PhotocraftApp, host: CanvasHost, zero: &'a mut Point) -> Option<Rulers<'a>> {
     let doc = app.session.documents().get(host.idx)?.doc.clone();
     *zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let primary = app.session.active_index() == Some(host.idx);
-    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::bound(zero)).interactive(primary).units(&UNIT_KINDS[..]))
+    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::bound(zero)).interactive(primary).units(&UNIT_KINDS[..]).corner_menu(false).arrow_pointer(true))
+}
+
+/// The pointer while a guide is dragged out of a ruler: the double arrow across it, following the direction Alt turns
+/// it to. The rulers keep the arrow with `arrow_pointer` and nothing else sets a pointer for such a drag over the
+/// canvas. `drag` is what the rulers reported for the pass, `view` the canvas's view.
+pub(crate) fn guide_pointer(ctx: &egui::Context, view: &craft::behavior::CanvasView, drag: Option<GuideDrag>) {
+    use craft::behavior::geometry::motion_across;
+    use craft::behavior::{CursorPriority, resize_cursor};
+    if let Some(drag) = drag.filter(|drag| matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update)) {
+        craft::ui::runtime::cursor::request(ctx, resize_cursor(view, motion_across(drag.along)).into(), CursorPriority::Drag);
+    }
+}
+
+/// The pointer while the zero point is dragged out of the corner: the crosshair, from the drag's start to the button's
+/// release. `canvas` is the rect the rulers were shown at, whose top left square (up to where the view lies) is the
+/// corner. The drag is read from the pointer, not from the zero point's edit, which does not span the drag.
+pub(crate) fn zero_pointer(ctx: &egui::Context, canvas: egui::Rect, rulers: &craft::ui::canvas::RulersOutput) {
+    use craft::behavior::{CursorIcon, CursorPriority};
+    let corner = egui::Rect::from_min_max(canvas.min, rulers.content_rect().min);
+    let dragging =
+        ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging() && i.pointer.press_origin().is_some_and(|at| corner.contains(at)));
+    if dragging {
+        craft::ui::runtime::cursor::request(ctx, CursorIcon::Crosshair.into(), CursorPriority::Drag);
+    }
 }
 
 /// The view extras of document `host.idx`'s canvas, in the canvas body after the selection overlay and before the

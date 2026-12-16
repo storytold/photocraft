@@ -245,8 +245,13 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
         Some((_, original)) => (original.clone(), held.raw.crop, held.raw.initial_auto.clone(), held.raw.original_from_sidecar),
         None => {
             let mut raw = held.raw.clone();
-            let original = first_settings(app, &mut raw).1.unwrap_or_default();
-            (original, raw.crop, raw.initial_auto, raw.original_from_sidecar)
+            // Under Ignore a new read finds no sidecar: the start is the one the tile was loaded with.
+            if let Some(came) = tile_sidecar_start(app, index) {
+                (came, raw.crop, raw.initial_auto, true)
+            } else {
+                let original = first_settings(app, &mut raw).1.unwrap_or_default();
+                (original, raw.crop, raw.initial_auto, raw.original_from_sidecar)
+            }
         }
     };
     let document = held.raw.document;
@@ -263,6 +268,17 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
         held.thumb = Some(thumb);
         held.tex = None;
     }
+}
+
+/// While Ignore is on, the sidecar settings tile `index` was loaded with, when it was loaded from one (its settings
+/// differ from the defaults it was given). Ignore reads no sidecar now, so the tile is where they are still known.
+fn tile_sidecar_start(app: &PhotocraftApp, index: usize) -> Option<CameraRaw> {
+    if !app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+        return None;
+    }
+    let tile = hosted(app)?.workspace().filmstrip().get(index)?;
+    let came = tile.settings.as_ref()?;
+    (tile.defaults.as_ref() != Some(came)).then(|| came.clone())
 }
 
 /// Takes each other filmstrip raw's settings and demosaic from the workspace where they differ

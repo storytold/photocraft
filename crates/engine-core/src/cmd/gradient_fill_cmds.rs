@@ -67,6 +67,55 @@ pub(crate) fn angle_param(cmd: &str, p: &Value, default: f32) -> Result<f32> {
     Ok(if a > 180.0 { a - 360.0 } else { a })
 }
 
+/// The params a recording keeps for `layer.newFillLayer.gradient`: the colours it made the layer
+/// with, as the reference application records them (#24779). A step without `from` or `to`
+/// keeps the toolbox colours it used, and the Foreground to Transparent default becomes two stops
+/// of that colour fading out, so it plays the same fill whatever the toolbox colours are then and
+/// saves as an `.atn` step. Each colour is the one the command used, at its precision: a given
+/// hex string as given, else `#rrggbb` when that is exact and opaque, else `[r, g, b, a]` (the
+/// `.atn` writer rounds that to 8 bits, and refuses one with alpha).
+pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
+    const ID: &str = "layer.newFillLayer.gradient";
+    let mut o = match p {
+        Value::Null => serde_json::Map::new(),
+        Value::Object(o) => o,
+        p => return p,
+    };
+    if o.get("stops").is_some_and(|v| !v.is_null()) {
+        return Value::Object(o);
+    }
+    // The command reads a null as absent; the `.atn` writer would refuse it.
+    o.retain(|k, v| !(v.is_null() && matches!(k.as_str(), "from" | "to" | "stops" | "transparency")));
+    let given = Value::Object(o.clone());
+    let colour = |key: &str, toolbox: [f32; 4]| -> Option<Value> {
+        if let Some(v @ Value::String(h)) = given.get(key)
+            && crate::cmd::parse_hex(h).is_some()
+        {
+            return Some(v.clone());
+        }
+        let c = crate::cmd::color_param(ID, &given, key, toolbox).ok()?;
+        let byte = |v: f32| (0.0..=1.0).contains(&v) && (v * 255.0).round() / 255.0 == v;
+        Some(if c[3] == 1.0 && c[..3].iter().all(|v| byte(*v)) { json!(crate::adjust_params::hex([c[0], c[1], c[2]])) } else { json!(c) })
+    };
+    let (Some(from), Some(to)) = (colour("from", s.tools.foreground), colour("to", s.tools.background)) else { return given };
+    // Stops clamp their colours to 0..1 where the endpoints don't, so a `from` outside that range
+    // keeps the endpoint form, with itself at both ends and the same fade.
+    let in_range = from.as_array().is_none_or(|c| c.iter().all(|v| v.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))));
+    if !o.contains_key("to") && !o.contains_key("transparency") && !in_range {
+        o.insert("from".into(), from.clone());
+        o.insert("to".into(), from);
+        o.insert("transparency".into(), json!([[0, 100], [1, 0]]));
+    } else if !o.contains_key("to") && !o.contains_key("transparency") {
+        o.remove("from");
+        o.insert("stops".into(), json!([[0, from.clone()], [1, from]]));
+        o.insert("transparency".into(), json!([[0, 100], [1, 0]]));
+    } else {
+        o.insert("from".into(), from);
+        o.insert("to".into(), to);
+    }
+    Value::Object(o)
+}
+
 fn num(p: &Value, k: &str) -> Option<f32> {
     p.get(k).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite())
 }

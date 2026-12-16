@@ -60,8 +60,8 @@ fn the_default_name_takes_the_first_free_number() {
     assert_eq!(new_tool_preset::suggested_name(&[], "Crop Tool", None), "Crop Tool 1");
     let held = taken(&["Crop Tool 1", "crop tool 3"]);
     assert_eq!(new_tool_preset::suggested_name(&held, "Crop Tool", None), "Crop Tool 2", "the first number nothing has, whatever the case");
-    let tipped = taken(&["Brush Tool Chalk 1"]);
-    assert_eq!(new_tool_preset::suggested_name(&tipped, "Brush Tool", Some("Chalk")), "Brush Tool Chalk 2");
+    let tipped = taken(&["Brush Tool Chalk 18 1", "Brush Tool Chalk 24 1"]);
+    assert_eq!(new_tool_preset::suggested_name(&tipped, "Brush Tool", Some(("Chalk", 18.0))), "Brush Tool Chalk 18 2");
     assert_eq!(new_tool_preset::suggested_name(&tipped, "Brush Tool", None), "Brush Tool 1", "no tip, no tip in the name");
 }
 
@@ -99,6 +99,7 @@ fn a_tool_without_a_brush_gets_the_dialog_with_no_color_box() {
 fn the_brush_tool_asks_about_a_brush_preset_first_and_names_the_preset_after_the_tip() {
     let mut app = app_with(Tool::Brush);
     app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+    app.run("tools.setBrush", json!({"size": 36.5})).unwrap();
     let before = preset_names(&app);
     press_new(&mut app);
     assert!(alerts::prompt_tagged::<BrushPresetFirst>(&app).is_some(), "the question comes first");
@@ -107,7 +108,7 @@ fn the_brush_tool_asks_about_a_brush_preset_first_and_names_the_preset_after_the
     let mut h = frames(app);
     let id = hosted(h.state(), new_tool_preset::owns).expect("No goes on to the dialog");
     let suggested = fields(h.state(), id).text("name").unwrap().to_string();
-    assert!(suggested.starts_with(&format!("{} Chalk ", Tool::Brush.label())), "tool name, tip name, number: {suggested}");
+    assert_eq!(suggested, format!("{} Chalk 36.5 1", Tool::Brush.label()), "the name uses the changed diameter");
     assert_eq!(fields(h.state(), id).bool("includeColor"), Some(true), "Include Color starts ticked");
     let ctx = h.ctx.clone();
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
@@ -126,6 +127,19 @@ fn the_brush_tool_asks_about_a_brush_preset_first_and_names_the_preset_after_the
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
     let plain = h.state().session.presets().tool_presets.iter().find(|p| p.name == "No colour").cloned().expect("added");
     assert!(plain.options.get("foreground").is_none(), "unticked, the preset has no colour");
+}
+
+#[test]
+fn a_fresh_brush_suggestion_contains_the_unnamed_round_tip_and_its_diameter() {
+    let mut app = app_with(Tool::Brush);
+    assert!(app.session.tools.current_preset.is_none());
+    let diameter = app.session.tools.brush.size;
+    press_new(&mut app);
+    answer_prompt(&mut app, "alternate", false);
+    let h = frames(app);
+    let id = hosted(h.state(), new_tool_preset::owns).expect("No goes on to the name dialog");
+    let name = format!("{} Hard Round {diameter} 1", Tool::Brush.label());
+    assert_eq!(fields(h.state(), id).text("name"), Some(name.as_str()));
 }
 
 #[test]
@@ -244,11 +258,12 @@ fn the_brush_question_opens_the_dialog_for_the_brush_tool_whatever_tool_is_activ
 fn a_suggested_name_stays_within_the_presets_name_limit() {
     let limit = photocraft_engine::brush_preset_cmds::MAX_NAME;
     let tip = "t".repeat(limit);
-    let first = new_tool_preset::suggested_name(&[], "Brush Tool", Some(&tip));
+    let first = new_tool_preset::suggested_name(&[], "Brush Tool", Some((&tip, 120.5)));
     assert!(first.chars().count() <= limit, "{} characters", first.chars().count());
     // A taken name moves on to the next number, still within the limit.
-    let second = new_tool_preset::suggested_name(std::slice::from_ref(&first), "Brush Tool", Some(&tip));
+    let second = new_tool_preset::suggested_name(std::slice::from_ref(&first), "Brush Tool", Some((&tip, 120.5)));
     assert!(second.chars().count() <= limit && !second.eq_ignore_ascii_case(&first));
+    assert!(first.ends_with(" 120.5 1") && second.ends_with(" 120.5 2"));
     let mut app = app_with(Tool::Brush);
     app.run("tool.presets.new", json!({"name": first, "tool": "brush"})).unwrap();
 }

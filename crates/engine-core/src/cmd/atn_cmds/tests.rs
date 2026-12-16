@@ -82,6 +82,197 @@ fn b64(bytes: &[u8]) -> String {
     photocraft_paint::tile::b64_encode(bytes)
 }
 
+#[test]
+fn photocraft_command_steps_round_trip_through_the_library_event() {
+    let _installed = crate::session();
+    let mut action = Action::new("A", vec![ActionStep::new("future.command", json!({"nested": [1, true, "value"]}))]);
+    action.disabled.insert(0);
+    action.dialogs.insert(0);
+
+    let (bytes, skipped) = export("S", &[&action], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let archive = atn::parse(&bytes).unwrap();
+    let item = &archive.actions[0].items[0];
+    assert!(item.event.is("photocraftCommand"));
+    assert!(matches!(item.descriptor.as_ref().and_then(|d| d.get("command")), Some(D::Text(text)) if text.to_string_lossy() == "future.command"));
+    assert!(matches!(item.descriptor.as_ref().and_then(|d| d.get("params")), Some(D::Text(_))));
+
+    let imported = import(&bytes).unwrap();
+    let step = &imported.actions[0].steps[0];
+    assert_eq!(step.command, "future.command");
+    assert_eq!(step.params, json!({"nested": [1, true, "value"]}));
+    assert!(!imported.actions[0].step_enabled(0));
+    assert!(imported.actions[0].dialogs.contains(&0));
+}
+
+#[test]
+fn skip_unsupported_omits_photocraft_library_steps() {
+    let action = Action::new("A", vec![ActionStep::new("future.command", json!({"value": 1}))]);
+    let (bytes, skipped) = export("S", &[&action], &[], true).unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].id, "future.command");
+    assert!(atn::parse(&bytes).unwrap().actions[0].items.is_empty());
+}
+
+#[test]
+fn malformed_photocraft_event_stays_a_verbatim_photoshop_step() {
+    let descriptor = desc("null").with("command", text("future.command")).with("params", text("{broken"));
+    let file = AtnFile {
+        name: UnicodeString::new_nul("S"),
+        actions: vec![AtnAction {
+            name: UnicodeString::new_nul("A"),
+            items: vec![item("photocraftCommand", "PhotoCraft Command", Some(descriptor.clone()))],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let bytes = atn::write(&file).unwrap();
+    let imported = import(&bytes).unwrap();
+    assert_eq!(imported.unsupported.len(), 1);
+    let step = &imported.actions[0].steps[0];
+    assert_eq!(step.command, PHOTOSHOP_STEP);
+    assert_eq!(step.params["descriptor"], b64(&descriptor.to_bytes()));
+}
+
+fn nested_params(levels: usize) -> Value {
+    let mut value = json!({});
+    for _ in 1..levels {
+        value = json!({"n": value});
+    }
+    value
+}
+
+fn library_event_file(params: &Value) -> Vec<u8> {
+    let descriptor = desc("null").with("command", text("future.command")).with("params", text(&serde_json::to_string(params).unwrap()));
+    let file = AtnFile {
+        name: UnicodeString::new_nul("S"),
+        actions: vec![AtnAction {
+            name: UnicodeString::new_nul("Deep"),
+            items: vec![item("photocraftCommand", "PhotoCraft Command", Some(descriptor))],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    atn::write(&file).unwrap()
+}
+
+#[test]
+fn deeply_nested_library_event_parameters_stay_a_kept_step_and_the_library_stays_readable() {
+    let _installed = crate::session();
+    let at_limit = nested_params(super::convert::MAX_NATIVE_PARAMS_DEPTH);
+    let imported = import(&library_event_file(&at_limit)).unwrap();
+    assert_eq!(imported.actions[0].steps[0].command, "future.command");
+    assert!(imported.unsupported.is_empty());
+
+    for levels in [super::convert::MAX_NATIVE_PARAMS_DEPTH + 1, 122, 123, 127] {
+        let imported = import(&library_event_file(&nested_params(levels))).unwrap();
+        assert_eq!(imported.actions[0].steps[0].command, PHOTOSHOP_STEP, "{levels} levels");
+        assert_eq!(imported.unsupported.len(), 1, "{levels} levels");
+    }
+
+    let too_deep = Action::new("A", vec![ActionStep::new("future.command", nested_params(super::convert::MAX_NATIVE_PARAMS_DEPTH + 1))]);
+    assert!(export("S", &[&too_deep], &[], false).is_err());
+    let at_limit = Action::new("A", vec![ActionStep::new("future.command", nested_params(super::convert::MAX_NATIVE_PARAMS_DEPTH))]);
+    assert!(export("S", &[&at_limit], &[], false).is_ok());
+
+    use crate::preset_store::PresetStoreExt;
+    let store = crate::preset_store::MemBackend::default();
+    let mut s = crate::session();
+    s.attach_preset_store(crate::preset_store::open(Box::new(store.clone())));
+    s.actions_mut().list.push(Action::new("Before", vec![ActionStep::new("select.inverse", json!({}))])).unwrap();
+    s.execute("actions.load", json!({"data": b64(&library_event_file(&nested_params(123)))})).unwrap();
+    s.sync_preset_store();
+    let mut reopened = crate::session();
+    reopened.attach_preset_store(crate::preset_store::open(Box::new(store)));
+    assert!(!reopened.preset_store().unwrap().actions_load_failed());
+    let names: Vec<&str> = reopened.actions().list.actions().iter().map(|a| a.name.as_str()).collect();
+    assert!(names.contains(&"Before") && names.contains(&"Deep"), "{names:?}");
+}
+
+#[test]
+fn a_recorded_script_file_step_is_kept_in_strict_mode_and_nested_batches() {
+    // Portability reads the installed command registry; each test may run in a process of its own.
+    let _installed = crate::session();
+    let action = Action::new("A", vec![ActionStep::new("file.scripts.browse", json!({"path": "/scripts/tidy.pcs"}))]);
+    let (bytes, skipped) = export("S", &[&action], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    assert!(atn::parse(&bytes).unwrap().actions[0].items[0].event.is("photocraftCommand"));
+    let imported = import(&bytes).unwrap();
+    assert_eq!(imported.actions[0].steps[0].command, "file.scripts.browse");
+    assert_eq!(imported.actions[0].steps[0].params, json!({"path": "/scripts/tidy.pcs"}));
+
+    let batch = json!({"steps": [["file.scripts.browse", {"path": "/scripts/tidy.pcs"}]]});
+    assert!(super::convert::portable_native_contents("file.automate.batch", &batch));
+    let inline = json!({"steps": [["file.scripts.browse", {"script": "select.all {}"}]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &inline));
+
+    let inline = Action::new("A", vec![ActionStep::new("file.scripts.browse", json!({"script": "select.all {}"}))]);
+    let error = export("S", &[&inline], &[], false).unwrap_err();
+    assert!(error.contains("file.scripts.browse") && error.contains("skipUnsupported"), "{error}");
+}
+
+#[test]
+fn portable_library_events_reject_non_replayable_nested_batch_steps() {
+    let batch = json!({"steps": [["file.open", {"path": "untrusted.psd"}]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &batch));
+
+    let captured = json!({"calledActions": [{"name": "Nested", "steps": [["file.open", {"path": "untrusted.psd"}]]}]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &captured));
+
+    // Executor precedence is part of the boundary: a present but invalid `steps` field cannot
+    // fall back to an otherwise safe `action` array.
+    let shadowed = json!({"steps": null, "action": [["select.inverse", {}]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &shadowed));
+}
+
+#[test]
+fn portable_library_events_check_nested_batch_parameters_recursively() {
+    let _installed = crate::session();
+    let benign = json!({
+        "steps": [
+            ["future.command", {"nested": [1, true]}],
+            ["file.automate.batch", {"steps": [["select.inverse", {}]]}],
+        ],
+        "calledActions": [{"name": "Child", "steps": [["future.child", {}]]}],
+    });
+    assert!(super::convert::portable_native_contents("file.automate.batch", &benign));
+
+    let nested_forbidden = json!({
+        "steps": [["file.automate.batch", {
+            "calledActions": [{"name": "Nested", "steps": [["file.open", {"path": "ignored"}]]}],
+        }]],
+    });
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &nested_forbidden));
+
+    let missing_nested_parameters = json!({"steps": [["file.automate.batch"]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &missing_nested_parameters));
+
+    let mut exactly_at_limit = json!({"steps": [["select.inverse", {}]]});
+    for _ in 0..(crate::actions_cmds::MAX_BATCH_DEPTH - 1) {
+        exactly_at_limit = json!({"steps": [["file.automate.batch", exactly_at_limit]]});
+    }
+    assert!(super::convert::portable_native_contents("file.automate.batch", &exactly_at_limit));
+
+    let one_beyond_limit = json!({"steps": [["file.automate.batch", exactly_at_limit]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &one_beyond_limit));
+}
+
+#[test]
+fn a_kept_photoshop_step_cannot_wrap_invalid_photocraft_event_metadata() {
+    let descriptor = desc("null").with("command", text("future.command")).with("params", text("{broken"));
+    let action = Action::new(
+        "A",
+        vec![ActionStep::new(
+            PHOTOSHOP_STEP,
+            json!({"event":"photocraftCommand","eventKind":"name","name":"wrapped","descriptor":b64(&descriptor.to_bytes())}),
+        )],
+    );
+    let error = export("S", &[&action], &[], false).unwrap_err();
+    assert!(error.contains("invalid PhotoCraft command parameters JSON"), "{error}");
+    let (_, skipped) = export("S", &[&action], &[], true).unwrap();
+    assert_eq!(skipped, [Skipped { action: "A".into(), step: 0, id: PHOTOSHOP_STEP.into() }]);
+}
+
 fn color_lookup_case() -> Value {
     let bytes = b"LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
     let d = desc("null")
@@ -665,10 +856,15 @@ fn save_round_trips_through_photoshop_events() {
     t.execute("actions.load", json!({"data": b64(&saved)})).unwrap();
     assert_eq!(t.actions().list.actions(), first);
 
-    // A step with no Photoshop equivalent fails unless skipped.
+    // A PhotoCraft-only command is kept as the library event and can still be skipped for a
+    // file intended for the reference application.
     s.actions_mut().list.push(Action::new("Ours", vec![ActionStep::new("unsupported.forTest", json!({}))])).unwrap();
-    let e = s.execute("actions.save", json!({"action": "Ours"})).unwrap_err().to_string();
-    assert!(e.contains("unsupported.forTest"), "{e}");
+    let r = s.execute("actions.save", json!({"action": "Ours"})).unwrap();
+    let saved = photocraft_paint::tile::b64_decode(r["data"].as_str().unwrap()).unwrap();
+    assert!(atn::parse(&saved).unwrap().actions[0].items[0].event.is("photocraftCommand"));
+    let mut t = crate::session();
+    t.execute("actions.load", json!({"data": b64(&saved)})).unwrap();
+    assert_eq!(t.actions().list.actions()[0].steps, [ActionStep::new("unsupported.forTest", json!({}))]);
     let r = s.execute("actions.save", json!({"action": "Ours", "skipUnsupported": true})).unwrap();
     assert_eq!(r["skipped"], json!([{"action": "Ours", "step": 0, "id": "unsupported.forTest"}]));
     assert_eq!(r["set"], "Ours");
@@ -7080,6 +7276,72 @@ fn adjustment_layer_name_must_round_trip() {
             assert_eq!(step.params["name"], "Grade", "{name:?}");
         } else {
             assert_eq!(step.command, PHOTOSHOP_STEP, "{name:?}");
+        }
+    }
+}
+
+/// #11505, #11506, #11507: Levels, Hue/Saturation and Color Balance descriptors store integers, so
+/// a fractional setting would reload rounded. Export refuses it (a skipping one lists it, naming the
+/// step), through `layer.setAdjustment` and `layer.newAdjustmentLayer.*` alike; whole numbers still
+/// export and reload equal, and Levels gamma stays free to be fractional.
+#[test]
+fn fractional_levels_hue_saturation_and_color_balance_refuse_strict_export() {
+    let one = |id: &str, p: Value| Action::new("Probe", vec![ActionStep::new(id, p)]);
+    let hue = |extra: Value| {
+        let mut p = json!({"colorize": false, "hue": 0, "saturation": 0, "lightness": 0});
+        for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+            p[k] = v;
+        }
+        p
+    };
+    let balance = |mid: Value| json!({"shadows": [0, 0, 0], "midtones": mid, "highlights": [0, 0, 0], "preserveLuminosity": true});
+    let range = |hue: Value, bounds: Value| json!({"hue": hue, "saturation": 5, "lightness": -5, "range": bounds});
+    let cases = [
+        ("layer.newAdjustmentLayer.levels", json!({"inBlack": 13.4})),
+        ("layer.newAdjustmentLayer.levels", json!({"inBlack": 13, "inWhite": 240.5})),
+        ("layer.newAdjustmentLayer.levels", json!({"outBlack": 0.5, "outWhite": 255})),
+        ("layer.newAdjustmentLayer.levels", json!({"red": {"inBlack": 1.5, "inWhite": 250}})),
+        ("layer.newAdjustmentLayer.hueSaturation", hue(json!({"hue": 17.3}))),
+        ("layer.newAdjustmentLayer.hueSaturation", hue(json!({"saturation": -4.5}))),
+        ("layer.newAdjustmentLayer.hueSaturation", hue(json!({"reds": range(json!(10.5), json!([315, 345, 15, 45]))}))),
+        ("layer.newAdjustmentLayer.hueSaturation", hue(json!({"reds": range(json!(10), json!([315, 345.5, 15, 45]))}))),
+        ("layer.newAdjustmentLayer.colorBalance", balance(json!([13.4, 0, 0]))),
+        ("layer.setAdjustment", {
+            let mut p = json!({"kind": "levels", "inBlack": 13.4, "inWhite": 240});
+            p["gamma"] = json!(1.2);
+            p
+        }),
+        ("layer.setAdjustment", {
+            let mut p = hue(json!({"hue": 17.3}));
+            p["kind"] = json!("hueSaturation");
+            p
+        }),
+        ("layer.setAdjustment", {
+            let mut p = balance(json!([13.4, 0, 0]));
+            p["kind"] = json!("colorBalance");
+            p
+        }),
+    ];
+    for (id, p) in cases {
+        let err = export("Audit", &[&one(id, p.clone())], &[], false).unwrap_err();
+        assert!(err.contains(&format!("`{id}`")), "{id} {p}: {err}");
+        let (_, skipped) = export("Audit", &[&one(id, p.clone())], &[], true).unwrap();
+        assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: id.into() }], "{id} {p}");
+    }
+    let whole = [
+        ("layer.newAdjustmentLayer.levels", json!({"inBlack": 13, "inWhite": 240, "outBlack": 4, "outWhite": 250, "gamma": 1.25})),
+        ("layer.newAdjustmentLayer.hueSaturation", hue(json!({"hue": 17, "saturation": -4, "reds": range(json!(10), json!([315, 345, 15, 45]))}))),
+        ("layer.newAdjustmentLayer.colorBalance", balance(json!([13, -2, 0]))),
+    ];
+    for (id, p) in whole {
+        let (bytes, skipped) = export("Audit", &[&one(id, p.clone())], &[], false).unwrap();
+        assert!(skipped.is_empty(), "{id} {p}");
+        let steps = import(&bytes).unwrap().actions[0].steps.clone();
+        let ActionStep { command: got, params } = steps.first().unwrap();
+        assert_eq!(got, id, "{p}");
+        for (k, v) in p.as_object().unwrap() {
+            let back = params.get(k).unwrap_or(&Value::Null);
+            assert_eq!(back, v, "{id} {k}: {params}");
         }
     }
 }

@@ -950,14 +950,57 @@ pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: 
         patch_hint(app);
         return;
     }
+    if crate::rasterize_prompt::intercept_content_aware_move(app, off) {
+        return;
+    }
+    apply_content_aware_move(app, off);
+}
+
+/// Complete a Content-Aware Move drop of `off`: open the Transform On Drop box when enabled,
+/// otherwise run `paint.contentAwareMove` directly (#12187).
+pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) {
     if app.ui.tool_options.cam_transform_on_drop && crate::cam_transform::begin(app, off) {
         return;
     }
     let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
     if let Err(e) = app.run("paint.contentAwareMove", p) {
+        content_aware_move_failed(app, e);
+    }
+}
+
+/// A `paint.contentAwareMove` error from a drag or a Transform On Drop commit: the four measured
+/// refusals are an alert with one OK button. Other engine errors (too large, a zero offset that
+/// reached the command) stay on the status bar.
+pub(crate) fn content_aware_move_failed(app: &mut PhotocraftApp, e: String) {
+    if let Some(message) = content_aware_move_alert(&e) {
+        // `run_command_at_depth` already put the English engine text on the status bar.
+        app.ui.status.clear();
+        app.ui.status_error = false;
+        let _ = crate::dialogs::alerts::alert(app, message);
+    } else {
         app.ui.status = e;
         app.ui.status_error = true;
     }
+}
+
+/// The four alerts `paint.contentAwareMove` returns word for word (#12181), in the UI language:
+/// `None` for any other message.
+fn content_aware_move_alert(message: &str) -> Option<&'static str> {
+    Some(match message {
+        "Could not use the Content-Aware Move tool because the selected area is empty." => {
+            tl!("Could not use the Content-Aware Move tool because the selected area is empty.")
+        }
+        "Could not use the Content-Aware Move tool because the layer is locked." => {
+            tl!("Could not use the Content-Aware Move tool because the layer is locked.")
+        }
+        "Could not use the Content-Aware Move tool because the target layer is hidden." => {
+            tl!("Could not use the Content-Aware Move tool because the target layer is hidden.")
+        }
+        "Could not use the Content-Aware Move tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit)." => {
+            tl!("Could not use the Content-Aware Move tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
+        }
+        _ => return None,
+    })
 }
 
 /// The Content-Aware Move tool's "Don't show again" for [`content_aware_move_no_pixels`].
