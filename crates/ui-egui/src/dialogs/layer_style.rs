@@ -1205,8 +1205,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.style_preview = None;
         discard_child(app, id);
         let loaded = std::mem::take(&mut app.layer_style_loaded);
-        if let DialogResult::Ok(style) = result {
-            finish(app, doc, layer, &style, &loaded);
+        if let DialogResult::Ok(answer) = result {
+            finish(app, doc, layer, &answer.style, &loaded);
         }
         return;
     }
