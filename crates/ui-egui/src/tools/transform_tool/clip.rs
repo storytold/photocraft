@@ -204,6 +204,12 @@ fn key(doc: &Document, id: LayerId) -> Option<(Members, Vec<Look>)> {
     Some((members, looks))
 }
 
+/// The layer `id` of `doc` and the groups that hold it; `None` when `doc` has no such layer.
+fn path_ids(doc: &Document, id: LayerId) -> Option<Vec<LayerId>> {
+    let path = doc.path_of(id)?;
+    (1..=path.len()).map(|n| doc.layer_at(&path[..n]).map(|l| l.id)).collect()
+}
+
 /// Shows the layer `id` of `doc` and the groups it is in, so it renders while any is hidden.
 pub(super) fn show_with_ancestors(doc: &mut Document, id: LayerId) {
     let Some(path) = doc.path_of(id) else { return };
@@ -353,6 +359,9 @@ pub struct ClipSource<'a> {
     layer: &'a Layer,
     clip: &'a Group,
     revision: u64,
+    /// Under View › Show Active Layer Only: the layers the view draws, which the active layer's path holds. A layer
+    /// clipped to the moving base that is not among them is hidden there, so it is left out here too.
+    shown: Option<Vec<LayerId>>,
     /// The document columns the commit keeps ([`super::committed_columns`]).
     columns: Option<(f64, f64)>,
 }
@@ -365,8 +374,12 @@ impl<'a> ClipSource<'a> {
         let clip = pv.clip.as_ref()?.group.as_ref()?;
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
         let layer = st.doc.layer(LayerId(t.layer)).filter(|l| l.visible)?;
+        let view = super::preview::view_of(st);
+        // The view's layer is in the revision, so turning the view on or off, or another layer shown, composites again.
+        let revision = transform_fx::revision_of(st.revision, layer).wrapping_add(view.map_or(0, |l| l.0.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15)));
+        let shown = view.and_then(|active| path_ids(&st.doc, active));
         let columns = super::committed_columns(app);
-        Some(Self { doc: &st.doc, layer, clip, revision: transform_fx::revision_of(st.revision, layer), columns })
+        Some(Self { doc: &st.doc, layer, clip, revision, shown, columns })
     }
 
     /// The still layers of the group as they are now.
@@ -375,7 +388,7 @@ impl<'a> ClipSource<'a> {
             Group::Base { clipped } => clipped,
             Group::Clipped { .. } => &[],
         };
-        ids.iter().filter_map(|(id, px)| Some((self.doc.layer(*id)?, px.as_ref())))
+        ids.iter().filter(|(id, _)| self.shown.as_ref().is_none_or(|shown| shown.contains(id))).filter_map(|(id, px)| Some((self.doc.layer(*id)?, px.as_ref())))
     }
 }
 
