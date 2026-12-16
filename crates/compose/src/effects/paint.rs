@@ -174,8 +174,17 @@ const PRECISE_FULL_COVERAGE: f32 = 0.12;
 /// `255 x5, 213, 127, 64, 21`. The tent's coverage past the floor at those pixels over 0.12 gives
 /// each within 1 level (Size 4's 133: `(5/64 − 1/64) / 0.12`). Without the floor the even Sizes
 /// light their last tap (Size 4 about 33 levels at 4 px out) and lift every soft pixel. Larger
-/// Sizes (#15001) and other Ranges and Spreads are unmeasured.
+/// Sizes (#15001) and other Ranges and Spreads are unmeasured. Size 2 takes a lower knee
+/// ([`softer_flat_full_coverage`]).
 const SOFTER_FULL_COVERAGE: f32 = 0.12;
+
+/// The coverage past `floor` at which [`softer_flat_edge`]'s reach edge paints in full:
+/// [`SOFTER_FULL_COVERAGE`], capped at Size 2 by what one opaque pixel gives the pixel next to it
+/// past the floor, which the reference application paints at 255 (#11651). A straight edge at
+/// Size 2 is far above either knee, and its outer pixel is the floor itself.
+fn softer_flat_full_coverage(size: f32, floor: f32) -> f32 {
+    if size == 2.0 { SOFTER_FULL_COVERAGE.min(softer_full_coverage(size) - floor) } else { SOFTER_FULL_COVERAGE }
+}
 
 /// Entries in a glow's transfer table: the GPU's `compose.wgsl` `lut` reads 4096, linearly
 /// interpolated, as the CPU's [`lut_at`] does.
@@ -200,13 +209,16 @@ fn glow_reach_edge(per_coverage: f32, v: f32) -> f32 {
 /// the floor up keeps the coverage at the floor itself at 0).
 ///
 /// - Precise: full at [`PRECISE_FULL_COVERAGE`], no floor.
-/// - Softer, measured flat-contour case ([`softer_flat_edge`]): full at [`SOFTER_FULL_COVERAGE`]
-///   past [`softer_edge_floor`].
+/// - Softer, measured flat-contour case ([`softer_flat_edge`]): full at
+///   [`softer_flat_full_coverage`] past [`softer_edge_floor`].
 /// - Every other Softer glow: full at [`softer_full_coverage`], no floor.
 fn glow_edge(g: &Glow, lut: &[f32]) -> (f32, usize) {
     let (full, floor) = match g.technique {
         GlowTechnique::Precise => (PRECISE_FULL_COVERAGE, 0.0),
-        GlowTechnique::Softer if softer_flat_edge(g, lut) => (SOFTER_FULL_COVERAGE, softer_edge_floor(g.size)),
+        GlowTechnique::Softer if softer_flat_edge(g, lut) => {
+            let floor = softer_edge_floor(g.size);
+            (softer_flat_full_coverage(g.size, floor), floor)
+        }
         GlowTechnique::Softer => (softer_full_coverage(spread_split(g.size, g.spread).1), 0.0),
     };
     let steps = (GLOW_LUT_LEN - 1) as f32;
