@@ -326,6 +326,9 @@ pub use tools::vector_ui;
 /// The Info panel's cached sample: pixel x, y, document revision, Eyedropper Sample Size and the view zoom's bits.
 type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 
+/// The Type tool's layout cache: the (document, revision) it holds and every type layer's layout by layer id.
+pub(crate) type TypeLayouts = ((u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>);
+
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
@@ -711,7 +714,7 @@ pub struct PhotocraftApp {
     /// Type tool layout cache: the layouts of one document revision, ((doc, revision), layer id -> layout). The hit test
     /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
     /// again every frame (#5400).
-    pub(crate) type_layout: Option<((u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>)>,
+    pub(crate) type_layout: Option<TypeLayouts>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,
