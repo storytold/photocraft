@@ -66,6 +66,20 @@ pub fn pattern(style: PatternStyle, size: u32, seed: u32) -> PatternImage {
                     let d = (u * u + v * v).sqrt();
                     1.0 - smooth(((0.35 - d) / 0.1 + 0.5).clamp(0.0, 1.0))
                 }
+                PatternStyle::Wash => {
+                    // Pools: gentle darker and lighter areas a few stroke widths apart.
+                    let pool = fbm(fx, fy, s, 6, 3, salt) - 0.5;
+                    // Blooms: lighter patches where water pushed the pigment back, each rimmed
+                    // by the darker line it dried along.
+                    let g = fbm(fx + 0.37 * s, fy + 0.61 * s, s, 8, 4, salt ^ 0x5A);
+                    let bloom = smooth(((g - 0.55) / 0.06).clamp(0.0, 1.0));
+                    let rim = (1.0 - ((g - 0.55) / 0.025).abs()).clamp(0.0, 1.0);
+                    // Cold-press tooth and per-pixel grain, and sparse darker granulation specks.
+                    let tooth = fbm(fx, fy, s, 48, 2, salt ^ 0x33) - 0.5;
+                    let grain = hash2(x as i32, y as i32, salt ^ 0x55) - 0.5;
+                    let speck = if hash2(x as i32, y as i32, salt ^ 0x77) < 0.05 { 0.2 } else { 0.0 };
+                    (0.72 + pool * 0.25 - bloom * 0.28 + rim * 0.2 + tooth * 0.16 + grain * 0.12 + speck).clamp(0.0, 1.0)
+                }
             };
             data[y * n + x] = v;
         }
@@ -121,20 +135,28 @@ pub fn spatter_tip(n: u32, seed: u32, drops: u32) -> GrayTile {
     })
 }
 
-/// A wet blot: a solid disc with an irregular, slightly fibrous outline, the shape a watercolour
-/// stroke keeps (as its Dual Brush) while a soft main tip and the paper grain supply the paint.
-pub fn blot_tip(n: u32, seed: u32) -> GrayTile {
-    let salt = u64::from(seed) + 808;
+/// A wet blot for a watercolour stroke's main tip: a crisp disc with a finely irregular outline,
+/// a flat interior at `0.6`, and a band `band` radii wide just inside the outline at `0.2`. With
+/// Wet Edges the stroke's depth is the deepest tip value at a pixel, so the band (dense dabs
+/// still fill it) is where the wet factor rises above the interior's: a thin pigment line dries
+/// along the stroke's silhouette, the way a real wash dries darker at its edge.
+pub fn wet_blot_tip(n: u32, seed: u32, band: f32) -> GrayTile {
+    let salt = u64::from(seed) + 1111;
     let c = n as f32 / 2.0;
+    let band = band.clamp(0.0, 0.5);
     GrayTile::from_fn(n, n, |x, y| {
         let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
         let r = (dx * dx + dy * dy).sqrt() / c;
-        // Turns around the disc, 0..1, so both noises tile around it.
         let a = (dy.atan2(dx) + std::f32::consts::PI) / std::f32::consts::TAU;
-        let lobes = value_noise(a * 3.0, 0.5, 3, salt);
-        let jag = value_noise(a * 37.0, 0.5, 37, salt ^ 0x3C);
-        let edge = 0.66 + 0.18 * lobes + 0.14 * jag;
-        ((edge - r) * c * 0.8).clamp(0.0, 1.0)
+        let lobes = value_noise(a * 4.0, 0.5, 4, salt);
+        let jag = value_noise(a * 53.0, 0.5, 53, salt ^ 0x3C);
+        let edge = 0.9 + 0.03 * lobes + 0.03 * jag;
+        let inside = (edge - r) * c;
+        if inside <= -0.5 {
+            return 0.0;
+        }
+        let cover = (inside + 0.5).clamp(0.0, 1.0);
+        cover * if inside < band * c { 0.2 } else { 0.6 }
     })
 }
 
@@ -319,7 +341,7 @@ mod tests {
 
     #[test]
     fn patterns_are_seamless_and_in_range() {
-        for st in [PatternStyle::Noise, PatternStyle::Paper, PatternStyle::Canvas, PatternStyle::Dots] {
+        for st in [PatternStyle::Noise, PatternStyle::Paper, PatternStyle::Canvas, PatternStyle::Dots, PatternStyle::Wash] {
             let p = pattern(st, 64, 3);
             assert!(p.data.iter().all(|v| (0.0..=1.0).contains(v)), "{st:?}");
             let var = p.data.iter().map(|v| (v - 0.5).abs()).sum::<f32>() / p.data.len() as f32;
@@ -336,7 +358,7 @@ mod tests {
     #[test]
     fn patterns_accept_full_seed_range() {
         for seed in [0, 1, (1 << 24) - 1, 1 << 24, u32::MAX] {
-            for style in [PatternStyle::Noise, PatternStyle::Paper, PatternStyle::Canvas, PatternStyle::Dots] {
+            for style in [PatternStyle::Noise, PatternStyle::Paper, PatternStyle::Canvas, PatternStyle::Dots, PatternStyle::Wash] {
                 let p = pattern(style, 8, seed);
                 assert_eq!((p.width, p.height, p.data.len()), (8, 8, 64));
                 assert!(p.data.iter().all(|v| (0.0..=1.0).contains(v)), "{style:?} seed {seed}");
@@ -350,7 +372,7 @@ mod tests {
         for t in [
             chalk_tip(48, 1),
             spatter_tip(48, 1, 12),
-            blot_tip(48, 1),
+            wet_blot_tip(48, 1, 0.1),
             salt_tip(48, 1, 20),
             bristle_tip(48, 1),
             charcoal_tip(48, 1),

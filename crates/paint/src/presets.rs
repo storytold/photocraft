@@ -8,7 +8,7 @@ use crate::brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
     Smoothing, Texture, TipShape, Transfer,
 };
-use crate::procedural::{blot_tip, bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, rake_tip, salt_tip, spatter_tip, sponge_tip, star_tip};
+use crate::procedural::{bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, rake_tip, salt_tip, spatter_tip, sponge_tip, star_tip, wet_blot_tip};
 
 /// Preset groups, in panel order (#17654).
 pub const GROUPS: [&str; 4] = ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"];
@@ -55,25 +55,33 @@ fn paper(seed: u32, depth: f32) -> Texture {
     Texture { enabled: true, pattern: Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed }, depth, ..Default::default() }
 }
 
-/// Fine paper grain for watercolour: a big tile (so the grain does not visibly repeat along a
-/// stroke) at a small scale, in Multiply.
-fn fine_paper(seed: u32, depth: f32, scale: f32) -> Texture {
-    Texture { pattern: Pattern::Procedural { style: PatternStyle::Paper, size: 512, seed }, scale, ..paper(seed, depth) }
+/// The dried-wash texture every watercolour preset paints through, at full depth over the whole
+/// stroke: blooms, pools, paper tooth and granulation at `scale`, and `brightness` below zero
+/// for a lighter wash. One big tile, one seed, so every stroke dries on the same sheet of paper.
+fn wash_texture(scale: f32, brightness: f32) -> Texture {
+    Texture {
+        enabled: true,
+        pattern: Pattern::Procedural { style: PatternStyle::Wash, size: 512, seed: 9 },
+        scale,
+        brightness,
+        depth: 1.0,
+        ..Default::default()
+    }
 }
 
-/// A wet-blot Dual Brush that gives a watercolour stroke its slightly ragged outline (Multiply).
-fn blot(seed: u32, size: f32, count: u32) -> DualBrush {
-    DualBrush {
-        enabled: true,
-        tip: TipShape::Sampled(blot_tip(64, seed)),
+/// A watercolour stroke: dense dabs of a wet blot whose outer band dries into a pigment line
+/// under Wet Edges, pen pressure setting the pigment density, through the wash texture. The
+/// tool's opacity and flow are not part of the look (a built-in preset keeps the tool's).
+fn watercolor(size: f32, band: f32, spacing: f32, texture: Texture, base: &BrushSettings) -> BrushSettings {
+    BrushSettings {
         size,
-        spacing: 0.05,
-        scatter: 0.1,
-        both_axes: true,
-        count,
-        flip: true,
-        mode: MaskMode::Multiply,
-        ..Default::default()
+        tip: TipShape::Sampled(wet_blot_tip(256, 3, band)).into(),
+        spacing,
+        wet_edges: true,
+        shape_dynamics: ShapeDynamics { enabled: true, angle: Dynamic::jitter(1.0), ..Default::default() },
+        transfer: transfer(pressure_min(0.35), Dynamic::default()),
+        texture,
+        ..base.clone()
     }
 }
 
@@ -240,38 +248,20 @@ fn dry_media(base: &BrushSettings) -> Vec<BrushPreset> {
 fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
     let g = |n: &str, b: BrushSettings| preset("Wet Media Brushes", n, b);
     vec![
-        // Watercolour, built like the reference application's watercolour presets: a soft round
-        // tip whose dabs stay sparse enough for the paper grain on each tip to survive, a wet-blot
-        // Dual Brush that keeps a slightly ragged outline, and a cap below full colour so overlaps
-        // build up. Wet Edges here gathers the pigment in a soft rim (hardness 0 keeps it a
-        // gradient, not a band).
+        // Watercolour, like a scanned stroke: a crisp, finely irregular silhouette with a thin
+        // darker line dried along it, blooms and pools inside, paper tooth and granulation, and
+        // pigment denser where the pen pressed. Wet Edges caps the stroke at half colour, so
+        // overlaps build up.
+        g("Watercolor Wet Edges", watercolor(60.0, 0.15, 0.05, wash_texture(0.5, 0.0), base)),
+        // A wide, lighter wash with bigger blooms.
+        g("Watercolor Wash", watercolor(160.0, 0.08, 0.05, wash_texture(1.0, -0.3), base)),
+        // A fine line that swells and thins with pen pressure, for detail over a wash.
         g(
-            "Watercolor Wet Edges",
+            "Watercolor Detail",
             BrushSettings {
-                size: 60.0,
-                hardness: 0.15,
-                spacing: 0.15,
-                wet_edges: true,
-                texture: Texture { each_tip: true, ..fine_paper(9, 0.7, 0.35) },
-                dual_brush: blot(23, 56.0, 1),
-                ..base.clone()
-            },
-        ),
-        // A light wash: low opacity, a fine paper grain over the whole stroke, noise, and a
-        // Color Burn blot that clouds the pigment where its dabs overlap.
-        g(
-            "Watercolor Wash",
-            BrushSettings {
-                size: 140.0,
-                hardness: 0.6,
-                opacity: 0.3,
-                spacing: 0.08,
-                noise: true,
-                shape_dynamics: size_dyn(pressure_min(0.5)),
-                transfer: transfer(Dynamic::default(), pressure_min(0.4)),
-                texture: fine_paper(13, 0.5, 0.35),
-                dual_brush: DualBrush { scatter: 0.4, mode: MaskMode::ColorBurn, ..blot(31, 130.0, 2) },
-                ..base.clone()
+                shape_dynamics: ShapeDynamics { enabled: true, size: pressure_min(0.08), angle: Dynamic::jitter(1.0), ..Default::default() },
+                transfer: transfer(pressure_min(0.5), Dynamic::default()),
+                ..watercolor(20.0, 0.15, 0.03, wash_texture(0.3, 0.0), base)
             },
         ),
         // Salt sprinkled over a wash: a sparse crystal tip, scattered wide with jittered strength.
@@ -591,7 +581,9 @@ mod tests {
         assert_eq!(ps, Some(Control::PenPressure));
     }
 
-    /// Watercolour presets paint below full colour, so a second stroke over the first builds up.
+    /// Watercolour presets paint below full colour, so a second stroke over the first builds up,
+    /// and they do so as picked: a built-in preset keeps the tool's mode, opacity and flow, so
+    /// the look must not depend on its own.
     #[test]
     fn watercolor_strokes_build_up_on_overlap() {
         use crate::StrokePoint;
@@ -599,19 +591,25 @@ mod tests {
         use photocraft_color::PixelFormat;
         use photocraft_raster::Surface;
         let v = builtin();
-        let mut singles = Vec::new();
-        for name in ["Watercolor Wet Edges", "Watercolor Wash"] {
-            let b = find(&v, name).map(|p| p.brush.clone()).unwrap_or_default();
-            let line = [StrokePoint::new(20.0, 150.0, 1.0), StrokePoint::new(380.0, 150.0, 1.0)];
+        let tool = BrushSettings::default();
+        // The mean alpha over a patch of one stroke, so the paper grain does not decide.
+        let mean = |s: &Surface| (190..210).flat_map(|x| (140..160).map(move |y| (x, y))).map(|(x, y)| s.rgba(x, y)[3]).sum::<f32>() / 400.0;
+        let line = [StrokePoint::new(20.0, 150.0, 1.0), StrokePoint::new(380.0, 150.0, 1.0)];
+        let paint = |b: &BrushSettings| {
             let mut s = Surface::new(PixelFormat::RGBA32F);
-            render_stroke(&mut s, &b, &line, None, false, 1.0);
-            // The mean over a patch, so the paper grain does not decide.
-            let mean = |s: &Surface| (190..210).flat_map(|x| (140..160).map(move |y| (x, y))).map(|(x, y)| s.rgba(x, y)[3]).sum::<f32>() / 400.0;
+            render_stroke(&mut s, b, &line, None, false, 1.0);
             let once = mean(&s);
-            render_stroke(&mut s, &b, &line, None, false, 1.0);
-            let twice = mean(&s);
+            render_stroke(&mut s, b, &line, None, false, 1.0);
+            (once, mean(&s))
+        };
+        let mut singles = Vec::new();
+        for name in ["Watercolor Wet Edges", "Watercolor Wash", "Watercolor Detail"] {
+            let p = find(&v, name).unwrap_or_else(|| panic!("{name}"));
+            let (once, twice) = paint(&p.picked_over(&tool));
             assert!(once > 0.05 && once < 0.95, "{name}: one stroke {once}");
             assert!(twice > once, "{name}: overlap {twice} vs {once}");
+            let (own, _) = paint(&p.brush);
+            assert!((own - once).abs() < 0.02, "{name}: picked over the tool {once} vs its own settings {own}");
             singles.push(once);
         }
         assert!(singles[1] < singles[0], "the wash is the lighter one: {singles:?}");

@@ -80,6 +80,7 @@ pub(super) fn builtin_name(name: &str) -> Option<&str> {
         "Watercolor Wet Edges" => tl!("Watercolor Wet Edges"),
         "Watercolor Wash" => tl!("Watercolor Wash"),
         "Watercolor Salt" => tl!("Watercolor Salt"),
+        "Watercolor Detail" => tl!("Watercolor Detail"),
         "Ink Pen" => tl!("Ink Pen"),
         "Oil Bristle" => tl!("Oil Bristle"),
         "Gouache Flat" => tl!("Gouache Flat"),
