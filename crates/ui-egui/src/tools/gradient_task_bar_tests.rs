@@ -4,6 +4,7 @@ use craft::behavior::kurbo::Point;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_doc::{Fill, GradientStyle, LayerContent, LayerId};
+use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -296,4 +297,30 @@ fn the_pickers_new_button_makes_a_preset_of_the_layers_own_colours() {
     assert!(colors.iter().all(|c| matches!(c, StopColor::Rgb(_))), "plain colours: {colors:?}");
     assert!(matches!(colors.first(), Some(StopColor::Rgb(rgb)) if rgb[0] > 0.9 && rgb[2] < 0.1), "starts red: {colors:?}");
     assert!(matches!(colors.last(), Some(StopColor::Rgb(rgb)) if rgb[2] > 0.9 && rgb[0] < 0.1), "ends blue: {colors:?}");
+}
+
+/// A legacy gradient lives in a subgroup, so its picker row key is qualified; picking it in a fill layer's picker
+/// applies that subgroup's gradient (#23542), as the Gradient tool's picker does.
+#[test]
+fn a_legacy_subgroup_gradient_picked_for_a_fill_layer_applies_its_stops() {
+    let (mut h, id) = harness(Tool::Gradient);
+    // The legacy group alone, so the picker opens it first.
+    h.state_mut().session.presets_mut().gradients.clear();
+    h.state_mut().run("gradient.presets.appendLegacy", json!({})).unwrap();
+    h.run_steps(3);
+    let before = fill(&h, id);
+    h.get_by_label("Gradient presets").click();
+    h.run_steps(3);
+    let spectrums = h.query_all_by_label("Spectrums").next().expect("the Spectrums subgroup row").rect().center();
+    h.event(egui::Event::PointerMoved(spectrums));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: spectrums, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    let history_before = history(&h);
+    click_at(&mut h, "Warm Spectrum");
+    assert_eq!(history(&h), history_before + 1, "the pick is one history step");
+    let (Fill::Gradient { stops: a, .. }, Fill::Gradient { stops: b, .. }) = (&before, &fill(&h, id)) else { panic!("a gradient fill") };
+    assert_ne!(a, b, "the legacy gradient's stops replaced the red to blue ones");
 }

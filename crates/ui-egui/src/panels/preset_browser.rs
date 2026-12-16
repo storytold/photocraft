@@ -1865,6 +1865,24 @@ fn item_key_parts(key: &str) -> (String, Option<String>, Option<String>) {
     }
 }
 
+/// The gradient preset a picker row key names: a top group's preset by its bare name, or a subgroup's preset (a legacy
+/// gradient) by its qualified key `Parent<sep>Subgroup<sep>Preset` (#23542).
+pub(crate) fn gradient_of_key<'a>(
+    groups: &'a [photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>],
+    key: &str,
+) -> Option<&'a photocraft_engine::presets::gradients::GradientPreset> {
+    match item_key_parts(key) {
+        (name, Some(subgroup), Some(parent)) => groups
+            .iter()
+            .filter(|group| group.name == parent)
+            .flat_map(|group| &group.subgroups)
+            .filter(|sub| sub.name == subgroup)
+            .flat_map(|sub| &sub.items)
+            .find(|preset| preset.name == name),
+        (name, ..) => groups.iter().flat_map(|group| &group.items).find(|preset| preset.name == name),
+    }
+}
+
 /// A subgroup folder's row key split apart: `(subgroup name, top group name)`.
 fn group_key_parts(key: &str) -> (String, Option<String>) {
     let parts: Vec<&str> = key.split(SUBGROUP_SEP).collect();
