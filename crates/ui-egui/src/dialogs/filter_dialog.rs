@@ -2468,5 +2468,6 @@ mod define_custom_shape_thumbnail_tests;
 #[cfg(test)]
 #[path = "../define_brush_empty_area_before_name_tests.rs"]
 mod define_brush_empty_area_before_name_tests;
+#[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;
