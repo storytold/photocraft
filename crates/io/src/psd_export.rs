@@ -59,9 +59,12 @@ pub struct PsdExportOptions {
     pub size_limit_psb: bool,
     /// Matte the merged image against white where it is translucent, as Photoshop does
     /// (`false` keeps straight colour under the alpha: for containers that store the composite
-    /// with its own alpha, such as a layered TIFF).
+    /// with its own alpha, such as a layered TIFF). Does not apply to a merged image written back
+    /// by `keep_opened_merged`.
     pub merged_matte: bool,
-    /// Compression of the merged image (32-bit float documents are always written raw).
+    /// Compression of the merged image (32-bit float documents are always written raw). Does not
+    /// apply to a merged image written back by `keep_opened_merged`, which keeps its stored
+    /// compression (raw only, for 32-bit float).
     pub merged_compression: Compression,
     /// Write the real merged image (Preferences › File Handling › Maximize PSD and PSB File
     /// Compatibility). `false` writes Photoshop's white placeholder instead and records
@@ -83,6 +86,11 @@ pub struct PsdExportOptions {
     /// Write the document's ICC profile (resource 1039). Off leaves it out of the file only: the
     /// document's colours are still read through it (a CMYK document's layers and merged image).
     pub embed_icc: bool,
+    /// Write back the merged image of the PSD/PSB the document was opened from while the document
+    /// still shows what it showed then (#4089). A writer that reads the merged image as raw
+    /// planes of its own (the layered TIFF) turns this off. It takes precedence over
+    /// `merged_matte` and `merged_compression`: the stored image is written as it is.
+    pub keep_opened_merged: bool,
 }
 
 impl Default for PsdExportOptions {
@@ -97,6 +105,7 @@ impl Default for PsdExportOptions {
             read_linked_files: true,
             stage_on_scratch_from: None,
             embed_icc: true,
+            keep_opened_merged: true,
         }
     }
 }

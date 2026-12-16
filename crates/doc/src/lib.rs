@@ -19,6 +19,7 @@ pub mod import_conversion;
 pub mod layer_tree;
 pub mod mode;
 pub mod pattern;
+pub mod psd_merged;
 pub mod slices;
 pub mod text;
 pub mod text_styles;
@@ -44,6 +45,7 @@ pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 pub use photocraft_geom::{Affine, Rect, Size};
 pub use photocraft_raster::Surface;
+pub use psd_merged::{CompositeState, PsdMergedImage};
 use serde::{Deserialize, Serialize};
 pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
@@ -1039,6 +1041,9 @@ pub struct Metadata {
     /// Raw PSD global additional-layer-info blocks: (signature, key, data),
     /// e.g. `lnk2` embedded smart-object files, `Patt` patterns, `Txt2`.
     pub psd_global_blocks: Vec<PsdGlobalBlock>,
+    /// The merged image of the layered PSD/PSB the document was opened from, which a PSD save
+    /// writes back while the document is unchanged (#4089). Not kept in `.pcraft`.
+    pub psd_merged: Option<Arc<PsdMergedImage>>,
 }
 
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
