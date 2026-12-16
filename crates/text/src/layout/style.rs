@@ -188,10 +188,10 @@ fn is_opening(c: char) -> bool {
 /// Basic Japanese punctuation squeeze (JIS X 4051 style) for one line in line space: between a
 /// closing mark and a following opening or closing mark, the closing mark's trailing half-em
 /// blank is removed; between two opening brackets, the second one's leading half-em. Clusters and
-/// glyphs from the squeezed point on move back. With `fractional_widths` off (#5608) each cut is a
-/// whole number of pixels, so the squeezed characters keep whole-pixel spacing. Returns the total
-/// length removed.
-pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph], fractional_widths: bool) -> f32 {
+/// glyphs from the squeezed point on move back. With `whole_pixel` (fractional widths off, #5608:
+/// one document pixel in text-space pixels) each cut is a whole number of document pixels, so the
+/// squeezed characters keep whole-pixel spacing. Returns the total length removed.
+pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph], whole_pixel: Option<f32>) -> f32 {
     let first = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next());
     let last = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next_back());
     // Shift to apply from each cluster on.
@@ -210,7 +210,7 @@ pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyp
         } else {
             0.0
         };
-        let cut = if fractional_widths { cut } else { cut.round() };
+        let cut = whole_pixel.map_or(cut, |px| (cut / px).round() * px);
         if cut.is_finite() && cut > 0.0 {
             total += cut;
         }

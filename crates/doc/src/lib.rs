@@ -513,8 +513,20 @@ pub struct TextLayer {
     /// Warp Text settings (applied to the glyph outlines when rendering).
     pub warp: Option<text::TextWarp>,
     /// Fractional widths: characters advance by their exact widths. Off, each character's
-    /// spacing (advance, tracking and kerning) is a whole number of text-space pixels, as the
-    /// reference application lays out a type layer it saved with the setting off.
+    /// spacing (advance, tracking and kerning) is a whole number of document pixels along the line
+    /// (text-space pixels divided by the transform's scale in that direction), as the reference
+    /// application lays out a type layer it saved with the setting off. Some spacing stays
+    /// fractional with it off:
+    /// - the word spaces of a justified line, which take back the other characters' rounding and
+    ///   the line's justification slack;
+    /// - the last character of a line or stretch rounded by pen position (a justified line of one
+    ///   word or with narrow word spaces, an unjustified line that rounding would push past its
+    ///   box, text that rounding would push past a tab stop), which takes back its rounding
+    ///   error, and a character before it that would otherwise round past it;
+    /// - the last character of a Justify All paragraph's last line, when the line has no word
+    ///   space, which moves to the exact line end;
+    /// - tabs, which advance to their tab stop, and a line's trailing whitespace, which keeps its
+    ///   exact advance.
     pub fractional_widths: bool,
 }
 
