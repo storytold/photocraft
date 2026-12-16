@@ -1301,6 +1301,43 @@ fn a_dialog_toggled_sizing_step_shows_its_dialog() {
     }
 }
 
+/// OK on an unchanged sizing dialog does what the step does without its dialog, whatever form the size was recorded in:
+/// a percentage, points, a relative canvas, an anchor and an extension colour.
+#[test]
+fn an_unchanged_sizing_dialog_applies_the_recorded_step() {
+    let cases = [
+        ("image.imageSize", json!({"percent": 50})),
+        ("image.imageSize", json!({"width": 18, "units": "pt"})),
+        ("image.canvasSize", json!({"width": 25, "units": "percent"})),
+        ("image.canvasSize", json!({"width": 50, "units": "percent", "relative": true, "anchor": "topLeft", "extensionColor": "white"})),
+        ("image.canvasSize", json!({"height": 10, "relative": true, "anchor": "bottom", "extensionColor": "foreground"})),
+    ];
+    for (command, params) in cases {
+        let run = |dialog: bool| {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width": 40, "height": 30, "resolution": 144})).unwrap();
+            app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+            let mut a = new_action("Size", vec![(command.into(), params.clone())]);
+            if dialog {
+                a.dialogs.insert(0);
+            }
+            add_action(&mut app, a);
+            let v = play(&mut app, &json!({"action": "Size"})).unwrap();
+            if dialog {
+                let id = v["paused"]["dialog"].as_u64().unwrap_or_else(|| panic!("{command} {params}: {v}"));
+                answer_ok(&mut app, id).unwrap();
+            }
+            let doc = &app.session.active().unwrap().doc;
+            let background = doc.background().unwrap().surface().unwrap();
+            let (w, h) = (doc.size.width as i32, doc.size.height as i32);
+            (doc.size, [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].map(|(x, y)| background.pixel(x, y)))
+        };
+        let played = run(false);
+        assert_ne!(played.0, photocraft_engine::doc::Size::new(40, 30), "{command} {params} changes the size");
+        assert_eq!(run(true), played, "{command} {params}");
+    }
+}
+
 #[test]
 fn equalize_step_with_a_selection_opens_its_choices() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
