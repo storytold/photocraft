@@ -27,7 +27,7 @@ fn names(app: &PhotocraftApp) -> Vec<String> {
 
 /// Three distinct tip presets with deliberately different captured sizes and one display name.
 fn same_name_duplicates(presets: &[photocraft_paint::BrushPreset]) -> Vec<photocraft_paint::BrushPreset> {
-    let mut duplicates: Vec<_> = ["Soft Round", "Chalk", "Charcoal"]
+    let duplicates: Vec<_> = ["Soft Round", "Chalk", "Charcoal"]
         .into_iter()
         .zip([11.0, 22.0, 33.0])
         .map(|(source_name, size)| {
@@ -123,13 +123,20 @@ fn deleting_an_earlier_duplicate_drops_only_ambiguous_recent_tiles() {
     let mut app = app();
     let original_names = names(&app);
     let original_presets = app.session.tools.presets.clone();
-    let first_recent = original_names.first().expect("factory presets provide a first Recent entry").clone();
-    pick(&mut app, &first_recent);
+    assert!(original_presets.iter().any(|preset| preset.name == "Airbrush Soft" && preset.captures.size && preset.brush.size == 80.0));
+    assert!(original_presets.iter().any(|preset| preset.name == "Airbrush Pressure Flow" && preset.captures.size && preset.brush.size == 120.0));
     let mut duplicates = same_name_duplicates(&original_presets);
     duplicates.extend(original_presets.iter().cloned());
     *app.session.tools.presets = Arc::new(duplicates);
+    let first_recent = original_names.first().expect("factory presets provide a first Recent entry").clone();
+    pick(&mut app, &first_recent);
     let mut h = harness(app);
     assert!(h.query_by_label("Recent brushes").is_some(), "mounted picker shows Recent");
+    assert_eq!(
+        h.state().ui.brush_picker_state.recent.first(),
+        Some(&BrushKey::Preset(first_recent)),
+        "the seed Recent entry is recorded against the replaced library"
+    );
     let prior_recent = h.state().ui.brush_picker_state.recent.clone();
     let unique_preset = original_presets
         .iter()
