@@ -660,7 +660,7 @@ fn reply(app: &mut PhotocraftApp, is: impl Fn(&Open) -> bool, value: Value) {
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(refusal) = authorize("file.scripts.run", &json!({}))
     {
-        app.scripts.log_line(&refusal);
+        app.scripts.log_line(&refusal.to_string());
         if let Some((kind, mut args)) = app.scripts.run.as_ref().and_then(|a| Some((a.dialog?.kind, a.dialog_args.clone()))) {
             // A prompt asked again keeps the text its refused answer gave, as the dialog showed it.
             if let (ScriptDialog::Prompt, Value::String(text)) = (kind, &value) {
