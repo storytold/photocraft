@@ -948,18 +948,48 @@ fn update_all(s: &mut Session) -> Result<Value> {
 /// Whether the font database cannot supply `style`'s font: the rule of the missing-font warnings,
 /// which the type controls' bracketed font names follow too.
 pub fn style_font_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
-    if style.font_family.is_empty() || fonts.has_family(&style.font_family) {
-        return false;
+    missing_font_name(fonts, style).is_some()
+}
+
+/// The name the missing-font reports give `style`'s font, or `None` when the font database
+/// supplies it ([`style_font_missing`]): its family, or its family and face when the family is
+/// installed without the face the file stored (#10142), as the reference application lists a
+/// missing face by its full name.
+pub fn missing_font_name(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> Option<String> {
+    if style.font_family.is_empty() {
+        return None;
+    }
+    if fonts.has_family(&style.font_family) {
+        if !face_missing(fonts, style) {
+            return None;
+        }
+        let face =
+            if style.font_style.is_empty() { photocraft_text::fonts::fallback_style(f32::from(style.weight), style.italic) } else { style.font_style.clone() };
+        return Some(format!("{} {face}", style.font_family));
     }
     // Match layout's choice: an exact PostScript face wins over the import-time family guess;
     // a heuristic family is usable only when the stored family is unavailable.
     if let Some(ps) = &style.postscript_name {
         let resolved = fonts.resolve_postscript(ps);
         if resolved.exact || fonts.has_family(&resolved.family) {
-            return false;
+            return None;
         }
     }
-    true
+    Some(style.font_family.clone())
+}
+
+/// Whether `style`'s installed family lacks the face its PostScript name stores, so layout draws
+/// the text in another face of the family (an imported "Montserrat-Black" where only Montserrat
+/// Regular is installed). Only a PostScript name of the stored family counts: a name that
+/// belongs to another family, or a style without one, keeps the family's own face.
+fn face_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
+    let Some(ps) = style.postscript_name.as_deref() else {
+        return false;
+    };
+    let key = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    key(&photocraft_text::fonts::guess_from_postscript(ps).family) == key(&style.font_family)
+        && !fonts.family_draws_face(&style.font_family, ps, style.weight, style.italic)
+        && !fonts.resolve_postscript(ps).exact
 }
 
 /// The document's type layers, inside groups too.
@@ -980,7 +1010,7 @@ pub fn has_type_layers(doc: &Document) -> bool {
     doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)))
 }
 
-/// Font families used by type layers that the font database cannot supply. A document without
+/// Fonts used by type layers that the font database cannot supply ([`missing_font_name`]). A document without
 /// type returns at once, without touching the shared text engine: the shell asks this on the UI
 /// thread for every file it opens, and waiting there for the font scan froze the window on the
 /// first open after launch (#7332).
@@ -993,21 +1023,25 @@ pub fn missing_fonts(doc: &Document) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for t in layers {
         for r in t.char_runs() {
-            if style_font_missing(&mut engine.fonts, &r.style) && !out.contains(&r.style.font_family) {
-                out.push(r.style.font_family);
+            if let Some(name) = missing_font_name(&mut engine.fonts, &r.style)
+                && !out.contains(&name)
+            {
+                out.push(name);
             }
         }
     }
     out
 }
 
-/// Font families used by a type layer that the font database cannot supply.
+/// Fonts used by a type layer that the font database cannot supply ([`missing_font_name`]).
 pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<String> = Vec::new();
     for r in t.char_runs() {
-        if style_font_missing(&mut engine.fonts, &r.style) && !out.contains(&r.style.font_family) {
-            out.push(r.style.font_family);
+        if let Some(name) = missing_font_name(&mut engine.fonts, &r.style)
+            && !out.contains(&name)
+        {
+            out.push(name);
         }
     }
     out
@@ -1080,9 +1114,11 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
                 for r in runs {
                     let missing_run = {
                         let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-                        style_font_missing(&mut engine.fonts, &r.style)
+                        missing_font_name(&mut engine.fonts, &r.style)
                     };
-                    if missing_run && let Some(to) = pick(&r.style.font_family) {
+                    if let Some(font) = missing_run
+                        && let Some(to) = pick(&font)
+                    {
                         let mut style = r.style;
                         style.font_family = to;
                         apply_char_props(&mut style, &regular);
@@ -1366,6 +1402,10 @@ mod missing_fonts_history_tests;
 #[cfg(test)]
 #[path = "type_missing_fonts_style_tests.rs"]
 mod missing_fonts_style_tests;
+
+#[cfg(test)]
+#[path = "type_missing_face_tests.rs"]
+mod missing_face_tests;
 
 #[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]

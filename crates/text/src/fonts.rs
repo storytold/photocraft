@@ -767,6 +767,22 @@ impl FontDb {
         self.faces(family).into_iter().find(|f| f.style.eq_ignore_ascii_case(style))
     }
 
+    /// Whether `family` has a face that draws a style naming the PostScript face `ps` at `weight`
+    /// and `italic` as stored: the face of that name, a variable face's named instance of that
+    /// name, or a face of that weight and slant (a variable face whose weight axis spans it
+    /// counts). A family with only other faces draws such text in a different face (#10142).
+    pub fn family_draws_face(&mut self, family: &str, ps: &str, weight: u16, italic: bool) -> bool {
+        let faces = self.faces(family);
+        if faces.iter().any(|f| f.postscript_name.as_deref() == Some(ps)) {
+            return true;
+        }
+        let w = f32::from(weight);
+        let same_face = faces.iter().any(|f| {
+            f.italic == italic && (f.weight.round() as u16 == weight || f.axes.iter().any(|(tag, min, _, max)| tag == "wght" && (*min..=*max).contains(&w)))
+        });
+        same_face || self.named_instance(family, &faces, ps).is_some()
+    }
+
     /// Select an exact face for shaping. Private aliases are runtime-only: the document keeps
     /// its public family and PostScript name. CSS matching alone cannot distinguish e.g. the
     /// numeric subfamilies of Yoon fonts, all of which declare weight 400 / normal.
