@@ -45,7 +45,7 @@ fn choose(h: &mut Harness<'_, Box<PhotocraftApp>>, key: &str) {
 
 /// The Shortcuts For dropdown's entries, in the order it lists them.
 fn dropdown(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
-    if let Some(node) = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")) {
+    if let Some(node) = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Shortcuts For")) {
         node.click();
     } else {
         panic!("the dialog shows the Shortcuts For dropdown");
@@ -55,20 +55,18 @@ fn dropdown(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
 }
 
 /// The categories in the order the dialog lists them, and the dropdown's own AccessKit value reads
-/// the category in use. Panel Menus and Taskspaces are declared, but the dialog leaves an empty
-/// category out of the dropdown, and PhotoCraft has no rows for them yet (#14447 and the taskspace
-/// rows of #14315), so today's list is the two that hold rows.
+/// the category in use. Panel Menus and Taskspaces have no rows yet (#14447 and the taskspace rows of #14315), and
+/// stay in the dropdown all the same, so it does not change shape as they arrive.
 #[test]
 fn the_shortcuts_for_dropdown_lists_the_categories_in_order() {
     let mut h = harness();
     open(&mut h);
-    let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")).expect("the Shortcuts For dropdown");
+    let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Shortcuts For")).expect("the Shortcuts For dropdown");
     assert_eq!(combo.accesskit_node().value().as_deref(), Some("Application Menus"), "the combo box names the category in use");
-    assert_eq!(dropdown(&mut h), ["Application Menus", "Tools"]);
+    assert_eq!(dropdown(&mut h), ["Application Menus", "Panel Menus", "Tools", "Taskspaces"]);
     choose(&mut h, TOOL_AREA);
-    let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")).expect("the Shortcuts For dropdown");
+    let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Shortcuts For")).expect("the Shortcuts For dropdown");
     assert_eq!(combo.accesskit_node().value().as_deref(), Some("Tools"), "the combo box follows the choice");
-    // The four categories the app declares, in the order they are listed once they hold rows.
     assert_eq!(shortcuts_for().iter().map(|area| area.label).collect::<Vec<_>>(), ["Application Menus", "Panel Menus", "Tools", "Taskspaces"]);
 }
 
@@ -130,7 +128,8 @@ fn every_row_of_the_catalog_has_exactly_one_category() {
     let rows = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open").keymap.catalog().to_vec();
     let areas = shortcuts_for();
     let listed_by = |row: &craft::keymap::CommandDef| areas.iter().filter(|area| (area.rows)(row)).count();
-    let unlisted: Vec<&str> = rows.iter().filter(|row| listed_by(row) == 0).map(|row| row.command.id.as_str()).collect();
+    let unlisted: Vec<&str> =
+        rows.iter().filter(|row| listed_by(row) == 0 && !super::shortcuts::hidden_in_dialog(row)).map(|row| row.command.id.as_str()).collect();
     assert!(unlisted.is_empty(), "every row shows in one of the four categories: {unlisted:?}");
     let twice: Vec<&str> = rows.iter().filter(|row| listed_by(row) > 1).map(|row| row.command.id.as_str()).collect();
     assert!(twice.is_empty(), "no row shows in two categories: {twice:?}");

@@ -289,6 +289,7 @@ impl PlaceSteps {
                 (None, None) => SmartSource::Embedded { file_name: file_name(&input.name), bytes: Arc::clone(&self.bytes) },
             };
             let mut so = SmartObject::new(source, placement, px);
+            so.source_size = input.linked.as_ref().map(|_| photocraft_geom::Size::new(w as u32, h as u32));
             so.svgz_as_vector = input.linked.is_none() && self.bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(&input.name, &self.bytes);
             // A vector source (SVG) or a frame's image renders at its placement scale instead of
             // as a resampled raster.

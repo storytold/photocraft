@@ -288,8 +288,8 @@ fn a_name_like_a_key_names_its_own_shape() {
     // Shared names in groups whose names hold the separator, or the escape, round-trip too.
     let shape = |name: &str| ShapePreset { name: name.into(), ..groups[at].items[0].clone() };
     let odd = [
-        Group { name: "a\u{1f}b".into(), items: vec![shape("x\u{1f}y"), shape("x\u{1f}y")] },
-        Group { name: "c\u{1e}\u{1f}".into(), items: vec![shape("\u{1e}"), shape("\u{1e}")] },
+        Group { name: "a\u{1f}b".into(), items: vec![shape("x\u{1f}y"), shape("x\u{1f}y")], subgroups: Vec::new() },
+        Group { name: "c\u{1e}\u{1f}".into(), items: vec![shape("\u{1e}"), shape("\u{1e}")], subgroups: Vec::new() },
     ];
     for (gi, keys) in shape_keys(&odd).iter().enumerate() {
         for (ii, key) in keys.iter().enumerate() {

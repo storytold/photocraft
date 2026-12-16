@@ -123,6 +123,11 @@ choice!(
     /// Windows Ink turned off in the tablet driver's utility and a restart.
     TabletInput { WindowsInk = "windowsInk", WinTab = "winTab" } default WindowsInk
 );
+choice!(
+    /// Preferences › Tools › Show Transformation Values (#18999): at which corner of the pointer the value readouts of
+    /// a drag sit, or Never for none.
+    TransformationValues { Never = "never", TopLeft = "topLeft", TopRight = "topRight", BottomLeft = "bottomLeft", BottomRight = "bottomRight" } default TopRight
+);
 choice!(OtherCursor { Standard = "standard", Precise = "precise" } default Standard);
 choice!(
     /// How thick the brush tip's outline is drawn: 1, 2, 2 (heavier on the diagonals) and 3 px at 100 % display
@@ -133,6 +138,46 @@ choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large =
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
 choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
 choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } default Lines);
+choice!(
+    /// Guides, Grid & Slices › Path Options: the colour the path tools draw paths in, the same setting as the path
+    /// tools' gear (`Default` is the theme's overlay line). `Custom` is kept last and is never listed or settable: it
+    /// stands for a colour the gear picked that no named entry has, which the gear keeps.
+    PathOptionsColor { Default = "default", LightBlue = "lightBlue", LightRed = "lightRed", Green = "green", MediumBlue = "mediumBlue", Yellow = "yellow", Magenta = "magenta", Cyan = "cyan", LightGray = "lightGray", Black = "black", Custom = "custom" } default Default
+);
+choice!(
+    /// Guides, Grid & Slices › Control Color. Stored and settable only: controls keep the theme's look.
+    ControlColor { Classic = "classic", Default = "default", Green = "green", Chartreuse = "chartreuse", Yellow = "yellow", Orange = "orange", Red = "red", Magenta = "magenta", Purple = "purple", Indigo = "indigo", Fuchsia = "fuchsia", Seafoam = "seafoam", White = "white", Black = "black" } default Default
+);
+
+impl PathOptionsColor {
+    /// The choices `prefs.set` takes and the dropdown lists: every name but `custom`.
+    pub fn listed() -> &'static [&'static str] {
+        Self::NAMES.split_last().map_or(&[], |(_, listed)| listed)
+    }
+
+    /// The sRGB bytes of a named colour (our own values, the artboard guide palette's); `None` for `Default` (the
+    /// theme's line) and `Custom` (the gear's own colour).
+    pub fn rgb(self) -> Option<[u8; 3]> {
+        Some(match self {
+            Self::Default | Self::Custom => return None,
+            Self::LightBlue => [0x4a, 0x84, 0xff],
+            Self::LightRed => [0xff, 0x4a, 0x4a],
+            Self::Green => [0x4a, 0xff, 0x4a],
+            Self::MediumBlue => [0x4a, 0x4a, 0xff],
+            Self::Yellow => [0xff, 0xff, 0x4a],
+            Self::Magenta => [0xff, 0x4a, 0xff],
+            Self::Cyan => [0x4a, 0xff, 0xff],
+            Self::LightGray => [0xe6, 0xe6, 0xe6],
+            Self::Black => [0, 0, 0],
+        })
+    }
+
+    /// The entry of the path tools' colour: `Default` for none, the named entry with these bytes, else `Custom`.
+    pub fn of(color: Option<[u8; 3]>) -> Self {
+        let Some(rgb) = color else { return Self::Default };
+        Self::NAMES.iter().filter_map(|name| Self::parse(name)).find(|named| named.rgb() == Some(rgb)).unwrap_or(Self::Custom)
+    }
+}
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
@@ -581,39 +626,88 @@ impl Workspace {
     }
 }
 
+/// Preferences › Notifications (#17388): the one Tooltips switch, and Enable quiet mode with the
+/// settings it switches off (#17389, #17390).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Notifications {
+    /// Text-only tool labels on hover. One setting for the whole app: the two older "Show tooltips"
+    /// rows, [`Interface::show_tooltips`] and [`Tools::show_tooltips`], follow it
+    /// ([`Preferences::tooltips_on`] and [`Preferences::set`]), so a file written before the move
+    /// never turns a user's off back on.
+    pub show_tooltips: bool,
+    /// Enable quiet mode (#17390): while on, the settings under it read off, and each keeps its
+    /// own saved value, which comes back when quiet mode goes off. Tooltips is not under it.
+    pub quiet_mode: bool,
+    /// Rich Tooltips (#17389): hovering a toolbar tool shows a card with its name, shortcut and a
+    /// line about what it does, in place of the text-only label. Read through
+    /// [`Notifications::rich_tooltips_on`], which quiet mode turns off.
+    pub rich_tooltips: bool,
+    /// What's new (#17390): overviews of new features. Nothing in the app shows such content yet,
+    /// so the Preferences window does not list it; quiet mode keeps its saved value.
+    pub whats_new: bool,
+    /// Feature Onboarding (#17390): tours of new features. Nothing in the app shows such content
+    /// yet, so the Preferences window does not list it; quiet mode keeps its saved value.
+    pub feature_onboarding: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self { show_tooltips: true, quiet_mode: false, rich_tooltips: true, whats_new: true, feature_onboarding: true }
+    }
+}
+
+impl Notifications {
+    /// Whether hovering a toolbar tool shows the rich card: Rich Tooltips on and quiet mode off.
+    pub fn rich_tooltips_on(&self) -> bool {
+        self.rich_tooltips && !self.quiet_mode
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Tools {
-    pub show_tooltips: bool,
+    // Preferences › Tools lists its rows in this field order (#18997): the reference application's Options box, left
+    // column then right, Show Transformation Values below it, then PhotoCraft's own rows.
     /// Tool keys cycle a tool group only with ⇧ held (Photoshop's "Use Shift Key for Tool Switch", on by default there too).
     pub use_shift_key_for_tool_switch: bool,
-    pub zoom_clicked_point_to_center: bool,
+    pub overscroll: bool,
     pub enable_flick_panning: bool,
-    /// Left and right arrows rotate the brush tip while a painting tool is active.
-    pub arrow_keys_rotate_brush_tip: bool,
+    pub double_click_layer_mask_launches_select_and_mask: bool,
     pub vary_round_brush_hardness_on_hud: bool,
     pub disable_brush_opacity_on_hud: bool,
-    /// Round snapped vector and transform coordinates to whole pixels.
-    pub snap_vector_tools_and_transforms_to_pixel_grid: bool,
-    /// The size and angle readouts beside the pointer while a marquee or crop frame is drawn,
-    /// resized or turned (off: none).
-    pub show_transformation_values: bool,
-    /// Show the transform box's reference point, also controlled by its options-bar checkbox.
-    pub show_reference_point: bool,
-    /// Move tool with Auto-Select: outline the layer a click would pick under the pointer.
-    pub show_highlight_on_rollover: bool,
-    pub overscroll: bool,
-    pub double_click_layer_mask_launches_select_and_mask: bool,
-    /// What the right mouse button does on the canvas with the Brush and other painting tools.
-    pub right_click_with_painting_tools: RightClickPaint,
-    /// Pen tablets: pressure, tilt and rotation reach the brush (off: a pen paints like a mouse).
-    pub use_tablet_pressure: bool,
+    /// Left and right arrows rotate the brush tip while a painting tool is active.
+    pub arrow_keys_rotate_brush_tip: bool,
     /// Use the active painting tool's tip geometry for the stylus eraser end.
     #[serde(default)]
     pub erase_with_brush_tip_on_stylus_eraser: bool,
     /// Windows: which pen input supplies pressure. Windows Ink is the default; WinTab needs
     /// Windows Ink turned off in the tablet driver's utility and a restart.
     pub tablet_input: TabletInput,
+    /// Round snapped vector and transform coordinates to whole pixels.
+    pub snap_vector_tools_and_transforms_to_pixel_grid: bool,
+    /// Show the transform box's reference point, also controlled by its options-bar checkbox.
+    pub show_reference_point: bool,
+    /// Holding a tool shortcut can switch tools temporarily.
+    pub spring_loaded_tool_shortcuts: bool,
+    /// Minimum hold time for a temporary switch without canvas input, in milliseconds.
+    #[serde(deserialize_with = "spring_loaded_timing_ms")]
+    pub spring_loaded_timing_ms: u32,
+    pub zoom_clicked_point_to_center: bool,
+    /// Where the value readouts beside the pointer (sizes, angles, offsets of a drag) sit, or Never for none
+    /// (#18999). Files written before the corners hold on/off: on reads as Top Right, off as Never.
+    #[serde(deserialize_with = "transformation_values")]
+    pub show_transformation_values: TransformationValues,
+    pub show_tooltips: bool,
+    /// Move tool with Auto-Select: outline the layer a click would pick under the pointer.
+    pub show_highlight_on_rollover: bool,
+    /// Whether the user has answered the first-use question for pixel masks.
+    #[serde(default)]
+    pub layer_mask_double_click_answered: bool,
+    /// What the right mouse button does on the canvas with the Brush and other painting tools.
+    pub right_click_with_painting_tools: RightClickPaint,
+    /// Pen tablets: pressure, tilt and rotation reach the brush (off: a pen paints like a mouse).
+    pub use_tablet_pressure: bool,
     /// Pen pressure response: `[input, output]` control points in 0..1 that the pen's pressure
     /// passes through before it reaches any brush ([`PressureCurve`]). Linear by default.
     pub pressure_curve: Vec<[f32; 2]>,
@@ -632,17 +726,20 @@ impl Default for Tools {
         Self {
             show_tooltips: true,
             use_shift_key_for_tool_switch: true,
+            spring_loaded_tool_shortcuts: true,
+            spring_loaded_timing_ms: *Self::SPRING_LOADED_TIMING_MS.start(),
             zoom_clicked_point_to_center: false,
             enable_flick_panning: true,
             arrow_keys_rotate_brush_tip: true,
             vary_round_brush_hardness_on_hud: true,
             disable_brush_opacity_on_hud: false,
             snap_vector_tools_and_transforms_to_pixel_grid: true,
-            show_transformation_values: true,
+            show_transformation_values: TransformationValues::TopRight,
             show_reference_point: false,
             show_highlight_on_rollover: true,
             overscroll: true,
             double_click_layer_mask_launches_select_and_mask: true,
+            layer_mask_double_click_answered: false,
             right_click_with_painting_tools: RightClickPaint::BrushPicker,
             use_tablet_pressure: true,
             erase_with_brush_tip_on_stylus_eraser: false,
@@ -652,6 +749,38 @@ impl Default for Tools {
             nudge_bundle_pause_ms: 5000,
         }
     }
+}
+
+impl Tools {
+    /// Timing Sensitivity in Preferences › Tools.
+    pub const SPRING_LOADED_TIMING_MS: std::ops::RangeInclusive<u32> = 200..=2000;
+}
+
+/// `tools.showTransformationValues`: a corner or Never, or the on/off that files written before the corners hold
+/// (#18999): on reads as Top Right, the default, and off as Never.
+fn transformation_values<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<TransformationValues, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Shown(bool),
+        Corner(TransformationValues),
+    }
+    Ok(match Saved::deserialize(d)? {
+        Saved::Shown(true) => TransformationValues::TopRight,
+        Saved::Shown(false) => TransformationValues::Never,
+        Saved::Corner(corner) => corner,
+    })
+}
+
+// A hand-edited settings file can hold an out-of-range value. Load it at the nearest valid
+// millisecond so an unrelated Preferences edit can still be applied.
+fn spring_loaded_timing_ms<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    let saved = f64::deserialize(d)?;
+    if saved.is_nan() {
+        return Err(serde::de::Error::custom("the hold time is not a number"));
+    }
+    let (lo, hi) = Tools::SPRING_LOADED_TIMING_MS.into_inner();
+    Ok(saved.round().clamp(f64::from(lo), f64::from(hi)) as u32)
 }
 
 /// Preferences › Tools › Pressure Curve, ready to evaluate: the same monotone cubic every brush
@@ -692,10 +821,12 @@ pub use shortcuts::{
     is_action_key, is_default_key, is_menu_command, legacy_channel_key, legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, menu_key_allowed,
     normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, tool_key_allowed, undo_key,
 };
+pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_stored};
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, normalize_global_light, parse_hex, range,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
+    normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
@@ -757,6 +888,9 @@ pub struct FileHandling {
     pub recent_file_count: u32,
     /// Most recently opened files, newest first (File › Open Recent).
     pub recent_files: Vec<String>,
+    /// When each file of `recent_files` was last opened or saved, by path, in seconds since the Unix epoch: the Home
+    /// screen's Recent column. A path listed before these times were kept has none.
+    pub recent_opened: BTreeMap<String, i64>,
     /// A folder whose `.cube`, `.3dl` and `.look` files Color Lookup lists under its built-in
     /// looks (native only, #6558). Empty lists none.
     pub lut_folder: String,
@@ -808,6 +942,7 @@ impl Default for FileHandling {
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
             recent_files: Vec::new(),
+            recent_opened: BTreeMap::new(),
             lut_folder: String::new(),
             scripts_folder: String::new(),
         }
@@ -1209,7 +1344,8 @@ impl UnitsAndRulers {
 #[serde(default, rename_all = "camelCase")]
 pub struct GuidesGridAndSlices {
     pub guide_color: String,
-    pub guide_style: LineStyle,
+    #[serde(deserialize_with = "guide_style")]
+    pub guide_style: GuideLineStyle,
     #[serde(deserialize_with = "artboard_guide_color")]
     pub artboard_guide_color: String,
     pub artboard_guide_style: GuideLineStyle,
@@ -1226,6 +1362,28 @@ pub struct GuidesGridAndSlices {
     pub subdivisions: u32,
     pub slice_color: String,
     pub show_slice_numbers: bool,
+    /// Path › Path Options: the path tools' path colour, linked to their gear's Color.
+    pub path_options_color: PathOptionsColor,
+    /// Path › width in pixels, linked to the gear's Thickness; 1 is the gear's own default line.
+    pub path_options_width: f64,
+    /// Controls › Control Color.
+    pub control_color: ControlColor,
+    /// Hover layer bounds › Line Color: the colour of the Move tool's rollover outline.
+    #[serde(deserialize_with = "artboard_guide_color")]
+    pub hover_line_color: String,
+    /// Hover layer bounds › width: the stored width of that outline, in px (0.5-3).
+    #[serde(deserialize_with = "hover_line_width")]
+    pub hover_line_width: f64,
+    /// Hover layer bounds › Panel Color: the tint of the hovered row in the Layers panel.
+    #[serde(deserialize_with = "artboard_guide_color")]
+    pub hover_panel_color: String,
+}
+
+/// Hover layer bounds › width from a settings file: held to [`HOVER_WIDTH_RANGE`], so a hand-edited
+/// 99 never reaches the field. A value that is no number at all falls back to the default.
+fn hover_line_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    let value = f64::deserialize(deserializer)?;
+    Ok(if value.is_finite() { value.clamp(HOVER_WIDTH_RANGE.0, HOVER_WIDTH_RANGE.1) } else { HOVER_WIDTH_DEFAULT })
 }
 
 fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
@@ -1234,11 +1392,19 @@ fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> st
     Ok(value)
 }
 
+/// A saved canvas guide style. Guides once offered Dots, which they no longer do: a saved `dots` loads as Lines.
+fn guide_style<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<GuideLineStyle, D::Error> {
+    Ok(match LineStyle::deserialize(deserializer)? {
+        LineStyle::Lines | LineStyle::Dots => GuideLineStyle::Lines,
+        LineStyle::Dashed => GuideLineStyle::Dashed,
+    })
+}
+
 impl Default for GuidesGridAndSlices {
     fn default() -> Self {
         Self {
             guide_color: "#4affff".into(),
-            guide_style: LineStyle::Lines,
+            guide_style: GuideLineStyle::Lines,
             artboard_guide_color: "#4a84ff".into(),
             artboard_guide_style: GuideLineStyle::Lines,
             show_inactive_artboard_guides: false,
@@ -1252,9 +1418,20 @@ impl Default for GuidesGridAndSlices {
             subdivisions: 4,
             slice_color: "#4a84ff".into(),
             show_slice_numbers: true,
+            hover_line_color: HOVER_LINE_DEFAULT.into(),
+            hover_line_width: HOVER_WIDTH_DEFAULT,
+            hover_panel_color: HOVER_LINE_DEFAULT.into(),
+            path_options_color: PathOptionsColor::Default,
+            path_options_width: 1.0,
+            control_color: ControlColor::Default,
         }
     }
 }
+
+/// Hover layer bounds › Line Color and Panel Color: the reference's Light Blue.
+pub const HOVER_LINE_DEFAULT: &str = "#4a84ff";
+/// Hover layer bounds › width: the reference's default, in px.
+pub const HOVER_WIDTH_DEFAULT: f64 = 1.0;
 
 impl GuidesGridAndSlices {
     /// Major gridline spacing in document pixels.
@@ -1286,11 +1463,11 @@ impl Default for PlugIns {
     }
 }
 
+/// Preferences › Type. The page lists its rows in the order of these fields (#17392): the reference application's
+/// Type Options first, then the settings PhotoCraft adds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TypePrefs {
-    /// New horizontal type starts at a size computed from document resolution and view zoom.
-    pub set_default_font_size_automatically: bool,
     pub smart_quotes: bool,
     pub missing_glyph_protection: bool,
     /// Font menus list families by their English names. Off by default, as in the reference application: a font
@@ -1300,16 +1477,18 @@ pub struct TypePrefs {
     /// (`SavedPrefs::migrate`, `parse_prefs_json`).
     pub show_font_names_in_english: bool,
     pub use_esc_to_commit: bool,
-    pub text_engine: TextEngine,
-    pub font_preview: FontPreview,
-    pub fill_new_type_layers_with_placeholder: bool,
-    pub recent_fonts: u32,
-    /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
-    /// they were added.
-    pub favorite_fonts: Vec<String>,
+    /// New horizontal type starts at a size computed from document resolution and view zoom.
+    pub set_default_font_size_automatically: bool,
     /// Selecting one character of a type layer with the mouse while editing shows a flyout of its glyph alternates
     /// (#17395). Off by default, as in the reference application.
     pub enable_glyph_alternates: bool,
+    pub fill_new_type_layers_with_placeholder: bool,
+    pub recent_fonts: u32,
+    pub text_engine: TextEngine,
+    pub font_preview: FontPreview,
+    /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
+    /// they were added.
+    pub favorite_fonts: Vec<String>,
 }
 
 impl Default for TypePrefs {
@@ -1686,22 +1865,65 @@ impl Default for HistoryOptions {
     }
 }
 
-/// Edit › Menus: hidden items and item colours, by command id.
+/// Edit › Menus: hidden items and item colours, by command id, and hidden or coloured submenus,
+/// by submenu id ([`MenuCustomization::submenu_id`], "Edit > Paste Special", #14338).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MenuCustomization {
+    /// Command ids and submenu ids. A hidden submenu leaves the menus with everything in it; the
+    /// items inside keep their own entries here.
     pub hidden: Vec<String>,
-    /// Command id → colour name (red, orange, yellow, green, blue, violet, gray).
+    /// Command id or submenu id → colour name ([`MENU_COLORS`]). A submenu's colour is its own
+    /// row's, not the colour of the items inside it.
     pub colors: BTreeMap<String, String>,
 }
 
+/// What joins the titles of a submenu id: "Edit > Paste Special". No command id holds it.
+pub const SUBMENU_SEPARATOR: &str = " > ";
+
+/// What starts the id of a panel flyout item: `panel:<panel id>/<command key>` ("panel:info/info.colorSamplers",
+/// #14447). No command id holds a colon, so the two can't clash.
+pub const PANEL_ITEM_PREFIX: &str = "panel:";
+
 impl MenuCustomization {
+    /// The id of the item of panel `panel`'s flyout that runs `command` (its binding key): `panel:<panel>/<command>`.
+    pub fn panel_item_id(panel: &str, command: &str) -> String {
+        format!("{PANEL_ITEM_PREFIX}{panel}/{command}")
+    }
+
+    /// The panel id and the command key a panel item id names; `None` for a command or submenu id, and for a panel
+    /// item id with no panel or no command.
+    pub fn panel_item(id: &str) -> Option<(&str, &str)> {
+        let (panel, command) = id.strip_prefix(PANEL_ITEM_PREFIX)?.split_once('/')?;
+        (!panel.is_empty() && !command.is_empty() && !panel.contains(char::is_whitespace)).then_some((panel, command))
+    }
+
     /// False for the items Edit › Menus can't hide, as measured in the reference application
     /// (#14335): File › Clear Recent File List, Close, Save, Save As…, Save a Copy… and Exit, and
     /// Edit › Menus… (the way back into this dialog). Edit › Keyboard Shortcuts…, the Preferences
     /// pages and the Help items can be hidden; any item can still be coloured.
+    ///
+    /// A submenu is hideable unless it holds one of those items: File › Open Recent, whose Clear
+    /// Recent File List would go with it. The reference application's answer there was not
+    /// measured, so the item stays reachable, as before submenus could be hidden (#14338).
     pub fn hideable(id: &str) -> bool {
-        !matches!(id, "file.clearRecent" | "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit" | "edit.menus")
+        !matches!(id, "file.clearRecent" | "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit" | "edit.menus" | "File > Open Recent")
+    }
+
+    /// The id of the submenu at `path`, its English titles from the top-level menu on:
+    /// `["Edit", "Paste Special"]` is "Edit > Paste Special".
+    pub fn submenu_id<S: AsRef<str>>(path: &[S]) -> String {
+        path.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(SUBMENU_SEPARATOR)
+    }
+
+    /// The path of the submenu `id` names: two or more titles, none of them empty. `None` for a
+    /// command id and a panel item id.
+    pub fn submenu_path(id: &str) -> Option<Vec<&str>> {
+        if id.starts_with(PANEL_ITEM_PREFIX) {
+            return None;
+        }
+        let path: Vec<&str> = id.split(SUBMENU_SEPARATOR).collect();
+        (path.len() > 1 && path.iter().all(|title| !title.trim().is_empty() && title.trim() == *title)).then_some(path)
     }
 
     /// Whether the menus leave `id` out. Items that can't be hidden stay shown even when an
@@ -1968,6 +2190,7 @@ pub struct Preferences {
     pub general: General,
     pub interface: Interface,
     pub workspace: Workspace,
+    pub notifications: Notifications,
     pub tools: Tools,
     pub history_log: HistoryLog,
     pub file_handling: FileHandling,
@@ -2011,6 +2234,14 @@ pub struct Preferences {
     /// effect at once.
     pub use_legacy_channel_shortcuts: bool,
     pub menus: MenuCustomization,
+    /// Edit › Menus › Set: saved menu sets by name (`crate::menu_sets`), each a saved copy of the
+    /// customization above. A settings file from before menu sets loads with none saved, which is
+    /// the built-in set.
+    #[serde(default)]
+    pub menu_sets: BTreeMap<String, crate::menu_sets::MenuSet>,
+    /// The menu set in use ("" for the built-in set).
+    #[serde(default)]
+    pub menu_set: String,
     pub toolbar: ToolbarCustomization,
     /// Edit > Customize Save Dialog File Formats, in the user's order in each list.
     pub save_formats: save_formats::SaveFormats,
@@ -2105,7 +2336,35 @@ fn global_light<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<p
 impl Preferences {
     /// The preferences as JSON (camelCase keys).
     pub fn to_json(&self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Null)
+        let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
+        // #17388: Tooltips is the one switch on the Notifications page. A file written before the move
+        // holds the two older keys and no `notifications` one: every read answers with the merged value,
+        // so a user's off stays off and the next write puts it under the new key as well.
+        if let Some(notifications) = v.get_mut("notifications").and_then(Value::as_object_mut) {
+            notifications.insert("showTooltips".into(), json!(self.tooltips_on()));
+        }
+        v
+    }
+
+    /// The one Tooltips switch: on only when the Notifications page's key and both older "Show
+    /// tooltips" keys, [`Interface::show_tooltips`] and [`Tools::show_tooltips`], are on (#17388).
+    /// The shell still reads those two, so a file with either one off keeps tooltips off.
+    pub fn tooltips_on(&self) -> bool {
+        self.notifications.show_tooltips && self.interface.show_tooltips && self.tools.show_tooltips
+    }
+
+    /// Moves the three Tooltips fields onto one answer (#17388). `page_won` means the Notifications
+    /// page's key was just written or reset, so both older keys follow it; otherwise the edit touched
+    /// one of the older keys and the new one lands where all three agree, which is off when either
+    /// older one says off.
+    fn sync_tooltips(&mut self, page_won: bool) {
+        if page_won {
+            let on = self.notifications.show_tooltips;
+            self.interface.show_tooltips = on;
+            self.tools.show_tooltips = on;
+        } else {
+            self.notifications.show_tooltips = self.interface.show_tooltips && self.tools.show_tooltips;
+        }
     }
 
     /// Read a value by dotted path (`""` = everything).
@@ -2175,6 +2434,14 @@ impl Preferences {
         }
         // The pre-id single-theme preference inside the section object, applied after the rest of it.
         let mut value = value;
+        // Hover layer bounds › width behaves like the reference's field: a number outside 0.5-3 is
+        // held to the closest end instead of refused, and the row says so. Text that is no number
+        // still fails, which is how the field restores the last valid value.
+        if path == validate::HOVER_WIDTH
+            && let Some(typed) = value.as_f64().filter(|t| t.is_finite())
+        {
+            value = serde_json::json!(typed.clamp(validate::HOVER_WIDTH_RANGE.0, validate::HOVER_WIDTH_RANGE.1));
+        }
         let legacy_theme = if path == "interface" { value.as_object_mut().and_then(|interface| interface.remove("theme")) } else { None }
             .filter(|theme| self.interface.section_theme_changes(theme));
         check_value(path, &value)?;
@@ -2186,6 +2453,14 @@ impl Preferences {
         let mut next: Preferences = serde_json::from_value(root).map_err(|e| format!("invalid value for `{path}`: {e}"))?;
         if let Some(theme) = legacy_theme {
             next.interface.set_legacy_theme(&theme)?;
+        }
+        // #17388: Tooltips is the one switch on the Notifications page, and the shell's two readers still
+        // read the older keys. Writing the new key moves both of them; writing either older one puts the
+        // new key where both now agree, which is off when either says off. Any other write leaves all
+        // three fields alone, so it cannot turn a saved off back on.
+        let page = path == "notifications" || path.starts_with("notifications.");
+        if page || matches!(path, "interface" | "interface.showTooltips" | "tools" | "tools.showTooltips") {
+            next.sync_tooltips(page);
         }
         if !defer_gridline_range
             && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")
@@ -2240,9 +2515,21 @@ impl Preferences {
         // The favourite fonts are the user's library, not a Type setting: resetting the Type
         // section keeps them (only `type.favoriteFonts` itself, or Reset All, clears them).
         let favorites = (path == "type").then(|| self.type_.favorite_fonts.clone());
+        // `to_json` answers `notifications.showTooltips` with the merged value (#17388), so the round
+        // trip below would otherwise write that merged answer back as the page's own stored value.
+        let page_tooltips = self.notifications.show_tooltips;
         let mut root = self.to_json();
         set_path(&mut root, path, def)?;
         *self = serde_json::from_value(root).map_err(|e| e.to_string())?;
+        // #17388: a reset of the Tooltips key, or of the section that holds it, restores the page's
+        // default, so the shell's two older readers follow it as they follow a write. A reset of
+        // anything else keeps the page's own value: the key it did reset goes back to its default,
+        // and the merged answer follows from there.
+        if path == "notifications" || path.starts_with("notifications.") {
+            self.sync_tooltips(true);
+        } else {
+            self.notifications.show_tooltips = page_tooltips;
+        }
         if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {
             // Resetting just one field can pair its default with a unit or spacing outside that unit's range.
             let grid = &mut self.guides_grid_and_slices;
