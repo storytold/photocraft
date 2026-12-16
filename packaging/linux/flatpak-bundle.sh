@@ -70,6 +70,10 @@ GPG_KEYS=()
 if [[ -n "${SIGNING_FPR:-}" ]]; then
   flatpak build-sign "$WORK/repo" "$APP_ID" stable --gpg-sign="$SIGNING_FPR" --gpg-homedir="${GNUPGHOME:?}"
   GPG_KEYS=(--gpg-keys="${SIGNING_PUBKEY:?}")
+  # A signed bundle's OCI updates are verified, and the bundle cannot name the signature lookaside, so
+  # leave out the update source until the signature service is ready (the `release` environment
+  # variable LINUX_OCI_SIGNATURES_READY=1); otherwise every update would be refused.
+  if [[ "${LINUX_OCI_SIGNATURES_READY:-}" != 1 ]]; then OCI_REPO=""; fi
 fi
 # --runtime-repo lets `flatpak install` fetch the freedesktop runtime from Flathub if missing.
 # --repo-url makes the installed origin update from the ArtCraft OCI repository.
