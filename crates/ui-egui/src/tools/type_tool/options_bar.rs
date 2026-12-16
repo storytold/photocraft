@@ -72,6 +72,8 @@ pub(super) fn creation_size_at_zoom(app: &PhotocraftApp, zoom: f32) -> Option<f3
 }
 
 /// Record a real size choice from the common controls/defaults path, never from merely showing a computed value.
+/// The choice is kept even while Set Default Font Size Automatically is off: it stays the document's size when the
+/// preference is turned on again, and a later choice replaces it. Reset Tool and Reset All Tools clear it.
 pub(crate) fn remember_size_choice(app: &mut PhotocraftApp, size: f32) {
     if photocraft_engine::type_cmds::check_size_tracking(&json!({"size": size})).is_err() {
         return;
