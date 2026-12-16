@@ -11,9 +11,10 @@
 //! (the code that draws the layer once the transform is applied).
 //!
 //! A layer whose own blend mode reaches the layers under it (#11588: black on a Screen layer used to
-//! preview black) is composited over those layers, the preview document, and the box then draws
-//! only what the layer changes there, since the canvas shows those layers already. Otherwise the
-//! composite is drawn over transparency with Normal blending, like the mesh it replaces.
+//! preview black) is composited over those layers: the preview document, or only its group's own
+//! layers inside a Normal group. The box then draws only what the layer changes there, since the
+//! canvas shows those layers already. Otherwise the composite is drawn over transparency with
+//! Normal blending, like the mesh it replaces.
 
 use craft::imaging::ui::transform_preview::{StylePlan, StyledContent, StyledSource};
 use craft::ui::canvas::PixelRect;
@@ -118,7 +119,7 @@ pub(crate) fn blends_with_backdrop(doc: &Document, id: LayerId) -> bool {
 /// group then joins what is under it as plain pixels (see [`joins_plainly`]), so what the box adds
 /// over the canvas is the same as over the group's own layers.
 ///
-/// `None` for a mode that is Normal, for a layer with controls the compositor applies around the
+/// `None` for a mode that is Normal or Dissolve (which doesn't mix with what is under it), for a layer with controls the compositor applies around the
 /// blend and the composite here does not (channels left out, Blend If, a knockout), in a group that doesn't join what is under it plainly (a
 /// Pass Through one the compositor renders apart, below 100% Fill say, or mixes back with the
 /// layers under it, below 100% Opacity or through a mask), and for layers whose pixels the canvas
@@ -128,7 +129,7 @@ pub(crate) fn blends_with_backdrop(doc: &Document, id: LayerId) -> bool {
 /// applies over the blended result, not under it. Those keep the bare pixels.
 fn blend_scope(doc: &Document, id: LayerId) -> Option<Option<LayerId>> {
     let blends_alone = |l: &Layer| {
-        !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough)
+        !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough | BlendMode::Dissolve)
             && l.excluded_channels == 0
             && !fill_split_by_masks(l)
             && !photocraft_compose::blend_if_active(l, doc.mode)
@@ -160,16 +161,18 @@ fn blend_scope(doc: &Document, id: LayerId) -> Option<Option<LayerId>> {
 }
 
 /// Whether the compositor splits `l`'s masks from its own transparency to blend it: one of the
-/// special eight below 100% Fill with Transparency Shapes Layer off and a mask
+/// special eight with Transparency Shapes Layer off and a mask
 /// (`blend_layer_into` in `photocraft_compose`). The moving texels carry both multiplied together,
 /// so the composite here can't take them apart.
 fn fill_split_by_masks(l: &Layer) -> bool {
     special_fill(l) && !l.advanced.transparency_shapes && (l.mask.is_some() || l.vector_mask.is_some())
 }
 
-/// Whether Fill below 100% changes `l`'s blend instead of its coverage (`psblend::composite_fill`).
+/// Whether Fill changes `l`'s blend instead of its coverage (`psblend::composite_fill`): one of the
+/// special eight below 100% Fill, or with Transparency Shapes Layer off, where the layer's own
+/// transparency is taken as Fill.
 fn special_fill(l: &Layer) -> bool {
-    l.fill_opacity < 1.0 && psblend::fill_is_special(l.blend)
+    psblend::fill_is_special(l.blend) && (l.fill_opacity < 1.0 || !l.advanced.transparency_shapes)
 }
 
 /// Whether group `g` composites over what is under it as its own pixels would: Normal or Pass
@@ -220,7 +223,7 @@ impl Backdrop {
         {
             return Arc::clone(buf);
         }
-        // Half the area again on every side, so small moves of the box reuse it.
+        // Half the box's width and height again on every side, so small moves of the box reuse it.
         let (dx, dy) = ((shown.x1 - shown.x0) / 2, (shown.y1 - shown.y0) / 2);
         let wide = Rect::new(shown.x0.saturating_sub(dx), shown.y0.saturating_sub(dy), shown.x1.saturating_add(dx), shown.y1.saturating_add(dy));
         let bounds = under.doc.bounds();
@@ -349,7 +352,8 @@ fn compose_over(doc: &Document, work: &Layer, plan: &StylePlan, content: &Styled
     let quantum = photocraft_compose::adjustment_quantum(doc.depth);
     let width = shown.width() as usize;
     // A style-free layer blends as the compositor's `blend_layer_into` does, where Fill below 100%
-    // changes the blend of the special eight; the effects pass takes Fill as coverage.
+    // and, with Transparency Shapes Layer off, the layer's own transparency change the blend of the
+    // special eight; the effects pass takes both as coverage.
     let fill_blend = under.is_some() && !effects::has_effects(work) && special_fill(work);
     let mut out = Buffer::transparent(shown);
     bands(&mut out.px, width * BAND_ROWS, |i, px| {

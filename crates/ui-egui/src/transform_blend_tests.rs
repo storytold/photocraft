@@ -351,3 +351,31 @@ fn color_burn_below_full_fill_previews_the_blend_the_commit_draws() {
     let preview = previews_as_committed(&mut app, 1.0);
     assert!(preview[0].iter().all(|c| *c < 0.1), "half-Fill black burns the grey to black: {:?}", preview[0]);
 }
+
+/// With Transparency Shapes Layer off, Color Burn takes a pixel's own transparency as Fill, at full
+/// Fill too: half-transparent grey burns the grey under it less than a half mix of the full burn.
+#[test]
+fn color_burn_with_transparency_shapes_off_previews_the_blend_the_commit_draws() {
+    let mut app = app(BlendMode::ColorBurn);
+    let id = active(&app);
+    app.session
+        .edit("shapes", move |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            l.advanced.transparency_shapes = false;
+            l.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(60, 60, 100, 80), &[0.5, 0.5, 0.5, 0.5]);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app);
+    previews_as_committed(&mut app, 1.0);
+}
+
+/// Dissolve selects whole pixels by noise in document coordinates and doesn't mix with the layers
+/// under it: the box keeps the bare pixels.
+#[test]
+fn a_dissolve_layer_keeps_the_bare_pixels() {
+    let mut app = app(BlendMode::Dissolve);
+    begin(&mut app);
+    assert!(crate::transform_tool::styled_composite(&app, 1.0).is_none());
+}
