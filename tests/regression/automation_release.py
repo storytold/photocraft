@@ -7,9 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from craft_regression.desktop import Control
 from craft_regression.manifest import require
 
-from document_smoke import check, main, prepare_workspace, stdio_session, write_json, write_marker_png
+from document_smoke import check, expect_marker, main, prepare_workspace, stdio_session, write_json, write_marker_png
 
 
 class Mcp:
@@ -80,15 +81,9 @@ def exercise(cli, fixture, work, evidence, verdict):
                     "document resource did not update after opening the fixture")
 
         with check(verdict, "mcp-preview-honors-requested-size"):
-            preview = mcp.tool("render_preview", max_side=48)
-            png = base64.b64decode(preview["data"], validate=True)
-            require(preview["mimeType"] == "image/png" and png[:8] == b"\x89PNG\r\n\x1a\n",
-                    "MCP did not return a PNG preview")
-            require(len(png) >= 33 and png[8:16] == b"\x00\x00\x00\rIHDR",
-                    "MCP PNG preview did not contain a complete IHDR header")
-            dimensions = struct.unpack(">II", png[16:24])
-            require(max(dimensions) == 48 and min(dimensions) > 0, f"preview dimensions were {dimensions}")
-            (evidence / "mcp-preview.png").write_bytes(png)
+            max_side = 48
+            preview = mcp.tool("render_preview", max_side=max_side)
+            verify_preview(cli, fixture, work, evidence, preview, max_side)
 
         with check(verdict, "mcp-quality-settings-change-export-bytes"):
             for name, quality in [("low.jpg", 15), ("high.jpg", 95)]:
@@ -106,6 +101,41 @@ def exercise(cli, fixture, work, evidence, verdict):
             inspected = json.loads(mcp.tool("doc_inspect")["text"])
             require(inspected.get("document", inspected)["name"] == source.name,
                     "invalid request displaced the open document")
+
+
+def verify_preview(cli, fixture, work, evidence, preview, max_side):
+    png = base64.b64decode(preview["data"], validate=True)
+    require(preview["mimeType"] == "image/png" and png[:8] == b"\x89PNG\r\n\x1a\n",
+            "MCP did not return a PNG preview")
+    require(len(png) >= 33 and png[8:16] == b"\x00\x00\x00\rIHDR",
+            "MCP PNG preview did not contain a complete IHDR header")
+    width, height = fixture["width"], fixture["height"]
+    longest = max(width, height)
+    expected = tuple((edge * max_side + longest // 2) // longest for edge in (width, height))
+    dimensions = struct.unpack(">II", png[16:24])
+    require(dimensions == expected, f"preview dimensions were {dimensions}, expected {expected}")
+    (evidence / "mcp-preview.png").write_bytes(png)
+
+    # Use a separate CLI session so decoding the preview cannot replace the MCP document.
+    decode_work = work / "preview-decode"
+    decode_work.mkdir()
+    documents = prepare_workspace(decode_work)
+    path = documents / "mcp-preview.png"
+    path.write_bytes(png)
+    left, top, right, bottom = fixture["marker"]
+    x = (left + right) * expected[0] // (2 * width)
+    y = (top + bottom) * expected[1] // (2 * height)
+    with stdio_session(cli, decode_work, documents, evidence / "preview-decode.log", "serve") as stream:
+        control = Control(stream)
+        control.call("doc.open", path=str(path))
+        decoded = control.engine("document.inspect")
+        require((decoded["width"], decoded["height"]) == expected, "decoded preview dimensions changed")
+        marked = control.engine("document.pixel", x=x, y=y)
+        empty = control.engine("document.pixel", x=0, y=0)
+        write_json(evidence / "mcp-preview-pixels.json", {
+            "dimensions": expected, "marker": marked, "background": empty,
+        })
+        expect_marker(marked, empty)
 
 
 if __name__ == "__main__":
