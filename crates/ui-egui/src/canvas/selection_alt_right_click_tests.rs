@@ -60,13 +60,12 @@ fn alt_secondary_preserves_the_mask_and_history_without_opening_a_menu() {
 
 #[test]
 fn plain_shift_and_unmeasured_chords_keep_the_selection_menu() {
-    // Not Ctrl+Shift: Ctrl with a right-click opens the layer picker (`layer_pick_ui::is_gesture`). Shift+Alt is measured
-    // for the Rectangular Marquee and the Lasso only (`color_hud_press`).
+    // Not Ctrl: off macOS it is the command key, and a command-key right-click opens the layer list.
     for (tool, mods) in [(Tool::RectMarquee, Modifiers::NONE), (Tool::Lasso, Modifiers::SHIFT), (Tool::EllipseMarquee, Modifiers::ALT | Modifiers::SHIFT)] {
         let mut app = app(tool, true);
         testing::secondary_click(&mut app, INSIDE, mods);
         let menu = app.ui.canvas_tool_menu.as_ref().expect("the selection menu opens");
-        assert!(menu.kind == MenuKind::Tool && menu.has_selection);
+        assert!(menu.kind == MenuKind::Tool && menu.has_selection, "{tool:?} with {mods:?}");
     }
 }
 
