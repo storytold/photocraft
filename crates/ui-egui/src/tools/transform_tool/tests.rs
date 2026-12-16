@@ -838,7 +838,7 @@ fn untouched_warp_of_a_cylinder_copy_keeps_its_own_step() {
     let (layers, steps) = (app.session.active().unwrap().doc.layers.len(), app.session.active().unwrap().history.past_len());
     assert_eq!(warp(&app, layers - 1), Some(WarpStyle::Cylinder));
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransformCopy", json!({})).unwrap();
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     assert!(open(&app).session.warp().is_some(), "Warp mode shows the cylinder");
     commit(&mut app);
     assert!(!app.ui.status_error, "{}", app.ui.status);
@@ -1877,7 +1877,7 @@ fn a_thin_layer_scaled_then_warped_commits_the_curve() {
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     scale_box(&mut app, 30.0, 1.0);
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     // The bottom edge's two inner points pulled 40 px down: the middle of the edge sags 30 px.
     let mut pulled = warp_mesh(&app);
     for k in [13, 14] {
@@ -2213,7 +2213,7 @@ fn targeted_unlinked_mask_transforms_alone_through_the_box() {
     app.ui.mask_target = true;
     begin(&mut app, &ctx).unwrap();
     let app_ctx = app.ctx().clone();
-    enter_warp(&mut app, &app_ctx);
+    enter_warp(&mut app, &app_ctx).unwrap();
     assert!(open(&app).session.warp().is_none());
 }
 
@@ -2507,14 +2507,14 @@ fn leaving_warp_mode_restores_the_stored_warps_render() {
     let rect = |app: &PhotocraftApp| rect_of(open(app));
     let (warped, box0) = (texels(&app), rect(&app));
     assert!(warped[1] > 24 && box0[3] > 32.0, "the render with the warp hangs below the box: {warped:?} {box0:?}");
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     assert_eq!((texels(&app), rect(&app)), ([24, 24], [8.0, 8.0, 32.0, 32.0]), "the source over the warp box");
     leave_warp(&mut app);
     settle(&mut app);
     assert!(open(&app).session.warp().is_none());
     assert_eq!((texels(&app), rect(&app)), (warped, box0), "back to the render with the warp");
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     assert_eq!((texels(&app), rect(&app)), ([24, 24], [8.0, 8.0, 32.0, 32.0]), "and back again, without a re-render");
     let _ = intercept(&mut app, "edit.undo", &json!({}));
@@ -2817,7 +2817,7 @@ fn entering_warp_keeps_a_smart_object_box_edits_to_undo() {
     let scaled = quad_of(open(&app));
     assert_ne!(scaled, opened);
     let (frame, map) = (open(&app).placed.unwrap().frame, open(&app).doc_map().unwrap());
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     for at in BoxState::from_rect(frame).quad {
         let (got, want) = (session_warp(&app).warp.map(at.x, at.y), map.apply(at));
@@ -2877,7 +2877,7 @@ fn a_paragraphs_preview_keeps_letters_outside_its_text_box() {
     let quad = super::draw::texture_quad(t, pv);
     let (top, bottom) = (quad.iter().map(|p| p.y).fold(f64::MAX, f64::min), quad.iter().map(|p| p.y).fold(f64::MIN, f64::max));
     assert!(top < frame[1] || bottom > frame[3], "the texture is drawn past the frame: {quad:?}");
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     let pv = app.transform_preview.as_ref().unwrap();
     assert!(pv.texture_rect.is_none(), "Warp stretches the texels over the frame, so they are read over it");
     // The committed Warp Text bends the laid-out lines, not the box: the preview's mesh does too.

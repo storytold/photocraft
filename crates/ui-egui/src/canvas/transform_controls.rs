@@ -104,19 +104,26 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let st = app.session.active()?;
     let layers = framed_layers(app, pressed);
     // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
-    // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
-    if let [l] = layers.as_slice()
+    // A lone layer with nothing to move shows none (`begin` refuses it), except a paragraph whose text is all
+    // overset: it has no pixels, and its box moves without lifting any.
+    let b = if let [l] = layers.as_slice()
         && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
     {
-        return None;
-    }
-    // The box Free Transform opens on them: a lone point type layer's text box, else the
-    // content's frames joined (#20036).
-    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-    let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
-    if b.is_empty() {
-        return None;
-    }
+        let bounds = crate::type_transform::paragraph_frame_without_ink(l)?;
+        if l.link_group.is_some() && photocraft_engine::transform_cmds::box_targets(&st.doc, &[l.id]) != [l.id] {
+            return None;
+        }
+        bounds
+    } else {
+        // The box Free Transform opens on them: a lone point type layer's text box, else the
+        // content's frames joined (#20036).
+        let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
+        let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
+        if b.is_empty() {
+            return None;
+        }
+        b
+    };
     // Floating selected pixels are framed by their outline, as their ants are (#7538), not by the
     // selection they were cut with; a frame round other selected layers too keeps them all.
     let alone = matches!(layers.as_slice(), [l] if photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id));
