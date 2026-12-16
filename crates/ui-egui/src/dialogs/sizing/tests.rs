@@ -265,22 +265,41 @@ fn a_recorded_image_size_keeps_each_images_proportions() {
 
 /// A recorded step reopened with its dialog (Record Again, a step played with its dialog) and confirmed unchanged
 /// records the same kind of step: played on a landscape image, one side keeps its proportions, a percentage scales it,
-/// both sides stay fixed and a print-size step follows the resolution.
+/// both sides stay fixed, a print-size step follows the resolution, also reopened on an image already at that
+/// resolution, and a resolution alone keeps the pixels though the ruler unit is a physical one.
 #[test]
 fn a_reopened_step_records_the_same_kind_of_step() {
-    for (params, want) in [
-        (json!({"width": 200, "resample": "bicubic"}), (200, 67)),
-        (json!({"percent": 50, "resample": "bicubic"}), (150, 50)),
-        (json!({"width": 200, "height": 100, "resample": "bicubic"}), (200, 100)),
-        (json!({"resolution": 144, "keepPrintSize": true, "resample": "bicubic"}), (600, 200)),
+    for (params, dpi, want) in [
+        (json!({"width": 200, "resample": "bicubic"}), 72, (200, 67)),
+        (json!({"percent": 50, "resample": "bicubic"}), 72, (150, 50)),
+        (json!({"width": 200, "height": 100, "resample": "bicubic"}), 72, (200, 100)),
+        (json!({"resolution": 144, "keepPrintSize": true, "resample": "bicubic"}), 72, (600, 200)),
+        (json!({"resolution": 144, "keepPrintSize": true, "resample": "bicubic"}), 144, (600, 200)),
+        (json!({"resolution": 144, "resample": "bicubic"}), 72, (300, 100)),
     ] {
-        let mut app = app_with(100, 300, 72);
+        let mut app = app_with(100, 300, dpi);
+        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "inches"})).unwrap();
         app.run("actions.record", json!({"name": "Again"})).unwrap();
         let id = open_with(&mut app, "image.imageSize", &params).expect("a document is open");
         confirm_by_id(&mut app, id);
         app.run("actions.stop", json!({})).unwrap();
         app.session.execute("file.new", json!({"width": 300, "height": 100, "resolution": 72})).unwrap();
         app.run("actions.play", json!({"action": "Again"})).unwrap();
-        assert_eq!(doc_size(&app), photocraft_doc::Size::new(want.0, want.1), "{params}");
+        assert_eq!(doc_size(&app), photocraft_doc::Size::new(want.0, want.1), "{params} at {dpi} ppi");
     }
+}
+
+/// A new resolution alone, recorded with Resample on, is a step an action file can state: saving the action keeps it.
+#[test]
+fn a_recorded_resolution_alone_saves_to_an_action_file() {
+    let mut app = app_with(400, 200, 72);
+    app.run("actions.record", json!({"name": "Resolution"})).unwrap();
+    let id = open_hosted(&mut app, "image.imageSize");
+    set(&mut app, id, "unit", unit(UnitKind::Pixels));
+    set(&mut app, id, "resolution", json!(96));
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    let saved = app.run("actions.save", json!({"action": "Resolution"})).expect("the action saves");
+    assert_eq!(saved["skipped"], json!([]), "no step is left out");
+    assert_eq!(doc_size(&app), photocraft_doc::Size::new(400, 200), "the pixels stay");
 }

@@ -19,6 +19,9 @@ use crate::PhotocraftApp;
 
 const IMAGE_COMMAND: &str = "image.imageSize";
 const CANVAS_COMMAND: &str = "image.canvasSize";
+/// Whether the open Image Size reopened a `keepPrintSize` step: OK keeps that step's intent though this image may
+/// already be at the step's resolution, so that nothing changes here (#11722).
+const KEEP_PRINT_SIZE: &str = "photocraft.image.imageSize.keepPrintSize";
 
 /// The dialog unit of the Units & Rulers preference.
 pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
@@ -214,17 +217,23 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     let percent = command == IMAGE_COMMAND && recorded_percent(params).is_some();
     let seeded = params.get("width").is_some() || params.get("height").is_some() || percent;
     // A recorded size is in pixels, whatever the ruler unit; a recorded percentage in percent. A step whose pixels
-    // follow its resolution opens in inches, where a new resolution moves the pixels (#11722).
+    // follow its resolution opens in inches, where a new resolution moves the pixels; one that sets the resolution
+    // alone opens in pixels, where it doesn't (#11722).
     let keep_print_size = params.get("keepPrintSize").and_then(Value::as_bool) == Some(true);
+    let resolution_only = params.get("resolution").is_some();
     let unit = match pref_unit(ur.rulers) {
         _ if percent => UnitKind::Percent,
         _ if seeded => UnitKind::Pixels,
         UnitKind::Pixels | UnitKind::Percent if keep_print_size => UnitKind::Inches,
+        _ if resolution_only && !keep_print_size => UnitKind::Pixels,
         unit => unit,
     };
     let points = ur.point_size.per_inch();
     let columns = ColumnSize::new(ur.column_width, ur.gutter);
     let interpolation = prefs.general.image_interpolation;
+    if command == IMAGE_COMMAND {
+        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(KEEP_PRINT_SIZE), keep_print_size));
+    }
     let d = &app.session.active()?.doc;
     let size = PixelSize::new(d.size.width, d.size.height);
     let dpi = f64::from(d.resolution_dpi);
@@ -333,8 +342,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 /// document keeps its own, which may lie outside the dialog's range (#9260).
 ///
 /// The size is what the user asked for, so that a recorded step does the same to an image of another size (#11722,
-/// #15451, #11721): with the sides linked, the side typed alone (its pixels) or the percentage typed; no size when the
-/// size stayed; `keepPrintSize` when the pixels only followed a new resolution. Otherwise both sides.
+/// #15451, #11721): with the sides linked, the side typed alone (its pixels) or the percentage typed; `keepPrintSize`
+/// when the pixels only followed a new resolution, or a reopened `keepPrintSize` step was confirmed unchanged; no size
+/// and Resample off when the size stayed (an action file states a resolution alone that way). Otherwise both sides.
 fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
     let doc = app.session.active().map(|st| (st.doc.size, f64::from(st.doc.resolution_dpi)));
     let own = doc.map(|(_, dpi)| dpi);
@@ -344,12 +354,15 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
         "resample": r.resample.map_or("none", resample_key),
         "scaleStyles": r.scale_styles,
     });
+    let kept_print_size = app.ctx().data(|data| data.get_temp::<bool>(egui::Id::unique(KEEP_PRINT_SIZE))).unwrap_or(false);
+    let same = |size: photocraft_doc::Size| (size.width, size.height) == (r.size.width, r.size.height);
     let size = match (r.linked && r.resample.is_some(), r.typed, doc) {
         (true, Some(TypedSide { unit: UnitKind::Percent, value, .. }), _) => json!({"percent": value}),
         (true, Some(TypedSide { width: true, .. }), _) => json!({"width": r.size.width}),
         (true, Some(_), _) => json!({"height": r.size.height}),
-        (_, None, Some((size, _))) if (size.width, size.height) == (r.size.width, r.size.height) => json!({}),
         (true, None, Some((size, dpi))) if r.resolution_changed && follows_resolution(size, dpi, r) => json!({"keepPrintSize": true}),
+        (true, None, Some((size, _))) if kept_print_size && same(size) => json!({"keepPrintSize": true}),
+        (_, None, Some((size, _))) if same(size) => json!({"resample": "none"}),
         _ => json!({"width": r.size.width, "height": r.size.height}),
     };
     if let (Some(params), Value::Object(size)) = (params.as_object_mut(), size) {
