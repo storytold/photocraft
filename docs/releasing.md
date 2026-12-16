@@ -148,8 +148,10 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
 
 ### macOS
 
-`packaging/macos/package.sh` builds `aarch64-apple-darwin` and `x86_64-apple-darwin` with
-`MACOSX_DEPLOYMENT_TARGET=11.0`, joins them with `lipo`, and assembles `PhotoCraft.app`:
+`packaging/macos/package.sh --arch aarch64|x86_64|universal` builds with
+`MACOSX_DEPLOYMENT_TARGET=11.0` and assembles `PhotoCraft.app`. For `aarch64` or `x86_64` it builds
+only that target and uses its binaries as they are; for `universal` (the default) it builds
+`aarch64-apple-darwin` and `x86_64-apple-darwin` and joins them with `lipo`:
 
 - `Info.plist` is generated from `Info.plist.in`. The bundle id is `ai.storyteller.photocraft`.
   The plist sets `LSMinimumSystemVersion` 11.0, `NSHighResolutionCapable`, and document types:
@@ -169,14 +171,15 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
   droplet scripts can run without installing the separate CLI download. The scripts prefer
   `PHOTOCRAFT_CLI` when set, then the bundled CLI in `/Applications` or `~/Applications`, then
   `photocraft-cli` on `PATH`. Finder drag-and-drop onto droplets still requires an app wrapper.
-  The universal standalone `photocraft-cli` is signed with the same Developer ID, the hardened
-  runtime and a secure timestamp (identifier `ai.storyteller.photocraft-cli`), zipped, and the zip
+  The standalone `photocraft-cli`, single-architecture or universal, is signed with the same
+  Developer ID, the hardened runtime and a secure timestamp (identifier `ai.storyteller.photocraft-cli`), zipped, and the zip
   is sent to `notarytool`. Only `.app`, `.dmg` and `.pkg` can hold a stapled ticket, not a bare
   Mach-O, so Gatekeeper looks the CLI's ticket up online the first time a downloaded
   (quarantined) copy runs. Offline, that first run can be refused until the Mac is online again.
 - **Verification:** `packaging/macos/verify.sh` checks the artifacts as users download them. It
-  unpacks the CLI zip and requires, for the binary inside, `codesign --verify --strict`, both
-  architectures, the hardened runtime flag, a `Developer ID Application` authority from
+  unpacks the CLI zip and requires, for the binary inside, `codesign --verify --strict`, exactly
+  the architectures of its `--arch` (one for `aarch64` or `x86_64`, both for `universal`), the
+  hardened runtime flag, a `Developer ID Application` authority from
   `APPLE_TEAM_ID`, a timestamp, and `spctl --assess --type install` reporting
   `source=Notarized Developer ID` (the same online lookup Gatekeeper does). For the DMG it runs
   `codesign --verify`, `stapler validate` and `spctl --type open`. The release workflow runs it
