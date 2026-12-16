@@ -61,7 +61,7 @@ pub use paint::{
     measured_glow_jitter, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut, sample_gradient, satin_aa_shift, satin_lut, spread_split,
 };
 #[cfg(test)]
-use paint::{glow_map, lut_at, noise, offset, shadow_map};
+use paint::{glow_map, lut_at, noise, offset, outer_glow_noise, shadow_map};
 
 /// `true` if the layer has at least one enabled effect and the master switch is on.
 pub fn has_effects(layer: &Layer) -> bool {
