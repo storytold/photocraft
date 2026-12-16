@@ -129,14 +129,7 @@ fn batch_folder_inputs(p: &Value, cmd: &str, output: &str, include_non_images: b
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_images: bool) -> Result<Vec<BatchInput>> {
     let skip = (!skip.is_empty()).then(|| Path::new(skip));
-    // Other tree consumers retain their existing text-path behavior.
-    Ok(list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?
-        .into_iter()
-        .map(|(path, rel)| BatchInput {
-            path: path.to_string_lossy().into_owned(),
-            rel_dir: rel.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"),
-        })
-        .collect())
+    list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?.into_iter().map(|(path, rel)| batch_path(path, rel, cmd)).collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -217,7 +210,20 @@ pub(crate) fn list_files_tree(dir: &str, _skip: &str, _cmd: &str, _include_non_i
     Err(EngineError::Other(format!("cannot list {dir}: no file system on the web")))
 }
 
-/// Image-only tree traversal shared by callers that handle errors per input.
+/// Image-only tree traversal for callers that report a bad file per image (Contact Sheet, Droplet):
+/// a name that is not valid UTF-8 becomes a lossy path that fails on its own, not the whole listing.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
+    let skip = (!skip.is_empty()).then(|| Path::new(skip));
+    Ok(list_file_paths_tree(Path::new(dir), skip, cmd, false)?
+        .into_iter()
+        .map(|(path, rel)| BatchInput {
+            path: path.to_string_lossy().into_owned(),
+            rel_dir: rel.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"),
+        })
+        .collect())
+}
+#[cfg(target_arch = "wasm32")]
 pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
     list_files_tree(dir, skip, cmd, false)
 }
@@ -782,7 +788,7 @@ fn process_batch_outputs_with(
         let path = match planned {
             Ok((path, _)) => path,
             Err(native) => {
-                display_path = format!("{native:?}");
+                display_path = native.to_string_lossy().into_owned();
                 &display_path
             }
         };
@@ -807,7 +813,7 @@ fn process_batch_outputs_with(
                     f,
                 ),
             ),
-            Err(_) => (None, Err(EngineError::Other(format!("batch input path must be valid UTF-8: {path}")).into())),
+            Err(native) => (None, Err(EngineError::Other(format!("batch input path must be valid UTF-8: {native:?}")).into())),
         };
         let written_out = out.filter(|_| result.is_ok());
         if let Some(out) = written_out {
@@ -881,7 +887,7 @@ fn process_batch_outputs_with(
     let mut skipped = interrupted;
     skipped.extend(outputs.iter().skip(done).map(|input| match input {
         Ok((path, _)) => path.clone(),
-        Err(path) => format!("{path:?}"),
+        Err(path) => path.to_string_lossy().into_owned(),
     }));
     let mut result = batch_outcome(files, errors, stopped.map(|at| (at, skipped.clone())), policy.error_log.as_deref().filter(|_| log_failure.is_none()));
     if !skipped.is_empty() {
@@ -1224,14 +1230,14 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     let planned_outputs: Vec<String> = outputs.iter().zip(&inputs).filter(|(_, input)| counts(input)).map(|((_, out), _)| out.clone()).collect();
     validate_error_log(&policy, sources, planned_outputs.iter().map(Path::new))?;
 
-    let mut planned = Vec::with_capacity(outputs.len() + unrepresentable.len());
+    let mut execution_plan = Vec::with_capacity(outputs.len() + unrepresentable.len());
     let mut ready = outputs.into_iter().map(Ok);
     for (index, path) in unrepresentable {
-        let preceding = index - planned.len();
-        planned.extend(ready.by_ref().take(preceding));
-        planned.push(Err(path));
+        let preceding = index - execution_plan.len();
+        execution_plan.extend(ready.by_ref().take(preceding));
+        execution_plan.push(Err(path));
     }
-    planned.extend(ready);
+    execution_plan.extend(ready);
     let was_playing = nested;
     #[cfg(test)]
     let history_observer = s.batch_history_observer;
@@ -1427,7 +1433,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let mut result = process_batch_outputs_with(
                 BatchRun { raw_ppi, format: &format, save, policy: &policy, input: Some(&input), check_duplicates },
-                planned,
+                execution_plan,
                 ctx,
                 &run,
             )?;
