@@ -366,3 +366,27 @@ fn a_paragraph_without_a_stored_composer_opens_with_the_kept_psd_composer() {
     assert!(!t.paragraphs[0].style.every_line_composer, "the kept data's single-line composer was replaced by the default");
     assert!(t.composer_unstored.is_empty());
 }
+
+/// A paragraph with no stored composer on a layer that keeps no PSD data (type made in PhotoCraft
+/// by a build that filled each line) opens with the single-line composer, so its stored line
+/// breaks stay as drawn.
+#[test]
+fn a_paragraph_without_a_stored_composer_and_no_kept_data_opens_as_single_line() {
+    use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
+    use photocraft_doc::{Document, Layer};
+    let loaded = TextLayer {
+        text: "Hello".into(),
+        paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle::default() }],
+        composer_unstored: vec![true],
+        ..Default::default()
+    };
+    let mut doc = Document::new("composer", photocraft_doc::Size::new(10, 10), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let layer = Layer::new("Type", LayerContent::Text(loaded));
+    let id = layer.id;
+    doc.layers.push(layer);
+    let mut s = Session::new();
+    s.add_document(doc, None);
+    let t = text_layer(&s, id);
+    assert!(!t.paragraphs[0].style.every_line_composer, "a layer without kept data took the every-line default");
+    assert!(t.composer_unstored.is_empty());
+}
