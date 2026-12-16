@@ -232,12 +232,19 @@ fn active_doc(app: &PhotocraftApp) -> Option<DocId> {
 }
 
 /// Make [`ViewOptions::snap_to`] the active document's Snap To targets (#19610): the targets of the
-/// document it held go back to that document, if it is still open. With no document open it keeps
-/// the last ones.
+/// document it held go back to that document, if it is still open. A document open but not yet
+/// active is given the targets held now. With no document open it keeps the last ones.
 pub(crate) fn sync_snap_to(app: &mut PhotocraftApp) {
     let Some(doc) = active_doc(app) else { return };
     let open: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
     let v = &mut app.ui.view;
+    // A document opened but not yet active (several files opened together) takes the targets held
+    // now, so a later change to the active document's targets does not reach it.
+    for d in &open {
+        if v.snap_to_doc != Some(*d) {
+            v.snap_to_docs.entry(*d).or_insert(v.snap_to);
+        }
+    }
     if v.snap_to_doc != Some(doc) {
         let now = v.snap_to_of(Some(doc));
         if let Some(prev) = v.snap_to_doc {
