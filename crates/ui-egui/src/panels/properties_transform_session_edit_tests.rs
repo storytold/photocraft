@@ -365,3 +365,91 @@ fn a_closed_transform_section_stays_closed_under_the_box() {
     assert!(!is_open(&h));
     assert_eq!(panel_fields(&h), 0, "still closed after the box");
 }
+
+/// Clicking a Properties Transform field while a transform box is open keeps Enter in the panel:
+/// pressing Enter once or twice does not commit the box, and Escape still cancels with no step (#18645).
+#[test]
+fn enter_after_clicking_a_properties_transform_field_does_not_commit_and_escape_cancels() {
+    for kind in [Kind::Pixels, Kind::Shape] {
+        for label in FIELDS {
+            let mut h = harness(kind);
+            let (before, steps) = (layer(&h), history(&h));
+            open(&mut h);
+            if kind == Kind::Pixels {
+                scale_in_bar(&mut h, "125");
+            }
+            let at = field_at(&h, label, true);
+            click(&mut h, at);
+            assert!(!caret(&h), "{kind:?} {label}: no caret in the panel under the box");
+            for press in 1..=2 {
+                h.key_press(Key::Enter);
+                h.run_steps(6);
+                assert!(is_open(&h), "{kind:?} {label}: Enter #{press} must not commit the transform");
+                assert_eq!(history(&h), steps, "{kind:?} {label}: Enter #{press} adds no history step");
+                assert!(layer(&h) == before, "{kind:?} {label}: Enter #{press} leaves the layer untouched");
+            }
+            h.key_press(Key::Escape);
+            h.run_steps(6);
+            assert!(!is_open(&h), "{kind:?} {label}: Escape after Enter cancels the transform");
+            assert_eq!(history(&h), steps, "{kind:?} {label}: Escape adds no history step");
+            assert!(layer(&h) == before, "{kind:?} {label}: Escape restores the layer as before");
+        }
+    }
+}
+
+/// Returning to the canvas lets Enter commit the transform again; without a box, Enter in a
+/// Properties Transform field still commits the field as today (#18645).
+#[test]
+fn returning_to_canvas_commits_on_enter_and_without_box_panel_enter_commits() {
+    // Clicking the canvas after clicking a Properties Transform field gives Enter back to the box.
+    let mut h = harness(Kind::Pixels);
+    let steps = history(&h).len();
+    open(&mut h);
+    scale_in_bar(&mut h, "125");
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    h.key_press(Key::Enter);
+    h.run_steps(6);
+    assert!(is_open(&h), "Enter stays in the panel while it holds focus");
+    let box_center = crate::canvas::testing::to_screen(h.state(), [200.0, 175.0]);
+    click(&mut h, box_center);
+    assert!(is_open(&h), "clicking inside the transform box returns focus without committing");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(!is_open(&h), "Enter commits once focus returns to the canvas");
+    assert_eq!(history(&h).len(), steps + 1, "one Free Transform step");
+    assert_eq!(bounds(&h), [75, 81, 325, 269]);
+
+    // With no transform box open, Enter in a panel field commits the field edit as today.
+    let mut h = harness(Kind::Pixels);
+    let steps = history(&h).len();
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(caret(&h), "without a box, clicking Width puts the caret there");
+    type_over(&mut h, "400");
+    h.key_press(Key::Enter);
+    h.run_steps(6);
+    assert_eq!(bounds(&h), [100, 100, 500, 400], "Enter commits W 400 (linked: 400 × 300)");
+    assert_eq!(history(&h).len(), steps + 1);
+}
+
+/// The panel moves while the section and the panel replay at their new place: the rect that decides which click holds
+/// Enter follows the fields, so a click where they were does not hold it (#18645).
+#[test]
+fn the_transform_fields_rect_follows_the_panel_when_it_moves() {
+    use craft::behavior::dock::Action;
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let width = |h: &H| field_at(h, "Width", true);
+    let (before, old) = (width(&h), h.state().properties_transform_rect.expect("the fields show").1);
+    assert!(old.expand(1.0).contains(egui::pos2(before.x, before.y)), "the rect holds the fields");
+    crate::panel_docking::apply(h.state_mut(), vec![Action::set_minimized("color".to_owned(), true)]).unwrap();
+    h.run_steps(6);
+    let after = width(&h);
+    assert!((after.y - before.y).abs() > 1.0, "the minimized Color panel moves the Properties fields");
+    let (_, rect) = h.state().properties_transform_rect.expect("the fields still show");
+    assert!(rect.expand(1.0).contains(egui::pos2(after.x, after.y)), "the rect holds the fields where they are now");
+    assert!(!rect.expand(1.0).contains(egui::pos2(before.x, before.y)), "and not where they were");
+    click(&mut h, before);
+    assert!(!h.state().properties_transform_holds_enter, "a click where the fields were holds nothing");
+}
