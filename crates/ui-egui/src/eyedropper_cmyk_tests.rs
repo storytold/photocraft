@@ -201,6 +201,8 @@ fn inks_edited_after_another_documents_pick_convert_through_the_working_profile(
     let stored = [stored[0], stored[1], stored[2]].map(|v| (v * 255.0).round() as u8);
     assert_eq!(stored, rgb8(&working, edited), "edited inks convert through the working CMYK, not the earlier document's");
     assert!(color_picker_ui::same_inks(app.session.tools.picked_role_cmyk(0).unwrap(), edited));
+    let recent = crate::paint_picker::recent_colors(&app.session)[0].map(|v| (v * 255.0).round() as u8);
+    assert_eq!(recent, stored, "the Recently Used Colors record the colour the swatch got");
 }
 
 #[test]

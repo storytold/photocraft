@@ -561,6 +561,11 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
     let profile = app.tool_picker_converters.remove(&id);
     let Some(target) = app.color_targets.remove(&id) else { return };
     let Some(picked) = picked else { return };
+    // Edited inks of a tool colour settle through the working profile first, so the swatch and the history agree.
+    let (picked, profile) = match target {
+        PickTarget::Foreground | PickTarget::Background => settle_inks(app, matches!(target, PickTarget::Background), &picked, profile),
+        _ => (picked, profile),
+    };
     match commit(app, profile, target, &picked) {
         // A colour picked in the Color Picker joins the Recently Used Colors, as in Photoshop.
         Ok(_) => crate::paint_picker::remember(app, picked.color.to_rgb_array()),
@@ -572,8 +577,6 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
 }
 
 fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, profile: Option<CmykConverter>) -> Result<Value, String> {
-    let (settled, profile) = settle_inks(app, which == "background", picked, profile);
-    let picked = &settled;
     let mut params = json!({ which: picked.color.to_rgb_array() });
     // The CMYK values the person entered stay the colour's inks: a CMYK document is filled with them (#4196).
     if let Some(inks) = inks_of(picked) {
