@@ -508,6 +508,31 @@ fn fit_none_keeps_the_placement() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #8065, `fit: "none"` on a warped object: the warp stays on the old contents' box, so new contents
+/// of another size are reported, and contents of the same size are not.
+#[test]
+fn fit_none_reports_a_warp_left_on_the_old_contents_box() {
+    let dir = temp_dir("none-warp");
+    let bow = BezierMesh::fit(&|u, v| [20.0 * u, 10.0 * v + 6.0 * u * (1.0 - u)], vec![0.0, 0.5, 1.0], vec![0.0, 0.5, 1.0]);
+    let warps = [
+        Warp::custom(bow, [0.0, 0.0, 20.0, 10.0]),
+        Warp::cylinder(&[0.0, 0.0, 20.0, 10.0, 0.3, 0.3, 0.5], [0.0, 0.0, 20.0, 10.0]).expect("a valid cylinder"),
+        Warp::preset(WarpStyle::Arc, 50.0, [0.0, 0.0, 20.0, 10.0]),
+    ];
+    for w in &warps {
+        for (size, changed) in [((40, 20), true), ((20, 10), false)] {
+            let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+            set_warp(&mut s, id, w.clone());
+            let r = replace_fitted(&mut s, &dir, id, "new.png", size, "none");
+            let warnings = r["warnings"].as_array().unwrap();
+            let told = warnings.iter().any(|v| v.as_str().is_some_and(|m| m.contains("its warp was kept")));
+            assert_eq!(told, changed, "{:?}, {size:?}: {r}", w.style);
+            assert_eq!(smart_of(&s.active().unwrap().doc, id).warp.as_ref(), Some(w), "the warp is untouched");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #8065: a `fit` the command doesn't know is refused before the document changes.
 #[test]
 fn an_unknown_fit_is_refused_with_nothing_changed() {

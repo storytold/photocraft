@@ -69,7 +69,9 @@ pub(super) fn set_source(
 
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
 fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>) -> Result<Value> {
-    // `Fit::None` keeps every placement, so it measures nothing.
+    // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
+    // left on the replaced contents' box.
+    let keep_placement = fit == Some(Fit::None);
     let fit = fit.filter(|f| *f != Fit::None);
     let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
@@ -79,14 +81,19 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
             }
+            let sm = smart(doc, instance)?;
+            let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
             // The frame the replaced contents filled, measured while they are still the source.
-            let frame = if fit.is_some() { contents_frame(doc, smart(doc, instance)?) } else { None };
+            let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
             smart_mut(doc, instance)?.source = new.clone();
             if !keep_psd {
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             }
             if let Some(fit) = fit {
                 warnings.extend(fit_replaced_contents(doc, instance, frame, fit)?);
+            }
+            if kept_warp {
+                warnings.extend(kept_warp_warning(doc, instance, frame)?);
             }
             warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             refresh_or_fail(doc, instance)?;
@@ -99,6 +106,22 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
     // command once per copy (#4075).
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
+}
+
+/// What [`Fit::None`] must say about warped smart object `id`: its warp stays normalised over the
+/// box of the replaced contents (`frame`, measured before the source was swapped), so new contents
+/// with another box are warped by bounds that aren't theirs. `None` when both boxes were measured
+/// and are the same.
+fn kept_warp_warning(doc: &Document, id: LayerId, frame: Option<[f64; 4]>) -> Result<Option<String>> {
+    if let (Some(old), Some(new)) = (frame, contents_frame(doc, smart(doc, id)?))
+        && old.iter().zip(&new).all(|(a, b)| (a - b).abs() < 1e-9)
+    {
+        return Ok(None);
+    }
+    let name = doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
+    Ok(Some(format!(
+        "layer \"{name}\": its warp was kept as it is and still spans the replaced contents' source pixels, so new contents of another size are warped by the old contents' box: check Edit ▸ Transform ▸ Warp"
+    )))
 }
 
 /// Embed Linked: every linked smart object that shares this layer's file path becomes embedded in
@@ -147,10 +170,11 @@ const SHAPE_SLACK: f64 = 1e-3;
 /// the art stands in. Contents PhotoCraft can't decode itself (a native AI, PDF or EPS vector
 /// with no display preview, #11529) keep the frame their PSD placed layer recorded.
 ///
-/// This is also why the frame needs no extra state on the object: [`fit_map`] maps each
-/// replacement's box exactly onto the box the previous contents filled, so the frame stays the
-/// placement of the current source box — a fixed point of Replace Contents, and as durable across
-/// `.pcraft` and PSD saves as the transform and source it is read from.
+/// This is also why the frame needs no extra state on the object: it is the placement of the current
+/// source box, as durable across `.pcraft` and PSD saves as the transform and source it is read
+/// from. With [`Fit::Contents`] [`fit_map`] maps each replacement's box exactly onto the box the
+/// previous contents filled, so the frame is a fixed point of Replace Contents; with [`Fit::Cover`]
+/// and [`Fit::Contain`] the next frame is the covering or contained box.
 fn contents_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     source_box(doc, sm).or_else(|| placed_frame(sm))
 }
@@ -214,12 +238,13 @@ fn already_fitted(m: &Affine) -> bool {
 /// carried from the frame onto the covering or contained box instead.
 ///
 /// [`photocraft_geom::warp`] stores its mesh knots normalised over `bounds` and its control points
-/// as output coordinates, so re-basing `bounds` and mapping the points by `inv` is the exact
-/// conjugation of the fit: the mesh's relative shape holds over the new contents, and a uniform fit
-/// leaves a preset's percentage bend exact too. A preset is one Bezier patch (`to_mesh` splits it
-/// exactly), so a *stretched* fit stores it as that mesh rather than keeping a bend percentage
-/// that would now measure the wrong axis — the same way a rotated Warp commit stores a cylinder as
-/// its mesh. A cylinder stays a cylinder under a fit, since a fit is axis-aligned and
+/// as output coordinates, so a custom mesh and a cylinder have both mapped by `rebase`: the mesh's
+/// relative shape holds over the new contents, and with [`Fit::Contents`] that is the exact
+/// conjugation of the fit. A uniform fit leaves a preset's percentage bend exact too. A preset is
+/// one Bezier patch (`to_mesh` splits it exactly), so a *stretched* fit stores it as that mesh, its
+/// points mapped by `inv`, rather than keeping a bend percentage that would now measure the wrong
+/// axis — the same way a rotated Warp commit stores a cylinder as its mesh. A cylinder stays a
+/// cylinder under a fit, since a fit is axis-aligned and
 /// [`crate::warp_cmds::cylinder_in_source`] follows the change of aspect in the ellipses' depth, so
 /// a PSD save still writes `warpCylinder`.
 fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4]) -> Option<Warp> {
@@ -247,11 +272,13 @@ fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4]) -> Optio
     }
 }
 
-/// Scales smart object `id`'s new contents into the frame its old contents filled, keeping the
-/// frame's position, rotation and size ([`fit_map`]) and its warp with them ([`fit_warp`]):
-/// Photoshop's Replace Contents puts the new art where the old art stood (#11529). `frame` is the
-/// old box, measured before the source was swapped. Every instance gets its own fit, since copies
-/// of one contents differ in placement.
+/// Places smart object `id`'s new contents against the frame its old contents filled, as `fit` says
+/// ([`fit_map`]), and its warp with them ([`fit_warp`]). [`Fit::Contents`] fills the frame, keeping
+/// its position, rotation and size: Photoshop's Replace Contents puts the new art where the old art
+/// stood (#11529). [`Fit::Cover`] and [`Fit::Contain`] keep the new contents' shape and centre them
+/// on the frame, at another size when the shapes differ. `frame` is the old box, measured before the
+/// source was swapped. Every instance gets its own fit, since copies of one contents differ in
+/// placement.
 ///
 /// Returns what the caller must be told: a placement that had to be kept because a box couldn't be
 /// measured, art of another shape being stretched to fill the frame, and a warp that could not
@@ -277,7 +304,11 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
         Fit::Contents => None,
         _ => match fit_map(old, new, Fit::Contents).and_then(|c| c.inverse()) {
             Some(r) => Some(r),
-            None => return Ok(vec![kept]),
+            None => {
+                return Ok(vec![format!(
+                    "layer \"{name}\": the new contents' size is too far from the frame they replace to rescale the placement, so its transform was kept: the new contents may not fit it"
+                )]);
+            }
         },
     };
     let sm = smart_mut(doc, id)?;
