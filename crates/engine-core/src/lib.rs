@@ -282,6 +282,10 @@ pub struct Session {
     pub smart_links: Vec<state::SmartLink>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
+    /// The font store `type.resolveMissingFonts` with `download` installs missing families from
+    /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
+    /// stand-in here.
+    pub font_store: Option<Arc<dyn craft_font_manager::store::Installer>>,
     /// Quick Mask Options (colour, opacity, colour indicates) used when entering Quick Mask.
     pub quick_mask_options: state::QuickMaskOptions,
     /// Colour channel the running command may change (a single colour channel is targeted).

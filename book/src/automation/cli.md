@@ -33,7 +33,13 @@ even if later commands still use it.
 
 Warnings do not change the saved document's font declarations and do not stop
 the operation. To list or replace the missing families intentionally, use
-`type.resolveMissingFonts` on the document.
+`type.resolveMissingFonts` on the document. With `{"download": true}` it
+installs the missing families that the suite's font store lists (Google Fonts,
+Noto, and index URLs the user added), then redraws the type layers that use
+them. It downloads only while the user has font downloads turned on in the font
+manager, and it never turns them on itself. `"families": [...]` limits it to the
+families named. The reply lists the families it `installed`, the ones the store
+does not list (`unavailable`) and any that `failed`.
 
 ### Document metadata
 
