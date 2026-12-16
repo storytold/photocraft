@@ -1,0 +1,89 @@
+//! #8650: on an artboard document a guide inside a board runs only across that board, and only the active board's
+//! guides show unless Preferences › Guides, Grid & Slices › Show Inactive Artboard Guides is on. A guide that is not
+//! drawn takes no click. Guides on no board stay canvas guides across the view.
+
+use egui::Modifiers;
+use photocraft_doc::LayerId;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::{ToolEvent, tool_event};
+use crate::guide_select;
+use crate::state::Tool;
+
+/// A 450 × 200 document with the Move tool and two boards side by side: A over x 0 to 200 and B over x 250 to 450,
+/// both over y 0 to 200, with a gap between them. Returns the app and the boards' layers.
+fn app() -> (Box<PhotocraftApp>, LayerId, LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 450, "height": 200})).unwrap();
+    let a = board(&mut app, [0, 0, 200, 200]);
+    let b = board(&mut app, [250, 0, 200, 200]);
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    let boards = app.session.active().unwrap().doc.artboards().into_iter().map(|(_, _, board)| board.rect).collect::<Vec<_>>();
+    assert_eq!(boards.len(), 2, "two boards");
+    assert!(boards.iter().all(|r| r.x0 >= 0 && r.x1 <= 450 && r.y0 == 0 && r.y1 == 200), "the boards stay where they were placed: {boards:?}");
+    (app, a, b)
+}
+
+fn board(app: &mut PhotocraftApp, rect: [i32; 4]) -> LayerId {
+    let made = app.run("layer.new.artboard", json!({"rect": rect})).unwrap();
+    LayerId(made["layer"].as_u64().unwrap())
+}
+
+fn guide(app: &mut PhotocraftApp, vertical: bool, position: f64) {
+    let orientation = if vertical { "vertical" } else { "horizontal" };
+    app.run("view.newGuide", json!({"orientation": orientation, "position": position})).unwrap();
+}
+
+fn show_inactive(app: &mut PhotocraftApp, on: bool) {
+    app.run("prefs.set", json!({"path": "guidesGridAndSlices.showInactiveArtboardGuides", "value": on})).unwrap();
+}
+
+/// With `board` active and no guide selected, a Move-tool click at document point `(x, y)`: the position of the guide
+/// it selected, as (vertical, position).
+fn click_on(app: &mut PhotocraftApp, board: LayerId, x: f64, y: f64) -> Option<(bool, f64)> {
+    app.run("layer.select", json!({"layer": board.0})).unwrap();
+    guide_select::clear(app);
+    tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(app, ToolEvent::Up { x, y }, Modifiers::NONE);
+    let (vertical, index) = guide_select::selected(app)?;
+    let guides = &app.session.active()?.doc.guides;
+    let list = if vertical { &guides.vertical } else { &guides.horizontal };
+    list.get(index).map(|position| (vertical, *position))
+}
+
+#[test]
+fn only_the_active_boards_guides_take_clicks_unless_inactive_ones_are_shown() {
+    let (mut app, a, b) = app();
+    guide(&mut app, true, 100.0);
+    guide(&mut app, true, 350.0);
+    // In the gap between the boards: a canvas guide.
+    guide(&mut app, true, 225.0);
+
+    assert_eq!(click_on(&mut app, a, 100.0, 150.0), Some((true, 100.0)), "the active board's guide shows and takes the click");
+    assert_eq!(click_on(&mut app, a, 350.0, 150.0), None, "the other board's guide is not drawn");
+    assert_eq!(click_on(&mut app, b, 350.0, 150.0), Some((true, 350.0)), "it shows once its board is active");
+    assert_eq!(click_on(&mut app, b, 100.0, 150.0), None, "and then the first board's guide is not drawn");
+    for active in [a, b] {
+        assert_eq!(click_on(&mut app, active, 225.0, 150.0), Some((true, 225.0)), "a guide on no board shows whichever board is active");
+    }
+
+    show_inactive(&mut app, true);
+    assert_eq!(click_on(&mut app, a, 350.0, 150.0), Some((true, 350.0)), "Show Inactive Artboard Guides draws the other board's guide");
+    assert_eq!(click_on(&mut app, b, 100.0, 150.0), Some((true, 100.0)));
+    show_inactive(&mut app, false);
+    assert_eq!(click_on(&mut app, a, 350.0, 150.0), None, "turning it off hides it again");
+}
+
+#[test]
+fn a_boards_guide_runs_only_across_its_board() {
+    let (mut app, a, b) = app();
+    // Across both boards' height, so it belongs to the active one whichever that is.
+    guide(&mut app, false, 100.0);
+    assert_eq!(click_on(&mut app, a, 100.0, 100.0), Some((false, 100.0)), "on its board the guide takes the click");
+    assert_eq!(click_on(&mut app, a, 225.0, 100.0), None, "in the gap beside its board there is no guide");
+    assert_eq!(click_on(&mut app, a, 350.0, 100.0), None, "nor across the other board");
+    assert_eq!(click_on(&mut app, b, 350.0, 100.0), Some((false, 100.0)), "with the other board active it runs across that one");
+    assert_eq!(click_on(&mut app, b, 100.0, 100.0), None);
+}
