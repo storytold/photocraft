@@ -9,6 +9,9 @@ use crate::panels::layers_tree::{PhotoLayers, row_menu};
 
 const SHORT: [Option<&str>; 4] = [Some("layer.quickExportAsPng"), Some("layer.exportAs"), None, Some("layer.new.artboardFromLayers")];
 
+/// The row menu: [`SHORT`], then the Copy CSS block #18302 (later) ends every ordinary layer's row menu with.
+const ROW: [Option<&str>; 7] = [SHORT[0], SHORT[1], SHORT[2], SHORT[3], None, Some("layer.copyCSS"), Some("layer.copySvg")];
+
 fn app(transparent: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 8, "height": 8, "background": if transparent { "transparent" } else { "white" }})).unwrap();
@@ -27,7 +30,7 @@ fn indexed_index_row_has_only_exports_and_artboard() {
     let target = MenuTarget::new(Some(LayerRowKey::Layer(id)));
     let entries = row_menu(&app, &tree, &target);
     let ids: Vec<_> = entries.iter().map(|entry| entry.value().map(String::as_str)).collect();
-    assert_eq!(ids, SHORT);
+    assert_eq!(ids, ROW);
 }
 
 #[test]

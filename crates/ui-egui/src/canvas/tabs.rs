@@ -291,8 +291,12 @@ pub(super) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKe
 /// places for Consolidate All to gather.
 pub(crate) fn view_count(app: &PhotocraftApp) -> usize {
     let windows = &app.ui.document_windows;
-    let views: usize = windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).map(|group| group.documents.len()).sum();
-    views.max(app.session.documents().len())
+    let groups = || windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group));
+    let views: usize = groups().map(|group| group.documents.len()).sum();
+    // A document no group lists yet (before the document area's first layout) still has its one view, also while
+    // another document's second view is already listed.
+    let unlisted = app.session.documents().iter().filter(|st| !groups().any(|group| group.documents.iter().any(|k| k.doc == st.doc.id))).count();
+    views + unlisted
 }
 
 /// Rows of the document tab menu after which a separator is drawn: after Move to New Window and

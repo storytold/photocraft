@@ -132,6 +132,8 @@ fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
         // None is greyed when every Show item is already off (#18527).
         "none" => !show_all_off(app),
         "showExtrasOptions" => !session(),
+        // The tile bounds outline the document among the Pattern Preview copies (#18315).
+        "patternPreviewTileBounds" => app.ui.view.pattern_preview,
         _ => true,
     }
 }
