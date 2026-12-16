@@ -265,6 +265,39 @@ fn shape_burst_stroke_defers_to_the_cpu() {
     assert!(err.0.contains("Shape Burst"), "{err}");
 }
 
+/// Below 1 / MAX_TAPS a pattern samples a box-blurred copy of its tile, which only the CPU
+/// compositor holds, so the GPU defers it and both show the same pixels (#11304); larger scales
+/// stay on the GPU.
+#[test]
+fn patterns_below_the_tap_cap_defer_to_the_cpu() {
+    use photocraft_doc::{Effect, FxCommon, Pattern};
+    let mut d = Document::with_background("t", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut tile = photocraft_raster::Surface::new(d.pixel_format());
+    tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 0.0, 1.0]);
+    let pat = Pattern::new("lines", tile, 4, 4);
+    let (name, id) = (pat.name.clone(), pat.id.clone());
+    d.patterns.push(pat);
+    let overlay = |scale| Effect::PatternOverlay {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        name: name.clone(),
+        id: id.clone(),
+        scale,
+        angle: 0.0,
+        link: true,
+        phase: (0.0, 0.0),
+    };
+    let mut l = Layer::raster("overlaid", d.pixel_format());
+    l.surface_mut().unwrap().fill_rect(Rect::new(2, 2, 5, 5), &[1.0, 0.0, 0.0, 1.0]);
+    l.effects.items.push(overlay(0.25));
+    d.layers.push(l);
+    assert!(plan(&d).is_ok(), "a pattern at 25 % stays on the GPU");
+    d.layers[1].effects.items[0] = overlay(0.05);
+    assert!(plan(&d).unwrap_err().0.contains("pattern drawn at"), "an overlay at 5 % goes to the CPU");
+    d.layers[1].effects.items.clear();
+    d.layers.push(Layer::new("fill", LayerContent::Fill(Fill::Pattern { name, id, scale: 0.05, angle: 0.0, link: true, phase: (0.0, 0.0) })));
+    assert!(plan(&d).unwrap_err().0.contains("pattern drawn at"), "a pattern fill at 5 % goes to the CPU");
+}
+
 #[test]
 fn effects_are_planned_in_place() {
     let mut d = Document::with_background("t", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);

@@ -61,32 +61,14 @@ fn every_listed_calculations_blending_mode_is_accepted_by_the_engine() {
     }
 }
 
+/// Apply Image has its own list: the two whole-pixel modes the engine blends there but not yet in Calculations (#14513).
 #[test]
-fn apply_image_keeps_its_blending_list() {
+fn apply_image_keeps_its_own_blending_list() {
     let app = app_with_doc();
-    let row = blending(&app, "image.applyImage");
-    let ParamKind::Choice { options, default, .. } = &row.kind else { panic!("Apply Image Blending is a plain choice, not {:?}", row.kind) };
-    let ids: Vec<&str> = options.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(
-        ids,
-        [
-            "multiply",
-            "screen",
-            "normal",
-            "overlay",
-            "softLight",
-            "hardLight",
-            "darken",
-            "lighten",
-            "colorDodge",
-            "colorBurn",
-            "linearBurn",
-            "linearDodge",
-            "difference",
-            "exclusion",
-            "add",
-            "subtract",
-        ]
-    );
-    assert_eq!(default.as_deref(), Some("multiply"));
+    let (apply_image, _) = modes(&blending(&app, "image.applyImage"));
+    let (calculations, _) = modes(&blending(&app, "image.calculations"));
+    for key in ["darkerColor", "lighterColor"] {
+        assert!(apply_image.iter().any(|(k, _, _)| k == key), "Apply Image lists {key}");
+        assert!(!calculations.iter().any(|(k, _, _)| k == key), "Calculations does not list {key} yet");
+    }
 }

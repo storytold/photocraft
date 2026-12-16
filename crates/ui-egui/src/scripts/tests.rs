@@ -323,7 +323,8 @@ fn an_agent_that_may_not_run_scripts_may_not_answer_their_dialogs() {
     let mut app = app(vec![vec![dialog(ScriptDialog::Confirm, json!(["Go?"]))]], &log);
     start_named(&mut app, "ask.jsx");
     settle(&mut app);
-    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "file.scripts.run" { Err(photocraft_engine::EngineError::Other("not for agents".into())) } else { Ok(()) }));
     let id = open_id(&app);
     for method in ["ui.dialog.confirm", "ui.dialog.cancel"] {
         let reply = call(&mut app, method, json!({"dialog": id.value()}));
@@ -343,7 +344,8 @@ fn an_agents_synthetic_input_is_judged_like_its_answers() {
         let mut app = app(vec![vec![dialog(kind, json!(["Go?"]))]], &log);
         start_named(&mut app, "ask.jsx");
         settle(&mut app);
-        app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+        app.services.automation_command =
+            Some(Box::new(|id, _| if id == "file.scripts.run" { Err(photocraft_engine::EngineError::Other("not for agents".into())) } else { Ok(()) }));
         let first = open_id(&app);
         app.automation_input = true;
         let _ = crate::dialogs::confirm(&mut app, &ctx, first);
@@ -369,7 +371,8 @@ fn a_prompt_asked_again_keeps_the_typed_text() {
     settle(&mut app);
     let first = open_id(&app);
     assert_eq!(call(&mut app, "ui.dialog.set", json!({"dialog": first.value(), "field": "text", "value": "typed"}))["ok"], true);
-    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "file.scripts.run" { Err(photocraft_engine::EngineError::Other("not for agents".into())) } else { Ok(()) }));
     app.automation_input = true;
     let _ = crate::dialogs::confirm(&mut app, &ctx, first);
     app.automation_input = false;
@@ -426,7 +429,8 @@ fn a_script_browse_runs_keeps_the_gates_of_the_request_that_opened_it() {
     let ctx = h.ctx.clone();
     let app = h.state_mut();
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
-    app.services.automation_command = Some(Box::new(|id, _| if id == "layer.new.layer" { Err("not for automation".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "layer.new.layer" { Err(photocraft_engine::EngineError::Other("not for automation".into())) } else { Ok(()) }));
     app.automation_input = true;
     crate::menus::invoke(app, &ctx, "file.scripts.browse", json!({})).unwrap();
     app.automation_input = false;
@@ -514,7 +518,8 @@ fn a_named_browse_of_a_script_is_judged_as_running_it() {
     std::fs::write(&path, "1").unwrap();
     let log = Log::default();
     let mut app = app(vec![vec![]], &log);
-    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "file.scripts.run" { Err(photocraft_engine::EngineError::Other("not for agents".into())) } else { Ok(()) }));
     app.automation_input = true;
     let r = app.run("file.scripts.browse", json!({"path": path}));
     app.automation_input = false;
@@ -622,7 +627,8 @@ fn a_picker_that_cant_open_answers_null_whatever_automations_policy() {
     // Another file dialog is open: Browse's own.
     crate::menus::invoke(app, &ctx, "file.scripts.browse", json!({})).unwrap();
     assert_eq!(held.open(), 1);
-    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "file.scripts.run" { Err(photocraft_engine::EngineError::Other("not for agents".into())) } else { Ok(()) }));
     app.automation_input = true;
     start_named(app, "pick.jsx");
     settle(app);
@@ -755,7 +761,8 @@ fn file_scripts_lists_the_scripts_folder_and_runs_a_listed_script() {
 fn an_agents_policy_decides_whether_it_starts_a_script() {
     let log = Log::default();
     let mut app = app(vec![vec![]], &log);
-    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "file.scripts.run" { Err(photocraft_engine::EngineError::Other("not for agents".into())) } else { Ok(()) }));
     app.automation_input = true;
     let r = app.run("file.scripts.run", json!({"name": "agent.js", "source": "1"}));
     app.automation_input = false;
@@ -783,7 +790,8 @@ fn a_run_started_by_automation_keeps_its_gate() {
     let log = Log::default();
     let mut app = app(vec![vec![Act::Try("layer.new.layer", json!({"name": "late"}))]], &log);
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
-    app.services.automation_command = Some(Box::new(|id, _| if id == "layer.new.layer" { Err("not for automation".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "layer.new.layer" { Err(photocraft_engine::EngineError::Other("not for automation".into())) } else { Ok(()) }));
     app.automation_input = true;
     start_named(&mut app, "agent.jsx");
     app.automation_input = false;
@@ -823,7 +831,8 @@ fn a_run_a_control_request_starts_keeps_the_command_policy() {
     let mut app = app(vec![vec![Act::Try("layer.new.layer", json!({"name": "late"}))]], &log);
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     app.services.automation_authorize = Some(allow);
-    app.services.automation_command = Some(Box::new(|id, _| if id == "layer.new.layer" { Err("not for automation".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "layer.new.layer" { Err(photocraft_engine::EngineError::Other("not for automation".into())) } else { Ok(()) }));
     let started = call(&mut app, "engine.execute", json!({"id": "file.scripts.run", "params": {"name": "control.js", "source": "1"}}));
     assert_eq!(started["ok"], true, "{started}");
     settle(&mut app);
@@ -903,7 +912,8 @@ fn a_refused_switch_to_the_target_document_keeps_its_reason() {
     app.run("file.new", json!({"width": 16, "height": 16, "name": "First"})).unwrap();
     let first = app.session.active().unwrap().serial;
     app.run("file.new", json!({"width": 16, "height": 16, "name": "Second"})).unwrap();
-    app.services.automation_command = Some(Box::new(|id, _| if id == "document.activate" { Err("no switching".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "document.activate" { Err(photocraft_engine::EngineError::Other("no switching".into())) } else { Ok(()) }));
     let mut budget = RunBudget::default();
     let mut commands = AppCommands { app: &mut app, automation: true, gate: None, budget: &mut budget };
     let err = commands.execute("layer.new.layer", json!({ON_DOCUMENT: first})).unwrap_err();
@@ -1140,7 +1150,8 @@ fn an_agents_synthetic_input_on_a_scriptui_dialog_is_judged() {
     start_named(&mut app, "count.jsx");
     settle(&mut app);
     let id = waits_at(&app).expect("the run waits at its window");
-    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "file.scripts.run" { Err(photocraft_engine::EngineError::Other("not for agents".into())) } else { Ok(()) }));
     app.automation_input = true;
     // Enter, as synthetic input would press it: the default button's click.
     let _ = crate::dialogs::confirm(&mut app, &egui::Context::default(), id);
@@ -1181,7 +1192,8 @@ fn automation_clicks_a_scriptui_dialog_unless_its_policy_refuses_scripts() {
         start_named(&mut app, "count.jsx");
         settle(&mut app);
         if refused {
-            app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+            app.services.automation_command =
+                Some(Box::new(|id, _| if id == "file.scripts.run" { Err(photocraft_engine::EngineError::Other("not for agents".into())) } else { Ok(()) }));
         }
         let id = open_id(&app).value().to_string();
         let reply = call(&mut app, "ui.dialog.set", json!({"dialog": id, "field": "click", "value": 6}));

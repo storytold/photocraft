@@ -72,10 +72,11 @@ mkdir -p "$WORK/$NAME/app"
 cp -R "$BOOT/." "$WORK/$NAME/"
 # The boot module imports the app's glue by this name (it can't know Trunk's content hash).
 cp "$GLUE" "$WORK/$NAME/app/photocraft-web.js"
-# The glue imports wasm-bindgen's JS snippets (eframe's text agent) as ./snippets/…, relative to
-# itself, so they go next to it in app/ (issue #17118: without them the page hangs on "Loading").
+# The glue imports wasm-bindgen's snippets (inline JS from crates such as eframe) relative to
+# itself, as ./snippets/<crate>-<hash>/…, so they ship next to it in app/ (issue #10017). The
+# boot module's own snippets, copied with $BOOT above, stay at the top for it.
 if [[ -d "$APP/snippets" ]]; then
-  cp -R "$APP/snippets" "$WORK/$NAME/app/snippets"
+  cp -R "$APP/snippets" "$WORK/$NAME/app/"
 fi
 # The parts keep the content hash, so they can be cached forever. Their extension is one no
 # server knows: a server that recognised gzip might decode it or label it, and the page inflates

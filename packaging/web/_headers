@@ -33,3 +33,8 @@
 # The script Worker's files keep their names from release to release (Trunk hashes no Worker file).
 /photocraft-script-worker*
   Cache-Control: no-cache
+
+# wasm-bindgen snippets: their directory name hashes the crate and version, not the contents.
+/app/snippets/*
+  ! Cache-Control
+  Cache-Control: no-cache
