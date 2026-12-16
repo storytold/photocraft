@@ -665,13 +665,22 @@ fn shape_preview_is_the_committed_path() {
         let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("{tool:?}: no shape layer") };
         assert_eq!(sh.path, shown, "{tool:?}");
     }
+    // A drag narrower than a pixel: the drag lands its box on whole pixels (one pixel wide here), so whatever the
+    // preview shows is again what the release commits, and no preview means no new layer.
     app.ui.tool = Tool::Rectangle;
+    let layers = app.session.active().unwrap().doc.layers.len();
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 10.0, pressure: 1.0 }, none);
     tool_event(&mut app, ToolEvent::Move { x: 10.2, y: 40.0, pressure: 1.0 }, none);
-    if let Some((kind, geometry)) = running(&app) {
-        assert!(shape_preview(&app, kind, &geometry).is_none(), "too thin to draw");
-    }
+    let shown = running(&app).and_then(|(kind, geometry)| shape_preview(&app, kind, &geometry)).map(|s| s.path);
     tool_event(&mut app, ToolEvent::Up { x: 10.2, y: 40.0 }, none);
+    let st = app.session.active().unwrap();
+    match shown {
+        Some(path) => {
+            let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("the thin drag made no shape layer") };
+            assert_eq!(sh.path, path, "the thin drag's preview is its committed path");
+        }
+        None => assert_eq!(st.doc.layers.len(), layers, "too thin to draw: no preview and no layer"),
+    }
 }
 
 #[test]

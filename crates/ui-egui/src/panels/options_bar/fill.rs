@@ -201,8 +201,8 @@ pub(crate) fn select_bucket_pattern(app: &mut PhotocraftApp, pattern: &str) {
 /// takes whole percents 1..100 and Tolerance whole numbers 0..255; a value typed past either range becomes the
 /// closest one with the reference's alert, as does a fraction typed in Tolerance; a fraction typed in Opacity rounds
 /// without one (#12533).
-pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if app.ui.tool != Tool::PaintBucket {
+pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
+    if tool != Tool::PaintBucket {
         return;
     }
     let indexed = bucket_indexed(app);
@@ -248,6 +248,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     let opacity = number(tl!("Opacity"), bind_tracked!(app.ui.tool_options => fill_opacity), 1.0..=100.0)
+        .leading_plus_absolute()
         .whole()
         .unit("%")
         .popup_slider()
