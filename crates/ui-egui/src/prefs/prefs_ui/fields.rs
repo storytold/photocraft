@@ -48,6 +48,8 @@ pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs"
 pub(super) const EXPORT_LOCATION: &str = "export.quickExportLocation";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 
+#[path = "raw_opening_defaults.rs"]
+pub(super) mod raw_opening_defaults;
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
 
@@ -244,6 +246,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // own, and are the user's library rather than a setting, so a reset keeps them.
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESET, |r| r.custom_rows());
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESETS, |r| r.hidden().keep_on_reset());
+    tweak(&mut rules, raw_opening_defaults::GLOBAL, |r| r.group("Develop Defaults").custom_rows());
+    tweak(&mut rules, "rawDefaults.applyAutoTone", |r| r.help("Use Auto when a raw has no saved adjustments or selected develop preset."));
+    for key in [raw_opening_defaults::OVERRIDE, raw_opening_defaults::CAMERAS] {
+        tweak(&mut rules, key, |r| r.hidden());
+    }
+    tweak(&mut rules, raw_opening_defaults::PRESETS, |r| r.hidden().keep_on_reset());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 

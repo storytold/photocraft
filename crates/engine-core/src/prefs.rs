@@ -1371,6 +1371,15 @@ pub struct RawDefaults {
     pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
     pub apply_auto_tone: bool,
+    /// The starting adjustments for a raw without its own settings.
+    #[serde(default)]
+    pub opening_default: RawOpeningDefault,
+    #[serde(default)]
+    pub override_opening_by_camera: bool,
+    #[serde(default)]
+    pub camera_opening_defaults: Vec<RawCameraDefault>,
+    #[serde(default)]
+    pub develop_presets: Vec<RawDevelopPreset>,
     /// Opening a raw file interactively shows the Camera Raw dialog first (Open / Cancel), as
     /// Photoshop does; off develops it with the defaults straight away. Automation opens never
     /// show the dialog.
@@ -1390,6 +1399,49 @@ pub struct RawDefaults {
 impl RawDefaults {
     /// What Resolution takes, as the reference application's field does.
     pub const RESOLUTION: std::ops::RangeInclusive<u32> = 1..=999;
+
+    /// Rows are kept when temporarily disabled. An absent model always uses the global choice.
+    pub fn opening_default(&self, camera: Option<&photocraft_io::raw::CameraModel>) -> &RawOpeningDefault {
+        if self.override_opening_by_camera
+            && let Some(camera) = camera
+            && let Some(row) = self.camera_opening_defaults.iter().find(|row| &row.camera == camera)
+        {
+            return &row.default;
+        }
+        &self.opening_default
+    }
+
+    /// A preset supplies the adjustments as saved. Auto applies to the baseline when there is no usable preset.
+    pub fn opening_adjustments(&self, exif: Option<&[u8]>) -> (photocraft_algo::camera_raw::CameraRaw, bool) {
+        self.opening_preset(exif).map_or_else(|| (Default::default(), self.apply_auto_tone), |preset| (preset.clone(), false))
+    }
+
+    /// Whether an open might need the RAW source again to apply a selected preset at the sensor stage.
+    pub fn may_apply_opening_preset(&self) -> bool {
+        !self.develop_presets.is_empty()
+            && (matches!(self.opening_default, RawOpeningDefault::Preset(_))
+                || self.override_opening_by_camera && self.camera_opening_defaults.iter().any(|row| matches!(row.default, RawOpeningDefault::Preset(_))))
+    }
+
+    /// Resolve the usable named preset for this RAW, if it has one.
+    pub fn opening_preset(&self, exif: Option<&[u8]>) -> Option<&photocraft_algo::camera_raw::CameraRaw> {
+        let camera = if self.override_opening_by_camera { exif.and_then(photocraft_io::raw::CameraModel::from_exif) } else { None };
+        let RawOpeningDefault::Preset(name) = self.opening_default(camera.as_ref()) else { return None };
+        let preset = self.develop_presets.iter().find(|preset| &preset.name == name)?;
+        preset.settings.validate_changes(&Default::default()).ok()?;
+        Some(&preset.settings)
+    }
+
+    /// Pass just the camera-matching policy to the decoder, which also applies it to path-based opens.
+    pub fn camera_matching(&self) -> Option<std::sync::Arc<photocraft_io::raw::CameraMatching>> {
+        let global = self.opening_default == RawOpeningDefault::Camera;
+        let cameras = if self.override_opening_by_camera {
+            self.camera_opening_defaults.iter().map(|row| (row.camera.clone(), row.default == RawOpeningDefault::Camera)).collect()
+        } else {
+            Vec::new()
+        };
+        (global || cameras.iter().any(|(_, enabled)| *enabled)).then(|| std::sync::Arc::new(photocraft_io::raw::CameraMatching { global, cameras }))
+    }
 
     /// Apply output sharpening if a medium is selected and the raw has no Detail sharpening.
     pub fn apply_output_sharpening(&self, settings: &mut photocraft_algo::camera_raw::CameraRaw) -> bool {
@@ -1531,6 +1583,10 @@ impl Default for RawDefaults {
             sharpen_amount: RawSharpenAmount::Standard,
             open_as_smart_object: false,
             apply_auto_tone: false,
+            opening_default: RawOpeningDefault::default(),
+            override_opening_by_camera: false,
+            camera_opening_defaults: Vec::new(),
+            develop_presets: Vec::new(),
             open_in_camera_raw: true,
             demosaic: RawDemosaic::Ahd,
             write_xmp_sidecars: true,
@@ -1539,6 +1595,52 @@ impl Default for RawDefaults {
             workflow_presets: Vec::new(),
         }
     }
+}
+
+/// The global choice or one camera model's override. Preset names are local to the user's library.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RawOpeningDefault {
+    #[default]
+    Factory,
+    Camera,
+    Preset(String),
+}
+
+impl Serialize for RawOpeningDefault {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Factory => serializer.serialize_str("factory"),
+            Self::Camera => serializer.serialize_str("camera"),
+            Self::Preset(name) => serializer.collect_str(&format_args!("preset:{name}")),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RawOpeningDefault {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        match value.as_str() {
+            "factory" => Ok(Self::Factory),
+            "camera" => Ok(Self::Camera),
+            other => other
+                .strip_prefix("preset:")
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| Self::Preset(name.to_owned()))
+                .ok_or_else(|| serde::de::Error::custom("unknown RAW opening default")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawCameraDefault {
+    pub camera: photocraft_io::raw::CameraModel,
+    pub default: RawOpeningDefault,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RawDevelopPreset {
+    pub name: String,
+    pub settings: photocraft_algo::camera_raw::CameraRaw,
 }
 
 /// A named RAW Defaults workflow preset: the space, depth, resolution, sharpening and Smart Object settings a raw

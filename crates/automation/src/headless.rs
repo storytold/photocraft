@@ -224,19 +224,31 @@ impl Headless {
                 "alreadyOpen": true,
             }));
         }
-        let (mut o, save_path) = match &self.filesystem {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
+        let raw_defaults = &self.session.prefs().raw_defaults;
+        let keep_raw_source = raw_defaults.may_apply_opening_preset();
+        let mut opts = opts.clone();
+        if opts.camera_matching.is_none() {
+            opts.camera_matching = raw_defaults.camera_matching();
+        }
+        let (mut o, save_path, raw_source) = match &self.filesystem {
             Filesystem::Denied => {
                 return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
             }
-            Filesystem::TrustedLocal => (files::open_with_options(path, opts)?, Some(requested.to_string())),
+            Filesystem::TrustedLocal => {
+                let (opened, source) = files::open_with_raw_source(path, &opts, keep_raw_source)?;
+                (opened, Some(requested.to_string()), source)
+            }
             Filesystem::Workspace(workspace) => {
                 let (bytes, save_path) = workspace.read_with_save_path(requested)?;
-                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
-                (files::open_bytes_with_options(name, &bytes, opts)?, save_path)
+                (files::open_bytes_with_options(name, &bytes, &opts)?, save_path, keep_raw_source.then_some(bytes))
             }
         };
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
         file_cmds::raw_defaults(&self.session, &o.warnings, &mut o.document);
+        if let Some(bytes) = raw_source {
+            file_cmds::apply_raw_opening_preset(&self.session, name, &bytes, &mut o.document, &mut o.warnings)?;
+        }
         let path = match file_cmds::template_name(&self.session, requested) {
             Some(untitled) => {
                 o.document.name = untitled;
