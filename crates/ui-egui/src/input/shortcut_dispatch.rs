@@ -1131,6 +1131,11 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let command_id = if action.is_some() { "actions.play" } else { id };
     // A key saved for an action that was since deleted or renamed names no action.
     let missing = action.is_some_and(|name| !app.session.actions().list.actions().iter().any(|a| a.name == name));
+    // An explicit paste asks the OS clipboard again: the kinds kept for the menus can be stale when another application
+    // changed the clipboard without this window losing focus (a screenshot hotkey, a clipboard manager) (#18253).
+    if matches!(command_id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
+        crate::menus::forget_clipboard_kinds(ctx);
+    }
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         // With no document, Paste is quiet. A focused text editor handles its own Paste.

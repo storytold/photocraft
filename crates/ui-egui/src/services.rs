@@ -416,6 +416,13 @@ pub type ClipboardGetTextFn = Box<dyn FnMut() -> Result<Option<String>, String>>
 /// Whether the last clipboard read found no way to reach the OS clipboard at all.
 pub type ClipboardUnreadableFn = Box<dyn Fn() -> bool>;
 
+/// Whether the OS clipboard currently holds pasteable content of a given kind (#18253).
+pub type ClipboardHasFn = Box<dyn Fn() -> bool>;
+
+/// Whether the OS clipboard currently holds content the image getter can paste: `Some(true)` it does, `Some(false)`
+/// the formats the clipboard offers include none, `None` the host cannot list them (#18253).
+pub type ClipboardHasImageFn = Box<dyn Fn() -> Option<bool>>;
+
 /// An editor selected by the user, never an executable supplied by document metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExternalSvgEditor {
@@ -656,6 +663,16 @@ pub struct Services {
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
+    /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
+    /// text from image content (#18253); `None` when the host can't probe.
+    pub clipboard_has_text: Option<ClipboardHasFn>,
+    /// Whether the OS clipboard holds content the image getter pastes (#18253). Image Paste and New from Clipboard are
+    /// greyed only when this says `Some(false)`, a clipboard known to offer no image, copied files or SVG source;
+    /// `Some(true)` keeps them enabled beside text, and `None` (the host cannot list the offered formats) falls back to
+    /// `clipboard_get_image` being installed. With no probe at all, text alone on the clipboard (per
+    /// [`Self::clipboard_has_text`]) also greys them. Both probes run when the window gains focus, the
+    /// app copies or a paste is requested, never on idle frames.
+    pub clipboard_has_image: Option<ClipboardHasImageFn>,
     /// Preferences persistence: the platform config directory on native, browser storage on
     /// the web (see `prefs_ui`).
     #[cfg(target_arch = "wasm32")]

@@ -344,6 +344,12 @@ impl eframe::App for PhotocraftApp {
         native_menu::poll(self, ctx);
         // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
+        // Another application can change the OS clipboard only while this window is away: probe it again on return.
+        let focus_id = egui::Id::unique("photocraft-window-was-focused");
+        if raw_input.focused && !ctx.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(true) {
+            crate::menus::forget_clipboard_kinds(ctx);
+        }
+        ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
         shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         #[cfg(not(target_arch = "wasm32"))]
@@ -383,6 +389,7 @@ impl eframe::App for PhotocraftApp {
             self.ui.status_error = true;
         }
         self.ui_frame(ui, frame);
+        crate::menus::forget_clipboard_kinds_after_copy(ui.ctx());
     }
 }
 
