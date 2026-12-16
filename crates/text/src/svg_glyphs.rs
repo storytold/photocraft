@@ -6,10 +6,13 @@
 //! A glyph is the element `glyph<id>` of its document, or the whole document when its root
 //! `<svg>` carries that id. Its units are font units with y pointing
 //! down from the glyph origin on the baseline, and the document's initial viewport is the em
-//! square (a root `viewBox` without a `width` and `height` is scaled into it). Parsed documents
+//! square (a root `viewBox` without a `width` and `height`, or with them as percentages, is
+//! scaled into it). Parsed documents
 //! are kept in a small cache: one text render looks a glyph up for its ink bounds, each colour
 //! pass and the paint, and one document may hold many glyphs.
 
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use craft_svg::tree::draw::{self, tiny_skia};
@@ -46,12 +49,22 @@ fn limits() -> tree::Limits {
 
 /// A parsed glyph document and its root element's id, which the parsed tree drops (the root of
 /// the tree is a group without the `<svg>` element's id).
-struct Doc {
+pub(crate) struct Doc {
     tree: usvg::Tree,
     root_id: String,
-    /// What the parsed tree is charged against [`CACHE_COST`]: a multiple of the document's text.
-    cost: usize,
+    /// Where each glyph element is in the tree (see [`index`]), so that finding a glyph does not
+    /// walk the document.
+    elements: Elements,
+    /// For a document without filters, whether it is within the filter check's visit and depth
+    /// limits, which is then the same for every glyph and size. `None` when it has filters.
+    unfiltered: Option<bool>,
+    /// What the parsed tree is charged against [`CACHE_COST`]: its estimated size in memory.
+    pub(crate) cost: usize,
 }
+
+/// Glyph element ids (and those of the elements [`prepare`] adds around them), each with the
+/// child indices leading to the element from the root.
+type Elements = HashMap<String, Box<[u32]>>;
 
 /// One SVG glyph: its element in a parsed document.
 pub(crate) struct SvgGlyph {
@@ -145,7 +158,7 @@ pub(crate) fn load(font: &FontRef, source: Source, id: GlyphId, upem: u16, foreg
 
 /// A glyph document, `context-fill`, `context-stroke` and an unset `currentColor` in
 /// `foreground`.
-fn parse(data: &[u8], upem: u16, foreground: [f32; 3], crisp: bool) -> Option<Doc> {
+pub(crate) fn parse(data: &[u8], upem: u16, foreground: [f32; 3], crisp: bool) -> Option<Doc> {
     let limits = limits();
     // Gzip-compressed documents are allowed (the table's documents may be).
     let text = craft_svg::svgz::text(data, limits.bytes).ok()?;
@@ -168,7 +181,150 @@ fn parse(data: &[u8], upem: u16, foreground: [f32; 3], crisp: bool) -> Option<Do
         ..Default::default()
     };
     let tree = tree::parse_text(&text, &limits, &options).ok()?;
-    Some(Doc { tree, root_id, cost: text.len().saturating_mul(4).max(FAILED_COST) })
+    let mut elements = Elements::new();
+    index(tree.root(), &mut Vec::new(), &mut elements);
+    let mut size = Measure::default();
+    size.tree(tree.root());
+    let unfiltered = (!size.filters).then(|| draw::check_filter_cost(&tree, tiny_skia::Transform::identity(), 0, MAX_FILTER_VISITS, MAX_FILTER_DEPTH).is_ok());
+    let index_bytes: usize = elements.iter().map(|(id, path)| 96 + id.len() + path.len() * size_of::<u32>()).sum();
+    let cost = size.bytes.saturating_add(index_bytes).saturating_add(root_id.len()).max(FAILED_COST);
+    Some(Doc { tree, root_id, elements, unfiltered, cost })
+}
+
+/// Whether `id` names a glyph element: `glyph` and a glyph number.
+fn is_glyph(id: &str) -> bool {
+    id.strip_prefix("glyph").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Records where the glyph elements under `group` are; the first element of an id keeps it.
+fn index(group: &usvg::Group, path: &mut Vec<u32>, out: &mut Elements) {
+    for (i, node) in group.children().iter().enumerate() {
+        let Ok(i) = u32::try_from(i) else { return };
+        path.push(i);
+        let id = node.id();
+        if is_glyph(id.strip_prefix(DEFS_USE).unwrap_or(id)) && !out.contains_key(id) {
+            out.insert(id.to_owned(), path.as_slice().into());
+        }
+        if let usvg::Node::Group(g) = node {
+            index(g, path, out);
+        }
+        path.pop();
+    }
+}
+
+/// An estimate of the memory a parsed tree holds. It is counted from the tree, not the text: a
+/// `use` copies its target, so a short document can parse into a large tree.
+#[derive(Default)]
+struct Measure {
+    bytes: usize,
+    filters: bool,
+    /// Shared definitions, path data and image bytes already counted, by address.
+    seen: HashSet<usize>,
+}
+
+impl Measure {
+    fn add(&mut self, bytes: usize) {
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    fn first<T>(&mut self, shared: &T) -> bool {
+        self.seen.insert(std::ptr::from_ref(shared) as usize)
+    }
+
+    fn tree(&mut self, root: &usvg::Group) {
+        let mut stack = vec![root];
+        while let Some(group) = stack.pop() {
+            self.add(size_of::<usvg::Group>() + group.id().len());
+            let mut clip = group.clip_path();
+            while let Some(c) = clip {
+                if !self.first(c) {
+                    break;
+                }
+                self.add(size_of::<usvg::ClipPath>());
+                stack.push(c.root());
+                clip = c.clip_path();
+            }
+            let mut mask = group.mask();
+            while let Some(m) = mask {
+                if !self.first(m) {
+                    break;
+                }
+                self.add(size_of::<usvg::Mask>());
+                stack.push(m.root());
+                mask = m.mask();
+            }
+            self.add(std::mem::size_of_val(group.filters()));
+            for filter in group.filters() {
+                self.filters = true;
+                if !self.first(&**filter) {
+                    continue;
+                }
+                self.add(size_of::<usvg::filter::Filter>());
+                for primitive in filter.primitives() {
+                    self.add(size_of::<usvg::filter::Primitive>() + 256);
+                    match primitive.kind() {
+                        usvg::filter::Kind::Image(image) => stack.push(image.root()),
+                        usvg::filter::Kind::ConvolveMatrix(conv) => {
+                            self.add((conv.matrix().columns() as usize).saturating_mul(conv.matrix().rows() as usize).saturating_mul(size_of::<f32>()));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for node in group.children() {
+                self.add(size_of::<usvg::Node>() + node.id().len());
+                match node {
+                    usvg::Node::Group(g) => stack.push(g),
+                    usvg::Node::Text(t) => {
+                        self.add(size_of::<usvg::Text>());
+                        stack.push(t.flattened());
+                    }
+                    usvg::Node::Path(p) => {
+                        self.add(size_of::<usvg::Path>());
+                        let data = p.data();
+                        if self.first(data) {
+                            self.add(size_of_val(data) + size_of_val(data.points()) + size_of_val(data.verbs()));
+                        }
+                        if let Some(dashes) = p.stroke().and_then(|s| s.dasharray()) {
+                            self.add(size_of_val(dashes));
+                        }
+                        for paint in p.fill().map(|f| f.paint()).into_iter().chain(p.stroke().map(|s| s.paint())) {
+                            match paint {
+                                usvg::Paint::Color(_) => {}
+                                usvg::Paint::LinearGradient(g) => {
+                                    if self.first(&**g) {
+                                        self.add(size_of::<usvg::LinearGradient>() + size_of_val(g.stops()));
+                                    }
+                                }
+                                usvg::Paint::RadialGradient(g) => {
+                                    if self.first(&**g) {
+                                        self.add(size_of::<usvg::RadialGradient>() + size_of_val(g.stops()));
+                                    }
+                                }
+                                usvg::Paint::Pattern(pattern) => {
+                                    if self.first(&**pattern) {
+                                        self.add(size_of::<usvg::Pattern>());
+                                        stack.push(pattern.root());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    usvg::Node::Image(i) => {
+                        self.add(size_of::<usvg::Image>());
+                        match i.kind() {
+                            usvg::ImageKind::JPEG(data) | usvg::ImageKind::PNG(data) | usvg::ImageKind::GIF(data) | usvg::ImageKind::WEBP(data) => {
+                                if self.first(&**data) {
+                                    self.add(data.capacity());
+                                }
+                            }
+                            usvg::ImageKind::SVG(tree) => stack.push(tree.root()),
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The id prefix of the elements [`prepare`] adds around glyphs: a `use` for each glyph a `defs`
@@ -183,25 +339,43 @@ const DEFS_USE: &str = "photocraft-use-";
 /// group is an `a` element, which the parser reads as a group, so a style sheet's `g` rules
 /// (`g { fill: red }`, `g path`) do not reach it and the shape keeps what it inherits from the
 /// root; its inline style undoes rules for every element that would draw it twice. A document
-/// whose root is a glyph is drawn whole, so it gets none of them. A root with a `viewBox` and no size is given the em square as its size, so the `viewBox`
-/// is scaled into it instead of setting the size itself.
+/// whose root is a glyph is drawn whole, so it gets none of them. A root with a `viewBox` and no
+/// size, or a size in percent, is given its size in the em square, so the `viewBox` is scaled into
+/// it instead of setting the size itself.
 fn prepare(text: &str, root: usvg::roxmltree::Node, fg: &str, root_id: &str, upem: u16) -> Option<String> {
     let span = root.range();
     let element = text.get(span.clone())?;
     let name_len = element.get(1..)?.find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
     let name = element.get(1..1 + name_len)?;
     let prefix = name.rsplit_once(':').map_or(String::new(), |(p, _)| format!("{p}:"));
-    let is_glyph = |id: &str| id.strip_prefix("glyph").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    // Text to insert, and where, in document order.
-    let mut edits: Vec<(usize, String)> = Vec::new();
+    // Text to insert, and the range it replaces (empty for an insertion), in document order.
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     let mut head = String::new();
     if root.attribute("color").is_none() {
         head.push_str(&format!(r#" color="{fg}""#));
     }
-    if root.attribute("viewBox").is_some() && root.attribute("width").is_none() && root.attribute("height").is_none() {
-        head.push_str(&format!(r#" width="{upem}" height="{upem}""#));
+    let mut sizes: Vec<(Range<usize>, String)> = Vec::new();
+    if root.attribute("viewBox").is_some() {
+        let percent = |v: &str| v.trim().strip_suffix('%')?.parse::<f32>().ok().filter(|p| p.is_finite());
+        let given = ["width", "height"].map(|name| root.attribute_node(name));
+        // With one absolute size and the other left out, the `viewBox`'s aspect ratio gives the other.
+        let relative = given.iter().all(|a| a.is_none_or(|a| percent(a.value()).is_some()));
+        for (name, attribute) in ["width", "height"].into_iter().zip(given) {
+            match attribute {
+                None if relative => head.push_str(&format!(r#" {name}="{upem}""#)),
+                None => {}
+                Some(a) => {
+                    if let Some(p) = percent(a.value()) {
+                        sizes.push((a.range_value(), (f32::from(upem) * p / 100.0).to_string()));
+                    }
+                }
+            }
+        }
+        sizes.sort_by_key(|(range, _)| range.start);
     }
-    edits.push((span.start + 1 + name_len, head));
+    let after_name = span.start + 1 + name_len;
+    edits.push((after_name..after_name, head));
+    edits.append(&mut sizes);
     let mut uses = String::new();
     if !is_glyph(root_id) {
         let in_defs = |n: &usvg::roxmltree::Node| n.ancestors().skip(1).any(|a| a.is_element() && a.tag_name().name() == "defs");
@@ -214,21 +388,22 @@ fn prepare(text: &str, root: usvg::roxmltree::Node, fg: &str, root_id: &str, upe
             } else if shape(&n) && holder(&n) {
                 let range = n.range();
                 let style = r#"style="opacity:1;filter:none;mask:none;clip-path:none""#;
-                edits.push((range.start, format!(r#"<{prefix}a id="{DEFS_USE}{id}" {style}>"#)));
-                edits.push((range.end, format!("</{prefix}a>")));
+                edits.push((range.start..range.start, format!(r#"<{prefix}a id="{DEFS_USE}{id}" {style}>"#)));
+                edits.push((range.end..range.end, format!("</{prefix}a>")));
             }
         }
     }
     if !uses.is_empty() {
         // A root with children ends in its closing tag; the `use` elements go just before it.
-        edits.push((span.start + element.rfind("</")?, uses));
+        let end = span.start + element.rfind("</")?;
+        edits.push((end..end, uses));
     }
     let mut out = String::with_capacity(text.len() + edits.iter().map(|e| e.1.len()).sum::<usize>());
     let mut at = 0;
-    for (pos, insert) in edits {
-        out.push_str(text.get(at..pos)?);
+    for (range, insert) in edits {
+        out.push_str(text.get(at..range.start)?);
         out.push_str(&insert);
-        at = pos;
+        at = range.end;
     }
     out.push_str(text.get(at..)?);
     Some(out)
@@ -240,20 +415,16 @@ fn hex([r, g, b]: [f32; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
 }
 
-/// `id`'s element under `group`, and the transform of the group holding it (document units to
-/// the canvas), which [`draw::render_node`] draws it through.
-fn find<'t>(group: &'t usvg::Group, id: &str) -> Option<(&'t usvg::Node, usvg::Transform)> {
-    for node in group.children() {
-        if node.id() == id {
-            return Some((node, group.abs_transform()));
-        }
-        if let usvg::Node::Group(g) = node
-            && let Some(found) = find(g, id)
-        {
-            return Some(found);
-        }
+/// The element at `path` (see [`index`]) under `root`, and the transform of the group holding it
+/// (document units to the canvas), which [`draw::render_node`] draws it through.
+fn element<'t>(root: &'t usvg::Group, path: &[u32]) -> Option<(&'t usvg::Node, usvg::Transform)> {
+    let (last, groups) = path.split_last()?;
+    let mut group = root;
+    for &i in groups {
+        let usvg::Node::Group(g) = group.children().get(i as usize)? else { return None };
+        group = g;
     }
-    None
+    Some((group.children().get(*last as usize)?, group.abs_transform()))
 }
 
 /// A rectangle `[left, top, right, bottom]`.
@@ -316,7 +487,8 @@ fn group_ink(g: &usvg::Group) -> Option<Span> {
 impl SvgGlyph {
     fn part(&self) -> Option<Part<'_>> {
         let root = self.doc.tree.root();
-        match find(root, &format!("{DEFS_USE}{}", self.id)).or_else(|| find(root, &self.id)) {
+        let elements = &self.doc.elements;
+        match elements.get(&format!("{DEFS_USE}{}", self.id)).or_else(|| elements.get(&self.id)).and_then(|path| element(root, path)) {
             Some((node, parent)) => Some(Part::Node(node, parent)),
             None => (self.doc.root_id == self.id && root.has_children()).then_some(Part::Whole),
         }
@@ -343,8 +515,13 @@ impl SvgGlyph {
         if u64::from(w).checked_mul(u64::from(h))?.checked_mul(4)? > budget {
             return None;
         }
-        // The cost walk adds each group's own transform from the document's root.
-        draw::check_filter_cost(&self.doc.tree, ts, work, MAX_FILTER_VISITS, MAX_FILTER_DEPTH).ok()?;
+        // The cost walk adds each group's own transform from the document's root. Without filters
+        // its answer was found once, when the document was parsed.
+        match self.doc.unfiltered {
+            Some(true) => {}
+            Some(false) => return None,
+            None => draw::check_filter_cost(&self.doc.tree, ts, work, MAX_FILTER_VISITS, MAX_FILTER_DEPTH).ok()?,
+        }
         let Part::Node(node, parent) = part else {
             return draw::render(&self.doc.tree, ts, w, h, 0, budget).ok();
         };
