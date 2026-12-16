@@ -64,7 +64,7 @@ fn plain_shift_and_unmeasured_chords_keep_the_selection_menu() {
         let mut app = app(tool, true);
         testing::secondary_click(&mut app, INSIDE, mods);
         let menu = app.ui.canvas_tool_menu.as_ref().expect("the selection menu opens");
-        assert!(menu.kind == MenuKind::Tool && menu.has_selection);
+        assert!(menu.kind == MenuKind::Tool && menu.has_selection, "{tool:?} {mods:?}: {:?}, selection {}", menu.kind, menu.has_selection);
     }
 }
 
