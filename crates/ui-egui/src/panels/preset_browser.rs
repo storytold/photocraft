@@ -1165,6 +1165,9 @@ fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env
 }
 
 /// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
+/// `add_to` joins the shape to that shape layer with the given path operation instead of making a
+/// new layer: the tool's `fill` and `stroke` are then not sent, and no placement is recorded (a
+/// join into the layer just placed retires its record).
 pub fn finish_custom_shape(
     app: &mut PhotocraftApp,
     rect: [f64; 4],

@@ -388,8 +388,10 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     }
 }
 
-/// The shared route uses the Polygon or Triangle press operation, then the options bar's Path operations.
-/// Custom Shape press operations are handled in [`finish_drag_pressed`] before this fallback.
+/// The shared route uses the Polygon or Triangle press operation ([`press_path_op`],
+/// [`triangle_press_op`]), then the options bar's Path operations. The Custom Shape press
+/// operation ([`custom_press_path_op`], gated by [`custom_shape_press_target`]) is handled in
+/// [`finish_drag_pressed`] before this fallback.
 fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
     press_path_op(app, kind, press).or_else(|| triangle_press_op(app, kind, press)).or_else(|| super::pen::shape_path_op(&app.ui.tool_options))
 }
@@ -417,7 +419,8 @@ fn triangle_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Optio
 /// The Polygon tool's ⇧, ⌥ or ⇧⌥ held at the press, in Shape mode with one shape layer selected:
 /// the drag joins that layer as a Combine, Subtract or Intersect component, as in the reference
 /// application (#13320). The same keys still constrain and draw from the centre while held. Not
-/// measured, so None (the options bar's operation, as before): another shape tool, Path mode, a
+/// measured, so None (the options bar's operation, as before; the Triangle and Custom Shape tools
+/// pick theirs through [`triangle_press_op`] and [`custom_press_path_op`]): another shape tool, Path mode, a
 /// pixel layer or none active, several layers selected, and ⌘ / Ctrl held as well.
 fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
     if kind != ShapeKind::Polygon || app.ui.tool_options.shape_mode != super::VectorMode::Shape || press.cmd || press.ctrl {
