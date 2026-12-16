@@ -58,6 +58,18 @@ pub fn supports(doc: &Document) -> bool {
     doc.mode == ColorMode::Cmyk && stack_supported(&doc.layers, 0)
 }
 
+/// A single source can go straight through the profile. Once layers mix, including Normal
+/// over a partially transparent backdrop, converting each source first changes the result.
+/// Use the same decision for the CPU display and the RGB-only GPU planner (#24858).
+pub fn blends_on_inks(doc: &Document) -> bool {
+    fn mixes(layers: &[Layer]) -> bool {
+        let mut groups = clip_groups(layers).filter(|(base, _)| base.visible);
+        let Some((base, clipped)) = groups.next() else { return false };
+        groups.next().is_some() || clipped.iter().any(|l| l.visible) || base.children().is_some_and(mixes)
+    }
+    supports(doc) && mixes(&doc.layers)
+}
+
 /// The sibling list grouped as the compositor groups it: each base with the clipped layers above it.
 fn clip_groups(layers: &[Layer]) -> impl Iterator<Item = (&Layer, &[Layer])> {
     let mut i = 0;
@@ -620,12 +632,34 @@ fn blend_into_fill(backdrop: &mut CmykBuffer, src: &CmykBuffer, l: &Layer, gamma
 /// colour given in RGB or Lab (a fill, say) becomes ink through it, and tiles run on worker
 /// threads, which don't inherit the caller's scope.
 fn render_tile(doc: &Document, rect: Rect, cx: &Ctx, space: Option<&Arc<CmykSpace>>) -> CmykBuffer {
+    photocraft_color::convert::with_cmyk_space(space, || ink_tile(doc, rect, cx))
+}
+
+fn ink_tile(doc: &Document, rect: Rect, cx: &Ctx) -> CmykBuffer {
     let mut b = CmykBuffer::transparent(rect);
     // Blends stay clipped to 0..1 whatever the depth: unclipped (HDR) blending would make
     // brightness above 1, i.e. negative ink. Set explicitly, since a tile can run on a thread
     // that is in the middle of an RGB composite of a 32-bit document.
-    photocraft_color::convert::with_cmyk_space(space, || super::in_blend_space(false, false, false, || composite_stack(&doc.layers, &mut b, cx)));
+    super::in_blend_space(false, false, false, || composite_stack(&doc.layers, &mut b, cx));
     b
+}
+
+/// The caller has entered the document's profile for this tile.
+/// Convert only covered pixels, leaving the display buffer transparent black elsewhere.
+pub(super) fn display_tile<A: super::BufferAlloc>(doc: &Document, rect: Rect, cx: &Ctx, alloc: &A) -> Result<super::Buffer, A::Error> {
+    let mut out = alloc.filled(rect, [0.0; 4])?;
+    let inks = ink_tile(doc, rect, cx);
+    for (rgba, p) in out.px.iter_mut().zip(inks.px) {
+        if p[4] > 0.0 {
+            *rgba = display_pixel(p);
+        }
+    }
+    Ok(out)
+}
+
+fn display_pixel([c, m, y, k, a]: Cmyka) -> [f32; 4] {
+    let [r, g, b] = photocraft_color::convert::cmyk_to_rgb([c, m, y, k]);
+    [r, g, b, a]
 }
 
 /// Whether [`render_cmyk`] composites `doc` on ink values: on this module's exact path
@@ -648,16 +682,8 @@ pub fn render_cmyk(doc: &Document, rect: Rect) -> Option<CmykBuffer> {
 pub fn render_display(doc: &Document, rect: Rect) -> Option<super::Buffer> {
     let inks = render_cmyk(doc, rect)?;
     let space = super::cmyk_space(doc);
-    let show = |part: &[Cmyka]| -> Vec<[f32; 4]> {
-        photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
-            part.iter()
-                .map(|p| {
-                    let [r, g, b] = photocraft_color::convert::cmyk_to_rgb([p[0], p[1], p[2], p[3]]);
-                    [r, g, b, p[4]]
-                })
-                .collect()
-        })
-    };
+    let show =
+        |part: &[Cmyka]| -> Vec<[f32; 4]> { photocraft_color::convert::with_cmyk_space(space.as_ref(), || part.iter().copied().map(display_pixel).collect()) };
     // Rows of tiles at a time, on every core (the profile is set per worker thread).
     let chunk = (rect.width() as usize).max(1) * RENDER_TILE as usize;
     #[cfg(not(target_arch = "wasm32"))]
