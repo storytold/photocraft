@@ -231,8 +231,10 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     v
 }
 
-/// The values the options bar shows: [`character_values`], with the style of the target's first run where the runs'
-/// styles differ (the family field stays blank for mixed families), as Photoshop's bar names the layer by its first run.
+/// The values the options bar shows: the target's values as [`character_values`] folds them, with the style of the
+/// target's first run where the runs' styles differ (the family field stays blank for mixed families), as Photoshop's
+/// bar names the layer by its first run. Unlike [`character_values`], the bar keeps the family of several type layers
+/// whose styles differ.
 pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
     let missing = fonts_missing(app, &chars);

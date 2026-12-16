@@ -96,15 +96,16 @@ fn several_layers_whose_styles_differ_leave_the_family_blank() {
     let (mut app, ids) = three_layers();
     select(&mut app, &ids);
     let h = harness(app);
-    assert!(!family(&h).contains("Inter"), "the layers' styles differ: the family field is blank, not {:?}", family(&h));
+    assert!(family(&h).is_empty(), "the layers' styles differ: the family field is blank, not {:?}", family(&h));
     assert!(!style(&h).contains("Regular") && !style(&h).contains("Bold"), "the style field stays blank: {:?}", style(&h));
 
-    // Control: the same three layers, one at a time, name their family.
-    for id in ids {
-        let (mut app, _) = three_layers();
-        select(&mut app, &[id]);
+    // Control: the same three layers, one at a time, name their family. Layer ids count up across apps, so each fresh
+    // document is asked for its own layer at the same position.
+    for i in 0..ids.len() {
+        let (mut app, fresh) = three_layers();
+        select(&mut app, &[fresh[i]]);
         let h = harness(app);
-        assert_eq!(family(&h), "Inter", "layer {id:?} alone shows its family");
+        assert_eq!(family(&h), "Inter", "layer {i} alone shows its family");
     }
 }
 
@@ -132,6 +133,9 @@ fn one_layer_and_the_unmeasured_cases_keep_todays_display() {
     let (mut app, ids) = three_layers();
     app.run("type.setStyle", json!({"layer": ids[1].0, "leading": 50})).unwrap();
     select(&mut app, &ids);
-    let (shown, _) = leading(&harness(app));
-    assert!(!shown.contains("Auto"), "auto and fixed leading together are mixed: {shown:?}");
+    let (shown, number) = leading(&harness(app));
+    assert!(
+        number.is_none() && shown.parse::<f64>().is_err() && !shown.contains("Auto"),
+        "auto and fixed leading together are mixed, with no number and no Auto: {shown:?} {number:?}"
+    );
 }
