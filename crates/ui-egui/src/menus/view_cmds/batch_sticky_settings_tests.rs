@@ -78,4 +78,49 @@ fn successful_batch_remembers_its_output_folder_but_cancel_does_not() {
 
     let id = open(&mut h);
     assert_eq!(field(&h, id, "output"), accepted, "Cancel never replaces the successful output");
+
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).expect("close the interactive form");
+
+    // Use the same real Record Again action the panel uses, with an ordinary stored destination
+    // that differs from the remembered result of the interactive run above.
+    use craft::automation::ui::actions::ActionsPanelCommands;
+    use craft::ui::runtime::commands::CommandRef;
+    let recorded_folder = temp.path().join("recorded-destination");
+    let stored = json!({
+        "source": "folder", "input": input.to_string_lossy(), "output": recorded_folder.to_string_lossy(),
+        "action": "Invert", "format": "png",
+    });
+    h.state_mut().background_jobs = false;
+    h.state_mut().session.actions_mut().list.push(Action::new("Batch owner", vec![ActionStep::new(BATCH, stored.clone())])).unwrap();
+    h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(1, 0));
+    assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+    h.run_steps(4);
+    let editor = h.state().framework.dialogs.stack().top().expect("the Record Again editor");
+    assert_eq!(field(&h, editor, "output"), stored["output"], "interactive memory must not replace the recorded destination");
+    crate::dialogs::confirm(h.state_mut(), &ctx, editor).expect("confirm the unchanged recorded Batch");
+    h.run_steps(4);
+    assert!(recorded_folder.join("sample.png").is_file());
+    let saved = &h.state().session.actions().list.action(1).unwrap().steps[0].params;
+    assert_eq!(saved["output"], stored["output"]);
+    let reopen_editor = |h: &mut BatchHarness| {
+        h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(1, 0));
+        assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+        h.run_steps(4);
+        h.state().framework.dialogs.stack().top().expect("the reopened Record Again editor")
+    };
+    let editor = reopen_editor(&mut h);
+    assert_eq!(field(&h, editor, "output"), stored["output"]);
+    let changed_folder = temp.path().join("revised-recorded-destination");
+    let changed = json!(changed_folder.to_string_lossy());
+    set(&mut h, editor, "output", changed.clone());
+    crate::dialogs::confirm(h.state_mut(), &ctx, editor).expect("confirm a different recorded destination");
+    h.run_steps(4);
+    assert!(changed_folder.join("sample.png").is_file());
+    let saved = &h.state().session.actions().list.action(1).unwrap().steps[0].params;
+    assert_eq!(saved["output"], changed);
+    let editor = reopen_editor(&mut h);
+    assert_eq!(field(&h, editor, "output"), changed, "a later editor uses the saved step, not interactive memory");
+    crate::dialogs::cancel(h.state_mut(), &ctx, editor).expect("close the reopened Record Again editor");
+    let id = open(&mut h);
+    assert_eq!(field(&h, id, "output"), accepted, "Record Again does not replace the interactive folder memory");
 }
