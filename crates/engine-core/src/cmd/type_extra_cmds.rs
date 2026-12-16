@@ -502,18 +502,27 @@ fn attach_to_path(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "start": start, "flip": flip}))
 }
 
-/// Type on a path's own path in document space (#9114): what the Direct Selection tool shows and
-/// edits, as Photoshop's Type Path. `None` unless `t` is type on a path.
+/// The type layer's own path in document space: what the Direct Selection tool shows and edits, as
+/// the reference application's Type Path. Type on a path follows it (#9114); area type wraps inside
+/// it, every subpath with its operation (#12313). `None` for point and paragraph text.
 pub fn type_path(t: &TextLayer) -> Option<Path> {
-    let TextShape::Path { path, .. } = &t.shape else { return None };
+    let path = match &t.shape {
+        TextShape::Path { path, .. } => path,
+        TextShape::Area { path } => return Some(path.transform(&t.transform)),
+        _ => return None,
+    };
     let map = |q: Point| t.transform.apply(q);
     let knots = path.knots.iter().map(|k| Knot { anchor: map(k.anchor), in_ctrl: map(k.in_ctrl), out_ctrl: map(k.out_ctrl), smooth: k.smooth }).collect();
     Some(Path::new(vec![Subpath { closed: path.closed, knots, op: path.op }]))
 }
 
-/// Puts an edited [`type_path`] back into `t` (its text space), keeping where the type starts and
-/// which side it runs on. It must still be one subpath with two or more points.
+/// Puts an edited [`type_path`] back into `t` (its text space). Type on a path keeps where the type
+/// starts and which side it runs on, and must still be one subpath with two or more points; area
+/// type must still enclose an area, and its text wraps again inside the edited path.
 pub fn set_type_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
+    if matches!(t.shape, TextShape::Area { .. }) {
+        return set_area_path(t, edited);
+    }
     let TextShape::Path { start, end, flip, .. } = &t.shape else { return Err(EngineError::Other("the type layer is not on a path".into())) };
     let (start, end, flip) = (*start, *end, *flip);
     let [sub] = edited.subpaths.as_slice() else { return Err(EngineError::Other("type on a path follows one path".into())) };
@@ -531,6 +540,27 @@ pub fn set_type_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
         return Err(EngineError::Other("the path cannot be mapped into the type layer".into()));
     }
     t.shape = TextShape::Path { path: Subpath { closed: sub.closed, knots, op: sub.op }, start, end, flip };
+    Ok(())
+}
+
+/// [`set_type_path`] for area type (#12313): the edited path, mapped into text space, replaces the
+/// one the text wraps inside, within the limits `type.fillPath` sets. An edit that leaves no area
+/// (the path dragged flat, its last closed subpath opened) is refused, so the text never loses its
+/// area.
+fn set_area_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
+    let knots = edited.subpaths.iter().fold(0usize, |n, s| n.saturating_add(s.knots.len()));
+    if knots > photocraft_text::area::MAX_AREA_KNOTS {
+        return Err(EngineError::Other("the type path has too many anchor points".into()));
+    }
+    let inv = t.transform.inverse().ok_or_else(|| EngineError::Other("the type layer's transform cannot be inverted".into()))?;
+    let path = edited.transform(&inv);
+    if !path.subpaths.iter().flat_map(|s| s.knots.iter()).all(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().all(|q| q.x.is_finite() && q.y.is_finite())) {
+        return Err(EngineError::Other("the path cannot be mapped into the type layer".into()));
+    }
+    if photocraft_text::area::AreaShape::new(&path, t.orientation == Orientation::Vertical).is_none() {
+        return Err(EngineError::Other("area type needs a closed path that encloses an area".into()));
+    }
+    t.shape = TextShape::Area { path };
     Ok(())
 }
 
