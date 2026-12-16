@@ -450,6 +450,9 @@ impl Framework {
         // Framework tooltips do not consult the egui style delay used by legacy controls. The one
         // Notifications page switch (#17388) is the merged value, not either older key.
         root.tooltips = session.prefs().tooltips_on();
+        // Alt with a top-row digit is the app's (Brush Smoothing, `tools.smoothing.N`); only the keypad's digits type an
+        // Alt code, the ones Windows composes codes from.
+        root.alt_code_keys = craft::ui::runtime::env::AltCodeKeys::Keypad;
         // Show Transformation Values (#18999): Never silences the value readouts, a corner places them.
         let (shown, corner) = readout_corner(session.prefs().tools.show_transformation_values);
         root.values.set(craft::ui::canvas::ShowReadouts(shown));
