@@ -337,12 +337,13 @@ fn patch_surface(surf: &mut Surface, sel: &Surface, plan: &Plan, lock: bool, ste
     let mask: Vec<bool> = cov.iter().map(|c| *c > 0.0).collect();
     let mut healed = heal_region_coarse(&fmt, &src, &dst, &mask, step);
     if destination && let Some(alpha) = photocraft_paint::retouch::alpha_index(&fmt) {
-        // A positive-alpha donor must survive an entirely transparent Destination. Keep the
-        // existing solved alpha everywhere else, including opaque and translucent targets.
+        // A positive-alpha donor must survive an entirely transparent Destination. The clone
+        // solve also cancels its colour against the transparent boundary, so restore the donor's
+        // full pixel there. Keep the existing solved result everywhere else.
         let n = fmt.channels();
         for (((out, sample), target), selected) in healed.data.chunks_exact_mut(n).zip(src.data.chunks_exact(n)).zip(dst.data.chunks_exact(n)).zip(&mask) {
             if *selected && target[alpha] <= 0.0 && sample[alpha] > 0.0 {
-                out[alpha] = sample[alpha];
+                out.copy_from_slice(sample);
             }
         }
     }
