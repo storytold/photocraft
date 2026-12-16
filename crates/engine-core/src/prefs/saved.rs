@@ -48,9 +48,14 @@ impl Serialize for SavedPrefs {
     }
 }
 
+/// The key of Preferences › Type › Show Font Names in English in the `type` section, which the migrations to version 3
+/// reset when it holds the old default.
+const FONT_NAMES_IN_ENGLISH: &str = "showFontNamesInEnglish";
+
 impl craft::settings::Settings for SavedPrefs {
     const APP_ID: &'static str = "photocraft";
-    const SCHEMA_VERSION: u32 = 2;
+    /// 3: Show Font Names in English stored as chosen (before, a stored `true` was the old default).
+    const SCHEMA_VERSION: u32 = 3;
 
     fn migrate(from: u32, doc: &mut craft::settings::DocumentMut) -> Result<(), craft::settings::MigrateError> {
         if from == 1
@@ -64,6 +69,14 @@ impl craft::settings::Settings for SavedPrefs {
             {
                 doc["tools"]["showReferencePoint"] = legacy;
             }
+        }
+        // Every key is saved, chosen or not: before version 3 a stored `true` was the old default of Show Font Names in
+        // English, which is off now as in the reference application (#10321).
+        if from == 2
+            && let Some(type_prefs) = doc.get_mut("type").and_then(|v| v.as_table_like_mut())
+            && type_prefs.get(FONT_NAMES_IN_ENGLISH).and_then(|v| v.as_bool()) == Some(true)
+        {
+            type_prefs.remove(FONT_NAMES_IN_ENGLISH);
         }
         Ok(())
     }
@@ -90,6 +103,14 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
         && tools.get("useShiftKeyForToolSwitch") == Some(&json!(false))
     {
         tools.remove("useShiftKeyForToolSwitch");
+    }
+    // Likewise Show Font Names in English before version 3: a stored `true` was the old default, and it is off now
+    // (#10321), so a non-English interface lists fonts by their own names.
+    if v.get("version").and_then(Value::as_u64).unwrap_or(0) < 3
+        && let Some(type_prefs) = v.get_mut("type").and_then(Value::as_object_mut)
+        && type_prefs.get(FONT_NAMES_IN_ENGLISH) == Some(&json!(true))
+    {
+        type_prefs.remove(FONT_NAMES_IN_ENGLISH);
     }
     // Saved preferences before appearance modes had one concrete theme. Preserve its appearance
     // instead of silently switching established users to Auto.
