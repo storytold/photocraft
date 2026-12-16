@@ -52,10 +52,11 @@ pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
 pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
-pub(crate) use preview::solo_layer;
-use preview::{Above, composite_image, show_only};
+pub(crate) use preview::show_only;
+use preview::{Above, composite_image};
 #[cfg(test)]
 use preview::{covering, preview_image};
+pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
@@ -168,6 +169,9 @@ pub struct OpenPreview {
     /// letters that draw outside its text box, or point type's ink past its text box (faux italic,
     /// baseline shift, overhanging glyphs, #20036). They are mapped through the frame's transform.
     texture_rect: Option<photocraft_geom::Rect>,
+    /// The layers under a moving layer whose blend mode reaches them, rendered for its composite
+    /// (#11588).
+    backdrop: crate::transform_fx::Backdrop,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -204,7 +208,12 @@ impl OpenPreview {
             several: None,
             clip: None,
             texture_rect: None,
+            backdrop: crate::transform_fx::Backdrop::default(),
         }
+    }
+
+    pub(crate) fn backdrop(&self) -> &crate::transform_fx::Backdrop {
+        &self.backdrop
     }
 }
 

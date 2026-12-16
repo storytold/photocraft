@@ -1,4 +1,4 @@
-use craft::ui::dialog::{HostedAlert, StackDialog as _};
+use craft::ui::dialog::{HostedAlert, StackDialog as _, StandardPrompt};
 
 use super::tests::{active_content, app_with as base_app, click, past, prompt};
 use super::*;
@@ -10,9 +10,13 @@ fn app_with(kind: Kind) -> Box<PhotocraftApp> {
     app
 }
 
-/// The messages of the alerts on the host.
+/// The messages of the alerts on the host: plain alerts, and the Smart Object alert, a prompt for its Learn More (#12584).
 fn alerts(app: &PhotocraftApp) -> Vec<String> {
-    app.framework.dialogs.get::<HostedAlert>().and_then(|a| a.json_fields()).and_then(|f| f.get("message")?.as_str().map(str::to_owned)).into_iter().collect()
+    let plain = app.framework.dialogs.get::<HostedAlert>().and_then(|a| a.json_fields()).and_then(|f| f.get("message")?.as_str().map(str::to_owned));
+    let smart_object = alerts::prompt_tag::<GradientSmartObjectAlert>(app)
+        .and_then(|_| app.framework.dialogs.get::<StandardPrompt>())
+        .map(|prompt| prompt.shown_message(app.framework.host()));
+    plain.into_iter().chain(smart_object).collect()
 }
 
 #[test]

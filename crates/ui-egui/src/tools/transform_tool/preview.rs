@@ -269,7 +269,11 @@ pub(super) fn prepare_layer(
             })
         });
     let whole = lifted.is_none();
-    let styled = whole && (photocraft_compose::effects::has_effects(layer) || clip.as_ref().is_some_and(super::clip::ClipPreview::grouped));
+    // A blend mode that reaches the layers under the box is composited over them (#11588).
+    let styled = whole
+        && (photocraft_compose::effects::has_effects(layer)
+            || crate::transform_fx::blends_with_backdrop(doc, id)
+            || clip.as_ref().is_some_and(super::clip::ClipPreview::grouped));
     check_cancel(canceled)?;
     let above = plan.image(max_side);
     check_cancel(canceled)?;
@@ -726,6 +730,72 @@ fn texel_mask(
 fn texel_centre(b: photocraft_geom::Rect, k: usize, tx: usize, ty: usize) -> (i32, i32) {
     let centre = |t: usize, side: usize| (t * k + ((t + 1) * k).min(side).max(t * k + 1) - 1) / 2;
     (b.x0 + centre(tx, b.width() as usize) as i32, b.y0 + centre(ty, b.height() as usize) as i32)
+}
+
+/// Whether any adjustment layer over layer `id` adjusts it ([`adjustments_over`]).
+pub(crate) fn has_adjustments_over(doc: &Document, id: LayerId) -> bool {
+    let mut adjustments = Vec::new();
+    adjustments_over(&doc.layers, id, doc.mode, &mut adjustments);
+    !adjustments.is_empty()
+}
+
+/// Whether a visible layer over layer `id` stays in the preview document under the box: one that is
+/// not [`covering`] (a blend mode, say) and not an adjustment or a layer clipped to the moving one.
+/// The canvas shows it composited with the layers under the box, so the moving pixels can't be
+/// blended over that document as they are over the layers under them in the commit.
+pub(crate) fn has_uncovered_over(doc: &Document, id: LayerId) -> bool {
+    let (mut covers, mut applied) = (Vec::new(), Vec::new());
+    covering(&doc.layers, id, &mut covers, &mut applied);
+    uncovered_over(&doc.layers, id, &covers)
+}
+
+/// [`has_uncovered_over`] in `layers` and the stacks holding `id`.
+fn uncovered_over(layers: &[photocraft_doc::Layer], id: LayerId, covers: &[LayerId]) -> bool {
+    let Some(at) = layers.iter().position(|l| contains(l, id)) else { return false };
+    if let Some(LayerContent::Group(g)) = layers.get(at).filter(|l| l.id != id).map(|l| &l.content)
+        && uncovered_over(&g.children, id, covers)
+    {
+        return true;
+    }
+    let mut clipped_to_it = true;
+    layers.iter().skip(at + 1).any(|l| {
+        clipped_to_it &= l.clipped;
+        !clipped_to_it && l.visible && !covers.contains(&l.id) && !matches!(l.content, LayerContent::Adjustment(_))
+    })
+}
+
+/// Whether a visible layer lies under layer `id` inside `group` (in its stack and the stacks of
+/// the groups between).
+pub(crate) fn has_visible_under(group: &photocraft_doc::Layer, id: LayerId) -> bool {
+    fn walk(layers: &[photocraft_doc::Layer], id: LayerId, found: &mut bool) -> bool {
+        for l in layers {
+            if l.id != id
+                && contains(l, id)
+                && let LayerContent::Group(g) = &l.content
+            {
+                walk(&g.children, id, found);
+                return true;
+            }
+            if l.id == id {
+                return true;
+            }
+            *found |= l.visible;
+        }
+        false
+    }
+    let mut found = false;
+    if let LayerContent::Group(g) = &group.content {
+        walk(&g.children, id, &mut found);
+    }
+    found
+}
+
+/// Whether a visible layer is clipped to layer `id` (to its base), in the stack holding it.
+pub(crate) fn has_clipped_over(layers: &[photocraft_doc::Layer], id: LayerId) -> bool {
+    if let Some(at) = layers.iter().position(|l| l.id == id) {
+        return layers.iter().skip(at + 1).take_while(|l| l.clipped).any(|l| l.visible);
+    }
+    layers.iter().any(|l| matches!(&l.content, LayerContent::Group(g) if has_clipped_over(&g.children, id)))
 }
 
 /// The visible adjustment layers over layer `id` in `layers` (bottom to top) that adjust it: the
@@ -1222,7 +1292,7 @@ pub(super) fn covering(layers: &[photocraft_doc::Layer], id: LayerId, out: &mut 
 }
 
 /// Hide everything in `layers` but the `keep` layers and the groups holding them.
-pub(super) fn show_only(layers: &mut [photocraft_doc::Layer], keep: &[LayerId]) {
+pub(crate) fn show_only(layers: &mut [photocraft_doc::Layer], keep: &[LayerId]) {
     for l in layers.iter_mut() {
         if keep.contains(&l.id) {
             continue;
