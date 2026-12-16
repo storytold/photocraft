@@ -108,10 +108,7 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
     let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
     let view = (bar_view(app), new_type_size(app));
-    version(
-        app,
-        (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint),
-    )
+    version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
 
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
