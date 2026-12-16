@@ -422,7 +422,7 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
     };
     Some(match req.method.as_str() {
         // A script window's set may click one of its buttons, which lets the script go on.
-        "ui.dialog.set" if let Some(error) = script_answer_refused(app, id) => err(error),
+        "ui.dialog.set" if let Some(error) = script_answer_refused(app, id) => super::control_error(error),
         "ui.dialog.set" => set(app, ctx, id, p),
         "ui.dialog.confirm" => confirm(app, ctx, id, p),
         // Cancelling a script's dialog answers it too (`null`, `false`): judged as confirming is.
