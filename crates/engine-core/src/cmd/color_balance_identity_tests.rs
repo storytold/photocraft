@@ -76,12 +76,11 @@ fn zero_color_balance_keeps_parameter_and_layer_validation() {
 }
 
 #[test]
-fn zero_color_balance_preserves_smart_filter_mask_channel_and_action_edits() {
-    for (setup, adjust, params) in [
-        ("layer.smartObjects.convertToSmartObject", COMMAND, json!({})),
-        ("layer.layerMask.revealAll", COMMAND, json!({"target": "mask"})),
-        ("channel.new", COMMAND, json!({"target": {"channel": 0}})),
-        ("", "actions.play", json!({"action": "Neutral adjustment"})),
+fn zero_color_balance_preserves_smart_filter_channel_and_action_edits() {
+    for (case, setup, adjust, params) in [
+        ("Smart Filter", "layer.smartObjects.convertToSmartObject", COMMAND, json!({})),
+        ("alpha channel", "channel.new", COMMAND, json!({"target": {"channel": 0}})),
+        ("Actions playback", "", "actions.play", json!({"action": "Neutral adjustment"})),
     ] {
         let mut s = session_with_pixels();
         if !setup.is_empty() {
@@ -92,13 +91,28 @@ fn zero_color_balance_preserves_smart_filter_mask_channel_and_action_edits() {
             s.actions_mut().list.push(Action::new("Neutral adjustment", vec![ActionStep::new(COMMAND, json!({}))])).unwrap();
         }
         let history = s.active().unwrap().history.past_len();
-        s.execute(adjust, params).unwrap();
+        s.execute(adjust, params).unwrap_or_else(|error| panic!("{case}: {error}"));
         let after = s.active().unwrap();
-        assert_eq!(after.history.past_len(), history + 1, "{setup}");
+        assert_eq!(after.history.past_len(), history + 1, "{case}");
         if setup == "layer.smartObjects.convertToSmartObject" {
             let layer = after.doc.layer(after.active_layer.unwrap()).unwrap();
             let LayerContent::Smart(smart) = &layer.content else { panic!("expected smart object") };
             assert_eq!(smart.smart_filters.last().unwrap().command, COMMAND);
         }
     }
+}
+
+#[test]
+fn zero_color_balance_refuses_a_layer_mask_without_editing_it() {
+    let mut s = session_with_pixels();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let before = s.active().unwrap();
+    let doc = before.doc.clone();
+    let history = before.history.past_len();
+    let err = s.execute(COMMAND, json!({"target": "mask"})).unwrap_err();
+    assert!(matches!(err, crate::EngineError::Disabled(ref id, ref reason)
+        if id == COMMAND && reason == super::adjust_cmds::COLOR_BALANCE_UNAVAILABLE));
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&doc, &after.doc), "no document or mask pixels changed");
+    assert_eq!(after.history.past_len(), history);
 }
