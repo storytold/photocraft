@@ -107,6 +107,8 @@ pub use flat::{
     import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
 };
 pub use png_steps::PngImport;
+// How many pages a PDF has, without rendering them: a multi-page PDF dropped on the canvas is placed page by page.
+pub use pdf_import::page_count as pdf_page_count;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
 #[doc(hidden)]
 pub use flat::image_to_document;
@@ -1176,7 +1178,8 @@ fn import_stages(
         }
         // PDF (craft-pdf, pure Rust), and EPS through it (craft-ps). AI documents that
         // start with `%PDF-` are PDFs; older PostScript-based ones are read as EPS. A recognized
-        // raster signature wins over a misleading `.pdf` suffix.
+        // raster signature wins over a misleading `.pdf` suffix. [`imports_as_pdf`] makes the same
+        // choice; keep the two in step.
         match photocraft_formats::detect(name, bytes) {
             Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
             Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
@@ -1261,6 +1264,18 @@ pub fn try_import_smart_object_svg(name: &str, bytes: &[u8], max_decoded_pixels:
         svg::import_svg_bounded_images_strict(name, bytes, max_decoded_pixels).map(Some)
     } else {
         Ok(None)
+    }
+}
+
+/// Whether importing `name` and `bytes` takes the PDF importer, as [`import_stages`] decides it
+/// for a file opened or placed by its name: PDF content, or a `.pdf` with no stronger signature
+/// (the PDF reader finds a header that is not at the very start), and an `.ai` that starts with
+/// `%PDF-`. A raster or SVG signature wins over a `.pdf` name.
+pub fn imports_as_pdf(name: &str, bytes: &[u8]) -> bool {
+    match photocraft_formats::detect(name, bytes) {
+        Some(photocraft_formats::Format::Pdf) => true,
+        Some(photocraft_formats::Format::Illustrator) => bytes.starts_with(b"%PDF-"),
+        _ => false,
     }
 }
 

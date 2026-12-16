@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{Group, Named, always, bad, edit_groups, find, group_index, req_str, str_param, unique_name};
 use crate::commands::CommandSpec;
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 /// A stop colour: fixed, or the current foreground/background colour.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
