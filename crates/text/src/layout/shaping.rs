@@ -80,19 +80,17 @@ pub(super) fn small_caps_modes(fonts: &mut FontDb, styles: &[CharStyle]) -> Vec<
 /// The text handed to the shaper for one paragraph.
 struct ParaText {
     ptext: String,
-    /// Ranges in `ptext` for lowercase characters rendered as synthetic small caps. They have the
-    /// same UTF-8 length as their uppercase form, so the layer's byte-based run and caret offsets
-    /// remain unchanged.
+    /// Ranges in `ptext` for lowercase characters rendered as synthetic small caps.
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in `ptext` of the spaces standing in for tabs.
     tabs: Vec<usize>,
-    /// Where a digit style drew a digit with another UTF-8 length.
+    /// Where a digit style or caps drew a character with another UTF-8 length.
     remap: Remap,
 }
 
-/// Where `ptext` and the paragraph content stop lining up byte for byte: after each digit drawn in
-/// a script whose digits have another UTF-8 length, the pair (content offset, `ptext` offset)
-/// just past it, both ascending.
+/// Where `ptext` and the paragraph content stop lining up byte for byte: after each character
+/// drawn with another UTF-8 length (a digit in another script, a capital such as `ı` → `I`), the
+/// pair (content offset, `ptext` offset) just past it, both ascending.
 #[derive(Default)]
 struct Remap(Vec<(usize, usize)>);
 
@@ -150,7 +148,11 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
             continue;
         }
         let synthetic = env.small_caps[si] == SmallCapsMode::Synthetic;
+        let start = ptext.len();
         push_cased(&mut ptext, &mut synthetic_small_caps, ch, &env.styles[si], synthetic, env.k);
+        if ptext.len() - start != ch.len_utf8() {
+            remap.0.push((i + ch.len_utf8(), ptext.len()));
+        }
     }
     ParaText { ptext, synthetic_small_caps, tabs, remap }
 }
@@ -161,20 +163,19 @@ fn restyles_digits(env: &Env<'_>, range: &Range<usize>) -> bool {
     env.styles.get(si0..si_end.min(env.styles.len())).is_some_and(|s| s.iter().any(|st| st.digits != photocraft_doc::text::Digits::AsTyped))
 }
 
-/// Appends `ch` as its style sets it: uppercased for all caps and synthetic small caps (when the
-/// uppercase form has the same length, so offsets don't move), recording small-cap pieces.
+/// Appends `ch` as its style sets it: uppercased in the style's language for all caps and
+/// synthetic small caps (see [`crate::case::upper`]), recording small-cap pieces.
 fn push_cased(ptext: &mut String, small_caps: &mut Vec<(Range<usize>, f32)>, ch: char, style: &CharStyle, synthetic: bool, k: f32) {
     let caps = style.caps;
-    if caps == photocraft_doc::text::Caps::AllCaps || synthetic {
-        let up: String = ch.to_uppercase().collect();
-        if up.len() == ch.len_utf8() {
-            ptext.push_str(&up);
-            if caps == photocraft_doc::text::Caps::SmallCaps && ch.is_lowercase() {
-                let end = ptext.len();
-                small_caps.push((end - up.len()..end, style.size_pt * k * SYNTHETIC_SMALL_CAPS_SCALE));
-            }
-            return;
+    if (caps == photocraft_doc::text::Caps::AllCaps || synthetic)
+        && let Some(up) = crate::case::upper(ch, style.language.as_deref())
+    {
+        let start = ptext.len();
+        ptext.extend(up);
+        if caps == photocraft_doc::text::Caps::SmallCaps && ch.is_lowercase() {
+            small_caps.push((start..ptext.len(), style.size_pt * k * SYNTHETIC_SMALL_CAPS_SCALE));
         }
+        return;
     }
     ptext.push(ch);
 }

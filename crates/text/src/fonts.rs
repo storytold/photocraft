@@ -251,8 +251,14 @@ pub struct InstalledUpdate {
     pub families: Vec<String>,
 }
 
-/// Check the glyphs for a cluster after the same offset-preserving casing that layout applies.
-fn covers_grapheme(grapheme: &str, uppercase: bool, nominal: impl Fn(char) -> bool, variant: impl Fn(char, char) -> Option<MapVariant>) -> bool {
+/// Check the glyphs for a cluster after the same casing that layout applies.
+fn covers_grapheme(
+    grapheme: &str,
+    uppercase: bool,
+    language: Option<&str>,
+    nominal: impl Fn(char) -> bool,
+    variant: impl Fn(char, char) -> Option<MapVariant>,
+) -> bool {
     let covered = |ch, selector: Option<char>| {
         let Some(selector) = selector else { return nominal(ch) };
         match variant(ch, selector) {
@@ -264,7 +270,7 @@ fn covers_grapheme(grapheme: &str, uppercase: bool, nominal: impl Fn(char) -> bo
     let mut chars = grapheme.chars().peekable();
     while let Some(ch) = chars.next() {
         let selector = chars.next_if(|&next| matches!(next, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'));
-        let mapped = uppercase.then(|| ch.to_uppercase()).filter(|upper| upper.clone().map(char::len_utf8).sum::<usize>() == ch.len_utf8());
+        let mapped = uppercase.then(|| crate::case::upper(ch, language)).flatten();
         let supported = if let Some(upper) = mapped {
             // After an expansion the selector follows the last character, just as in layout.
             let count = upper.clone().count();
@@ -611,15 +617,15 @@ impl FontDb {
             selected.font_family = DEFAULT_FAMILY.to_owned();
         }
         self.select_named_face(&mut selected);
-        if self.face_covers(&selected.font_family, selected.weight, selected.italic, selected.caps, grapheme)? {
+        if self.face_covers(&selected.font_family, selected.weight, selected.italic, selected.caps, style.language.as_deref(), grapheme)? {
             return None;
         }
         let families: Vec<_> = self.fallback_stack().map(str::to_owned).collect();
-        families.into_iter().find(|family| self.face_covers(family, style.weight, style.italic, style.caps, grapheme) == Some(true))
+        families.into_iter().find(|family| self.face_covers(family, style.weight, style.italic, style.caps, style.language.as_deref(), grapheme) == Some(true))
     }
 
     /// Check the face that CSS weight and slant select, rather than guessing from the family name.
-    fn face_covers(&mut self, family: &str, weight: u16, italic: bool, caps: Caps, grapheme: &str) -> Option<bool> {
+    fn face_covers(&mut self, family: &str, weight: u16, italic: bool, caps: Caps, language: Option<&str>, grapheme: &str) -> Option<bool> {
         let family = self.fcx.collection.family_by_name(family)?;
         let slant = if italic { FontStyle::Italic } else { FontStyle::Normal };
         let face = family.match_font(FontWidth::default(), slant, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
@@ -627,7 +633,13 @@ impl FontDb {
         let font = skrifa::FontRef::from_index(data.as_ref(), face.index()).ok()?;
         let uppercase = caps == Caps::AllCaps || (caps == Caps::SmallCaps && !Self::has_gsub_feature(&font, Tag::new(b"smcp")));
         let cmap = font.charmap();
-        Some(covers_grapheme(grapheme, uppercase, |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0), |ch, selector| cmap.map_variant(ch, selector)))
+        Some(covers_grapheme(
+            grapheme,
+            uppercase,
+            language,
+            |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0),
+            |ch, selector| cmap.map_variant(ch, selector),
+        ))
     }
 
     /// All family names, sorted.
@@ -1399,13 +1411,13 @@ mod tests {
             _ => None,
         };
         // Neither the base nor the selector needs a nominal glyph when the font maps the sequence.
-        assert!(super::covers_grapheme("\u{2764}\u{fe0f}", false, nominal, variant));
-        assert!(super::covers_grapheme("\u{4e00}\u{e0100}", false, nominal, variant));
-        assert!(!super::covers_grapheme("\u{2764}", false, nominal, variant));
-        assert!(!super::covers_grapheme("B\u{fe0f}", false, nominal, variant));
-        assert!(super::covers_grapheme("b\u{fe0e}", true, nominal, variant));
-        assert!(super::covers_grapheme("\u{df}\u{fe0f}", true, nominal, variant));
-        assert!(!super::covers_grapheme("X\u{fe0e}", false, nominal, variant));
+        assert!(super::covers_grapheme("\u{2764}\u{fe0f}", false, None, nominal, variant));
+        assert!(super::covers_grapheme("\u{4e00}\u{e0100}", false, None, nominal, variant));
+        assert!(!super::covers_grapheme("\u{2764}", false, None, nominal, variant));
+        assert!(!super::covers_grapheme("B\u{fe0f}", false, None, nominal, variant));
+        assert!(super::covers_grapheme("b\u{fe0e}", true, None, nominal, variant));
+        assert!(super::covers_grapheme("\u{df}\u{fe0f}", true, None, nominal, variant));
+        assert!(!super::covers_grapheme("X\u{fe0e}", false, None, nominal, variant));
     }
 
     #[test]
