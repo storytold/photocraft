@@ -83,3 +83,22 @@ fn sizes_20_and_30_fade_as_measured() {
     assert_row(20.0, 19, &[5, 15, 30, 50, 75, 105, 139, 179, 224, 255], 2);
     assert_row(30.0, 29, &[2, 7, 14, 23, 34, 48, 64, 83, 103, 126, 152, 179, 209, 241, 255], 2);
 }
+
+/// The measured fade belongs to the flat contour alone. A contour that starts high but falls
+/// steeply (Cone - Inverted's shape) keeps its own bright outer band, which the fade would cut:
+/// the pixel next to the reach's last one paints far above the flat contour's there.
+#[test]
+fn steep_high_start_contour_keeps_its_outer_band() {
+    let cone_inverted = Contour::Custom {
+        name: "Cone - Inverted".into(),
+        points: vec![CurvePoint { input: 0.0, output: 1.0 }, CurvePoint { input: 0.5, output: 0.0 }, CurvePoint { input: 1.0, output: 0.0 }],
+        corners: vec![false, false, false],
+    };
+    for size in [10.0, 20.0] {
+        let flat_row = square_row(size);
+        let alpha = alphas(Rect::new(SQ0, SQ0, SQ1, SQ1), Glow { contour: cone_inverted.clone(), ..outer_glow(size) });
+        let d = size as i32 - 1;
+        let (steep, flat) = (alpha(SQ0 - d, ROW), flat_row(d));
+        assert!(steep > flat + 100, "size {size}, {d} px out: steep contour {steep} should stay well above the flat contour's {flat}");
+    }
+}

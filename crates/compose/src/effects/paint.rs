@@ -112,8 +112,8 @@ fn softer_edge_floor(size: f32) -> f32 {
 /// - Precise: a fixed coverage, [`PRECISE_FULL_COVERAGE`]. The falloff is linear in distance, so
 ///   at Spread 0 the band fades over its last `0.24 · (size + 1)` px: about one soft pixel at
 ///   Size 4, two to three at Size 10, as Photoshop's flat-contour band.
-/// - Softer from the Edge with Spread 0 and a contour that paints above 0 at coverage 0 (the
-///   flat one, #15006): a coverage set by the Size, [`softer_flat_full_coverage`], over the coverage past
+/// - Softer from the Edge with Spread 0 and the flat contour, one that paints in full at every
+///   coverage (#15006): a coverage set by the Size, [`softer_flat_full_coverage`], over the coverage past
 ///   [`softer_edge_floor`] (the even-width tent's last tap, which paints nothing, as for the
 ///   Linear contour in [`softer_edge_lut`]). The `u` of `max(edge, u)` is taken past the floor as
 ///   well; `contour(u)` is still read at the unshifted coverage. A straight edge then fades over
@@ -266,11 +266,13 @@ fn glow_edge(g: &Glow, lut: &[f32]) -> (f32, usize) {
 }
 
 /// Whether an outer glow takes the measured Softer flat-contour edge (#15006): Softer from the
-/// Edge with Spread 0, the case [`softer_edge_lut`] covers for the Linear contour, with a contour
-/// that paints above 0 at coverage 0 (`lut`'s first entry), as the measured flat ones do. A
-/// contour that starts at 0 (Gaussian, Cone, a straight line) keeps [`softer_full_coverage`].
+/// Edge with Spread 0, the case [`softer_edge_lut`] covers for the Linear contour, with the flat
+/// contour the knee was measured on: one that paints in full at every coverage (`lut` is 1
+/// throughout). Every other contour keeps [`softer_full_coverage`], those that start at 0
+/// (Gaussian, Cone, a straight line) and those that start high but fall or rise steeply (Cone -
+/// Inverted, Rolling Slope - Descending), whose bright outer band the measured fade would cut.
 fn softer_flat_edge(g: &Glow, lut: &[f32]) -> bool {
-    g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge && g.spread == 0.0 && lut.first().is_some_and(|c| *c > 0.0)
+    g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge && g.spread == 0.0 && !lut.is_empty() && lut.iter().all(|c| *c >= 0.999)
 }
 
 /// The coverage the Softer blur of width `bw` (the tent `blur` runs, of radius `R` taps) gives
