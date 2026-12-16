@@ -2,6 +2,8 @@
 //! the row and its gear box; PhotoCraft notes the current preset once per frame, wherever it was chosen, and remembers
 //! Show Recent Brushes with the picker's other view settings.
 
+use std::sync::Arc;
+
 use crate::app::framework::BuildApp as _;
 use egui::vec2;
 use egui_kittest::Harness;
@@ -91,6 +93,194 @@ fn a_deleted_preset_leaves_the_row() {
     app.run("brush.presets.delete", json!({ "name": n[0] })).unwrap();
     note_recent(&mut app);
     assert_eq!(recent(&app), [n[1].clone()], "no stale entry");
+}
+
+#[test]
+fn deleting_an_earlier_duplicate_drops_only_ambiguous_recent_tiles() {
+    let mut app = app();
+    let original_names = names(&app);
+    let original_presets = app.session.tools.presets.clone();
+    let mut duplicates = Vec::new();
+    for size in [11.0, 22.0, 33.0] {
+        let mut preset = app.session.tools.presets[0].clone();
+        preset.name = "Same name".into();
+        preset.builtin = false;
+        preset.brush.size = size;
+        duplicates.push(preset);
+    }
+    duplicates.extend(original_presets.iter().cloned());
+    *app.session.tools.presets = Arc::new(duplicates);
+    let mut h = harness(app);
+    assert!(h.query_by_label("Recent brushes").is_some(), "mounted picker shows Recent");
+    let prior_recent = h.state().ui.brush_picker_state.recent.clone();
+    let unique = original_names
+        .iter()
+        .find(|name| {
+            !prior_recent.iter().any(|key| matches!(key, BrushKey::Preset(recent) | BrushKey::PresetOccurrence { name: recent, .. } if recent == *name))
+        })
+        .expect("an unrelated preset is available outside the initial Recent entries")
+        .clone();
+    let unique_size = original_presets.iter().find(|preset| preset.name == unique).unwrap().brush.size;
+
+    // Select the middle tip and then a different brush through the production command path.
+    h.state_mut().run("tools.setBrush", json!({"preset": "Same name", "presetOccurrence": 1})).unwrap();
+    assert_eq!(h.state().session.tools.brush.size, 22.0, "occurrence one selects the middle tip");
+    note_recent(h.state_mut());
+    h.run_steps(1);
+    assert_eq!(
+        h.state().ui.brush_picker_state.recent.first(),
+        Some(&BrushKey::PresetOccurrence { name: "Same name".into(), occurrence: 1 }),
+        "the selected middle duplicate becomes the first Recent entry"
+    );
+
+    h.state_mut().run("tools.setBrush", json!({"preset": unique.clone()})).unwrap();
+    assert_eq!(h.state().session.tools.brush.size, unique_size, "switching applies the distinct preset");
+    note_recent(h.state_mut());
+    h.run_steps(1);
+    assert_eq!(h.state().ui.brush_picker_state.recent.first(), Some(&BrushKey::Preset(unique.clone())));
+    assert!(h.state().ui.brush_picker_state.recent.iter().any(|key| matches!(key, BrushKey::PresetOccurrence { name, occurrence: 1 } if name == "Same name")));
+    let expected_after_delete: Vec<_> = h
+        .state()
+        .ui
+        .brush_picker_state
+        .recent
+        .iter()
+        .filter(|key| !matches!(key, BrushKey::Preset(name) | BrushKey::PresetOccurrence { name, .. } if name == "Same name"))
+        .cloned()
+        .collect();
+
+    h.state_mut().run("brush.presets.delete", json!({"name": "Same name", "occurrence": 0})).unwrap();
+    h.run_steps(2);
+    note_recent(h.state_mut());
+    h.run_steps(1);
+
+    let former_third =
+        h.state().session.tools.presets.iter().filter(|preset| preset.name == "Same name").nth(1).expect("the former third tip remains").brush.size;
+    assert_eq!(former_third, 33.0, "the old occurrence-one key would now address the former third tip");
+    assert_eq!(h.state().ui.brush_picker_state.recent, expected_after_delete, "the ambiguous Recent key is dropped while unrelated entries retain their order");
+    assert!(h.state().ui.brush_picker_state.recent.contains(&BrushKey::Preset(unique.clone())), "the unrelated Recent entry remains");
+    {
+        let recent = h.get_by_label("Recent brushes");
+        assert!(recent.query_all_by_label_contains("Same name").next().is_none(), "the displayed Recent subtree has no ambiguous duplicate tile");
+    }
+    h.run_steps(1);
+    assert_eq!(h.state().ui.brush_picker_state.recent, expected_after_delete, "the next frame does not repopulate the ambiguous tile");
+
+    // Make another preset current so clicking the retained Recent tile must select it again.
+    let alternate = original_presets
+        .iter()
+        .find(|preset| preset.name != unique && preset.name != "Same name" && preset.brush.size != unique_size)
+        .expect("an ordinary preset has a distinct name and size");
+    h.state_mut().run("tools.setBrush", json!({"preset": alternate.name})).unwrap();
+    assert_eq!(h.state().session.tools.brush.size, alternate.brush.size, "the alternate is current before the tile click");
+    note_recent(h.state_mut());
+    h.run_steps(1);
+
+    {
+        let recent = h.get_by_label("Recent brushes");
+        let tiles: Vec<_> = recent.query_all_by_label_contains(&unique).collect();
+        assert_eq!(tiles.len(), 1, "the unrelated preset has one matching tile inside Recent");
+        tiles[0].click();
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().session.tools.brush.size, unique_size, "clicking its Recent tile reselects the unrelated preset");
+    assert_eq!(h.state().ui.brush_picker_state.recent.first(), Some(&BrushKey::Preset(unique)));
+}
+
+#[test]
+fn first_observation_and_unrelated_edits_keep_the_same_duplicate_entry() {
+    let mut app = app();
+    let original_presets = app.session.tools.presets.clone();
+    let mut duplicates = Vec::new();
+    for size in [11.0, 22.0, 33.0] {
+        let mut preset = app.session.tools.presets[0].clone();
+        preset.name = "Same name".into();
+        preset.builtin = false;
+        preset.brush.size = size;
+        duplicates.push(preset);
+    }
+    duplicates.extend(original_presets.iter().cloned());
+    *app.session.tools.presets = Arc::new(duplicates);
+
+    app.run("tools.setBrush", json!({"preset": "Same name", "presetOccurrence": 1})).unwrap();
+    note_recent(&mut app);
+    let key = BrushKey::PresetOccurrence { name: "Same name".into(), occurrence: 1 };
+    assert_eq!(app.ui.brush_picker_state.recent.first(), Some(&key), "the initial library observation records the selected duplicate");
+
+    let unrelated = original_presets.iter().find(|preset| preset.name != "Same name").unwrap().name.clone();
+    app.run("brush.presets.rename", json!({"name": unrelated, "newName": "Unrelated rename"})).unwrap();
+    note_recent(&mut app);
+    assert_eq!(app.session.tools.brush.size, 22.0, "the active duplicate remains the same entry");
+    assert_eq!(app.ui.brush_picker_state.recent.first(), Some(&key), "an unrelated edit does not erase the duplicate Recent entry");
+}
+
+#[test]
+fn editing_an_earlier_sibling_tracks_the_active_entry_and_allows_reselection() {
+    let mut app = app();
+    let original_presets = app.session.tools.presets.clone();
+    let mut duplicates = Vec::new();
+    for size in [11.0, 22.0, 33.0] {
+        let mut preset = app.session.tools.presets[0].clone();
+        preset.name = "Same name".into();
+        preset.builtin = false;
+        preset.brush.size = size;
+        duplicates.push(preset);
+    }
+    duplicates.extend(original_presets.iter().cloned());
+    *app.session.tools.presets = Arc::new(duplicates);
+    app.run("tools.setBrush", json!({"preset": "Same name", "presetOccurrence": 1})).unwrap();
+    note_recent(&mut app);
+
+    app.run("brush.presets.delete", json!({"name": "Same name", "occurrence": 0})).unwrap();
+    assert_eq!(app.session.tools.brush.size, 22.0, "deleting the earlier sibling preserves the selected tip");
+    assert_eq!(app.session.tools.current_preset_occurrence, 0, "the selected source is remapped to its new occurrence");
+    note_recent(&mut app);
+    assert_eq!(
+        app.ui.brush_picker_state.recent.first(),
+        Some(&BrushKey::PresetOccurrence { name: "Same name".into(), occurrence: 0 }),
+        "the active entry is re-noted under its new exact occurrence"
+    );
+
+    app.run("tools.setBrush", json!({"preset": "Same name", "presetOccurrence": 1})).unwrap();
+    assert_eq!(app.session.tools.brush.size, 33.0, "the explicit selection targets the surviving third tip");
+    note_recent(&mut app);
+    assert_eq!(
+        app.ui.brush_picker_state.recent.first(),
+        Some(&BrushKey::PresetOccurrence { name: "Same name".into(), occurrence: 1 }),
+        "an intentional same-name reselection is not suppressed"
+    );
+}
+
+#[test]
+fn moving_same_source_duplicates_with_different_settings_drops_the_old_recent_occurrence() {
+    let mut app = app();
+    let original_presets = app.session.tools.presets.clone();
+    let mut duplicates = Vec::new();
+    for size in [11.0, 22.0, 33.0] {
+        let mut preset = app.session.tools.presets[0].clone();
+        preset.name = "Same name".into();
+        preset.builtin = false;
+        preset.brush.size = size;
+        duplicates.push(preset);
+    }
+    assert_eq!(duplicates[0].brush.tip.source(), duplicates[1].brush.tip.source(), "cloning a preset can preserve the same tip source while settings differ");
+    duplicates.extend(original_presets.iter().cloned());
+    *app.session.tools.presets = Arc::new(duplicates);
+
+    app.run("tools.setBrush", json!({"preset": "Same name", "presetOccurrence": 0})).unwrap();
+    note_recent(&mut app);
+    app.run("tools.setBrush", json!({"preset": original_presets[1].name})).unwrap();
+    note_recent(&mut app);
+    assert!(app.ui.brush_picker_state.recent.contains(&BrushKey::PresetOccurrence { name: "Same name".into(), occurrence: 0 }));
+
+    app.run("brush.presets.move", json!({"name": "Same name", "occurrence": 1, "before": "Same name"})).unwrap();
+    assert_eq!(app.session.tools.presets[0].brush.size, 22.0, "the moved occurrence changes the key-to-brush mapping");
+    assert_eq!(app.session.tools.presets[1].brush.size, 11.0);
+    note_recent(&mut app);
+    assert!(
+        !app.ui.brush_picker_state.recent.iter().any(|key| matches!(key, BrushKey::PresetOccurrence { name, .. } if name == "Same name")),
+        "the old occurrence is removed even though both rows shared one tip source"
+    );
 }
 
 #[test]

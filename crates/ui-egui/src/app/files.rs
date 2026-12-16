@@ -581,7 +581,8 @@ impl PhotocraftApp {
         let tiff = |p: &str| matches!(photocraft_engine::file_cmds::extension(p).as_deref(), Some("tif" | "tiff"));
         let holds = photocraft_engine::file_cmds::holds_at(&st.doc, path) || tiff(path);
         let lives_layered = st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::saves_in_place(p) || tiff(p));
-        Ok(tiff_layers == Some(false) || (!holds && (plain_raster(&st.doc).is_none() || lives_layered)))
+        let lossy_ora = photocraft_engine::file_cmds::extension(path).as_deref() == Some("ora") && !holds;
+        Ok(tiff_layers == Some(false) || lossy_ora || (!holds && (plain_raster(&st.doc).is_none() || lives_layered)))
     }
 
     /// Writes the active document to a known path. `tiff_layers` is the TIFF Options answer:
@@ -775,6 +776,12 @@ impl PhotocraftApp {
             Some(now) => self.disk_stamps.insert(doc, (path.to_string(), now)),
             None => self.disk_stamps.remove(&doc),
         };
+    }
+
+    /// The recorded size of the document's local file after its last open or save.
+    pub(crate) fn document_file_size(&self, document: &photocraft_engine::DocState) -> Option<u64> {
+        let (path, stamp) = self.disk_stamps.get(&document.doc.id)?;
+        (document.path.as_deref() == Some(path.as_str())).then_some(stamp.len)
     }
 
     /// Another app changed `doc`'s own file at `path` since the document was opened from it or

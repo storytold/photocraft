@@ -329,6 +329,7 @@ impl PhotocraftApp {
         } else {
             None
         };
+        let before_paste = self.active_layer_before_paste(id);
         let r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
@@ -338,6 +339,7 @@ impl PhotocraftApp {
         } else {
             jobs_ui::run_typed(self, id, params)
         };
+        self.target_pasted_layer(before_paste, &r);
         if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
             self.ui.tool_options.set_bucket_normal();
         }
@@ -394,9 +396,10 @@ impl PhotocraftApp {
 
     /// Keep one view per document, in tab order: a view and its windows stay with their document
     /// when tabs move (`document.move`) or close.
-    /// Selects the newly attached type path on composite channel target so the path becomes immediately editable.
+    /// Selects the newly attached type path on composite channel target so the path becomes immediately editable:
+    /// type on a path's, and area type's (#12313), in front of the path it was made from.
     fn select_attached_type_path(&mut self, command: &str, result: &EngineResult<Value>) {
-        if command != "type.attachToPath" {
+        if !matches!(command, "type.attachToPath" | "type.fillPath") {
             return;
         }
         let attached = result.as_ref().ok().and_then(|value| value.get("layer")).and_then(Value::as_u64);
@@ -561,7 +564,11 @@ impl PhotocraftApp {
         }
     }
 
-    /// Reconciles canvas view state with open documents in the session.
+    /// Bring the shell's per-document state back in line with the engine's open documents, after
+    /// a command may have opened, closed or reordered them: tool work in progress that belongs to
+    /// another document or tool is cancelled, each view and window follows its document to its new
+    /// index (an untracked view keeps its own), and, with Open Documents as Tabs off, a document
+    /// that has just appeared gets a floating window of its own.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
@@ -635,6 +642,10 @@ impl PhotocraftApp {
             canvas::document_windows::join_active_window(self, previous, &new_docs);
         }
         if !self.session.prefs().workspace.open_documents_as_tabs {
+            // Each new document floats in a window of its own, as Photoshop opens them with
+            // Open Documents as Tabs off: floating, so it isn't a tab as well (#9728). The
+            // preference decides where a document opens; the ones already open stay where they
+            // are, and Window › Arrange › Consolidate All to Tabs docks them.
             let new_docs: Vec<DocId> = ids.iter().filter(|id| !self.view_docs.contains(id)).copied().collect();
             let ctx = self.ctx().clone();
             for id in new_docs {

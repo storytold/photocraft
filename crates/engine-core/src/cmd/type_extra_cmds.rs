@@ -7,7 +7,7 @@
 //! so the PSD `TySh` data (and with it warp, anti-aliasing and the OpenType flags) is regenerated
 //! and the layer saves as editable text.
 
-use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, TextAlign, TextShape, TextWarp};
+use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer};
 use photocraft_geom::Point;
@@ -177,11 +177,43 @@ fn set_orientation(s: &mut Session, p: &Value, o: Orientation) -> Result<Value> 
 
 // ---------- point ⇄ paragraph ----------
 
+/// The widest full line advance plus the indents that the box layouter deducts from it.
+fn widest_indented_line(l: &photocraft_text::TextLayout, text: &str, paragraphs: &[ParagraphRun]) -> f32 {
+    let ranges = photocraft_text::layout::split_paragraphs(text);
+    let run_starts: Vec<_> = paragraphs
+        .iter()
+        .scan(0usize, |end, run| {
+            let start = *end;
+            *end = end.saturating_add(run.len);
+            Some(start)
+        })
+        .collect();
+    let k = l.px_per_pt;
+    // The layouter emits all runs of a line before advancing to the next line.
+    l.clusters
+        .chunk_by(|a, b| a.line == b.line)
+        .filter_map(|clusters| {
+            let index = clusters.first()?.line;
+            let line = l.lines.get(index)?;
+            // A style run can span more than one paragraph. Match the style by its byte offset.
+            let paragraph_start = ranges.get(line.paragraph)?.start;
+            let run = run_starts.partition_point(|&start| start <= paragraph_start).saturating_sub(1);
+            let style = &paragraphs.get(run)?.style;
+            let first = index.checked_sub(1).and_then(|prev| l.lines.get(prev)).is_none_or(|prev| prev.paragraph != line.paragraph);
+            let first_indent = if first { style.first_line_indent_pt * k } else { 0.0 };
+            let indents = (style.start_indent_pt * k + style.end_indent_pt * k + first_indent).max(0.0);
+            let advance = clusters.iter().map(|c| c.advance).sum::<f32>();
+            Some(advance + indents)
+        })
+        .fold(0.0, f32::max)
+}
+
 fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
     let r = with_text(s, p, "Convert to Paragraph Text", |t, dpi| {
         let l = layout_at(dpi, t);
         let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
-        let ps = t.paragraph_runs().first().map(|p| p.style.clone()).unwrap_or_default();
+        let paragraphs = t.paragraph_runs();
+        let ps = paragraphs.first().map(|p| p.style.clone()).unwrap_or_default();
         let indents = (ps.start_indent_pt + ps.end_indent_pt).max(0.0) * dpi / 72.0;
         if l.vertical {
             // Line space: u along the columns, v across them (first column centred on v = 0).
@@ -200,8 +232,15 @@ fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(json!([x, y, width, height]));
         }
         let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
-        // A little slack so no line re-wraps; the box keeps the text where it was.
-        let width = (x1 - x0).max(1.0) + indents + (size_px * 0.5).max(4.0);
+        // Alignment bounds trim trailing whitespace. Reserve its advance for later typing (#9945)
+        // where widening the shared frame leaves each paragraph at its original horizontal anchor.
+        let full_width = if matches!(ps.align, TextAlign::Left | TextAlign::Center | TextAlign::Right) && paragraphs.iter().all(|p| p.style.align == ps.align) {
+            widest_indented_line(&l, &t.text, &paragraphs)
+        } else {
+            0.0
+        };
+        // Keep the existing width floor and some slack for typing.
+        let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
         let text_height = (y1 - y0).max(1.0);
         let probe_height = text_height + size_px * 0.5;
         let x = match ps.align {
@@ -502,18 +541,27 @@ fn attach_to_path(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "start": start, "flip": flip}))
 }
 
-/// Type on a path's own path in document space (#9114): what the Direct Selection tool shows and
-/// edits, as Photoshop's Type Path. `None` unless `t` is type on a path.
+/// The type layer's own path in document space: what the Direct Selection tool shows and edits, as
+/// the reference application's Type Path. Type on a path follows it (#9114); area type wraps inside
+/// it, every subpath with its operation (#12313). `None` for point and paragraph text.
 pub fn type_path(t: &TextLayer) -> Option<Path> {
-    let TextShape::Path { path, .. } = &t.shape else { return None };
+    let path = match &t.shape {
+        TextShape::Path { path, .. } => path,
+        TextShape::Area { path } => return Some(path.transform(&t.transform)),
+        _ => return None,
+    };
     let map = |q: Point| t.transform.apply(q);
     let knots = path.knots.iter().map(|k| Knot { anchor: map(k.anchor), in_ctrl: map(k.in_ctrl), out_ctrl: map(k.out_ctrl), smooth: k.smooth }).collect();
     Some(Path::new(vec![Subpath { closed: path.closed, knots, op: path.op }]))
 }
 
-/// Puts an edited [`type_path`] back into `t` (its text space), keeping where the type starts and
-/// which side it runs on. It must still be one subpath with two or more points.
+/// Puts an edited [`type_path`] back into `t` (its text space). Type on a path keeps where the type
+/// starts and which side it runs on, and must still be one subpath with two or more points; area
+/// type must still enclose an area, and its text wraps again inside the edited path.
 pub fn set_type_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
+    if matches!(t.shape, TextShape::Area { .. }) {
+        return set_area_path(t, edited);
+    }
     let TextShape::Path { start, end, flip, .. } = &t.shape else { return Err(EngineError::Other("the type layer is not on a path".into())) };
     let (start, end, flip) = (*start, *end, *flip);
     let [sub] = edited.subpaths.as_slice() else { return Err(EngineError::Other("type on a path follows one path".into())) };
@@ -531,6 +579,31 @@ pub fn set_type_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
         return Err(EngineError::Other("the path cannot be mapped into the type layer".into()));
     }
     t.shape = TextShape::Path { path: Subpath { closed: sub.closed, knots, op: sub.op }, start, end, flip };
+    Ok(())
+}
+
+/// [`set_type_path`] for area type (#12313): the edited path, mapped into text space, replaces the
+/// one the text wraps inside, within the limits `type.fillPath` sets. An edit that leaves no area
+/// (the path dragged flat, its last closed subpath opened) is refused, so the text never loses its
+/// area.
+fn set_area_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
+    let knots = edited.subpaths.iter().fold(0usize, |n, s| n.saturating_add(s.knots.len()));
+    if knots > photocraft_text::area::MAX_AREA_KNOTS {
+        return Err(EngineError::Other("the type path has too many anchor points".into()));
+    }
+    let inv = t.transform.inverse().ok_or_else(|| EngineError::Other("the type layer's transform cannot be inverted".into()))?;
+    let path = edited.transform(&inv);
+    if !path.subpaths.iter().flat_map(|s| s.knots.iter()).all(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().all(|q| q.x.is_finite() && q.y.is_finite())) {
+        return Err(EngineError::Other("the path cannot be mapped into the type layer".into()));
+    }
+    let area = photocraft_text::area::AreaShape::new(&path, t.orientation == Orientation::Vertical);
+    if area.is_none() && path.subpaths.iter().any(|s| !s.knots.is_empty()) && photocraft_text::area::path_bounds(&path).is_none() {
+        return Err(EngineError::Other("the type path has a point beyond the largest coordinate area type allows (10,000,000 px)".into()));
+    }
+    if !area.is_some_and(|a| a.encloses_area()) {
+        return Err(EngineError::Other("area type needs a closed path that encloses an area".into()));
+    }
+    t.shape = TextShape::Area { path };
     Ok(())
 }
 
@@ -1104,6 +1177,20 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
 }
 
 fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
+    let download = match p.get("download") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(EngineError::Other("\"download\" is true or false".into())),
+    };
+    if download {
+        if p.get("map").is_some_and(|m| !m.is_null()) {
+            return Err(EngineError::Other("give either \"map\" or \"download\", not both".into()));
+        }
+        return font_download::download_missing(s, p);
+    }
+    if p.get("families").is_some_and(|f| !f.is_null()) {
+        return Err(EngineError::Other("\"families\" goes with \"download\": true".into()));
+    }
     match p.get("map").and_then(Value::as_object) {
         Some(m) => replace_fonts(s, &m.clone(), false),
         None => {
@@ -1303,7 +1390,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.resolveMissingFonts",
             "Resolve Missing Fonts…",
             &["Type"],
-            r##"{"map":{"Missing Family":"Installed Family"}?} (no map: list the missing families)"##,
+            r##"{"map":{"Missing Family":"Installed Family"}?,"download":bool=false (install the missing families the suite's font store lists, redraw the type layers that use them and say what it left out; fails when font downloads are off, which the user turns on and this never does; not with map),"families":[name,…]? (only with download: true, else an error; installs only these of the missing families, ignoring case)} (no map or download: list the missing families)"##,
             has_doc,
             resolve_missing
         ),
@@ -1384,3 +1471,10 @@ mod type_paste_lorem_selection_tests;
 #[cfg(test)]
 #[path = "type_missing_fonts_enabled_tests.rs"]
 mod missing_fonts_enabled_tests;
+
+#[path = "type_font_download.rs"]
+mod font_download;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_download_tests.rs"]
+mod missing_fonts_download_tests;

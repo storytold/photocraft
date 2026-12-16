@@ -339,7 +339,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Open as Smart Object…",
             &["File"],
             None,
-            r##"{"path":str,"confirmDamage":bool=false (a damaged PSD waits for an answer, as File > Open's does)} (opens the file as a new untitled document named "<file name without its last extension>-N" with the file's size, resolution, colour mode, bit depth and profile, holding one embedded smart object layer named after the file) → {document, docId, name, layer, warnings, color, smartObject} (or {held, name, warnings, color, damaged, smartObject} while a prompt waits)"##,
+            r##"{"path":str,"confirmDamage":bool=false (a damaged PSD waits for an answer, and a PSD or layered TIFF over the soft memory limit for file.approveMemory, as File > Open's do)} (opens the file as a new untitled document named "<file name without its last extension>-N" with the file's size, resolution, colour mode, bit depth and profile, holding one embedded smart object layer named after the file) → {document, docId, name, layer, warnings, color, smartObject} (or {held, name, warnings, color, damaged, smartObject} while a prompt waits, or {pendingPreflight, name, estimated, softLimit, hardLimit, availableRam, capacityUnknown, uncertainCapacityWarning, smartObject} while the memory prompt waits)"##,
             native,
             open_as_smart_object
         ),
@@ -362,7 +362,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Embedded…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame)}"##,
+            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
             native_doc,
             |s, p| place(s, p, false)
         ),
@@ -371,7 +371,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Linked…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame)}"##,
+            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
             native_doc,
             |s, p| place(s, p, true)
         ),
@@ -535,6 +535,10 @@ mod export_clut_cube_header_tests;
 mod place_group_stacking_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/place_covered_artboard_tests.rs"]
+mod place_covered_artboard_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/layers_to_files_single_layer_tests.rs"]
 mod layers_to_files_single_layer_tests;
 
@@ -577,6 +581,10 @@ mod place_resolution_tests;
 #[cfg(test)]
 #[path = "file_cmds/raw_defaults_res_unit_tests.rs"]
 mod raw_defaults_res_unit_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/place_pdf_page_tests.rs"]
+mod place_pdf_page_tests;
 
 #[cfg(test)]
 mod aces_exr_tests {

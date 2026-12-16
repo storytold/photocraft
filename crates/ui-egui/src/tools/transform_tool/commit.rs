@@ -522,12 +522,14 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         a.rebuild(&st.doc, *top);
         a.hide_in(&mut pd.layers);
     }
-    // A clipping mask made or released while the box is open changes the group it previews with.
+    // A clipping mask made or released while the box is open changes the group it previews with,
+    // and a blend mode set that reaches the layers under the box is composited over them (#11588).
+    // `clip` is there only for a layer moving whole, the one case the composite previews.
     let mut bare = None;
     if let Some(c) = pv.clip.as_mut() {
         c.follow(&st.doc, LayerId(t.layer));
         c.hide_in(&mut pd);
-        if c.grouped() && pv.styled.is_none() {
+        if (c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, LayerId(t.layer))) && pv.styled.is_none() {
             pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
             bare = Some(c.frame());
         }
@@ -543,7 +545,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         }
         // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
         super::clip::show_with_ancestors(&mut doc, moving.id);
-        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, b, max_side, true);
+        // Letters outside a text box stay in the texels, which keep the area they are drawn over.
+        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, true);
         let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
         pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
     }

@@ -519,7 +519,8 @@ impl PastedCharStyle {
     }
 }
 
-const DIGIT_NAMES: &str = "asTyped, western, contextual, devanagari, bengali, gurmukhi, gujarati, odia, tamil, telugu, kannada, malayalam";
+const DIGIT_NAMES: &str =
+    "asTyped, western, contextual, devanagari, bengali, gurmukhi, gujarati, odia, tamil, telugu, kannada, malayalam, arabicIndic, persian";
 
 /// The digit style named `v` (the `digits` key of the type commands).
 fn digits_of(v: &str) -> Option<Digits> {
@@ -536,6 +537,8 @@ fn digits_of(v: &str) -> Option<Digits> {
         "telugu" => Digits::Telugu,
         "kannada" => Digits::Kannada,
         "malayalam" => Digits::Malayalam,
+        "arabicIndic" => Digits::ArabicIndic,
+        "persian" => Digits::Persian,
         _ => return None,
     })
 }
@@ -770,6 +773,7 @@ pub(crate) fn refresh_checked(doc: &Document, t: &mut TextLayer) -> std::result:
 fn store_render(t: &mut TextLayer, dpi: f32, layout: photocraft_text::TextLayout, rendered: photocraft_text::Rendered) {
     t.cache = Some(rendered.surface);
     t.cache_from_file = Some(false);
+    photocraft_text::psd::restore_dynamic_text(t);
     t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, layout.bounds()).map(Arc::new);
 }
 
@@ -1180,7 +1184,7 @@ pub fn commits_as_ink_fill(st: &crate::DocState, layer: LayerId) -> bool {
 
 /// Name the step the Type tool's commit made in such a document (#12041). The commit runs the Type
 /// Mask tools' `type.createSelection` with `removeLayer` - the same conversion, coalesced into the
-/// one step of the typing session - and that command names the step "Type Mask", while Photoshop's
+/// one step of the typing session - and that command names the step "Type Mask Tool", while Photoshop's
 /// history state here is the type layer's own name.
 ///
 /// An edit that does not carry the session's `coalesce` key (the Alt+arrow kerning step, which is
@@ -1194,7 +1198,7 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
-const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.1..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam""##;
+const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.1..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
 pub fn specs() -> Vec<CommandSpec> {

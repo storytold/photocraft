@@ -55,11 +55,13 @@ pub enum MenuKind {
         /// The shape of the committed text, which picks the Convert row (#12043).
         shape: TypeShape,
     },
-    /// The layers with visible pixels under the pointer, topmost first (id, name).
+    /// The layers with visible pixels under the pointer, topmost first (id, name), each preceded
+    /// by the artboard and groups that hold it where the picker lists them (`hierarchy_rows`).
     Layers {
         /// The layers listed.
         layers: Vec<(u64, String)>,
-        /// Each row's level: a frame's image one in, under its frame (the Frame tool, #13885); empty: none.
+        /// Each row's level: a layer one in under each artboard and group holding it (#9951), or with the
+        /// Frame tool a frame's image one in, under its frame (#13885); empty: none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         depth: Vec<u8>,
         /// A separator and Isolate Layers end the rows (the Frame tool, #13885).
@@ -2037,8 +2039,9 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             }
             // The Frame tool's picker nests frames' images and ends with Isolate Layers (#13885);
             // Gradient Ctrl(+Shift)+right-click keeps Isolate Layers from `context_popup` (#17509).
+            // The other pickers list each layer under its artboard and groups (#9951).
             let frame = tool == Tool::Frame;
-            let (layers, depth) = if frame { crate::layer_pick_ui::frame_rows(app, layers) } else { (layers, Vec::new()) };
+            let (layers, depth) = if frame { crate::layer_pick_ui::frame_rows(app, layers) } else { crate::layer_pick_ui::hierarchy_rows(app, layers) };
             menu.kind = MenuKind::Layers { layers, depth, isolate: isolate || frame };
         }
         MenuKind::TypeEdit { .. } => {

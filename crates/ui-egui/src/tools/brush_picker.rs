@@ -99,13 +99,45 @@ fn tip_only() -> BrushCardParts {
 pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let tools = &app.session.tools;
     let current = current_key(tools);
+    let revision = tools.presets.revision();
+    let first_observation = app.ui.brush_picker_presets_revision.is_none();
+    let changed = !first_observation && app.ui.brush_picker_presets_revision != Some(revision);
     let exists = |key: &BrushKey| match key {
         BrushKey::Preset(name) => tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)),
         BrushKey::PresetOccurrence { name, occurrence } => tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(*occurrence).is_some(),
         BrushKey::Folder { .. } => false,
     };
     let mut state = (*app.ui.brush_picker_state).clone();
-    if state.note_recent(current.as_ref(), exists) {
+    let mut state_changed = false;
+    if first_observation || changed {
+        let mut entries_by_name = std::collections::HashMap::<String, Vec<(u64, BrushPreset)>>::new();
+        for preset in tools.presets.iter() {
+            entries_by_name.entry(preset.name.to_ascii_lowercase()).or_default().push((preset.brush.tip.source(), preset.clone()));
+        }
+        let duplicates_now: Vec<_> = entries_by_name.into_iter().filter(|(_, entries)| entries.len() > 1).collect();
+        if changed {
+            let duplicates_before: std::collections::HashMap<_, _> = app.ui.brush_picker_duplicate_entries.iter().cloned().collect();
+            let duplicates_now_map: std::collections::HashMap<_, _> = duplicates_now.iter().cloned().collect();
+            let changed_names: std::collections::HashSet<_> = duplicates_before
+                .keys()
+                .chain(duplicates_now_map.keys())
+                .filter(|name| duplicates_before.get(*name) != duplicates_now_map.get(*name))
+                .cloned()
+                .collect();
+            let before = state.recent.len();
+            state.recent.retain(|key| match key {
+                BrushKey::Preset(name) | BrushKey::PresetOccurrence { name, .. } => {
+                    let folded = name.to_ascii_lowercase();
+                    !changed_names.contains(&folded)
+                }
+                BrushKey::Folder { .. } => false,
+            });
+            state_changed = state.recent.len() != before;
+        }
+        app.ui.brush_picker_presets_revision = Some(revision);
+        app.ui.brush_picker_duplicate_entries = duplicates_now;
+    }
+    if state.note_recent(current.as_ref(), exists) || state_changed {
         *app.ui.brush_picker_state = state;
     }
 }
@@ -319,7 +351,7 @@ fn with_rows<'p>(picker: BrushPresetPicker<'p, BrushKey>, rows: Option<&'p mut C
 }
 
 /// Every input of the options bar's picker field: the presets, what it shows of the brush (its tip and face), the
-/// picker's view state and, for the Color Replacement tool and Quick Selection, the tool and the brush and tolerance its compact rows edit.
+/// picker's view state and, for a tool with the compact form, the tool, its brush and the tolerance its rows edit, if it has one.
 #[derive(MemoProps)]
 struct FieldProps<'a> {
     presets: &'a Tracked<Arc<Vec<BrushPreset>>>,
@@ -340,10 +372,11 @@ struct FieldProps<'a> {
 struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<CompactRows>);
 
 /// The closed picker field of the options bar, which opens the popover. `enabled` is false for the Eraser in Block
-/// mode, which paints with no brush. The Color Replacement tool's field opens the compact form, the same popup as its
-/// canvas right-click (#11931), and so do Quick Selection's (#12928) and the Healing Brush's (#12107); the Selection Brush's opens it with Size and
-/// Hardness alone (#16848). A memoized view: it runs when the presets, the brush's tip or face, the current preset,
-/// the picker's state or the compact rows' inputs change, while its popover is open, or when input reaches it.
+/// mode, which paints with no brush. The Background Eraser's and the Color Replacement tool's fields open the compact
+/// form, the same popup as their canvas right-click (#15857, #11931), and so do Quick Selection's (#12928) and the Healing
+/// Brush's (#12107); the Selection Brush's opens it with Size and Hardness alone (#16848). A memoized view: it runs when the
+/// presets, the brush's tip or face, the current preset, the picker's state or the compact rows' inputs change, while its
+/// popover is open, or when input reaches it.
 pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bool) {
     let mut sent = Vec::new();
     let tools = &app.session.tools;

@@ -89,6 +89,7 @@ pub mod svg;
 mod text_import;
 pub mod text_styles_map;
 pub mod tiff_layers;
+mod timeline_map;
 pub mod vector_map;
 pub mod vector_preview;
 mod xcf;
@@ -106,6 +107,8 @@ pub use flat::{
     import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
 };
 pub use png_steps::PngImport;
+// How many pages a PDF has, without rendering them: a multi-page PDF dropped on the canvas is placed page by page.
+pub use pdf_import::page_count as pdf_page_count;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
 #[doc(hidden)]
 pub use flat::image_to_document;
@@ -1175,7 +1178,8 @@ fn import_stages(
         }
         // PDF (craft-pdf, pure Rust), and EPS through it (craft-ps). AI documents that
         // start with `%PDF-` are PDFs; older PostScript-based ones are read as EPS. A recognized
-        // raster signature wins over a misleading `.pdf` suffix.
+        // raster signature wins over a misleading `.pdf` suffix. [`imports_as_pdf`] makes the same
+        // choice; keep the two in step.
         match photocraft_formats::detect(name, bytes) {
             Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
             Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
@@ -1186,7 +1190,12 @@ fn import_stages(
     };
     match selected {
         Route::Pcraft => {
-            let document = photocraft_format::load_from_bytes(bytes)?;
+            let mut document = photocraft_format::load_from_bytes(bytes)?;
+            // The file's own name, as every other format gives it: a renamed or copied bundle
+            // still carries the name it was saved under (#13412).
+            if let Some(file) = opened_file_name(name) {
+                document.name = file.to_string();
+            }
             Ok(ImportResult { warnings: open_warnings(&document), document, source_read_only: false, preview_only: false })
         }
         Route::Psd | Route::NamedPsd => import_psd(name, ctl, damaged, opts, |want, recover| PsdFile::from_bytes_and_merged_preflight(bytes, want, recover)),
@@ -1258,6 +1267,18 @@ pub fn try_import_smart_object_svg(name: &str, bytes: &[u8], max_decoded_pixels:
     }
 }
 
+/// Whether importing `name` and `bytes` takes the PDF importer, as [`import_stages`] decides it
+/// for a file opened or placed by its name: PDF content, or a `.pdf` with no stronger signature
+/// (the PDF reader finds a header that is not at the very start), and an `.ai` that starts with
+/// `%PDF-`. A raster or SVG signature wins over a `.pdf` name.
+pub fn imports_as_pdf(name: &str, bytes: &[u8]) -> bool {
+    match photocraft_formats::detect(name, bytes) {
+        Some(photocraft_formats::Format::Pdf) => true,
+        Some(photocraft_formats::Format::Illustrator) => bytes.starts_with(b"%PDF-"),
+        _ => false,
+    }
+}
+
 /// Extension names can be wrong (for example, an image downloaded as WebP and renamed `.svg`).
 /// Valid plain SVG is recognized by its XML content; an otherwise unknown `.svg` is passed to the
 /// SVG parser for a useful malformed-file error, and `.svgz` disambiguates gzip streams.
@@ -1285,15 +1306,30 @@ fn has_extension(name: &str, expected: &str) -> bool {
 /// session adopts on the save that wrote it, and the name every other format gives the document
 /// when it is opened (#3312). A bare extension ("pcraft") names no file and changes nothing.
 pub fn named_for_file<'a>(doc: &'a Document, name: &str) -> std::borrow::Cow<'a, Document> {
-    let file = name.contains(['/', '\\', '.']).then(|| name.rsplit(['/', '\\']).next().unwrap_or(name));
-    match file {
-        Some(file) if !file.is_empty() && doc.name != file => {
+    match file_name_of(name) {
+        Some(file) if doc.name != file => {
             let mut owned = (*doc).clone();
             owned.name = file.to_string();
             std::borrow::Cow::Owned(owned)
         }
         _ => std::borrow::Cow::Borrowed(doc),
     }
+}
+
+/// The file name in `name` (a file name, path or bare extension); `None` for a bare extension.
+fn file_name_of(name: &str) -> Option<&str> {
+    let file = name.contains(['/', '\\', '.']).then(|| name.rsplit(['/', '\\']).next().unwrap_or(name))?;
+    (!file.is_empty()).then_some(file)
+}
+
+/// The file name of an opened bundle. Unlike `file_name_of`, a name without any '.' or separator
+/// is a file name too (a bundle renamed to `Y`), unless it is the bare extension `pcraft`.
+fn opened_file_name(name: &str) -> Option<&str> {
+    if name.eq_ignore_ascii_case("pcraft") {
+        return None;
+    }
+    // The platform's own separators: on Unix a backslash is part of a file name.
+    std::path::Path::new(name).file_name()?.to_str().filter(|file| !file.is_empty())
 }
 
 /// Exports `doc` to the format named by `name_or_ext` (a file name, path or

@@ -101,6 +101,9 @@ pub struct PresetState {
     /// (effect kind → param set); "Reset to Default" restores them.
     #[plain_data(assume = "JSON values: plain data")]
     pub layer_defaults: BTreeMap<String, Value>,
+    /// Session-only Satin settings, superseded by Make Default from any command source.
+    #[plain_data(assume = "JSON values: plain data")]
+    pub last_satin: Option<Value>,
     /// Swatches panel library.
     #[plain_data(assume = "craft-color-ui swatch groups: plain values and strings")]
     pub swatches: Vec<swatches::SwatchGroup>,
@@ -128,6 +131,7 @@ impl Default for PresetState {
             export_presets: Vec::new(),
             clone: Default::default(),
             layer_defaults: BTreeMap::new(),
+            last_satin: None,
             swatches: craft::color_ui::palette::default_swatches(),
             contours: Vec::new(),
             curves_presets: Vec::new(),

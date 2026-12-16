@@ -215,6 +215,9 @@ mod combine_shapes_menu_entries_tests;
 #[cfg(test)]
 mod bar_cursor_tests;
 
+#[cfg(test)]
+mod bar_mnemonic_tests;
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
 
