@@ -505,8 +505,7 @@ fn as_one_component(outline: &photocraft_doc::vector::Path, rule: photocraft_doc
 /// The outline of an already snapped geometry, as a path (a custom shape fitted to its box).
 fn outline_of(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, regular: bool) -> Option<photocraft_doc::vector::Path> {
     if let ShapeGeometry::Custom { rect, keep_proportions } = geometry {
-        let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-        let shape = groups.iter().flat_map(|g| &g.items).find(|s| s.name == app.ui.presets_ui.shape())?;
+        let shape = crate::panels::preset_browser::chosen_shape(app)?;
         Some(photocraft_engine::presets::shapes::fit(&shape.path, box_of(rect), *keep_proportions))
     } else {
         photocraft_engine::vector_cmds::shape_path(&with_tool_radius(app, kind, geometry_params(app, geometry, kind, regular).ok()?)).ok()
@@ -577,8 +576,11 @@ pub fn show_preview(app: &PhotocraftApp, ui: &egui::Ui, at: egui::Rect, view: &C
 
 /// A click of a Shape tool: the Create Shape dialog for the clicked kind, none in Path mode.
 pub fn click(app: &mut PhotocraftApp, kind: ShapeKind, at: [f64; 2]) -> Option<craft::ui::dialog::DialogId> {
-    // A Rectangle click inside the active live rectangle leaves it alone (#13340).
-    if draws_path(&app.ui.tool_options) || crate::dialogs::shape_dialog::click_inside_active_rectangle(app, kind, at) {
+    // A Rectangle or Ellipse click inside the active live shape leaves it alone (#13340, #13231).
+    if draws_path(&app.ui.tool_options)
+        || crate::dialogs::shape_dialog::click_inside_active_rectangle(app, kind, at)
+        || crate::dialogs::shape_dialog::click_inside_active_ellipse(app, kind, at)
+    {
         return None;
     }
     crate::dialogs::shape_dialog::open(app, kind, Point::new(at[0], at[1]))

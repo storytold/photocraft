@@ -13,6 +13,7 @@ use craft::ui::patterns::form_dialogs::{
     HostedGuideLayoutDialog,
 };
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use egui::Color32;
 use photocraft_doc::{Document, Guides};
 use photocraft_engine::prefs::Unit;
@@ -21,6 +22,9 @@ use serde_json::{Map, Value, json};
 use crate::PhotocraftApp;
 
 const COMMAND: &str = "view.newGuideLayout";
+
+/// The saved value OK writes the layout under: the next dialog opens with it, after a restart too (#12978).
+const REMEMBERED: SaveKey = SaveKey::new("photocraft.view.newGuideLayout");
 
 /// The most columns or rows a remembered layout may hold.
 const MAX_COUNT: u64 = 1000;
@@ -212,21 +216,23 @@ pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
         .collect();
     let units = guide_units(app);
     let document = GuideRect::new(0.0, 0.0, units.width_px, units.height_px);
-    let mut options = options_of(&app.ui.view.guide_layout, &units);
+    let remembered = remembered(app);
+    let mut options = options_of(&remembered, &units);
     // Preferences ▸ Units & Rulers ▸ Gutter: the first layout starts from the preferred
     // gutter, as in Photoshop — but only when nothing has been remembered yet. A layout
-    // confirmed once wins even when it equals the factory defaults (the saved flag
-    // marks that), and a primed-but-unsaved layout wins too (it differs from the
-    // factory defaults), so first use is unsaved AND equal to the defaults. That
-    // equality is checked in pixel space, where the remembered lengths are stored:
-    // `options` above has them converted into the ruler unit, so with non-pixel
-    // rulers it never equals the pixel-unit factory defaults and the preference
-    // would be ignored on first use. The preference is in points (see
-    // UnitsAndRulers::gutter), so seed it as a points length: it is shown as
+    // confirmed once wins even when it equals the factory defaults (the saved flag, or
+    // the layout an earlier session saved, marks that), and a primed-but-unsaved layout
+    // wins too (it differs from the factory defaults), so first use is unconfirmed AND
+    // equal to the defaults. That equality is checked in pixel space, where the
+    // remembered lengths are stored: `options` above has them converted into the ruler
+    // unit, so with non-pixel rulers it never equals the pixel-unit factory defaults
+    // and the preference would be ignored on first use. The preference is in points
+    // (see UnitsAndRulers::gutter), so seed it as a points length: it is shown as
     // that length on open and converted at the document's resolution, instead of a
     // bare number silently meaning pixels.
     let pixel_units = GuideUnits::new(UnitKind::Pixels, units.width_px, units.height_px, 72.0);
-    if !app.ui.view.guide_layout_saved && options_of(&app.ui.view.guide_layout, &pixel_units) == GuideLayoutOptions::default() {
+    let confirmed_before = app.ui.view.guide_layout_saved || matches!(saved_value::<Option<Value>>(app.ctx(), &REMEMBERED), Some(Value::Object(_)));
+    if !confirmed_before && options_of(&remembered, &pixel_units) == GuideLayoutOptions::default() {
         options.columns.gutter = GuideLength::new(app.session.prefs().units_and_rulers.gutter, UnitKind::Points);
     }
     // A remembered Selected Artboards target needs a selected artboard.
@@ -289,9 +295,32 @@ fn apply(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, result: &GuideLayo
     let [r, g, b, _] = result.color.0;
     let hex = format!("#{r:02x}{g:02x}{b:02x}");
     app.session.prefs.edit(|prefs| prefs.guides_grid_and_slices.guide_color = hex);
-    app.ui.view.guide_layout = remembered_json(&result.options, &units);
+    remember(app, remembered_json(&result.options, &units));
     app.ui.view.guide_layout_saved = true;
     Ok(())
+}
+
+/// OK applied the layout: the next dialog opens with it, in this session and, through the framework's saved values,
+/// after a restart (#12978). Cancel and a failed OK never reach here. The colour is not part of it: it is the Guides,
+/// Grid & Slices preference, saved on its own. The saved form has no nulls (TOML has none): a missing size reads as
+/// the layout dividing the space evenly, as a null does.
+fn remember(app: &mut PhotocraftApp, layout: Value) {
+    set_saved_value(app.ctx(), &REMEMBERED, Some(crate::dialogs::without_nulls(layout.clone())));
+    app.ui.view.guide_layout = layout;
+}
+
+/// The layout the dialog opens with: the one set this session, else the last OK's from an earlier session, else the
+/// factory layout. Saved data is never trusted: [`options_of`] reads it leniently, so whatever a damaged file got wrong
+/// keeps its default.
+fn remembered(app: &PhotocraftApp) -> Value {
+    let session = &app.ui.view.guide_layout;
+    if *session != crate::view_cmds::default_guide_layout() {
+        return session.clone();
+    }
+    match saved_value::<Option<Value>>(app.ctx(), &REMEMBERED) {
+        Some(saved @ Value::Object(_)) => saved,
+        _ => session.clone(),
+    }
 }
 
 /// Full replacement guide set for the dialog's own document. Cancel and removal drop it at once.

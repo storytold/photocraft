@@ -54,6 +54,8 @@ jobs:
       app-title: PhotoCraft
       # Standard runner: free for a public repository; the shared default (macos-15-xlarge) is billed.
       macos-runner: macos-15
+      macos-regression-manifest: tests/regression/brush-pressure.json
+      macos-regression-runner-class: github-macos-15-arm64
       # Each architecture compiles on its own runner, in parallel: one universal job on the standard runner takes hours.
       macos-split-build: true
       # package.sh builds with heif; the split compile jobs need it passed explicitly.
