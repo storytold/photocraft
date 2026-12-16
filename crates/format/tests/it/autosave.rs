@@ -75,6 +75,12 @@ fn the_autosaver_makes_owner_only_folders() {
     saver.flush().expect("a save ran").unwrap();
     assert_eq!(mode(&old), 0o755);
     assert_eq!(mode(&old.join("doc-1.pcraft")), 0o700);
+    // The same holds through the store, whose lock file is the first thing made in the folder.
+    let stored = base.join("stored");
+    let mut store = RecoveryStore::new(&stored);
+    store.autosave(&Arc::new(rich_doc(ColorMode::Rgb, SampleType::U8)), 1, None);
+    assert!(store.flush().iter().all(|(.., result)| result.is_ok()));
+    assert_eq!(mode(&stored), 0o700);
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -446,5 +452,27 @@ fn a_listing_during_an_autosave_sees_the_entry_exactly_once() {
         }
     }
     assert!(saver.flush().is_some_and(|r| r.is_ok()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An entry a document of another running instance owns is kept even when it has not been
+/// rewritten since it was listed; once that instance lets go of it, its entry is gone.
+#[test]
+fn discard_entry_keeps_an_entry_a_live_instance_owns() {
+    let dir = temp_dir("discard-live");
+    let doc = Arc::new(version(1, 3, ColorMode::Rgb));
+    let mut first = RecoveryStore::new(&dir);
+    first.autosave(&doc, 1, None);
+    assert!(first.flush().iter().all(|(.., result)| result.is_ok()));
+
+    let mut second = RecoveryStore::new(&dir);
+    let listed = list_recovery(&dir);
+    assert_eq!(listed.len(), 1);
+    second.note_listed(&listed);
+    assert!(second.discard_entry(&listed[0].info.key).is_err(), "the first instance's live entry is kept");
+    assert_eq!(list_recovery(&dir).len(), 1);
+
+    first.discard(doc.id.0).unwrap();
+    assert!(list_recovery(&dir).is_empty(), "closing the document removes its entry");
     std::fs::remove_dir_all(dir).unwrap();
 }

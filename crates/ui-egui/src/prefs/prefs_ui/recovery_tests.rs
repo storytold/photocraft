@@ -183,6 +183,49 @@ fn failed_recovery_reports_the_error_and_continues_to_the_next_entry() {
     assert_eq!(*log.lock().unwrap(), [format!("adopt {} good", app.session.active().unwrap().doc.id.0)]);
 }
 
+/// A launch with one entry that cannot be read and one that can, with a service that removes entries.
+fn with_failed_entry() -> (PhotocraftApp, RecoveryLog) {
+    let broken = Recoverable { key: "broken".into(), name: "Broken".into(), path: None, load: Box::new(|| Err("limit exceeded".into())) };
+    let (mut services, log) = services(vec![broken, entry("good", document("Good"))]);
+    let removed = log.clone();
+    services.discard_recovery_entry = Some(Box::new(move |key| {
+        removed.lock().unwrap().push(format!("remove {key}"));
+        Ok(())
+    }));
+    let app = PhotocraftApp::new(Session::new(), services);
+    (*app, log)
+}
+
+#[test]
+fn a_failed_entry_can_be_discarded_so_the_next_launch_does_not_list_it() {
+    let (mut app, log) = with_failed_entry();
+    let ctx = app.ctx().clone();
+    settle(&mut app, &ctx);
+    frame(&mut app, &ctx);
+    let asked = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::recovery_failed_prompt::RecoveryFailed>(&app)
+        .expect("the failed entry is offered for discarding");
+    assert_eq!(app.session.documents().len(), 1, "the readable entry was still recovered");
+    assert!(!log.lock().unwrap().iter().any(|line| line.starts_with("remove")), "nothing is removed before the user answers");
+    crate::dialogs::confirm(&mut app, &ctx, asked).unwrap();
+    assert!(log.lock().unwrap().contains(&"remove broken".to_string()), "{:?}", log.lock().unwrap());
+    assert!(!log.lock().unwrap().contains(&"remove good".to_string()), "only the failed entry goes");
+    frame(&mut app, &ctx);
+    assert!(crate::dialogs::alerts::prompt_tagged::<crate::dialogs::recovery_failed_prompt::RecoveryFailed>(&app).is_none(), "the question is asked once");
+}
+
+#[test]
+fn keeping_a_failed_entry_removes_nothing() {
+    let (mut app, log) = with_failed_entry();
+    let ctx = app.ctx().clone();
+    settle(&mut app, &ctx);
+    frame(&mut app, &ctx);
+    let asked = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::recovery_failed_prompt::RecoveryFailed>(&app).expect("offered");
+    crate::dialogs::cancel(&mut app, &ctx, asked).unwrap();
+    frame(&mut app, &ctx);
+    assert!(!log.lock().unwrap().iter().any(|line| line.starts_with("remove")), "{:?}", log.lock().unwrap());
+    assert!(crate::dialogs::alerts::prompt_tagged::<crate::dialogs::recovery_failed_prompt::RecoveryFailed>(&app).is_none());
+}
+
 #[test]
 fn disabled_recovery_never_discovers_or_decodes_entries() {
     let calls = Arc::new(AtomicUsize::new(0));

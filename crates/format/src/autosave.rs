@@ -465,7 +465,27 @@ pub struct RecoveryStore {
     session: String,
     savers: HashMap<u64, Autosaver>,
     adopted: HashMap<u64, String>,
+    /// What each entry looked like when this session listed it ([`note_listed`](Self::note_listed)).
+    listed: HashMap<String, EntryStamp>,
+    /// An advisory lock on `<key>.lock` for each entry a document of this session owns, held while
+    /// the process runs, so another process sharing the folder can tell the entry is live.
+    held: HashMap<String, std::fs::File>,
     committed_metadata: bool,
+}
+
+/// An entry's identity on disk: its sidecar contents and when its bundle was last committed.
+/// Another process that rewrites the entry changes it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq)]
+struct EntryStamp {
+    info: RecoveryInfo,
+    committed: Option<SystemTime>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stamp_of(entry: &RecoveryEntry) -> EntryStamp {
+    let committed = std::fs::metadata(entry.bundle.join(crate::store::MANIFEST)).and_then(|m| m.modified()).ok();
+    EntryStamp { info: entry.info.clone(), committed }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -485,7 +505,15 @@ impl RecoveryStore {
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let session = format!("{t:x}_{:x}_{:x}", std::process::id(), STORES.fetch_add(1, Ordering::Relaxed));
         sweep_orphans(&dir, ORPHAN_AGE);
-        RecoveryStore { dir, session, savers: HashMap::new(), adopted: HashMap::new(), committed_metadata }
+        RecoveryStore { dir, session, savers: HashMap::new(), adopted: HashMap::new(), listed: HashMap::new(), held: HashMap::new(), committed_metadata }
+    }
+
+    /// Remember how each of `entries` looks now, so [`discard_entry`](Self::discard_entry) can tell
+    /// whether another PhotoCraft process (`--new-instance` shares the folder) has rewritten one since.
+    pub fn note_listed(&mut self, entries: &[RecoveryEntry]) {
+        for entry in entries {
+            self.listed.insert(entry.info.key.clone(), stamp_of(entry));
+        }
     }
 
     /// Load every recoverable document, newest first, with the entry it came from. Nothing is
@@ -499,7 +527,25 @@ impl RecoveryStore {
     /// Document `doc_id` was opened from the recovery entry `key`: its autosaves now replace that
     /// entry, and [`discard`](Self::discard) removes it.
     pub fn adopt(&mut self, doc_id: u64, key: &str) {
-        self.adopted.insert(doc_id, sanitize(key));
+        let key = sanitize(key);
+        self.hold(&key);
+        self.adopted.insert(doc_id, key);
+    }
+
+    /// Mark `key` as owned by this process (see [`discard_entry`](Self::discard_entry)). Best
+    /// effort: an autosave never fails because the lock could not be taken.
+    fn hold(&mut self, key: &str) {
+        if self.held.contains_key(key) {
+            return;
+        }
+        let path = self.dir.join(format!("{key}.lock"));
+        if create_owner_only(&self.dir).is_err() {
+            return;
+        }
+        let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path) else { return };
+        if file.try_lock().is_ok() {
+            self.held.insert(key.to_string(), file);
+        }
     }
 
     /// Queue an autosave of `doc` (returns immediately; see [`Autosaver::request`]).
@@ -521,6 +567,10 @@ impl RecoveryStore {
         update_file: Option<UpdateRecoveryFile>,
     ) -> std::result::Result<(), String> {
         let id = doc.id.0;
+        if !self.savers.contains_key(&id) {
+            let key = self.adopted.get(&id).cloned().unwrap_or_else(|| format!("doc-{}-{id}", self.session));
+            self.hold(&key);
+        }
         let saver = self.savers.entry(id).or_insert_with(|| {
             let key = self.adopted.get(&id).cloned().unwrap_or_else(|| format!("doc-{}-{id}", self.session));
             Autosaver::new_with_committed_metadata(self.dir.clone(), &key, self.committed_metadata)
@@ -552,11 +602,64 @@ impl RecoveryStore {
         done
     }
 
+    /// Remove the recovery entry `key` that no open document owns: one that failed to load, so the
+    /// next launch stops listing it (#22358). An entry this session writes or adopted belongs to a
+    /// document and is refused; [`discard`](Self::discard) removes those with their document.
+    ///
+    /// An entry that changed on disk since [`note_listed`](Self::note_listed) saw it was rewritten
+    /// by another process, which holds a newer snapshot of an open document: it is refused too and
+    /// kept. An entry that was never listed is removed without that check.
+    ///
+    /// An entry another running PhotoCraft process owns (it holds the entry's lock, and may not
+    /// have autosaved since the listing) is refused and kept as well.
+    pub fn discard_entry(&mut self, key: &str) -> Result<()> {
+        let key = sanitize(key);
+        let in_use = self.savers.values().any(|saver| saver.key == key) || self.adopted.values().any(|adopted| *adopted == key);
+        if in_use {
+            return Err(FormatError::corrupt("the recovery entry belongs to an open document"));
+        }
+        if let Some(seen) = self.listed.get(&key) {
+            // Read it as it was listed: the updated profile takes its metadata from the bundle.
+            let read = if self.committed_metadata { updated_recovery_entry } else { recovery_entry };
+            let now = read(&self.dir, &key).map(|entry| stamp_of(&entry));
+            if now.as_ref().is_some_and(|now| now != seen) {
+                return Err(FormatError::corrupt("the recovery entry was updated by another PhotoCraft window, so it was kept"));
+            }
+        }
+        // Taking the lock proves no other process owns the entry; a missing lock file means none does.
+        let lock = std::fs::OpenOptions::new().write(true).open(self.dir.join(format!("{key}.lock"))).ok();
+        if let Some(lock) = &lock
+            && matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        {
+            return Err(FormatError::corrupt("the recovery entry belongs to a document open in another PhotoCraft window, so it was kept"));
+        }
+        self.listed.remove(&key);
+        let removed = remove_entry(&self.dir, &key);
+        drop(lock);
+        let _ = std::fs::remove_file(self.dir.join(format!("{key}.lock")));
+        removed
+    }
+
+    /// Give up the lock on `key` and remove its file.
+    fn release(&mut self, key: &str) {
+        if self.held.remove(key).is_some() {
+            let _ = std::fs::remove_file(self.dir.join(format!("{key}.lock")));
+        }
+    }
+
     /// Document `doc_id` was saved or closed: remove its recovery data, both its own autosaves
     /// and the entry it adopted.
     pub fn discard(&mut self, doc_id: u64) -> Result<()> {
+        let own_key = self.savers.get(&doc_id).map(|saver| saver.key.clone());
         let own = self.savers.remove(&doc_id).map_or(Ok(()), Autosaver::discard);
-        let adopted = self.adopted.remove(&doc_id).map_or(Ok(()), |key| remove_entry(&self.dir, &key));
+        if let Some(key) = own_key {
+            self.release(&key);
+        }
+        let adopted = self.adopted.remove(&doc_id).map_or(Ok(()), |key| {
+            let removed = remove_entry(&self.dir, &key);
+            self.release(&key);
+            removed
+        });
         own.and(adopted)
     }
 }
@@ -847,6 +950,77 @@ mod tests {
         std::fs::write(dir.join("doc-1.json"), b"{}").unwrap();
         sweep_orphans(&dir, std::time::Duration::ZERO);
         assert!(stale.is_file(), "files behind a linked tiles folder are not swept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #22358: an entry that failed to load is removed by its key, so the next launch no longer
+    /// lists it; an entry a document of the session owns is refused and stays.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn discard_entry_removes_a_failed_entry_and_refuses_an_owned_one() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcraft-discard-entry-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        ));
+        let doc =
+            Arc::new(Document::new("Old", photocraft_doc::Size { width: 4, height: 4 }, photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8));
+        // An earlier launch left this entry behind.
+        let earlier = Autosaver::new(&dir, "left-over");
+        earlier.request(doc.clone(), 1, None, SaveOptions::default());
+        assert!(earlier.flush().is_some_and(|r| r.is_ok()));
+
+        let mut store = RecoveryStore::new(&dir);
+        store.autosave(&doc, 1, None);
+        let flushed = store.flush();
+        assert!(flushed.iter().all(|(.., result)| result.is_ok()), "{flushed:?}");
+        let own = list_recovery(&dir).into_iter().find(|e| e.info.key != "left-over").expect("the session's own entry").info.key;
+        assert_eq!(list_recovery(&dir).len(), 2);
+
+        assert!(store.discard_entry(&own).is_err(), "an entry of an open document is kept");
+        assert_eq!(list_recovery(&dir).len(), 2);
+
+        store.discard_entry("left-over").unwrap();
+        let keys: Vec<String> = list_recovery(&dir).into_iter().map(|e| e.info.key).collect();
+        assert_eq!(keys, [own], "only the failed entry is gone");
+        assert!(!dir.join("left-over.pcraft").exists() && !dir.join("left-over.json").exists());
+        assert!(store.discard_entry("../escape").is_ok(), "a key is sanitised, never a path");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #22358: an entry another process rewrote after it was listed holds a newer snapshot and is
+    /// kept; one that is unchanged is still removed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn discard_entry_keeps_an_entry_another_instance_rewrote() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcraft-discard-shared-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        ));
+        let doc =
+            Arc::new(Document::new("Old", photocraft_doc::Size { width: 4, height: 4 }, photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8));
+        let write = |revision: u64| {
+            let saver = Autosaver::new(&dir, "shared");
+            saver.request(doc.clone(), revision, None, SaveOptions::default());
+            assert!(saver.flush().is_some_and(|r| r.is_ok()));
+        };
+        write(1);
+        let mut store = RecoveryStore::new(&dir);
+        store.note_listed(&list_recovery(&dir));
+
+        // Another instance recovers the entry and autosaves newer edits under the same key.
+        write(2);
+        let err = store.discard_entry("shared").unwrap_err().to_string();
+        assert!(err.contains("another PhotoCraft window"), "{err}");
+        let kept = list_recovery(&dir);
+        assert_eq!(kept.len(), 1, "the newer snapshot stays");
+        assert_eq!(kept[0].info.revision, 2);
+
+        // Seeing it again, unchanged, makes it deletable.
+        store.note_listed(&kept);
+        store.discard_entry("shared").unwrap();
+        assert!(list_recovery(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
