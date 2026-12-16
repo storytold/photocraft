@@ -464,3 +464,6 @@ mod stroke_shape_burst_tests;
 
 #[cfg(test)]
 mod inner_glow_gradient_render_tests;
+
+#[cfg(test)]
+mod pattern_overlay_resampling_tests;
