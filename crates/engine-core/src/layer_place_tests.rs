@@ -321,3 +321,21 @@ fn content_does_not_join_a_higher_board_that_prevents_auto_nesting() {
     let root: Vec<LayerId> = d.layers.iter().map(|x| x.id).collect();
     assert_eq!(root.iter().position(|x| *x == l), root.iter().position(|x| *x == b).map(|i| i + 1));
 }
+
+/// A clipped later layer of a run stays directly above its base, clipped, even when its own
+/// pixels are centred off the board the base is on: split from the base it would lose its mask.
+#[test]
+fn a_clipped_later_layer_stays_above_its_base_inside_the_board() {
+    let (mut d, a, _b, on_a) = two_boards();
+    let base = red_at(&d, 10, 10);
+    let base = insert_new(&mut d, Some(on_a), base, Place::AutoEditable);
+    assert_eq!(d.artboard_of(base), Some(a));
+    let mut clip = red_at(&d, 70, 47);
+    clip.clipped = true;
+    let clip = insert_new(&mut d, Some(base), clip, Place::AboveNew);
+    assert_eq!(d.artboard_of(clip), Some(a), "with its base");
+    assert!(d.layer(clip).unwrap().clipped);
+    let kids: Vec<LayerId> = d.layer(a).unwrap().children().unwrap().iter().map(|l| l.id).collect();
+    let at = |x: LayerId| kids.iter().position(|y| *y == x).unwrap();
+    assert_eq!(at(clip), at(base) + 1);
+}

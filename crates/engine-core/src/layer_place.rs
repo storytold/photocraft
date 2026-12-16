@@ -108,8 +108,10 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
     // board, pasted with a layer on a board selected). When a higher visible board holds its
     // centre it joins that board, or goes directly above it ([`above_board`]), where the layer
     // would otherwise sit hidden behind it. The other new layers ([`Place::Auto`]) are empty or
-    // cover the canvas (a neutral fill), and stay on the board.
-    let editable_new = matches!(place, Place::AutoEditable | Place::AboveNew);
+    // cover the canvas (a neutral fill), and stay on the board. A clipped later layer of a run
+    // ([`Place::AboveNew`]) stays directly above its base, wherever that went: split from it, it
+    // would lose its clipping mask.
+    let editable_new = place == Place::AutoEditable || (place == Place::AboveNew && !layer.clipped);
     if editable_new && let Some(board) = off_board(doc, &path, layer) {
         return above_board(doc, board, layer);
     }
