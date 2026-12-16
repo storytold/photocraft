@@ -627,3 +627,34 @@ fn a_mesh_or_cylinder_warp_wider_than_the_frame_keeps_its_bounds_relative_to_the
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #8065 review: a preset warp is defined over its own box, which may be smaller than the contents'
+/// frame (an explicit warp rect, or the visible bounds of contents with transparent margins). The
+/// box moves with the contents like a custom mesh's bounds, so the bend stays on the same part of
+/// the contents; reset to the new box it jumped to another part, with no warning.
+#[test]
+fn a_preset_warp_box_smaller_than_the_frame_follows_the_contents() {
+    let dir = temp_dir("fit-preset-box");
+    let bounds = [4.0, 2.0, 16.0, 8.0];
+    // Cover and contain place contents of another shape in a box that is no uniform scale of the
+    // frame, which a preset's bend can't follow: they are checked on the frame's own shape.
+    for (size, fit) in [((40, 20), "contents"), ((40, 20), "cover"), ((40, 20), "contain"), ((20, 20), "contents")] {
+        let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+        set_warp(&mut s, id, Warp::preset(WarpStyle::Arc, 50.0, bounds));
+        let before = warped_quad(&smart_of(&s.active().unwrap().doc, id));
+        replace_fitted(&mut s, &dir, id, "new.png", size, fit);
+        let doc = s.active().unwrap().doc.clone();
+        let sm = smart_of(&doc, id);
+        let warp = sm.warp.clone().expect("the warp is still there");
+        if size == (40, 20) {
+            assert_eq!(warp.bounds, [8.0, 4.0, 32.0, 16.0], "{fit}: the box covers the same part of the contents");
+        }
+        let frame = bbox(&FRAME);
+        let placed = bbox(&corners(&doc, &sm));
+        let (sx, sy) = ((placed[2] - placed[0]) / (frame[2] - frame[0]), (placed[3] - placed[1]) / (frame[3] - frame[1]));
+        let want: Vec<[f64; 2]> = before.iter().map(|p| [placed[0] + (p[0] - frame[0]) * sx, placed[1] + (p[1] - frame[1]) * sy]).collect();
+        let after = warped_quad(&sm);
+        assert!(near(&after, &want, 1e-9), "{size:?}, {fit}: the bend stays on the same part of the contents: {want:?} then {after:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

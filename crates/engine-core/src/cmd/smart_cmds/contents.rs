@@ -267,8 +267,8 @@ fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4]) -> Optio
             None => Some(Warp { bounds: rebased, ..w.clone() }),
         },
         WarpStyle::Cylinder => crate::warp_cmds::cylinder_in_source(w, &affine_homography(rebase), rebased),
-        _ if stretched => Some(Warp::custom(w.to_mesh(4, 4).map_points(|p| by(inv, p)), box_new)),
-        _ => Some(Warp { bounds: box_new, mesh: None, ..w.clone() }),
+        _ if stretched => Some(Warp::custom(w.to_mesh(4, 4).map_points(|p| by(inv, p)), rebased)),
+        _ => Some(Warp { bounds: rebased, mesh: None, ..w.clone() }),
     }
 }
 
