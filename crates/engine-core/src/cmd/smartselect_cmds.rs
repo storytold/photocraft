@@ -340,7 +340,8 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
             Some(layer) => drop_transparent(layer, out),
             None => out,
         };
-        doc.selection = (!out.content_bounds().is_empty()).then_some(out);
+        // A full result can have no tiles: its default pixel is selected (#24861).
+        doc.selection = (photocraft_algo::selection::default_selected(&out) || !out.content_bounds().is_empty()).then_some(out);
         Ok(doc.selection.is_some())
     })?;
     let bounds = (!kept.is_empty()).then(|| json!([kept.x0, kept.y0, kept.width(), kept.height()]));
@@ -1492,3 +1493,5 @@ mod quick_transparent_tests;
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
 mod quick_pasteboard_tests;
+#[cfg(test)]
+mod quick_add_full_tests;
