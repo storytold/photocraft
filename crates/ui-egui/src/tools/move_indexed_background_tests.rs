@@ -91,7 +91,9 @@ fn a_bitmap_background_moves_and_leaves_white() {
 
 #[test]
 fn an_rgb_background_is_still_refused() {
-    let mut app = black_background(&[]);
+    // At 16 bits: an 8- and 32-bit RGB lone Background is offered a conversion on release instead (the Move drag's
+    // convert prompt, move_background_convert_dialog_tests, later than this test).
+    let mut app = black_background(&[("image.mode.bits16", json!({}))]);
     let before = steps(&app);
     assert_eq!(drag_left(&mut app), [MESSAGE]);
     assert_eq!(steps(&app), before, "nothing moved");
