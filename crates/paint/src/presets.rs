@@ -35,6 +35,13 @@ fn preset(group: &str, name: &str, brush: BrushSettings) -> BrushPreset {
     }
 }
 
+/// Marks a built-in preset whose look depends on tool settings (such as a low Flow) so picking it
+/// applies those settings instead of keeping the tool's current ones (#20097).
+fn with_tool_settings(mut preset: BrushPreset) -> BrushPreset {
+    preset.captures.tool_settings = true;
+    preset
+}
+
 fn pressure() -> Dynamic {
     Dynamic::controlled(Control::PenPressure)
 }
@@ -86,8 +93,11 @@ fn general(base: &BrushSettings) -> Vec<BrushPreset> {
         // Our other General presets stay in this group after the measured pairs.
         round("Hard Round Fine", BrushSettings { size: 5.0, hardness: 1.0, ..hard_round.clone() }),
         round("Soft Round Large", BrushSettings { size: 300.0, hardness: 0.0, spacing: 0.15, ..base.clone() }),
-        g("Airbrush Soft", BrushSettings { size: 80.0, hardness: 0.0, flow: 0.1, spacing: 0.1, build_up: true, build_up_rate: 25.0, ..base.clone() }),
-        g(
+        with_tool_settings(g(
+            "Airbrush Soft",
+            BrushSettings { size: 80.0, hardness: 0.0, flow: 0.1, spacing: 0.1, build_up: true, build_up_rate: 25.0, ..base.clone() },
+        )),
+        with_tool_settings(g(
             "Airbrush Pressure Flow",
             BrushSettings {
                 size: 120.0,
@@ -99,7 +109,7 @@ fn general(base: &BrushSettings) -> Vec<BrushPreset> {
                 transfer: transfer(Dynamic::default(), pressure()),
                 ..base.clone()
             },
-        ),
+        )),
         g("Calligraphy Flat", BrushSettings { size: 28.0, hardness: 1.0, roundness: 0.2, angle: 45.0, spacing: 0.05, ..base.clone() }),
     ]
 }
@@ -228,7 +238,7 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
                 ..base.clone()
             },
         ),
-        g(
+        with_tool_settings(g(
             "Watercolor Wash",
             BrushSettings {
                 size: 140.0,
@@ -241,7 +251,7 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
                 texture: Texture { scale: 2.0, ..paper(13, 0.25) }.with_pattern_size(256),
                 ..base.clone()
             },
-        ),
+        )),
         g(
             "Ink Pen",
             BrushSettings {
@@ -282,7 +292,7 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
                 ..base.clone()
             },
         ),
-        g(
+        with_tool_settings(g(
             "Ink Wash Sponge",
             BrushSettings {
                 size: 70.0,
@@ -293,7 +303,7 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
                 shape_dynamics: ShapeDynamics { enabled: true, angle: Dynamic::jitter(1.0), size: Dynamic::jitter(0.2), ..Default::default() },
                 ..base.clone()
             },
-        ),
+        )),
     ]
 }
 
