@@ -304,7 +304,7 @@ pub fn read_entry(file: &mut impl std::io::Read, len: u64, max: usize, path: &st
 /// of [`convert::MAX_GROUP_DEPTH`] nested groups ([`craft_pcraft_format::manifest_depth`]) and at
 /// most `max_manifest_bytes` bytes. The saver checks the same nesting and items, so every bundle
 /// it writes loads again.
-fn manifest_limits(max_manifest_bytes: usize) -> craft_pcraft_format::Limits {
+pub(crate) fn manifest_limits(max_manifest_bytes: usize) -> craft_pcraft_format::Limits {
     let mut limits = craft_pcraft_format::Limits::default();
     limits.max_manifest_bytes = max_manifest_bytes;
     limits.max_depth = craft_pcraft_format::manifest_depth(convert::MAX_GROUP_DEPTH);
@@ -312,13 +312,18 @@ fn manifest_limits(max_manifest_bytes: usize) -> craft_pcraft_format::Limits {
 }
 
 /// The manifest as a save writes it: `manifest`, followed by a `full_composite` member naming
-/// [`FULL_COMPOSITE`] when `full_composite` is set. Without it the bytes are `manifest`'s own.
-fn manifest_json(manifest: &Manifest, full_composite: bool) -> Result<Vec<u8>> {
+/// [`FULL_COMPOSITE`] when `full_composite` is set and a `history` member naming the undo
+/// history's blob ([`crate::saved_history`]) when there is one. Without them the bytes are
+/// `manifest`'s own.
+pub(crate) fn manifest_json(manifest: &Manifest, full_composite: bool, history: Option<&str>) -> Result<Vec<u8>> {
     #[derive(serde::Serialize)]
-    struct WithFullComposite<'a> {
+    struct WithMembers<'a> {
         #[serde(flatten)]
         manifest: &'a Manifest,
-        full_composite: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        full_composite: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        history: Option<&'a str>,
     }
     // serde_json writes NaN and the infinities as `null`, which the manifest's float fields
     // refuse on load (issue #1101): refuse the save instead, naming the value.
@@ -326,8 +331,8 @@ fn manifest_json(manifest: &Manifest, full_composite: bool) -> Result<Vec<u8>> {
         crate::finite::Problem::NonFinite { path } => FormatError::NonFinite { path },
         crate::finite::Problem::Other(m) => FormatError::Unsupported(format!("manifest: {m}")),
     })?;
-    let json = if full_composite {
-        serde_json::to_vec_pretty(&WithFullComposite { manifest, full_composite: FULL_COMPOSITE })?
+    let json = if full_composite || history.is_some() {
+        serde_json::to_vec_pretty(&WithMembers { manifest, full_composite: full_composite.then_some(FULL_COMPOSITE), history })?
     } else {
         serde_json::to_vec_pretty(manifest)?
     };
@@ -468,7 +473,7 @@ impl Fetch for LoadFetch<'_> {
 }
 
 /// Refuses a declared canvas outside `opts`' budget before anything is decoded for it (#2935).
-fn admit_canvas(size: photocraft_geom::Size, opts: &LoadOptions) -> Result<()> {
+pub(crate) fn admit_canvas(size: photocraft_geom::Size, opts: &LoadOptions) -> Result<()> {
     let (w, h) = (size.width, size.height);
     if w == 0 || h == 0 {
         return Err(FormatError::corrupt(format!("canvas size {w}x{h} is empty")));
@@ -482,19 +487,27 @@ fn admit_canvas(size: photocraft_geom::Size, opts: &LoadOptions) -> Result<()> {
     Ok(())
 }
 
-/// Load a checked native bundle while discarding the internal decoded-byte accounting result.
+/// Load a checked native bundle, with the undo history it holds (#6053).
 pub(crate) fn load(src: &dyn ByteSource, opts: &LoadOptions) -> Result<Document> {
-    load_measured(src, opts).map(|(doc, _)| doc)
+    let raw = src.get(MANIFEST, opts.max_manifest_bytes)?;
+    let m = read_manifest_bytes(&raw, opts)?;
+    let history = crate::saved_history::named_in(&raw);
+    drop(raw);
+    load_document(src, opts, &m, history.as_deref()).map(|(doc, _)| doc)
 }
 
 /// Admit native canvas dimensions and return both the reconstructed document and the bytes actually fetched for its
-/// content.
+/// content. A bundle nested in another document isn't opened for editing: its undo history is not read.
 pub(crate) fn load_measured(src: &dyn ByteSource, opts: &LoadOptions) -> Result<(Document, u64)> {
     let m = read_manifest(src, opts)?;
     load_manifest(src, opts, &m)
 }
 
 pub(crate) fn load_manifest(src: &dyn ByteSource, opts: &LoadOptions, m: &Manifest) -> Result<(Document, u64)> {
+    load_document(src, opts, m, None)
+}
+
+fn load_document(src: &dyn ByteSource, opts: &LoadOptions, m: &Manifest, history: Option<&str>) -> Result<(Document, u64)> {
     admit_canvas(m.document.size, opts)?;
     let mut fetch = LoadFetch { src, opts: *opts, total: 0, blobs: HashMap::new() };
     let mut loader = Loader {
@@ -505,7 +518,14 @@ pub(crate) fn load_manifest(src: &dyn ByteSource, opts: &LoadOptions, m: &Manife
         legacy_linked_contents: HashMap::new(),
         tiles: HashMap::new(),
     };
-    let document = loader.document(&m.document)?;
+    let mut document = loader.document(&m.document)?;
+    // The undo history is optional: whatever is wrong with it (damaged, newer, over the byte
+    // budget), the document opens without it.
+    if let Some(hash) = history
+        && let Ok(Some(history)) = crate::saved_history::load(hash, &document, &mut loader, opts)
+    {
+        document.saved_history = Some(Arc::new(history));
+    }
     Ok((document, fetch.total))
 }
 
@@ -530,15 +550,34 @@ pub struct SaveStats {
     pub manifest_bytes: usize,
 }
 
-type BlobHashCache = HashMap<usize, (Weak<Vec<u8>>, Hash)>;
-type TileHashCache = HashMap<(usize, SampleType), (Weak<Tile>, Hash)>;
+pub(crate) type BlobHashCache = HashMap<usize, (Weak<Vec<u8>>, Hash)>;
+pub(crate) type TileHashCache = HashMap<(usize, SampleType), (Weak<Tile>, Hash)>;
 
 #[derive(Default)]
-struct Collect<'c> {
+pub(crate) struct Collect<'c> {
     tiles: BTreeMap<Hash, (Arc<Tile>, SampleType)>,
     blobs: BTreeMap<Hash, Arc<Vec<u8>>>,
     hash_cache: Option<&'c mut TileHashCache>,
     blob_hash_cache: Option<&'c mut BlobHashCache>,
+}
+
+impl<'c> Collect<'c> {
+    pub fn with_caches(tiles: &'c mut TileHashCache, blobs: &'c mut BlobHashCache) -> Self {
+        Collect { hash_cache: Some(tiles), blob_hash_cache: Some(blobs), ..Default::default() }
+    }
+
+    /// The collected objects by bundle path.
+    pub fn into_objects(self) -> Result<BTreeMap<String, Object>> {
+        let invalid = |h: &str| FormatError::corrupt(format!("invalid object hash `{h}`"));
+        let mut objects = BTreeMap::new();
+        for (h, (t, s)) in self.tiles {
+            objects.insert(tile_path(&h).ok_or_else(|| invalid(&h))?, Object::Tile(t, s));
+        }
+        for (h, b) in self.blobs {
+            objects.insert(blob_path(&h).ok_or_else(|| invalid(&h))?, Object::Blob(b));
+        }
+        Ok(objects)
+    }
 }
 
 impl Sink for Collect<'_> {
@@ -633,6 +672,8 @@ pub struct PcraftWriter {
     /// Compressed objects by bundle path (ZIP mode).
     compressed: HashMap<String, Arc<Vec<u8>>>,
     compressed_budget: usize,
+    /// See [`Self::set_history_load_budget`]; `None`: the default loader's.
+    history_load_budget: Option<u64>,
     directory: craft_pcraft_bundle::DirectoryBundleWriter,
     #[cfg(all(test, windows))]
     verified_directory: Option<DirectoryVerificationCache>,
@@ -650,6 +691,7 @@ impl Default for PcraftWriter {
             blob_hash_cache: HashMap::new(),
             compressed: HashMap::new(),
             compressed_budget: usize::MAX,
+            history_load_budget: None,
             directory: craft_pcraft_bundle::DirectoryBundleWriter::default(),
             #[cfg(all(test, windows))]
             verified_directory: None,
@@ -724,6 +766,8 @@ struct Prepared {
     model: Manifest,
     /// Whether `manifest` names the full-size composite.
     full_composite: bool,
+    /// The blob `manifest` names as the undo history, when the document carries one that fits.
+    history: Option<Hash>,
     objects: BTreeMap<String, Object>,
     stats: SaveStats,
 }
@@ -741,19 +785,33 @@ impl Prepared {
     fn match_previews(&mut self, previews: &[(&str, Vec<u8>)]) -> Result<()> {
         if self.full_composite && !previews.iter().any(|(name, _)| *name == FULL_COMPOSITE) {
             self.full_composite = false;
-            self.manifest = manifest_json(&self.model, false)?;
-            self.stats.manifest_bytes = self.manifest.len();
+            self.encode_manifest()?;
         }
+        Ok(())
+    }
+
+    /// Encodes the manifest again after something it names changed.
+    fn encode_manifest(&mut self) -> Result<()> {
+        self.manifest = manifest_json(&self.model, self.full_composite, self.history.as_deref())?;
+        self.stats.manifest_bytes = self.manifest.len();
         Ok(())
     }
 }
 
-enum Object {
+pub(crate) enum Object {
     Tile(Arc<Tile>, SampleType),
     Blob(Arc<Vec<u8>>),
 }
 
 impl Object {
+    /// What loading this object charges to [`LoadOptions::max_total_bytes`].
+    pub fn loaded_len(&self) -> u64 {
+        match self {
+            Object::Tile(tile, _) => tile.bytes().len() as u64,
+            Object::Blob(blob) => blob.len() as u64,
+        }
+    }
+
     fn compressed(&self, compressor: &mut ObjectEncoder) -> Vec<u8> {
         compressor.object(self)
     }
@@ -1159,6 +1217,28 @@ impl PcraftWriter {
         self.directory.set_lock_wait(wait);
     }
 
+    /// The load budget ([`LoadOptions::max_total_bytes`]) a saved undo history must fit in beside
+    /// the document's own pixels, so a loader with that budget reopens the file with its history:
+    /// states that would push past it are left out, oldest first. By default the budget this
+    /// machine loads with at the time of the save.
+    pub fn set_history_load_budget(&mut self, bytes: u64) {
+        self.history_load_budget = Some(bytes);
+    }
+
+    /// Saves `doc` with the undo history it carries and, when that fails, without it: a history
+    /// that can't be written (over the ZIP limits, unreadable scratch pixels) must not cost the
+    /// document its save. An I/O failure is the destination's and is reported as it is.
+    fn save_with_history_or_without<T>(&mut self, doc: &Document, mut save: impl FnMut(&mut Self, &Document) -> Result<T>) -> Result<T> {
+        match save(self, doc) {
+            Err(e) if doc.saved_history.is_some() && !matches!(e, FormatError::Io(_)) => {
+                let mut plain = doc.clone();
+                plain.saved_history = None;
+                save(self, &plain)
+            }
+            saved => saved,
+        }
+    }
+
     /// Validate nesting, bounded conversion reports and finite manifest data, then collect content-addressed objects
     /// while pruning expired hash-cache entries. Preview encoding is scheduled separately by the save path.
     fn prepare(&mut self, doc: &Document, opts: &SaveOptions) -> Result<Prepared> {
@@ -1187,27 +1267,36 @@ impl PcraftWriter {
         model.thumbnail = opts.thumbnail.as_ref().map(|_| THUMB.to_owned());
         model.composite = opts.composite.as_ref().map(|_| COMPOSITE.to_owned());
         let full_composite = opts.full_composite.is_some();
-        let manifest = manifest_json(&model, full_composite)?;
+        let manifest = manifest_json(&model, full_composite, None)?;
         let stats = SaveStats { tiles_total: c.tiles.len(), blobs_total: c.blobs.len(), manifest_bytes: manifest.len(), ..Default::default() };
-        let invalid = |h: &str| FormatError::corrupt(format!("invalid object hash `{h}`"));
-        let mut objects = BTreeMap::new();
-        for (h, (t, s)) in c.tiles {
-            objects.insert(tile_path(&h).ok_or_else(|| invalid(&h))?, Object::Tile(t, s));
-        }
-        for (h, b) in c.blobs {
-            objects.insert(blob_path(&h).ok_or_else(|| invalid(&h))?, Object::Blob(b));
-        }
+        let mut prepared = Prepared { manifest, model, full_composite, history: None, objects: c.into_objects()?, stats };
         doc.scratch_health().map_err(FormatError::corrupt)?;
-        Ok(Prepared { manifest, model, full_composite, objects, stats })
+        if let Some(history) = &doc.saved_history {
+            let budget = self.history_load_budget.unwrap_or_else(|| LoadOptions::default().max_total_bytes);
+            // The loader charges the document's objects and the history's to one budget.
+            let room = budget.saturating_sub(prepared.objects.values().map(Object::loaded_len).fold(0, u64::saturating_add));
+            let caches = (&mut self.hash_cache, &mut self.blob_hash_cache);
+            if let Some(h) = crate::saved_history::prepare(history, doc.id, &prepared.model.generator, &prepared.objects, room, caches) {
+                prepared.objects.extend(h.objects);
+                prepared.history = Some(h.hash);
+                prepared.encode_manifest()?;
+            }
+        }
+        Ok(prepared)
     }
 
     /// Save as a ZIP bundle in memory.
     pub fn save_zip(&mut self, doc: &Document, opts: &SaveOptions) -> Result<(Vec<u8>, SaveStats)> {
-        self.save_zip_within(doc, opts, ZIP_LIMIT)
+        self.save_zip_at(doc, opts, ZIP_LIMIT)
+    }
+
+    fn save_zip_at(&mut self, doc: &Document, opts: &SaveOptions, limit: (u64, usize)) -> Result<(Vec<u8>, SaveStats)> {
+        self.save_with_history_or_without(doc, |w, doc| w.save_zip_within(doc, opts, limit))
     }
 
     /// [`Self::save_zip`] with `limit` (bytes, entries) in place of [`ZIP_LIMIT`]: an archive that
-    /// the full-size composite would take past either is saved without that composite.
+    /// the full-size composite would take past either is saved without that composite, and one
+    /// that the undo history would still take past either is refused.
     fn save_zip_within(&mut self, doc: &Document, opts: &SaveOptions, limit: (u64, usize)) -> Result<(Vec<u8>, SaveStats)> {
         let generation = photocraft_raster::spill::read_error_generation();
         // Another thread encodes the previews while the document is collected and its new
@@ -1250,7 +1339,7 @@ impl PcraftWriter {
         // directory record plus its name again; the archive ends with a 22-byte end record. The
         // full-size composite is left out rather than fail a save that fits without it.
         let stored = |name: &str, len: usize| 76 + 2 * name.len() as u64 + len as u64;
-        let total = 22
+        let mut total = 22
             + stored(MANIFEST, p.manifest.len())
             + previews.iter().map(|(name, data)| stored(name, data.len())).sum::<u64>()
             + entries.iter().map(|(path, _, data)| stored(path, data.len())).sum::<u64>();
@@ -1258,9 +1347,13 @@ impl PcraftWriter {
         if (total > limit.0 || 1 + previews.len() + entries.len() > limit.1)
             && let Some(at) = previews.iter().position(|(name, _)| *name == FULL_COMPOSITE)
         {
-            previews.remove(at);
-            manifest = manifest_json(&p.model, false)?;
+            let (_, composite) = previews.remove(at);
+            total = total.saturating_sub(stored(FULL_COMPOSITE, composite.len()));
+            manifest = manifest_json(&p.model, false, p.history.as_deref())?;
             stats.manifest_bytes = manifest.len();
+        }
+        if p.history.is_some() && (total > limit.0 || 1 + previews.len() + entries.len() > limit.1) {
+            return Err(FormatError::LimitExceeded("the undo history does not fit in a ZIP bundle beside the document".into()));
         }
         // The shared bundle crate owns the ZIP wire format and validates every stored object.
         let mut z = craft_pcraft_bundle::ZipBundleWriter::default();
@@ -1287,7 +1380,7 @@ impl PcraftWriter {
     /// atomically and removes unreferenced objects. The whole save holds the bundle's
     /// `save.lock`, so saves of one bundle from other writers or processes wait their turn.
     pub fn save_dir(&mut self, doc: &Document, dir: &Path, opts: &SaveOptions) -> Result<SaveStats> {
-        self.save_recovery_dir(doc, dir, opts, None)
+        self.save_with_history_or_without(doc, |w, doc| w.save_recovery_dir(doc, dir, opts, None))
     }
 
     pub(crate) fn save_recovery_dir(
@@ -1301,8 +1394,7 @@ impl PcraftWriter {
         let mut prepared = self.prepare(doc, opts)?;
         if let Some(recovery) = recovery {
             prepared.model.document.committed_recovery = Some(serde_json::to_value(recovery)?);
-            prepared.manifest = manifest_json(&prepared.model, prepared.full_composite)?;
-            prepared.stats.manifest_bytes = prepared.manifest.len();
+            prepared.encode_manifest()?;
         }
         let previews = previews(opts)?;
         prepared.match_previews(&previews)?;

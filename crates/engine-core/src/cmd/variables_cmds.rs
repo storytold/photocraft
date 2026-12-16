@@ -286,7 +286,8 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
             let image = Rect::new(dx, dy, dx.saturating_add(sw.ceil() as i32), dy.saturating_add(sh.ceil() as i32));
             match clipped.filter(|_| !target.contains_rect(&image)) {
                 None => {
-                    let source = SmartSource::Embedded { file_name: name, bytes: Arc::new(bytes) };
+                    let bytes = crate::smart_cmds::embeddable(&name, Arc::new(bytes))?;
+                    let source = SmartSource::Embedded { file_name: name, bytes };
                     crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine { m: [sx, 0.0, 0.0, sy, f64::from(dx), f64::from(dy)] })?;
                 }
                 Some(cut) => {

@@ -342,12 +342,16 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         s.own_mask_overlay(index);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let mut doc = (*d.doc).clone();
+    // The copy is written as a save writes the document: with Save History in Document on, a
+    // `.pcraft` copy keeps the undo history (#6053).
+    let mut doc = (*s.active_index().and_then(|i| s.document_to_save(i)).unwrap_or_else(|| d.doc.clone())).clone();
     if p.get("layers").and_then(Value::as_bool) == Some(false) {
-        // "Layers" unchecked in Save a Copy: write the flattened image.
+        // "Layers" unchecked in Save a Copy: write the flattened image, which the saved history
+        // does not lead to.
         let fmt = doc.pixel_format();
         let px = flattened_checked(&doc, fmt, "file.saveACopy")?;
         doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
+        doc.saved_history = None;
     }
     let opts = SaveOpts::from_params(s, p, "file.saveACopy")?;
     // "Alpha Channels" unchecked: the copy leaves out the alpha channels, the Quick Mask with
@@ -359,6 +363,8 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| EngineError::BadParams { cmd: "file.saveACopy".into(), msg: format!("`alphaChannels` must be true or false, got {v}") })?,
     };
     if !alpha_channels {
+        // Its earlier states hold the channels the copy leaves out.
+        doc.saved_history = None;
         photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
     }
     let warnings = save_doc(&doc, &path, opts)?;

@@ -353,6 +353,7 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
             };
             other(format!("the linked file can't be read: {path}"))
         })?;
+        let bytes = embeddable(&file_name, bytes)?;
         sources.push(SmartSource::Embedded { file_name, bytes });
     }
     let parent = doc.id;
@@ -446,12 +447,12 @@ pub use rendering::{
 };
 use rendering::{refresh_link_or_fail, refresh_or_fail};
 pub(crate) use rendering::{render_with_warnings, source_box};
-pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
 #[cfg(test)]
 use source::svg_source_image_in;
 pub use source::vector_scale;
 pub use source::{SourceImage, purge_source_cache, source_bytes, source_cache_bytes, source_decode_count, source_image, svg_source_image};
+pub(crate) use source::{authorize_source, embeddable};
 pub(crate) use source::{restore_unrendered, take_caches};
 pub use unpack::asks_to_retain_transforms;
 

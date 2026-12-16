@@ -96,6 +96,7 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
             continue;
         }
         let (file_name, bytes) = source_bytes(&doc.metadata, src).ok_or_else(|| other("the linked file can't be read"))?;
+        let bytes = super::embeddable(&file_name, bytes)?;
         sources.push((path, SmartSource::Embedded { file_name, bytes }));
     }
     let changed: Vec<(LayerId, SmartSource)> = doc
@@ -315,7 +316,8 @@ pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, 
 /// Replace Contents from a file's name and bytes: what the desktop and web file pickers hand over.
 pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
     decode_source(file_name, &bytes)?; // fail before touching the document
-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, true)
+    let bytes = super::embeddable(file_name, Arc::new(bytes))?;
+    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes }, true)
 }
 
 /// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its
