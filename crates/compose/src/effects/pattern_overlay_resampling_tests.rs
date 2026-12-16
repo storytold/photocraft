@@ -74,7 +74,7 @@ fn expand(runs: &[(usize, [u8; 3])]) -> Vec<[u8; 3]> {
 fn read(d: &Document, x: i32, y: i32, len: usize, column: bool) -> Vec<[u8; 3]> {
     let n = len as i32;
     let rect = if column { Rect::new(x, y, x + 1, y + n) } else { Rect::new(x, y, x + n, y + 1) };
-    let px = crate::render(d, rect).px;
+    let px = &crate::render(d, rect).px;
     let level = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
     px.iter().map(|p| [level(p[0]), level(p[1]), level(p[2])]).collect()
 }
