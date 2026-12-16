@@ -607,6 +607,7 @@ fn writer(doc: &Document) -> Ex<'static> {
         warnings: Vec::new(),
         guides: Default::default(),
         comps: None,
+        timeline_deleted: false,
         smart: SmartOut::new(doc, 8),
         patterns: Vec::new(),
         pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),

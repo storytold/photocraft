@@ -7,6 +7,7 @@ mod actions_single_history;
 mod affinity;
 mod align_edges;
 mod apply_image_scale_rounding;
+mod area_type_path;
 mod artboard_export_names;
 mod artboard_move_overflow;
 mod atn_adjustment_make_props;
