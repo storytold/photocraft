@@ -143,6 +143,8 @@ mod font_picker_first_style_tests;
 #[cfg(test)]
 mod font_picker_recent_tests;
 #[cfg(test)]
+mod font_picker_stack_tests;
+#[cfg(test)]
 mod font_picker_tests;
 #[cfg(test)]
 mod panels_toggle_tests;

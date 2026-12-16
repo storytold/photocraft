@@ -848,11 +848,16 @@ pub(crate) fn parse_prefix_versioned(data: &[u8]) -> Option<Descriptor> {
 /// custom warp's control points (one patch or a split grid) or of a cylinder's mesh (#4112),
 /// which may spill past the source, else the source rect `0..w × 0..h`. Mapping the source rect
 /// instead counts the overhang twice and stretches the placement. A degenerate or non-finite box
-/// falls back to the source rect.
+/// falls back to the source rect. An identity warp is not framed: the reader and the renderer
+/// both ignore it, so the writer must frame the source rect too.
 pub(crate) fn placed_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h: f64) -> [f64; 4] {
     use photocraft_geom::warp::WarpStyle;
     let rect = [0.0, 0.0, w, h];
-    let Some(m) = warp.filter(|wp| matches!(wp.style, WarpStyle::Custom | WarpStyle::Cylinder)).and_then(|wp| wp.mesh.as_ref()).filter(|m| m.is_valid()) else {
+    let Some(m) = warp
+        .filter(|wp| !wp.is_identity() && matches!(wp.style, WarpStyle::Custom | WarpStyle::Cylinder))
+        .and_then(|wp| wp.mesh.as_ref())
+        .filter(|m| m.is_valid())
+    else {
         return rect;
     };
     let inf = f64::INFINITY;
@@ -862,11 +867,14 @@ pub(crate) fn placed_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h
 }
 
 /// The source-space box a projective (Distort / Perspective) placement maps onto its corners: a
-/// cylinder's control-point box, as for an affine placement (#4112), else the source rect. A
-/// custom warp keeps the source rect here: there is no Photoshop reference for that combination.
+/// custom warp's or a cylinder's control-point box, as for an affine placement (#3677, #4112),
+/// else the source rect. Framing the source rect under a custom warp whose control points don't
+/// span it re-rendered the art smaller and shifted inside its corners, so Replace Contents with
+/// the object's own contents changed the picture (#16445).
 pub(crate) fn perspective_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h: f64) -> [f64; 4] {
+    use photocraft_geom::warp::WarpStyle;
     match warp {
-        Some(wp) if wp.style == photocraft_geom::warp::WarpStyle::Cylinder => placed_frame(warp, w, h),
+        Some(wp) if !wp.is_identity() && matches!(wp.style, WarpStyle::Custom | WarpStyle::Cylinder) => placed_frame(warp, w, h),
         _ => [0.0, 0.0, w, h],
     }
 }

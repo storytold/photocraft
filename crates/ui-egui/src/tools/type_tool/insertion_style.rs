@@ -291,6 +291,8 @@ fn run_props(
         Digits::Telugu => "telugu",
         Digits::Kannada => "kannada",
         Digits::Malayalam => "malayalam",
+        Digits::ArabicIndic => "arabicIndic",
+        Digits::Persian => "persian",
     });
     drop_out_of_limit_metrics(&mut run);
     run
