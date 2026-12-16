@@ -314,7 +314,9 @@ fn shapes_painted(app: &PhotocraftApp) -> usize {
     let (Some(t), Some(pv)) = (app.ui.transform.as_ref(), app.transform_preview.as_ref()) else { panic!("Warp is open") };
     let w = t.session.warp().expect("the Warp phase");
     let mut out = Shown::default();
-    let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+    // A screen to paint on: without one the pass has no area and paints nothing at all.
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 640.0))), ..Default::default() };
+    let mut output = egui::Context::default().run_ui(input, |ui| {
         let rect = ui.max_rect();
         show_warp(app, t, pv, w, ui, rect, &mut out);
     });
