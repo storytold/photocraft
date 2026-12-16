@@ -329,6 +329,8 @@ fn an_agent_that_may_not_run_scripts_may_not_answer_their_dialogs() {
     for method in ["ui.dialog.confirm", "ui.dialog.cancel"] {
         let reply = call(&mut app, method, json!({"dialog": id.value()}));
         assert_ne!(reply["ok"], true, "{method}: {reply}");
+        // Refused like any other command: the reply carries the error's code for the agent.
+        assert!(reply["errorCode"].is_string(), "{method}: {reply}");
     }
     assert!(log.answers.borrow().is_empty());
     assert_eq!(waits_at(&app), Some(id), "the run still waits");
