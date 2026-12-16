@@ -20,12 +20,13 @@ const CANVAS_X: [f32; 2] = [100.0, 300.0];
 fn app_with_guide(style: GuideLineStyle) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": SIZE[0], "height": SIZE[1], "background": "white"})).unwrap();
-    app.run("view.newGuide", json!({"orientation": "horizontal", "position": 50})).unwrap();
     app.session.prefs.edit(|prefs| {
         let g = &mut prefs.guides_grid_and_slices;
         g.guide_color = "#bc254d".into();
         g.guide_style = style;
     });
+    // A new guide keeps the colour the preference has when it is made (#18988), so the guide comes after it.
+    app.run("view.newGuide", json!({"orientation": "horizontal", "position": 50})).unwrap();
     app.ui.extras.rulers = false;
     app.ui.extras.grid = false;
     app.ui.extras.guides = true;
