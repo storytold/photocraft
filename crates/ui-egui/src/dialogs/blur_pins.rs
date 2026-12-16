@@ -32,8 +32,9 @@ pub fn handles(command: &str) -> bool {
     kind_of(command).is_some()
 }
 
-/// Whether a Blur Gallery dialog is open. A press on the canvas is then for its pins: no other canvas control may take
-/// it and change the layer the filter is for (#22805).
+/// Whether a Blur Gallery dialog is open. A press on the canvas is then for its pins: the Move tool's transform controls,
+/// the shape scale box and the shape corner-radius handles hide, so they do not take it and change the layer the
+/// filter is for (#22805). The path overlay and the Crop frame do not check this.
 pub(crate) fn gallery_open(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.get::<HostedParamDialog>().and_then(|d| d.key()).is_some_and(handles)
 }

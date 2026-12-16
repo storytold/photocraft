@@ -72,6 +72,7 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 /// (hidden handles take no press).
 fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
+        && !crate::blur_pins::gallery_open(app)
         && app.ui.view.shows(app.ui.view.show.target_path)
         && matches!(
             app.ui.tool,
