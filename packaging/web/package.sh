@@ -125,6 +125,10 @@ if [[ -n "${PHOTOCRAFT_WEB_FONTS_DIR:-}" ]]; then
     # that still resolves outside the folder through a linked directory. (Every cd here runs with
     # CDPATH cleared and silenced: an inherited CDPATH could resolve a relative path in another
     # tree than the one cp reads, and makes cd print the directory.)
+    if [[ ! -e "$src" && ! -L "$src" ]]; then
+      echo "error: $FONTS_MANIFEST: '$f' is missing" >&2
+      exit 1
+    fi
     if ! single_link_regular_file "$src"; then
       echo "error: $FONTS_MANIFEST: '$f' is not a single-link regular file" >&2
       exit 1
