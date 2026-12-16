@@ -123,7 +123,7 @@ fn no_document_reads_convert_to_paragraph_greyed() {
 const CONVERT_IDS: [&str; 3] = ["type.convertTextShape", "type.convertToParagraphText", "type.convertToPointText"];
 
 fn listed_convert_ids(a: &PhotocraftApp) -> Vec<String> {
-    crate::prefs_ui::shortcuts::draft_keymap(a).catalog().iter().map(|def| def.command.id.clone()).filter(|id| CONVERT_IDS.contains(&id.as_str())).collect()
+    crate::prefs_ui::shortcuts::dialog_keymap(a).catalog().iter().map(|def| def.command.id.clone()).filter(|id| CONVERT_IDS.contains(&id.as_str())).collect()
 }
 
 /// The Keyboard Shortcuts dialog lists one convert entry, the toggle, while no key is saved on the engine commands; the
@@ -135,6 +135,24 @@ fn the_keyboard_shortcuts_dialog_lists_one_convert_entry() {
     let runtime: Vec<String> =
         crate::shortcut_dispatch::command_rows(&a).into_iter().map(|def| def.command.id).filter(|id| CONVERT_IDS.contains(&id.as_str())).collect();
     assert!(runtime.contains(&"type.convertToParagraphText".to_owned()) && runtime.contains(&"type.convertToPointText".to_owned()), "{runtime:?}");
+    // The `.kys` imports plan over the draft keymap, not the dialog's list: a set naming either command still binds it.
+    let draft: Vec<String> = crate::prefs_ui::shortcuts::draft_keymap(&a)
+        .catalog()
+        .iter()
+        .map(|def| def.command.id.clone())
+        .filter(|id| CONVERT_IDS.contains(&id.as_str()))
+        .collect();
+    assert!(draft.contains(&"type.convertToParagraphText".to_owned()) && draft.contains(&"type.convertToPointText".to_owned()), "{draft:?}");
+}
+
+/// An empty saved entry (a key another command took over) is no key: the engine convert command stays out of the list.
+#[test]
+fn an_empty_saved_entry_does_not_list_an_engine_convert_command() {
+    let mut a = app(true);
+    a.session.edit_prefs(|p| {
+        p.shortcuts.insert("type.convertToPointText".into(), String::new());
+    });
+    assert_eq!(listed_convert_ids(&a), ["type.convertTextShape"]);
 }
 
 /// A key saved on an engine convert command shows its row in the dialog, so the key can be seen and cleared.
