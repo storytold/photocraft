@@ -987,8 +987,9 @@ fn raw_open_camera_wb_legacy_baseline_pixels() {
     // Default RAW Open (`def_px`/`def_hash`) runs `craft_develop::sensor::demosaic` (`reflect` borders;
     // center pixel `[51905, 40291, 54669]` matched legacy bit-for-bit before craft-libs 54db2f7117); `tuned_px`/`tuned_hash` reflects
     // the `craft_develop` cutover for `RawTuning` (`camera_raw::develop`).
-    // craft-libs 54db2f7117 (NEF white level from each colour's saturation plateau) moved these values.
-    let expected_tuned_hash = if cfg!(target_os = "windows") { 11_608_494_287_871_286_357 } else { 8_451_299_581_473_829_420 };
+    // craft-libs 54db2f7117 (NEF white level from each colour's saturation plateau) moved these values; the tuned
+    // develop now gives the same pixels on Windows and Linux (Linux CI read 11608494287871286357 too).
+    let expected_tuned_hash = 11_608_494_287_871_286_357;
     assert_eq!(
         (def_px, def_hash, tuned_px, tuned_hash),
         (
