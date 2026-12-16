@@ -176,3 +176,79 @@ fn ok_writes_one_color_table_step_with_the_previewed_pixels() {
     assert_eq!(st.history.entries().last().map(String::as_str), Some("Color Table"));
     assert_eq!(pixels(&st.doc), shown, "OK writes what the preview showed");
 }
+
+/// Load… as `color_table_ui::footer_action` fills the form after the picker: Table on Custom and the
+/// document's colours inverted, with a transparent entry.
+fn load_inverted(app: &mut PhotocraftApp, id: DialogId) {
+    let table = app.session.active().expect("a document").doc.color_table.clone().expect("an indexed table");
+    let loaded: Vec<String> = table.colors.iter().map(|[r, g, b]| format!("#{:02x}{:02x}{:02x}", 255 - r, 255 - g, 255 - b)).collect();
+    let dialog = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).expect("the dialog is open");
+    dialog.set_field("table", FieldValue::Text("custom".into()));
+    dialog.set_field("colors", FieldValue::List(loaded.into_iter().map(FieldValue::Text).collect()));
+    dialog.set_field("transparent", FieldValue::Int(0));
+}
+
+/// What the preview and OK send for the open dialog.
+fn sent(app: &PhotocraftApp, id: DialogId) -> Value {
+    crate::filter_dialog::command_params(COMMAND, app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the dialog is open").fields())
+}
+
+/// A preset picked after Load… is what the preview shows and OK applies: the loaded colours and
+/// their transparent entry are not sent.
+#[test]
+fn a_preset_picked_after_load_is_what_the_preview_and_ok_apply() {
+    let mut app = bars_app();
+    let id = open(&mut app);
+    load_inverted(&mut app, id);
+    set_field(&mut app, id, "table", json!("blackBody"));
+    let params = sent(&app, id);
+    assert_eq!(params.get("table"), Some(&json!("blackBody")));
+    assert_eq!(params.get("colors"), None, "the loaded colours are not sent with the preset: {params}");
+    assert_eq!(params.get("transparent"), None, "nor their transparent entry: {params}");
+    let shown = previewed(&mut app).expect("the preview shows the preset");
+    for bar in bars(&shown) {
+        assert!(bar.iter().all(|c| *c < 64), "the preview shows Black Body, not the loaded colours: {:?}", bars(&shown));
+    }
+    crate::dialogs::testing::confirm(&mut app, id).expect("OK runs the command");
+    let doc = &app.session.active().expect("the document is open").doc;
+    assert_eq!(pixels(doc), pixels(&shown), "OK applies what the preview showed");
+    let preset = photocraft_engine::mode_cmds::preset_table("blackBody").expect("Black Body is a preset");
+    let table = doc.color_table.as_ref().expect("an indexed table");
+    assert_eq!(table.colors, preset, "the document takes the Black Body table");
+    assert_eq!(table.transparent, None, "with no transparent entry");
+}
+
+/// Load… after a preset puts the Table menu on Custom, so the loaded colours are sent and shown.
+#[test]
+fn load_after_a_preset_applies_the_loaded_colours() {
+    let mut app = bars_app();
+    let id = open(&mut app);
+    set_field(&mut app, id, "table", json!("spectrum"));
+    load_inverted(&mut app, id);
+    let params = sent(&app, id);
+    assert_eq!(params.get("table"), Some(&json!("custom")));
+    assert_eq!(params.get("colors").and_then(Value::as_array).map(Vec::len), Some(4), "the loaded colours are sent: {params}");
+    assert_eq!(params.get("transparent"), Some(&json!(0)));
+    let shown = previewed(&mut app).expect("the preview shows the loaded table");
+    let shown = bars(&shown);
+    // Entry 0 (the blue bar's) is the transparent one; every other bar takes its loaded (inverted) entry.
+    assert_eq!([shown[0], shown[1], shown[3]], [[0, 255, 255], [255, 0, 255], [0, 0, 255]], "the loaded colours show: {shown:?}");
+}
+
+/// Reset after Load… restores the opening values: the loaded colours are not sent and the preview
+/// shows the document's own table again.
+#[test]
+fn reset_after_load_drops_the_loaded_colours() {
+    let mut app = bars_app();
+    let id = open(&mut app);
+    let opening = sent(&app, id);
+    load_inverted(&mut app, id);
+    let ctx = app.ctx().clone();
+    assert!(app.framework.dialogs.reset_by_id(&ctx, id), "Reset changes the loaded form");
+    let params = sent(&app, id);
+    assert_eq!(params, opening, "Reset sends what the dialog opened with");
+    assert_eq!(params.get("colors"), None, "no loaded colours after Reset: {params}");
+    if let Some(shown) = previewed(&mut app) {
+        assert_eq!(bars(&shown), vec![[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]], "the preview shows the opening table");
+    }
+}
