@@ -8,8 +8,9 @@ pub(super) struct LineMetrics {
     pub(super) leading: f32,
 }
 
-/// Most line-breaking passes area type makes for one paragraph, over all its plans (each span
-/// left empty for a word that doesn't fit costs a pass). Past it, words overflow their spans.
+/// Most line-breaking passes area type makes for one paragraph, over all its plans for one
+/// hyphenation (each span left empty for a word that doesn't fit costs a pass); each hyphenation
+/// pass of the paragraph starts the count again. Past it, words overflow their spans.
 pub(super) const MAX_AREA_PASSES: usize = 32;
 
 /// Most rows one area paragraph is planned on.
@@ -82,7 +83,8 @@ struct Need {
 /// later span holds but another span of the shape would means the shape is full: it and the rest are
 /// hidden. Only a word no span holds overflows its span. Parley doesn't report a line's
 /// trailing whitespace while breaking, so overflowing lines are found after a pass and the
-/// paragraph broken again; `budget` (shared by the paragraph's calls) bounds the passes.
+/// paragraph broken again; `budget` (shared by the paragraph's calls for one hyphenation, and
+/// refilled for each hyphenation pass) bounds the passes.
 ///
 /// Horizontal scale applies after shaping, so each line breaks at its span width divided by
 /// `scale`; widths compared with spans are the scaled ones.

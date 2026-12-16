@@ -25,6 +25,7 @@ use skrifa::raw::types::Tag;
 use crate::fonts::FontDb;
 
 mod area;
+mod hyphen;
 mod lines;
 mod navigate;
 mod paragraphs;
@@ -388,9 +389,21 @@ impl Layouter {
     }
 
     /// Breaks one paragraph and stacks its lines below the previous paragraph's.
-    fn layout_paragraph(&mut self, fonts: &mut FontDb, out: &mut TextLayout, flow: &mut Flow, para: Para<'_>) {
+    fn layout_paragraph(&mut self, fonts: &mut FontDb, out: &mut TextLayout, flow: &mut Flow, mut para: Para<'_>) {
         let env = para.env;
-        let (mut layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+        let (mut layout, mut area_slots, mut area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+        // Hyphenation: break again with a hyphen's room at each hyphenation point that ends a line,
+        // until the lines end where the room was made.
+        let mut passes = 0;
+        while !para.hyphens.points.is_empty() {
+            let Some(mut next) = para.hyphens.next(para.hyphen_ends(&layout)) else { break };
+            passes += 1;
+            if passes > hyphen::MAX_HYPHEN_PASSES {
+                next = hyphen::Hyphens::default();
+            }
+            para = para.with_hyphens(next);
+            (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+        }
         layout.align(para.alignment(), para.align_options());
         if flow.prev_baseline.is_some() {
             flow.pending_space += para.ps.space_before_pt * env.k;

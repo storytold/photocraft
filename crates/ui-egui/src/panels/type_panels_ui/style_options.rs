@@ -28,8 +28,7 @@ pub(crate) const ROWS_CHAR: [StyleAttribute; 10] = [
 ];
 
 /// The rows of a paragraph style: the character rows, then the paragraph rows.
-// #6710: layout never hyphenates; the editor does not offer it
-pub(crate) const ROWS_PARA: [StyleAttribute; 16] = [
+pub(crate) const ROWS_PARA: [StyleAttribute; 17] = [
     StyleAttribute::Font,
     StyleAttribute::Size,
     StyleAttribute::Leading,
@@ -46,6 +45,7 @@ pub(crate) const ROWS_PARA: [StyleAttribute; 16] = [
     StyleAttribute::EndIndent,
     StyleAttribute::SpaceBefore,
     StyleAttribute::SpaceAfter,
+    StyleAttribute::Hyphenate,
 ];
 
 /// The engine's attribute key of a style attribute (`attrs`, `characterAttrs`, `paragraphAttrs`, `resolved`).
@@ -222,6 +222,7 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
             ParagraphChange::FirstLineIndent(v) => json!({ "first_line_indent_pt": v }),
             ParagraphChange::SpaceBefore(v) => json!({ "space_before_pt": v }),
             ParagraphChange::SpaceAfter(v) => json!({ "space_after_pt": v }),
+            ParagraphChange::Hyphenate(v) => json!({ "hyphenate": v }),
             _ => return None,
         },
         _ => return None,
