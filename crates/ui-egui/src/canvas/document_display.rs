@@ -468,6 +468,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let mut turned = None;
     // What the CPU display read from the composite this pass, and how long its pass took.
     let mut cpu_read: Option<(PixelRect, f64)> = None;
+    // How long bringing the picture up to date took this pass (ms), for a Properties-panel drag that cannot keep up
+    // (`adjust_preview::live_drawn`); `None` when the pass prepared no picture. The CPU display also draws it in this
+    // time; the GPU picture is painted later, outside it, so only its preparation counts.
+    let mut picture_ms: Option<f64> = None;
     // What the tool host did; none in a measuring run, where it does not run.
     let mut hosted: Option<ToolHostResponse> = None;
     let mut overlay_context = None;
@@ -550,6 +554,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let doc = current.as_ref().unwrap_or(doc);
         let size = PixelSize::new(doc.size.width, doc.size.height);
         // The picture is prepared after the controls, so a gradient's live proposal shows in the pass that made it.
+        let picture_started = crate::gpu_canvas::now_ms();
         let picture = gpu_ok
             .then(|| {
                 let (xf, target) = (if jumped { &space.view } else { &drawn }, &given);
@@ -569,6 +574,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             Some(picture) => Some(Prepared::Gpu(picture)),
             None => CompositePrep::new(app, ctx, idx, output, live.as_ref()).map(Prepared::Cpu),
         };
+        if prepared.is_some() {
+            *picture_ms.get_or_insert(0.0) += crate::gpu_canvas::now_ms() - picture_started;
+        }
         // The grid reads the committed composite; with the GPU picture on there is no CPU one yet.
         let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && matches!(prepared, Some(Prepared::Gpu(_))))
             .then(|| CompositePrep::new(app, ctx, idx, output, None))
@@ -605,6 +613,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let started = crate::gpu_canvas::now_ms();
             let out = frame.apply(RasterDisplay::new(label.clone(), composite as &dyn RasterSource)).picture().show_at(ui, body.rect);
             cpu_read = out.read.map(|read| (read, crate::gpu_canvas::now_ms() - started));
+            *picture_ms.get_or_insert(0.0) += crate::gpu_canvas::now_ms() - started;
         }
         if let Some(overlay) = &overlay {
             let display = RasterDisplay::new(Label::Empty, overlay as &dyn RasterSource).id_salt("pc-channel-view").picture();
@@ -639,6 +648,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let px = u64::from(read.width().unsigned_abs()) * u64::from(read.height().unsigned_abs());
         let whole = u64::from(doc.size.width) * u64::from(doc.size.height);
         app.perf.record(if px >= whole { "full" } else { "rect" }, px, ms, 0.0);
+    }
+    // A pass that prepared no picture drew nothing of the drag's value, so it tells nothing of its cost.
+    if let Some(ms) = picture_ms {
+        crate::adjust_preview::live_drawn(app, doc.id, ms);
     }
     // A measuring run ran none of them; the real run did, and commands asked while it ran wait for the next pass.
     if !measuring {
