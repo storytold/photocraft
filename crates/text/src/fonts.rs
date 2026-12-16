@@ -797,7 +797,14 @@ impl FontDb {
         let same_face = faces.iter().any(|f| {
             f.italic == italic && (f.weight.round() as u16 == weight || f.axes.iter().any(|(tag, min, _, max)| tag == "wght" && (*min..=*max).contains(&w)))
         });
-        same_face || self.named_instance(family, &faces, ps).is_some()
+        if same_face {
+            return true;
+        }
+        // Selecting the face adds the instance's axis values to the style's variations only when
+        // `ps` names a variable face's instance, the same lookup rendering uses.
+        let mut style = photocraft_doc::text::CharStyle { font_family: family.to_string(), postscript_name: Some(ps.to_string()), ..Default::default() };
+        self.select_named_face(&mut style);
+        !style.variations.is_empty()
     }
 
     /// Select an exact face for shaping. Private aliases are runtime-only: the document keeps
