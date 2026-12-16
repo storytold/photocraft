@@ -274,9 +274,10 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     h.run_steps(3);
     assert_eq!(h.state().session.journal.len(), n, "showing the bar issues nothing");
     let initial_brush = (*h.state().session.tools.brush).clone();
-    // Drag the Opacity field left: many frames, one journal entry.
+    // Drag the Opacity label left: many frames, one journal entry. Only an options bar field's label scrubs; a drag
+    // on its body selects text (#16814, measured, later than this test).
     let label = caption_rect(&h, "Opacity");
-    let start = egui::pos2(label.right() + 40.0, label.center().y);
+    let start = label.center();
     h.hover_at(start);
     h.run();
     h.drag_at(start);
@@ -415,8 +416,9 @@ fn editing_the_options_bar_amount_reenables_smoothing() {
     h.state_mut().run("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false, "amount": 0.4}}})).unwrap();
     h.run_steps(3);
     let n = h.state().session.journal.len();
+    // The label scrubs; the field's body is the text's (#16814).
     let label = caption_rect(&h, "Smoothing");
-    let at = egui::pos2(label.right() + 25.0, label.center().y);
+    let at = label.center();
     h.hover_at(at);
     h.run_steps(2);
     h.drag_at(at);

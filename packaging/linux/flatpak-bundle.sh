@@ -77,7 +77,7 @@ WRAPPER
   chmod 755 "$WORK/stage/bin/photocraft"
   sed -e "s|^Icon=$APP_ID$|Icon=$FLATPAK_ID|" \
       -e "s|^Name=PhotoCraft$|Name=PhotoCraft Nightly|" \
-      -e 's|^StartupWMClass=.*|StartupWMClass=ai.storyteller.photocraft.nightly-v1|' \
+      -e "s|^StartupWMClass=.*|StartupWMClass=$FLATPAK_ID|" \
       -e '/^MimeType=/d' \
       "$WORK/stage/share/applications/$APP_ID.desktop" >"$WORK/stage/share/applications/$FLATPAK_ID.desktop"
   rm -f "$WORK/stage/share/applications/$APP_ID.desktop"

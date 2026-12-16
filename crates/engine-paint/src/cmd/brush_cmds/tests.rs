@@ -1448,7 +1448,8 @@ fn live_and_commit(s: &Session, cmd: &str, base: Value, pts: &[[f64; 3]]) -> (Li
     p["points"] = json!([pts[0]]);
     let mut live = LiveStroke::begin_with(s, cmd, &p).unwrap();
     for c in pts[1..].chunks(2) {
-        let sp: Vec<StrokePoint> = c.iter().map(|q| StrokePoint::new(q[0], q[1], q[2] as f32)).collect();
+        // Match the command's axis-presence semantics, including omitted rotation.
+        let sp = parse_points(&json!({"points": c}), cmd).unwrap();
         live.push(&sp).unwrap();
     }
     p["points"] = json!(pts);
@@ -1919,6 +1920,57 @@ fn light_pressure_brush_clear_matches_across_committed_and_live_symmetry() {
 }
 
 #[test]
+fn rotation_presence_survives_legacy_arrays_objects_and_command_replay() {
+    for (point, expected) in [
+        (json!([10, 20]), false),
+        (json!([10, 20, 1]), false),
+        (json!([10, 20, 1, 0, 0, 0]), true),
+        (json!([10, 20, 1, 0, 0, 90]), true),
+        (json!([10, 20, 1, 0, 0, 0, 16, 1, 0]), false),
+        (json!([10, 20, 1, 0, 0, 0, 16, 1, 0, 1]), true),
+        (json!({"x": 10, "y": 20}), false),
+        (json!({"x": 10, "y": 20, "rotation": 0}), true),
+        (json!({"x": 10, "y": 20, "rotation": 0, "pressurePresent": false}), false),
+        (json!({"x": 10, "y": 20, "rotation": 0, "rotationPresent": true, "pressurePresent": false}), true),
+    ] {
+        let parsed = super::parse_points(&json!({"points": [point]}), "paint.mixerBrush").unwrap();
+        assert_eq!(parsed[0].rotation_present.unwrap_or(false), expected);
+        let replay = super::parse_points(&json!({"points": serde_json::to_value(&parsed).unwrap()}), "paint.mixerBrush").unwrap();
+        assert_eq!(replay, parsed);
+    }
+}
+
+#[test]
+fn invalid_rotation_metadata_rejects_the_whole_stroke() {
+    for invalid in [
+        json!([20, 20, 1, 0, 0, null]),
+        json!([20, 20, 1, 0, 0, 0, 0, 1, 0, 2]),
+        json!({"x": 20, "y": 20, "rotation": null}),
+        json!({"x": 20, "y": 20, "rotationPresent": "false"}),
+    ] {
+        let mut s = session(80, 40);
+        let before = s.active().unwrap().doc.clone();
+        assert!(s.execute("paint.mixerBrush", json!({"points": [[10, 20], invalid]})).is_err());
+        assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    }
+}
+
+#[test]
+fn explicit_rotation_absence_and_unknown_survive_object_and_array_replay() {
+    for (point, expected) in [
+        (json!([10, 20, 1, 0, 0, 90, 0, 1, 1, 0]), Some(false)),
+        (json!([10, 20, 1, 0, 0, 90, 0, 1, 1, -1]), None),
+        (json!({"x": 10, "y": 20, "rotation": 90, "rotationPresent": false}), Some(false)),
+        (json!({"x": 10, "y": 20, "rotation": 90, "rotationPresent": null}), None),
+    ] {
+        let points = super::parse_points(&json!({"points": [point]}), "paint.mixerBrush").unwrap();
+        assert_eq!(points[0].rotation_present, expected);
+        let replay = super::parse_points(&json!({"points": serde_json::to_value(&points).unwrap()}), "paint.mixerBrush").unwrap();
+        assert_eq!(points, replay);
+    }
+}
+
+#[test]
 fn sampled_even_tip_symmetry_preserves_mirrored_geometry_in_live_and_committed_strokes() {
     for depth in [8, 16] {
         for mode in ["vertical", "horizontal", "dual"] {
@@ -2000,4 +2052,58 @@ fn color_replacement_and_background_eraser_keep_the_corners_of_a_fast_stroke() {
         assert!(same_pixels(&paint(cmd, true), &paint(cmd, false), all), "{cmd}: Smoothing at 0 % changed the stroke");
     }
     assert!(!same_pixels(&paint("paint.stroke", true), &paint("paint.stroke", false), all), "the Brush rounds the corners");
+}
+
+/// #11351: a Brush dab into a feathered layer mask changes the composite past the dab, as far as
+/// the feather blurs it. The stroke's own (dab-tight) hint must not narrow the edit's damage back
+/// to the dab, or the canvas redraws the stroke clipped to hard-edged blocks until something
+/// (moving the Feather slider) redraws everything. A mask without a feather keeps the tight hint.
+#[test]
+fn a_brush_dab_into_a_feathered_mask_damages_the_feathers_halo() {
+    use photocraft_doc::{Document, LayerMask};
+    let composite = |d: &Document| photocraft_compose::render(d, d.bounds());
+    // The composite of `after` equals `before`'s outside `damage`.
+    let unchanged_outside = |before: &Document, after: &Document, damage: Rect| {
+        let (x, y) = (composite(before), composite(after));
+        let w = before.bounds().width() as i32;
+        x.px.iter().zip(&y.px).enumerate().all(|(i, (p, q))| p == q || damage.contains(i as i32 % w, i as i32 / w))
+    };
+    let mut s = session(1024, 768);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": [0.4, 0.5, 0.6, 1.0]})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("mask", |doc, _| {
+        doc.layer_mut(id).unwrap().mask = Some(LayerMask { feather: 10.0, ..LayerMask::reveal_all() });
+        Ok(())
+    })
+    .unwrap();
+    let dab_at = |s: &mut Session, x: i32, y: i32| {
+        let r = s.execute("paint.stroke", json!({"points": [[x, y]], "size": 20, "hardness": 100, "color": "#000000", "target": "mask"})).unwrap();
+        let v = |i: usize| r["damage"][i].as_i64().unwrap() as i32;
+        Rect::new(v(0), v(1), v(0) + v(2), v(1) + v(3))
+    };
+    let before = s.active().unwrap().doc.clone();
+    let reach = photocraft_compose::masks::pixel_feather_reach(before.layer(id).unwrap());
+    assert!(reach > 30, "three sigmas of a 10 px feather: {reach}");
+    let dab = dab_at(&mut s, 500, 400);
+    let after = s.active().unwrap().doc.clone();
+    assert!(!dab.is_empty() && composite(&before).px != composite(&after).px, "the dab painted the mask");
+    assert_eq!(s.damage_misses, 0);
+    let d = s.active().unwrap().last_damage.expect("a bounded dab");
+    // The damage reaches past the dab on every side (the feather's halo) ...
+    assert!(d.x0 < dab.x0 && d.y0 < dab.y0 && d.x1 > dab.x1 && d.y1 > dab.y1, "damage {d:?} misses the feather around {dab:?}");
+    // ... without covering the whole canvas, and no changed pixel escapes it.
+    assert!(d.size().area() < after.bounds().size().area() / 4, "still a local redraw: {d:?}");
+    assert!(unchanged_outside(&before, &after, d), "the feathered stroke changed pixels outside {d:?}");
+
+    // Without a feather the composite changes only under the dab: the hint stays tight.
+    s.edit("no feather", |doc, _| {
+        doc.layer_mut(id).unwrap().mask.as_mut().unwrap().feather = 0.0;
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let dab = dab_at(&mut s, 200, 200);
+    assert_eq!(s.active().unwrap().last_damage, Some(dab));
+    assert!(unchanged_outside(&before, &s.active().unwrap().doc, dab));
 }

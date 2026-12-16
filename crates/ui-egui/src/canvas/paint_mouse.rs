@@ -33,11 +33,20 @@ use crate::state::Tool;
 pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     let tool = app.ui.tool;
     initialize_new_brush(app);
-    if !has_brush_picker(tool) || app.ui.brush_tool == tool {
-        return;
+    if let Some((brush, outgoing)) = brush_for_tool(app, tool) {
+        *app.session.tools.brush = brush;
+        finish_brush_switch(app, tool, outgoing);
     }
-    // The live brush is the outgoing tool's, so save it there before the new one takes over: any
-    // edit it made since it was last active is in it, so its copy never goes stale.
+}
+
+/// Prepare the brush for a different painting tool before changing who owns the session brush:
+/// the brush `tool` takes over and the outgoing tool's brush to save (a new Brush seeded with its
+/// pressure defaults).
+pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSettings, BrushSettings)> {
+    if !has_brush_picker(tool) || app.ui.brush_tool == tool {
+        return None;
+    }
+    // The live outgoing brush supplies the session fields and defaults for a first use.
     let current = (*app.session.tools.brush).clone();
     let outgoing_tool = app.ui.brush_tool;
     let mut outgoing = current.clone();
@@ -46,8 +55,7 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
         // slot, leaving the current brush that other tools inherit exactly as it was.
         brush_pressure_defaults(&mut outgoing);
     }
-    save_brush(app, outgoing_tool, outgoing);
-    *app.session.tools.brush = match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
+    let incoming = match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
         Some((_, b)) => {
             // A brush remembered from the previous run holds its stored tips as references:
             // load their full bitmaps (a missing one keeps painting with its preview).
@@ -142,6 +150,12 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             b
         }
     };
+    Some((incoming, outgoing))
+}
+
+/// Save the outgoing tool's brush and give ownership of the session brush to the selected tool.
+pub(crate) fn finish_brush_switch(app: &mut PhotocraftApp, tool: Tool, outgoing: BrushSettings) {
+    save_brush(app, app.ui.brush_tool, outgoing);
     // The picked preset belongs to the outgoing tool's brush: keep it with that tool, and take the
     // incoming tool's own (none for a brush not picked from a preset), so Update Brush can't
     // overwrite one tool's preset with another tool's brush. The engine keeps the set-aside
@@ -495,6 +509,8 @@ pub(crate) enum ContextPopup {
     Menu(MenuKind),
     /// The Brush Preset picker.
     BrushPicker,
+    /// The gradient preset picker of the Gradient tool (#12013).
+    GradientPicker,
 }
 
 fn type_background_click_id(app: &PhotocraftApp) -> Option<(egui::Id, egui::Id)> {
@@ -541,6 +557,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     use crate::canvas_tool_menu as menu;
     // Puppet Warp's pin menu, opened earlier in the pass, takes the right-click (#16734).
     if crate::puppet_ui::menu_open(app) {
+        return None;
+    }
+    // Over the warp grid the transform menu in its Warp form opens instead (#12493).
+    if crate::transform_tool::warp_grid_menu(app) {
         return None;
     }
     if crate::brush_mode_menu::opens_on(app, tool, mods, Some(doc)) {
@@ -595,6 +615,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     if menu::pasteboard_at(app, tool, doc) {
         return Some(ContextPopup::Menu(MenuKind::Pasteboard));
     }
+    // A pending Perspective Crop quad: Crop / Cancel (#11805).
+    if tool == Tool::PerspectiveCrop && crate::perspective_crop_ui::quad(app).is_some() {
+        return Some(ContextPopup::Menu(MenuKind::PerspectiveCrop));
+    }
     // #19567: Alt alone over the image does not open the marquee or lasso selection menu.
     if source == ContextSource::Pointer
         && mods == Mods::ALT
@@ -618,6 +642,11 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     // A waiting Remove stroke takes no right-click: nothing opens over its tint (#12551).
     if right_click_picker(tool) && !crate::retouch_ui::remove_pending_live(app) {
         return Some(ContextPopup::BrushPicker);
+    }
+    // The Gradient tool opens its preset picker, in both modes, whatever the layer but a live gradient fill, also on
+    // the pasteboard (#12013, #17508).
+    if tool == Tool::Gradient && crate::gradient_ui::right_click_picks_preset(app) {
+        return Some(ContextPopup::GradientPicker);
     }
     if menu::editing_text(app, tool) {
         if source == ContextSource::Pointer && mods == Mods::NONE && take_type_background_release(app, doc) {

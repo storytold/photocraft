@@ -3,14 +3,14 @@ use photocraft_text::warp::Warp;
 
 use super::{Affine, Arc, Document, LayerContent, LayerId, PhotocraftApp, Point, PoisonError, TextLayer, TextLayout, text_layer};
 
-/// Layout of a type layer (cached per document revision) and its text → document transform.
+/// Layout of a type layer (cached per document revision and shared font generation) and its text → document transform.
 pub fn layout(app: &mut PhotocraftApp, id: LayerId) -> Option<(Arc<TextLayout>, Affine, String)> {
     let dragged = crate::type_transform::current_transform(app, id);
     // Borrows the document in place (no clone): the canvas hover hit-tests type every frame.
     let st = app.session.active()?;
     let t = text_layer(&st.doc, id)?;
     let transform = dragged.unwrap_or(t.transform);
-    let key = (st.doc.id.0, st.revision, id.0);
+    let key = (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation(), id.0);
     if let Some((k, l)) = &app.type_layout
         && *k == key
     {
@@ -32,10 +32,54 @@ pub(super) fn to_text(aff: &Affine, x: f64, y: f64) -> (f32, f32) {
 /// over a layer it is only near (#16612): the topmost layer with a laid-out line there, else the
 /// topmost whose text or shown pixels' bounds hold the point, else the nearest within the slop.
 pub(crate) fn hit_layer(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<LayerId> {
+    hit_layer_by(app, x, y, |app, id| layout(app, id).map(|(l, aff, _)| (l, aff)))
+}
+
+/// The layouts the canvas hover keeps, one per type layer, for one document revision and shared font generation (an
+/// installed font can change a layout the revision does not see): the hover asks every frame, and `layout` keeps a
+/// single entry, so with several type layers each would lay out the others again.
+#[derive(Debug, Default)]
+pub(super) struct HoverLayouts {
+    key: Option<(u64, u64, u64)>,
+    layouts: std::collections::HashMap<LayerId, Arc<TextLayout>>,
+}
+
+/// [`hit_layer`] for the canvas hover: each type layer's layout is kept in `cache` for the document revision, and none is
+/// laid out while the font scan still runs (`try_shared`, so the hover never waits for it): the shown pixels answer then.
+pub(super) fn hover_hit_layer(app: &mut PhotocraftApp, cache: &mut HoverLayouts, x: f64, y: f64) -> Option<LayerId> {
+    let key = app.session.active().map(|st| (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation()));
+    if cache.key != key {
+        cache.key = key;
+        cache.layouts.clear();
+    }
+    hit_layer_by(app, x, y, |app, id| {
+        let kept = cache.layouts.get(&id).cloned();
+        let l = match kept {
+            Some(l) => l,
+            None => {
+                photocraft_text::try_shared()?;
+                let (l, _, _) = layout(app, id)?;
+                cache.layouts.insert(id, l.clone());
+                l
+            }
+        };
+        let t = text_layer(&app.session.active()?.doc, id)?;
+        let aff = crate::type_transform::current_transform(app, id).unwrap_or(t.transform);
+        Some((l, aff))
+    })
+}
+
+/// [`hit_layer`] with the layout of a layer, and its text → document transform, from `lay`.
+fn hit_layer_by(
+    app: &mut PhotocraftApp,
+    x: f64,
+    y: f64,
+    mut lay: impl FnMut(&mut PhotocraftApp, LayerId) -> Option<(Arc<TextLayout>, Affine)>,
+) -> Option<LayerId> {
     let slop = hit_slop(app);
     let mut best: Option<(Hit, LayerId)> = None;
     for id in hit_candidates(app)? {
-        let Some(hit) = hit_of(app, id, x, y, slop) else { continue };
+        let Some(hit) = hit_of(app, &mut lay, id, x, y, slop) else { continue };
         if hit == Hit::Line {
             return Some(id);
         }
@@ -59,7 +103,14 @@ enum Hit {
 }
 
 /// How document point (`x`, `y`) lands on layer `id`, `None` further than `slop` from it.
-fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Option<Hit> {
+fn hit_of(
+    app: &mut PhotocraftApp,
+    lay: &mut impl FnMut(&mut PhotocraftApp, LayerId) -> Option<(Arc<TextLayout>, Affine)>,
+    id: LayerId,
+    x: f64,
+    y: f64,
+    slop: f32,
+) -> Option<Hit> {
     // The pixels shown count too: a PSD's type keeps Photoshop's rendering until edited,
     // which can sit off our layout when fonts are substituted (#123).
     let shown_area = shown_bounds(app, id, 0.0);
@@ -77,7 +128,7 @@ fn hit_of(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64, slop: f32) -> Op
         return Some(Hit::Line);
     }
     let mut laid = None;
-    if let Some((l, aff, _)) = layout(app, id) {
+    if let Some((l, aff)) = lay(app, id) {
         let (tx, ty) = to_text(&aff, x, y);
         if !deformed && photocraft_text::text_point_on_line(&l, tx, ty) {
             return Some(Hit::Line);
@@ -271,7 +322,7 @@ fn glyph_quads(app: &PhotocraftApp, id: LayerId, within: kurbo::Rect, cell: i32)
 /// [`hit_layer`] finds there (it commits, and is never the move reach), then the edited text or the inside of
 /// its box (the caret). So the areas are where `hit_layer` ranks another layer over the edited one (its lines, its
 /// bounds, its slop where it is nearer), less the edited box and its handle squares. They are kept to the edited frame
-/// grown by the move reach:
+/// (for warped type, with the area it is drawn in) grown by the move reach:
 /// further out nothing of the edit takes a press, which is the tool's anyway.
 pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>> {
     let Some(ed) = app.ui.text_edit.clone() else { return Vec::new() };
@@ -281,6 +332,8 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     let id = LayerId(ed.layer);
     let Some((frame, aff)) = crate::type_transform::source_rect(app, id) else { return Vec::new() };
     let Some(edited_frame) = crate::type_transform::quad_of(frame, &aff) else { return Vec::new() };
+    // Where the edit can take a press, before the move reach: warped type's editor reaches past its frame.
+    let Some(edit_area) = drawn_frame(app, id).and_then(|(rect, aff)| crate::type_transform::quad_of(rect, &aff)) else { return Vec::new() };
     let zoom = f64::from(app.point_zoom().max(0.01));
     let reach_out = crate::type_transform::MOVE_REACH_PT / zoom;
     let slop = hit_slop(app);
@@ -304,11 +357,11 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
         if edited_at.is_some() { (hit_quads(app, id, 0.0), hit_quads(app, id, slop), line_quads(app, id)) } else { Default::default() };
     let edited_deformed = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(photocraft_text::warp::deforms);
     // What `hit_layer` finds the edited text on: its lines, or for deformed text the pixels its glyphs cover (kept to the
-    // frame's reach, which is all the areas are kept to). Only a layer above it is cut by them.
+    // edit area, the drawn frame, which is all the areas are kept to). Only a layer above it is cut by them.
     let mut edited_cover = edited_lines.clone();
     if edited_deformed && edited_at.is_some_and(|at| at > 0) {
-        let xs = edited_frame.map(|p| p.x);
-        let ys = edited_frame.map(|p| p.y);
+        let xs = edit_area.map(|p| p.x);
+        let ys = edit_area.map(|p| p.y);
         let fold = |v: [f64; 4], f: fn(f64, f64) -> f64, init: f64| v.into_iter().fold(init, f);
         let window = kurbo::Rect::new(
             fold(xs, f64::min, f64::INFINITY) - reach_out,
@@ -364,7 +417,7 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
                 pieces.extend(edited_lines.iter().fold(vec![line.to_vec()], |kept, cut| kept.iter().flat_map(|piece| minus(piece, cut)).collect()));
             }
         }
-        let mut pieces: Vec<Vec<kurbo::Point>> = pieces.iter().map(|piece| clip_outset(piece, &edited_frame, reach_out)).collect();
+        let mut pieces: Vec<Vec<kurbo::Point>> = pieces.iter().map(|piece| clip_outset(piece, &edit_area, reach_out)).collect();
         for cut in &cuts {
             pieces = pieces.iter().flat_map(|piece| minus(piece, cut)).collect();
         }
@@ -488,16 +541,42 @@ pub(super) fn is_vertical(app: &PhotocraftApp, id: LayerId) -> bool {
     app.session.active().and_then(|s| text_layer(&s.doc, id)).is_some_and(|t| t.orientation == photocraft_doc::text::Orientation::Vertical)
 }
 
-/// The warp of a layer set on a path (type on a path), `None` for any other text. The path carries the line, so
-/// carets, selections and hits go through it.
-pub(super) fn path_warp(app: &PhotocraftApp, id: LayerId, l: &TextLayout) -> Option<Warp> {
+/// How layer `id` is drawn off its laid-out lines, as the renderer draws it: along the path it is set on, or bent by
+/// its Warp Text style (#9701). `None` for any other text. Carets, selections and hits go through it, so they stay on
+/// the glyphs shown.
+pub(super) fn deform(app: &PhotocraftApp, id: LayerId, l: &TextLayout) -> Option<Warp> {
     let t = text_layer(&app.session.active()?.doc, id)?;
-    let text_start = l.line_bounds().map_or(0.0, |bounds| f64::from(bounds[0]));
-    Warp::on_path_oriented(&t.shape, text_start, l.vertical)
+    photocraft_text::render::layout_deform(l, t)
+}
+
+/// The frame of layer `id` in text space, grown for type bent by Warp Text to hold the area its glyphs are drawn in as
+/// well as its laid-out frame, and the layer's transform to the document. Any other text keeps its laid-out frame
+/// ([`crate::type_transform::source_rect`]). While the type is edited, presses in it are the editor's.
+pub(super) fn drawn_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<(kurbo::Rect, Affine)> {
+    let (mut frame, aff) = crate::type_transform::source_rect(app, id)?;
+    let (l, _, _) = layout(app, id)?;
+    let t = text_layer(&app.session.active()?.doc, id)?;
+    if Warp::on_path(&t.shape).is_none()
+        && let Some(warp) = photocraft_text::render::layout_warp(&l, t.warp.as_ref())
+        && let Some(b) = l.bounds()
+    {
+        let [x0, y0, x1, y1] = b.map(f64::from);
+        // Sampled inside as well as along the edges: a bulging style bends the middle out.
+        const STEPS: u32 = 32;
+        for i in 0..=STEPS {
+            for j in 0..=STEPS {
+                let (x, y) = warp.apply(x0 + (x1 - x0) * f64::from(i) / f64::from(STEPS), y0 + (y1 - y0) * f64::from(j) / f64::from(STEPS));
+                if x.is_finite() && y.is_finite() {
+                    frame = frame.union_pt(kurbo::Point::new(x, y));
+                }
+            }
+        }
+    }
+    Some((frame, aff))
 }
 
 /// A line-space point (along the line, across it) in document space: the line turns to text space, bends along the
-/// path when there is one, and the layer's transform places it.
+/// path or by the warp when there is one, and the layer's transform places it.
 pub(super) fn doc_point(l: &TextLayout, aff: &Affine, warp: Option<&Warp>, x: f32, y: f32) -> Point {
     let (tx, ty) = l.to_text(x, y);
     let (tx, ty) = match warp {
@@ -515,11 +594,16 @@ pub(super) fn doc_point(l: &TextLayout, aff: &Affine, warp: Option<&Warp>, x: f3
 pub(super) fn hit_at(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64) -> (usize, usize) {
     let Some((l, aff, text)) = layout(app, id) else { return (0, 0) };
     let (tx, ty) = to_text(&aff, x, y);
-    // Type on a path: the point's place along the path is the position in the (single) line.
     let text_end = l.line_bounds().map_or(0.0, |bounds| f64::from(bounds[2]));
-    let (tx, ty) = path_warp(app, id, &l)
-        .and_then(|warp| warp.path_text_x_near_text(f64::from(tx), f64::from(ty), text_end))
-        .map_or((tx, ty), |offset| l.to_text(offset as f32, -1.0));
+    let (tx, ty) = match deform(app, id, &l) {
+        Some(warp) => match warp.unapply(f64::from(tx), f64::from(ty)) {
+            // Warped type: the glyph drawn at the point is the one whose unbent place the warp takes there (#9701).
+            Some((ux, uy)) => (ux as f32, uy as f32),
+            // Type on a path (or a point that is not finite): the point's place along the path is the position in the (single) line.
+            None => warp.path_text_x_near_text(f64::from(tx), f64::from(ty), text_end).map_or((tx, ty), |offset| l.to_text(offset as f32, -1.0)),
+        },
+        None => (tx, ty),
+    };
     photocraft_text::hit_char(&l, &text, tx, ty)
 }
 

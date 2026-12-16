@@ -131,8 +131,11 @@ pub(super) fn align_line_edges(a: [f64; 2], b: [f64; 2], weight: f64, keep_angle
     };
     if let Some(i) = across {
         // Whole pixels across: the weight snaps to the nearest pixel (so 1.99 and 2.01 both fill
-        // 2, not 1 and 3), then the low side moves down to the edge at or before it.
-        weight = weight.round().max(1.0);
+        // 2, not 1 and 3), then the low side moves down to the edge at or before it. A weight
+        // under 1 px (0 is a line only its stroke shows) stays as entered.
+        if weight >= 1.0 {
+            weight = weight.round();
+        }
         let lo = (a[i] - weight / 2.0).floor();
         (a[i], b[i]) = (lo + weight / 2.0, lo + weight / 2.0);
     }
@@ -174,7 +177,7 @@ fn snapped(geometry: &ShapeGeometry, keep_angle: bool, whole: bool) -> Option<Sh
             if from.distance(*to) < 1.0 {
                 return None;
             }
-            let (a, b, weight) = align_line_edges([from.x, from.y], [to.x, to.y], weight.max(1.0), keep_angle)?;
+            let (a, b, weight) = align_line_edges([from.x, from.y], [to.x, to.y], *weight, keep_angle)?;
             ShapeGeometry::Line { from: Point::new(a[0], a[1]), to: Point::new(b[0], b[1]), weight }
         }
         other => other.clone(),
@@ -337,9 +340,10 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
                 }
             };
             let path = photocraft_engine::vector_cmds::path_json(&outline);
-            if let Err(e) =
-                app.run("shape.create", json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "useAlignedRendering": app.ui.tool_options.align_edges}))
-            {
+            if let Err(e) = app.run(
+                "shape.create",
+                json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": history}),
+            ) {
                 report(app, e);
             }
             return;
@@ -431,7 +435,7 @@ fn path_op_of(op: &str) -> photocraft_doc::vector::PathOp {
     }
 }
 
-/// The tool's History label for a new shape layer or a Work Path edit, when defined.
+/// The tool's History label for a new shape layer, an addition to one or a Work Path edit, when defined.
 /// The callers retain the unmeasured Polygon Pixels-mode label (#13300).
 pub(crate) fn tool_history_name(kind: ShapeKind) -> Option<&'static str> {
     match kind {
@@ -439,6 +443,7 @@ pub(crate) fn tool_history_name(kind: ShapeKind) -> Option<&'static str> {
         ShapeKind::Triangle => Some("Triangle Tool"),
         ShapeKind::Ellipse => Some("Ellipse Tool"),
         ShapeKind::Polygon => Some("Polygon Tool"),
+        ShapeKind::Custom => Some("Custom Shape Tool"),
         _ => None,
     }
 }
@@ -576,8 +581,11 @@ pub fn show_preview(app: &PhotocraftApp, ui: &egui::Ui, at: egui::Rect, view: &C
 
 /// A click of a Shape tool: the Create Shape dialog for the clicked kind, none in Path mode.
 pub fn click(app: &mut PhotocraftApp, kind: ShapeKind, at: [f64; 2]) -> Option<craft::ui::dialog::DialogId> {
-    // A Rectangle click inside the active live rectangle leaves it alone (#13340).
-    if draws_path(&app.ui.tool_options) || crate::dialogs::shape_dialog::click_inside_active_rectangle(app, kind, at) {
+    // A Rectangle or Ellipse click inside the active live shape leaves it alone (#13340, #13231).
+    if draws_path(&app.ui.tool_options)
+        || crate::dialogs::shape_dialog::click_inside_active_rectangle(app, kind, at)
+        || crate::dialogs::shape_dialog::click_inside_active_ellipse(app, kind, at)
+    {
         return None;
     }
     crate::dialogs::shape_dialog::open(app, kind, Point::new(at[0], at[1]))
