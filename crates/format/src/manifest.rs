@@ -263,6 +263,41 @@ pub struct LayerM {
     pub xmp: Option<String>,
 }
 
+/// A text layer's paragraph styles as stored. Files saved before `every_line_composer` existed
+/// have no value for it, and the model's default (on) would replace what the layer's kept PSD
+/// data says; `composer_unstored` remembers which paragraphs had none, so loading can take it
+/// from that data. Written as the plain list of styles.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParagraphsM {
+    pub runs: Vec<text::ParagraphRun>,
+    /// Per paragraph in `runs`: its style has no stored `every_line_composer`.
+    pub composer_unstored: Vec<bool>,
+}
+
+impl From<Vec<text::ParagraphRun>> for ParagraphsM {
+    fn from(runs: Vec<text::ParagraphRun>) -> Self {
+        Self { composer_unstored: vec![false; runs.len()], runs }
+    }
+}
+
+impl Serialize for ParagraphsM {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        self.runs.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ParagraphsM {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let raw = Vec::<serde_json::Value>::deserialize(d)?;
+        let mut out = Self::default();
+        for v in raw {
+            out.composer_unstored.push(v.get("style").and_then(|s| s.get("every_line_composer")).is_none());
+            out.runs.push(serde_json::from_value(v).map_err(serde::de::Error::custom)?);
+        }
+        Ok(out)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContentM {
@@ -298,7 +333,7 @@ pub enum ContentM {
         #[serde(default)]
         runs: Vec<text::TextRun>,
         #[serde(default)]
-        paragraphs: Vec<text::ParagraphRun>,
+        paragraphs: ParagraphsM,
         #[serde(default)]
         shape: text::TextShape,
         #[serde(default)]

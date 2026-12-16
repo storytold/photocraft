@@ -139,6 +139,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
                 TextRun { len: 9, style: CharStyle { kerning: text::Kerning::Optical, ..CharStyle::default() } },
             ],
             paragraphs: vec![ParagraphRun { len: 15, style: ParagraphStyle::default() }],
+            composer_unstored: Vec::new(),
             shape: TextShape::Box { x: 1.0, y: 2.0, width: 100.0, height: 50.0 },
             orientation: text::Orientation::Vertical,
             antialias: text::AntiAlias::Crisp,
