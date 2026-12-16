@@ -556,6 +556,9 @@ impl PhotocraftApp {
             image_previews: previews,
             psd_maximize_compatibility: maximize,
             pcraft_full_composite: file_handling.pcraft_full_composite,
+            // Save and Save As say when a document's Content Credentials could not be attached (#16838); Save a Copy
+            // turns this off (`ParkedSave::settings`, `write_copy`).
+            document_save: true,
             ..ExportSettings::default()
         };
         if let Some(st) = self.session.active() {
@@ -845,14 +848,23 @@ impl PhotocraftApp {
     /// with an alpha channel or transparency, else 24; a DDS texture's: uncompressed without
     /// mipmaps; a JPEG's: the file's own quality, Baseline). Automation saves never prompt.
     pub fn save_automation_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
-        self.save_automation_typed(path, choices, None).map_err(|error| error.to_string())
+        self.save_automation_as(path, choices, true)
     }
 
+    /// [`Self::save_automation_with`] as a document save (`document_save`, which says when the document's Content
+    /// Credentials could not be attached) or as an export (the MCP bridge's `doc_export`, which says nothing; #16838).
+    pub fn save_automation_as(&mut self, path: Option<String>, choices: FormatChoices, document_save: bool) -> Result<Value, String> {
+        self.save_automation_typed(path, choices, None, document_save).map_err(|error| error.to_string())
+    }
+
+    /// [`Self::save_automation_as`] with a JPEG or lossy WebP `quality_percent` (`app.save`'s `qualityPercent`),
+    /// returning the typed automation error.
     pub(crate) fn save_automation_typed(
         &mut self,
         path: Option<String>,
         choices: FormatChoices,
         quality_percent: Option<u8>,
+        document_save: bool,
     ) -> photocraft_engine::Result<Value> {
         use photocraft_engine::EngineError;
         use photocraft_engine::error::AutomationErrorCode;
@@ -873,7 +885,7 @@ impl PhotocraftApp {
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
-        let mut settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
+        let mut settings = ExportSettings { read_linked_files: false, document_save, ..choices.apply(self.save_settings()) };
         if let Some(quality) = quality_percent {
             settings.jpeg_quality = Some(quality);
             settings.webp_quality = Some(quality);
