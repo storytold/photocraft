@@ -1783,9 +1783,28 @@ pub fn pasteboard_at(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
     let Some(st) = app.session.active() else { return false };
     let (w, h) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
     let outside = doc.iter().all(|v| v.is_finite()) && (doc[0] < 0.0 || doc[1] < 0.0 || doc[0] >= w || doc[1] >= h);
+    // Every tool with the Brush Preset picker gets the pasteboard menu there (#25076); the Healing Brush, Color
+    // Replacement, Background Eraser and Remove tools are not measured and keep their picker.
     let uses_pasteboard_menu = matches!(
         tool,
-        Tool::Brush | Tool::SpotHealing | Tool::CloneStamp | Tool::Eraser | Tool::Blur | Tool::Dodge | Tool::Pen | Tool::PathSelection | Tool::QuickSelection
+        Tool::Brush
+            | Tool::Pencil
+            | Tool::MixerBrush
+            | Tool::Eraser
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
+            | Tool::Blur
+            | Tool::Sharpen
+            | Tool::Smudge
+            | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
+            | Tool::SpotHealing
+            | Tool::Pen
+            | Tool::PathSelection
+            | Tool::QuickSelection
     ) || (!path_menu(tool) && !crate::paint_mouse::has_brush_picker(tool));
     // The Gradient tool opens its preset picker there instead, where it opens one over the image (#17508).
     let uses_pasteboard_menu = uses_pasteboard_menu && !(tool == Tool::Gradient && crate::gradient_ui::right_click_picks_preset(app));
@@ -2785,6 +2804,10 @@ mod type_edit_menu_rows_tests;
 
 #[cfg(test)]
 mod patch_menu_tests;
+
+#[cfg(test)]
+#[path = "pasteboard_right_click_tools_tests.rs"]
+mod pasteboard_right_click_tools_tests;
 
 #[cfg(test)]
 #[path = "../task_bar_pasteboard_entry_tests.rs"]
