@@ -537,7 +537,7 @@ fn package_copies_links_and_relinks() {
     let mut s = session("rgb", 8);
     s.execute("file.placeLinked", json!({"path": link})).unwrap();
     let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
-    let copied = format!("{dir}/pkg/Print Me/Links/art.png");
+    let copied = format!("{dir}/pkg/Print Me Folder/Links/art.png");
     assert_eq!(r["links"], json!([copied]));
     assert!(std::path::Path::new(&copied).is_file());
     // Reported paths are `/`-spelt on every platform, not the native separator up to `dir` and
@@ -546,7 +546,7 @@ fn package_copies_links_and_relinks() {
     for p in [r["folder"].as_str().unwrap(), docp, r["links"][0].as_str().unwrap()] {
         assert!(!p.contains('\\'), "{p}");
     }
-    assert!(docp.ends_with("Print Me/Print Me.pcraft"));
+    assert!(docp.ends_with("Print Me Folder/Print Me.pcraft"));
     let back = photocraft_io::import("Print Me.pcraft", &std::fs::read(docp).unwrap()).unwrap().document;
     let linked: Vec<String> = back
         .walk()
@@ -1533,9 +1533,10 @@ fn package_of_a_document_named_after_a_windows_device_is_written() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "name": "nul.psd"})).unwrap();
     let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
-    assert_eq!(r["folder"].as_str().unwrap(), format!("{dir}/pkg/nul_"));
+    // The folder is "nul Folder" (#13098), no device name; the document in it still is renamed.
+    assert_eq!(r["folder"].as_str().unwrap(), format!("{dir}/pkg/nul Folder"));
     let document = r["document"].as_str().unwrap();
-    assert!(document.ends_with("pkg/nul_/nul_.pcraft"), "{document}");
+    assert!(document.ends_with("pkg/nul Folder/nul_.pcraft"), "{document}");
     assert!(std::path::Path::new(document).is_file());
 }
 
@@ -1658,7 +1659,7 @@ fn package_skips_links_the_session_refuses() {
     let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
     assert_eq!(r["links"], json!([]));
     assert_eq!(r["missing"], json!([link]));
-    assert!(!std::path::Path::new(&format!("{dir}/pkg/Print Me/Links/art.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/pkg/Print Me Folder/Links/art.png")).exists());
 }
 
 /// A gate that allows `file.package` but refuses the command the renderer reads linked files with

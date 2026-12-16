@@ -1691,11 +1691,31 @@ fn check_package_folder(cmd: &str, folder: &str, overwrite: bool) -> Result<bool
     Ok(true)
 }
 
-/// A sibling of `folder` that does not exist yet: `.<name>.<tag>`, numbered when taken.
+/// `name` as one folder name: path separators, NUL and other control characters, and the
+/// characters Windows refuses in names (`<>:"/\|?*`) become `_`, leading and trailing dots and
+/// spaces go, and a Windows device name gets a `_`. Other punctuation stays, so a translated
+/// "{name} Folder" that quotes the name (« », 「 」) keeps its quotes (#13098).
+fn package_folder_component(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c }).collect();
+    let s = s.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if s.is_empty() { "package".into() } else { crate::file_cmds::portable_device_name(s.to_string()) }
+}
+
+/// Whether the existing package folder `folder` holds the package of the document `name`: its
+/// document file, in any of the formats Package writes. Only such a folder is replaced: the
+/// folder's name alone does not say whose it is (an older build named the package folder of a
+/// document called "<name> Folder" the same).
+fn holds_package_of(folder: &str, name: &str) -> bool {
+    let file = crate::file_cmds::sanitize(name);
+    ["pcraft", "psd", "psb"].iter().any(|ext| std::path::Path::new(&join(folder, &format!("{file}.{ext}"))).is_file())
+}
+
+/// A sibling of `folder` that does not exist yet: `.<tag>`, numbered when taken. The name does not
+/// repeat the folder's, so it stays short however long that one is.
 fn package_sibling(folder: &str, tag: &str) -> Result<String> {
-    let (parent, name) = folder.rsplit_once('/').ok_or_else(|| other(format!("cannot package into {folder}")))?;
+    let (parent, _) = folder.rsplit_once('/').ok_or_else(|| other(format!("cannot package into {folder}")))?;
     (0..1000)
-        .map(|n| if n == 0 { format!("{parent}/.{name}.{tag}") } else { format!("{parent}/.{name}.{tag}-{n}") })
+        .map(|n| if n == 0 { format!("{parent}/.{tag}") } else { format!("{parent}/.{tag}-{n}") })
         .find(|p| std::fs::symlink_metadata(p).is_err())
         .ok_or_else(|| other(format!("cannot package into {folder}: no free name for a temporary folder next to it")))
 }
@@ -1749,10 +1769,19 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, format!("`overwrite` must be true or false, got {v}")))?,
     };
-    // `sanitize` gives one plain name (no separator, no `.` or `..`), so the package folder is
-    // always a child of `dir`: replacing it never touches `dir` or anything else in it.
-    let folder = join(&dir, &crate::file_cmds::sanitize(&name));
+    // "<name> Folder", in the interface language when the app installed it (#13098).
+    // `package_folder_component` gives one name (no separator, no `.` or `..`), so the package
+    // folder is always a child of `dir`: replacing it never touches `dir` or anything else in it.
+    let folder_name = s.package_folder_name.as_ref().map_or_else(|| format!("{name} Folder"), |named| named(&name));
+    let folder = join(&dir, &package_folder_component(&folder_name));
     let existed = check_package_folder(cmd, &folder, overwrite)?;
+    // `overwrite` replaces this document's own package, not another folder that has its name.
+    if existed && !holds_package_of(&folder, &name) {
+        let file = crate::file_cmds::sanitize(&name);
+        return Err(other(format!(
+            "cannot package into {folder}: it does not hold the package of this document (no {file}.{ext} in it), so it is not replaced; choose another destination or move that folder"
+        )));
+    }
     // The package is built next to `folder` and moved there when done: an earlier package in
     // `folder` may be the document itself, its links still read from there.
     let build = package_sibling(&folder, "package-new")?;
@@ -2161,7 +2190,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             &["File"],
             None,
-            r##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft","overwrite":bool=false} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name>/, relinked to Links/; an existing <dir>/<name>/ is an error unless overwrite, which replaces that folder as a whole)"##,
+            r##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft","overwrite":bool=false} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name> Folder/ (" Folder" in the interface language in the app), relinked to Links/; an existing package folder is an error unless overwrite, which replaces that folder as a whole)"##,
             native_doc,
             package
         ),
@@ -2199,6 +2228,9 @@ mod paths_export_smooth_operators_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_clash_name_tests.rs"]
 mod package_clash_name_tests;
+#[cfg(test)]
+#[path = "print_cmds/package_folder_name_tests.rs"]
+mod package_folder_name_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_layer_rename_tests.rs"]
 mod package_layer_rename_tests;
