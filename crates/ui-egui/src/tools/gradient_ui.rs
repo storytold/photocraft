@@ -11,9 +11,10 @@
 
 use std::sync::Arc;
 
+use craft::draw::ui::gradient::GradientFill;
 use egui::Color32;
 use photocraft_compose::gradient_fill as gf;
-use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId};
+use photocraft_doc::{DocId, Document, Fill, Layer, LayerContent, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::{Value, json};
 
@@ -27,7 +28,7 @@ mod properties_panel;
 pub(crate) mod stops;
 pub(crate) mod tool;
 
-pub(crate) use bar::bar;
+pub(crate) use bar::{bar, reset_greyed_mode};
 
 #[cfg(test)]
 mod canvas_history_names_tests;
@@ -55,6 +56,10 @@ pub struct LiveGradient {
     /// Pending edit from the Properties panel's or the Gradient Editor panel's gradient rows: the layer and the
     /// `gradient.fill.set` params (previewed like a canvas drag).
     panel: Option<(LayerId, Value)>,
+    /// The Properties editor's exact value echo for its last preview. The document params cannot carry stop tags,
+    /// which identify stops across edits, so reconstructing the preview from `panel` alone can look like an external
+    /// host change to a gesture still in progress.
+    panel_value: Option<(DocId, LayerId, GradientFill, GradientFill)>,
     /// Pending edit from the Gradient Editor panel's stop bar over the tool gradient.
     preset: Option<craft::color_ui::ui::gradient::GradientStops>,
     /// Cached preview document by key.
@@ -229,11 +234,21 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
     let mut shown = (*doc).clone();
     if cmd == cmds::CREATE {
         let mut l = cmds::new_layer(&app.session, &doc, &p).ok()?;
-        l.id = PREVIEW_LAYER;
         // Where the committed layer will go (above the topmost of several selected layers,
-        // #17516), so the preview doesn't jump on release.
-        let anchor = app.session.active().and_then(|st| cmds::create_anchor(st).or(st.active_layer));
-        photocraft_engine::layer_place::insert_new(&mut shown, anchor, l, photocraft_engine::layer_place::Place::AutoEditable);
+        // #17516; an empty active layer is converted in place, #12015), so the preview doesn't
+        // jump on release.
+        let top = app.session.active().and_then(cmds::create_anchor);
+        let active = app.session.active().and_then(|st| st.active_layer);
+        let several = app.session.active().is_some_and(|st| st.selected_layers().len() > 1);
+        let convert = cmds::convert_target(&shown, active).filter(|_| !several);
+        if let Some(old) = convert {
+            let id = cmds::convert_in_place(&mut shown, old, l).ok()?;
+            let at = shown.layer_mut(id)?;
+            at.id = PREVIEW_LAYER;
+        } else {
+            l.id = PREVIEW_LAYER;
+            photocraft_engine::layer_place::insert_new(&mut shown, top.or(active), l, photocraft_engine::layer_place::Place::AutoEditable);
+        }
     } else {
         let l = doc.layer(layer)?;
         let f = edited_fill(app, l, doc.bounds(), cmd, &p)?;
@@ -312,5 +327,6 @@ pub(crate) mod testing {
     /// Sets the edit that a drag in the Properties panel's gradient rows previews on `layer`.
     pub(crate) fn drag_in_panel(app: &mut PhotocraftApp, layer: LayerId, params: Value) {
         app.gradient.panel = Some((layer, params));
+        app.gradient.panel_value = None;
     }
 }

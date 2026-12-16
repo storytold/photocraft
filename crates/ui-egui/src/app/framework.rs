@@ -64,7 +64,7 @@ pub(crate) fn placement_store(settings: Option<&std::path::Path>) -> Option<Arc<
 /// Installs the runtime on `ctx` with `fonts`, the root window's decided `frame` (`None` where
 /// the platform decides none) and the window placement store of the settings folder `settings`
 /// ([`placement_store`]), unless it is there already (`setup_window` again for the same context).
-/// Only `theme::install_runtime` calls it.
+/// Only a window (`frame` set) watches the desktop's appearance. Only `theme::install_runtime` calls it.
 pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>, settings: Option<&std::path::Path>) {
     // The wheel zooms with the canvas's own keys and scrolls sideways with Shift or Command, as
     // PhotoCraft's input always has.
@@ -150,6 +150,9 @@ pub struct Framework {
     files: Option<Arc<dyn Files>>,
     /// The commands the runtime's keys and surfaces fired since `shortcuts::handle` last ran.
     pub(crate) fired: Vec<Fired>,
+    /// The key presses the runtime did not run because the app's own state of the command disables it, since
+    /// `shortcuts::handle` last ran: it says why on the status bar.
+    pub(crate) declined: Vec<Fired>,
     /// Whether a component refused its input in the frames since the last alert: the frame plays
     /// its alert once.
     pub(crate) refused: bool,
@@ -313,6 +316,9 @@ fn base_root() -> RootEnv {
     // The reference application's pointers are black and white in every theme: no accent tint on the painted ones
     // (#21093).
     root.values.set(craft::ui::primitives::DrawingCursorLook::Monochrome);
+    // Dialogs head with a flat title strip: the title centred on an unframed close x in the top corner, which turns
+    // red under the pointer (#23779).
+    root.values.set(craft::ui::dialog::DialogHeaderLook::Flat);
     root
 }
 
@@ -371,6 +377,7 @@ impl Framework {
             held_states: HeldStates::default(),
             files,
             fired: Vec::new(),
+            declined: Vec::new(),
             refused: false,
             delivered: Vec::new(),
             brush_step_held: None,
@@ -414,7 +421,7 @@ impl Framework {
             self.lang = lang;
             self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref()));
         }
-        let rtl = i18n::framework_i18n().from_code(lang).is_some_and(|l| i18n::framework_i18n().rtl(l));
+        let rtl = crate::direction::is_rtl();
         let root = match theme.library() {
             Some(def) => base_root().library_theme(Arc::clone(def)),
             None => base_root().theme(theme.id().clone()),
@@ -752,7 +759,11 @@ fn run_tool(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef)
     let Some(command) = crate::panels::tool_commands::ToolCommand::from_ref(command) else {
         return false;
     };
-    crate::tool_memory::select(app, crate::panels::tool_commands::tool_of(command));
+    let tool = crate::panels::tool_commands::tool_of(command);
+    // The toolbar click that asked "Crop the image?" (#11969) queued this command: the answer switches.
+    if !crate::perspective_crop_ui::holds(app, tool) {
+        crate::tool_memory::select(app, tool);
+    }
     true
 }
 
@@ -805,6 +816,7 @@ impl PhotocraftApp {
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
+            self.framework.declined.extend(output.declined);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
             self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched, shortcuts_repeat)
@@ -939,6 +951,18 @@ impl BuildApp for egui_kittest::HarnessBuilder<Box<PhotocraftApp>> {
         app.framework.test_body = Some(Box::new(body));
         let ctx = app.ctx().clone();
         self.with_context(ctx).build_eframe(move |_| app)
+    }
+}
+
+#[cfg(test)]
+impl Framework {
+    /// Gives the framework a host that writes numbers the way the region `tag` (`de-DE`) does, from catalogs of its
+    /// own: the shared ones keep the system region, so other tests running at the same time are not affected.
+    pub(crate) fn use_number_region(&mut self, tag: &str) {
+        let (i18n, _) = craft::i18n::I18n::from_owned(Vec::new(), &["en"]);
+        i18n.set_region(&craft::i18n::Region::from_tag(tag), craft::i18n::Digits::Latin);
+        let host = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: env!("CARGO_PKG_VERSION") }).i18n(Arc::new(i18n));
+        self.host = Arc::new(host.build());
     }
 }
 
