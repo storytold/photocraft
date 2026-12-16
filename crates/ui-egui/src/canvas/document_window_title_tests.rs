@@ -350,7 +350,12 @@ fn the_os_title_of_a_floating_window_is_its_documents_title() {
     let title = host.borrow().os_title.clone().expect("the app titles the OS window");
     assert!(title.starts_with("floated.png @ ") && title.contains('%'), "the title names the document and its zoom: {title:?}");
     assert!(!title.contains("window"), "the title holds no internal window number: {title:?}");
-    assert!(nodes_bounds(&host, id, Role::Group, &title).iter().any(|r| r.top() <= 1.0 && r.height() < 60.0), "the title bar shows the same text");
+    let host = host.borrow();
+    let bar = host.nodes.get(&id).into_iter().flat_map(|nodes| nodes.values()).find_map(|n| {
+        let b = n.bounds()?;
+        (n.role() == Role::Group && b.y0 <= 1.0 && b.y1 - b.y0 < 60.0 && n.label().is_some_and(|l| l.starts_with("floated.png"))).then(|| n.label())?
+    });
+    assert_eq!(bar, Some(title.as_str()), "the title bar shows the same text");
 }
 
 /// #16415: a floating document window has a status bar along its bottom with its own document's readout, as the
