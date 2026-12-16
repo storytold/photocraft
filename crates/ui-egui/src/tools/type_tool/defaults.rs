@@ -243,9 +243,11 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
 
 /// Whether `key` is a character setting new type keeps when the user gives it to a type target
 /// (#12463). The text colour is not one: new type takes the foreground colour. A relative step
-/// (`trackingBy`, ...) is no setting of its own, and paragraph keys stay with their paragraphs.
+/// (`trackingBy`, ...) is no setting of its own, and paragraph keys stay with their paragraphs. A
+/// vertical scale of 0 % is none either: the engine ignores it, so the layer keeps its value.
 fn kept_for_new_type(key: &str, value: &serde_json::Value) -> bool {
     !matches!(key, "color" | "metricsAsShown" | "leadingBy" | "baselineShiftBy" | "trackingBy")
+        && !(key == "verticalScale" && value.as_f64() == Some(0.0))
         && !photocraft_engine::type_cmds::apply_para_props(&mut photocraft_doc::text::ParagraphStyle::default(), &json!({ (key): value }))
 }
 

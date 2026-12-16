@@ -403,7 +403,8 @@ mod panel_defaults {
     }
 
     /// #12463: settings the Character panel gives a selected type layer format it and are new
-    /// type's too. A paragraph box, so new type does not take the active layer's font (#17913).
+    /// type's too. The new type is made in a fresh app that has only the tool options, so it
+    /// starts from them and not from this layer.
     #[test]
     fn character_panel_changes_on_a_selected_type_layer_reach_the_next_new_type() {
         let mut app = new_app();
@@ -422,6 +423,19 @@ mod panel_defaults {
         let c = &t.char_runs()[0].style;
         assert_eq!(c.tracking, 80.0, "new type keeps the tracking");
         assert!(c.faux_bold, "new type keeps Faux Bold");
+    }
+
+    /// #12463: a 0 % vertical scale the engine ignores on a type layer does not replace the
+    /// vertical scale kept for new type.
+    #[test]
+    fn a_zero_vertical_scale_on_a_type_layer_keeps_the_scale_kept_for_new_type() {
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        defaults_apply(&mut app, json!({"verticalScale": 120}));
+        defaults_apply(&mut app, json!({"verticalScale": 0}));
+        assert_eq!(app.ui.tool_options.type_style_defaults.get("verticalScale"), Some(&json!(120)));
+        assert_eq!(text(&app, id).char_runs()[0].style.vertical_scale, 1.2, "the layer keeps its scale");
     }
 
     /// #12463: a weight given to selected characters is the next new type's weight. Their colour
