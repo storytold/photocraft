@@ -429,11 +429,13 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         return Err(LOCKED.into());
     }
     let b = tc::transform_frame_of(&doc, &ids);
+    if ids.is_empty() {
+        return Err("no layer".into());
+    }
     let path = app.session.active().and_then(|state| state.path.clone());
     let authorize = super::preview_authorization(app);
     let filtered =
         ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && matches!(&l.content, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))));
-    let top = *ids.last().ok_or("no layer")?;
     if b.is_empty() && !filtered {
         return Err("Could not transform: the layers are empty".into());
     }
@@ -461,7 +463,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let source = doc.clone();
     let prepare = move |canceled: &dyn Fn() -> bool| {
         photocraft_engine::smart_cmds::with_source_context(path.as_deref(), authorize, || {
-            prepare_several(&source, ids, top, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize))
+            prepare_several(&source, ids, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize))
         })
     };
     // Filtered pixels can cover far less than the source, even no pixels at all. Every source

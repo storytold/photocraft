@@ -550,6 +550,16 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
         pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
     }
+    // The runs of moving layers under an unselected one, and the layers over each (#17842).
+    for lower in &mut pv.lower {
+        lower.between.rebuild_layers(&st.doc);
+        lower.between.hide_in(&mut pd.layers);
+        let now = Several::shown(&st.doc, &lower.several.ids, &lower.several.lifted);
+        if now.layers != lower.several.moving.layers {
+            lower.several.moving = now;
+            lower.textures = lower.several.render(&mut app.texture_serials);
+        }
+    }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.
     if let Some(sv) = pv.several.as_mut() {

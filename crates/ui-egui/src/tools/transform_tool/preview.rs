@@ -16,6 +16,8 @@ pub(crate) struct Prepared {
     pixels: PreviewPixels,
     above: Option<Above>,
     several: Option<Several>,
+    /// The runs of moving layers under the top one (#17842), bottom to top, with the pixels of each.
+    lower: Vec<(Several, PreviewPixels, Above)>,
     hidden: Vec<LayerId>,
     area: Option<photocraft_geom::Rect>,
     opacity: f32,
@@ -61,6 +63,15 @@ impl Prepared {
         }
         preview.above = self.above;
         preview.several = self.several;
+        preview.lower = self
+            .lower
+            .into_iter()
+            .enumerate()
+            .map(|(n, (several, pixels, between))| {
+                let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-{n}"), pixels);
+                Lower { several, textures, between }
+            })
+            .collect();
         preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
@@ -298,6 +309,7 @@ pub(super) fn prepare_layer(
         styled: styled && !frame_only,
         opacity: layer.opacity * layer.fill_opacity,
         several: None,
+        lower: Vec::new(),
         clip,
         texture_rect: (texture != b).then_some(texture),
     })
@@ -306,7 +318,6 @@ pub(super) fn prepare_layer(
 pub(super) fn prepare_several(
     doc: &Document,
     ids: Vec<LayerId>,
-    top: LayerId,
     b: photocraft_geom::Rect,
     session: u64,
     max_side: usize,
@@ -338,18 +349,48 @@ pub(super) fn prepare_several(
     }
 
     check_cancel(canceled)?;
+    // Unselected layers between moving ones keep their place: the moving layers under them are
+    // their own textures, and the layers between are drawn over each (#17842).
+    // Not while selected pixels are lifted: the rest of each layer stays in `under`, at the layers'
+    // own places, and a layer between would be drawn over a remainder it is under.
+    let split = lifted.is_empty().then(|| split_runs(doc, &ids)).flatten().filter(|s| s.runs.iter().all(|r| !tc::transform_frame_of(doc, r).is_empty()));
+    let mut runs = split.map_or_else(
+        || vec![(ids.clone(), None)],
+        |SplitRuns { runs, between }| {
+            let mut between = between.into_iter().map(Some).collect::<Vec<_>>();
+            between.push(None);
+            runs.into_iter().zip(between).collect()
+        },
+    );
+    let (top_ids, _) = runs.pop().ok_or("no layer")?;
+    let top = *top_ids.last().ok_or("no layer")?;
     let above = Above::new(doc, top, max_side);
     above.hide_in(&mut under.layers);
     // Opacity, fill, masks and styles are in the composite already.
-    let mut several = Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b };
+    let make = |run: Vec<LayerId>, name: String| {
+        let own = tc::transform_frame_of(doc, &run);
+        let lifted: Vec<_> = lifted.iter().filter(|(id, _)| run.contains(id)).cloned().collect();
+        let mut several = Several { name, max_side, moving: Several::shown(doc, &run, &lifted), lifted, ids: run, frame: b, own, rect: own };
+        let pixels = several.pixels();
+        (several, pixels)
+    };
+    let mut lower = Vec::new();
+    for (n, (run, between)) in runs.into_iter().enumerate() {
+        check_cancel(canceled)?;
+        let (several, pixels) = make(run, format!("transform-{session}-{n}"));
+        let between = Above::of_layers(doc, between.unwrap_or_default(), max_side);
+        between.hide_in(&mut under.layers);
+        lower.push((several, pixels, between));
+    }
     check_cancel(canceled)?;
+    let (mut several, pixels) = make(top_ids, format!("transform-{session}"));
+    // Filtered layers with no filtered pixels: an empty box is never split into runs.
     if b.is_empty() {
         several.frame = Several::unfiltered_bounds(&several.moving, &several.ids);
         if several.frame.is_empty() {
             return Err("Could not transform: the layers are empty".into());
         }
     }
-    let pixels = several.pixels();
     Ok(Prepared {
         texture_frame: None,
         source_authorize: None,
@@ -361,6 +402,7 @@ pub(super) fn prepare_several(
         styled: false,
         opacity: 1.0,
         several: Some(several),
+        lower,
         clip: None,
         texture_rect: None,
     })
@@ -404,6 +446,7 @@ pub(super) fn prepare_lone(
         styled: false,
         opacity: 0.6,
         several: None,
+        lower: Vec::new(),
         clip: None,
         texture_rect: None,
     })
@@ -905,12 +948,17 @@ impl AbovePlan {
     pub(super) fn new(doc: &Document, id: LayerId) -> Self {
         let (mut ids, mut applied) = (Vec::new(), Vec::new());
         covering(&doc.layers, id, &mut ids, &mut applied);
+        Self::of(doc, ids, &applied)
+    }
+
+    /// The plan for exactly the layers `ids`, with the adjustment layers `applied` over them.
+    fn of(doc: &Document, ids: Vec<LayerId>, applied: &[LayerId]) -> Self {
         let mut up = doc.clone();
         let mut covers = doc.clone();
         show_only(&mut covers.layers, &ids);
         // Adjustment layers over the covering ones (`applied`) stay in the document under the box
         // as well, and are composited with the covering layers so those keep the adjustment.
-        let keep: Vec<LayerId> = ids.iter().chain(&applied).copied().collect();
+        let keep: Vec<LayerId> = ids.iter().chain(applied).copied().collect();
         show_only(&mut up.layers, &keep);
         let canvas = up.bounds();
         // An adjustment touches only pixels the covering layers have, so they alone bound the composite.
@@ -961,6 +1009,22 @@ impl Above {
     /// An `Above` from its plan and the composite made from it.
     pub(super) fn from_plan(max_side: usize, plan: AbovePlan, image: Option<(egui::ColorImage, [f32; 2])>) -> Self {
         Self { max_side, ids: plan.ids, shown: image.map(|(image, _)| (image, plan.rect)), revision: 0 }
+    }
+
+    /// An `Above` of exactly the layers `ids`: the unselected layers between two runs of moving ones.
+    pub(super) fn of_layers(doc: &Document, ids: Vec<LayerId>, max_side: usize) -> Self {
+        let plan = AbovePlan::of(doc, ids, &[]);
+        let image = plan.image(max_side);
+        Self::from_plan(max_side, plan, image)
+    }
+
+    /// [`of_layers`](Self::of_layers) again, from the live document.
+    pub(super) fn rebuild_layers(&mut self, doc: &Document) {
+        let plan = AbovePlan::of(doc, self.ids.clone(), &[]);
+        let image = plan.image(self.max_side);
+        let revision = self.revision + 1;
+        *self = Self::from_plan(self.max_side, plan, image);
+        self.revision = revision;
     }
 
     /// Composite what covers layer `id` of `doc` (the live document) again.
@@ -1155,4 +1219,103 @@ pub(crate) fn solo_layer(layers: &mut [photocraft_doc::Layer], id: LayerId) {
 
 pub(super) fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
     l.id == id || matches!(&l.content, LayerContent::Group(g) if g.children.iter().any(|c| contains(c, id)))
+}
+
+/// A run of moving layers with unselected layers over it, up to the next run of moving ones
+/// (#17842): the run's own texture, then those layers drawn over it, so a layer between two moving
+/// ones stays between them in the preview as it does after the commit.
+pub(super) struct Lower {
+    /// The run's moving layers, composited on their own.
+    pub(super) several: Several,
+    pub(super) textures: PreviewTextures,
+    /// The unselected layers between this run and the next one.
+    pub(super) between: Above,
+}
+
+/// The runs of moving layers of a box ([`split_runs`]) and the unselected layers over each, but the last.
+pub(super) struct SplitRuns {
+    pub(super) runs: Vec<Vec<LayerId>>,
+    pub(super) between: Vec<Vec<LayerId>>,
+}
+
+/// The selected layers `ids` of `doc` split into runs of layers that move together, bottom to top,
+/// and the visible unselected layers between each run and the next. `Some` only when such a layer
+/// lies between two moving ones and every layer in the way can be drawn on its own ([`plain`]);
+/// else the box keeps one texture for all of them. Only layers sharing one parent are split.
+pub(super) fn split_runs(doc: &Document, ids: &[LayerId]) -> Option<SplitRuns> {
+    let paths = ids.iter().map(|id| doc.path_of(*id)).collect::<Option<Vec<_>>>()?;
+    let (_, parent) = paths.first()?.split_last()?;
+    if paths.iter().any(|p| p.split_last().is_none_or(|(_, up)| up != parent)) {
+        return None;
+    }
+    let siblings: &[photocraft_doc::Layer] = if parent.is_empty() {
+        &doc.layers
+    } else {
+        match &doc.layer_at(parent)?.content {
+            LayerContent::Group(g) => &g.children,
+            _ => return None,
+        }
+    };
+    // A group's own opacity, Fill, mask or layer effects apply once to what is inside it: split across textures they
+    // would apply to each, overlapping pixels would take them twice and an effect's frame would shrink to each run.
+    for depth in 1..=parent.len() {
+        let group = doc.layer_at(parent.get(..depth)?)?;
+        if group.opacity < 1.0 || group.fill_opacity < 1.0 || group.mask.is_some() || photocraft_compose::effects::has_effects(group) {
+            return None;
+        }
+    }
+    // An adjustment over the runs also applies to the layers between them, which their own texture draws without it.
+    let adjusts = |l: &photocraft_doc::Layer| l.visible && !l.clipped && matches!(l.content, LayerContent::Adjustment(_));
+    for depth in 0..parent.len() {
+        let index = *parent.get(depth)?;
+        let level: &[photocraft_doc::Layer] = if depth == 0 {
+            &doc.layers
+        } else {
+            match &doc.layer_at(parent.get(..depth)?)?.content {
+                LayerContent::Group(g) => &g.children,
+                _ => return None,
+            }
+        };
+        if level.get(index + 1..).is_some_and(|above| above.iter().any(adjusts)) {
+            return None;
+        }
+    }
+    let low = paths.iter().filter_map(|p| p.last().copied()).min()?;
+    let high = paths.iter().filter_map(|p| p.last().copied()).max()?;
+    if siblings.get(low)?.clipped || siblings.get(high + 1..).is_some_and(|above| above.iter().any(adjusts)) {
+        return None;
+    }
+    // Blend If weighs a layer against what lies under it, which a texture of its own no longer holds.
+    let plain = |l: &photocraft_doc::Layer| plain(l) && !(l.visible && photocraft_compose::blend_if_active(l, doc.mode));
+    let (mut runs, mut between) = (Vec::new(), Vec::new());
+    let (mut run, mut pending): (Vec<LayerId>, Vec<LayerId>) = (Vec::new(), Vec::new());
+    let mut start = low;
+    while start <= high {
+        // A base and the layers clipped to it go together.
+        let mut end = start + 1;
+        while siblings.get(end).is_some_and(|l| l.clipped) {
+            end += 1;
+        }
+        let unit = siblings.get(start..end)?;
+        let moving = unit.iter().filter(|l| ids.contains(&l.id)).count();
+        if moving == unit.len() {
+            // A selected layer that is not plain (a blend mode) blends with the other selected layers, which only one
+            // texture computes.
+            if !unit.iter().all(plain) {
+                return None;
+            }
+            if !pending.is_empty() {
+                runs.push(std::mem::take(&mut run));
+                between.push(std::mem::take(&mut pending));
+            }
+            run.extend(unit.iter().map(|l| l.id));
+        } else if moving > 0 || !unit.iter().all(plain) {
+            return None;
+        } else if unit.iter().any(|l| l.visible) {
+            pending.extend(unit.iter().map(|l| l.id));
+        }
+        start = end;
+    }
+    runs.push(run);
+    (runs.len() > 1).then_some(SplitRuns { runs, between })
 }

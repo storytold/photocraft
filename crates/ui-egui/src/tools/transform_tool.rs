@@ -161,8 +161,12 @@ pub struct OpenPreview {
     /// warp, Free Transform the layer's render with it; leaving or re-entering Warp mode, and
     /// Undo across it, swap them.
     other_texels: Option<OtherTexels>,
-    /// A box over several layers (#6501): their composite, which `textures` holds.
+    /// A box over several layers (#6501): their composite, which `textures` holds. With unselected
+    /// layers between the moving ones, only the topmost run of them (`lower` has the rest).
     several: Option<Several>,
+    /// The runs of moving layers under an unselected layer that lies between them, bottom to
+    /// top, each with the layers over it up to the next run (#17842). Drawn before `textures`.
+    lower: Vec<preview::Lower>,
     /// The moving layer's clipping group (#6700), composited through `styled`.
     clip: Option<clip::ClipPreview>,
     /// The document area `textures` cover when it is more than the box's frame: a paragraph's
@@ -206,6 +210,7 @@ impl OpenPreview {
             content_aware: None,
             other_texels: None,
             several: None,
+            lower: Vec::new(),
             clip: None,
             texture_rect: None,
             backdrop: crate::transform_fx::Backdrop::default(),
@@ -230,9 +235,11 @@ struct Several {
     lifted: Vec<(LayerId, photocraft_raster::Surface)>,
     /// The document showing only the moving layers, as last composited.
     moving: Document,
-    /// The box's frame.
+    /// The box's frame (all the moving layers').
     frame: photocraft_geom::Rect,
-    /// The document area the texture covers: the frame grown by the reach of the moving layers'
+    /// The frame of the layers this texture holds: `frame` unless a lower run of the box (#17842).
+    own: photocraft_geom::Rect,
+    /// The document area the texture covers: the own frame grown by the reach of the moving layers'
     /// styles, so a shadow, glow or outside stroke past their content moves with the box.
     rect: photocraft_geom::Rect,
 }
@@ -295,7 +302,7 @@ impl Several {
 
     fn pixels(&mut self) -> PreviewPixels {
         // An unfiltered source can extend past the live layer bounds, for example after Offset.
-        let extent = self.frame.union(&Self::unfiltered_bounds(&self.moving, &self.ids));
+        let extent = self.own.union(&Self::unfiltered_bounds(&self.moving, &self.ids));
         // A paragraph's frame is its text box, but its letters can draw outside it: the texture keeps them.
         let ink = self
             .ids
@@ -497,3 +504,6 @@ mod smart_object_bar_tests;
 
 #[cfg(test)]
 mod bar_mode_key_tests;
+
+#[cfg(test)]
+mod several_preview_stack_order_tests;
