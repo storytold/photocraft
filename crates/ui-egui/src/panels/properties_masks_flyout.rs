@@ -33,15 +33,33 @@ fn load_command(operation: &str) -> CommandRef {
     CommandRef::new(format!("{}{operation}", layers_tree::LOAD_MASK))
 }
 
+/// `title_case_label` is the title-case key already looked up with `tl!`, so the translation
+/// report collects the key. It is a translation only when `title_case` has a catalog entry.
+fn mask_load_label(language: crate::i18n::Lang, title_case: &'static str, title_case_label: &'static str, sentence_case: &'static str) -> &'static str {
+    if crate::i18n::has(language, title_case) {
+        title_case_label
+    } else if crate::i18n::has(language, sentence_case) {
+        crate::i18n::tr(language, sentence_case)
+    } else {
+        title_case
+    }
+}
+
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let targeted = mask_layer(app).is_some();
     let facts = (targeted, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
         [
             (CommandRef::new(layers_tree::MASK_OPTIONS), tl!("Mask Options…")),
-            (load_command("add"), tl!("Add Mask to Selection")),
-            (load_command("subtract"), tl!("Subtract Mask from Selection")),
-            (load_command("intersect"), tl!("Intersect Mask with Selection")),
+            (load_command("add"), mask_load_label(crate::i18n::current(), "Add Mask To Selection", tl!("Add Mask To Selection"), "Add Mask to Selection")),
+            (
+                load_command("subtract"),
+                mask_load_label(crate::i18n::current(), "Subtract Mask From Selection", tl!("Subtract Mask From Selection"), "Subtract Mask from Selection"),
+            ),
+            (
+                load_command("intersect"),
+                mask_load_label(crate::i18n::current(), "Intersect Mask With Selection", tl!("Intersect Mask With Selection"), "Intersect Mask with Selection"),
+            ),
         ]
         .map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label)))
         .into()

@@ -25,6 +25,8 @@ fn harness(tool: Tool, selection: bool, scale: f32) -> Harness<'static, Box<Phot
             app.run("select.rect", json!({"x": 40, "y": 40, "width": 200, "height": 100})).unwrap();
         }
         app.ui.tool = tool;
+        // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+        app.ui.panels.context_task_bar = false;
         app
     });
     h.run_steps(5);

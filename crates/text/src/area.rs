@@ -146,6 +146,17 @@ impl AreaShape {
         Some(AreaShape { edges, comps, rule: path.fill_rule, bounds: b })
     }
 
+    /// Is any of the shape filled? [`AreaShape::new`] only checks how far the edges reach, so a
+    /// path that folds back on itself passes it and encloses nothing. Looks for a row, of 512 down
+    /// the shape, with an inside interval wider than f32 rounding of the edges can make.
+    pub fn encloses_area(&self) -> bool {
+        const ROWS: u16 = 512;
+        let [x0, y0, x1, y1] = self.bounds;
+        let slack = 1e-3 + 8.0 * f32::EPSILON * (x0.abs().max(x1.abs()) + (x1 - x0));
+        let step = (y1 - y0) / f32::from(ROWS);
+        (0..ROWS).any(|i| self.intervals_at(y0 + (f32::from(i) + 0.5) * step).iter().any(|&(l, r)| r - l > slack))
+    }
+
     fn filled(&self, winding: i32) -> bool {
         match self.rule {
             FillRule::NonZero => winding != 0,

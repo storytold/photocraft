@@ -184,17 +184,6 @@ pub fn is_sizing(command: &str) -> bool {
     matches!(command, IMAGE_COMMAND | CANVAS_COMMAND)
 }
 
-/// A byte count as the dialogs show it (`138.1M`).
-pub fn human_bytes(b: f64) -> String {
-    if b >= 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.2}G", b / (1024.0 * 1024.0 * 1024.0))
-    } else if b >= 1024.0 * 1024.0 {
-        format!("{:.1}M", b / (1024.0 * 1024.0))
-    } else {
-        format!("{:.0}K", (b / 1024.0).max(1.0))
-    }
-}
-
 /// The bytes a pixel of the flat image takes, for Image Size's "Image Size:" readout (#14768): the mode's colour
 /// channels at the document's depth, no alpha, whatever the layers store. An Indexed image is one index channel and a
 /// Bitmap one 1-bit channel, though both are stored expanded for editing. A Multichannel image counts its inks; with
@@ -395,6 +384,10 @@ mod tests;
 #[cfg(test)]
 #[path = "image_size_scale_styles_tests.rs"]
 mod image_size_scale_styles_tests;
+
+#[cfg(test)]
+#[path = "number_field_letters_layers_image_size_tests.rs"]
+mod number_field_letters_layers_image_size_tests;
 
 #[cfg(test)]
 mod canvas_sticky_tests;

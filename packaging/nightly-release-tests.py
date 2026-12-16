@@ -98,13 +98,14 @@ def job_conditions(jobs):
     return found
 
 
-NIGHTLY_PLATFORMS = ("windows-x86_64", "linux-x86_64", "macos-aarch64")
+NIGHTLY_PLATFORMS = ("windows-x86_64", "linux-x86_64", "macos-aarch64", "macos-x86_64")
 # Each platform's one trust field in policy v3, and the public stable identity it must name.
 NIGHTLY_TRUST = {
     "windows-x86_64": ("publisher_subject",
                        "CN=Learning Machines Inc, O=Learning Machines Inc, L=Atlanta, S=Georgia, C=US"),
     "linux-x86_64": ("fingerprint", "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"),
     "macos-aarch64": ("apple_team_id", "DJ6XS33FX8"),
+    "macos-x86_64": ("apple_team_id", "DJ6XS33FX8"),
 }
 LINUX_KEY = ROOT / ".github/nightly-linux-signing-key.asc"
 
@@ -179,6 +180,8 @@ def producer_platforms(source):
         raise ValueError("platforms must be distinct known nightly targets")
     if "windows-x86_64" not in platforms:
         raise ValueError("the Windows row stays in the producer")
+    if ("macos-aarch64" in platforms) != ("macos-x86_64" in platforms):
+        raise ValueError("the producer must build both macOS architectures together")
     return platforms
 
 
@@ -392,19 +395,31 @@ class DispatchBoundary(unittest.TestCase):
 
 
 class TrustedSourcePreparation(unittest.TestCase):
-    def test_sonar_classifies_only_the_exact_packaging_fixture_runners(self):
+    def test_sonar_classifies_only_the_exact_test_runners(self):
         source = (ROOT / "sonar-project.properties").read_text()
         self.assertEqual(re.findall(r"(?m)^sonar.sources=(.*)$", source), ["."])
-        self.assertEqual(re.findall(r"(?m)^sonar.tests=(.*)$", source), ["packaging"])
+        self.assertEqual(re.findall(r"(?m)^sonar.tests=(.*)$", source), ["packaging,tests/regression"])
         inclusions = re.findall(r"(?m)^sonar.test.inclusions=(.*)$", source)
         self.assertEqual(len(inclusions), 1)
         entries = inclusions[0].split(",")
-        expected = {"packaging/nightly-tests.py", "packaging/nightly-archive-tests.py",
-                    "packaging/macos/nightly_plist_tests.py", "packaging/macos/nightly_sign_tests.py",
-                    "packaging/windows/nightly-package-tests.ps1",
-                    "packaging/windows/nightly-signing-tests.ps1", "packaging/nightly-release-tests.py"}
-        self.assertEqual(set(entries), expected, "classify exact fixtures, never production helpers or wildcard scope")
-        self.assertEqual(len(entries), len(expected), "duplicate fixture classification")
+        expected = {
+            "packaging/macos/nightly_plist_tests.py",
+            "packaging/macos/nightly_sign_tests.py",
+            "packaging/nightly-archive-tests.py",
+            "packaging/nightly-release-tests.py",
+            "packaging/nightly-tests.py",
+            "packaging/windows/nightly-package-tests.ps1",
+            "packaging/windows/nightly-signing-tests.ps1",
+            "tests/regression/automation_release.py",
+            "tests/regression/autosave_recovery.py",
+            "tests/regression/brush_pressure.py",
+            "tests/regression/document_smoke.py",
+            "tests/regression/editor_release.py",
+            "tests/regression/psd_live_shape.py",
+            "tests/regression/workspace_release.py",
+        }
+        self.assertEqual(set(entries), expected, "use explicit paths to packaging fixtures and release tests")
+        self.assertEqual(len(entries), len(expected), "duplicate test classification")
 
     def test_policy_example_keeps_explicit_v3_and_no_actor_authority(self):
         policy = json.loads((ROOT / "docs/nightly-signing-policy.example.json").read_text())
@@ -464,7 +479,7 @@ class TrustedSourcePreparation(unittest.TestCase):
 
     def test_malformed_or_narrowed_platform_lists_are_rejected(self):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
-        current = "platforms: '[\"windows-x86_64\",\"linux-x86_64\",\"macos-aarch64\"]'"
+        current = "platforms: '[\"windows-x86_64\",\"linux-x86_64\",\"macos-aarch64\",\"macos-x86_64\"]'"
         self.assertIn(current, source)
         for new in ("platforms: '[\"linux-x86_64\"]'",
                     "platforms: '[\"linux-x86_64\",\"macos-aarch64\"]'",
@@ -585,7 +600,7 @@ class TrustedSourcePreparation(unittest.TestCase):
 
 
 class NightlyTrustAnchors(unittest.TestCase):
-    """The public stable identities each platform's signed nightly must carry (all three platforms)."""
+    """The public stable identities each platform's signed nightly must carry (all four platforms)."""
 
     def setUp(self):
         self.policy = json.loads((ROOT / "docs/nightly-signing-policy.example.json").read_text())
