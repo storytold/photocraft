@@ -248,9 +248,14 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     if size_field.edit.events.committed().is_some()
         && let Some(d) = display
     {
-        let pt = (d / f64::from(unit)) as f32;
-        app.ui.tool_options.type_size = pt;
-        apply(app, json!({"size": pt, "metricsAsShown": true}), None);
+        let shown_pt = d / f64::from(unit);
+        app.ui.tool_options.type_size = shown_pt as f32;
+        // Sent as the layer's own size, held to the engine's limits here: the engine checks them strictly, so a
+        // shown value that rounds past one on its way back through the scale would be refused with no message.
+        let stored = (shown_pt / f64::from(scale)).clamp(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT);
+        apply(app, json!({"size": stored}), None);
+        // The size to remember for new layers is the one shown, not the layer's own.
+        super::options_bar::remember_size_choice(app, (stored * f64::from(scale)) as f32);
     }
     let mut alert = size_field.out_of_range;
 
@@ -369,7 +374,8 @@ fn more_options(ui: &mut egui::Ui, v: &MoreValues, open: &mut bool, changes: &mu
             if let Some(out) = leading.inner {
                 if let Some(value) = out.edit.events.committed() {
                     changes.push(match value {
-                        Some(shown) => json!({"leading": shown / unit, "metricsAsShown": true}),
+                        // The layer's own leading, held to the engine's limits (see the Size field).
+                        Some(shown) => json!({"leading": (shown / unit / scale).clamp(f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT))}),
                         None => json!({"leading": "auto"}),
                     });
                 }
@@ -418,7 +424,7 @@ mod tests {
     /// While a text edit is live, the bar is for the edited layer and needs a Type-family tool; with no edit and no
     /// type layer selected, the Type tool shows no bar either.
     #[test]
-    fn bar_shows_only_while_text_edit_is_live() {
+    fn bar_needs_a_live_text_edit_or_a_selected_type_layer() {
         let mut app = app_with_doc();
         app.ui.panels.context_task_bar = true;
 

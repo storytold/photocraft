@@ -209,6 +209,25 @@ fn an_out_of_range_size_is_clamped_with_the_range_alert_in_one_step() {
     assert_eq!(history(&h), steps + 1, "one history step");
 }
 
+/// The engine checks the layer's own size strictly, so a clamped entry must reach it inside the limits at any scale,
+/// not just where the shown value divides back exactly.
+#[test]
+fn a_clamped_size_applies_on_a_scaled_layer_at_both_ends() {
+    for scale in [0.3_f64, 0.7, 0.8, 0.9, 1.1, 2.0] {
+        for (text, limit) in [("90000", photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT), ("0", photocraft_engine::type_cmds::TYPE_SIZE_MIN_PT)] {
+            let (mut h, id) = harness(Tool::Move);
+            h.state_mut().run("type.edit", json!({"layer": id.0, "transform": [scale, 0.0, 0.0, scale, 100.0, 100.0]})).unwrap();
+            h.run_steps(4);
+            let (before, steps) = (style(&h, id).size_pt, history(&h));
+            type_into(&mut h, "Size", text);
+            let after = style(&h, id).size_pt;
+            assert!(after != before && (f64::from(after) - limit).abs() < 0.01, "{text} at {scale}: held at {limit}, was {before}, now {after}");
+            assert_eq!(history(&h), steps + 1, "{text} at {scale}: one history step");
+            assert!(h.state().dialog_open(), "{text} at {scale}: the range alert opens");
+        }
+    }
+}
+
 /// Reads one on/off style of a run.
 type Flag = fn(&CharStyle) -> bool;
 
