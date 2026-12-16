@@ -265,10 +265,6 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
     if let Some(ns) = new_style {
         *style = ns;
     }
-    // An Angle fill's handles sit on pixel centres, where its creating drag put them (#13061), so a handle drag turns
-    // and sizes it from the same grid as the pointer.
-    let angle_style = *style == GradientStyle::Angle;
-    let (from, to) = if angle_style { (from.map(pixel_centre), to.map(pixel_centre)) } else { (from, to) };
     if from.is_some() || to.is_some() || (style_changed && !explicit_geometry) {
         let cur = if from.is_some() || to.is_some() { gf::handles(*style, *angle, *scale, *offset, frame) } else { old_handles };
         let (f0, t0) = (from.unwrap_or(cur.0), to.unwrap_or(cur.1));
@@ -352,8 +348,7 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     let to = point(CMD, p, "to")?.ok_or_else(|| bad(CMD, "missing `to` [x, y]"))?;
     let style = style_param(CMD, p)?.unwrap_or_default();
     // An Angle drag's points snap to the centre of the pixel they fall in, as the painted
-    // gradient's do (#13061), so the live fill's seam lies on the same row as the classic one; handle drags snap
-    // the same way (`set`), which keeps #18677's measured angles.
+    // gradient's do (#13061), so the live fill's seam lies on the same row as the classic one.
     let (from, to) = if style == GradientStyle::Angle { (pixel_centre(from), pixel_centre(to)) } else { (from, to) };
     let g = preset_param(s, p, CMD)?;
     let (stops, opacity_stops) = g.fill_stops(s.tools.foreground, s.tools.background);
