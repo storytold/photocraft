@@ -128,7 +128,6 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
 
     // B. Configuring a folder that never answers: status reads stay prompt meanwhile (they
     //    blocked on the config lock before), and configure gives up after its wait.
-    spill::set_query_wait_for_tests(Some(Duration::from_millis(120)));
     arm();
     let began = Instant::now();
     let configuring = {
@@ -155,9 +154,8 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
     assert_eq!(ENTERED.load(Ordering::SeqCst), 1, "a retry started a second query");
     assert!(spill::paused());
 
-    // D. Leaving the dead folder works while its query is stuck; exercise the production wait
-    //    here so retiring the previous scratch file keeps its real-world timeout budget.
-    spill::set_query_wait_for_tests(None);
+    // D. Leaving the dead folder works while its query is stuck; steps B to D run with the
+    //    production wait, so a status read or retry that waited on the folder would fail `prompt`.
     prompt("configure away from a hung folder", || spill::configure(Some(&good2), 1 << 20)).unwrap();
     assert!(spill::enabled() && !spill::paused());
 
@@ -185,6 +183,7 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
     spill::set_query_wait_for_tests(Some(Duration::from_millis(120)));
     arm();
     assert_eq!(bounded("scratch_capacity", spill::scratch_capacity), None);
+    spill::set_query_wait_for_tests(None);
     assert!(spill::free_space_unmeasured());
     assert!(spill::stats().free_space_unmeasured);
     assert!(spill::enabled() && !spill::paused());
@@ -192,7 +191,6 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
         assert_eq!(prompt("scratch_capacity", spill::scratch_capacity), None);
     }
     assert_eq!(ENTERED.load(Ordering::SeqCst), 1, "asking again started a second query");
-    spill::set_query_wait_for_tests(None);
     release();
     if measurable {
         poll_until("the late answer to measure the volume", || !spill::free_space_unmeasured());
