@@ -7127,6 +7127,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-pcraft-bundle",
  "craft-pcraft-format",
+ "craft-psd",
  "craft-zip",
  "crc32fast",
  "exacl",

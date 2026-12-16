@@ -374,6 +374,7 @@ impl Layouter {
             box_rect,
             path_range: crate::warp::path_range_length(&t.shape).map(|n| n.min(f32::MAX as f64) as f32),
             area,
+            whole_pixel: (!t.fractional_widths).then(|| document_pixel(&t.transform, vertical)),
         };
         let mut flow = Flow::default();
         for (pi, prange) in split_paragraphs(&t.text).into_iter().enumerate() {
@@ -437,6 +438,19 @@ struct Env<'a> {
     /// `None` keeps legacy alignment around the start anchor (an alignment span of zero).
     path_range: Option<f32>,
     area: Option<crate::area::AreaShape>,
+    /// Set when [`TextLayer::fractional_widths`] is off: one document pixel along the lines, in
+    /// text-space pixels, the step characters' spacing is rounded to (with the exceptions listed
+    /// on that field).
+    whole_pixel: Option<f32>,
+}
+
+/// One document pixel along the lines of text under `transform`, in text-space pixels: 1 where
+/// the transform has no usable scale.
+fn document_pixel(transform: &photocraft_geom::Affine, vertical: bool) -> f32 {
+    let [a, b, c, d, _, _] = transform.m;
+    let scale = if vertical { c.hypot(d) } else { a.hypot(b) };
+    let px = (1.0 / scale) as f32;
+    if px.is_finite() && px > 0.0 { px } else { 1.0 }
 }
 
 impl Env<'_> {
