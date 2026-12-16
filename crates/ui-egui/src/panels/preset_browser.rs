@@ -311,8 +311,9 @@ struct Look<'a> {
     flat: bool,
     /// How the list view shows its rows, when the panel sets it instead of the thumbnail size slider.
     list_style: Option<PresetListStyle>,
-    /// The cell width and gap of the columns the list view's rows flow into once the list is as wide as two cells.
-    list_columns: Option<(f32, f32)>,
+    /// The cell width over the row height of the columns the list view's rows flow into once the list is as wide as two
+    /// cells.
+    list_columns: Option<f32>,
     /// The panel's own rows of a row's right-click menu, after Rename and Delete; they report `PresetEvent::Menu`.
     row_items: Option<RowItems<'a>>,
     /// A number that changes whenever `row_items` would answer differently.
@@ -372,8 +373,8 @@ fn show(
     if let Some(style) = look.list_style {
         browser = browser.list_style(style);
     }
-    if let Some((cell, gap)) = look.list_columns {
-        browser = browser.list_columns(cell, gap);
+    if let Some(aspect) = look.list_columns {
+        browser = browser.list_columns(aspect);
     }
     if let Some(text) = look.empty {
         browser = browser.empty(text.to_owned());
@@ -1448,14 +1449,15 @@ pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Co
     true
 }
 
-/// The cell width and the gap between columns of the Tool Presets list under `style`, as the reference application
-/// measures them (#19844). Once the list is as wide as two cells and the gap, its rows keep the cell width and fill a
-/// column as tall as the list shows before the next one to the right; a narrower list keeps one column across its width.
-fn tool_presets_columns(style: ToolPresetsListStyle) -> (f32, f32) {
+/// The Tool Presets list's cell width over its row pitch under `style`, as the reference application measures them
+/// (#19844: 175 by 20, 191 by 24 and 245 by 34 pt). Once the list is as wide as two cells, its rows keep the cell width
+/// and fill a column as tall as the list shows before the next one to the right; a narrower list keeps one column across
+/// its width.
+fn tool_presets_columns(style: ToolPresetsListStyle) -> f32 {
     match style {
-        ToolPresetsListStyle::TextOnly => (175.0, 1.0),
-        ToolPresetsListStyle::SmallList => (191.0, 1.0),
-        ToolPresetsListStyle::LargeList => (245.0, 2.0),
+        ToolPresetsListStyle::TextOnly => 175.0 / 20.0,
+        ToolPresetsListStyle::SmallList => 191.0 / 24.0,
+        ToolPresetsListStyle::LargeList => 245.0 / 34.0,
     }
 }
 
