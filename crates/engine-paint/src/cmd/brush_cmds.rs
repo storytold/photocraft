@@ -1019,14 +1019,10 @@ fn add_vector_stroke(s: &mut Session, p: &Value, id: photocraft_doc::LayerId, br
             ),
         ));
     }
-    // The path the brush follows: the input smoothed as the pixel Brush smooths it.
-    let smoothed;
-    let pts = if brush.smoothing.enabled && brush.smoothing.amount > 0.0 {
-        smoothed = photocraft_paint::dynamics::smooth_points(&brush.smoothing, num(p, "zoom").unwrap_or(1.0), pts);
-        smoothed.as_slice()
-    } else {
-        pts
-    };
+    // The path the brush follows: the input smoothed and its corners rounded as the pixel Brush
+    // does, also at 0 % (so a quick curve is not kept as a polygon).
+    let smoothed = photocraft_paint::dynamics::DabGenerator::smoothed_path(&brush, num(p, "zoom").unwrap_or(1.0), pts);
+    let pts = smoothed.as_slice();
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
     let mut passes = vec![pts.to_vec()];
     if let Some(axis) = &symmetry {

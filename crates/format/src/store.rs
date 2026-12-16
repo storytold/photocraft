@@ -380,6 +380,14 @@ impl LoadFetch<'_> {
 }
 
 impl Fetch for LoadFetch<'_> {
+    fn charge(&mut self, n: usize) -> Result<()> {
+        self.account(n)
+    }
+
+    fn budget(&self) -> u64 {
+        self.opts.max_total_bytes
+    }
+
     fn tile(&mut self, hash: &str, len: usize) -> Result<Vec<u8>> {
         let Some(path) = tile_path(hash) else {
             return Err(FormatError::corrupt(format!("invalid tile hash `{hash}`")));

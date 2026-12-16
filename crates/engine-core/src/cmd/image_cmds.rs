@@ -307,6 +307,28 @@ fn one_scale_rounds_to(old: (u32, u32), new: (u32, u32)) -> bool {
     w0.max(h0) < w1.min(h1)
 }
 
+/// Why `doc`'s stroke layers can't be resampled from `old` to `new` px, or `None` (#6821). A stroke
+/// layer keeps round brush tips, so it takes only an even scale (past the rounding of each side to
+/// whole pixels); and it is drawn again from its scaled strokes, which must be finite and fit
+/// Memory Usage ([`crate::stroke_layer::transform_cost_refusal`]). Checked before anything changes.
+fn stroke_resample_refusal(doc: &Document, old: (u32, u32), new: (u32, u32)) -> Option<String> {
+    if old == new || !crate::stroke_layer::has_strokes(&doc.layers) {
+        return None;
+    }
+    if !one_scale_rounds_to(old, new) {
+        return Some(
+            "the document has stroke layers, which keep round brush tips and can only be scaled evenly; keep the proportions, or rasterize the stroke layers first (Layer › Rasterize › Layer)".into(),
+        );
+    }
+    let scale = photocraft_geom::Affine { m: [f64::from(new.0) / f64::from(old.0.max(1)), 0.0, 0.0, f64::from(new.1) / f64::from(old.1.max(1)), 0.0, 0.0] };
+    doc.walk().iter().find_map(|(_, _, l)| match &l.content {
+        LayerContent::Strokes(st) => {
+            crate::stroke_layer::transform_cost_refusal(&format!("stroke layer \"{}\"", l.name), st, &scale, crate::transform_cmds::active_budget())
+        }
+        _ => None,
+    })
+}
+
 /// Image → Image Size.
 fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -371,27 +393,15 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         check_resample_budget("image.imageSize", &d.doc, nw, nh, ", or turn Resample off to change only the resolution")?;
     }
     let scale_styles = p.get("scaleStyles").and_then(Value::as_bool).unwrap_or(true);
-    // A stroke layer keeps round brush tips (#6821): scaling more one way than the other (past
-    // the rounding of each side to whole pixels) would make them ellipses.
+    // Stroke layers are drawn again from their scaled strokes (#6821): refuse a resize one can't
+    // take before anything changes, rather than resize the rest and leave that layer as it was.
     let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
-    if !matches!(resample, Method::None) && !one_scale_rounds_to((ow, oh), (nw, nh)) && crate::stroke_layer::has_strokes(&d.doc.layers) {
-        return Err(EngineError::Other(
-            "the document has stroke layers, which keep round brush tips and can only be scaled evenly; keep the proportions, or rasterize the stroke layers first (Layer › Rasterize › Layer)".into(),
-        ));
+    if !matches!(resample, Method::None)
+        && let Some(why) = stroke_resample_refusal(&d.doc, (ow, oh), (nw, nh))
+    {
+        return Err(EngineError::Other(why));
     }
     if !matches!(resample, Method::None) && (nw, nh) != (ow, oh) {
-        // The resize draws every stroke layer again from its scaled strokes (#6821): refuse one
-        // whose scaled strokes can't be kept or drawn before anything changes, as Free Transform
-        // does, rather than resize the rest and leave that layer as it was.
-        let scale = photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] };
-        for (_, _, l) in d.doc.walk() {
-            if let LayerContent::Strokes(st) = &l.content
-                && let Some(why) =
-                    crate::stroke_layer::transform_cost_refusal(&format!("stroke layer \"{}\"", l.name), st, &scale, crate::transform_cmds::active_budget())
-            {
-                return Err(EngineError::Other(why));
-            }
-        }
         // Before the sampler map or the document change: a resize that doesn't fit would trap on the web (#10024).
         crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), crate::memory_gate::image_size_need(&d.doc, nw, nh))?;
         // Color Sampler points scale with the pixels (same map `transform_geometry` applies).
@@ -452,6 +462,11 @@ pub(crate) fn check_working_budget(cmd: &str, doc: &Document, nw: u32, nh: u32, 
 /// mode. Callers check [`check_resample_budget`] for the new canvas first; the pixels outside the
 /// canvas are scaled too, so a surface they would grow past the budget is refused here (#9212).
 pub(crate) fn resample_doc(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filter: Resample) -> Result<()> {
+    // Image Size checks its stroke layers before anything else changes; the other callers (the Crop
+    // tool's target size, the Bitmap conversion) are checked here, before this resamples anything.
+    if let Some(why) = stroke_resample_refusal(doc, (doc.size.width, doc.size.height), (nw, nh)) {
+        return Err(bad(cmd, why));
+    }
     resample_doc_with_styles(doc, cmd, nw, nh, filter, true)
 }
 
@@ -493,7 +508,7 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
         doc.selection = Some(resize_surface_in_canvas(sel, sx, sy, Resample::Bilinear, canvas));
     }
     // Vector geometry, guides and marks scale with the pixels; vectors re-render sharp.
-    crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
+    crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] })?;
     doc.size = Size::new(nw, nh);
     crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::All);
     let Ok(()) = crate::smart_cmds::restore_unrendered(doc, taken, |c, _| Ok::<_, Infallible>(resize_surface_in_canvas(c, sx, sy, filter, canvas)));
@@ -625,9 +640,9 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
         doc.selection = Some(translate_surface(sel, dx, dy));
     }
     // Type, shapes, smart objects, vector masks, paths, guides, slices, notes… (caches above
-    // are already translated exactly, so nothing needs re-rendering for the move itself).
-    crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy)));
-    Ok(())
+    // are already translated exactly, so nothing needs re-rendering for the move itself, and a
+    // stroke layer's strokes move with their pixels).
+    crate::canvas_geom::transform_geometry_of_moved_pixels(doc, &photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy)))
 }
 
 /// The stroke layers of `layers` (groups included) with a stroke reaching outside `r`: the ones
@@ -1176,10 +1191,9 @@ fn crop_target(p: &Value) -> Result<CropTarget> {
     Ok(CropTarget { size, resolution, filter })
 }
 
-/// A crop's result: the frame it cropped to, plus the document's size and resolution afterwards.
 /// `result` with the stroke layers Delete Cropped Pixels turned into pixel layers, when there are
 /// any, so the caller learns that their strokes are no longer editable (#6821).
-fn with_rasterized(mut result: Value, rasterized: &[LayerId]) -> Value {
+pub(crate) fn with_rasterized(mut result: Value, rasterized: &[LayerId]) -> Value {
     if !rasterized.is_empty()
         && let Some(o) = result.as_object_mut()
     {
@@ -1188,6 +1202,7 @@ fn with_rasterized(mut result: Value, rasterized: &[LayerId]) -> Value {
     result
 }
 
+/// A crop's result: the frame it cropped to, plus the document's size and resolution afterwards.
 fn crop_result(s: &Session, mut frame: Value) -> Value {
     if let (Some(d), Some(o)) = (s.active(), frame.as_object_mut()) {
         o.insert("documentWidth".into(), json!(d.doc.size.width));
@@ -1824,7 +1839,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.crop",
             "Crop",
             ["Image"],
-            r##"{"x":px,"y":px,"width":px,"height":px,"angle":-3600..3600=0,"deleteCroppedPixels":bool=true,"contentAware":bool=false,"targetWidth":px,"targetHeight":px,"resolution":ppi,"resample":"bicubic|bilinear|nearest|lanczos|preserveDetails"="bicubic"} → {x,y,width,height,documentWidth,documentHeight,resolution} (x/y/width/height, all four or none: without them the selection's bounds are cropped to; targetWidth/targetHeight, both or neither: the cropped area is resampled to exactly that size, as Image Size, in the same undo step; resolution: the document's new ppi; deleteCroppedPixels false: the pixels past the frame are kept and, unless contentAware, the Background becomes a normal layer, "Layer 0", so an extension is transparent on every layer (with contentAware the Background stays); contentAware: the Crop tool's Fill › Content-Aware Fill uses surrounding pixels to fill areas uncovered by a rotated or extending crop. The fill targets the Background, or the active pixel layer if there is no Background. With Delete Cropped Pixels on, it also targets a separate active pixel layer if it is visible and unlocked.)"##,
+            r##"{"x":px,"y":px,"width":px,"height":px,"angle":-3600..3600=0,"deleteCroppedPixels":bool=true,"contentAware":bool=false,"targetWidth":px,"targetHeight":px,"resolution":ppi,"resample":"bicubic|bilinear|nearest|lanczos|preserveDetails"="bicubic"} → {x,y,width,height,documentWidth,documentHeight,resolution,rasterizedStrokeLayers?} (x/y/width/height, all four or none: without them the selection's bounds are cropped to; targetWidth/targetHeight, both or neither: the cropped area is resampled to exactly that size, as Image Size, in the same undo step; rasterizedStrokeLayers: the ids of the stroke layers with a stroke reaching past the frame that deleteCroppedPixels turned into pixel layers, present only when there are any; resolution: the document's new ppi; deleteCroppedPixels false: the pixels past the frame are kept and, unless contentAware, the Background becomes a normal layer, "Layer 0", so an extension is transparent on every layer (with contentAware the Background stays); contentAware: the Crop tool's Fill › Content-Aware Fill uses surrounding pixels to fill areas uncovered by a rotated or extending crop. The fill targets the Background, or the active pixel layer if there is no Background. With Delete Cropped Pixels on, it also targets a separate active pixel layer if it is visible and unlocked.)"##,
             has_doc,
             crop
         ),

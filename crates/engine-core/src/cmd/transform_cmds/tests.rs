@@ -1387,7 +1387,7 @@ fn a_stroke_layer_transform_keeps_shared_points_shared() {
         strokes: std::sync::Arc::new(vec![stroke.clone(), stroke.clone(), stroke]),
         ..photocraft_doc::StrokeLayer::new(photocraft_color::PixelFormat::RGBA8)
     };
-    crate::stroke_layer::transform(&mut layer, &photocraft_geom::Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 20.0] });
+    crate::stroke_layer::transform(&mut layer, &photocraft_geom::Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 20.0] }).unwrap();
     let first = &layer.strokes[0].points;
     assert!(first[0].y > 50.0, "the points moved");
     assert!(layer.strokes.iter().all(|s| std::sync::Arc::ptr_eq(&s.points, first)), "every stroke still names the one moved list");
@@ -1410,4 +1410,46 @@ fn image_size_refuses_strokes_it_cant_scale() {
     assert!(err.contains("not a finite number"), "{err}");
     let st = s.active().unwrap();
     assert!(st.doc == before && st.revision == revision, "the document was not changed");
+}
+
+fn stroke_layer_of(points: &[(f32, f32, f32)]) -> photocraft_doc::StrokeLayer {
+    let points = points.iter().map(|&(x, y, width)| photocraft_doc::StrokePoint { x, y, width, opacity: 1.0 }).collect();
+    let stroke = photocraft_doc::VectorStroke { points: std::sync::Arc::new(points), ..Default::default() };
+    photocraft_doc::StrokeLayer { strokes: std::sync::Arc::new(vec![stroke]), ..photocraft_doc::StrokeLayer::new(photocraft_color::PixelFormat::RGBA8) }
+}
+
+/// A uniform scale whose size overflows is refused, not applied with the widths left as they were.
+#[test]
+fn a_stroke_layer_scale_past_the_range_of_a_width_is_refused() {
+    let mut layer = stroke_layer_of(&[(1.0, 1.0, 4.0), (2.0, 2.0, 4.0)]);
+    let huge = photocraft_geom::Affine::scale(1e200);
+    assert!(crate::stroke_layer::keeps_tips_round(&huge), "the map itself keeps tips round");
+    assert!(crate::stroke_layer::transform_cost_refusal("stroke layer", &layer, &huge, 1 << 30).is_some(), "the preflight refuses it");
+    let before = layer.clone();
+    assert!(crate::stroke_layer::transform(&mut layer, &huge).is_err(), "and so does the transform");
+    assert_eq!(layer, before, "leaving the layer as it was");
+}
+
+/// A transform that can't be kept says so instead of leaving the layer where it was.
+#[test]
+fn a_stroke_layer_transform_past_the_range_of_a_point_reports_it() {
+    let mut layer = stroke_layer_of(&[(3.0e38, 0.0, 2.0), (3.0e38, 10.0, 2.0)]);
+    let before = layer.clone();
+    let turn = photocraft_geom::Affine { m: [1.2, 1.2, -1.2, 1.2, 0.0, 0.0] };
+    assert!(crate::stroke_layer::transform(&mut layer, &turn).is_err());
+    assert_eq!(layer, before);
+}
+
+/// Mapping points alone leaves the pixels, and shares one mapped list between strokes naming it.
+#[test]
+fn mapping_stroke_points_keeps_the_pixels_and_shared_lists() {
+    let mut layer = stroke_layer_of(&[(1.0, 1.0, 4.0), (5.0, 1.0, 4.0)]);
+    let first = layer.strokes[0].clone();
+    std::sync::Arc::make_mut(&mut layer.strokes).push(first);
+    layer.cache.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let pixels = layer.cache.clone();
+    crate::stroke_layer::map_points(&mut layer, &photocraft_geom::Affine::translate(10.0, 0.0));
+    assert_eq!(layer.cache, pixels, "the pixels are not drawn again");
+    assert_eq!(layer.strokes[0].points[0].x, 11.0);
+    assert!(std::sync::Arc::ptr_eq(&layer.strokes[0].points, &layer.strokes[1].points), "one mapped copy for both strokes");
 }

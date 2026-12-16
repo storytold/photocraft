@@ -20,11 +20,12 @@ pub fn refresh(layer: &mut StrokeLayer, format: PixelFormat) {
     layer.cache = photocraft_vector::strokes::render_strokes(layer, format);
 }
 
-/// How much `a` scales a stroke's width: its linear size, `sqrt(|det|)` (1 when not finite).
+/// How much `a` scales a stroke's width: its linear size, `sqrt(|det|)`. A map whose size
+/// overflows an `f32` gives infinity (NaN from a NaN map), so the widths it maps are not finite
+/// and [`stroke_refusal`] refuses them, rather than keeping the strokes at their old width.
 fn width_scale(a: &Affine) -> f32 {
     let [m0, m1, m2, m3, ..] = a.m;
-    let k = (m0 * m3 - m1 * m2).abs().sqrt();
-    if k.is_finite() { k as f32 } else { 1.0 }
+    (m0 * m3 - m1 * m2).abs().sqrt() as f32
 }
 
 /// Whether `a` keeps a round brush tip round: a move, rotation, mirror and uniform scale, without
@@ -115,10 +116,17 @@ fn map_strokes(strokes: &[VectorStroke], a: &Affine) -> Vec<VectorStroke> {
 }
 
 /// Maps every point of `layer` through `a` (widths scale by the map's linear size) and draws the
-/// strokes again in the cache's format.
-pub fn transform(layer: &mut StrokeLayer, a: &Affine) {
-    // Never cancelled, so always drawn.
-    let _ = transform_with(layer, a, &Interrupt::NONE);
+/// strokes again in the cache's format. `Err`, with the layer as it was, when the mapped strokes
+/// can't be kept ([`stroke_refusal`]); it is never cancelled.
+pub fn transform(layer: &mut StrokeLayer, a: &Affine) -> Result<()> {
+    transform_with(layer, a, &Interrupt::NONE)
+}
+
+/// Maps every point of `layer` through `a` without drawing the strokes again: for a map the caller
+/// has already applied exactly to the layer's pixels (a move by whole pixels, a canvas turn or
+/// flip), which keep the strokes' width and so their drawn pixels.
+pub fn map_points(layer: &mut StrokeLayer, a: &Affine) {
+    layer.strokes = Arc::new(map_strokes(&layer.strokes, a));
 }
 
 /// [`transform`] that stops when `ctl` is cancelled (a cancelled Free Transform), with `Err` and
@@ -251,7 +259,9 @@ pub fn stroke_refusal(stroke: &VectorStroke) -> Option<&'static str> {
 }
 
 /// Adds `strokes` (a stroke and its Symmetry copies) on top of stroke layer `id`'s strokes and
-/// redraws the area they cover, as one history step named `label`. Returns the area that changed.
+/// draws them, as one history step named `label`: the tiles they reach, or the whole layer when its
+/// pixels are in another format than the document's. Returns the area the strokes cover, which is
+/// the only part that changed unless the whole layer was drawn again.
 pub fn add_strokes(s: &mut Session, id: LayerId, strokes: Vec<VectorStroke>, label: &str) -> Result<Rect> {
     if let Some(why) = strokes.iter().find_map(stroke_refusal) {
         return Err(EngineError::Other(why.into()));

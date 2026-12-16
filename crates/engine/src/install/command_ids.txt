@@ -9,7 +9,6 @@ select.deselect
 select.inverse
 select.rect
 layer.new.layer
-layer.new.strokeLayer
 layer.new.group
 layer.groupLayers
 layer.duplicate
@@ -480,6 +479,7 @@ layer.showLayers
 layer.toggleLockTransparency
 layer.showOnly
 layer.new.backgroundFromLayer
+layer.new.strokeLayer
 file.closeAll
 file.closeOthers
 file.revealInFinder

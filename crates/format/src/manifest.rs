@@ -261,8 +261,9 @@ pub struct LayerM {
 }
 
 /// One stroke of a stroke layer (#6821). Its points are a blob, four little-endian `f32` a point
-/// (x, y, width, opacity), so a long stroke adds no manifest items: the points `paint.stroke`
-/// accepts always save, however many there are.
+/// (x, y, width, opacity), so a long stroke adds no manifest items and always saves. Loading reads
+/// each blob under the per-blob limit ([`crate::LoadOptions::max_blob_bytes`]), so a stroke of more
+/// points than that holds saves but can't be reopened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StrokeM {
     pub points: Hash,

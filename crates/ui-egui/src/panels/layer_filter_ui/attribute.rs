@@ -12,11 +12,16 @@ use photocraft_raster::Surface;
 
 use crate::PhotocraftApp;
 
-/// Whether `l` is a pixel layer with no visible pixels; an empty group isn't listed. Stored pixels
-/// past the canvas count (they are the layer's, Reveal All brings them back); `canvas` only bounds
-/// the check for a layer whose default pixel is opaque (see [`has_visible_pixels`]).
+/// Whether `l` is a pixel layer, or a stroke layer (which the Layers panel shows as one), with no
+/// visible pixels; an empty group isn't listed. Stored pixels past the canvas count (they are the
+/// layer's, Reveal All brings them back); `canvas` only bounds the check for a layer whose default
+/// pixel is opaque (see [`has_visible_pixels`]).
 fn is_empty(l: &Layer, canvas: Option<Rect>) -> bool {
-    matches!(&l.content, LayerContent::Raster(s) if !has_visible_pixels(s, canvas))
+    match &l.content {
+        LayerContent::Raster(s) => !has_visible_pixels(s, canvas),
+        LayerContent::Strokes(st) => !has_visible_pixels(&st.cache, canvas),
+        _ => false,
+    }
 }
 
 /// Whether `s` has a pixel with alpha > 0. The Eraser only clears alpha, so an erased pixel keeps

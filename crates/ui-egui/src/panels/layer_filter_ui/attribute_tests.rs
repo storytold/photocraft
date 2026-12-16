@@ -160,6 +160,18 @@ fn a_layer_erased_completely_is_empty() {
     }
 }
 
+/// The Layers panel shows a stroke layer as a pixel layer, so a fresh one is empty and one with a
+/// stroke is not.
+#[test]
+fn a_stroke_layer_is_empty_until_it_has_a_stroke() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "transparent"})).unwrap();
+    let id = photocraft_doc::LayerId(s.execute("layer.new.strokeLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    assert!(super::attribute::empty_layers_of(&s.active().unwrap().doc).contains(&id), "a fresh stroke layer");
+    s.execute("paint.stroke", json!({"points": [[5, 15], [35, 15]], "size": 6, "color": "#ff0000"})).unwrap();
+    assert!(!super::attribute::empty_layers_of(&s.active().unwrap().doc).contains(&id), "with a stroke");
+}
+
 #[test]
 fn a_layer_with_an_opaque_default_pixel_is_not_empty() {
     // No stored tiles, but the default pixel covers the whole canvas.

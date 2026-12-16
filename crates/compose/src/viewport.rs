@@ -90,6 +90,7 @@ pub fn preview_page(doc: &Document, source: Rect, factor: u32, interrupt: Interr
                     *s = shrink(s, r, k, last, i)?;
                 }
             }
+            LayerContent::Strokes(t) => t.cache = shrink(&t.cache, r, k, last, i)?,
             _ => {}
         }
         Ok(())
@@ -228,6 +229,19 @@ mod tests {
                 assert!((px[0] - 1.0).abs() < 1e-6 && (px[3] - 1.0).abs() < 1e-6, "{source:?} cell {i}: {px:?}");
             }
         }
+    }
+    /// The zoomed-out preview shrinks a stroke layer's pixels as it shrinks the others', instead of
+    /// leaving them at full size inside the reduced document.
+    #[test]
+    fn preview_shrinks_a_stroke_layers_pixels() {
+        let mut d = Document::new("strokes", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+        let mut st = photocraft_doc::StrokeLayer::new(d.pixel_format());
+        st.cache.fill_rect(Rect::new(32, 32, 64, 64), &[1.0, 0.0, 0.0, 1.0]);
+        d.layers.push(photocraft_doc::Layer::new("strokes", photocraft_doc::LayerContent::Strokes(st)));
+        let p = preview_page(&d, d.bounds(), 4, Interrupt::NONE).unwrap();
+        assert_eq!(p.rect, Rect::new(0, 0, 16, 16));
+        let at = |x: usize, y: usize| p.px[y * 16 + x][3];
+        assert!(at(12, 12) > 0.99 && at(2, 2) == 0.0 && at(12, 2) == 0.0, "the pixels are where the exact page puts them, a quarter the size");
     }
     /// An artboard covers the preview cells whose sample (`c·k + k/2`) lies on the board, so a
     /// narrow board, or one whose edges fall mid-cell, keeps exactly those cells (#5332 review).

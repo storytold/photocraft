@@ -1639,6 +1639,24 @@ impl DabGenerator {
         }
     }
 
+    /// The path the brush walks for the whole input `pts`: the points after the smoother and the
+    /// [`CornerCurve`], as [`DabGenerator::push`] and [`DabGenerator::finish`] give them to the
+    /// walker (before Brush Pose, which the walker applies). A tool that keeps the path instead of
+    /// its dabs follows the same curve.
+    pub fn smoothed_path(brush: &BrushSettings, zoom: f32, pts: &[StrokePoint]) -> Vec<StrokePoint> {
+        let mut g = Self::new(brush, zoom);
+        let mut out = Vec::with_capacity(pts.len());
+        for p in pts {
+            let (mut p, pen) = (*p, p.pressure_present);
+            if !pen {
+                p = resolve_no_pen(&g.builder.brush, p);
+            }
+            g.smooth_point(p, pen, &mut out);
+        }
+        g.finish_smoothing(&mut out);
+        out
+    }
+
     pub(crate) fn use_stationary_airbrush(&mut self) {
         self.stationary_airbrush = Some(StationaryAirbrush::default());
     }

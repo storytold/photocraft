@@ -128,7 +128,7 @@ const SEARCH_STEPS: usize = 18;
 type Segment<'a> = (&'a StrokePoint, &'a StrokePoint);
 
 /// The segments of `stroke`: consecutive point pairs of each of its parts, or a part's one point
-/// twice for a dot. None for a stroke with a non-finite point, which is not drawn.
+/// twice for a dot. A stroke with a non-finite point has none (an empty list): it is not drawn.
 fn segments(stroke: &VectorStroke) -> Vec<Segment<'_>> {
     if stroke_bounds(stroke).is_none() {
         return Vec::new();

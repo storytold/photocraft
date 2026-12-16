@@ -64,10 +64,6 @@ fn an_axis_aligned_perspective_crop_keeps_artboard_size_and_spacing() {
 fn an_artboard_crossing_a_projective_horizon_keeps_the_affine_fit() {
     let (mut s, ids) = artboards();
     let h = Homography([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.005, 0.0, -1.0]);
-    s.edit("Apply crop geometry", |doc, _| {
-        crate::canvas_geom::transform_perspective_crop_geometry(doc, &Affine::translate(10.0, 20.0), &h);
-        Ok(())
-    })
-    .unwrap();
+    s.edit("Apply crop geometry", |doc, _| crate::canvas_geom::transform_perspective_crop_geometry(doc, &Affine::translate(10.0, 20.0), &h)).unwrap();
     assert_eq!(frames(&s, ids)[0], Rect::new(10, 20, 510, 420));
 }

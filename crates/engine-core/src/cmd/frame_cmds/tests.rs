@@ -464,7 +464,7 @@ fn moving_a_frame_past_its_limits_keeps_a_plain_masked_group() {
     assert!(l.frame.is_none());
     assert!(l.vector_mask.is_some());
     let mut l = doc.layer(id).unwrap().clone();
-    crate::canvas_geom::transform_layer_geometry(&mut l, &photocraft_geom::Affine::scale(10_000.0), true, 72.0);
+    crate::canvas_geom::transform_layer_geometry(&mut l, &photocraft_geom::Affine::scale(10_000.0), true, 72.0).unwrap();
     assert!(l.frame.is_none());
     assert!(l.vector_mask.is_some());
 }

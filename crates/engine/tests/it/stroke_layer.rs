@@ -238,6 +238,42 @@ fn smoothing_pose_and_fade_shape_the_kept_stroke() {
     assert_eq!(alpha(doc, id, 50, 80), 0.0, "and has faded out long before the middle");
 }
 
+/// A sparse curve (a fast circle reported a dozen times) is rounded on a stroke layer as on a
+/// pixel layer, at 0 % smoothing and above, instead of kept as a polygon.
+#[test]
+fn a_sparse_curve_is_rounded_on_a_stroke_layer_as_on_a_pixel_layer() {
+    let (cx, cy, r, n) = (200.0f64, 200.0f64, 150.0f64, 12);
+    let ring: Vec<[f64; 2]> = (0..=n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * f64::from(i) / f64::from(n);
+            [cx + r * a.cos(), cy + r * a.sin()]
+        })
+        .collect();
+    // The farthest covered radius along the ray midway between two samples, where a polygon sags.
+    let reach = |doc: &Document, id: LayerId, k: i32| {
+        let a = std::f64::consts::TAU * (f64::from(k) + 0.5) / f64::from(n);
+        (0..2000)
+            .map(|t| f64::from(t) * 0.1)
+            .filter(|d| alpha(doc, id, (cx + d * a.cos()).round() as i32, (cy + d * a.sin()).round() as i32) > 0.5)
+            .fold(0.0, f64::max)
+    };
+    for amount in [0.0, 0.1] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 400, "height": 400, "background": "white"})).unwrap();
+        let pixels = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
+        let kept = LayerId(s.execute("layer.new.strokeLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+        let brush = json!({"smoothing": {"enabled": true, "amount": amount, "pulledString": false}});
+        for id in [pixels, kept] {
+            s.execute("paint.stroke", json!({"layer": id.0, "points": ring, "size": 8, "hardness": 1.0, "color": "#000000", "brush": brush})).unwrap();
+        }
+        let doc = &s.active().unwrap().doc;
+        for k in 0..n {
+            let (want, got) = (reach(doc, pixels, k), reach(doc, kept, k));
+            assert!((want - got).abs() <= 1.5, "smoothing {amount}, between samples {k} and {}: the pixel Brush reaches {want}, the stroke layer {got}", k + 1);
+        }
+    }
+}
+
 /// A stroke keeps the colour the pixel Brush paints: in a CMYK document, a colour picked as CMYK
 /// is drawn with its inks.
 #[test]
@@ -485,8 +521,11 @@ fn perspective_crop_rasterizes_a_stroke_layer_it_cant_keep_round() {
     let crop = |corners: serde_json::Value, width: u32, height: u32| {
         let (mut s, id) = doc_with_stroke_layer();
         pen_stroke(&mut s);
-        s.execute("image.perspectiveCrop", json!({"corners": corners, "width": width, "height": height})).unwrap();
-        matches!(s.active().unwrap().doc.layer(id).expect("the layer").content, LayerContent::Strokes(_))
+        let result = s.execute("image.perspectiveCrop", json!({"corners": corners, "width": width, "height": height})).unwrap();
+        let kept = matches!(s.active().unwrap().doc.layer(id).expect("the layer").content, LayerContent::Strokes(_));
+        // The result names a stroke layer it rasterized, and only then.
+        assert_eq!(result.get("rasterizedStrokeLayers").is_some(), !kept, "the result names the rasterized stroke layer: {result}");
+        kept
     };
     let square = json!([[0, 0], [100, 0], [100, 100], [0, 100]]);
     assert!(crop(square.clone(), 50, 50), "an even scale keeps the strokes");
@@ -513,4 +552,35 @@ fn delete_cropped_pixels_removes_the_cropped_strokes() {
     let (r, kept, _, outside) = crop(false);
     assert!(kept && r.get("rasterizedStrokeLayers").is_none(), "{r}");
     assert!(outside > 0.99, "without Delete Cropped Pixels the stroke comes back with the canvas");
+}
+
+/// The Crop tool's target size scales the document as Image Size does, so it refuses what Image
+/// Size refuses: an uneven scale of a stroke layer, and strokes it would draw past Memory Usage.
+#[test]
+fn a_crop_to_a_target_size_refuses_what_image_size_refuses() {
+    let (mut s, id) = doc_with_stroke_layer();
+    pen_stroke(&mut s);
+    let before = strokes(&s.active().unwrap().doc, id).strokes.clone();
+    let err = s.execute("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 100, "targetWidth": 200, "targetHeight": 100})).unwrap_err().to_string();
+    assert!(err.contains("rasterize"), "an uneven scale is refused with what to do: {err}");
+    let doc = &s.active().unwrap().doc;
+    assert_eq!((doc.size.width, doc.size.height), (100, 100), "the document is as it was");
+    assert_eq!(strokes(doc, id).strokes, before, "and so are the strokes");
+    s.execute("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 100, "targetWidth": 200, "targetHeight": 200})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(strokes(doc, id).strokes[0].points[0].x > before[0].points[0].x, "an even scale scales the strokes");
+}
+
+/// Moving the pixels (a crop, a flip of the canvas) moves the strokes with them and leaves the
+/// pixels as they were moved, not drawn again.
+#[test]
+fn a_canvas_turn_moves_the_strokes_with_their_pixels() {
+    let (mut s, id) = doc_with_stroke_layer();
+    pen_stroke(&mut s);
+    let before = strokes(&s.active().unwrap().doc, id).strokes[0].points[0];
+    s.execute("image.imageRotation.flipCanvasHorizontal", json!({})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let after = strokes(doc, id).strokes[0].points[0];
+    assert_eq!((after.x, after.y), (100.0 - before.x, before.y), "the path is mirrored");
+    assert!(alpha(doc, id, 50, 50) > 0.99 && thickness(doc, id, 15) > thickness(doc, id, 85), "so are the pixels: the thick end is on the left now");
 }

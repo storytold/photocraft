@@ -1,6 +1,6 @@
 //! Canvas-wide geometry: Image › Image Rotation (90°, 180°, flips, arbitrary), Canvas Size, Crop,
 //! Trim and Image Size move everything in the document, not only pixels. Pixels are remapped by
-//! the callers; this module moves the rest: type, shape and smart-object transforms, vector masks,
+//! the callers; this module moves the rest: type, shape, smart-object and stroke-layer transforms, vector masks,
 //! gradient fill angles, effect reference points, artboards, and document-level paths, guides,
 //! slices, notes and measurement marks. Layer effect angles are left alone (Photoshop keeps the
 //! Global Light when the canvas rotates).
@@ -177,14 +177,33 @@ fn grown(v: f32, k: f64) -> f32 {
     (f64::from(v) * k).clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
 }
 
-/// Applies `a` to one layer's (and its children's) non-pixel geometry. With `content` false only
-/// the parts Free Transform (`transform_layer`) doesn't move are touched: unlinked vector masks,
-/// gradient fill angles, effect reference points and artboards.
-pub(crate) fn transform_layer_geometry(l: &mut Layer, a: &Affine, content: bool, dpi: f32) {
-    transform_layer_geometry_with_artboards(l, a, content, dpi, &|r| map_rect(a, r));
+/// What a geometry change does to a stroke layer's drawn pixels; its points always follow the map.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StrokePixels {
+    /// Drawn again from the mapped points: the caller resampled or warped the pixels (Image Size,
+    /// a perspective crop), and the strokes are sharp at their new size.
+    Redraw,
+    /// Left as they are: the caller has already moved them exactly with the points (a move by
+    /// whole pixels, a canvas turn or flip), so drawing them again would only repeat that work.
+    Keep,
 }
 
-fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: bool, dpi: f32, artboard_rect: &impl Fn(Rect) -> Rect) {
+/// Applies `a` to one layer's (and its children's) non-pixel geometry. With `content` false only
+/// the parts Free Transform (`transform_layer`) doesn't move are touched: unlinked vector masks,
+/// gradient fill angles, effect reference points and artboards. `Err` when a stroke layer's mapped
+/// strokes can't be kept ([`crate::stroke_layer::stroke_refusal`]).
+pub(crate) fn transform_layer_geometry(l: &mut Layer, a: &Affine, content: bool, dpi: f32) -> crate::Result<()> {
+    transform_layer_geometry_with_artboards(l, a, content, dpi, &|r| map_rect(a, r), StrokePixels::Redraw)
+}
+
+fn transform_layer_geometry_with_artboards(
+    l: &mut Layer,
+    a: &Affine,
+    content: bool,
+    dpi: f32,
+    artboard_rect: &impl Fn(Rect) -> Rect,
+    strokes: StrokePixels,
+) -> crate::Result<()> {
     if content && let Some(f) = &mut l.frame {
         f.transform = a.mul(&f.transform);
         // Past `Frame::valid`'s bounds it would no longer load; the vector mask, moved below,
@@ -226,17 +245,21 @@ fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: b
             retag_text(dpi, t);
         }
         LayerContent::Smart(sm) if content => crate::smart_cmds::transform_placement(sm, a),
-        LayerContent::Strokes(st) if content => crate::stroke_layer::transform(st, a),
+        LayerContent::Strokes(st) if content => match strokes {
+            StrokePixels::Redraw => crate::stroke_layer::transform(st, a)?,
+            StrokePixels::Keep => crate::stroke_layer::map_points(st, a),
+        },
         LayerContent::Group(g) => {
             if let Some(ab) = &mut g.artboard {
                 ab.rect = artboard_rect(ab.rect);
             }
             for c in &mut g.children {
-                transform_layer_geometry_with_artboards(c, a, content, dpi, artboard_rect);
+                transform_layer_geometry_with_artboards(c, a, content, dpi, artboard_rect, strokes)?;
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Document-level geometry: paths, notes, Count/Ruler marks, slices and guides. Guides survive
@@ -323,18 +346,26 @@ pub fn keeping_count_points<R>(doc: &mut Document, f: impl FnOnce(&mut Document)
     r
 }
 
-/// Applies `a` to all non-pixel geometry of the document (layers and document marks).
-pub(crate) fn transform_geometry(doc: &mut Document, a: &Affine) {
-    transform_geometry_with_artboards(doc, a, &|r| map_rect(a, r));
+/// Applies `a` to all non-pixel geometry of the document (layers and document marks), drawing the
+/// stroke layers again from their mapped strokes. `Err` when a stroke layer's mapped strokes can't
+/// be kept; the document is then partly mapped, so call it inside an edit that is dropped on `Err`.
+pub(crate) fn transform_geometry(doc: &mut Document, a: &Affine) -> crate::Result<()> {
+    transform_geometry_with_artboards(doc, a, &|r| map_rect(a, r), StrokePixels::Redraw)
+}
+
+/// [`transform_geometry`] for a map the caller has already applied exactly to every pixel surface
+/// (a move by whole pixels): stroke layers keep their pixels ([`StrokePixels::Keep`]).
+pub(crate) fn transform_geometry_of_moved_pixels(doc: &mut Document, a: &Affine) -> crate::Result<()> {
+    transform_geometry_with_artboards(doc, a, &|r| map_rect(a, r), StrokePixels::Keep)
 }
 
 /// Perspective Crop maps artboard frames with the pixel warp. Other geometry keeps the affine fit.
-pub(crate) fn transform_perspective_crop_geometry(doc: &mut Document, a: &Affine, h: &Homography) {
+pub(crate) fn transform_perspective_crop_geometry(doc: &mut Document, a: &Affine, h: &Homography) -> crate::Result<()> {
     let affine = h.0[6].abs().max(h.0[7].abs()) <= 1e-12 * h.0[8].abs();
     if affine {
-        transform_geometry(doc, a);
+        transform_geometry(doc, a)
     } else {
-        transform_geometry_with_artboards(doc, a, &|r| projective_artboard_rect(h, r).unwrap_or_else(|| map_rect(a, r)));
+        transform_geometry_with_artboards(doc, a, &|r| projective_artboard_rect(h, r).unwrap_or_else(|| map_rect(a, r)), StrokePixels::Redraw)
     }
 }
 
@@ -365,23 +396,26 @@ fn projective_artboard_rect(h: &Homography, r: Rect) -> Option<Rect> {
     (!rect.is_empty()).then_some(rect)
 }
 
-fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_rect: &impl Fn(Rect) -> Rect) {
+fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_rect: &impl Fn(Rect) -> Rect, strokes: StrokePixels) -> crate::Result<()> {
     let dpi = doc.resolution_dpi;
     for l in &mut doc.layers {
-        transform_layer_geometry_with_artboards(l, a, true, dpi, artboard_rect);
+        transform_layer_geometry_with_artboards(l, a, true, dpi, artboard_rect, strokes)?;
     }
     transform_doc_marks(doc, a);
+    Ok(())
 }
 
 /// What to re-render after the geometry moved.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Refresh {
-    /// Shapes only (their pixels are clipped to the canvas, which may have grown).
+    /// Shapes only (their pixels are clipped to the canvas, which may have grown). Not stroke
+    /// layers: they keep their pixels past the canvas, and [`transform_geometry`] draws them.
     Shapes,
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
     /// so does imported type set in a font that isn't installed ([`keeps_own_pixels`]), which
-    /// the caller maps instead of re-rendering it in a substitute face (#8860).
+    /// the caller maps instead of re-rendering it in a substitute face (#8860). Not stroke
+    /// layers, which [`transform_geometry`] has drawn again from the mapped strokes.
     All,
 }
 
@@ -397,7 +431,6 @@ pub fn refresh(doc: &mut Document, what: Refresh) {
             match &mut l.content {
                 LayerContent::Group(g) => rec(snapshot, &mut g.children, what),
                 LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(snapshot, sh),
-                LayerContent::Strokes(st) => crate::stroke_layer::refresh(st, snapshot.pixel_format()),
                 LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
                 LayerContent::Smart(_) if what == Refresh::All => {
                     let _ = crate::smart_cmds::refresh_layer(snapshot, l);
@@ -490,9 +523,10 @@ fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
     }
 }
 
-/// Turns or flips the whole canvas. Pixels (and rendered caches) are remapped exactly, so nothing
-/// is re-rendered; vector geometry follows through the matching affine map.
-pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
+/// Turns or flips the whole canvas. Pixels (and rendered caches, stroke layers' included) are
+/// remapped exactly, so nothing is re-rendered; vector geometry and stroke points follow through
+/// the matching affine map.
+pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) -> crate::Result<()> {
     let (w, h) = (doc.size.width as i32, doc.size.height as i32);
     let map = turn.pixel_map(w, h);
     remap_pixels(doc, &map);
@@ -500,7 +534,7 @@ pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
     if turn.swaps() {
         doc.size = photocraft_doc::Size::new(doc.size.height, doc.size.width);
     }
-    transform_geometry(doc, &a);
+    transform_geometry_of_moved_pixels(doc, &a)
 }
 
 #[cfg(test)]
