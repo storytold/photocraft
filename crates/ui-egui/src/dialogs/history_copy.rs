@@ -19,7 +19,13 @@ pub(crate) fn owns(key: &str) -> bool {
 /// does not change the picker's choice: only the person at the editor picks the row.
 pub(super) fn run_host(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let chosen = if app.automation_input { choice(app) } else { None };
+    let wheel = chosen.is_some() && ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. })));
     app.framework.dialogs.run(ui);
+    if wheel {
+        // A wheel step over the focused select is a gesture that commits when the wheel stops, passes later and with no
+        // injected input to undo it. Ending the running gesture here leaves nothing to commit.
+        craft::ui::runtime::edit::cancel_all(ui.ctx(), craft::behavior::CancelReason::Dismissed);
+    }
     if let Some((id, value)) = chosen
         && choice(app).is_some_and(|(_, now)| now != value)
     {
@@ -298,6 +304,46 @@ mod tests {
         let id = choose_redo(&mut app);
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
         assert_eq!(pixel(app.session.active().unwrap()), chosen_pixel);
+    }
+
+    #[test]
+    fn an_injected_wheel_step_does_not_change_the_choice_when_its_gesture_ends() {
+        use egui_kittest::kittest::Queryable;
+        use std::{cell::Cell, rc::Rc};
+        let mut app = app();
+        crate::panels::history::apply(&mut app, HistoryEvent::NewDocument);
+        let injected = Rc::new(Cell::new(false));
+        let flag = injected.clone();
+        let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+            move |ui, app: &mut Box<PhotocraftApp>| {
+                app.automation_input = flag.get();
+                crate::dialogs::run(app, ui);
+            },
+            app,
+        );
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+        h.run_steps(4);
+        let chosen = |h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>| choice(h.state()).expect("the picker is open").1;
+        let before = chosen(&h);
+        let select = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "History state");
+        select.focus();
+        let at = select.rect().center();
+        h.run_steps(2);
+        h.hover_at(at);
+        h.run_steps(1);
+        injected.set(true);
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+        injected.set(false);
+        // Run past the wheel gesture's end (the harness steps 1/60 s).
+        h.run_steps((craft::behavior::GESTURE_GAP * 60.0).ceil() as usize + 8);
+        assert_eq!(chosen(&h), before, "only the person at the editor picks the row");
     }
 
     #[test]
