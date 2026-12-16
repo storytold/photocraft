@@ -262,6 +262,7 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         }
         editor.show_at(ui, rect)
     };
+    app.canvas_tools.type_tool.editor = Some(out.response.id);
     super::editing::take_editor_focus(ui.ctx());
     if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (selection.anchor, selection.caret);

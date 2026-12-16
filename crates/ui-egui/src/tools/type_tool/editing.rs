@@ -19,6 +19,29 @@ pub(super) fn take_editor_focus(ctx: &egui::Context) {
     }
 }
 
+/// The numeric keypad's Enter commits the type edit, while the main Enter key types a line break, as in the reference
+/// application (#15084). egui reports both as `Key::Enter`; the keypad's press carries `Key::NumpadEnter` as its
+/// physical key, on the desktop and the web. Before the frame takes its input, that press gets Cmd held while the type
+/// editor has the keyboard, so it is the editor's Commit Text chord (Ctrl+Enter, ⌘Return): it ends the session as that
+/// chord does, and waits as it does while an input method composes. Any Shift or Alt held with it is dropped, as the
+/// Commit chord is exactly Cmd+Enter and the others would reach the path shortcuts. With the keyboard in a panel
+/// field the keypad Enter stays that field's Enter.
+pub(crate) fn keypad_enter_commits(app: &PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let keypad_enter = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::NumpadEnter), .. });
+    if app.ui.text_edit.is_none() || !raw.events.iter().any(keypad_enter) {
+        return;
+    }
+    if !app.canvas_tools.type_tool.editor.is_some_and(|editor| focus::is_focused(ctx, editor)) {
+        return;
+    }
+    let platform = craft::keymap::egui::platform(ctx);
+    for event in &mut raw.events {
+        if let egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::NumpadEnter), modifiers, .. } = event {
+            *modifiers = craft::keymap::Mods { cmd: true, ..Default::default() }.to_egui(platform);
+        }
+    }
+}
+
 /// Start editing an existing type layer. Like Photoshop, editing shows the text as the type
 /// engine lays it out, so a PSD layer is re-rendered first (inside the edit session's history
 /// step, so Cancel brings Photoshop's pixels back).
