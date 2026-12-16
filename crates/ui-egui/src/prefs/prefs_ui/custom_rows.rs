@@ -734,7 +734,7 @@ fn hover_width_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i1
         HOVER_WIDTH_PRESETS.iter().map(|n| Entry::new(craft::ui::text::NumberPick::Number(*n), format!("{n} px"))).collect();
     // Enter over text that is no number stays the field's, which refuses it with the alert below (#20995); over a
     // number it commits and goes on to OK, as in any field of the window.
-    let unparsed_id = egui::Id::new("photocraft.prefs.hover_width_unparsed");
+    let unparsed_id = egui::Id::unique("photocraft.prefs.hover_width_unparsed");
     let holds_text = ui.data(|data| data.get_temp::<bool>(unparsed_id)).unwrap_or(false);
     let mut field = NumberField::new(tl!("width"), Bind::given(Some(stored)))
         .range(lo..=hi)

@@ -87,7 +87,9 @@ pub(crate) fn held_selection(layer: LayerId, stops: &GradientStops) -> Option<St
     })
 }
 
-/// Keeps `selection` as the stop shared for `layer` (or none), read against whatever stops the fill has.
+/// Keeps `selection` as the stop shared for `layer` (or none), read against whatever stops the fill has: what a click
+/// on the canvas or in Properties leaves, for tests that start from a selection.
+#[cfg(test)]
 pub(crate) fn set_shared_selection(layer: LayerId, selection: Option<StopRef>) {
     SHARED_SELECTION.with(|cell| *cell.borrow_mut() = (Some(layer), selection, None));
 }
