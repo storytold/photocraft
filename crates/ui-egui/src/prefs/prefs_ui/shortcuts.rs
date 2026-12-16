@@ -102,20 +102,14 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
     }
 }
 
-/// The two convert commands stay in the catalog, so saved bindings keep working, but the dialog lists only the Type
-/// menu's one toggle, `type.convertTextShape` (#18338).
-pub(crate) fn hidden_in_dialog(b: &craft::keymap::CommandDef) -> bool {
-    matches!(b.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText")
-}
-
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
 /// menus, the panel commands, the tools, and the full-window workspaces.
 pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
-        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA && !hidden_in_dialog(b)),
-        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA && !hidden_in_dialog(b)),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA && !hidden_in_dialog(b)),
-        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA && !hidden_in_dialog(b)),
+        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA),
+        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA),
+        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA),
     ]
 }
 
@@ -429,7 +423,20 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
         Some(rows) => rows.to_vec(),
         None => crate::shortcut_dispatch::command_rows(app),
     };
-    let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
+    // The list shows the Type menu's one convert toggle, not the two engine convert commands behind it (#18338). They
+    // stay in the runtime catalog, so a key saved for either keeps working, and the list shows one of them again while a
+    // saved key (or a saved set's) is on it, so that key can be seen and cleared.
+    let prefs = app.session.prefs();
+    let saved = |id: &str| {
+        prefs.shortcuts.contains_key(id)
+            || prefs.alternate_shortcuts.contains_key(id)
+            || prefs.shortcut_sets.values().any(|set| set.shortcuts.contains_key(id) || set.alternate_shortcuts.contains_key(id))
+    };
+    let mut rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| !matches!(row.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText") || saved(row.command.id.as_str()))
+        .chain(crate::shortcut_dispatch::bridged_rows())
+        .collect();
     // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list.
     // The Menus tab reads the menu rows, which keep them, so a slot hidden earlier can be shown again.
     rows.retain(|row| !row.command.id.starts_with("file.openRecent."));
