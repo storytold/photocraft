@@ -1177,6 +1177,20 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
 }
 
 fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
+    let download = match p.get("download") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(EngineError::Other("\"download\" is true or false".into())),
+    };
+    if download {
+        if p.get("map").is_some_and(|m| !m.is_null()) {
+            return Err(EngineError::Other("give either \"map\" or \"download\", not both".into()));
+        }
+        return font_download::download_missing(s, p);
+    }
+    if p.get("families").is_some_and(|f| !f.is_null()) {
+        return Err(EngineError::Other("\"families\" goes with \"download\": true".into()));
+    }
     match p.get("map").and_then(Value::as_object) {
         Some(m) => replace_fonts(s, &m.clone(), false),
         None => {
@@ -1376,7 +1390,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.resolveMissingFonts",
             "Resolve Missing Fonts…",
             &["Type"],
-            r##"{"map":{"Missing Family":"Installed Family"}?} (no map: list the missing families)"##,
+            r##"{"map":{"Missing Family":"Installed Family"}?,"download":bool=false (install the missing families the suite's font store lists, redraw the type layers that use them and say what it left out; fails when font downloads are off, which the user turns on and this never does; not with map),"families":[name,…]? (only with download: true, else an error; installs only these of the missing families, ignoring case)} (no map or download: list the missing families)"##,
             has_doc,
             resolve_missing
         ),
@@ -1457,3 +1471,10 @@ mod type_paste_lorem_selection_tests;
 #[cfg(test)]
 #[path = "type_missing_fonts_enabled_tests.rs"]
 mod missing_fonts_enabled_tests;
+
+#[path = "type_font_download.rs"]
+mod font_download;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_download_tests.rs"]
+mod missing_fonts_download_tests;

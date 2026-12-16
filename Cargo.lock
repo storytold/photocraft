@@ -6970,6 +6970,7 @@ dependencies = [
  "craft-cms",
  "craft-develop-model",
  "craft-file-formats",
+ "craft-font-manager",
  "craft-image-codecs",
  "craft-pcraft-format",
  "craft-print",
