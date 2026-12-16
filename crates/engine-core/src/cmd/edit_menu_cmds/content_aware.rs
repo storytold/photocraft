@@ -596,8 +596,10 @@ fn apply_content_aware_fill(s: &mut Session, label: &str, id: LayerId, output: &
     let layer = s.edit(label, |doc, active| {
         let target = match output {
             "new" => {
-                let source_name = doc.layer(id).ok_or(EngineError::NoLayer(id))?.name.clone();
-                let mut l = Layer::raster(doc.copy_name(&source_name), PixelFormat { alpha: true, ..fmt });
+                let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                let generated = src.generated_name || (doc.is_background(id) && src.name == "Background");
+                let mut l = Layer::raster(doc.copy_name(&src.name), PixelFormat { alpha: true, ..fmt });
+                l.generated_name = generated;
                 let mut px = vec![0.0f32; w * h * n.max(1)];
                 let lf = l.surface().map(|s| s.format()).unwrap_or(fmt);
                 let ln = lf.channels();
@@ -617,8 +619,11 @@ fn apply_content_aware_fill(s: &mut Session, label: &str, id: LayerId, output: &
                 return Ok(nid);
             }
             "duplicate" => {
-                let mut dup = doc.layer(id).ok_or(EngineError::NoLayer(id))?.duplicate();
+                let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                let generated = src.generated_name || (doc.is_background(id) && src.name == "Background");
+                let mut dup = src.duplicate();
                 dup.name = doc.copy_name(&dup.name);
+                dup.generated_name = generated;
                 let nid = doc.insert_above(Some(id), dup);
                 *active = Some(nid);
                 nid

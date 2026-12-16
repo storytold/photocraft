@@ -60,7 +60,7 @@ fn transfer(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Transfer> {
 /// The layers' name, or their count, for the ghost and the drag badge.
 fn label_of(doc: &photocraft_doc::Document, layers: &[LayerId]) -> String {
     match layers {
-        [one] => doc.layer(*one).map_or_else(String::new, |l| l.name.clone()),
+        [one] => doc.layer(*one).map_or_else(String::new, |l| crate::panels::layers_tree::display_layer_name(doc, l).into_owned()),
         many => crate::i18n::trn(crate::i18n::current(), many.len() as u64, "{n} layer", "{n} layers"),
     }
 }

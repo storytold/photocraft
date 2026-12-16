@@ -1679,3 +1679,33 @@ fn effects_saved_in_add_order_open_in_canonical_order() {
     assert!(ranks(&state.effects.items).is_sorted(), "{:?}", state.effects.items);
     assert!(matches!(state.effects.items.last(), Some(Effect::DropShadow(_))));
 }
+
+#[test]
+fn layer_generated_name_provenance_roundtrips_and_defaults_false_for_legacy_manifests() {
+    let mut doc = Document::new("Provenance", photocraft_doc::Size::new(4, 3), ColorMode::Rgb, SampleType::U8);
+    let generated = Layer::raster("Layer 1", doc.pixel_format()).with_generated_name();
+    let user_or_imported = Layer::raster("Layer 2", doc.pixel_format());
+    doc.layers = vec![generated, user_or_imported].into();
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let reloaded = load_from_bytes(&bytes).unwrap();
+    assert!(reloaded.layers[0].generated_name, "generated_name: true must survive save/load");
+    assert!(!reloaded.layers[1].generated_name, "generated_name: false must survive save/load");
+
+    // Verify `generated_name: false` is omitted from JSON and omitting it decodes as `false` (legacy files).
+    let r = zip::ZipReader::new(&bytes).unwrap();
+    let mut raw: serde_json::Value = serde_json::from_slice(&r.read_by_name("manifest.json", usize::MAX).unwrap()).unwrap();
+    assert_eq!(raw["document"]["layers"][0]["generated_name"], true);
+    assert!(raw["document"]["layers"][1].get("generated_name").is_none());
+    for entry in raw["document"]["layers"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("generated_name");
+    }
+    let mut z = zip::ZipWriter::new();
+    z.add("manifest.json", &serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+    for e in r.entries.iter().filter(|e| e.name != "manifest.json") {
+        z.add(&e.name, &r.read(e, usize::MAX).unwrap()).unwrap();
+    }
+    let legacy = load_from_bytes(&z.finish().unwrap()).unwrap();
+    assert!(!legacy.layers[0].generated_name);
+    assert!(!legacy.layers[1].generated_name);
+}

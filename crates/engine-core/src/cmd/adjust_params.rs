@@ -33,8 +33,10 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
     };
     let label = format!("New {} Layer", adj.label());
     let default_name = adj.label().to_string();
+    let generated = name.is_none();
     let id = s.edit(&label, |doc, active| {
         let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(&default_name)), LayerContent::Adjustment(adj));
+        l.generated_name = generated;
         l.opacity = opacity;
         l.blend = mode;
         mask_new_layer(doc, &mut l, p, cmd, true)?;

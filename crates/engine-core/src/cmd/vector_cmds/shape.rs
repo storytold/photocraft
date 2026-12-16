@@ -626,8 +626,11 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     let mut sh = ShapeLayer { path, fill, stroke, live, use_aligned_rendering: use_aligned_rendering.unwrap_or(false), ..Default::default() };
     let id = s.edit(label, |doc, active| {
         refresh_shape(doc, &mut sh);
+        let generated = name.is_none();
         let name = name.unwrap_or_else(|| doc.next_layer_name(default_name(kind)));
-        let id = crate::layer_place::insert_new(doc, *active, Layer::new(name, LayerContent::Shape(sh)), crate::layer_place::Place::AutoEditable);
+        let mut layer = Layer::new(name, LayerContent::Shape(sh));
+        layer.generated_name = generated;
+        let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);
         *active = Some(id);
         Ok(id)
     })?;
@@ -692,8 +695,11 @@ pub(super) fn path_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
     // names it (#12890); a shape layer drawn with a Shape tool keeps "New Shape Layer" (`shape.create`).
     let id = s.edit("Make shape from path", |doc, active| {
         refresh_shape(doc, &mut sh);
+        let generated = layer_name.is_none();
         let name = layer_name.unwrap_or_else(|| doc.next_layer_name(default_name("path")));
-        let id = crate::layer_place::insert_new(doc, *active, Layer::new(name, LayerContent::Shape(sh)), crate::layer_place::Place::AutoEditable);
+        let mut layer = Layer::new(name, LayerContent::Shape(sh));
+        layer.generated_name = generated;
+        let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);
         if consume_work {
             doc.work_path = None;
         }
@@ -867,6 +873,7 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(n) = name {
             layer.name = n;
+            layer.generated_name = false;
         }
         vector::flatten::validate_shape(&sh.path, sh.stroke.as_ref()).map_err(|e| bad(CMD, e))?;
         Ok(())

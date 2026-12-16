@@ -637,6 +637,7 @@ fn run_filter(
                 l.locks.position = false;
                 l.locks.transparency = false;
                 l.name = "Layer 0".into();
+                l.generated_name = true;
             }
             let LayerContent::Raster(surf) = &mut l.content else {
                 return Err(EngineError::Other(format!("{name} needs a pixel layer")));

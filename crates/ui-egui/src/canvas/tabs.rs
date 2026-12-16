@@ -299,7 +299,11 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         && !quick_mask
         && st.channel_view.target == ChannelTarget::Composite
         && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
-    let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
+    let layer = if crop_preview {
+        format!("{}, ", tl!("Crop Preview"))
+    } else {
+        active_layer.map(|l| format!("{}, ", crate::panels::layers_tree::display_layer_name(&st.doc, l))).unwrap_or_default()
+    };
     let bits = st.doc.depth.bits();
     let mode = if quick_mask {
         // Indexed Quick Mask omits the bit depth (#19009).

@@ -1737,7 +1737,7 @@ pub(crate) fn flatten_for_conversion(doc: &mut Document, active: &mut Option<pho
     prepare_profile_smart_layers(doc, false)?;
     let format = doc.pixel_format();
     let surface = photocraft_compose::flatten_to_surface(doc, format, Some([1.0, 1.0, 1.0]));
-    let mut background = Layer::raster("Background", format);
+    let mut background = Layer::raster("Background", format).with_generated_name();
     background.locks.transparency = true;
     background.locks.position = true;
     *crate::pixels_mut(&mut background)? = surface;

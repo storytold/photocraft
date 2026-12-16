@@ -1117,9 +1117,9 @@ fn flat_document(
     // transparency (an alpha channel, or a tRNS chunk the decoder expands to one) as a normal
     // layer named "Layer 0", since a Background can't hold transparency.
     let layer = if layout.has_alpha() {
-        Layer::new("Layer 0", LayerContent::Raster(s))
+        Layer::new("Layer 0", LayerContent::Raster(s)).with_generated_name()
     } else {
-        let mut bg = Layer::new("Background", LayerContent::Raster(s));
+        let mut bg = Layer::new("Background", LayerContent::Raster(s)).with_generated_name();
         bg.locks.transparency = true;
         bg.locks.position = true;
         bg
@@ -1334,9 +1334,9 @@ fn single_layer_document(
     // transparency (an alpha channel, or a tRNS chunk the decoder expands to one) as a normal
     // layer named "Layer 0", since a Background can't hold transparency.
     let layer = if alpha {
-        Layer::new("Layer 0", LayerContent::Raster(s))
+        Layer::new("Layer 0", LayerContent::Raster(s)).with_generated_name()
     } else {
-        let mut bg = Layer::new("Background", LayerContent::Raster(s));
+        let mut bg = Layer::new("Background", LayerContent::Raster(s)).with_generated_name();
         bg.locks.transparency = true;
         bg.locks.position = true;
         bg

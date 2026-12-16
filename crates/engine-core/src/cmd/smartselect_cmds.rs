@@ -1376,6 +1376,8 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
                 EngineError::Other(format!("the active layer is {} {} layer without pixels", src_layer.content.article(), src_layer.content.kind_name()))
             })?;
             let name = d.doc.copy_name(&src_layer.name);
+            let copied_generated = src_layer.generated_name;
+            let new_layer_generated = copied_generated || (d.doc.is_background(id) && src_layer.name == "Background");
             let empty = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
             let reg = region.as_ref().unwrap_or(&empty);
             let pixels = if decontaminate { matting::decontaminate_surface(src, reg, params.radius, amount) } else { src.clone() };
@@ -1393,6 +1395,7 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
                 doc.color_table = d.doc.color_table.clone();
                 doc.duotone = d.doc.duotone.clone();
                 let mut layer = Layer::new(src_layer.name.clone(), LayerContent::Raster(content));
+                layer.generated_name = copied_generated;
                 layer.mask = mask;
                 let layer_id = layer.id;
                 doc.layers.push(layer);
@@ -1401,6 +1404,7 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let new_id = s.edit("Select and Mask", |doc, act| {
                 let mut layer = Layer::new(name, LayerContent::Raster(content));
+                layer.generated_name = new_layer_generated;
                 layer.mask = mask;
                 let nid = doc.insert_above(Some(id), layer);
                 if let Some(l) = doc.layer_mut(id) {

@@ -1674,7 +1674,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         // As Photoshop: a source with a Background gives one (opaque, locked); otherwise a plain
         // "Layer 1" that keeps the composite's transparency.
         let has_background = doc.background().is_some();
-        let mut merged = Layer::new(if has_background { "Background" } else { "Layer 1" }, LayerContent::Raster(surf));
+        let mut merged = Layer::new(if has_background { "Background" } else { "Layer 1" }, LayerContent::Raster(surf)).with_generated_name();
         merged.locks.transparency = has_background;
         merged.locks.position = has_background;
         doc.layers = vec![merged].into();

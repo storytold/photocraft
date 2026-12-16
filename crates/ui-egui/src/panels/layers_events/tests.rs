@@ -702,3 +702,27 @@ fn a_select_commits_an_open_text_edit_before_changing_the_selection() {
         }
     }
 }
+
+#[test]
+fn inline_rename_preserves_generated_name_until_changed() {
+    let de = crate::i18n::fixture_lang("de", "layerName\tLayer\tEbene\n");
+    let mut app = app_of(Session::new());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let id = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(layer(&app, id).name, "Layer 1");
+    assert!(layer(&app, id).generated_name);
+
+    // Committing the untouched translated display name does not rewrite stored "Layer 1" or clear provenance.
+    crate::i18n::with_language(de, || {
+        send(&mut app, vec![LayersEvent::rename(LayerId(id), "Ebene 1")]);
+    });
+    assert_eq!(layer(&app, id).name, "Layer 1");
+    assert!(layer(&app, id).generated_name);
+
+    // Explicitly typing "Layer 1" renames the layer and clears generated provenance so German shows "Layer 1".
+    crate::i18n::with_language(de, || {
+        send(&mut app, vec![LayersEvent::rename(LayerId(id), "Layer 1")]);
+    });
+    assert_eq!(layer(&app, id).name, "Layer 1");
+    assert!(!layer(&app, id).generated_name);
+}

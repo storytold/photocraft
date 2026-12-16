@@ -77,7 +77,7 @@ fn stamp_visible(s: &mut Session, p: &Value) -> Result<Value> {
             *crate::pixels_mut(doc.layer_mut(empty).ok_or(EngineError::NoLayer(empty))?)? = surf;
             return Ok(empty);
         }
-        let layer = stamp_layer(doc, doc.next_layer_name("Layer"), "Stamp Visible")?;
+        let layer = stamp_layer(doc, doc.next_layer_name("Layer"), "Stamp Visible")?.with_generated_name();
         let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::Above);
         *active = Some(id);
         Ok(id)
@@ -123,6 +123,7 @@ fn stamp_down(s: &mut Session, p: &Value) -> Result<Value> {
         crate::allocation::check_layer(tmp.bounds(), fmt.bytes_per_pixel() as u64, "Stamp Down")?;
         let surf = photocraft_compose::flatten_to_surface(&tmp, fmt, None);
         let mut merged = Layer::new(lower.name.clone(), LayerContent::Raster(surf));
+        merged.generated_name = lower.generated_name;
         merged.id = lower.id;
         merged.blend = lower.blend;
         merged.visible = lower.visible;

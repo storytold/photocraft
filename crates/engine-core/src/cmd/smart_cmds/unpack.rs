@@ -51,6 +51,7 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
     for l in &mut layers {
         if Some(l.id) == background_id {
             l.name = "Layer 0".into();
+            l.generated_name = true;
             l.locks = Default::default();
         }
         embed_nested(&src.metadata, l);
@@ -172,6 +173,7 @@ fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
         && let Some(mut l) = layers.pop()
     {
         l.name = so.name.clone();
+        l.generated_name = so.generated_name;
         l.visible &= so.visible;
         l.opacity *= so.opacity;
         l.blend = blend;

@@ -85,6 +85,12 @@ pub(crate) fn apply_layers_events(app: &mut PhotocraftApp, ctx: &egui::Context, 
     run_actions(app, ctx, actions);
 }
 
+/// Only issue `layer.renameLayer` when the user actually changed the displayed name.
+fn rename_action(doc: &photocraft_doc::Document, id: LayerId, text: &str) -> Option<Action> {
+    let unchanged_display = doc.layer(id).is_some_and(|l| text == layers_tree::display_layer_name(doc, l).as_ref() && text != l.name);
+    (!unchanged_display).then(|| ("layer.renameLayer".into(), json!({"layer": id.0, "name": text})))
+}
+
 /// The panel's lock indicator reports only an unlock: the Background becomes a normal layer, any other layer loses
 /// every lock.
 fn unlock_action(doc: &photocraft_doc::Document, id: LayerId) -> Action {
@@ -259,8 +265,8 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         LayersEvent::ThumbClick { layer: id, part: LayerPart::FrameContent, mods, .. } if (mods.cmd || mods.ctrl) && !mods.shift && !mods.alt => {
             add_frame_content_selection(layer(&id), selection, actions);
         }
-        LayersEvent::Rename { layer, text, .. } => {
-            actions.push(("layer.renameLayer".into(), json!({"layer": layer.0, "name": text})));
+        LayersEvent::Rename { layer: id, text, .. } => {
+            actions.extend(rename_action(&doc, id, &text));
         }
         LayersEvent::Activate { row, on, .. } => activate(app, ctx, &doc, row, on, actions),
         // A vector mask has no mask view: Alt and Alt+Shift on its thumbnail click it plainly (#19600). With several

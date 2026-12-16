@@ -164,7 +164,7 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
         }
         let frames: Vec<Surface> = (0..n).map(|_| Surface::new(fmt)).collect();
         let name = doc.next_layer_name("Video Layer");
-        let mut l = Layer::raster(name, fmt);
+        let mut l = Layer::raster(name, fmt).with_generated_name();
         l.video = Some(VideoData::new(frames, fps));
         let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
         *active = Some(id);
@@ -897,7 +897,7 @@ fn matted_frame(doc: &Document, alpha: RenderAlpha) -> Result<Document> {
         surf.write_region(rows, &band);
     }
     let mut out = doc.clone();
-    out.layers = vec![Layer::new("Layer 0", LayerContent::Raster(surf))].into();
+    out.layers = vec![Layer::new("Layer 0", LayerContent::Raster(surf)).with_generated_name()].into();
     Ok(out)
 }
 

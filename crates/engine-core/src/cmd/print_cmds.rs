@@ -1892,6 +1892,7 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
             && let Some(rest) = layer.name.strip_prefix(old.as_str())
         {
             layer.name = format!("{new}{rest}");
+            layer.generated_name = false;
         }
     }
     let mut t = Session::new();

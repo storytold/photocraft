@@ -443,6 +443,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("the selected pixels are empty"));
             }
             let mut layer = Layer::new(src_layer.name.clone(), LayerContent::Raster(parts.selected_pixels().clone()));
+            layer.generated_name = src_layer.generated_name;
             layer.opacity = src_layer.opacity;
             if let Some(f) = floating.as_ref().filter(|f| f.layer == *id) {
                 crate::commands::translate_layer(&sdoc, &mut layer, f.offset.0, f.offset.1);
@@ -454,6 +455,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         // A dragged Background arrives as an ordinary layer (the destination keeps its own).
         if sdoc.is_background(*id) {
             l.name = ddoc.next_layer_name("Layer");
+            l.generated_name = true;
             l.locks = Default::default();
         }
         copies.layers.push(l);
@@ -465,6 +467,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let mut typed = None;
     if let (Some(name), [l]) = (p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()), copies.layers.as_mut_slice()) {
         if l.name != name {
+            l.generated_name = false;
             typed = Some(name.to_string());
         }
         l.name = name.to_string();
@@ -651,6 +654,7 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
             && let Some(name) = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty())
         {
             if l.name != name {
+                l.generated_name = false;
                 typed = Some(name.to_string());
             }
             l.name = name.to_string();

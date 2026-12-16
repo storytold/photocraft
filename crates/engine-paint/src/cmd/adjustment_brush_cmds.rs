@@ -300,7 +300,7 @@ fn run_on_object(s: &mut Session, kind: &str, subtract: bool, pick: Pick) -> Res
         }
         let adj = starting_adjustment(kind, mode)?;
         let entry = entry_of(kind).map_or(kind, |e| e.label);
-        let mut l = Layer::new(doc.next_layer_name(entry), LayerContent::Adjustment(adj));
+        let mut l = Layer::new(doc.next_layer_name(entry), LayerContent::Adjustment(adj)).with_generated_name();
         // A live selection is left where it is: the issue measured the object's mask, not a merge
         // with a selection, and consuming it here would change what the user sees for nothing.
         let mut mask = mask_at_depth(LayerMask::hide_all(), depth)?;
@@ -387,7 +387,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let adj = starting_adjustment(kind, mode)?;
         let label = entry_of(kind).map_or(kind, |e| e.label);
         let (id, damage) = s.edit(NEW_LAYER_LABEL, |doc, active| {
-            let mut l = Layer::new(doc.next_layer_name(label), LayerContent::Adjustment(adj));
+            let mut l = Layer::new(doc.next_layer_name(label), LayerContent::Adjustment(adj)).with_generated_name();
             // The selection becomes the mask and goes away; the stroke adds to it unclipped.
             let (mut mask, revealed) = match selection_mask(doc)? {
                 Some(mask) => {

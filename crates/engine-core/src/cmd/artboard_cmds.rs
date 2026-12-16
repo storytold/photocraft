@@ -384,7 +384,7 @@ pub fn new_artboard_document(name: String, size: Size, mode: ColorMode, depth: S
         Some(c) if c == Color::BLACK => ArtboardBackground::Black,
         Some(c) => ArtboardBackground::Custom(c),
     };
-    let mut board = Layer::group("Artboard 1", vec![Layer::raster("Layer 1", doc.pixel_format())]);
+    let mut board = Layer::group("Artboard 1", vec![Layer::raster("Layer 1", doc.pixel_format()).with_generated_name()]).with_generated_name();
     set_artboard(&mut board, Artboard { rect: doc.bounds(), background, preset: String::new() });
     doc.layers.push(board);
     doc
@@ -439,7 +439,9 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`exactFit` must be true or false"))?,
     };
     let (id, shift) = s.edit("New Artboard", |doc, active| {
+        let generated = name.is_none();
         let mut g = Layer::group(name.unwrap_or_else(|| next_artboard_name(doc)), vec![]);
+        g.generated_name = generated;
         set_artboard(&mut g, Artboard { rect, background, preset });
         // Only the first board takes the Background in (decided before the board exists).
         let take = take_background && doc.artboards().is_empty() && doc.background().is_some();

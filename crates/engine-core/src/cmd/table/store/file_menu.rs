@@ -49,7 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     Document::with_background(name, Size::new(w, h), mode, depth, c)
                 } else {
                     let mut d = Document::new(name, Size::new(w, h), mode, depth);
-                    d.layers.push(Layer::raster("Layer 1", d.pixel_format()));
+                    d.layers.push(Layer::raster("Layer 1", d.pixel_format()).with_generated_name());
                     d
                 };
                 doc.resolution_dpi = res;

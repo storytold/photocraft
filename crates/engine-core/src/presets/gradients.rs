@@ -724,7 +724,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
                     interpolation: None,
                 };
                 let fill = crate::gradient_fill_cmds::default_method_in_mode(fill, doc.mode);
-                let mut layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
+                let mut layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill)).with_generated_name();
                 layer.clipped = true;
                 crate::commands::mask_new_layer(doc, &mut layer, &json!({}), CMD_SELECT, default_mask)?;
                 let id = crate::layer_place::insert_new(doc, Some(anchor), layer, crate::layer_place::Place::Above);
@@ -1026,7 +1026,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let reverse = p.get("reverse").and_then(Value::as_bool).unwrap_or(false);
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         let fill = Fill::gradient(stops, angle, scale, style, reverse).in_mode(doc.mode);
-        let layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
+        let layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill)).with_generated_name();
         let (anchor, place) = if let Some((target, clipped)) = drop_raster {
             let anchor = if clipped { target } else { unclipped_drop_anchor(doc, target, &layer) };
             (Some(anchor), crate::layer_place::Place::Above)
