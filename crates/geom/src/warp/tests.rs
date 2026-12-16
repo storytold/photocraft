@@ -197,6 +197,19 @@ fn close(a: (f64, f64), b: (f64, f64), eps: f64) -> bool {
     (a.0 - b.0).abs() < eps && (a.1 - b.1).abs() < eps
 }
 
+/// #9701: a click on warped type finds the glyph drawn under it, so `unapply` takes a drawn point back to the
+/// point of the box drawn there.
+#[test]
+fn unapply_takes_a_warped_point_back_to_where_it_came_from() {
+    for (style, bend) in [(WarpStyle::Arc, 100.0), (WarpStyle::Arc, -60.0), (WarpStyle::Flag, 50.0), (WarpStyle::Bulge, 40.0)] {
+        let w = StyleWarp::new(style, bend, 0.0, 0.0, false, B).unwrap();
+        for p in [(15.0, 25.0), (60.0, 45.0), (105.0, 30.0), (95.0, 65.0)] {
+            let (x, y) = w.apply(p.0, p.1);
+            assert!(close(w.unapply(x, y), p, 1e-3), "{style:?} {bend}: {p:?} came back as {:?}", w.unapply(x, y));
+        }
+    }
+}
+
 #[test]
 fn styles_parse_and_round_trip_names() {
     for s in WarpStyle::all() {

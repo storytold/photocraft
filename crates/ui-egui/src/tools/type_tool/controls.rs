@@ -26,7 +26,7 @@ use serde_json::json;
 
 use super::editing::{cancel, commit_with, edit_home, end_if_left};
 use super::host::LayerHost;
-use super::layout::{doc_point, layout, path_warp};
+use super::layout::{deform, doc_point, layout};
 use super::{Affine, LayerId, PhotocraftApp, text_layer};
 
 /// The document key of the text editor. One editing session is open at a time, so one key is enough; the session
@@ -169,13 +169,13 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
             }
         }
         _ => {
-            let warp = path_warp(app, id, &l);
+            let warp = deform(app, id, &l);
             for ln in &l.lines {
                 // Horizontal: just under the baseline; vertical: the column's centre line.
                 let baseline = ln.baseline - l.range_shift(ln.range.clone());
                 let y = if l.vertical { baseline } else { baseline + ln.descent * 0.25 };
                 let (x0, x1) = (ln.x0.min(0.0), ln.x1.max(ln.x0 + 1.0));
-                // Sampled, so it bends with path type.
+                // Sampled, so it bends with path and warped type.
                 let pieces = if warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
                 let mut line = BezPath::new();
                 for i in 0..=pieces {

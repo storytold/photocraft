@@ -231,6 +231,13 @@ impl StyleWarp {
         (self.o.0 + px * self.size.0, self.o.1 + py * self.size.1)
     }
 
+    /// The point of the box that [`StyleWarp::apply`] maps nearest `(x, y)`: its inverse for a point the warp
+    /// draws on, else the nearest point the warped box reaches.
+    pub fn unapply(&self, x: f64, y: f64) -> (f64, f64) {
+        let (s, t) = self.mesh().param_at([x, y]);
+        (self.o.0 + s * self.size.0, self.o.1 + t * self.size.1)
+    }
+
     /// The style as one Bezier patch over its box (every preset is one exactly).
     pub fn mesh(&self) -> BezierMesh {
         let points = self.grid.iter().flatten().map(|p| [self.o.0 + p[0] * self.size.0, self.o.1 + p[1] * self.size.1]).collect();
