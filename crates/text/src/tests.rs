@@ -3195,7 +3195,7 @@ fn txt2_frame_scale_leaves_the_type_size() {
 /// into the layer transform, as before.
 #[test]
 fn txt2_frame_non_uniform_matrix_keeps_the_whole_matrix() {
-    for m in [[2.0, 0.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0]] {
+    for m in [[2.0, 0.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0], [2.0, 0.0, 1.0, 1.0]] {
         let mut t = point("2", 100.0);
         t.transform = Affine::translate(-1000.0, -2000.0);
         let tysh = with_text_index(&crate::psd::build_tysh(&t, 72.0, Some([1100.0, 1980.0, 1160.0, 2050.0])).unwrap(), 0);
