@@ -557,7 +557,11 @@ fn set_area_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
     if !path.subpaths.iter().flat_map(|s| s.knots.iter()).all(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().all(|q| q.x.is_finite() && q.y.is_finite())) {
         return Err(EngineError::Other("the path cannot be mapped into the type layer".into()));
     }
-    if photocraft_text::area::AreaShape::new(&path, t.orientation == Orientation::Vertical).is_none() {
+    let area = photocraft_text::area::AreaShape::new(&path, t.orientation == Orientation::Vertical);
+    if area.is_none() && path.subpaths.iter().any(|s| !s.knots.is_empty()) && photocraft_text::area::path_bounds(&path).is_none() {
+        return Err(EngineError::Other("the type path has a point beyond the largest coordinate area type allows (10,000,000 px)".into()));
+    }
+    if !area.is_some_and(|a| a.encloses_area()) {
         return Err(EngineError::Other("area type needs a closed path that encloses an area".into()));
     }
     t.shape = TextShape::Area { path };

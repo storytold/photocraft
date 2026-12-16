@@ -393,7 +393,7 @@ impl PhotocraftApp {
     /// Keep one view per document, in tab order: a view and its windows stay with their document
     /// when tabs move (`document.move`) or close.
     /// Selects the newly attached type path on composite channel target so the path becomes immediately editable:
-    /// type on a path's, and area type's (#12313), in front of the work path it was made from.
+    /// type on a path's, and area type's (#12313), in front of the path it was made from.
     fn select_attached_type_path(&mut self, command: &str, result: &EngineResult<Value>) {
         if !matches!(command, "type.attachToPath" | "type.fillPath") {
             return;

@@ -82,3 +82,28 @@ fn an_edit_that_flattens_area_type_is_refused() {
     assert_eq!(ink(&s, id), before);
     assert_eq!(steps(&s), n, "no history step");
 }
+
+/// A path folded back on itself still reaches as far as before, but encloses nothing.
+#[test]
+fn an_edit_that_folds_area_type_shut_is_refused() {
+    let (mut s, id) = area_type();
+    let (before, shape, n) = (ink(&s, id), text(&s, id).shape.clone(), steps(&s));
+    // Drag the top left corner onto the opposite one.
+    let e = s.execute("path.moveAnchors", json!({"name": "layer", "layer": id.0, "anchors": [[0, 0]], "move": [200, 150]})).unwrap_err();
+    assert!(e.to_string().contains("encloses an area"), "{e}");
+    assert_eq!(text(&s, id).shape, shape);
+    assert_eq!(ink(&s, id), before);
+    assert_eq!(steps(&s), n, "no history step");
+}
+
+/// The refusal for a point beyond the coordinate limit names that cause, not a missing area.
+#[test]
+fn an_edit_beyond_the_coordinate_limit_says_so() {
+    let (s, id) = area_type();
+    let mut t = text(&s, id).clone();
+    let path = Path::new(vec![Subpath::polygon(&[(50.0, 50.0), (2e7, 50.0), (250.0, 200.0)])]);
+    t.transform = Default::default();
+    let e = photocraft_engine::type_extra_cmds::set_type_path(&mut t, &path).unwrap_err();
+    assert!(e.to_string().contains("largest coordinate"), "{e}");
+    assert!(!e.to_string().contains("encloses"), "{e}");
+}
