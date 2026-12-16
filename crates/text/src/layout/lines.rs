@@ -98,6 +98,8 @@ struct LineState {
     /// Horizontal-scale growth and kerning along the line.
     extra: f32,
     owners: Owners,
+    /// Where the line's list marker ends, with the end of its last character in the text.
+    marker_end: Option<(usize, f32)>,
 }
 
 /// The slot (character) each of the line's clusters, glyphs and decoration ends belongs to, in
@@ -157,7 +159,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 coords: run.normalized_coords().to_vec(),
                 size: run.font_size(),
                 rtl: c.is_rtl(),
-                blank: c.text_range().end <= para.prefix.len()
+                blank: c.text_range().end <= para.mark_len
                     || match &hidden {
                         Some(h) => h.binary_search(&c.text_range().start).is_ok(),
                         None => first.is_none() || c.is_space_or_nbsp(),
@@ -569,7 +571,14 @@ impl Para<'_> {
         let dx = self.line_start(f, m.offset, adv, line_kern + growth);
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
-        let mut state = LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0, owners: Owners::default() };
+        let mut state = LineState {
+            cursors: kern_cursors(line, &slots),
+            seen_runs: Vec::new(),
+            vinfo: Vec::new(),
+            extra: 0.0,
+            owners: Owners::default(),
+            marker_end: None,
+        };
         for item in line.items() {
             if let PositionedLayoutItem::GlyphRun(gr) = item {
                 self.emit_run(out, &lc, &mut state, &gr);
@@ -599,6 +608,7 @@ impl Para<'_> {
             baseline: f.baseline,
             x0,
             x1: x0 + adv + state.extra - trailing_tabs - trailing_growth,
+            marker_end: state.marker_end.map(|(_, x)| x),
             ascent: f.ascent,
             descent: f.descent,
             paragraph: self.index,
@@ -625,7 +635,7 @@ impl Para<'_> {
         let run_x0 = lc.dx + gr.offset() + state.extra;
         if !state.seen_runs.contains(&run.index()) {
             state.seen_runs.push(run.index());
-            self.push_clusters(out, lc, run, hs, run_x0, &mut state.owners.clusters);
+            self.push_clusters(out, lc, run, hs, run_x0, state);
         }
         let first_glyph = state.owners.glyphs.len();
         self.push_glyphs(out, lc, state, gr, face, hs);
@@ -648,7 +658,7 @@ impl Para<'_> {
     }
 
     /// The caret clusters of a shaping run, with kerning and horizontal scale in their advances.
-    fn push_clusters(&self, out: &mut TextLayout, lc: &LineCtx<'_>, run: &Run<'_, RunBrush>, hs: f32, run_x0: f32, owners: &mut Vec<usize>) {
+    fn push_clusters(&self, out: &mut TextLayout, lc: &LineCtx<'_>, run: &Run<'_, RunBrush>, hs: f32, run_x0: f32, state: &mut LineState) {
         let mut cx = run_x0;
         let base = lc.slots.iter().position(|s| s.run == run.index()).unwrap_or(0);
         for (ci, c) in run.visual_clusters().enumerate() {
@@ -662,7 +672,10 @@ impl Para<'_> {
                     line: lc.line_index,
                     rtl: c.is_rtl(),
                 });
-                owners.push(base + ci);
+                state.owners.clusters.push(base + ci);
+            } else if r.end > self.mark_len && state.marker_end.is_none_or(|(end, _)| r.end > end) {
+                // A list marker's character has no caret stop; an empty item's caret goes after the last.
+                state.marker_end = Some((r.end, if c.is_rtl() { cx } else { cx + a }));
             }
             cx += a;
         }
