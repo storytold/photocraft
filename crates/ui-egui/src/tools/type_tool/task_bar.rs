@@ -249,13 +249,15 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         && let Some(d) = display
     {
         let shown_pt = d / f64::from(unit);
-        app.ui.tool_options.type_size = shown_pt as f32;
         // Sent as the layer's own size, held to the engine's limits here: the engine checks them strictly, so a
         // shown value that rounds past one on its way back through the scale would be refused with no message.
         let stored = (shown_pt / f64::from(scale)).clamp(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT);
         apply(app, json!({"size": stored}), None);
-        // The size to remember for new layers is the one shown, not the layer's own.
-        super::options_bar::remember_size_choice(app, (stored * f64::from(scale)) as f32);
+        // The size to remember for new layers is the one shown, not the layer's own. New layers get it as their own
+        // size, so it is held to the engine's limits too (a layer scaled 2x can show twice the maximum).
+        let remembered = (stored * f64::from(scale)).clamp(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT) as f32;
+        app.ui.tool_options.type_size = remembered;
+        super::options_bar::remember_size_choice(app, remembered);
     }
     let mut alert = size_field.out_of_range;
 
