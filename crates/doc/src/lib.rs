@@ -506,6 +506,11 @@ pub struct TextLayer {
     pub runs: Vec<text::TextRun>,
     /// Paragraph style runs. Empty = default paragraph style.
     pub paragraphs: Vec<text::ParagraphRun>,
+    /// Per paragraph run: the style was loaded from a native file that stores no
+    /// `every_line_composer` for it (saved before the setting existed), so its value is the
+    /// default, not what the file's kept PSD data holds. Opening the document replaces it from
+    /// that data and clears this. Never saved.
+    pub composer_unstored: Vec<bool>,
     /// Point or paragraph (box) text.
     pub shape: text::TextShape,
     pub orientation: text::Orientation,
@@ -527,6 +532,7 @@ impl Default for TextLayer {
             psd_raw: None,
             runs: Vec::new(),
             paragraphs: Vec::new(),
+            composer_unstored: Vec::new(),
             shape: text::TextShape::Point,
             orientation: text::Orientation::Horizontal,
             antialias: text::AntiAlias::Smooth,

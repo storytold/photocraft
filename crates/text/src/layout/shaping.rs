@@ -9,6 +9,7 @@ use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, P
 use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{LineMetrics, MAX_AREA_PASSES, area_metrics, break_area};
+use super::compose::break_every_line;
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, probe_smcp, proportional_metrics,
@@ -461,7 +462,16 @@ impl<'a> Para<'a> {
             layout.set_text_indent(self.first_indent / self.break_scale, parley::IndentOptions::default());
         }
         let Some(a) = &env.area else {
-            layout.break_all_lines(self.avail.map(|a| a / self.break_scale));
+            match self.avail.map(|a| a / self.break_scale) {
+                // Paragraph text weighs all its line breaks together, as the reference
+                // application's default composer does (#13403). Hyphenated text keeps greedy
+                // breaking, and so does text with tabs (their widths settle after breaking) and a
+                // paragraph set to the single-line composer, which fills each line as far as it goes.
+                Some(avail) if !self.ps.hyphenate && self.ps.every_line_composer && self.tabs.is_empty() => {
+                    break_every_line(layout, &self.ptext, avail, self.first_indent / self.break_scale)
+                }
+                avail => layout.break_all_lines(avail),
+            }
             return (Vec::new(), false);
         };
         // Plan every row with the paragraph's real line metrics (its tallest font and

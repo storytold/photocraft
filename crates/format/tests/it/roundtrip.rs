@@ -1633,3 +1633,40 @@ fn effects_saved_in_add_order_open_in_canonical_order() {
     assert!(ranks(&state.effects.items).is_sorted(), "{:?}", state.effects.items);
     assert!(matches!(state.effects.items.last(), Some(Effect::DropShadow(_))));
 }
+
+/// A paragraph saved by a build from before `every_line_composer` existed has no value stored:
+/// the loaded layer marks it, so opening the document can take the composer from the layer's
+/// kept PSD data. A value that is stored is not marked.
+#[test]
+fn a_paragraph_without_a_stored_composer_is_marked_on_load() {
+    use photocraft_doc::text::ParagraphRun;
+    let mut doc = Document::new("composer", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    let text = TextLayer {
+        text: "Hello".into(),
+        paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle::default() }],
+        psd_raw: Some(std::sync::Arc::new(vec![1, 2, 3])),
+        ..Default::default()
+    };
+    doc.layers.push(Layer::new("Type", LayerContent::Text(text)));
+    let marks = |d: &Document| match &d.layers.last().unwrap().content {
+        LayerContent::Text(t) => t.composer_unstored.clone(),
+        _ => panic!("text layer must roundtrip"),
+    };
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+    assert!(marks(&load_from_bytes(&bytes).unwrap()).is_empty(), "a stored value is not marked");
+
+    let older = edit_import_manifest(&bytes, |m| {
+        let styles = m["document"]["layers"][0]["content"]["paragraphs"].as_array_mut().unwrap();
+        for p in styles {
+            assert!(p["style"].as_object_mut().unwrap().remove("every_line_composer").is_some(), "the writer names the member");
+        }
+    });
+    assert_eq!(marks(&load_from_bytes(&older).unwrap()), [true]);
+
+    // Saved again without being opened in a session (a file conversion), the paragraph stays
+    // without a stored composer instead of taking the default.
+    let resaved = save_to_bytes(&load_from_bytes(&older).unwrap(), &SaveOptions::default()).unwrap();
+    assert_eq!(marks(&load_from_bytes(&resaved).unwrap()), [true], "a resave stored the default composer");
+}

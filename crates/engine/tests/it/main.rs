@@ -226,6 +226,7 @@ mod tone_target_picker;
 mod transform_again_enabled_type_tests;
 mod transform_again_history_name_tests;
 mod transform_budget_unclamped;
+mod type_box_every_line;
 mod type_format_targets;
 mod type_multichannel_commit;
 mod type_name_psd_reopen;
