@@ -80,8 +80,15 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     let mut font_state = fonts::font_state(app);
     let digits = values::digit_entries();
     let languages = values::language_entries();
+    // The reference's size and kerning lists (#17961): an Other row heads the sizes, and the kerning values are grouped
+    // around 0 and greyed while a type layer is only selected. Without a type layer the panel sets the next layer's
+    // defaults, which was not measured, so every kerning row stays enabled there.
+    let editing = if app.ui.text_edit.is_some() { Some(true) } else { target(app).map(|_| false) };
     let mut controls = CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).digits(&digits).languages(&languages);
-    controls = controls.rows(values::character_rows()).font_picker(font_state.source());
+    controls = controls.rows(values::character_rows()).font_picker(font_state.source()).grouped_menus(true);
+    if let Some(editing) = editing {
+        controls = controls.editing_text(editing);
+    }
     if let Some(face) = &face {
         controls = controls.axes(face.view());
     }
@@ -164,3 +171,7 @@ mod character_panel_language_tests;
 #[cfg(test)]
 #[path = "character_panel_axes_tests.rs"]
 mod character_panel_axes_tests;
+
+#[cfg(test)]
+#[path = "character_panel_preset_lists_tests.rs"]
+mod character_panel_preset_lists_tests;
