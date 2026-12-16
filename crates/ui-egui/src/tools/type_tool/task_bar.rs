@@ -1,52 +1,95 @@
-//! The Type tool's contextual task bar: a compact floating bar under the active text layer,
-//! shown while the Type tool (or a variant) is active and a text-edit session is live.
+//! The type layer's contextual task bar (#16754): a compact floating bar left-aligned under the type layer's bounds,
+//! while its text is edited and while the layer is selected with any tool but Crop.
 //!
 //! Left to right:
 //! 1. the grip (the widget's);
 //! 2. font family dropdown;
-//! 3. font size field;
+//! 3. font size field, held to the engine's type size range: an entry outside it commits clamped, with the range
+//!    alert, as one change;
 //! 4. text colour swatch, disabled while type mask text is edited;
-//! 5. Left / Center / Right alignment buttons;
-//! 6. Warp Text button;
-//! 7. the ⋯ menu (the widget's).
+//! 5. Left / Center / Right alignment toggles, the active one shown on;
+//! 6. More type options: a popover with Leading (empty is Auto), Tracking, Faux Bold, Faux Italic and Underline;
+//! 7. the ⋯ menu (the widget's Hide bar, Pin bar position and Reset bar position, then More Properties).
 //!
-//! Shown when Window → Contextual Task Bar is on, a Type-family tool is active, there is an
-//! active document, no dialog is open, and a text-edit session is live.
+//! Shown when Window → Contextual Task Bar is on, there is an active document and no dialog is open, and either
+//! - a text-edit session is live and a Type-family tool is active: the bar is for the edited layer; or
+//! - exactly one layer is selected, it is a type layer shown on the canvas, the tool is not Crop, and no transform,
+//!   canvas gesture or Tab-hidden chrome is in the way, nor the Adjustment Brush's own bar: the bar is for that layer.
+//!
+//! The bar has no Commit or Cancel buttons, as in the reference application.
 
 use craft::behavior::kurbo::Point;
+use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{EditEvent, IconId};
+use craft::keymap::CommandRef;
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
 use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::ui::contract::{Bind, Entry, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::Divider;
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::layout_components::Row;
+use craft::ui::menu::PanelRow;
 use craft::ui::pickers::Select;
+use craft::ui::popover::Popover;
 use craft::ui::primitives::MixedMark;
 use craft::ui::runtime::env::Label;
-use craft::ui::text::NumberField;
-use serde_json::json;
+use craft::ui::text::{NumberField, RangeAlert};
+use photocraft_engine::type_cmds::{LEADING_MAX_PT, LEADING_MIN_PT, TRACKING_MAX, TRACKING_MIN, TYPE_SIZE_MAX_PT, TYPE_SIZE_MIN_PT};
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::state::{TaskBarContext, Tool};
 
+/// The More type options button's icon.
+const MORE_OPTIONS_ICON: &str = "adjustments";
+
+/// Whether the More type options popover is open, kept by the framework per viewer.
+#[derive(Clone, Copy, Default)]
+struct MoreOptionsOpen(bool);
+
+/// The id of the type layer the bar is for, in the active document (see the module docs for the conditions).
+fn target(app: &PhotocraftApp) -> Option<u64> {
+    if !app.ui.panels.context_task_bar || app.dialog_open() {
+        return None;
+    }
+    let st = app.session.active()?;
+    // While text is edited the bar belongs to that edit, as before #16754.
+    if let Some(ed) = &app.ui.text_edit {
+        return app.ui.tool.is_type().then_some(ed.layer);
+    }
+    // The Crop tool and a transform have bars of their own; the Adjustment Brush's bar takes this one's place, so two
+    // bars never show at once. A gesture on the canvas and Tab-hidden chrome take the bar down, as the shape bar's.
+    if app.ui.tool == Tool::Crop
+        || app.ui.transform.is_some()
+        || app.transform_preview.is_some()
+        || crate::canvas::tools::in_gesture(app)
+        || crate::view_cmds::chrome_hiding(app)
+        || crate::tools::adjustment_brush::task_bar_eligible(app)
+    {
+        return None;
+    }
+    let [id] = st.selected_layers() else { return None };
+    super::text_layer(&st.doc, *id)?;
+    // Hidden by itself or by a group around it: the text is not on the canvas.
+    if !st.doc.shown_at(&st.doc.path_of(*id)?) {
+        return None;
+    }
+    Some(id.0)
+}
+
 /// Returns true when the bar's conditions are met (guards `ui.inspect` too).
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    wanted(app) && app.ui.text_edit.is_some()
+    target(app).is_some()
 }
 
-/// The bar's pre-draw guard: tool, toggle, session and dialog.
-fn wanted(app: &PhotocraftApp) -> bool {
-    app.ui.tool.is_type() && app.ui.panels.context_task_bar && app.session.active().is_some() && !app.dialog_open()
-}
-
-/// Screen rect that anchors the bar: the text layer's bounding box in document coordinates.
+/// Screen rect that anchors the bar: type layer `layer`'s bounding box in document coordinates.
 /// For box text, uses the box's four corners; for point text, unions all line extents.
-fn text_anchor(app: &mut PhotocraftApp) -> Option<[Point; 4]> {
+fn text_anchor(app: &mut PhotocraftApp, layer: u64) -> Option<[Point; 4]> {
     use photocraft_doc::text::TextShape;
 
-    let ed = app.ui.text_edit.as_ref()?;
-    let id = super::LayerId(ed.layer);
+    let id = super::LayerId(layer);
     let (l, aff, _) = super::layout::layout(app, id)?;
 
     let to_doc = |x: f32, y: f32| -> Point {
@@ -82,21 +125,24 @@ fn text_anchor(app: &mut PhotocraftApp) -> Option<[Point; 4]> {
     }
 }
 
-/// Shows the bar under the active text layer inside `area` (the canvas rect).
+/// Shows the bar left-aligned under the target type layer, inside `area` (the canvas rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
-    if !wanted(app) {
-        return false;
-    }
-    let Some(corners) = text_anchor(app) else { return false };
+    let Some(layer) = target(app) else { return false };
+    let Some(corners) = text_anchor(app, layer) else { return false };
     // Another text layer or document is a new context: an unpinned bar goes back to automatic placement.
-    if let (Some(doc), Some(ed)) = (app.session.active().map(|d| d.doc.id.0), app.ui.text_edit.as_ref()) {
-        let layer = ed.layer;
+    if let Some(doc) = app.session.active().map(|d| d.doc.id.0) {
         app.ui.enter_task_bar_context(TaskBarContext::Text { doc, layer });
     }
     let mut place = app.ui.panels.task_bar;
-    let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place)).show(ui, area, |ui, cx| {
-        contents(app, ui, cx);
-    });
+    // The row shows the panel without toggling it, so its command carries `show`; a command with params has no
+    // catalogue label of its own, so the row names itself as the reference application does.
+    let more_properties = PanelRow::Labelled(label(tl!("More Properties")), CommandRef::with_params("window.panel.properties", json!({"show": true})));
+    let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place))
+        .side(Side::Below, Align::Start)
+        .more_rows(vec![more_properties])
+        .show(ui, area, |ui, cx| {
+            contents(app, ui, cx, layer);
+        });
     app.ui.panels.task_bar = place;
     if output.output.hide {
         app.ui.panels.context_task_bar = false;
@@ -135,16 +181,17 @@ fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
     }
 }
 
-/// The bar's contents matching the reference application:
-/// font family, size, colour, three alignments, warp text, ⋯ menu.
-fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) {
+/// The bar's contents for type layer `layer`, matching the reference application:
+/// font family, size, colour, three alignments, More type options, ⋯ menu.
+fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, layer: u64) {
     use super::defaults::{apply, shown_scale};
     use super::fonts::{families, selected_style, styles};
     use super::options_bar::styles_at;
 
     // Current styles — font, size, colour.
     let char_style = styles_at(app).map(|(c, _)| c);
-    let shown = char_style.as_ref().map(|c| (c.font_family.clone(), selected_style(c), c.size_pt * shown_scale(app), c.color));
+    let scale = shown_scale(app);
+    let shown = char_style.as_ref().map(|c| (c.font_family.clone(), selected_style(c), c.size_pt * scale, c.color));
     let o = app.ui.tool_options.clone();
     let (mut fam, mut style, size) = match &shown {
         Some((f, s, z, _)) => (f.clone(), if s.is_empty() { "Regular".into() } else { s.clone() }, *z),
@@ -169,14 +216,18 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
 
     // 2. Font size field. A typed size applies when it commits; until then the field shows its own draft, kept here
     // between passes: bound to the layer's size, the next pass would read as the host changing the value under the
-    // edit and drop it (#22348). The draft belongs to the text-edit session: a session that ends while the field is not
-    // drawn leaves its draft behind, and the next edit of the layer reads the layer's size again.
+    // edit and drop it (#22348). The draft belongs to the layer and its text-edit session, if any: a session that ends
+    // while the field is not drawn leaves its draft behind, and the next edit of the layer reads the layer's size
+    // again; another layer never shows it. The range is the engine's type size range in the shown unit (#16754): an
+    // entry outside it commits clamped to the range, as one change, and raises the range alert.
     let (unit, unit_label) = type_unit(app);
-    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with(app.ui.text_edit.as_ref().map(|ed| (ed.layer, ed.session.as_str())));
+    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with((layer, app.ui.text_edit.as_ref().map(|ed| ed.session.as_str())));
     let draft = ui.ctx().data(|d| d.get_temp::<Option<f64>>(draft_id));
     let mut display = draft.unwrap_or(Some(f64::from(size * unit)));
-    let size_field =
-        NumberField::new(label(tl!("Size")), Bind::bound(&mut display)).range(f64::from(unit)..=1296.0 * f64::from(unit)).unit(unit_label).show(ui);
+    let size_field = NumberField::new(label(tl!("Size")), Bind::bound(&mut display))
+        .range(TYPE_SIZE_MIN_PT * f64::from(unit)..=TYPE_SIZE_MAX_PT * f64::from(unit))
+        .unit(unit_label)
+        .show(ui);
     let mut next = draft;
     for event in size_field.edit.events.iter() {
         match event {
@@ -201,6 +252,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
         app.ui.tool_options.type_size = pt;
         apply(app, json!({"size": pt, "metricsAsShown": true}), None);
     }
+    let mut alert = size_field.out_of_range;
 
     Divider::vertical().show(ui);
 
@@ -247,18 +299,104 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
 
     Divider::vertical().show(ui);
 
-    // 5. Warp Text button
-    let can_warp = crate::menus::is_enabled(app, "type.warpText");
-    if IconButton::new(IconId::new("text_warp")).label(tl!("Create warped text")).enabled(can_warp).show(ui).clicked() {
-        let ctx = ui.ctx().clone();
-        if let Err(e) = crate::menus::invoke(app, &ctx, "type.warpText", json!({})) {
-            app.ui.status = e;
-            app.ui.status_error = true;
-        }
+    // 5. More type options: Leading, Tracking, Faux Bold, Faux Italic and Underline of the targeted text, each change
+    // through `type.setStyle` as the Character panel's.
+    let current = styles_at(app).map(|(c, _)| c);
+    let values = MoreValues {
+        leading: current.as_ref().and_then(|c| c.leading_pt).map(|pt| f64::from(pt * scale * unit)),
+        tracking: current.as_ref().map(|c| f64::from(c.tracking)),
+        toggles: current.as_ref().map_or([false; 3], |c| [c.faux_bold, c.faux_italic, c.underline]),
+        unit,
+        unit_label,
+    };
+    let mut changes: Vec<Value> = Vec::new();
+    Row::new().show(ui, |ui, row| {
+        let open = &mut row.memory.shown::<MoreOptionsOpen>(row.id).0;
+        let out_of_range = more_options(ui, &values, open, &mut changes);
+        alert = out_of_range.or(alert.take());
+    });
+    for change in changes {
+        apply(app, change, None);
     }
 
     // 6. ⋯ menu
     cx.more_menu(ui);
+
+    if let Some(alert) = alert {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+}
+
+/// What the More type options popover shows, in its fields' units.
+struct MoreValues {
+    /// The shown leading in the type unit; `None` for Auto.
+    leading: Option<f64>,
+    /// The tracking in 1/1000 em; `None` with no text to read it from.
+    tracking: Option<f64>,
+    /// Faux Bold, Faux Italic and Underline.
+    toggles: [bool; 3],
+    /// How many shown units make one point.
+    unit: f32,
+    unit_label: &'static str,
+}
+
+/// The More type options button and its popover. Pushes the `type.setStyle` properties each committed change asks for
+/// onto `changes` and returns an entry that was clamped to its field's range.
+fn more_options(ui: &mut egui::Ui, v: &MoreValues, open: &mut bool, changes: &mut Vec<Value>) -> Option<RangeAlert> {
+    let name = label(tl!("More type options"));
+    let button = IconButton::new(IconId::new(MORE_OPTIONS_ICON)).label(name.clone()).popup(PopupKind::Dialog).expanded(*open).show(ui).response;
+    if clicked(&button) {
+        *open = !*open;
+    }
+    let unit = f64::from(v.unit);
+    let mut alert = None;
+    let _ = Popover::new(name.clone(), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
+        FieldGroup::new(name.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            // Leading: an emptied field is Auto, as in the Character panel.
+            let caption = label(tl!("Leading"));
+            let leading = Field::new(caption.clone()).id_salt("type-task-bar-leading").show(ui, |ui, _| {
+                NumberField::new(caption.clone(), Bind::given(v.leading))
+                    .automatic(true)
+                    .commit_typed(true)
+                    .range(f64::from(LEADING_MIN_PT) * unit..=f64::from(LEADING_MAX_PT) * unit)
+                    .unit(v.unit_label)
+                    .show(ui)
+            });
+            if let Some(out) = leading.inner {
+                if let Some(value) = out.edit.events.committed() {
+                    changes.push(match value {
+                        Some(shown) => json!({"leading": shown / unit, "metricsAsShown": true}),
+                        None => json!({"leading": "auto"}),
+                    });
+                }
+                alert = out.out_of_range.or(alert.take());
+            }
+            // Tracking, in 1/1000 em.
+            let caption = label(tl!("Tracking"));
+            let tracking = Field::new(caption.clone())
+                .id_salt("type-task-bar-tracking")
+                .show(ui, |ui, _| NumberField::new(caption.clone(), Bind::given(v.tracking)).commit_typed(true).range(TRACKING_MIN..=TRACKING_MAX).show(ui));
+            if let Some(out) = tracking.inner {
+                if let Some(Some(value)) = out.edit.events.committed() {
+                    changes.push(json!({"tracking": value}));
+                }
+                alert = out.out_of_range.or(alert.take());
+            }
+            Row::new().show(ui, |ui, _| {
+                for ((key, icon, caption), on) in more_toggles().into_iter().zip(v.toggles) {
+                    if ToggleButton::new(label(caption), Bind::given(on)).icon(IconId::new(icon)).icon_only().show(ui).response.clicked() {
+                        changes.push(json!({ (key): !on }));
+                    }
+                }
+            });
+        });
+    });
+    alert
+}
+
+/// The popover's toggles as (`type.setStyle` key, icon id, name): Faux Bold, Faux Italic, Underline.
+fn more_toggles() -> [(&'static str, &'static str, &'static str); 3] {
+    [("fauxBold", "text_bold", tl!("Faux Bold")), ("fauxItalic", "text_italic", tl!("Faux Italic")), ("underline", "text_underline", tl!("Underline"))]
 }
 
 #[cfg(test)]
@@ -273,14 +411,14 @@ mod tests {
         app
     }
 
-    /// The Type contextual task bar shows only while a text-edit session is live,
-    /// and not for the Type tool with no session or for other tools.
+    /// While a text edit is live, the bar is for the edited layer and needs a Type-family tool; with no edit and no
+    /// type layer selected, the Type tool shows no bar either.
     #[test]
     fn bar_shows_only_while_text_edit_is_live() {
         let mut app = app_with_doc();
         app.ui.panels.context_task_bar = true;
 
-        // 1. Type tool without an active text-edit session: not eligible.
+        // 1. Type tool without an active text-edit session or a selected type layer: not eligible.
         app.ui.tool = Tool::Type;
         app.ui.text_edit = None;
         assert!(!eligible(&app));
@@ -314,7 +452,7 @@ mod tests {
         assert!(!eligible(&app));
     }
 
-    /// An unknown icon id paints an empty button, so every alignment icon must be in the set.
+    /// An unknown icon id paints an empty button, so every alignment and More type options icon must be in the set.
     #[test]
     fn align_button_icons_resolve() {
         crate::icons::register();
@@ -322,6 +460,9 @@ mod tests {
             for (_, icon, _) in align_buttons(vertical) {
                 assert!(craft::ui::primitives::has_icon(&IconId::new(icon)), "{icon} is not in the icon set");
             }
+        }
+        for icon in std::iter::once(MORE_OPTIONS_ICON).chain(more_toggles().map(|(_, icon, _)| icon)) {
+            assert!(craft::ui::primitives::has_icon(&IconId::new(icon)), "{icon} is not in the icon set");
         }
     }
 
@@ -356,7 +497,7 @@ mod tests {
             document: None,
         });
 
-        let corners = text_anchor(&mut app).expect("anchor rect exists");
+        let corners = text_anchor(&mut app, layer).expect("anchor rect exists");
         assert_eq!(corners.len(), 4);
     }
 
@@ -450,3 +591,7 @@ mod size_field_tests;
 #[cfg(test)]
 #[path = "task_bar_mask_swatch_tests.rs"]
 mod mask_swatch_tests;
+
+#[cfg(test)]
+#[path = "../../task_bar_type_layer_tests.rs"]
+mod task_bar_type_layer_tests;
