@@ -252,3 +252,51 @@ fn replace_on_a_layer_locked_meanwhile_starts_no_edit() {
     assert_eq!(history(&app), before);
     assert_eq!(family(&app, first), MISSING);
 }
+
+/// The edit's history step records the clicked layer as active, so undo, redo and cancel keep it active.
+#[test]
+fn undo_redo_and_cancel_after_replace_keep_the_clicked_layer_active() {
+    let active = |app: &PhotocraftApp| app.session.active().unwrap().active_layer;
+    for commit in [true, false] {
+        let (mut app, first, second) = app();
+        assert_eq!(active(&app), Some(second), "the other layer is active before the click");
+        click(&mut app, ON_FIRST);
+        answer(&mut app, "proceed");
+        let edit = app.ui.text_edit.clone().expect("Replace starts editing");
+        assert_eq!(active(&app), Some(first));
+        if commit {
+            app.run("type.edit", json!({"layer": first.0, "replace": {"start": 0, "end": 0, "text": "!"}, "coalesce": edit.session})).unwrap();
+            crate::type_tool::commit(&mut app);
+            app.run("edit.undo", json!({})).unwrap();
+            assert_eq!(family(&app, first), MISSING);
+            assert_eq!(active(&app), Some(first), "undo keeps the clicked layer active");
+            app.run("edit.redo", json!({})).unwrap();
+            assert_eq!(active(&app), Some(first), "redo keeps the clicked layer active");
+        } else {
+            crate::type_tool::cancel(&mut app);
+            assert_eq!(family(&app, first), MISSING, "cancel takes the replacement back");
+            assert_eq!(active(&app), Some(first), "cancel keeps the clicked layer active");
+        }
+    }
+}
+
+/// A run whose stored label is not installed but whose PostScript face is draws in that installed family, so the
+/// dialog offers it.
+#[test]
+fn manage_offers_the_installed_family_a_postscript_face_resolves_to() {
+    const GUESSED: &str = "Imported Wrong Family";
+    let (mut app, first, _) = app();
+    app.run("type.create", json!({"text": "Guess", "size": 24, "x": 40, "y": 260, "font": GUESSED, "postscriptName": "JetBrainsMono-Regular"})).unwrap();
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    let id = manage_dialog(&app).expect("Manage opens the dialog");
+    crate::dialogs::testing::show(&mut app);
+    crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}JetBrains Mono"))).expect("the resolved installed family is offered");
+    assert!(
+        crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}{GUESSED}"))).is_err(),
+        "the uninstalled label is still not offered"
+    );
+    crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}JetBrains Mono"))).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(family(&app, first), "JetBrains Mono");
+}

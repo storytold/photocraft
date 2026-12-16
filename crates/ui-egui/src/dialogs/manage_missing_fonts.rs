@@ -43,9 +43,10 @@ pub(crate) fn document(captured: &Value) -> Option<DocId> {
     captured.get("document").and_then(Value::as_u64).map(DocId)
 }
 
-/// The installed families the type layers of `doc` use, sorted. A family that is not in `missing` can still be one
+/// The installed families the type layers of `doc` draw in, sorted. A family that is not in `missing` can still be one
 /// the font database lacks: a run whose PostScript face is installed is not missing although its stored family label
 /// is not installed (a PSD's guessed family), and offering that label would replace a missing font with another one.
+/// Such a run offers the installed family its PostScript face resolves to instead.
 fn families_in_use(doc: &Document, missing: &[String]) -> Vec<String> {
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<String> = Vec::new();
@@ -53,8 +54,24 @@ fn families_in_use(doc: &Document, missing: &[String]) -> Vec<String> {
         let LayerContent::Text(t) = &layer.content else { continue };
         for run in t.char_runs() {
             let family = run.style.font_family;
-            if !family.is_empty() && !missing.contains(&family) && !out.contains(&family) && engine.has_family(&family) {
-                out.push(family);
+            if family.is_empty() || missing.contains(&family) {
+                continue;
+            }
+            // The family the run is drawn in: its label when installed, else the installed family its PostScript
+            // face resolves to, as `style_font_missing` resolves it.
+            let drawn = if engine.has_family(&family) {
+                family
+            } else if let Some(ps) = &run.style.postscript_name {
+                let resolved = engine.fonts.resolve_postscript(ps).family;
+                if !engine.has_family(&resolved) {
+                    continue;
+                }
+                resolved
+            } else {
+                continue;
+            };
+            if !missing.contains(&drawn) && !out.contains(&drawn) {
+                out.push(drawn);
             }
         }
     }
