@@ -504,3 +504,43 @@ fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
     // Real click on `upper`'s visible ink opens `upper` for editing.
     assert_eq!(clicked(&mut app, ink_pt.0, ink_pt.1), Some(upper));
 }
+
+/// #24476: imported type whose layout agrees with its shown pixels (the font is installed) keeps its line boxes: a
+/// click between its letters, where no ink sits, still edits it, not a lower text whose line is under the gap.
+#[test]
+fn a_click_between_the_letters_of_aligned_imported_text_edits_the_imported_layer() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::LayerContent;
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    let mut app = app();
+    let upper = text(&mut app, "Aligned words", 60.0, 120.0);
+    let [x0, y0, x1, y1] = line_box(&mut app, upper, 0);
+    // A lower copy shifted right, so its line lies under the middle of the upper line's box.
+    let lower = text(&mut app, "Aligned words", 60.0 + (x1 - x0) * 0.3, 120.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+
+    // Ink at both ends of the line box with a clear gap between, as the glyphs of the layout leave.
+    let (left, right) = (Rect::new(x0.floor() as i32, y0.floor() as i32, (x0 + (x1 - x0) * 0.3) as i32, y1.ceil() as i32), {
+        Rect::new((x0 + (x1 - x0) * 0.7) as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32)
+    });
+    app.session
+        .edit("imported pixels", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(upper).unwrap().content else { panic!("text") };
+            let mut surf = Surface::new(PixelFormat::RGBA8);
+            surf.fill_rect(left, &[1.0, 1.0, 1.0, 1.0]);
+            surf.fill_rect(right, &[1.0, 1.0, 1.0, 1.0]);
+            t.cache = Some(surf);
+            t.cache_from_file = Some(true);
+            Ok(())
+        })
+        .unwrap();
+
+    let [lx0, _, lx1, _] = line_box(&mut app, lower, 0);
+    let gap = (x0 + (x1 - x0) * 0.5, (y0 + y1) / 2.0);
+    assert!(gap.0 > f64::from(left.x1) && gap.0 < f64::from(right.x0), "the point is in the gap between the ink");
+    assert!(gap.0 > lx0 && gap.0 < lx1, "the lower line lies under the gap");
+    assert_eq!(hit_layer(&mut app, gap.0, gap.1), Some(upper), "the line box of aligned imported text takes the click");
+    assert_eq!(clicked(&mut app, gap.0, gap.1), Some(upper));
+}

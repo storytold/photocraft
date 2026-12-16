@@ -103,11 +103,43 @@ enum Hit {
 }
 
 /// Whether `t`'s visible pixels can sit off our text engine's laid-out lines: text set on a path or
-/// warped, or imported type that still shows pixels read from its file (#24476). There the pixels
+/// warped, or imported type that still shows pixels read from its file (#24476) where those lie off its
+/// layout (`layout_matches_pixels`; a layout that cannot be had counts as off). There the pixels
 /// its glyphs cover (`photocraft_text::warp::covers`) stand for its lines, and the empty rest of
-/// its bounds is a `Bounds` hit.
-fn hits_by_pixels(t: &TextLayer) -> bool {
-    photocraft_text::warp::deforms(t) || (t.cache_from_file != Some(false) && t.cache.as_ref().is_some_and(|c| !c.content_bounds().is_empty()))
+/// its bounds is a `Bounds` hit. Imported type whose layout agrees with its pixels keeps its line boxes.
+fn hits_by_pixels(t: &TextLayer, laid: Option<(&TextLayout, &Affine)>) -> bool {
+    if photocraft_text::warp::deforms(t) {
+        return true;
+    }
+    if t.cache_from_file == Some(false) {
+        return false;
+    }
+    let Some(ink) = t.cache.as_ref().map(|c| c.content_bounds()).filter(|r| !r.is_empty()) else { return false };
+    let ink = kurbo::Rect::new(f64::from(ink.x0), f64::from(ink.y0), f64::from(ink.x1), f64::from(ink.y1));
+    !laid.is_some_and(|(l, aff)| layout_matches_pixels(l, aff, ink))
+}
+
+/// Whether a layout's bounds in the document and the bounds of the pixels shown for it (`ink`) agree to within half a
+/// line's thickness on every side: the font is the one the file was made with, or one of the same metrics, so the
+/// laid-out lines stand where the glyphs are drawn.
+fn layout_matches_pixels(l: &TextLayout, aff: &Affine, ink: kurbo::Rect) -> bool {
+    let Some(b) = l.bounds().filter(|b| b.iter().all(|v| v.is_finite())) else { return false };
+    let Some(first) = l.lines.first() else { return false };
+    let rect = kurbo::Rect::new(f64::from(b[0]), f64::from(b[1]), f64::from(b[2]), f64::from(b[3]));
+    let Some(quad) = crate::type_transform::quad_of(rect, aff) else { return false };
+    let laid = quad.iter().fold(kurbo::Rect::new(f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |r, p| {
+        kurbo::Rect::new(r.x0.min(p.x), r.y0.min(p.y), r.x1.max(p.x), r.y1.max(p.y))
+    });
+    // The thickness of a line in the document: the text box's side across a line, through the transform.
+    let thickness = f64::from(first.ascent + first.descent) * aff.determinant().abs().sqrt();
+    let tol = thickness / 2.0;
+    if !laid.is_finite() || !tol.is_finite() || tol <= 0.0 {
+        return false;
+    }
+    let within = |inner: kurbo::Rect, outer: kurbo::Rect| {
+        inner.x0 >= outer.x0 - tol && inner.x1 <= outer.x1 + tol && inner.y0 >= outer.y0 - tol && inner.y1 <= outer.y1 + tol
+    };
+    within(ink, laid) && within(laid, ink)
 }
 
 /// How document point (`x`, `y`) lands on layer `id`, `None` further than `slop` from it.
@@ -126,15 +158,16 @@ fn hit_of(
     // In reach within the slop around each area, square at its corners: the areas `hit_quads` draws.
     let s = f64::from(slop);
     let mut reached = shown_area.is_some_and(|r| x >= r.x0 - s && x <= r.x1 + s && y >= r.y0 - s && y <= r.y1 + s);
+    let layed = lay(app, id);
     let (by_pixels, covered) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false), |t| {
-        let by_pixels = hits_by_pixels(t);
+        let by_pixels = hits_by_pixels(t, layed.as_ref().map(|(l, aff)| (&**l, aff)));
         (by_pixels, by_pixels && photocraft_text::warp::covers(t, x, y))
     });
     if covered {
         return Some(Hit::Line);
     }
     let mut laid = None;
-    if let Some((l, aff)) = lay(app, id) {
+    if let Some((l, aff)) = layed {
         let (tx, ty) = to_text(&aff, x, y);
         if !by_pixels && photocraft_text::text_point_on_line(&l, tx, ty) {
             return Some(Hit::Line);
@@ -234,10 +267,12 @@ fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Poi
 /// The laid-out line boxes of layer `id` through its transform, as document quads: where [`hit_layer`] finds a
 /// [`Hit::Line`]. None for text whose glyphs are hit by pixels ([`hits_by_pixels`]).
 fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
-    if app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none_or(hits_by_pixels) {
+    let laid = layout(app, id);
+    let by_pixels = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none_or(|t| hits_by_pixels(t, laid.as_ref().map(|(l, aff, _)| (&**l, aff))));
+    if by_pixels {
         return Vec::new();
     }
-    let Some((l, aff, _)) = layout(app, id) else { return Vec::new() };
+    let Some((l, aff, _)) = laid else { return Vec::new() };
     l.lines
         .iter()
         .filter_map(|ln| {
@@ -359,7 +394,9 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     // The edited text's areas, bare and grown by the slop, and its lines; a hidden one has none.
     let (edited, edited_grown, edited_lines) =
         if edited_at.is_some() { (hit_quads(app, id, 0.0), hit_quads(app, id, slop), line_quads(app, id)) } else { Default::default() };
-    let edited_by_pixels = app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(hits_by_pixels);
+    let edited_laid = layout(app, id);
+    let edited_by_pixels =
+        app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(|t| hits_by_pixels(t, edited_laid.as_ref().map(|(l, aff, _)| (&**l, aff))));
     // What `hit_layer` finds the edited text on: its lines, or for pixel-hit text the pixels its glyphs cover (kept to
     // the frame's reach, which is all the areas are kept to). Only a layer above it is cut by them.
     let mut edited_cover = edited_lines.clone();
