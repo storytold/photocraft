@@ -171,18 +171,20 @@ impl PrefsDialog {
     /// follows them; `Err` from the rebase keeps the document as it was) and the labels' language.
     fn feed(&mut self, custom: PrefsCustom, saved: Option<(u64, PrefPages)>, host: &Host) {
         self.custom = custom;
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(mut doc) = self.doc.take() else { return };
         if let Some((rev, pages)) = saved {
             let _ = doc.rebase(pages);
             self.saved_rev = rev;
         }
         // The draft's language previews inside the window; the main window keeps the committed one.
-        let wanted = draft_language(doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
+        let wanted = draft_language(&doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
         if wanted != self.labels {
+            doc = doc.pages(preference_pages(wanted));
             doc.relabel(&host.with_lang(wanted));
             self.labels = wanted;
             self.words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), wanted));
         }
+        self.doc = Some(doc);
     }
 }
 
@@ -313,12 +315,12 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
             return;
         }
     };
-    let doc = doc.pages(preference_pages()).rules(rules(app.ctx())).custom_page("cursors");
+    let host = Arc::clone(app.framework.host());
+    let doc = doc.pages(preference_pages(host.lang())).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);
     let mut doc = doc;
-    let host = Arc::clone(app.framework.host());
     doc.relabel(&host);
     let mut state = PreferencesState::default();
     state.selected = section.to_string();
@@ -329,11 +331,14 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     app.framework.dialogs.open(dialog);
 }
 
-pub(crate) fn preference_pages() -> Vec<PageInfo> {
+pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
+    let app_lang = crate::i18n::Lang::from_code(crate::i18n::framework_i18n().code(lang)).unwrap_or(crate::i18n::Lang::EN);
     let mut pages: Vec<_> = StandardPage::ALL
         .into_iter()
         .map(|page| match page {
-            StandardPage::Integrations => PageInfo::new("integrations", "AI Integrations"),
+            StandardPage::Integrations => {
+                PageInfo::new("integrations", crate::i18n::tr_id(app_lang, "edit.preferences.integrations", "AI Integrations…").trim_end_matches('…'))
+            }
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
