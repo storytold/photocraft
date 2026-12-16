@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Report and optionally enforce per-test and total duration budgets from cargo-nextest output.
 
-Supports JUnit XML (`target/nextest/<profile>/junit.xml`) and `cargo nextest run
---message-format libtest-json` output (one JSON object per line). Multiple files (for example,
-across CI shards) can be passed and are aggregated together.
+Supports JUnit XML and `cargo nextest run --message-format libtest-json` output (one JSON object
+per line). Multiple files (for example, across CI shards) can be passed and are aggregated together.
+
+Nextest writes JUnit XML only when a profile enables it (`[profile.<name>.junit]` with a `path` in
+`.config/nextest.toml`); this repository's config does not yet, so enable it first. The file then
+lands at `target/nextest/<profile>/<path>`.
 
 Usage:
-    python3 scripts/ci-test-budget.py target/nextest/ci/junit.xml
+    python3 scripts/ci-test-budget.py target/nextest/<profile>/junit.xml
     python3 scripts/ci-test-budget.py --top 25 --warn-secs 10 --fail-secs 30 --enforce junit.xml
     python3 scripts/ci-test-budget.py --max-total-secs 600 shard-*.xml
 """
@@ -56,7 +59,18 @@ def parse_junit_xml(text: str) -> list[TestCase]:
     suites = [root] if root.tag == "testsuite" else list(root.findall(".//testsuite"))
     for suite_el in suites:
         suite_name = suite_el.attrib.get("name", "")
-        for tc in suite_el.findall("testcase"):
+        suite_cases = suite_el.findall("testcase")
+        try:
+            declared = int(suite_el.attrib.get("tests", ""))
+        except ValueError:
+            declared = None
+        if declared is not None and declared > len(suite_cases):
+            # The suite promised more tests than it reported: they started or were expected, but
+            # have no result, so their timing cannot be measured.
+            cases.append(TestCase(suite=suite_name,
+                                  name=f"<{declared - len(suite_cases)} test(s) declared by the suite but not reported>",
+                                  seconds=0.0, status="missing", timing=False))
+        for tc in suite_cases:
             name = tc.attrib.get("name", "")
             classname = tc.attrib.get("classname", "")
             suite = classname or suite_name
@@ -74,41 +88,71 @@ def parse_junit_xml(text: str) -> list[TestCase]:
 def parse_nextest_json(text: str) -> list[TestCase]:
     """Parse line-delimited JSON produced by `cargo nextest run --message-format libtest-json`."""
     cases: list[TestCase] = []
-    for raw_line in text.splitlines():
+    started: dict[str, None] = {}
+    finished: set[str] = set()
+
+    def split_name(raw_name: str) -> tuple[str, str]:
+        if "$" in raw_name:
+            suite, name = raw_name.split("$", 1)
+            return suite, name
+        if "::" in raw_name:
+            suite, name = raw_name.rsplit("::", 1)
+            return suite, name
+        return "", raw_name
+
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
         if not line or not line.startswith("{"):
             continue
         try:
             obj = json.loads(line)
         except json.JSONDecodeError:
+            # A cut-off or corrupt line may have been a test result: surface it as unmeasured.
+            cases.append(TestCase(suite="", name=f"<malformed libtest-json on line {line_no}>",
+                                  seconds=0.0, status="malformed", timing=False))
             continue
-        if obj.get("type") != "test":
+        if not isinstance(obj, dict) or obj.get("type") != "test":
             continue
         event = obj.get("event")
+        if event == "started":
+            started[str(obj.get("name", ""))] = None
+            continue
         if event not in ("ok", "failed", "ignored"):
             continue
         raw_name = str(obj.get("name", ""))
-        if "$" in raw_name:
-            suite, name = raw_name.split("$", 1)
-        elif "::" in raw_name:
-            suite, name = raw_name.rsplit("::", 1)
-        else:
-            suite, name = "", raw_name
+        finished.add(raw_name)
+        suite, name = split_name(raw_name)
         exec_time = obj.get("exec_time")
         seconds, timing = _seconds(exec_time)
         status = {"ok": "passed", "failed": "failed", "ignored": "skipped"}[event]
         cases.append(TestCase(suite=suite, name=name, seconds=seconds, status=status,
                               timing=timing or status == "skipped"))
+    # A test that started but never reported a result (a killed or cancelled shard) was executed
+    # without a measurable duration.
+    for raw_name in started:
+        if raw_name not in finished:
+            suite, name = split_name(raw_name)
+            cases.append(TestCase(suite=suite, name=name, seconds=0.0, status="unfinished", timing=False))
     return cases
 
 
 def parse_report(text: str, fmt: str = "auto") -> list[TestCase]:
     """Parse nextest output in JUnit XML or libtest-json format."""
-    stripped = text.lstrip()
-    if fmt == "junit" or (fmt == "auto" and stripped.startswith("<")):
+    text = text.lstrip("﻿")
+    if fmt == "junit":
         return parse_junit_xml(text)
-    if fmt == "json" or (fmt == "auto" and stripped.startswith("{")):
+    if fmt == "json":
         return parse_nextest_json(text)
+    # Sniff the format from the first line that starts like either one, so a leading log line
+    # does not hide the report.
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if stripped.startswith("<"):
+            return parse_junit_xml(text[offset + len(line) - len(stripped):])
+        if stripped.startswith("{"):
+            return parse_nextest_json(text)
+        offset += len(line)
     raise ValueError("unrecognized report format (expected JUnit XML or nextest libtest-json)")
 
 
@@ -129,8 +173,10 @@ def evaluate_budget(
     unmeasured = [c for c in ordered if not c.timing]
     total_exceeded = max_total_secs is not None and total_secs > max_total_secs
     per_test_failed = enforce and bool(over_fail)
-    # An enforced budget (per-test or --max-total-secs) that cannot be measured must not read as a pass.
-    incomplete = (enforce or max_total_secs is not None) and bool(unmeasured)
+    empty = not cases
+    # An enforced budget (per-test or --max-total-secs) that cannot be measured must not read as a
+    # pass: that covers executed tests without a duration and a report with no test cases at all.
+    incomplete = (enforce or max_total_secs is not None) and (bool(unmeasured) or empty)
     failed = per_test_failed or total_exceeded or incomplete
     return {
         "count": len(cases),
@@ -139,6 +185,7 @@ def evaluate_budget(
         "warnings": warnings,
         "over_fail": over_fail,
         "unmeasured": unmeasured,
+        "empty": empty,
         "enforce": enforce,
         "per_test_failed": per_test_failed,
         "total_exceeded": total_exceeded,
@@ -198,7 +245,26 @@ def format_summary(
                 f"{prefix_warn}no duration reported for {len(result['unmeasured'])} executed test(s): {names}"
             )
 
+    if result.get("empty"):
+        if result["incomplete"]:
+            annotations.append(
+                f"{prefix_err}no test cases were found in the report; the enforced budget cannot be measured"
+            )
+        else:
+            annotations.append(f"{prefix_warn}no test cases were found in the report")
+
     return "\n".join(lines) + "\n", annotations
+
+
+def _threshold(raw: str) -> float:
+    """argparse type for a seconds threshold: finite and not negative."""
+    try:
+        val = float(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number: {raw!r}") from None
+    if not math.isfinite(val) or val < 0.0:
+        raise argparse.ArgumentTypeError(f"must be a finite, non-negative number of seconds, got {raw!r}")
+    return val
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -206,18 +272,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("inputs", nargs="+", help="JUnit XML or nextest libtest-json files (or '-' for stdin)")
     parser.add_argument("--format", choices=("auto", "junit", "json"), default="auto")
     parser.add_argument("--top", type=int, default=20, help="number of slowest tests to list (default: 20)")
-    parser.add_argument("--warn-secs", type=float, default=10.0, help="warn for tests slower than this (default: 10s)")
-    parser.add_argument("--fail-secs", type=float, default=30.0, help="per-test failure threshold when --enforce is set (default: 30s)")
-    parser.add_argument("--max-total-secs", type=float, default=None, help="fail if sum of test durations exceeds this")
+    parser.add_argument("--warn-secs", type=_threshold, default=10.0, help="warn for tests slower than this (default: 10s)")
+    parser.add_argument("--fail-secs", type=_threshold, default=30.0, help="per-test failure threshold when --enforce is set (default: 30s)")
+    parser.add_argument("--max-total-secs", type=_threshold, default=None,
+                        help="fail if the sum of test durations exceeds this, or if an executed test reports no "
+                             "duration, or if the report has no test cases")
     parser.add_argument("--enforce", action="store_true",
-                        help="exit non-zero if any test exceeds --fail-secs, or an executed test reports no duration")
+                        help="exit non-zero if any test exceeds --fail-secs, an executed test reports no duration, "
+                             "or the report has no test cases")
     parser.add_argument("--github-actions", action="store_true", default=os.environ.get("GITHUB_ACTIONS") == "true")
     args = parser.parse_args(argv)
 
     cases: list[TestCase] = []
     for raw_path in args.inputs:
-        text = sys.stdin.read() if raw_path == "-" else Path(raw_path).read_text(encoding="utf-8")
-        cases.extend(parse_report(text, fmt=args.format))
+        label = "<stdin>" if raw_path == "-" else raw_path
+        try:
+            text = sys.stdin.read() if raw_path == "-" else Path(raw_path).read_text(encoding="utf-8-sig")
+            cases.extend(parse_report(text, fmt=args.format))
+        except (OSError, ValueError, ET.ParseError) as err:
+            print(f"error: cannot read test report {label}: {err}", file=sys.stderr)
+            return 2
 
     result = evaluate_budget(
         cases,

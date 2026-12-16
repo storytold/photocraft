@@ -222,6 +222,93 @@ class TestCiTestBudget(unittest.TestCase):
         self.assertFalse(res["total_exceeded"])
         self.assertTrue(res["failed"])
 
+    def _run_main(self, argv, filename="report.txt", content=None, raw=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / filename
+            if raw is not None:
+                p.write_bytes(raw)
+            else:
+                p.write_text(content, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, _without_github_actions(), clear=True):
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = budget.main([*argv, str(p)])
+            return rc, out.getvalue(), err.getvalue(), p.name
+
+    def test_empty_reports_fail_an_enforced_budget(self):
+        empty_inputs = [
+            ("junit", "<testsuites/>"),
+            ("json", json.dumps({"type": "suite", "event": "started", "test_count": 0})),
+            ("json", JUNIT_SAMPLE),  # wrong --format: nothing parses
+        ]
+        for fmt, content in empty_inputs:
+            for flag in (["--enforce"], ["--max-total-secs", "100"]):
+                with self.subTest(fmt=fmt, flag=flag):
+                    rc, _, err, _ = self._run_main(["--format", fmt, *flag], content=content)
+                    self.assertEqual(rc, 1)
+                    self.assertIn("no test cases", err)
+            rc, _, _, _ = self._run_main(["--format", fmt], content=content)
+            self.assertEqual(rc, 0)
+
+    def test_started_test_without_a_result_is_unmeasured(self):
+        lines = [
+            json.dumps({"type": "test", "event": "started", "name": "s$hung"}),
+            json.dumps({"type": "test", "event": "started", "name": "s$fine"}),
+            json.dumps({"type": "test", "event": "ok", "name": "s$fine", "exec_time": 0.2}),
+        ]
+        cases = budget.parse_report("\n".join(lines))
+        res = budget.evaluate_budget(cases, enforce=True)
+        self.assertEqual([c.name for c in res["unmeasured"]], ["hung"])
+        self.assertTrue(res["failed"])
+        self.assertFalse(budget.evaluate_budget(cases)["failed"])
+
+    def test_junit_suite_with_fewer_cases_than_declared_is_unmeasured(self):
+        xml = """\
+<testsuites>
+  <testsuite name="suite" tests="3">
+    <testcase name="only_one" classname="suite" time="0.5"/>
+  </testsuite>
+</testsuites>
+"""
+        res = budget.evaluate_budget(budget.parse_report(xml), max_total_secs=100.0)
+        self.assertTrue(res["unmeasured"])
+        self.assertTrue(res["incomplete"])
+        self.assertTrue(res["failed"])
+
+    def test_malformed_json_line_makes_an_enforced_run_incomplete(self):
+        good = json.dumps({"type": "test", "event": "ok", "name": "s$a", "exec_time": 1.0})
+        cut = json.dumps({"type": "test", "event": "failed", "name": "s$b", "exec_time": 2.0})[:-8]
+        rc, out, err, _ = self._run_main(["--enforce"], content=good + "\n" + cut + "\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("malformed", err)
+        rc, _, err, _ = self._run_main([], content=good + "\n" + cut + "\n")
+        self.assertEqual(rc, 0)
+        self.assertIn("malformed", err)
+
+    def test_invalid_thresholds_are_rejected(self):
+        for opt in ("--fail-secs", "--warn-secs", "--max-total-secs"):
+            for bad in ("nan", "inf", "-1"):
+                with self.subTest(opt=opt, bad=bad):
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                        budget.main([opt, bad, "report.xml"])
+                    self.assertNotEqual(ctx.exception.code, 0)
+
+    def test_bom_and_leading_log_line_are_accepted(self):
+        for prefix in ("", "compiling...\n"):
+            with self.subTest(prefix=prefix):
+                raw = b"\xef\xbb\xbf" + (prefix + JUNIT_SAMPLE.split("?>\n", 1)[1]).encode("utf-8")
+                rc, out, _, _ = self._run_main([], raw=raw)
+                self.assertEqual(rc, 0)
+                self.assertIn("Tests: 3", out)
+
+    def test_unreadable_reports_name_the_file_instead_of_a_traceback(self):
+        for raw in (b"", b"not a report\n", b"<testsuites>"):
+            with self.subTest(raw=raw):
+                rc, _, err, name = self._run_main([], filename="broken.xml", raw=raw)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("broken.xml", err)
+                self.assertNotIn("Traceback", err)
+
 
 if __name__ == "__main__":
     unittest.main()
