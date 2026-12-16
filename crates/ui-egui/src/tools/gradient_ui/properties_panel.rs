@@ -106,7 +106,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(state) = app.session.active() else { return };
     let (document, revision) = (state.doc.id, state.revision);
     let committed = stops::fill_value(fill);
-    let preview = app.gradient.panel.clone().filter(|(id, _)| *id == layer.id);
+    let preview = app.gradient.panel_in_document(document).filter(|(id, _)| *id == layer.id);
     let value = match &preview {
         Some((_, params)) => {
             // Reuse the editor's exact Update echo while this preview is current. The document command parameters
@@ -256,7 +256,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
             }
             EditEvent::Update { value, .. } => {
                 let params = stops::value_params(&committed, value);
-                app.gradient.panel = Some((layer.id, params));
+                app.gradient.panel = Some((document, layer.id, params));
                 app.gradient.panel_value = Some((document, layer.id, committed.clone(), value.clone()));
             }
             EditEvent::Cancel { .. } => {

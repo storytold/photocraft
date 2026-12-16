@@ -201,9 +201,40 @@ fn a_stop_dragged_in_a_panel_changes_the_canvas_version() {
     let mut app = app_with_gradient("linear");
     let layer = app.session.active().unwrap().doc.layers.first().map_or(LayerId(0), |l| l.id);
     let before = crate::panels::region_versions::canvas(&app);
-    app.gradient.panel = Some((layer, json!({"angle": 30})));
+    testing::drag_in_panel(&mut app, layer, json!({"angle": 30}));
     let first = crate::panels::region_versions::canvas(&app);
     assert_ne!(first, before);
-    app.gradient.panel = Some((layer, json!({"angle": 60})));
+    testing::drag_in_panel(&mut app, layer, json!({"angle": 60}));
     assert_ne!(crate::panels::region_versions::canvas(&app), first);
+}
+
+/// A pending Properties preview belongs only to the document where its drag began, even when
+/// another open document has the same layer id.
+#[test]
+fn properties_preview_does_not_cross_documents_with_the_same_layer_id() {
+    let mut app = app_with_gradient("linear");
+    let first = app.run("gradient.fill.create", json!({"from": [20, 60], "to": [180, 60]})).unwrap();
+    let first_layer = photocraft_doc::LayerId(first["layer"].as_u64().unwrap());
+    let first_document = app.session.active().unwrap().doc.id;
+
+    app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+    let second = app.run("gradient.fill.create", json!({"from": [20, 60], "to": [180, 60]})).unwrap();
+    let second_layer = photocraft_doc::LayerId(second["layer"].as_u64().unwrap());
+    assert_eq!(first_layer, second_layer, "the fixture exercises colliding per-document layer ids");
+    assert_ne!(first_document, app.session.active().unwrap().doc.id);
+
+    app.session.set_active(0);
+    testing::drag_in_panel(&mut app, first_layer, json!({"layer": first_layer.0, "angle": 37.0}));
+    app.session.set_active(1);
+    assert_eq!(app.session.active_index(), Some(1));
+    assert!(canvas_key(&app).is_none(), "the foreign preview does not affect the canvas key");
+    assert!(display_doc(&mut app, 1, None).is_none(), "document two keeps its committed fill");
+
+    app.session.set_active(0);
+    assert_eq!(app.session.active().unwrap().doc.id, first_document);
+    let (shown, _) = display_doc(&mut app, 0, None).expect("the originating document retains its preview");
+    let photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { angle, .. }) = &shown.layer(first_layer).unwrap().content else {
+        panic!("the originating layer remains a gradient fill")
+    };
+    assert!((*angle - 37.0).abs() < 1e-5, "the originating document shows its pending angle");
 }
