@@ -11,6 +11,7 @@ use craft::ui::contract::{Bind, Show as _};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
 use egui::Color32;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_engine::prefs::{GuidesGridAndSlices, LineStyle, Unit};
 use serde_json::json;
 
@@ -44,6 +45,30 @@ fn guide_line(style: LineStyle) -> GuideLine {
         LineStyle::Lines => GuideLine::Solid,
         LineStyle::Dashed => GuideLine::Dashed,
         LineStyle::Dots => GuideLine::Dots,
+    }
+}
+
+/// Pixel-aligned grid styles are measured in RGB/8. Other documents keep the theme's grid.
+fn grid_line(style: LineStyle, mode: ColorMode, depth: SampleType) -> GridLine {
+    if (mode, depth) != (ColorMode::Rgb, SampleType::U8) {
+        return GridLine::from(guide_line(style));
+    }
+    match style {
+        LineStyle::Lines => GridLine::SolidWithPixelDashes,
+        LineStyle::Dashed => GridLine::PixelDashes,
+        LineStyle::Dots => GridLine::PixelCrossings,
+    }
+}
+
+/// The measured #828282 style has separate subdivision and leading-edge inks.
+fn grid_inks(line: GridLine, rgb: [u8; 3]) -> (Option<Color32>, Option<Color32>) {
+    if rgb != [130; 3] {
+        return (None, None);
+    }
+    match line {
+        GridLine::SolidWithPixelDashes => (Some(Color32::from_gray(195)), Some(Color32::from_gray(86))),
+        GridLine::PixelDashes => (Some(Color32::from_gray(195)), None),
+        _ => (None, None),
     }
 }
 
@@ -85,7 +110,7 @@ fn guides_of(list: &photocraft_doc::Guides, color: [u8; 3], line: GuideLine, loc
 /// Whether `tool` takes guides with the platform command key held: the selection tools and every tool on which ⌘ is
 /// the Move tool (`tools::takes_command_stand_in`), not while a lasso outline is open, Free Transform runs or type
 /// is being edited. A tool's own drag holds the pointer, so the guides get no press during one.
-fn moves_with_command(app: &PhotocraftApp, tool: Tool) -> bool {
+pub(crate) fn moves_with_command(app: &PhotocraftApp, tool: Tool) -> bool {
     let takes = crate::canvas::tools::takes_command_stand_in(tool) || crate::canvas::tools::family(tool) == Family::Selection;
     let idle = !app.canvas_tools.selection.outline_open() && app.ui.transform.is_none() && app.ui.text_edit.is_none();
     takes && idle
@@ -117,11 +142,11 @@ pub(crate) fn strips<'a>(app: &PhotocraftApp, host: CanvasHost, zero: &'a mut Po
 /// canvas takes the pointer; another tile or window shows them as they are. Returns the guides' output, which
 /// `canvas_tool_menu::run` reads for the guide menu.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost, ruler: Option<GuideDrag>) -> Option<GuidesOutput> {
-    let doc = app.session.documents().get(host.idx).map(|state| state.doc.clone())?;
+    let doc = &app.session.documents().get(host.idx)?.doc;
     let primary = app.session.active_index() == Some(host.idx);
     let content = ui.max_rect();
     let prefs = app.session.prefs();
-    let g = prefs.guides_grid_and_slices.clone();
+    let g = &prefs.guides_grid_and_slices;
     let ppi = prefs.units_and_rulers.point_size.per_inch();
     let (w, h) = (f64::from(doc.size.width), f64::from(doc.size.height));
     let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
@@ -129,29 +154,37 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
 
     if app.ui.extras.grid {
         let preview = crate::prefs_ui::overlay_preview(app);
-        let grid = preview.as_ref().unwrap_or(&g);
+        let grid = preview.as_ref().unwrap_or(g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
-        let [r, gr, b] = pref_rgb(&grid.grid_color, [140, 140, 140]);
-        CanvasGrid::new("Grid")
+        let [r, gr, b] = pref_rgb(&grid.grid_color, [130, 130, 130]);
+        let line = grid_line(grid.grid_style, doc.mode, doc.depth);
+        let (minor, leading_edge) = grid_inks(line, [r, gr, b]);
+        let mut control = CanvasGrid::new("Grid")
             .spacing(Vec2::new(major[0], major[1]))
             .subdivisions(grid.subdivisions.max(1))
             .origin(zero)
             .bounds(page)
             .color(DataColor::new(Color32::from_rgb(r, gr, b)))
-            .line(GridLine::from(guide_line(grid.grid_style)))
-            .show_at(ui, content);
+            .line(line);
+        if let Some(color) = minor {
+            control = control.minor_color(DataColor::new(color));
+        }
+        if let Some(color) = leading_edge {
+            control = control.leading_edge_color(DataColor::new(color));
+        }
+        control.show_at(ui, content);
     }
 
     // New Guide's edit preview, else Guide Layout's, else the document's guides. Guides show while a preview is open
     // even with View › Show › Guides off; a preview only draws.
-    let edit_preview = crate::new_guide_ui::edit_preview(app, &doc).cloned();
-    let layout_preview = crate::guide_layout_ui::preview(app, &doc);
+    let edit_preview = crate::new_guide_ui::edit_preview(app, doc);
+    let layout_preview = crate::guide_layout_ui::preview(app, doc);
     let previewing = edit_preview.is_some() || layout_preview.is_some();
     let preference = pref_rgb(&g.guide_color, [74, 255, 255]);
-    let (list, color) = match (&edit_preview, &layout_preview) {
-        (Some(list), _) => (list.clone(), preference),
-        (None, Some((list, c))) => (list.clone(), [c.r(), c.g(), c.b()]),
-        (None, None) => (doc.guides.clone(), preference),
+    let (list, color) = match (edit_preview, layout_preview.as_ref()) {
+        (Some(list), _) => (list, preference),
+        (None, Some((list, c))) => (list, [c.r(), c.g(), c.b()]),
+        (None, None) => (&doc.guides, preference),
     };
     // Canvas guides follow View › Show › Canvas Guides (and Extras). Guides masters that flag (#18533), and the
     // same gate decides whether guides take clicks and snap.
@@ -160,7 +193,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     if !visible && !previewing && ruler.is_none() {
         return None;
     }
-    let shown = guides_of(&list, color, guide_line(g.guide_style), app.ui.extras.lock_guides);
+    let shown = guides_of(list, color, guide_line(g.guide_style), app.ui.extras.lock_guides);
     // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
     let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
         let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
@@ -291,6 +324,9 @@ fn select_position(app: &mut PhotocraftApp, vertical: bool, position: f64) {
         guide_select::select(app, vertical, index);
     }
 }
+
+#[cfg(test)]
+mod grid_styles_tests;
 
 #[cfg(test)]
 mod tests;

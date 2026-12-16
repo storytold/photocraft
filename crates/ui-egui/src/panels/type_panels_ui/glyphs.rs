@@ -66,6 +66,12 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
+/// What the panel shows of the document: the font of the type being edited or of the active type layer, and whether
+/// a glyph has somewhere to go.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
+    (face(app), can_insert(app))
+}
+
 /// Font family and style the panel shows: its own choice, else the type selection's font.
 fn face(app: &PhotocraftApp) -> (String, String) {
     // PLAN: assumed `TypePanelsUi.glyph_face: Option<(String, String)>` (panels-w42), the panel's own pick.
@@ -153,7 +159,16 @@ mod tests {
         app.run("type.create", json!({"x": 10, "y": 60, "text": "ab"})).unwrap();
         app.sync_views();
         let layer = app.session.active().unwrap().active_layer.unwrap().0;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 2, anchor: 2, session: "glyphs".into(), created: false, mask: false });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            document: None,
+            caret: 2,
+            anchor: 2,
+            session: "glyphs".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
         assert!(insert(&mut app, "→"));
         assert!(insert(&mut app, "€"));
         assert_eq!(text_of_active(&app), "ab→€");

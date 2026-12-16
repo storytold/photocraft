@@ -570,10 +570,12 @@ fn disjoint_partial_damages_admit_whole_chunks_not_damage_rects() {
     doc.layers[2].opacity = 0.6;
     strokes(&mut g, &doc, 1);
     assert_eq!(g.comp.composite_cache_bytes(), bytes, "partial damages must not add entries");
-    // A full-canvas render still populates the whole chunks, and the top edit afterwards hits.
-    check(&mut g, &doc, "full refresh after strokes");
-    doc.layers[2].opacity = 0.6;
-    let stats = diff_rect(&mut g, &doc, doc.bounds(), "top edit after strokes").unwrap();
+    // A full refresh keeps the chunks resident. A visible top-layer edit must still reuse them.
+    let before_edit = check_full(&mut g, &doc, "full refresh after strokes");
+    doc.layers[2].opacity = 0.9;
+    let after_edit = check_full(&mut g, &doc, "top edit after strokes");
+    assert!(worst_diff(&before_edit.whole, &after_edit.whole).0 > 2.0 * TOL, "the opacity edit must visibly change the render");
+    let stats = after_edit.whole_stats;
     assert!(stats.prefix_hits > 0, "{stats:?}");
     // A repeated partial rectangle keeps hitting its whole chunk.
     let at = Rect::new(40, 30, 80, 60);
@@ -687,6 +689,110 @@ fn blend_modes() {
         d.layers[0] = noise_layer("bg", PixelFormat::RGBA8, Rect::from_xywh(0, 0, 64, 48), 5, 1.0);
         check(&mut g, &d, &format!("{mode:?} opaque"));
     }
+}
+
+/// 8-bit documents compare Darker / Lighter Color by whole levels (#17533): pixels either side of
+/// each switch, where the unrounded compare picks differently, over three bases.
+#[test]
+fn darker_lighter_color_whole_levels_match_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let bands: [([u8; 3], [[u8; 3]; 4]); 3] = [
+        ([128, 128, 128], [[77, 139, 202], [78, 139, 202], [79, 140, 201], [80, 140, 201]]),
+        ([200, 100, 50], [[69, 135, 206], [69, 136, 206], [71, 136, 205], [71, 137, 205]]),
+        ([40, 160, 90], [[53, 129, 212], [54, 129, 212], [55, 129, 212], [55, 130, 212]]),
+    ];
+    let px = |c: [u8; 3]| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
+    for depth in [SampleType::U8, SampleType::U16] {
+        for mode in [BlendMode::DarkerColor, BlendMode::LighterColor] {
+            let mut d = Document::new("levels", Size::new(4, 3), ColorMode::Rgb, depth);
+            let mut base = Layer::raster("base", d.pixel_format());
+            let mut top = Layer::raster("top", d.pixel_format());
+            for (y, (b, sources)) in bands.iter().enumerate() {
+                for (x, s) in sources.iter().enumerate() {
+                    let at = Rect::from_xywh(x as i32, y as i32, 1, 1);
+                    base.surface_mut().unwrap().fill_rect(at, &px(*b));
+                    top.surface_mut().unwrap().fill_rect(at, &px(*s));
+                }
+            }
+            top.blend = mode;
+            d.layers.push(base);
+            d.layers.push(top);
+            check(&mut g, &d, &format!("{mode:?} {depth:?}"));
+        }
+    }
+}
+
+/// Half-float accumulation reads a backdrop back up to one half-float step (0.125 level) off, which
+/// can move its luminosity across a half level and change the pick (#24444 review). Both bases sit
+/// next to a half level against grey 110: (153, 105, 15) is exactly 109.5, which rounds down to 109;
+/// (154, 104, 18) is 109.54, which rounds up to 110. So 8-bit Darker and Lighter Color stay on the
+/// CPU there, and the canvas matches the CPU render.
+#[test]
+fn darker_lighter_color_stay_on_the_cpu_with_half_float_accumulation() {
+    let Some(mut g) = gpu() else { return };
+    let half = half_float_compositor(&g);
+    let px = |c: [u8; 3]| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
+    for (mode, base_colour) in [BlendMode::DarkerColor, BlendMode::LighterColor].into_iter().flat_map(|m| [(m, [153, 105, 15]), (m, [154, 104, 18])]) {
+        let mut d = Document::new("half level", Size::new(2, 2), ColorMode::Rgb, SampleType::U8);
+        let mut base = Layer::raster("base", d.pixel_format());
+        base.surface_mut().unwrap().fill_rect(d.bounds(), &px(base_colour));
+        let mut top = Layer::raster("top", d.pixel_format());
+        top.surface_mut().unwrap().fill_rect(d.bounds(), &px([110, 110, 110]));
+        top.blend = mode;
+        // A masked layer is not batched with the one below (batch_runs), so it reads its backdrop
+        // from the half-float accumulator rather than in-register from the base's pixels.
+        top.mask = Some(LayerMask::reveal_all());
+        d.layers.push(base);
+        d.layers.push(top);
+        let e = half.supports(&d).expect_err("half-float accumulation must refuse an 8-bit Darker or Lighter Color compare");
+        assert!(e.to_string().contains(mode.label()), "{mode:?}: {e}");
+        // Full-float accumulation keeps them on the GPU, matching the CPU.
+        check(&mut g, &d, &format!("{mode:?} over {base_colour:?}"));
+    }
+}
+
+/// An undithered Gradient Fill layer or Gradient Overlay holds fractional colours. (79.4, 140.4,
+/// 201.4) compares as (79, 140, 201), a tie with grey 128 that keeps the base, as the Gradient tool
+/// paints it (#24444 review).
+#[test]
+fn fractional_gradient_layers_compare_as_bytes() {
+    let colour = Color::rgb(79.4 / 255.0, 140.4 / 255.0, 201.4 / 255.0);
+    let stops = vec![(0.0, colour), (1.0, colour)];
+    let mut fill = Document::new("fill", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    let mut base = Layer::raster("grey", fill.pixel_format());
+    let grey = 128.0 / 255.0;
+    base.surface_mut().unwrap().fill_rect(fill.bounds(), &[grey, grey, grey, 1.0]);
+    fill.layers.push(base);
+    let mut overlay = fill.clone();
+    let mut top = Layer::raster("gradient", fill.pixel_format());
+    top.content = LayerContent::Fill(Fill::Gradient {
+        stops: stops.clone(),
+        angle: 0.0,
+        scale: 1.0,
+        style: GradientStyle::Linear,
+        reverse: false,
+        opacity_stops: Vec::new(),
+        midpoints: Vec::new(),
+        offset: (0.0, 0.0),
+        dither: false,
+        align: true,
+        interpolation: None,
+    });
+    top.blend = BlendMode::LighterColor;
+    fill.layers.push(top);
+    overlay.layers[0].effects.items = vec![Effect::GradientOverlay {
+        common: FxCommon::new(BlendMode::LighterColor, 1.0),
+        gradient: Gradient { stops, ..Gradient::default() },
+        dither: false,
+        interpolation: None,
+    }];
+    for d in [&fill, &overlay] {
+        let px = photocraft_compose::render(d, d.bounds()).px[5];
+        assert!((px[0] - grey).abs() < 0.5 / 255.0, "{}: the tie keeps the base, got {px:?}", d.name);
+    }
+    let Some(mut g) = gpu() else { return };
+    check(&mut g, &fill, "fractional gradient fill");
+    check(&mut g, &overlay, "fractional gradient overlay");
 }
 
 /// Photoshop's special eight apply Fill inside the blend (psblend::composite_fill): the GPU's
@@ -810,10 +916,10 @@ fn adjustments() -> Vec<Adjustment> {
             black: Vec::new(),
             pencil: false,
         },
-        Adjustment::HueSaturation { hue: 40.0, saturation: 30.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults() },
-        Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: 20.0, colorize: true, ranges: HueRange::defaults() },
-        Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: -15.0, colorize: true, ranges: HueRange::defaults() },
-        Adjustment::HueSaturation { hue: -10.0, saturation: 10.0, lightness: 5.0, colorize: false, ranges: hue_ranges() },
+        Adjustment::HueSaturation { hue: 40.0, saturation: 30.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults(), inactive: None },
+        Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: 20.0, colorize: true, ranges: HueRange::defaults(), inactive: None },
+        Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: -15.0, colorize: true, ranges: HueRange::defaults(), inactive: None },
+        Adjustment::HueSaturation { hue: -10.0, saturation: 10.0, lightness: 5.0, colorize: false, ranges: hue_ranges(), inactive: None },
         Adjustment::Vibrance { vibrance: 50.0, saturation: -20.0, temperature: 0.0, tint: 0.0, use_legacy: true },
         Adjustment::Vibrance { vibrance: -60.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true },
         Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0, temperature: 0.0, tint: 0.0, use_legacy: true },
@@ -876,13 +982,13 @@ fn hdr_hue_saturation_bright_colours() {
     bg.surface_mut().unwrap().write_region(Rect::from_xywh(0, 0, 4, 1), &px);
     d.layers.push(bg);
     for (hue, saturation) in [(40.0, 0.0), (0.0, 25.0), (0.0, -25.0), (40.0, 75.0)] {
-        let hs = Adjustment::HueSaturation { hue, saturation, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
+        let hs = Adjustment::HueSaturation { hue, saturation, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
         d.layers.push(Layer::new("hs", LayerContent::Adjustment(hs)));
         check(&mut g, &d, &format!("hue {hue} saturation {saturation} on bright colours"));
         d.layers.pop();
     }
     // A PSD can store a Colorize saturation beyond 100: clamped before the 32-bit scaling on both.
-    let hs = Adjustment::HueSaturation { hue: 200.0, saturation: 150.0, lightness: 50.0, colorize: true, ranges: HueRange::defaults() };
+    let hs = Adjustment::HueSaturation { hue: 200.0, saturation: 150.0, lightness: 50.0, colorize: true, ranges: HueRange::defaults(), inactive: None };
     d.layers.push(Layer::new("hs", LayerContent::Adjustment(hs)));
     check(&mut g, &d, "colorize saturation 150");
 }
@@ -907,15 +1013,15 @@ fn adjustment_layers() {
         d.layers.push(Layer::new("pf", LayerContent::Adjustment(pf)));
         check(&mut g, &d, &format!("photo filter {depth:?}"));
         // Colorize: the saturation scaled by 1 - |lightness| at 32 bits (compose::adjust::colorize_saturation).
-        let hs = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges: HueRange::defaults() };
+        let hs = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges: HueRange::defaults(), inactive: None };
         d.layers.push(Layer::new("hs", LayerContent::Adjustment(hs)));
         check(&mut g, &d, &format!("colorize {depth:?}"));
         // Hue/Saturation: at 32 bits the raised saturation isn't clipped.
-        let hs = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults() };
+        let hs = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
         d.layers.push(Layer::new("hs2", LayerContent::Adjustment(hs)));
         check(&mut g, &d, &format!("hue/saturation {depth:?}"));
         // A range's saturation multiplies the master's factor (#14741).
-        let hs = Adjustment::HueSaturation { hue: 0.0, saturation: 60.0, lightness: 0.0, colorize: false, ranges: hue_ranges() };
+        let hs = Adjustment::HueSaturation { hue: 0.0, saturation: 60.0, lightness: 0.0, colorize: false, ranges: hue_ranges(), inactive: None };
         d.layers.push(Layer::new("hs3", LayerContent::Adjustment(hs)));
         check(&mut g, &d, &format!("hue/saturation ranges {depth:?}"));
         // Off again: stacked under Threshold, it puts a 16-bit sample on the level's edge.
@@ -978,7 +1084,14 @@ fn groups_masks_and_clipping() {
         c1.opacity = 0.6;
         let mut c2 = Layer::new(
             "hs",
-            LayerContent::Adjustment(Adjustment::HueSaturation { hue: 90.0, saturation: 20.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() }),
+            LayerContent::Adjustment(Adjustment::HueSaturation {
+                hue: 90.0,
+                saturation: 20.0,
+                lightness: 0.0,
+                colorize: false,
+                ranges: HueRange::defaults(),
+                inactive: None,
+            }),
         );
         c2.clipped = true;
         d.layers.extend([base, c1, c2]);
@@ -1165,6 +1278,47 @@ fn hard_stop_effects_and_gradient_maps_request_cpu() {
     assert_gradient_fallback(&d);
     d.layers[1].visible = false;
     assert!(photocraft_gpu::plan(&d).is_ok());
+}
+
+/// #14901: a dithered Gradient Overlay gets the CPU's noise on the GPU. The noise is under a level,
+/// within the parity tolerance either way, so the GPU's own dithered render must also differ from
+/// its undithered one.
+#[test]
+fn gradient_overlay_dither() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::with_background("dither", Size::new(64, 48), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("orange", d.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(8, 6, 48, 36), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+    let gradient = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle: 90.0, ..Gradient::default() };
+    let overlay = |dither| Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient: gradient.clone(), dither, interpolation: None };
+    layer.effects.items = vec![overlay(false)];
+    d.layers.push(layer);
+    let plain = check_full(&mut g, &d, "gradient overlay").whole;
+    d.layers[1].effects.items = vec![overlay(true)];
+    let dithered = check_full(&mut g, &d, "dithered gradient overlay").whole;
+    let level = |v: f32| (v * 255.0).round() as i32;
+    let changed = plain.iter().zip(&dithered).filter(|(p, q)| (0..3).any(|c| level(p[c]) != level(q[c]))).count();
+    assert!(changed > 0, "the GPU's dithered overlay differs from its plain one");
+}
+
+/// #14901: on an integer document the overlay's dither is rounded to the depth's levels on the GPU
+/// as on the CPU. A 247/255 Color Dodge layer above a dithered black overlay amplifies a noise left
+/// in float to some 16 levels of speckle, far past the parity tolerance.
+#[test]
+fn gradient_overlay_dither_rounds_under_color_dodge() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::with_background("dither dodge", Size::new(64, 48), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("black", d.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, 64, 48), &[0.0, 0.0, 0.0, 1.0]);
+    let gradient = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::BLACK)], ..Gradient::default() };
+    layer.effects.items = vec![Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither: true, interpolation: None }];
+    d.layers.push(layer);
+    let mut dodge = Layer::raster("dodge", d.pixel_format());
+    let v = 247.0 / 255.0;
+    dodge.surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, 64, 48), &[v, v, v, 1.0]);
+    dodge.blend = BlendMode::ColorDodge;
+    d.layers.push(dodge);
+    check_full(&mut g, &d, "dithered gradient overlay under color dodge");
 }
 
 #[test]
@@ -1479,6 +1633,135 @@ fn satin_size_one_gpu_matches_cpu() {
 
     let stats = diff_rect(&mut g, &doc, doc.bounds(), "Satin size 1").unwrap();
     assert_eq!(stats.fx_programs, 1, "the GPU built the Satin effect map");
+}
+
+/// #14907: Gradient Overlays sample the corner-centred overlay layout on the GPU as on the CPU,
+/// for every style, scaled Linear and offset centres, while a gradient stroke keeps the shared
+/// pixel-centre sampling. Layers with an odd width or height keep today's layout and sampling on
+/// both.
+#[test]
+fn gradient_overlay_centre_gpu_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let stops: Vec<(f32, Color)> = (0..=96)
+        .map(|k| {
+            let u = k as f32 / 96.0;
+            let v = (-u * u * u + 1.5 * u * u + 0.5 * u).clamp(0.0, 1.0);
+            (u, Color::rgb(v, v, v))
+        })
+        .collect();
+    let styles = [GradientStyle::Linear, GradientStyle::Radial, GradientStyle::Angle, GradientStyle::Reflected, GradientStyle::Diamond];
+    let shapes = [Rect::new(100, 75, 300, 225), Rect::new(100, 75, 301, 226), Rect::new(100, 75, 301, 225)];
+    for (shape, style) in shapes.into_iter().flat_map(|shape| styles.map(|style| (shape, style))) {
+        for (scale, offset) in [(1.0, (0.0, 0.0)), (0.5, (0.0, 0.0)), (0.1, (0.0, 0.0)), (1.0, (0.25, 0.0)), (0.7, (-0.1, 0.2))] {
+            let gradient = Gradient { stops: stops.clone(), opacity_stops: Vec::new(), style, angle: 90.0, scale, reverse: false, align: true, offset };
+            for effect in [
+                Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient: gradient.clone(), dither: false, interpolation: None },
+                Effect::Stroke(StrokeFx {
+                    common: FxCommon::new(BlendMode::Normal, 1.0),
+                    size: 3.0,
+                    position: StrokePosition::Inside,
+                    paint: FxPaint::Gradient(gradient),
+                    overprint: false,
+                }),
+            ] {
+                let mut doc = Document::new("Gradient overlay centre", Size::new(400, 300), ColorMode::Rgb, SampleType::U8);
+                doc.layers.push(Layer::new("Background", LayerContent::Fill(Fill::Solid(Color::WHITE))));
+                let mut layer = Layer::raster("Shape", PixelFormat::RGBA8);
+                layer.surface_mut().unwrap().fill_rect(shape, &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+                layer.effects.items.push(effect);
+                doc.layers.push(layer);
+                diff_rect(&mut g, &doc, doc.bounds(), &format!("{style:?} scale {scale} offset {offset:?} {shape:?}")).unwrap();
+            }
+        }
+    }
+}
+
+/// #14910: with Align with Layer on, the GPU lays a Gradient Overlay out over the 8-bit layer's
+/// half-opaque pixels like the CPU (squares at 100 % and N %, the box grows only from N = 50 on),
+/// at 16 bit the same way (#16805), and at 32 bit over every visible pixel as before.
+#[test]
+fn gradient_overlay_half_opaque_box_gpu_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let gradient = Gradient {
+        stops: vec![(0.0, Color::rgb(0.0, 0.0, 0.0)), (1.0, Color::rgb(1.0, 1.0, 1.0))],
+        opacity_stops: Vec::new(),
+        style: GradientStyle::Linear,
+        angle: 0.0,
+        scale: 1.0,
+        reverse: false,
+        align: true,
+        offset: (0.0, 0.0),
+    };
+    for (depth, n, want) in [
+        (SampleType::U8, 10.0, [0u8, 128, 249]),
+        (SampleType::U8, 49.0, [0, 128, 249]),
+        (SampleType::U8, 50.0, [0, 26, 50]),
+        (SampleType::U16, 10.0, [0, 128, 249]),
+        (SampleType::U16, 49.0, [0, 128, 249]),
+        (SampleType::U16, 50.0, [0, 26, 50]),
+        (SampleType::F32, 10.0, [0, 26, 50]),
+    ] {
+        let mut doc = Document::new("Gradient overlay box", Size::new(240, 120), ColorMode::Rgb, depth);
+        doc.layers.push(Layer::new("Background", LayerContent::Fill(Fill::Solid(Color::WHITE))));
+        let mut layer = Layer::raster("Squares", doc.pixel_format());
+        let s = layer.surface_mut().unwrap();
+        s.fill_rect(Rect::new(20, 40, 60, 80), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+        s.fill_rect(Rect::new(180, 40, 220, 80), &[1.0, 128.0 / 255.0, 0.0, n / 100.0]);
+        layer.effects.items.push(Effect::GradientOverlay {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            gradient: gradient.clone(),
+            dither: false,
+            interpolation: None,
+        });
+        doc.layers.push(layer);
+        let what = format!("{depth:?} N = {n}");
+        diff_rect(&mut g, &doc, doc.bounds(), &what).unwrap();
+        let row = Rect::new(0, 60, 240, 61);
+        let out = render_to_vec(&mut g.comp, &g.device, &g.queue, &doc, row).unwrap();
+        let got = [20usize, 40, 59].map(|x| (out[x][0] * 255.0).round() as u8);
+        assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2), "{what}: GPU {got:?}, want {want:?}");
+    }
+}
+
+/// #14910 measured Align with Layer on only: an overlay with Align off keeps the box of every
+/// visible pixel, on the GPU as on the CPU, also next to an aligned overlay on the same layer.
+#[test]
+fn gradient_overlay_not_aligned_keeps_the_layer_box_gpu_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let gradient = |align: bool| Effect::GradientOverlay {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        gradient: Gradient {
+            stops: vec![(0.0, Color::rgb(0.0, 0.0, 0.0)), (1.0, Color::rgb(1.0, 1.0, 1.0))],
+            opacity_stops: Vec::new(),
+            style: GradientStyle::Linear,
+            angle: 0.0,
+            scale: 1.0,
+            reverse: false,
+            align,
+            offset: (0.0, 0.0),
+        },
+        dither: false,
+        interpolation: None,
+    };
+    for (what, items, want) in [
+        ("align off", vec![gradient(false)], [0u8, 26, 50]),
+        ("unaligned on top", vec![gradient(false), gradient(true)], [0, 26, 50]),
+        ("aligned on top", vec![gradient(true), gradient(false)], [0, 128, 249]),
+    ] {
+        let mut doc = Document::new("Gradient overlay box", Size::new(240, 120), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("Background", LayerContent::Fill(Fill::Solid(Color::WHITE))));
+        let mut layer = Layer::raster("Squares", doc.pixel_format());
+        let s = layer.surface_mut().unwrap();
+        s.fill_rect(Rect::new(20, 40, 60, 80), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+        s.fill_rect(Rect::new(180, 40, 220, 80), &[1.0, 128.0 / 255.0, 0.0, 0.1]);
+        layer.effects.items = items;
+        doc.layers.push(layer);
+        diff_rect(&mut g, &doc, doc.bounds(), what).unwrap();
+        let row = Rect::new(0, 60, 240, 61);
+        let out = render_to_vec(&mut g.comp, &g.device, &g.queue, &doc, row).unwrap();
+        let got = [20usize, 40, 59].map(|x| (out[x][0] * 255.0).round() as u8);
+        assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2), "{what}: GPU {got:?}, want {want:?}");
+    }
 }
 
 /// An anti-aliased blob (disc plus a soft-edged bar and a hole) with partially transparent parts,
@@ -1836,6 +2119,15 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
             "outer glow softer gradient",
             vec![Effect::OuterGlow(Glow { range: 0.4, ..glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 10.0, 0.0, GlowSource::Edge) })],
         ),
+        // #14949: Jitter moves the gradient position per pixel by the same hash on both sides.
+        (
+            "outer glow softer gradient jitter",
+            vec![Effect::OuterGlow(Glow {
+                common: FxCommon::new(BlendMode::Normal, 0.8),
+                jitter: 0.6,
+                ..glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 10.0, 0.0, GlowSource::Edge)
+            })],
+        ),
         ("inner glow softer gradient", vec![Effect::InnerGlow(glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 7.0, 0.1, GlowSource::Edge))]),
         ("inner glow softer edge", vec![Effect::InnerGlow(glow(FxPaint::Color(Color::rgb(0.9, 1.0, 0.8)), GlowTechnique::Softer, 7.0, 0.2, GlowSource::Edge))]),
         (
@@ -2011,6 +2303,26 @@ fn fx_diff(g: &mut Gpu, doc: &Document, what: &str) -> Result<photocraft_gpu::St
 
 fn fx_check(g: &mut Gpu, doc: &Document, what: &str) -> photocraft_gpu::Stats {
     fx_diff(g, doc, what).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn precise_outer_glow_matches_the_cpu_on_translucent_interiors_and_edges() {
+    let Some(mut g) = gpu() else { return };
+    let mut doc = Document::with_background("Glow", Size::new(320, 80), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("Coverage", doc.pixel_format());
+    let surface = layer.surface_mut().unwrap();
+    // Adjacent opacities exercise the edge rule. The last span crosses a page boundary.
+    for (x, alpha) in [(32, 1.0), (112, 0.5), (192, 0.25)] {
+        surface.fill_rect(Rect::new(x, 16, x + 80, 64), &[1.0, 0.5, 0.0, alpha]);
+    }
+    for (x, alpha) in (288..).zip([0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]) {
+        surface.fill_rect(Rect::new(x, 16, x + 1, 64), &[1.0, 0.5, 0.0, alpha]);
+    }
+    let mut effect = glow(FxPaint::Color(Color::BLACK), GlowTechnique::Precise, 5.0, 0.0, GlowSource::Edge);
+    effect.common = FxCommon::new(BlendMode::Normal, 1.0);
+    layer.effects.items.push(Effect::OuterGlow(effect));
+    doc.layers.push(layer);
+    fx_check(&mut g, &doc, "precise outer glow over partial alpha");
 }
 
 #[test]
@@ -2376,6 +2688,106 @@ fn layer_effects_move_with_a_layer_overhanging_the_canvas() {
 }
 
 #[test]
+fn group_effects_move_with_the_group() {
+    // A group with a stack of effects dragged with the Move tool (#8334): each whole-pixel move
+    // reuses the group's maps instead of rebuilding every effect, and the result still matches
+    // the CPU. A move that also changes the group's shape rebuilds.
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(200, 160, SampleType::U8);
+    let a = blob("a", d.pixel_format(), 70.0, 70.0, 26.0, [0.9, 0.4, 0.2]);
+    let b = noise_layer("b", PixelFormat::RGBA8, Rect::new(90, 60, 140, 110), 7, 0.5);
+    let mut grp = Layer::group("g", vec![a, b]);
+    grp.effects.items = vec![
+        Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 120.0, 6.0, 5.0, 0.0)),
+        Effect::OuterGlow(glow(FxPaint::Color(Color::rgb(1.0, 0.9, 0.2)), GlowTechnique::Softer, 10.0, 0.3, GlowSource::Edge)),
+        Effect::InnerGlow(glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 7.0, 0.1, GlowSource::Edge)),
+        Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 0.6), gradient: gradient(), dither: false, interpolation: None },
+        Effect::Stroke(stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.0, 0.0, 0.0)))),
+    ];
+    d.layers.push(grp);
+    let move_children = |d: &mut Document, dx: i32, dy: i32| {
+        for child in d.layers[1].children_mut().unwrap() {
+            let s = child.surface().unwrap();
+            let moved = s.translated(dx, dy, s.content_bounds());
+            *child.surface_mut().unwrap() = moved;
+        }
+    };
+    let first = fx_check(&mut g, &d, "initial");
+    assert!(first.fx_programs > 0);
+    for (dx, dy) in [(3, 2), (5, -4), (-9, 7)] {
+        move_children(&mut d, dx, dy);
+        let s = fx_check(&mut g, &d, &format!("group moved by ({dx}, {dy})"));
+        assert_eq!(s.fx_programs, 0, "group moved by ({dx}, {dy}): {s:?}");
+    }
+    move_children(&mut d, 4, 4);
+    d.layers[1].children_mut().unwrap()[0].surface_mut().unwrap().fill_rect(Rect::new(70, 70, 80, 80), &[0.0, 0.0, 0.0, 0.0]);
+    let s = fx_check(&mut g, &d, "group moved and erased");
+    assert!(s.fx_programs > 0, "{s:?}");
+}
+
+#[test]
+fn group_bevel_texture_stays_in_place_when_the_group_moves() {
+    // An unlinked bevel texture is placed in document space: moving the group slides the bevel
+    // over it, so kept maps must not carry the old texture along with the shape.
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(160, 120, SampleType::U8);
+    d.patterns.push(checker_pattern());
+    let a = blob("a", d.pixel_format(), 60.0, 60.0, 26.0, [0.9, 0.4, 0.2]);
+    let mut grp = Layer::group("g", vec![a]);
+    grp.effects.items = vec![Effect::BevelEmboss(Bevel {
+        texture: Some(photocraft_doc::BevelTexture {
+            name: "checker".into(),
+            id: String::new(),
+            scale: 1.4,
+            depth: -1.5,
+            invert: false,
+            link: false,
+            phase: (0.0, 0.0),
+        }),
+        ..bevel(BevelStyle::InnerBevel, true, 7.0, 1.0)
+    })];
+    d.layers.push(grp);
+    fx_check(&mut g, &d, "initial");
+    for (dx, dy) in [(3, 2), (5, -1)] {
+        let child = &mut d.layers[1].children_mut().unwrap()[0];
+        let s = child.surface().unwrap();
+        let moved = s.translated(dx, dy, s.content_bounds());
+        *child.surface_mut().unwrap() = moved;
+        fx_check(&mut g, &d, &format!("group with unlinked texture moved by ({dx}, {dy})"));
+    }
+}
+
+#[test]
+fn layer_bevel_texture_stays_in_place_when_the_layer_moves() {
+    // The same for a single layer: an unlinked bevel texture is placed in document space, so the
+    // kept maps of a moved layer must rerun the program that samples it.
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(160, 120, SampleType::U8);
+    d.patterns.push(checker_pattern());
+    let mut l = blob("a", d.pixel_format(), 60.0, 60.0, 26.0, [0.9, 0.4, 0.2]);
+    l.effects.items = vec![Effect::BevelEmboss(Bevel {
+        texture: Some(photocraft_doc::BevelTexture {
+            name: "checker".into(),
+            id: String::new(),
+            scale: 1.4,
+            depth: -1.5,
+            invert: false,
+            link: false,
+            phase: (0.0, 0.0),
+        }),
+        ..bevel(BevelStyle::InnerBevel, true, 7.0, 1.0)
+    })];
+    d.layers.push(l);
+    fx_check(&mut g, &d, "initial");
+    for (dx, dy) in [(3, 2), (5, -1)] {
+        let s = d.layers[1].surface().unwrap();
+        let moved = s.translated(dx, dy, s.content_bounds());
+        *d.layers[1].surface_mut().unwrap() = moved;
+        fx_check(&mut g, &d, &format!("layer with unlinked texture moved by ({dx}, {dy})"));
+    }
+}
+
+#[test]
 fn layer_effects_on_shape_layers() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, Subpath};
@@ -2406,7 +2818,9 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-        for (fill_kind, vector_stroke, masked) in [(0, false, false), (1, false, true), (0, true, false), (1, true, true)] {
+        // Fill kind 2: no fill, so the interior effects cover the vector stroke (#16271). Fill kind 3:
+        // no fill, interior effects grouped at Fill 0, so the vector stroke stays.
+        for (fill_kind, vector_stroke, masked) in [(0, false, false), (1, false, true), (0, true, false), (1, true, true), (2, true, false), (3, true, false)] {
             let mut d = fx_doc(90, 70, depth);
             let path = Path::new(vec![Subpath::polygon(&[(14.3, 12.6), (70.2, 18.1), (60.7, 58.4), (24.9, 50.2)])]);
             let mut clear = Color::rgb(0.9, 0.3, 0.1);
@@ -2416,17 +2830,23 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
             } else {
                 Fill::gradient(vec![(0.0, Color::rgb(0.9, 0.3, 0.1)), (1.0, clear)], 20.0, 1.0, GradientStyle::Linear, false)
             };
+            // Wider than the inside stroke effect, so the interior effects show on it.
             let stroke_v = vector_stroke.then(|| ShapeStroke {
-                width: 3.0,
+                width: if fill_kind >= 2 { 8.0 } else { 3.0 },
                 align: StrokeAlign::Inside,
                 paint: Fill::Solid(Color::rgb(0.1, 0.8, 0.2)),
                 ..ShapeStroke::default()
             });
-            let mut sh = ShapeLayer { path, fill: Some(fill), stroke: stroke_v, live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+            let mut sh =
+                ShapeLayer { path, fill: (fill_kind < 2).then_some(fill), stroke: stroke_v, live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
             sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
             let mut l = Layer::new("shape", LayerContent::Shape(sh));
             if masked {
                 l.mask = Some(mask(Rect::new(0, 0, 90, 70), 7, 0.6));
+            }
+            if fill_kind == 3 {
+                l.fill_opacity = 0.0;
+                l.advanced.blend_interior = true;
             }
             l.effects.items = vec![
                 Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0)))),
@@ -2442,6 +2862,47 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
             fx_check(&mut g, &d, &format!("{depth:?} fill {fill_kind} vector stroke {vector_stroke} masked {masked}"));
         }
     }
+}
+
+/// An open line (no fill) with Outside strokes: the stroke fills the rest of the line's edge
+/// pixels beneath it, as on the CPU (#9659).
+#[test]
+fn outside_strokes_under_the_edge_of_an_unfilled_line() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        for opacity in [1.0, 0.5] {
+            let mut d = fx_doc(90, 70, depth);
+            let path = Path::new(vec![Subpath::polyline(&[(8.0, 20.3), (45.0, 38.7), (82.0, 24.1)])]);
+            let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, opacity, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
+            let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+            sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+            let mut l = Layer::new("line", LayerContent::Shape(sh));
+            l.effects.items = vec![
+                Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0)))),
+                Effect::Stroke(stroke(4.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.1, 0.0, 0.0)))),
+            ];
+            d.layers.push(l);
+            fx_check(&mut g, &d, &format!("{depth:?} unfilled line at {opacity}"));
+        }
+    }
+}
+
+/// The same line across the border of the compositor's chunks: the edge pixels on either side
+/// estimate their coverage from the neighbours across it (#9659).
+#[test]
+fn outside_strokes_under_an_unfilled_line_across_a_chunk_border() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    let mut d = fx_doc(1200, 70, SampleType::U8);
+    let path = Path::new(vec![Subpath::polyline(&[(900.0, 30.3), (1030.0, 38.7), (1150.0, 24.1)])]);
+    let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
+    let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+    sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+    let mut l = Layer::new("line", LayerContent::Shape(sh));
+    l.effects.items = vec![Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0))))];
+    d.layers.push(l);
+    fx_check(&mut g, &d, "unfilled line across a chunk border");
 }
 
 /// Whole-level gray rounds half down at Blend If cutoffs; fractional gray retains its precision.
@@ -2864,6 +3325,35 @@ fn clipped_vector_stroke_and_effects_match_cpu_at_zero_fill() {
     check(&mut g, &d, "clipped vector stroke with drop shadow");
 }
 
+/// A premerged (Multiply, Blend Interior Effects as Group off) shape layer's vector stroke takes
+/// the layer's mode against the backdrop and covers the interior effects, as on the CPU (#21901).
+#[test]
+fn premerged_vector_stroke_takes_the_layer_blend_mode() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Effect, FxCommon};
+
+    let mut d = Document::with_background("t", Size::new(64, 64), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+    let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)])]);
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Center, paint: Fill::Solid(Color::rgb(0.5, 1.0, 0.8)), ..ShapeStroke::default() };
+    let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::WHITE)), stroke: Some(stroke), ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_vector::render_shape(&shape, d.pixel_format(), d.bounds()));
+    let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+    layer.blend = BlendMode::Multiply;
+    layer.effects.items = vec![
+        Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 0.0, 1.0) },
+        Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 180.0, 6.0, 2.0, 0.0)),
+    ];
+    d.layers.push(layer);
+
+    check(&mut g, &d, "premerged vector stroke");
+    d.layers[1].fill_opacity = 0.5;
+    check(&mut g, &d, "premerged vector stroke at partial Fill");
+    d.layers[1].opacity = 0.6;
+    d.layers[1].blend = BlendMode::Screen;
+    check(&mut g, &d, "premerged Screen vector stroke at partial Opacity");
+}
+
 #[test]
 fn stroked_shapes_with_clipped_layers() {
     let Some(mut g) = gpu() else { return };
@@ -3260,12 +3750,14 @@ fn unbuildable_pipelines_are_an_error_not_a_panic() {
     // here would crash it (as FXC once did on D3D12). A depth format can't be a colour target, so
     // its pipelines fail to build.
     let Some((adapter, device, _, _lock)) = any_device() else { return };
-    let e = Compositor::try_new_with_format_threads(&device, wgpu::TextureFormat::Depth32Float, 4).err().expect("depth target must fail");
+    let e = Compositor::try_new_with_format_threads_on_backend(&device, adapter.get_info().backend, wgpu::TextureFormat::Depth32Float, 4)
+        .err()
+        .expect("depth target must fail");
     assert!(e.0.contains("pipelines"), "{e}");
     // The format the app picks builds (effect maps the adapter can't render are left out, not fatal).
     let f = Compositor::preferred_acc_format(&adapter);
     if adapter.get_texture_format_features(f).allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) {
-        assert!(Compositor::try_new_with_format_threads(&device, f, 4).is_ok());
+        assert!(Compositor::try_new_with_format_threads_on_backend(&device, adapter.get_info().backend, f, 4).is_ok());
     }
 }
 
@@ -4005,9 +4497,9 @@ fn anti_aliased_satin_neighbours_match_the_cpu() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// #14934: the Inner Shadow's Anti-aliased checkbox has to reach the GPU map program too.
+// #14951 and #14934: the Outer Glow and Inner Shadow Anti-aliased checkboxes have to reach the GPU map program too.
 
-/// The Gaussian contour as the built-in preset carries it - the contour #14934 measures with.
+/// The Gaussian contour as the built-in preset carries it - the contour #14951 and #14934 measure with.
 fn gaussian_contour() -> Contour {
     let pts: [(f32, f32); 11] = [
         (0.0, 0.0),
@@ -4219,5 +4711,132 @@ fn anti_aliased_drop_shadow_gated_neighbours_match_the_cpu() {
     ] {
         diff_rect(&mut g, &drop_shadow_doc(size, spread, distance, true), around, &format!("#14881 drop shadow, {what}, Anti-aliased"))
             .unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// The issue's test document with the Outer Glow's Size, Spread and Anti-aliased as given.
+fn outer_glow_doc(size: f32, spread: f32, anti_aliased: bool) -> Document {
+    let (w, h) = (400u32, 300u32);
+    let mut d = Document::new("14951", Size::new(w, h), ColorMode::Rgb, SampleType::U8);
+    let area = Rect::from_xywh(0, 0, w, h);
+    let mut bg = Layer::raster("Background", PixelFormat::RGBA8);
+    let white: Vec<f32> = (0..(w * h)).flat_map(|_| [1.0f32, 1.0, 1.0, 1.0]).collect();
+    bg.surface_mut().unwrap().write_region(area, &white);
+    let mut px = Layer::raster("pixels", PixelFormat::RGBA8);
+    let orange: Vec<f32> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| if (75..225).contains(&y) && (100..300).contains(&x) { [1.0f32, 0.501_960_8, 0.0, 1.0] } else { [0.0; 4] }))
+        .flatten()
+        .collect();
+    px.surface_mut().unwrap().write_region(area, &orange);
+    px.effects.items = vec![Effect::OuterGlow(Glow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        paint: FxPaint::Color(Color::BLACK),
+        technique: GlowTechnique::Softer,
+        spread,
+        size,
+        contour: gaussian_contour(),
+        anti_alias: anti_aliased,
+        range: 0.5,
+        jitter: 0.0,
+        noise: 0.0,
+        source: GlowSource::Edge,
+    })];
+    d.layers = vec![bg, px].into();
+    d
+}
+
+/// The issue's document at the measured geometry: Size 10, Spread 0.
+fn outer_glow_issue_doc(anti_aliased: bool) -> Document {
+    outer_glow_doc(10.0, 0.0, anti_aliased)
+}
+
+/// The ten R levels outwards from each of the issue's four edges of a 400 x 300 flatten.
+fn outer_glow_ramps(px: &[[f32; 4]]) -> [Vec<f32>; 4] {
+    let r = |x: i32, y: i32| px[(y * 400 + x) as usize][0] * 255.0;
+    let line = |first: (i32, i32), step: (i32, i32)| (0..10).map(|k| r(first.0 + k * step.0, first.1 + k * step.1)).collect();
+    [line((200, 74), (0, -1)), line((99, 150), (-1, 0)), line((200, 225), (0, 1)), line((300, 150), (1, 0))]
+}
+
+/// Done when (#14951): the GPU map program honours the Anti-aliased checkbox like the CPU. The
+/// whole document (400 x 300 also runs the paged 256 px compositor, where the sub-pixel shift has
+/// to inflate the map windows) matches the CPU reference within one 8-bit step, and the GPU's four
+/// edge ramps land on the issue's measured profile within its 3 levels - except for the eight
+/// samples the outlier list below names (the four pixels #15302 still lists as missing the bar,
+/// plus their mirrored edges), each with the wider bar the compose-side test accepts for the same
+/// pixels. The Anti-aliased-off render does not reach these ramps at all, at either the top or the
+/// bottom edge.
+#[test]
+fn anti_aliased_outer_glow_matches_the_cpu_ramps() {
+    let Some(mut g) = gpu() else { return };
+    let on = outer_glow_issue_doc(true);
+    let off = outer_glow_issue_doc(false);
+    check(&mut g, &on, "#14951 outer glow, Anti-aliased");
+    check(&mut g, &off, "#14951 outer glow, Anti-aliased off");
+    let gpu_on = render_to_vec(&mut g.comp, &g.device, &g.queue, &on, on.bounds()).expect("gpu render, Anti-aliased");
+    let gpu_off = render_to_vec(&mut g.comp, &g.device, &g.queue, &off, off.bounds()).expect("gpu render, Anti-aliased off");
+    let tl: &[f32] = &[2.0, 17.0, 51.0, 108.0, 175.0, 223.0, 245.0, 252.0, 254.0, 255.0];
+    let br: &[f32] = &[11.0, 37.0, 86.0, 153.0, 210.0, 240.0, 251.0, 254.0, 255.0];
+    // Accepted outliers (#15302): measured at this head the GPU sits 3.1 (top / left, 2 px out:
+    // 47.7 against 51), 3.2 (top / left, 4 px out: 171.8 against 175), 4.1 (bottom / right, 2 px
+    // out: 81.9 against 86) and 4.5 levels (bottom / right, 3 px out: 148.5 against 153) off - the
+    // same four pixels #15302 lists, with the CPU within 0.1 level of the GPU at each. The worst
+    // compliant sample here is 2.8 off. #15302 owns closing these four; every other sample keeps
+    // the issue's 3 levels.
+    let outliers: [(&str, usize, f32); 8] =
+        [("top", 2, 5.0), ("top", 4, 5.0), ("left", 2, 5.0), ("left", 4, 5.0), ("bottom", 2, 5.0), ("bottom", 3, 5.0), ("right", 2, 5.0), ("right", 3, 5.0)];
+    for ((side, got), want) in ["top", "left", "bottom", "right"].iter().zip(outer_glow_ramps(&gpu_on)).zip([tl, tl, br, br]) {
+        for (d, (got, want)) in got.iter().zip(want).enumerate() {
+            let bar = outliers.iter().find(|(o, o_d, _)| *o == *side && *o_d == d).map_or(3.0f32, |(_, _, bar)| *bar);
+            assert!((got - want).abs() <= bar, "GPU {side} edge, {d} px out: {got:.1} vs measured {want} (within {bar})");
+        }
+    }
+    let ramps_on = outer_glow_ramps(&gpu_on);
+    let ramps_off = outer_glow_ramps(&gpu_off);
+    assert!(
+        (ramps_on[0][0] - ramps_off[0][0]).abs() > 3.0,
+        "Anti-aliased moved nothing on the GPU's top edge: on {:.1}, off {:.1}",
+        ramps_on[0][0],
+        ramps_off[0][0]
+    );
+    assert!(
+        (ramps_on[2][0] - ramps_off[2][0]).abs() > 3.0,
+        "Anti-aliased moved nothing on the GPU's bottom edge: on {:.1}, off {:.1}",
+        ramps_on[2][0],
+        ramps_off[2][0]
+    );
+    // The layer itself is never covered: both compositors still show the layer's own orange at the
+    // issue's spot (200,75).
+    for px in [&gpu_on, &gpu_off] {
+        let p = px[(75 * 400 + 200) as usize];
+        assert!(p[0] > 0.99 && (p[1] - 0.501_960_8).abs() < 0.01, "the glow covered the layer at (200,75): {p:?}");
+    }
+}
+
+/// Review finding (#14951): with Spread above 0 the CPU dilates the sub-pixel offset map and
+/// recomputes its chamfer distance on it (`effects::blur::dilate`), while `B::spread_blur` hands
+/// `dilate` the whole-pixel `StrokeOutside` field of the unshifted shape (at Distance 0 there is no
+/// field shift at all), so the two compositors part by the third of a pixel the offset adds. The
+/// Size 1 and Size 2 / Spread 50 % rows are the other neighbours the review names: there the blur
+/// has width 1, the identity, so the offset would be the whole map. #14951 measured Spread 0 with a
+/// wider blur, so the offset is gated off at all of them and this check pins the two compositors
+/// stay equal - while Spread 4 % and fractional Sizes just above 1, which keep the offset, still
+/// have to agree.
+#[test]
+fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    for (size, spread, what) in [
+        (10.0, 0.5, "Size 10 Spread 50 %"),
+        (10.0, 0.05, "Size 10 Spread 5 %"),
+        (2.0, 0.5, "Size 2 Spread 50 %"),
+        (1.0, 0.0, "Size 1"),
+        (2.0, 0.0, "Size 2 Spread 0 (offset on: both compositors shift the map the same way)"),
+        (10.0, 0.04, "Size 10 Spread 4 % (dilates nothing, offset on)"),
+        // Fractional Sizes just above 1 (Image Size scales effects without rounding): the blur is
+        // barely wider than the identity, so the offset carries most of the map on both sides.
+        (1.01, 0.0, "Size 1.01 (offset on)"),
+        (1.2, 0.0, "Size 1.2 (offset on)"),
+        (1.5, 0.0, "Size 1.5 (offset on)"),
+    ] {
+        check(&mut g, &outer_glow_doc(size, spread, true), &format!("#14951 outer glow, {what}, Anti-aliased"));
     }
 }

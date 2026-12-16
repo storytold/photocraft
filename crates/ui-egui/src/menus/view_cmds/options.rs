@@ -148,8 +148,10 @@ pub fn restore(app: &mut PhotocraftApp) {
             *slot = on;
         }
     }
-    // Older preferences kept the two Show flags even when the separate master hid both kinds.
-    if flag("guides") == Some(false) {
+    // Older preferences kept the two Show flags even when the separate master hid both kinds. Guides is now off only
+    // with Canvas Guides off, so a saved Canvas Guides that is off keeps Artboard Guides as saved: Guides turned off
+    // in a canvas-only document leaves Artboard Guides on (#18903).
+    if flag("guides") == Some(false) && show.canvas_guides {
         show.canvas_guides = false;
         show.artboard_guides = false;
     }
