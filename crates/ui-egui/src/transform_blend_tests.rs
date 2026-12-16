@@ -59,7 +59,12 @@ fn quarter_turn(app: &mut PhotocraftApp) {
 
 /// What the box draws for the moving layer, or `None` when it draws the bare pixels.
 fn composite(app: &PhotocraftApp) -> Option<(ColorImage, StylePlan)> {
-    crate::transform_tool::styled_composite(app, 1.0)
+    composite_at(app, 1.0)
+}
+
+/// [`composite`] with the canvas shown at `zoom`: below 1 the box is composited at a reduced scale.
+fn composite_at(app: &PhotocraftApp, zoom: f32) -> Option<(ColorImage, StylePlan)> {
+    crate::transform_tool::styled_composite(app, zoom)
 }
 
 /// What the canvas shows at a document point while the box is open: the composite drawn over the
@@ -101,19 +106,24 @@ const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 /// multiplied over green is black, over white blue; shown as Normal it would be blue on both.
 #[test]
 fn a_multiply_layer_turned_with_the_box_multiplies_the_layers_under_it() {
-    let mut app = app("Multiply");
-    begin(&mut app);
-    for turned in [false, true] {
-        if turned {
-            quarter_turn(&mut app);
+    // At half size the layers under the box are rendered reduced and the composite is lifted off
+    // that render: the points checked lie inside uniform areas, so they show the same.
+    for zoom in [1.0, 0.5] {
+        let mut app = app("Multiply");
+        begin(&mut app);
+        for turned in [false, true] {
+            if turned {
+                quarter_turn(&mut app);
+            }
+            let c = composite_at(&app, zoom).expect("the Multiply layer is composited with the layers under it");
+            assert_eq!(c.1.scale, f64::from(zoom), "composited at the shown size");
+            let (left, right) = if turned { ((95, 70), (105, 70)) } else { ((90, 70), (110, 70)) };
+            let (on_green, on_white) = (shown(&app, &c, left.0, left.1), shown(&app, &c, right.0, right.1));
+            assert!(near(on_green, BLACK), "zoom={zoom} turned={turned}: over the green {on_green:?}");
+            assert!(near(on_white, BLUE), "zoom={zoom} turned={turned}: over the white {on_white:?}");
+            // Past the block the layers under the box show as they are.
+            assert!(near(shown(&app, &c, 70, 70), GREEN) && near(shown(&app, &c, 130, 70), WHITE), "zoom={zoom} turned={turned}");
         }
-        let c = composite(&app).expect("the Multiply layer is composited with the layers under it");
-        let (left, right) = if turned { ((95, 70), (105, 70)) } else { ((90, 70), (110, 70)) };
-        let (on_green, on_white) = (shown(&app, &c, left.0, left.1), shown(&app, &c, right.0, right.1));
-        assert!(near(on_green, BLACK), "turned={turned}: over the green {on_green:?}");
-        assert!(near(on_white, BLUE), "turned={turned}: over the white {on_white:?}");
-        // Past the block the layers under the box show as they are.
-        assert!(near(shown(&app, &c, 70, 70), GREEN) && near(shown(&app, &c, 130, 70), WHITE), "turned={turned}");
     }
 }
 
@@ -165,7 +175,9 @@ fn a_blend_mode_changed_while_the_box_is_open_shows() {
 /// Through group it does.
 #[test]
 fn a_blend_mode_meets_the_layers_under_the_box_only_through_pass_through_groups() {
-    for (group_blend, composited) in [(BlendMode::PassThrough, true), (BlendMode::Normal, false)] {
+    // A Pass Through group the compositor renders on its own (a fill below 100 %) does not either.
+    let cases: [(BlendMode, f32, bool); 3] = [(BlendMode::PassThrough, 1.0, true), (BlendMode::Normal, 1.0, false), (BlendMode::PassThrough, 0.5, false)];
+    for (group_blend, fill, composited) in cases {
         let mut app = app("Multiply");
         app.session
             .edit("group", |doc, active| {
@@ -174,15 +186,67 @@ fn a_blend_mode_meets_the_layers_under_the_box_only_through_pass_through_groups(
                 let child = doc.layers.remove(at);
                 let mut group = Layer::group("group", vec![child]);
                 group.blend = group_blend;
+                group.fill_opacity = fill;
                 doc.layers.insert(at, group);
                 Ok(())
             })
             .unwrap();
         // The box on the Multiply layer inside the group.
         begin(&mut app);
-        assert_eq!(composite(&app).is_some(), composited, "{group_blend:?}");
+        assert_eq!(composite(&app).is_some(), composited, "{group_blend:?} at fill {fill}");
         if composited {
             assert!(near(shown(&app, &composite(&app).unwrap(), 90, 70), BLACK), "{group_blend:?}");
         }
+    }
+}
+
+/// An edit of the moving layer.
+type Setter = fn(&mut Layer);
+
+/// A blend mode switched on while the box is open shows, as one switched to another does; switched
+/// off again, the bare pixels are drawn.
+#[test]
+fn a_blend_mode_switched_on_while_the_box_is_open_shows() {
+    let mut app = app("Normal");
+    begin(&mut app);
+    assert!(composite(&app).is_none(), "Normal draws the bare pixels");
+    edit_layer(&mut app, |l| l.blend = BlendMode::Multiply);
+    crate::transform_tool::follow_edits(&mut app);
+    let c = composite(&app).expect("composited once Multiply is switched on");
+    assert!(near(shown(&app, &c, 90, 70), BLACK), "{:?}", shown(&app, &c, 90, 70));
+    assert!(near(shown(&app, &c, 110, 70), BLUE), "{:?}", shown(&app, &c, 110, 70));
+    edit_layer(&mut app, |l| l.blend = BlendMode::Normal);
+    crate::transform_tool::follow_edits(&mut app);
+    assert!(composite(&app).is_none(), "Normal draws the bare pixels again");
+}
+
+/// What the commit applies around the blend (adjustment layers over the layer, Blend If, channel
+/// restrictions, a knockout) the box cannot show: those layers keep the plain preview, whose moving
+/// pixels carry the adjustments, as before blend modes were previewed.
+#[test]
+fn a_blend_the_preview_cannot_show_as_the_commit_does_keeps_the_plain_preview() {
+    let mut adjusted = app("Multiply");
+    let id = active(&adjusted);
+    adjusted.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    adjusted.run("layer.select", json!({"layer": id.0})).unwrap();
+    begin(&mut adjusted);
+    assert!(composite(&adjusted).is_none(), "an adjustment layer over the layer");
+    // Blue inverted is yellow.
+    assert_eq!(
+        crate::transform_tool::moving_texel(&adjusted, [90, 70]).0,
+        Some(egui::Color32::from_rgb(255, 255, 0)),
+        "the adjustment reaches the moving pixels"
+    );
+
+    let cases: [(&str, Setter); 3] = [
+        ("a restricted channel", |l| l.excluded_channels = 1),
+        ("a knockout", |l| l.advanced.knockout = photocraft_doc::Knockout::Shallow),
+        ("Blend If", |l| l.blend_if.set(0, [photocraft_doc::BlendRange { black: [10, 10], white: [255, 255] }, photocraft_doc::BlendRange::FULL])),
+    ];
+    for (what, set) in cases {
+        let mut app = app("Multiply");
+        edit_layer(&mut app, set);
+        begin(&mut app);
+        assert!(composite(&app).is_none(), "{what}");
     }
 }

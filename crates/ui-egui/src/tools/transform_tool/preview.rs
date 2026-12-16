@@ -703,6 +703,14 @@ fn texel_centre(b: photocraft_geom::Rect, k: usize, tx: usize, ty: usize) -> (i3
     (b.x0 + centre(tx, b.width() as usize) as i32, b.y0 + centre(ty, b.height() as usize) as i32)
 }
 
+/// Whether visible adjustment layers adjust layer `id` of `doc` ([`adjusted`] applies them to its
+/// texels).
+pub(crate) fn adjusted_by_layers(doc: &Document, id: LayerId) -> bool {
+    let mut adjustments = Vec::new();
+    adjustments_over(&doc.layers, id, doc.mode, &mut adjustments);
+    !adjustments.is_empty()
+}
+
 /// The visible adjustment layers over layer `id` in `layers` (bottom to top) that adjust it: the
 /// ones clipped to it or to a group holding it, the unclipped ones over it in its stack and in every
 /// stack holding it, and those in Pass Through groups there (kept in their groups, for the groups'

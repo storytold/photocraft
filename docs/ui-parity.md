@@ -79,7 +79,7 @@ Triangle and Curvature Pen (minus legacy Rounded Rectangle and Targeted Adjustme
 | Commit/cancel buttons in the options bar | done | `transform_tool.rs` ("Commit transform", "Cancel transform"); #2442 |
 | Right-click menu during transform (Scale, Rotate, Skew, Distort, Perspective, Warp, flips, rotates) | done | TOOL-214-5 (`canvas_tool_menu.rs`) |
 | Arrow keys nudge the box 1 px, ⇧ 10 px | done | `move_mods.rs` |
-| Preview keeps layer order, blend mode and mask | partial | mask yes (BUG-205-2); plain Normal layers above keep their place (#2439, #2480), adjustment layers and other blend modes still draw under the box |
+| Preview keeps layer order, blend mode and mask | partial | mask yes (BUG-205-2); the moving layer's own blend mode yes when it meets the layers under the box (#19869; not in a clipping group or a group that composites on its own, nor with Blend If, channel restrictions, a knockout or adjustment layers over it, which draw Normal); plain Normal layers above keep their place (#2439, #2480), adjustment layers and layers above in other blend modes still draw under the box |
 | Preview clipped to the canvas, follows edits while open | done | #2201, #2099 |
 | Hand (space) mid-transform doesn't interrupt it | done | `transform_undo_tests.rs::holding_space_still_pans_while_transforming`; the selected Hand no longer steals a resize drag (#2302, #2327) |
 | Blend mode / opacity edits while transforming | missing | #1384 |

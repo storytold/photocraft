@@ -10,19 +10,22 @@
 //! the style is laid over the resampled texels by the CPU compositor's `composite_with_effects`
 //! (the code that draws the layer once the transform is applied).
 //!
-//! A layer whose blend mode meets the layers under it (any mode but Normal, in no group that
-//! composites its members on their own) is composited the same way, also without a style (#19869):
-//! over the layers under the box, in its mode, as the commit draws it. The canvas already shows
-//! those layers, so what is drawn is only what the layer changes ([`lift`]). Other layers are drawn
-//! over transparency with Normal blending, like the mesh they replace.
+//! A layer whose blend mode meets the layers under it ([`blends_with_backdrop`]: a mode other than
+//! Normal and Pass Through, in no group that composites its members on their own) is composited the
+//! same way, also without a style (#19869): over the layers under the box, in its mode, as the
+//! commit draws it. The canvas already shows those layers, so what is drawn is only what the layer
+//! changes ([`lift`]). Other layers are drawn over transparency with Normal blending, like the mesh
+//! they replace: also a layer in a clipping group (a base or a clipped layer, which the clipping
+//! group's own source composites, always in Normal), and a layer the preview cannot blend as the
+//! commit does (adjustment layers over it, Blend If, channel restrictions or a knockout).
 
-use craft::imaging::ui::transform_preview::{StylePlan, StyledContent, StyledSource};
+use craft::imaging::ui::transform_preview::{StylePlan, StyledBudget, StyledContent, StyledSource};
 use craft::ui::canvas::PixelRect;
 use egui::{Color32, ColorImage};
 use photocraft_color::{BlendMode, PixelFormat};
 use photocraft_compose::Buffer;
 use photocraft_compose::effects::{self, TextureCtx};
-use photocraft_doc::{Document, Effect, Layer, LayerContent, LayerId};
+use photocraft_doc::{Document, Effect, Knockout, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -89,7 +92,12 @@ impl<'a> LayerStyleSource<'a> {
         if !blends && !effects::has_effects(layer) {
             return None;
         }
-        let backdrop = blends.then(|| Backdrop { doc: &pv.doc, kept: &pv.backdrop, revision: st.revision });
+        let backdrop = blends.then(|| Backdrop {
+            doc: &pv.doc,
+            kept: &pv.backdrop,
+            revision: st.revision,
+            budget: StyledBudget::default().pixels(pixel_cost_ns(layer), false),
+        });
         Some(Self { doc: &st.doc, layer, revision: revision_of(st.revision, layer), backdrop })
     }
 }
@@ -102,23 +110,56 @@ pub(crate) fn revision_of(revision: u64, layer: &Layer) -> u64 {
     hasher.finish()
 }
 
-/// Whether `layer`'s blend mode meets the layers under it in `doc`: a mode other than Normal (or
-/// Pass Through), in no group but Pass Through ones. Any other group composites its members on
-/// their own first, so a mode inside it meets only the group's other members, which the preview
-/// does not have: those layers keep the plain preview.
+/// Whether `layer`'s blend mode meets the layers under it in `doc`, and the preview can show how:
+/// a mode other than Normal (or Pass Through), in no group that the compositor renders on its own
+/// ([`passes_through`]). Such a group composites its members first, so a mode inside it meets only
+/// the group's other members, which the preview does not have. The preview also leaves out what
+/// the commit applies around the blend: Blend If, channel restrictions and a knockout, and the
+/// adjustment layers over the layer, which adjust the blended result, not the layer's pixels. Those
+/// layers keep the plain preview.
 pub(crate) fn blends_with_backdrop(doc: &Document, layer: &Layer) -> bool {
     if matches!(layer.blend, BlendMode::Normal | BlendMode::PassThrough) {
         return false;
     }
+    let mode = doc.mode;
+    if photocraft_compose::blend_if_active(layer, mode)
+        || photocraft_compose::channel_weights(layer, mode).is_some()
+        || layer.advanced.knockout != Knockout::None
+        || crate::transform_tool::adjusted_by_layers(doc, layer.id)
+    {
+        return false;
+    }
     let index = doc.layers.index();
-    let mut parent = index.parent(layer.id);
-    while let Some(id) = parent {
-        if doc.layer(id).is_none_or(|group| group.blend != BlendMode::PassThrough) {
+    let mut child = layer.id;
+    while let Some(id) = index.parent(child) {
+        if !doc.layer(id).is_some_and(|group| passes_through(doc, group)) {
             return false;
         }
-        parent = index.parent(id);
+        child = id;
     }
     true
+}
+
+/// Whether the compositor passes group `group` of `doc` through to the layers under it: Pass
+/// Through, with no frame, a fill of 100 %, no effects, no Blend If, and not the base of a
+/// clipping group while holding an adjustment layer (`photocraft_compose`'s `composite`).
+/// Otherwise it renders the group on its own.
+fn passes_through(doc: &Document, group: &Layer) -> bool {
+    let LayerContent::Group(g) = &group.content else { return false };
+    let index = doc.layers.index();
+    let siblings = match index.parent(group.id) {
+        Some(parent) => doc.layer(parent).and_then(Layer::children),
+        None => Some(doc.layers.as_slice()),
+    };
+    let clipped_over =
+        siblings.and_then(|s| s.get(s.iter().position(|l| l.id == group.id)? + 1..)).unwrap_or_default().iter().take_while(|l| l.clipped).any(|l| l.visible);
+    let holds_adjustment = g.children.iter().any(|c| c.visible && matches!(c.content, LayerContent::Adjustment(_)));
+    group.blend == BlendMode::PassThrough
+        && group.frame.is_none()
+        && group.fill_opacity >= 1.0
+        && !effects::has_effects(group)
+        && !(clipped_over && holds_adjustment)
+        && !photocraft_compose::blend_if_active(group, doc.mode)
 }
 
 /// The layers under the box: the session's preview document (the moving layer hidden, the layers
@@ -128,6 +169,9 @@ struct Backdrop<'a> {
     kept: &'a BackdropCache,
     /// The document's revision.
     revision: u64,
+    /// The most work pixels the render may cover beyond the box itself: the plan's own budget at
+    /// rest, which bounds what the compositor is asked to work over everywhere else.
+    budget: f64,
 }
 
 /// The preview document's last render at a work scale, kept while the box moves, so a box turned
@@ -153,10 +197,16 @@ impl Backdrop<'_> {
         let mut kept = self.kept.0.lock().unwrap_or_else(PoisonError::into_inner);
         let fresh = kept.as_ref().is_some_and(|k| k.key == key && Weak::ptr_eq(&k.doc, &Arc::downgrade(self.doc)) && k.pixels.rect.contains_rect(&shown));
         if !fresh {
-            // Half the box's size round it, inside the canvas, so a box turned about its middle stays inside.
+            // Up to half the box's size round it, inside the canvas, so a box turned about its
+            // middle stays inside; less when the area would pass the budget (never less than the box).
             let canvas = Rect::new(0, 0, work_edge(self.doc.size.width, plan.scale), work_edge(self.doc.size.height, plan.scale));
-            let reach = (shown.width().max(shown.height()) / 2).min(i32::MAX as u32) as i32;
-            let area = shown.inflate(reach).intersect(&canvas).union(&shown);
+            let pixels = |r: &Rect| f64::from(r.width()) * f64::from(r.height());
+            let mut reach = (shown.width().max(shown.height()) / 2).min(i32::MAX as u32) as i32;
+            let mut area = shown.inflate(reach).intersect(&canvas).union(&shown);
+            while reach > 0 && pixels(&area) > self.budget {
+                reach /= 2;
+                area = shown.inflate(reach).intersect(&canvas).union(&shown);
+            }
             *kept = Some(KeptBackdrop { doc: Arc::downgrade(self.doc), key, pixels: render_at(self.doc, area, plan.scale)? });
         }
         kept.as_ref().map(|k| crop(&k.pixels, shown))
@@ -191,7 +241,7 @@ fn render_at(doc: &Document, area: Rect, scale: f64) -> Option<Buffer> {
 /// `under` with the layer composited over it in its mode, and the canvas draws the layers under
 /// the box already. Transparent where the layer changes nothing.
 fn lift(result: [f32; 4], under: [f32; 4]) -> [f32; 4] {
-    // A little under one 8-bit step: the composite of an 8-bit document is exact to well within it.
+    // About a quarter of one 8-bit step: the composite of an 8-bit document is exact to well within it.
     const EPS: f32 = 1.0 / 1024.0;
     let premultiplied = |p: [f32; 4]| [p[0] * p[3], p[1] * p[3], p[2] * p[3]];
     let (r, u) = (premultiplied(result), premultiplied(under));
@@ -231,11 +281,7 @@ impl StyledSource for LayerStyleSource<'_> {
         };
         work.blend = self.layer.blend;
         let under = backdrop.over(plan)?;
-        let mut out = compose_on(self.doc, &work, plan, content, Some(&under))?;
-        for (p, u) in out.px.iter_mut().zip(&under.px) {
-            *p = lift(*p, *u);
-        }
-        Some(image(&out))
+        compose_on(self.doc, &work, plan, content, Some(&under)).map(|buf| image(&buf))
     }
 }
 
@@ -252,6 +298,7 @@ pub(crate) fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &
 }
 
 /// [`compose`] over `under` (covering `plan.shown`) in `work`'s blend mode, or over transparency.
+/// Over `under`, the result is what to draw over it ([`lift`]), band by band with the composite.
 fn compose_on(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledContent, under: Option<&Buffer>) -> Option<Buffer> {
     let content_rect = rect(content.rect);
     if content.texels.len() != content_rect.width() as usize * content_rect.height() as usize {
@@ -271,11 +318,24 @@ fn compose_on(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledCo
     bands(&mut out.px, width * BAND_ROWS, |i, px| {
         let y0 = shown.y0.saturating_add((i * BAND_ROWS) as i32);
         let band = Rect::new(shown.x0, y0, shown.x1, y0.saturating_add((px.len() / width.max(1)) as i32));
-        let mut over = under.map_or_else(|| Buffer::transparent(band), |under| crop(under, band));
+        let below = under.map(|under| crop(under, band));
+        let mut over = match &below {
+            Some(below) => Buffer { rect: band, px: below.px.clone() },
+            None => Buffer::transparent(band),
+        };
         effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, &doc.patterns, quantum);
         // Copied, not moved out, so `over` hands its band back to the scratch pool on drop.
-        for (o, p) in px.iter_mut().zip(over.px.iter().copied()) {
-            *o = p;
+        match &below {
+            Some(below) => {
+                for ((o, p), u) in px.iter_mut().zip(over.px.iter().copied()).zip(&below.px) {
+                    *o = lift(p, *u);
+                }
+            }
+            None => {
+                for (o, p) in px.iter_mut().zip(over.px.iter().copied()) {
+                    *o = p;
+                }
+            }
         }
     });
     Some(out)

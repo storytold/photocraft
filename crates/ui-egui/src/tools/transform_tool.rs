@@ -53,9 +53,9 @@ pub(crate) use options_bar::{bar_key, bar_layout_key};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::solo_layer;
 use preview::{Above, composite_image, show_only};
+pub(crate) use preview::{adjusted_by_layers, poll_preview, read_surface};
 #[cfg(test)]
 use preview::{covering, preview_image};
-pub(crate) use preview::{poll_preview, read_surface};
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).

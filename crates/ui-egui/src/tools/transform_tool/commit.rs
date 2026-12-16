@@ -522,12 +522,14 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         a.rebuild(&st.doc, *top);
         a.hide_in(&mut pd.layers);
     }
-    // A clipping mask made or released while the box is open changes the group it previews with.
+    // A clipping mask made or released while the box is open changes the group it previews with,
+    // and a blend mode switched on, the layers under the box it is composited with (#19869).
     let mut bare = None;
     if let Some(c) = pv.clip.as_mut() {
         c.follow(&st.doc, LayerId(t.layer));
         c.hide_in(&mut pd);
-        if c.grouped() && pv.styled.is_none() {
+        let blends = st.doc.layer(LayerId(t.layer)).is_some_and(|l| crate::transform_fx::blends_with_backdrop(&st.doc, l));
+        if (c.grouped() || blends) && pv.styled.is_none() {
             pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
             bare = Some(c.frame());
         }
