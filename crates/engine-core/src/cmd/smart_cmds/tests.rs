@@ -1,6 +1,8 @@
 use super::*;
 
+mod edge_coverage;
 mod filter_mask_paint;
+mod replace_fit;
 mod selection;
 mod source_flatten;
 mod stack_cache;
@@ -10,6 +12,60 @@ mod svg_stack_completeness;
 const DEPTHS: [u64; 3] = [8, 16, 32];
 const W: i32 = 64;
 const H: i32 = 48;
+
+/// A placed PNG's committed pixels retain the requested sampler on a source re-render.
+#[test]
+fn smart_object_nearest_transform_keeps_the_png_edge_sharp() {
+    let pixels: Vec<u8> = (0..8).flat_map(|_| (0..8).flat_map(|x| [if x < 4 { 0 } else { 255 }; 3])).collect();
+    let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgb, pixels).unwrap();
+    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("edge.png");
+    std::fs::write(&path, &png).unwrap();
+    let xs = [26, 29, 30, 31, 32, 33, 34, 37];
+    let hard = [0., 0., 0., 0., 1., 1., 1., 1.];
+
+    for (label, command, smart, interpolation) in [
+        ("raster control", "file.placeEmbedded", false, "nearest"),
+        ("embedded", "file.placeEmbedded", true, "nearest"),
+        ("bicubic control", "file.placeEmbedded", true, "bicubic"),
+        ("linked", "file.placeLinked", true, "nearest"),
+    ] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": 8})).unwrap();
+        let mut place = json!({"path": path, "scale": 100, "center": [32, 24]});
+        if command == "file.placeEmbedded" {
+            place["smartObject"] = json!(smart);
+        }
+        let placed = s.execute(command, place).unwrap();
+        assert_eq!(placed["smartObject"], smart, "{label}: layer type");
+        s.execute("edit.transform", json!({"scaleX": 400, "scaleY": 400, "interpolation": interpolation})).unwrap();
+        let result = xs.map(|x| s.execute("document.pixel", json!({"x": x, "y": 24})).unwrap()[0].as_f64().unwrap());
+        if interpolation == "bicubic" {
+            assert_eq!(active_smart(&s).interpolation, Some(photocraft_geom::Interpolation::Bicubic));
+            assert!(result[3] > 0. && result[3] < result[4] && result[4] < 1., "{label}: {result:?}");
+            continue;
+        }
+        assert_eq!(result, hard, "{label}: transform edge");
+        if smart {
+            let state = s.active().unwrap();
+            let id = state.active_layer.unwrap();
+            let saved = photocraft_format::save_to_bytes(&state.doc, &Default::default()).unwrap();
+            let mut reopened = photocraft_format::load_from_bytes(&saved).unwrap();
+            assert!(refresh(&mut reopened, id).unwrap(), "{label}: source re-render");
+            let layer = reopened.layer(id).unwrap().surface().unwrap();
+            assert_eq!(xs.map(|x| layer.rgba(x, 24)[0]), hard.map(|v| v as f32), "{label}: reopen and refresh edge");
+        }
+        if command == "file.placeLinked" {
+            std::fs::remove_file(&path).unwrap();
+            // No new interpolation is requested. The missing link forces a warp of the saved
+            // appearance, which must retain the placement's Nearest sampler.
+            s.execute("edit.transform", json!({"scaleX": 200, "scaleY": 200})).unwrap();
+            let result = xs.map(|x| s.execute("document.pixel", json!({"x": x, "y": 24})).unwrap()[0].as_f64().unwrap());
+            assert_eq!(result, hard, "missing linked source keeps the edge sharp");
+        }
+    }
+}
 
 /// A partial filter strength keeps the source alpha and interpolates the filtered coverage, at every sample depth.
 #[test]
@@ -224,13 +280,37 @@ fn empty_layer_cannot_be_converted() {
     assert!(s.execute("layer.smartObjects.convertToSmartObject", json!({})).is_err());
 }
 
+/// The reference keeps Convert to Smart Object live on a smart object and nests it in a new one (#18485).
 #[test]
-fn convert_to_smart_object_is_disabled_for_a_layer_that_is_already_smart() {
+fn convert_to_smart_object_nests_a_layer_that_is_already_smart() {
     let mut s = session(8);
     paint(&mut s);
+    let inner = LayerId(convert(&mut s));
     assert!(s.is_enabled("layer.smartObjects.convertToSmartObject"));
-    convert(&mut s);
-    assert!(!s.is_enabled("layer.smartObjects.convertToSmartObject"));
+    let outer = LayerId(convert(&mut s));
+    assert_ne!(outer, inner, "a new smart object wraps the old one");
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.layer(inner).is_none(), "the old smart object moved inside");
+    assert!(matches!(doc.layer(outer).unwrap().content, LayerContent::Smart(_)), "the result is a smart object");
+    let (name, bytes) = contents_of(doc, outer).unwrap();
+    let nested = decode_source(&name, &bytes).unwrap();
+    assert!(matches!(nested.layers.as_slice(), [only] if matches!(only.content, LayerContent::Smart(_))), "the contents hold the old smart object");
+}
+
+/// Nesting a smart object whose contents are open would leave that document nothing to save into: refused.
+#[test]
+fn convert_to_smart_object_refuses_to_nest_a_smart_object_with_open_contents() {
+    let mut s = session(8);
+    paint(&mut s);
+    let inner = LayerId(convert(&mut s));
+    let child = s.execute("layer.smartObjects.editContents", json!({})).unwrap()["document"].as_u64().unwrap() as usize;
+    s.set_active(0);
+    let steps = s.active().unwrap().history.entries().len();
+    let err = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap_err().to_string();
+    assert!(err.contains(SMART_CONTENTS_OPEN), "{err}");
+    assert!(s.active().unwrap().doc.layer(inner).is_some(), "the smart object stays where it was");
+    assert_eq!(s.active().unwrap().history.entries().len(), steps, "no history step");
+    assert!(commit_child(&mut s, child).unwrap(), "the open contents still save into it");
 }
 
 #[test]
@@ -659,6 +739,113 @@ fn reset_transform_refuses_a_stack_it_cannot_re_render() {
     assert!(cleared.warp.is_none(), "with the warp");
 }
 
+/// A filter this build can't apply (a PSD's Camera Raw Filter) shows only in the pixels the file
+/// came with. Hiding it, toggling the stack or moving it would re-render without it and lose that
+/// effect for good, also once shown again, so those edits are refused (#15448). Deleting it still
+/// re-renders from the contents.
+#[test]
+fn smart_filter_edits_keep_the_effect_of_a_filter_they_cannot_re_render() {
+    let mut s = session(8);
+    paint(&mut s);
+    let unfiltered = flat(&s);
+    convert(&mut s);
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    // As an imported PSD leaves it: the kept filter on top, its effect only in the cached pixels.
+    s.edit("imported", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        sm.smart_filters.push(SmartFilter {
+            command: UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Camera Raw Filter"}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        sm.cache.as_mut().unwrap().fill_rect(Rect::new(0, 0, W, H), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let baked = flat(&s);
+    let stack = active_smart(&s).smart_filters;
+    let states = s.active().unwrap().history.entries().len();
+    for (cmd, p) in [
+        ("layer.smartFilter.setVisible", json!({"index": 1})),
+        ("layer.smartFilter.disableSmartFilters", json!({})),
+        ("layer.smartFilter.move", json!({"index": 1, "to": 0})),
+        ("layer.smartFilter.setVisible", json!({"index": 0})),
+        ("layer.smartFilter.delete", json!({"index": 0})),
+    ] {
+        let err = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(err.contains("Camera Raw Filter"), "{cmd}: the error names the filter: {err}");
+        assert_eq!(flat(&s), baked, "{cmd}: the imported effect stays");
+        assert_eq!(active_smart(&s).smart_filters, stack, "{cmd}: the stack is left alone");
+        assert_eq!(s.active().unwrap().history.entries().len(), states, "{cmd}: no history state");
+    }
+    s.execute("layer.smartFilter.delete", json!({"index": 1})).unwrap();
+    assert_eq!(active_smart(&s).smart_filters.len(), 1, "deleting the kept filter goes through");
+    assert!(max_diff(&flat(&s), &baked) > 0.1, "and re-renders from the contents");
+    s.execute("layer.smartFilter.setVisible", json!({"index": 0})).unwrap();
+    assert_eq!(flat(&s), unfiltered, "then the stack edits as usual");
+}
+
+#[test]
+fn a_smart_filter_edit_excludes_only_the_removed_kept_entry() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    s.edit("imported", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        let visible = SmartFilter {
+            command: "filter.unregistered".into(),
+            params: json!({"name": "Imported Filter"}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        };
+        sm.smart_filters = vec![SmartFilter { visible: false, ..visible.clone() }, visible];
+        Ok(())
+    })
+    .unwrap();
+
+    assert!(s.execute("layer.smartFilter.setParams", json!({"index": 1, "params": {"radius": 3}})).is_err());
+    assert!(s.execute("layer.smartFilter.setVisible", json!({"index": 1, "visible": false})).is_err());
+    assert!(s.execute("layer.smartFilter.delete", json!({"index": 0})).is_err());
+    assert!(s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).is_err());
+    s.execute("layer.smartFilter.delete", json!({"index": 1})).unwrap();
+    assert_eq!(active_smart(&s).smart_filters.len(), 1);
+    assert!(!active_smart(&s).smart_filters[0].visible);
+}
+
+/// With two visible kept filters, deleting either would re-render without the other, so it is
+/// refused; the message must not send the user to delete the other one first (a circle).
+#[test]
+fn deleting_one_of_two_visible_kept_filters_points_to_clearing_them() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    s.edit("imported", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        let kept = SmartFilter {
+            command: UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Camera Raw Filter"}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        };
+        sm.smart_filters = vec![kept.clone(), kept];
+        Ok(())
+    })
+    .unwrap();
+    let stack = active_smart(&s).smart_filters;
+    for index in [0, 1] {
+        let err = s.execute("layer.smartFilter.delete", json!({"index": index})).unwrap_err().to_string();
+        assert!(err.contains("Camera Raw Filter") && err.contains("clear the smart filters"), "{err}");
+        assert!(!err.contains("delete it first"), "{err}");
+        assert_eq!(active_smart(&s).smart_filters, stack);
+    }
+    s.execute("layer.smartFilter.clearSmartFilters", json!({})).unwrap();
+    assert!(active_smart(&s).smart_filters.is_empty());
+}
+
 /// Enabled for a smart object only, and one undo step back (#11662).
 #[test]
 fn reset_transform_needs_a_smart_object_and_undoes_in_one_step() {
@@ -844,10 +1031,8 @@ fn psd_placed_layer_renders_from_lnk2_data() {
     assert_eq!(c.rgba(23, 15), [1.0, 0.0, 0.0, 1.0], "left half red, from the source");
     assert_eq!(c.rgba(37, 15), [0.0, 1.0, 0.0, 1.0]);
     assert!(active_smart(&s).psd_raw.is_some(), "filters alone keep the placed-layer block");
-    // Embedding resolves the lnk2 data.
-    assert!(s.is_enabled("layer.smartObjects.convertToEmbedded"));
-    s.execute("layer.smartObjects.convertToEmbedded", json!({})).unwrap();
-    assert!(matches!(active_smart(&s).source, SmartSource::Embedded { ref file_name, .. } if file_name == "in.png"));
+    // The lnk2 file is embedded in the document already: there is nothing to embed (#18653).
+    assert!(!s.is_enabled("layer.smartObjects.convertToEmbedded"));
 }
 
 #[test]
@@ -880,9 +1065,23 @@ fn export_replace_and_linked_contents() {
     );
     let png = dir.join("yellow.png");
     std::fs::write(&png, photocraft_io::export(&png_doc, "png", &Default::default()).unwrap().bytes).unwrap();
-    s.execute("layer.smartObjects.replaceContents", json!({"path": png.to_str().unwrap()})).unwrap();
+    let r = s.execute("layer.smartObjects.replaceContents", json!({"path": png.to_str().unwrap()})).unwrap();
     let sm = active_smart(&s);
-    assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), Rect::new(-6, 5, -2, 9), "transform kept");
+    // #11529: the new contents fill the frame the layer had (46 × 33 px at -6, 5) instead of
+    // keeping the 1:1 placement, which drew a 4 × 4 px square in its top-left corner. Photoshop
+    // fills the frame and the frame is the object's, so this expectation changed with the bug:
+    // per-axis here, a square having another shape than the frame, and the warning says so.
+    assert_eq!(sm.transform.m, [11.5, 0.0, 0.0, 8.25, -6.0, 5.0], "scaled onto the frame on both axes");
+    let doc = s.active().unwrap().doc.clone();
+    let [x0, y0, x1, y1] = source_box(&doc, &sm).unwrap();
+    let p = placement(&sm);
+    let (a, b) = (p.apply(x0, y0), p.apply(x1, y1));
+    assert_eq!((a.0, a.1, b.0, b.1), (-6.0, 5.0, 40.0, 38.0), "the replacement fills the 46 × 33 px frame it replaces, corner for corner");
+    assert_eq!(
+        r["warnings"],
+        json!(["layer \"Layer 1\": the new contents are 4 × 4 px and the frame they replace is 46 × 33 px, so they are stretched to fill the frame"]),
+        "a shape the frame doesn't share is reported: {r}"
+    );
     assert!(s.execute("layer.smartObjects.replaceContents", json!({})).is_err());
     // Linked: write out, edit the file, update.
     let linked = dir.join("linked.png");
@@ -893,7 +1092,8 @@ fn export_replace_and_linked_contents() {
     red.layers[0].surface_mut().unwrap().fill_rect(rb, &[1.0, 0.0, 0.0, 1.0]);
     std::fs::write(&linked, photocraft_io::export(&red, "png", &Default::default()).unwrap().bytes).unwrap();
     s.execute("layer.smartObjects.updateAllModifiedContent", json!({})).unwrap();
-    assert_eq!(active_smart(&s).cache.unwrap().rgba(-5, 6), [1.0, 0.0, 0.0, 1.0]);
+    // The red file is read with the placement the replace gave it, so it covers the fitted box.
+    assert_eq!(active_smart(&s).cache.unwrap().rgba(4, 20), [1.0, 0.0, 0.0, 1.0]);
     s.execute("layer.smartObjects.convertToEmbedded", json!({})).unwrap();
     std::fs::remove_dir_all(&dir).ok();
     // Missing linked file: re-rendering fails cleanly and changes nothing.
@@ -1097,6 +1297,27 @@ fn convert_to_layers_round_trips_a_layer_at_every_depth() {
         assert!(matches!(active_layer(&s).content, LayerContent::Smart(_)), "one undoable step");
         assert_eq!(flat(&s), smart);
     }
+}
+
+#[test]
+fn convert_to_layers_brings_the_contents_patterns_into_the_document() {
+    let mut s = session(8);
+    s.execute("layer.newFillLayer.pattern", json!({"pattern": "Bricks"})).unwrap();
+    let before = flat(&s);
+    let pattern_id = s.active().unwrap().doc.patterns[0].id.clone();
+    convert(&mut s);
+    // As if the smart object had been placed from another file: only its contents own the pattern.
+    s.edit("drop patterns", |doc, _| {
+        doc.patterns.clear();
+        Ok(())
+    })
+    .unwrap();
+    assert!(max_diff(&flat(&s), &before) < 1e-6, "the smart object renders from its own contents");
+    convert_to_layers(&mut s);
+    assert!(s.active().unwrap().doc.patterns.iter().any(|p| p.id == pattern_id), "the pattern resource reaches the document");
+    assert!(max_diff(&flat(&s), &before) < 1e-6, "the unpacked fill keeps its pattern");
+    s.undo();
+    assert!(s.active().unwrap().doc.patterns.is_empty(), "undo removes the imported pattern");
 }
 
 #[test]

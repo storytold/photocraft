@@ -78,13 +78,25 @@ pub fn warp_interp(choice: Interp, fmt: PixelFormat) -> Interp {
 /// Places a smart object's source image (`src`, its pixels in `src_rect`) in the document:
 /// through `warp` (source space) and then the affine `t` (source → document) in one resampling
 /// pass, an exact shift for whole-pixel translations (so conversions and re-renders are
-/// lossless), bicubic otherwise. A warp ignores the interpolation choice and always samples with
-/// the smooth kernel of [`warp_interp`], as the reference application's smart-object warps do. Shared by the engine's re-render and PSD export's filter cache.
+/// lossless), bicubic otherwise. `src_rect` is the source's canvas: where content fills it to an
+/// edge, the placed edge stays as opaque as the source's when it lands on a pixel boundary.
 pub fn place_source(
     src: &Surface,
     src_rect: Rect,
     t: &photocraft_geom::Affine,
     warp: Option<&photocraft_geom::warp::Warp>,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    place_source_sampled(src, src_rect, t, warp, Interp::Bicubic)
+}
+
+/// [`place_source`] with an explicit placement sampler. Non-identity mesh warps
+/// use their smooth kernel, as the reference application's Smart Object warps do.
+pub fn place_source_sampled(
+    src: &Surface,
+    src_rect: Rect,
+    t: &photocraft_geom::Affine,
+    warp: Option<&photocraft_geom::warp::Warp>,
+    interpolation: Interp,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
     let [a, b, c, d, e, f] = t.m;
     if let Some(w) = warp.filter(|w| !w.is_identity()) {
@@ -100,7 +112,42 @@ pub fn place_source(
     if near(a, 1.0) && near(b, 0.0) && near(c, 0.0) && near(d, 1.0) && near(e, e.round()) && near(f, f.round()) {
         return Ok(crate::resample::translate_surface(src, e.round() as i32, f.round() as i32));
     }
-    crate::transform::warp_surface(src, src_rect, &crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]), Interp::Bicubic)
+    let h = crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]);
+    // Only scaled and moved: the reference application draws the placement in its box snapped
+    // out to whole pixels and nothing past it (a kernel's overshoot beyond the edge is dropped).
+    if near(b, 0.0)
+        && near(c, 0.0)
+        && let Some(clip) = snapped_box(src_rect, t.m)
+    {
+        return crate::transform::warp_surface_in_canvas_clipped(src, src_rect, &h, interpolation, src_rect, clip);
+    }
+    crate::transform::warp_surface_in_canvas(src, src_rect, &h, interpolation, src_rect)
+}
+
+/// The box `src_rect` lands in under the affine map `m` (`[a, b, c, d, e, f]`: `x' = a x + c y +
+/// e`, `y' = b x + d y + f`), snapped out to whole pixels: the bounds of all four mapped corners,
+/// so a skew too small for the axis-aligned test still moves the box as far as it moves the
+/// placement and no pixel the placement covers is clipped. Edges within 1e-6 px of a pixel
+/// boundary stay on it, so rounding noise in the stored placement does not add a row. `None` when
+/// it is empty, not finite, or has an edge past the `i32` range (the caller then draws the
+/// placement unclipped).
+fn snapped_box(src_rect: Rect, m: [f64; 6]) -> Option<Rect> {
+    const SNAP: f64 = 1e-6;
+    let [a, b, c, d, e, f] = m;
+    let (x0, y0, x1, y1) = (f64::from(src_rect.x0), f64::from(src_rect.y0), f64::from(src_rect.x1), f64::from(src_rect.y1));
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    if corners.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return None;
+    }
+    let lo = |v: [f64; 4]| (v.into_iter().fold(f64::INFINITY, f64::min) + SNAP).floor();
+    let hi = |v: [f64; 4]| (v.into_iter().fold(f64::NEG_INFINITY, f64::max) - SNAP).ceil();
+    let (xs, ys) = (corners.map(|p| p.0), corners.map(|p| p.1));
+    let r = [lo(xs), lo(ys), hi(xs), hi(ys)];
+    let limit = f64::from(i32::MAX);
+    if r.iter().any(|v| !v.is_finite() || v.abs() > limit) || r[2] <= r[0] || r[3] <= r[1] {
+        return None;
+    }
+    Some(Rect::new(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32))
 }
 
 /// [`place_source`] through a projective map `h` (source → document; Distort, Perspective): the
@@ -111,6 +158,18 @@ pub fn place_source_projective(
     h: &crate::transform::Homography,
     warp: Option<&photocraft_geom::warp::Warp>,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
+    place_source_projective_sampled(src, src_rect, h, warp, Interp::Bicubic)
+}
+
+/// [`place_source_projective`] with an explicit placement sampler. Non-identity mesh warps
+/// use their smooth kernel, as the reference application's Smart Object warps do.
+pub fn place_source_projective_sampled(
+    src: &Surface,
+    src_rect: Rect,
+    h: &crate::transform::Homography,
+    warp: Option<&photocraft_geom::warp::Warp>,
+    interpolation: Interp,
+) -> Result<Surface, photocraft_raster::AllocationError> {
     if let Some(w) = warp.filter(|w| !w.is_identity()) {
         let map = |x: f64, y: f64| {
             let (u, v) = w.map(x, y);
@@ -119,7 +178,7 @@ pub fn place_source_projective(
         let rest = |x: f64, y: f64| h.apply(x, y);
         return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE));
     }
-    crate::transform::warp_surface(src, src_rect, h, Interp::Bicubic)
+    crate::transform::warp_surface_in_canvas(src, src_rect, h, interpolation, src_rect)
 }
 
 /// Warps the content of `src` inside `src_rect` through the forward map `f` (source document
@@ -313,7 +372,19 @@ pub fn warp_triangles(src: &Surface, src_rect: Rect, verts: &[([f64; 2], [f64; 2
 }
 
 /// [`warp_triangles`], reporting progress per destination tile to `ctl`. A cancelled `ctl` skips
-/// the remaining tiles; the caller discards the result.
+/// the remaining tiles: `None` once it is cancelled.
+pub fn warp_triangles_with(
+    src: &Surface,
+    src_rect: Rect,
+    verts: &[([f64; 2], [f64; 2])],
+    tris: &[[usize; 3]],
+    interp: Interp,
+    ctl: &Interrupt,
+) -> Option<Surface> {
+    let out = triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), ctl, None);
+    (!ctl.cancelled()).then_some(out)
+}
+
 /// Destination tiles one triangle render may keep bookkeeping for (a 1M-tile render is 69 Gpx).
 const MAX_DST_TILES: u64 = 1 << 20;
 /// How close (source px) two triangles' source points under one pixel are when they are the
@@ -933,6 +1004,19 @@ pub fn warp_mesh_gray(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), 
 /// [`warp_mesh_gray`] with folds stacked as `fold` says: a layer's mask and its selection follow
 /// the layer's pixels, the part on top of a fold included.
 pub fn warp_mesh_gray_with(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp) -> Surface {
+    gray_mesh(s, f, fold, interp, &Interrupt::NONE)
+}
+
+/// [`warp_mesh_gray_with`], reporting progress per destination tile to `ctl`; `None` once it is
+/// cancelled.
+pub fn warp_mesh_gray_ctl(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Option<Surface> {
+    let out = gray_mesh(s, f, fold, interp, ctl);
+    (!ctl.cancelled()).then_some(out)
+}
+
+/// The mask warp behind [`warp_mesh_gray_with`] and [`warp_mesh_gray_ctl`]; stops after the mesh,
+/// unflattened, once `ctl` is cancelled.
+fn gray_mesh(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Surface {
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
     let src = s.content_bounds();
@@ -944,7 +1028,10 @@ pub fn warp_mesh_gray_with(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sy
     let mut tmp = Surface::new(with_alpha);
     let v = s.read_region(src);
     tmp.write_region(src, &v.iter().flat_map(|g| [*g, 1.0]).collect::<Vec<f32>>());
-    let w = mesh(&tmp, src, f, fold, interp, &Interrupt::NONE);
+    let w = mesh(&tmp, src, f, fold, interp, ctl);
+    if ctl.cancelled() {
+        return out;
+    }
     // Clear the old region and write the warped one separately, as `warp_gray` does: one dense
     // `src ∪ warped` buffer grows with the square of how far a mesh moves the content (#995).
     // `Surface` is tile-sparse, so a distant region costs only its own tiles.
@@ -966,6 +1053,18 @@ mod smooth_kernel_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cancelled `ctl` stops a mask warp: no result, rather than a full warp to throw away.
+    #[test]
+    fn a_cancelled_gray_mesh_warp_returns_nothing() {
+        let mut m = Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[0.0]);
+        m.write_region(Rect::new(0, 0, 8, 8), &[1.0; 64]);
+        let shift = |x: f64, y: f64| (x + 3.0, y);
+        let (yes, no, progress) = (|| true, || false, |_: f32| {});
+        assert!(warp_mesh_gray_ctl(&m, &shift, Fold::Rows, Interp::Bilinear, &Interrupt::new(&yes, &progress)).is_none());
+        let done = warp_mesh_gray_ctl(&m, &shift, Fold::Rows, Interp::Bilinear, &Interrupt::new(&no, &progress)).expect("not cancelled");
+        assert_eq!(done.read_region(done.content_bounds()), warp_mesh_gray(&m, &shift, Interp::Bilinear).read_region(done.content_bounds()));
+    }
 
     /// Edit › Transform › Warp folding the picture over itself (#8927): the layers stack as the
     /// preview draws them, the part dragged furthest on top, and composite, so a transparent part on top
@@ -1209,6 +1308,32 @@ mod tests {
                     assert!(off <= 1.0 / 255.0, "({x}, {y}): {p:?}");
                 }
             }
+        }
+    }
+
+    /// A skew under the axis-aligned test's tolerance still moves a placement far from the origin
+    /// (here 0.9 px across a source a billion pixels down): the snapped box follows it, so the
+    /// clip drops none of the column the placement covers and the edge is drawn as the unclipped
+    /// resample draws it.
+    #[test]
+    fn a_tiny_skew_far_from_the_origin_keeps_its_edge_column() {
+        let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+        let r = Rect::new(0, 1_000_000_000, 40, 1_000_000_040);
+        src.fill_rect(r, &[1.0, 1.0, 1.0, 1.0]);
+        // x' = 0.5 x + 9e-10 y + 0.4 lands in 1.3..21.3; y' = 0.5 y - 500000000.3 in -0.3..19.7.
+        let [a, b, c, d, e, f] = [0.5, 0.0, 9e-10, 0.5, 0.4, -500_000_000.3];
+        let t = photocraft_geom::Affine { m: [a, b, c, d, e, f] };
+        let placed = place_source_sampled(&src, r, &t, None, Interp::Bilinear).unwrap();
+        let h = crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]);
+        let unclipped = crate::transform::warp_surface_in_canvas(&src, r, &h, Interp::Bilinear, r).unwrap();
+        for y in 5..15 {
+            let want = unclipped.pixel(21, y);
+            assert!(want[3] > 0.05, "row {y}: the placement covers part of column 21 ({want:?})");
+            let got = placed.pixel(21, y);
+            // Not to the bit: the clip changes the tiles, and source rows a billion pixels down
+            // round differently per tile centre.
+            let off = got.iter().zip(&want).map(|(g, w)| (g - w).abs()).fold(0.0f32, f32::max);
+            assert!(off < 1e-4, "row {y}: column 21 drawn as the unclipped resample draws it ({got:?}, want {want:?})");
         }
     }
 

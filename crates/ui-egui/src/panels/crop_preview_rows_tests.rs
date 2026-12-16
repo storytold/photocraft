@@ -14,7 +14,7 @@ use photocraft_doc::LayerId;
 use photocraft_engine::Session;
 use serde_json::json;
 
-use super::{CROP_BACKGROUND, CROP_PREVIEW, CropRows, CropThumbs};
+use super::{CropRows, CropThumbs};
 use crate::PhotocraftApp;
 use crate::layers_panel_nodes::row_drawn;
 use crate::state::Tool;
@@ -107,10 +107,10 @@ fn a_pending_crop_lists_crop_preview_and_background_in_place_of_the_layers() {
     }
     let rows = CropRows::of(h.state()).expect("the session's rows");
     assert_eq!(listed(&rows), ["Crop Preview", "Background"]);
-    let background = rows.info(&CROP_BACKGROUND);
+    let background = rows.info(&rows.background_row());
     assert!(!background.italic && !background.background && !background.locks.any(), "an upright Background row without a lock");
-    assert!(rows.info(&CROP_PREVIEW).visible && background.visible, "both eyes on");
-    assert_eq!(rows.selection().active, Some(CROP_PREVIEW), "Crop Preview is the selected row");
+    assert!(rows.info(&rows.preview()).visible && background.visible, "both eyes on");
+    assert_eq!(rows.selection().active, Some(rows.preview()), "Crop Preview is the selected row");
     assert_eq!(layers(&h), before, "the document's layers are unchanged by the session");
 
     crate::crop_ui::discard(h.state_mut());
@@ -166,11 +166,13 @@ fn the_kind_filter_locks_fill_and_footer_are_greyed_and_the_panel_menu_is_tab_gr
     assert!(matches!(rows.as_slice(), [PanelRow::Submenu(name, _)] if name.as_str() == "Tab Group"), "only Tab Group");
 }
 
-/// The thumbnail of `layer`'s pixels as the session's rows render it.
-fn thumbnail(h: &H, layer: LayerId) -> egui::ColorImage {
+/// The thumbnail of the session row `pick` chooses, as the session's rows render it.
+fn thumbnail(h: &H, pick: fn(&CropRows) -> LayerId) -> egui::ColorImage {
     let app = h.state();
     let st = app.session.active_tracked().unwrap();
-    let source = CropThumbs::new(&st.doc, st.revision(), app.session.tools.background);
+    let rows = CropRows::of(app).expect("the session's rows");
+    let layer = pick(&rows);
+    let source = CropThumbs::new(&st.doc, rows.keys, st.revision(), app.session.tools.background);
     let key = LayerThumb::pixels(layer, ThumbContents::EntireDocument);
     match source.render(&key, &ThumbRequest::for_cell(32.0, 2.0)) {
         ThumbRender::Ready(image) => image,
@@ -189,10 +191,10 @@ fn crop_preview_shows_the_visible_layers_and_the_background_row_the_background_c
     let mut h = harness(document(true));
     h.state_mut().run("tools.setColors", json!({"background": "#00c800"})).unwrap();
     pend(&mut h);
-    let preview = thumbnail(&h, CROP_PREVIEW);
+    let preview = thumbnail(&h, CropRows::preview);
     assert!(shows(&preview, ORANGE) && shows(&preview, BLUE), "the Background's pixels and the square");
     assert!(!shows(&preview, CYAN), "a hidden layer is not in the composite");
-    let background = thumbnail(&h, CROP_BACKGROUND);
+    let background = thumbnail(&h, CropRows::background_row);
     assert!(shows(&background, "#00c800") && !shows(&background, ORANGE), "the background colour, not the Background's pixels");
 }
 

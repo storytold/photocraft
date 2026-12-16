@@ -5,8 +5,14 @@
 //! default button, Enter) commits the two lists with `edit.toolbar`, Cancel (Esc, the title bar's ×) leaves the toolbar
 //! as it was.
 //!
-//! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names), so `ui.inspect` reads it and
-//! `ui.dialog.set` changes it. The rail's "…" button keeps the Edit Toolbar drawer.
+//! Save Preset… and Load Preset… (#14624) write and read `.tbr` toolbar presets through `edit.toolbar`'s `savePreset`
+//! and `loadPreset`. A loaded preset fills both lists and the letters in the dialog only (`apply: false`); Done keeps it
+//! with its letters and Show flags, Cancel drops it. A file that can't be read gives an alert and changes nothing.
+//! Save Preset… writes the letters the dialog shows, edits included.
+//!
+//! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names), `restored` (Restore
+//! Defaults was pressed, so Done also turns every Show flag on) and the read-only `presetLoaded` (Load Preset… read a
+//! preset that Done keeps), so `ui.inspect` reads it and `ui.dialog.set` changes it. The rail's "…" button and the Edit Toolbar row of its flyout open this dialog too.
 //!
 //! Drag and drop (#14618): the lists are the framework's `List`s. A tool row dropped on the line between two rows of a
 //! group joins that group there; dropped on any other line it becomes a one-tool group there; within a list or across
@@ -23,19 +29,28 @@
 //! field takes the tool's letter away. Done stores the changed letters through `edit.keyboardShortcuts`, the writer the
 //! Keyboard Shortcuts dialog uses; Cancel drops them. The `letters` field (tool name to letter, `""` for none) reads and
 //! sets them over the control channel.
+//!
+//! The "Show:" row under the lists (#20034) holds four toggle buttons, all on by default: the "…" slot, the
+//! foreground/background colour chips, the Quick Mask button and the Screen Mode button. Each is an icon-only toggle
+//! whose tooltip is also its accessible name, reported toggled or not; on, its icon sits on a filled plate, off, the icon
+//! stands alone. Done writes the four with the lists (`showMore`, `showColors`, `showQuickMask`, `showScreenMode` of
+//! `edit.toolbar`); Restore Defaults turns them all on; Cancel drops the changes. The fields of those names read and set
+//! them over the control channel.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use craft::behavior::{DisplayOrder, EditEvent, ItemSource};
+use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource};
 use craft::keymap::{Chord, CommandKind};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{
-    Bind, CollectionEvent, DragScope, DropAt, DropKind, DropPlace, ListDrag, ReorderRule, RowPreview, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _,
+    Bind, CollectionEvent, DragScope, DropAt, DropKind, DropPlace, Gap, ListDrag, Props as _, ReorderRule, RowPreview, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _,
 };
 use craft::ui::dialog::{Alert, ButtonPlace, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog, dialog_id};
 use craft::ui::display::Text;
+use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow, RowInk};
 use craft::ui::patterns::form_dialogs::FormDialog;
@@ -66,31 +81,92 @@ const LETTER_WIDTH: f32 = 22.0;
 /// double-click on it.
 const LETTER_SLOT: f32 = 30.0;
 
+/// The Show row's toggles in the order the dialog shows them: the `edit.toolbar` flag each writes, its icon, and its
+/// tooltip, which is also its accessible name.
+pub(super) const SHOW: [(&str, &str, &str); 4] = [
+    ("showMore", "ellipsis", "Toggle showing extra tools in the last toolbar slot"),
+    ("showColors", "fg-bg-colors", "Show Foreground/Background Colors"),
+    ("showQuickMask", "quick-mask-off", "Show Quick Mask Mode"),
+    ("showScreenMode", "app_window", "Show Screen Mode"),
+];
+
 /// The footer index of Restore Defaults: the extra buttons count from 2, after Done and Cancel.
 const RESTORE_DEFAULTS: usize = 2;
 /// The footer index of Clear Tools.
 const CLEAR_TOOLS: usize = 3;
+/// The footer index of Save Preset….
+const SAVE_PRESET: usize = 4;
+/// The footer index of Load Preset….
+const LOAD_PRESET: usize = 5;
+/// The name the Save Preset… dialog suggests.
+const PRESET_NAME: &str = "Untitled.tbr";
 
 fn label(text: &str) -> Label {
     Label::from(text.to_string())
 }
 
-/// The two lists the dialog edits, each a list of groups of tool names.
+/// The two lists the dialog edits, each a list of groups of tool names, the Show row's four toggles, and the last preset
+/// Load Preset… read (base64), whose letters Done keeps too, with the letters every preset loaded since the open set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolLists {
     pub toolbar: Vec<Vec<String>>,
     pub extras: Vec<Vec<String>>,
+    /// The Show toggles as set in the dialog, in [`SHOW`] order; while `restored`, they all show on.
+    pub show: [bool; 4],
+    pub preset: Option<String>,
+    /// The letters the presets loaded since the open set, by tool name (`""`: none), a later preset's over an earlier
+    /// one's: Done keeps them all, unchecked as a preset's letters are, so loading a preset that doesn't name a tool keeps
+    /// the letter an earlier one gave it.
+    pub preset_letters: BTreeMap<String, String>,
+    /// Restore Defaults was pressed: Done also turns the toolbar's Show flags back on, as the reference application's
+    /// Restore Defaults does.
+    pub restored: bool,
 }
 
 impl ToolLists {
-    fn of(layout: ToolbarLayout) -> Self {
-        ToolLists { toolbar: layout.toolbar, extras: layout.extras }
+    fn of(toolbar: &ToolbarCustomization) -> Self {
+        let ToolbarLayout { toolbar: groups, extras } = toolbar.layout();
+        let show = [toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode];
+        ToolLists { toolbar: groups, extras, show, preset: None, preset_letters: BTreeMap::new(), restored: false }
+    }
+
+    /// The `edit.toolbar` params that make these lists, the Show toggles as the row shows them (all on after Restore
+    /// Defaults) and a loaded preset's letters the toolbar's. The single-tool `hidden` list is cleared, so the lists say
+    /// everything (a tool it held is already in Extra Tools here).
+    fn params(&self) -> Value {
+        let mut params = json!({"toolbar": self.toolbar, "extras": self.extras, "hidden": []});
+        if let Some(data) = &self.preset {
+            params["loadPreset"] = json!({ "data": data });
+        }
+        if !self.preset_letters.is_empty() {
+            params["letters"] = json!(self.preset_letters);
+        }
+        for ((flag, ..), on) in SHOW.iter().zip(self.shown()) {
+            params[*flag] = json!(on);
+        }
+        params
     }
 
     /// Restore Defaults: the default groups and no Extra Tools (a tool the defaults leave out stays in Extra Tools, as
-    /// the layout itself places it).
+    /// the layout itself places it), and every Show toggle on. The toggles as they were stay behind `restored`, so
+    /// taking it back over the control channel brings them back. A loaded preset is dropped with its letters.
     pub(super) fn restore_defaults(&mut self) {
-        *self = ToolLists::of(ToolbarCustomization::default().layout());
+        *self = ToolLists { show: self.show, restored: true, ..ToolLists::of(&ToolbarCustomization::default()) };
+    }
+
+    /// The Show toggles as the dialog shows them and Done writes them, in [`SHOW`] order.
+    pub(crate) fn shown(&self) -> [bool; 4] {
+        if self.restored { [true; 4] } else { self.show }
+    }
+
+    /// Turns the Show toggle at `at` ([`SHOW`] order) on or off; the others keep what they show.
+    pub(crate) fn set_shown(&mut self, at: usize, on: bool) {
+        let mut show = self.shown();
+        if let Some(flag) = show.get_mut(at) {
+            *flag = on;
+        }
+        self.show = show;
+        self.restored = false;
     }
 
     /// Clear Tools: every Toolbar group moves, in order, to the front of Extra Tools.
@@ -150,19 +226,34 @@ fn shown_rows(ctx: &egui::Context, height: f32) -> u16 {
     (height / row).floor().clamp(4.0, f32::from(u16::MAX)) as u16
 }
 
+/// A preset button pressed, for the result pump to answer with a file dialog (the host shows the dialog without the
+/// app).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresetAsk {
+    Save,
+    Load,
+}
+
 /// The open Customize Toolbar dialog.
 pub(crate) struct CustomizeToolbarDialog {
     lists: ToolLists,
     rows: Rows,
     /// Each tool's letter in the dialog: the current one as of the open, then the edits.
     letters: HashMap<Tool, String>,
-    /// The letters as of the open, which Done compares with.
+    /// The letters Done compares with: the stored ones as of the open, or as a loaded preset leaves them.
     opened: HashMap<Tool, String>,
+    /// The stored letters as of the open, which Restore Defaults goes back to after a preset was loaded.
+    stored: HashMap<Tool, String>,
     /// The plain letters that commands other than tools hold, with the command's name.
     taken: HashMap<char, String>,
     editor: Option<Editor>,
-    /// A refused letter's message, which the result pump shows as an alert over the dialog.
+    /// A refused letter's or preset file's message, which the result pump shows as an alert over the dialog.
     alert: Option<String>,
+    ask: Option<PresetAsk>,
+}
+
+fn dialog_key() -> DialogId {
+    dialog_id("photocraft.customizeToolbar")
 }
 
 impl CustomizeToolbarDialog {
@@ -206,6 +297,16 @@ impl CustomizeToolbarDialog {
             let draft = self.letters.get(&tool).cloned().unwrap_or_default();
             self.editor = Some(Editor { tool, draft, focus: true });
         }
+    }
+
+    /// Restore Defaults: the default lists. A loaded preset is dropped with its letters, which go back to the stored
+    /// ones; without one, the letters edited here stay.
+    pub(super) fn restore_defaults(&mut self) {
+        if self.lists.preset.is_some() {
+            self.letters = self.stored.clone();
+            self.opened = self.stored.clone();
+        }
+        self.lists.restore_defaults();
     }
 
     fn customized(&self, lists: ToolLists) -> Customized {
@@ -548,13 +649,21 @@ fn held_id(side: Side) -> egui::Id {
     })
 }
 
-/// A tool row as the lists draw it: the tool's icon, name and letter (`None` while the field that edits it shows over
-/// its slot).
+/// What a row shows for a tool with no letter, in the letter's place.
+const NO_LETTER: &str = "-";
+
+/// The letter a row shows for `letter` (`""` for none): the letter, or [`NO_LETTER`].
+fn shown_letter(letter: &str) -> &str {
+    if letter.is_empty() { NO_LETTER } else { letter }
+}
+
+/// A tool row as the lists draw it: the tool's icon, name and letter (`""` for none, shown as [`NO_LETTER`] in the row's
+/// ink, so dimmed in Extra Tools; `None` while the field that edits it shows over its slot).
 fn tool_row(tool: Tool, rows: &Rows, letter: Option<&str>, ink: RowInk) -> ListRow<'static> {
     let text = rows.get(&tool).cloned().unwrap_or_else(|| name(tool).to_string());
     let mut row = ListRow::new(label(&text)).icon(IconSpec::svg(crate::icons::tool_icon(tool)));
-    if let Some(letter) = letter.filter(|letter| !letter.is_empty()) {
-        row = row.trailing(label(letter));
+    if let Some(letter) = letter {
+        row = row.trailing(label(shown_letter(letter)));
     }
     row.ink(ink)
 }
@@ -575,7 +684,7 @@ fn letter_spot(ui: &mut egui::Ui, row: usize, tool: Tool, slot: egui::Rect, cx: 
             letter_field(&mut field, &text, editor, cx.out);
         }
         _ => {
-            let letter = cx.letters.get(&tool).map_or("", String::as_str);
+            let letter = shown_letter(cx.letters.get(&tool).map_or("", String::as_str));
             let shown = ui.interact(slot, ui.scope_id().with(("customize-toolbar-letter", row)), egui::Sense::click());
             let name = format!("{}: {text}", tl!("Keyboard Shortcut"));
             shown.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {letter}")));
@@ -646,7 +755,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'
     let over = std::cell::Cell::new(None);
     let (rows, letters) = (cx.rows, cx.letters);
     let editing = cx.editor.as_ref().map(|editor| editor.tool);
-    let letter = |tool: Tool| if editing == Some(tool) { None } else { letters.get(&tool).map(String::as_str) };
+    let letter = |tool: Tool| if editing == Some(tool) { None } else { Some(letters.get(&tool).map_or("", String::as_str)) };
     let out = List::<usize>::new(label(title))
         .min_rows(shown_rows)
         .max_rows(shown_rows)
@@ -752,17 +861,36 @@ fn ghost(ui: &egui::Ui, tools: &[(Tool, egui::Rect)], rows: &Rows, letters: &Has
             ui.set_width(source.width());
             ui.multiply_opacity(0.5);
             List::<usize>::new(label(tl!("Dragged tools"))).select(SelectMode::None).show_items(ui, &copy, &mut |key, _| match copy.entries.get(*key) {
-                Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, letters.get(&tool).map(String::as_str), ink),
+                Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, Some(letters.get(&tool).map_or("", String::as_str)), ink),
                 _ => ListRow::spacer(),
             });
         });
+}
+
+/// The "Show:" row: its label, then one icon-only toggle per [`SHOW`] entry. A toggle's tooltip is its accessible name,
+/// and the framework reports it toggled or not; on, the icon sits on the toggle's filled plate, off, it stands alone, so
+/// the state reads from the plate's shape as well as its colour.
+fn show_row(ui: &mut egui::Ui, lists: &mut ToolLists) {
+    let shown = lists.shown();
+    Row::new().align(RowAlign::Center).gap(Gap::Tight).show(ui, |ui, _| {
+        Text::new(label(tl!("Show:"))).show(ui);
+        for (at, ((_, icon, tip), on)) in SHOW.iter().zip(shown).enumerate() {
+            let tip = tl!(tip);
+            let out = ToggleButton::new(label(tip), Bind::given(on)).icon(IconSpec::svg(IconId::new(icon))).icon_only().tooltip(tip.to_owned()).show(ui);
+            if let Some(&picked) = out.value()
+                && picked != on
+            {
+                lists.set_shown(at, picked);
+            }
+        }
+    });
 }
 
 impl StackDialog for CustomizeToolbarDialog {
     type Result = Customized;
 
     fn id(&self) -> DialogId {
-        dialog_id("photocraft.customizeToolbar")
+        dialog_key()
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Customized>> {
@@ -771,10 +899,12 @@ impl StackDialog for CustomizeToolbarDialog {
         let extras = [
             FooterButton::new(label(tl!("Restore Defaults")), DialogRole::Other).stays_open(true),
             FooterButton::new(label(tl!("Clear Tools")), DialogRole::Other).stays_open(true),
+            FooterButton::new(label(tl!("Save Preset…")), DialogRole::Other).stays_open(true),
+            FooterButton::new(label(tl!("Load Preset…")), DialogRole::Other).stays_open(true),
         ];
-        // The lists take what the window has left after the title and help text (about 200 points), up to 440 and at
-        // least 120, so the dialog fits a short window.
-        let height = (ui.ctx().content_rect().height() - 200.0).clamp(120.0, 440.0);
+        // The lists take what the window has left after the title, the help text and the Show row (about 240 points), up
+        // to 440 and at least 120, so the dialog fits a short window.
+        let height = (ui.ctx().content_rect().height() - 240.0).clamp(120.0, 440.0);
         let shown = FormDialog::new(label(tl!("Customize Toolbar")), Bind::bound(&mut *lists))
             .ok_label(label(tl!("Done")))
             .button_place(ButtonPlace::Side)
@@ -804,6 +934,8 @@ impl StackDialog for CustomizeToolbarDialog {
                     // A drop the lists offered always fits the lists it was offered on.
                     let _ = lists.apply(&mv);
                 }
+                ui.add_space(8.0);
+                show_row(ui, lists);
                 true
             });
         // A field its row no longer shows wholly (scrolled away, moved, cleared) cannot lose focus where the edit sees it:
@@ -817,13 +949,15 @@ impl StackDialog for CustomizeToolbarDialog {
         self.handle(out);
         match shown.picked {
             Some(RESTORE_DEFAULTS) => {
-                self.lists.restore_defaults();
+                self.restore_defaults();
                 ui.ctx().request_repaint();
             }
             Some(CLEAR_TOOLS) => {
                 self.lists.clear_tools();
                 ui.ctx().request_repaint();
             }
+            Some(SAVE_PRESET) => self.ask = Some(PresetAsk::Save),
+            Some(LOAD_PRESET) => self.ask = Some(PresetAsk::Load),
             _ => {}
         }
         match (shown.accepted, shown.closed) {
@@ -840,7 +974,15 @@ impl StackDialog for CustomizeToolbarDialog {
     fn json_fields(&self) -> Option<Value> {
         let letters: serde_json::Map<String, Value> =
             Tool::ALL.into_iter().map(|tool| (format!("{tool:?}"), json!(self.letters.get(&tool).map_or("", String::as_str)))).collect();
-        Some(json!({"__command": "edit.toolbar", "toolbar": self.lists.toolbar, "extras": self.lists.extras, "letters": letters}))
+        Some(
+            json!({"__command": "edit.toolbar", "toolbar": self.lists.toolbar, "extras": self.lists.extras, "restored": self.lists.restored, "presetLoaded": self.lists.preset.is_some(), "letters": letters}),
+        )
+        .map(|mut fields| {
+            for ((flag, ..), on) in SHOW.iter().zip(self.lists.shown()) {
+                fields[*flag] = json!(on);
+            }
+            fields
+        })
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
@@ -848,6 +990,8 @@ impl StackDialog for CustomizeToolbarDialog {
             "move" => self.lists.apply(&Move::from_json(&value)?)?,
             "toolbar" => self.lists.toolbar = parse_groups(field, value)?,
             "extras" => self.lists.extras = parse_groups(field, value)?,
+            "restored" => self.lists.restored = value.as_bool().ok_or("`restored` is true or false")?,
+            "presetLoaded" => return Err("`presetLoaded` is read only: Load Preset… sets it, Restore Defaults clears it".to_string()),
             // Each tool's letter as the editor commits it; one refused letter changes none of them.
             "letters" => {
                 let Value::Object(letters) = value else { return Err("`letters` maps tool names to a letter, or \"\" for none".to_string()) };
@@ -864,7 +1008,14 @@ impl StackDialog for CustomizeToolbarDialog {
                     }
                 }
             }
-            _ => return Err(format!("the Customize Toolbar dialog has no field `{field}`")),
+            // The Show toggles, by their `edit.toolbar` flag.
+            _ => {
+                let Some(at) = SHOW.iter().position(|(flag, ..)| *flag == field) else {
+                    return Err(format!("the Customize Toolbar dialog has no field `{field}`"));
+                };
+                let on = value.as_bool().ok_or_else(|| format!("`{field}` is true or false"))?;
+                self.lists.set_shown(at, on);
+            }
         }
         ctx.request_repaint();
         Ok(())
@@ -872,8 +1023,8 @@ impl StackDialog for CustomizeToolbarDialog {
 }
 
 /// Opens the dialog on the stored layout. It needs no document.
-pub(super) fn open(app: &mut PhotocraftApp) -> DialogId {
-    let lists = ToolLists::of(app.session.prefs().toolbar.layout());
+pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
+    let lists = ToolLists::of(&app.session.prefs().toolbar);
     // The reference lists the bare names ("Rectangular Marquee"), without " Tool".
     let rows = Tool::ALL.into_iter().map(|tool| (tool, tl!(tool.label()).trim_end_matches(" Tool").to_string())).collect();
     let letters: HashMap<Tool, String> = Tool::ALL
@@ -881,14 +1032,26 @@ pub(super) fn open(app: &mut PhotocraftApp) -> DialogId {
         .filter_map(|tool| crate::tool_shortcuts::shortcut(app, tool).filter(|letter| !letter.is_empty()).map(|letter| (tool, letter)))
         .collect();
     let taken = taken_letters(app);
-    let dialog = CustomizeToolbarDialog { lists, rows: Arc::new(rows), opened: letters.clone(), letters, taken, editor: None, alert: None };
+    let dialog = CustomizeToolbarDialog {
+        lists,
+        rows: Arc::new(rows),
+        opened: letters.clone(),
+        stored: letters.clone(),
+        letters,
+        taken,
+        editor: None,
+        alert: None,
+        ask: None,
+    };
     app.framework.dialogs.open(dialog)
 }
 
-/// The dialog's result pump (a `TAKERS` row). A refused letter's alert opens over the dialog. Done makes the two lists
-/// the toolbar's layout; the single-tool `hidden` list is cleared, so the lists say everything (a tool it held is
-/// already in Extra Tools here). The changed letters go through `edit.keyboardShortcuts`; a letter back at the tool's
-/// default drops the override, so the tool keeps its group's Shift cycling. No history state.
+/// The dialog's result pump (a `TAKERS` row). A refused letter's alert opens over the dialog, and a preset button asks
+/// for its file. Done makes the two lists the toolbar's layout and writes the four Show flags as the Show row shows them
+/// (all on after Restore Defaults), with a loaded preset's letters; the single-tool `hidden` list is cleared, so the
+/// lists say everything (a tool it held is already in Extra Tools here). The changed letters go through
+/// `edit.keyboardShortcuts`; a letter back at the tool's default drops the override, so the tool keeps its group's Shift
+/// cycling. No history state.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some(dialog) = app.framework.dialogs.get_mut::<CustomizeToolbarDialog>()
         && let Some(message) = dialog.alert.take()
@@ -896,9 +1059,36 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         let parent = dialog.id();
         app.framework.dialogs.open_child(HostedAlert::new(Alert::new(tl!(TITLE), message)), parent);
     }
+    let ask = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()).and_then(|dialog| dialog.ask.take());
+    let asked = match ask {
+        Some(PresetAsk::Save) => app.pick_save(PRESET_NAME, |app, path| save_preset(app, &path)),
+        // The file usually comes after this pump returns, when an error would only reach the status bar: a file that
+        // can't be read (too large, say) or that the command refuses waits as the dialog's alert instead. The file
+        // arrives after the frame's dialog pass, so a repaint shows the loaded lists or the alert without waiting for
+        // input.
+        Some(PresetAsk::Load) => app.pick_file_bytes_limited(&["tbr"], craft_psd::tbr::MAX_BYTES as u64, |app, file| {
+            let loaded = file.and_then(|(_, bytes)| load_preset(app, &bytes)).or_else(|error| {
+                match app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()) {
+                    Some(dialog) => {
+                        dialog.alert = Some(error);
+                        Ok(Value::Null)
+                    }
+                    None => Err(error),
+                }
+            });
+            app.ctx().request_repaint();
+            loaded
+        }),
+        None => Ok(Value::Null),
+    };
+    if let Err(error) = asked
+        && error != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::alert(app, error);
+    }
     while let Some(result) = app.framework.dialogs.take::<CustomizeToolbarDialog>() {
         let DialogResult::Ok(Customized { lists, letters }) = result else { continue };
-        let mut done = app.run("edit.toolbar", json!({"toolbar": lists.toolbar, "extras": lists.extras, "hidden": []})).map(|_| ());
+        let mut done = app.run("edit.toolbar", lists.params()).map(|_| ());
         if done.is_ok() && !letters.is_empty() {
             // A command other than a tool may have taken a letter while the dialog was open (a shortcut set over the
             // control channel): the letter is refused now, with the same alert as at the edit, and the write takes no
@@ -931,9 +1121,68 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
 }
 
+/// Save Preset…: writes what the open dialog shows (its lists, its letters, and a loaded preset's Show flags) to `path`
+/// as a `.tbr`, keeping nothing (`apply: false`). The dialog stays open.
+pub(super) fn save_preset(app: &mut PhotocraftApp, path: &str) -> Result<Value, String> {
+    let dialog = app.framework.dialogs.get_by_id::<CustomizeToolbarDialog>(dialog_key()).ok_or("the Customize Toolbar dialog closed")?;
+    let mut params = dialog.lists.params();
+    params["apply"] = json!(false);
+    params["savePreset"] = json!(true);
+    // A `.tbr` holds only the letters A-Z: a tool on another key (F2) is left out, so it is saved without a letter.
+    let letter = |tool| dialog.letters.get(&tool).map_or("", String::as_str);
+    let letters: serde_json::Map<String, Value> = Tool::ALL
+        .into_iter()
+        .filter(|&tool| matches!(letter(tool).as_bytes(), [] | [b'A'..=b'Z' | b'a'..=b'z']))
+        .map(|tool| (tool.id().to_string(), json!(letter(tool))))
+        .collect();
+    params["letters"] = Value::Object(letters);
+    let reply = app.run("edit.toolbar", params)?;
+    let bytes = reply["preset"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the toolbar command returned no preset")?;
+    let write = app.services.write.as_mut().ok_or("no writer configured")?;
+    write(path, &bytes)?;
+    Ok(json!({ "path": path }))
+}
+
+/// Load Preset…: reads a `.tbr` into the open dialog (both lists and its tools' letters), keeping nothing until Done
+/// (`apply: false`). A file `edit.toolbar` refuses changes nothing in the dialog. An open letter edit ends without
+/// committing; letters edited in the dialog on tools the preset sets no letter for stay.
+pub(super) fn load_preset(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value, String> {
+    // Refused before it is copied into base64; the command refuses the same size.
+    if bytes.len() > craft_psd::tbr::MAX_BYTES {
+        return Err(format!("could not read the toolbar preset: it is larger than {} bytes", craft_psd::tbr::MAX_BYTES));
+    }
+    let data = photocraft_engine::paint::tile::b64_encode(bytes);
+    let reply = app.run("edit.toolbar", json!({"loadPreset": {"data": data}, "apply": false}))?;
+    let groups = |key: &str| serde_json::from_value::<Vec<Vec<String>>>(reply[key].clone()).map_err(|e| e.to_string());
+    // The preset's Show flags show in the Show row, so Done keeps them.
+    let show = SHOW.map(|(flag, ..)| reply[flag].as_bool().unwrap_or(true));
+    let dialog = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()).ok_or("the Customize Toolbar dialog closed")?;
+    let mut preset_letters = std::mem::take(&mut dialog.lists.preset_letters);
+    preset_letters.extend(reply["letters"].as_object().into_iter().flatten().filter_map(|(name, l)| Some((name.clone(), l.as_str()?.to_string()))));
+    let lists = ToolLists { toolbar: groups("toolbar")?, extras: groups("extras")?, show, preset: Some(data), preset_letters, restored: false };
+    // Done stores the preset's letters with the lists, so they are the letters its own letter edits compare with.
+    for (name, loaded) in reply["letters"].as_object().into_iter().flatten() {
+        let (Some(tool), Some(loaded)) = (Tool::from_name(name), loaded.as_str()) else { continue };
+        for letters in [&mut dialog.letters, &mut dialog.opened] {
+            if loaded.is_empty() {
+                letters.remove(&tool);
+            } else {
+                letters.insert(tool, loaded.to_string());
+            }
+        }
+    }
+    dialog.editor = None;
+    dialog.lists = lists;
+    Ok(Value::Null)
+}
+
 #[cfg(test)]
 #[path = "../../customize_toolbar_dialog_tests.rs"]
 mod customize_toolbar_dialog_tests;
+
+#[cfg(test)]
+#[path = "../../customize_toolbar_presets_tests.rs"]
+mod customize_toolbar_presets_tests;
 
 #[cfg(test)]
 #[path = "../../customize_toolbar_drag_drop_tests.rs"]
@@ -942,3 +1191,11 @@ mod customize_toolbar_drag_drop_tests;
 #[cfg(test)]
 #[path = "../../customize_toolbar_inline_shortcut_tests.rs"]
 mod customize_toolbar_inline_shortcut_tests;
+
+#[cfg(test)]
+#[path = "../../customize_toolbar_show_row_tests.rs"]
+mod customize_toolbar_show_row_tests;
+
+#[cfg(test)]
+#[path = "../../customize_toolbar_no_letter_dash_tests.rs"]
+mod customize_toolbar_no_letter_dash_tests;

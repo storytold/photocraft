@@ -73,6 +73,31 @@ pub fn rotated_size(size: Size, deg: f64) -> Size {
     Size::new(nw as u32, nh as u32)
 }
 
+/// #14471, measured for Image Rotation > Arbitrary: the turned image starts at the top-left of its
+/// UNROUNDED bounding box, so the pixel that rounding the canvas size up adds lands on the right and
+/// bottom instead of half a pixel on every side (359.99 degrees keeps the corner pixel's red square
+/// instead of mixing it with the background). Indexed documents and artboard documents were not
+/// measured and keep the turn about the middle of the rounded canvas, as do the turned Crop and
+/// Straighten.
+fn turn_sits_flush(doc: &Document) -> bool {
+    doc.mode != ColorMode::Indexed && !doc.has_artboards()
+}
+
+/// The map that turns the `old` canvas by `deg` (clockwise on screen, y down: x' = c·x − s·y,
+/// y' = s·x + c·y) about its centre onto the `new` canvas. The centre lands on the middle of the
+/// `new` canvas, or, when `flush`, on the middle of the unrounded turned box (see [`turn_sits_flush`]).
+fn rotation_affine(old: Size, new: Size, deg: f64, flush: bool) -> Affine {
+    let (sn, cs) = deg.to_radians().sin_cos();
+    let (ow, oh) = (f64::from(old.width), f64::from(old.height));
+    let (cx, cy) = (ow / 2.0, oh / 2.0);
+    let (nx, ny) = if flush {
+        ((ow * cs.abs() + oh * sn.abs()) / 2.0, (ow * sn.abs() + oh * cs.abs()) / 2.0)
+    } else {
+        (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0)
+    };
+    Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] }
+}
+
 pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
     // #14465: with no `interpolation` param the resampling comes from Preferences ›
     // General › Image Interpolation; the preference's own names feed `Interp::parse`, so
@@ -141,12 +166,10 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
     // Color Sampler points turn with the canvas (the same map the edit applies to the geometry).
     // They are pixel indices, so map the pixel's centre, as the warp samples the pixels.
     {
-        let old = s.active().ok_or(EngineError::NoDocument)?.doc.size;
-        let new = rotated_size(old, deg);
-        let (sn, cs) = deg.to_radians().sin_cos();
-        let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-        let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
-        let a = Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] };
+        let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let old = d.size;
+        let flush = image_rotation && turn_sits_flush(d);
+        let a = rotation_affine(old, rotated_size(old, deg), deg, flush);
         s.set_canvas_map(a, Affine::translate(0.5, 0.5).then(&a).then(&Affine::translate(-0.5, -0.5)));
     }
     let size = s.edit("Rotate Canvas", |doc, _| {
@@ -154,18 +177,17 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let new = rotated_size(old, deg);
         let (sn, cs) = deg.to_radians().sin_cos();
         let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-        let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
-        // Clockwise on screen (y down): x' = c·x − s·y, y' = s·x + c·y about the centres.
-        let a = Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] };
+        let a = rotation_affine(old, new, deg, image_rotation && turn_sits_flush(doc));
         let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
         let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
         doc.size = new;
+        super::image_cmds::clear_psd_rects(&mut doc.layers);
         let canvas = doc.bounds();
         let fmt = doc.pixel_format();
         let dpi = doc.resolution_dpi;
         let background_id = doc.background().map(|l| l.id);
-        // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860).
-        crate::canvas_geom::map_missing_font_type(&mut doc.layers, &mut |c| photocraft_algo::transform::warp_surface(c, c.content_bounds(), &h, interp))?;
+        // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
+        // warps them with the layer (#7278).
         for l in doc.layers.iter_mut() {
             let background = Some(l.id) == background_id;
             if background && let Some(surf) = l.surface_mut() {
@@ -224,12 +246,11 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         // while the UNROUNDED turned bounding box sits flush at the new canvas's origin - on a
         // 400x300 canvas turned 30° that lands x=100 at 236.60 and y=50 at 43.30, both within
         // 0.15 px of the reference's 236.49 and 43.19 (the exact rule is not settled, so no
-        // further refinement is guessed). The content itself is centred in the ROUNDED canvas,
-        // so on a non-right angle the guides hug the unrounded geometry, up to a pixel off the
-        // painted edge - as measured. Guide COLOURS for a turned canvas were not measured and
-        // stay cleared as today; guides that end up off the new canvas follow the same rule
-        // continued, they are kept. The turned Crop and Straighten pass keep_guides=false: not
-        // measured there, so they drop guides exactly as they do today.
+        // further refinement is guessed). With flush Image Rotation, the pixels share that
+        // unrounded origin. Indexed and artboard documents still centre the pixels in the
+        // rounded canvas, which can leave a subpixel offset from the guides. Guide colours
+        // stay cleared, and off-canvas guides keep their transformed positions. Turned Crop
+        // and Straighten with cropping enabled centre the content and drop guides (keep_guides=false).
         if !keep_guides {
             doc.guides = Default::default();
         } else if sn.abs() > 1e-9 && cs.abs() > 1e-9 {
@@ -377,10 +398,28 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 
 // ---------- flatten helpers ----------
 
-/// The flattened image as straight RGBA (over white when `opaque`).
-fn composite(doc: &Document, opaque: bool) -> Vec<[f32; 4]> {
-    let buf = photocraft_compose::flatten(doc);
-    if opaque { buf.over_background([1.0, 1.0, 1.0]).into_px() } else { buf.into_px() }
+/// The flattened image as straight RGBA (over white when `opaque`), or `cmd`'s refusal of a
+/// canvas past the compositor's limit (whose flatten would be empty, not the canvas's size) or
+/// whose four floats a pixel are past the working-memory budget.
+fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
+    crate::file_cmds::check_flattenable(doc, cmd)?;
+    // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
+    // as floats, up to four, reserved at once) while it is still held, and the palette index of
+    // each pixel; beside them the 8-bit surface they are written to, charged by its whole tiles.
+    let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
+    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 1, surface, "Indexed Color")?;
+    let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
+    // Over white in place: a composited copy beside the flatten would double the budget charged.
+    if opaque {
+        for p in &mut px {
+            let a = p[3];
+            for c in &mut p[..3] {
+                *c = *c * a + (1.0 - a);
+            }
+            p[3] = 1.0;
+        }
+    }
+    Ok(px)
 }
 
 /// Replace the document's layers by one 8-bit layer holding `px` in `mode`'s storage format.
@@ -388,7 +427,8 @@ fn single_layer(doc: &mut Document, active: &mut Option<LayerId>, mode: ColorMod
     let fmt = storage_format(mode);
     // Reuse one format-sized pixel buffer instead of allocating a Vec for every pixel.
     let mut pixel = vec![0.0; fmt.channels()];
-    let mut data = Vec::new();
+    // Its whole size at once: a growing Vec can hold up to twice what it needs.
+    let mut data = Vec::with_capacity(px.len().saturating_mul(fmt.channels()));
     for q in px {
         photocraft_raster::from_rgba_into(&fmt, *q, &mut pixel);
         data.extend_from_slice(&pixel);
@@ -452,8 +492,18 @@ fn parse_dither(s: &str) -> Option<Dither> {
 
 /// Convert a tool colour from the working RGB space into the samples used by the
 /// flattened document. RGB and Indexed documents keep their own document profile;
-/// grayscale output is a scalar sample replicated into the flattened RGB view.
-fn working_matte_color(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[f32; 3]> {
+/// grayscale output is a scalar sample replicated into the flattened RGB view. The tool
+/// colour's alpha component is ignored.
+pub fn indexed_matte_from_working_rgb(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[f32; 3]> {
+    // As `convert_mode`: under an automation gate a working RGB, or the working space an untagged
+    // document is taken in, stored as an .icc path is outside the caller's directory capabilities,
+    // so it is refused before either is read.
+    if s.authorize.is_some() && (s.color().working_reads_file(None, ColorMode::Rgb) || s.color().untagged_reads_file(doc)) {
+        return Err(bad(
+            "image.mode.indexedColor",
+            "the working space in Color Settings is a profile file, which automation can't read; pass the matte as #rrggbb",
+        ));
+    }
     let destination = match crate::color_cmds::mode_space(doc.mode) {
         // An untagged RGB or Grayscale document is taken in Color Settings' working space (#14224),
         // which is where the tool colour above already lives.
@@ -485,8 +535,8 @@ fn indexed_matte(s: &Session, p: &Value) -> Result<Option<[f32; 3]>> {
             "black" => [0.0; 3],
             "gray" => [128.0 / 255.0; 3],
             "netscapeGray" => [192.0 / 255.0; 3],
-            "foreground" => working_matte_color(s, doc, s.tools.foreground)?,
-            "background" => working_matte_color(s, doc, s.tools.background)?,
+            "foreground" => indexed_matte_from_working_rgb(s, doc, s.tools.foreground)?,
+            "background" => indexed_matte_from_working_rgb(s, doc, s.tools.background)?,
             value if value.len() == 7 && value.starts_with('#') => p
                 .get("matte")
                 .and_then(parse_color)
@@ -522,7 +572,7 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
     let (pal_len, transparent) = s.edit("Indexed Color", |doc, active| {
-        let mut px = composite(doc, !transparency && matte.is_none());
+        let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         if let Some(matte) = matte {
             for pixel in &mut px {
                 let alpha = pixel[3].clamp(0.0, 1.0);
@@ -993,6 +1043,9 @@ mod rotate_canvas_right_angle_tests;
 #[cfg(test)]
 #[path = "rotate_canvas_selection_tests.rs"]
 mod rotate_canvas_selection_tests;
+#[cfg(test)]
+#[path = "rotate_canvas_subpixel_tests.rs"]
+mod rotate_canvas_subpixel_tests;
 #[cfg(test)]
 mod tests;
 

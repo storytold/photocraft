@@ -25,6 +25,29 @@ pub(super) fn has_shape_stroke(s: &Session) -> std::result::Result<(), String> {
     active_shape(s)?.stroke.as_ref().map(|_| ()).ok_or_else(|| "shape has no stroke".into())
 }
 
+/// Whether the locks keep a shape layer's fill and stroke as they are.
+pub fn shape_look_locked(doc: &Document, id: LayerId) -> bool {
+    let locks = doc.effective_locks(id);
+    locks.all || locks.pixels
+}
+
+/// Why Paste Shape Attributes (#18487) can't put the copied fill and stroke on `ids`: nothing
+/// copied, a layer that is no shape layer, or one whose locks keep its look. The menu passes every
+/// selected layer; a call naming its `layer` passes that layer alone.
+pub fn shape_attributes_paste_refusal(s: &Session, ids: &[LayerId]) -> std::result::Result<(), String> {
+    if s.shape_attributes_clipboard.is_none() {
+        return Err("no shape attributes have been copied".into());
+    }
+    let d = s.active().ok_or("no document open")?;
+    if ids.is_empty() {
+        return Err("no layer selected".into());
+    }
+    if !ids.iter().all(|id| d.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))) {
+        return Err("a target layer is not a shape layer".into());
+    }
+    if ids.iter().any(|id| shape_look_locked(&d.doc, *id)) { Err("a target shape layer is locked".into()) } else { Ok(()) }
+}
+
 pub(super) fn can_paste_shape_fill(s: &Session) -> std::result::Result<(), String> {
     active_shape(s)?;
     s.path_fill_clipboard.as_ref().map(|_| ()).ok_or_else(|| "no shape fill copied".into())
@@ -87,9 +110,10 @@ fn live_kind(l: &LiveShape) -> &'static str {
     }
 }
 
-/// Re-renders a shape layer's cache for `doc` (canvas-clipped, document pixel format).
+/// Re-renders a shape layer's cache for `doc` (canvas-clipped, document pixel format), with
+/// pattern fills and strokes painted from the document's patterns.
 pub fn refresh_shape(doc: &Document, sh: &mut ShapeLayer) {
-    sh.cache = Some(vector::render_shape(sh, doc.pixel_format(), doc.bounds()));
+    sh.cache = Some(photocraft_compose::shape_paint::render_shape(doc, sh, doc.pixel_format(), doc.bounds()));
 }
 
 /// A staged stroke edit rendered with the same validation and cache refresh as `shape.edit`.
@@ -323,8 +347,8 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
                     LiveShape::Rect { rect: r(rect), radii: radii.map(|v| v * k) }
                 }
                 LiveShape::Ellipse { rect } => LiveShape::Ellipse { rect: r(rect) },
-                LiveShape::Polygon { rect, sides, star_ratio, corner_radius } => {
-                    LiveShape::Polygon { rect: r(rect), sides, star_ratio, corner_radius: corner_radius * m0.min(m3) }
+                LiveShape::Polygon { rect, sides, star_ratio, corner_radius, fills_box } => {
+                    LiveShape::Polygon { rect: r(rect), sides, star_ratio, corner_radius: corner_radius * m0.min(m3), fills_box }
                 }
                 LiveShape::Triangle { rect, corner_radius } => LiveShape::Triangle { rect: r(rect), corner_radius: corner_radius * m0.min(m3) },
                 LiveShape::ArrowLine { from, to, weight, start, end, width, length, concavity } => {
@@ -555,7 +579,7 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 }
 
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool additions keep the tool's History name; the Polygon tool's press-time additions take
+/// Line Tool and Custom Shape Tool additions keep the tool's History name; the Polygon tool's press-time additions take
 /// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
@@ -578,7 +602,7 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(target) = add_to {
         let op = p.get("op").and_then(Value::as_str).map_or(Some(PathOp::Combine), op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
         let id = LayerId(target);
-        let label = if kind == "line" && label == "Line Tool" { label } else { add_label };
+        let label = if (kind == "line" && label == "Line Tool") || label == "Custom Shape Tool" { label } else { add_label };
         with_shape(s, id, label, |sh, _| {
             // An addition keeps the target layer's Align Edges unless the param says otherwise.
             if let Some(enabled) = use_aligned_rendering {
@@ -651,7 +675,7 @@ pub(super) fn path_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
             let d = s.active().ok_or(EngineError::NoDocument)?;
             (d.doc.work_path.clone().ok_or_else(|| bad(CMD, "there is no Work Path"))?, true)
         }
-        None => (super::resolve_path(s, name)?, false),
+        None => (super::resolve_path_for(s, p)?, false),
     };
     if !path.subpaths.iter().any(|sp| sp.knots.len() >= 2) {
         return Err(bad(CMD, "the path has no segment to make a shape from"));
@@ -682,20 +706,30 @@ pub(super) fn path_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
 /// The History name of a `shape.edit` of layer `id`: an edit of one arrowhead setting of a line
 /// is named after it, "Change Arrowhead End" (#13267). The reference application was measured for
 /// End and Width; Start, Length and Concavity follow the same pattern. Rounding a live triangle
-/// alone is "Change Rounded Triangle" (#13354); a three-sided Polygon is not a Triangle and keeps
-/// "Edit Shape" until the Polygon naming issue lands. Any other edit, several keys at once, or
-/// these keys sent to another shape stay "Edit Shape". A lone `transform` of a line that only scales
-/// it along and across itself (the options bar's W and H, [`line_frame_scale`]) is "Scale Paths"
-/// (#13250).
+/// alone is "Change Rounded Triangle" (#13354). A live polygon's sides or corner-radius change
+/// alone is "Change Polygon Sides" or "Change Rounded Polygon" (#13300); stars are separate.
+/// A lone `transform` of a line that only scales it along and across itself (the options bar's W
+/// and H, [`line_frame_scale`]) is "Scale Paths" (#13250).
+/// Other edits, several keys at once and unchanged polygon parameters stay "Edit Shape".
 fn edit_history_name(s: &Session, id: LayerId, p: &Value) -> &'static str {
     const EDIT: &str = "Edit Shape";
+    // The canvas corner widget keeps its unmeasured label; headless/property edits use the inferred name.
+    if p.get("historyName").and_then(Value::as_str) == Some(EDIT) {
+        return EDIT;
+    }
     let live = s.active().and_then(|st| st.doc.layer(id)).and_then(|l| match &l.content {
         LayerContent::Shape(sh) => sh.live.as_ref(),
         _ => None,
     });
     let Some(o) = p.as_object() else { return EDIT };
-    let mut changed = o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce") && !k.starts_with("__"));
+    let mut changed = o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce" | "historyName" | "stepName") && !k.starts_with("__"));
     let line = matches!(live, Some(LiveShape::Line { .. } | LiveShape::ArrowLine { .. }));
+    let polygon_changed = || {
+        live.is_some_and(|l| {
+            matches!(l, LiveShape::Polygon { star_ratio, .. } if *star_ratio >= 1.0)
+                && live_from_params("shape.edit", "polygon", p, Some(l)).is_ok_and(|next| &next != l)
+        })
+    };
     match (changed.next(), changed.next()) {
         (Some("arrowStart"), None) if line => "Change Arrowhead Start",
         (Some("arrowEnd"), None) if line => "Change Arrowhead End",
@@ -705,17 +739,63 @@ fn edit_history_name(s: &Session, id: LayerId, p: &Value) -> &'static str {
         (Some("cornerRadius"), None) if matches!(live, Some(LiveShape::Triangle { .. })) => "Change Rounded Triangle",
         // The options bar's W and H of a line (#13250): a resize in the line's own frame.
         (Some("transform"), None) if live.zip(nums::<6>(p, "transform")).is_some_and(|(l, m)| is_line_frame_scale(l, &m)) => "Scale Paths",
+        (Some("sides"), None) if polygon_changed() => "Change Polygon Sides",
+        (Some("cornerRadius"), None) if polygon_changed() => "Change Rounded Polygon",
         _ => EDIT,
     }
 }
 
+/// Replaces one colour in the editable ramp without round-tripping the shape's paint.
+fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
+    let fill = match p.get("paint").and_then(Value::as_str) {
+        Some("fill") => sh.fill.as_mut(),
+        Some("stroke") => sh.stroke.as_mut().map(|stroke| &mut stroke.paint),
+        _ => return Err(bad(cmd, "`gradientStop.paint` must be fill or stroke")),
+    };
+    let Some(Fill::Gradient { stops, interpolation, .. }) = fill else {
+        return Err(bad(cmd, "the requested paint is not a gradient"));
+    };
+    let index = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "invalid gradient stop index"))?;
+    let [r, g, b] = nums::<3>(p, "color")
+        .filter(|rgb| rgb.iter().all(|c| (0.0..=1.0).contains(c)))
+        .ok_or_else(|| bad(cmd, "`gradientStop.color` must contain three channels in 0..=1"))?
+        .map(|c| c as f32);
+    let editable = match interpolation.as_mut() {
+        Some(source) => &mut source.stops,
+        None => &mut *stops,
+    };
+    // The Properties editor shows the stops in stable location order. Keep their storage order.
+    let mut order: Vec<_> = (0..editable.len()).collect();
+    order.sort_by(|&a, &b| editable[a].0.total_cmp(&editable[b].0));
+    let index = *order.get(index).ok_or_else(|| bad(cmd, "no such gradient stop"))?;
+    let original = &mut editable[index].1;
+    if [r, g, b] == original.to_rgb() {
+        return Ok(());
+    }
+    let mode = original.mode;
+    let converted = Color::rgba(r, g, b, original.alpha).in_mode(mode);
+    *original = Color { mode, ..converted };
+    if let Some(source) = interpolation {
+        *stops = photocraft_io::gradient_bake::bake_interpolation(source);
+    }
+    Ok(())
+}
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
+    if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
+        return Err(bad(CMD, "`historyName` must be \"Edit Shape\""));
+    }
     let id = layer_id(s, p)?;
     let fg = s.tools.foreground;
     let fgc = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
-    let label = edit_history_name(s, id, p);
+    let label = match p.get("stepName") {
+        None | Some(Value::Null) => edit_history_name(s, id, p),
+        // Path Selection's drag of the whole shape (#13290).
+        Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
+        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+    };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {
             sh.path = parse_path(v).map_err(|e| bad(CMD, e))?;
@@ -738,6 +818,7 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             "arrowWidth",
             "arrowLength",
             "arrowConcavity",
+            "fillsBox",
         ];
         if geom_keys.iter().any(|k| p.get(*k).is_some()) {
             let kind = p.get("kind").and_then(Value::as_str).map(str::to_string).or_else(|| sh.live.as_ref().map(|l| live_kind(l).to_string()));
@@ -778,6 +859,9 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(v) = p.get("stroke") {
             sh.stroke = parse_stroke(v, sh.stroke.clone(), fgc).map_err(|e| bad(CMD, e))?;
         }
+        if let Some(v) = p.get("gradientStop") {
+            edit_gradient_stop(sh, v, CMD)?;
+        }
         if let Some(enabled) = aligned_param(CMD, p)? {
             sh.use_aligned_rendering = enabled;
         }
@@ -787,6 +871,15 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         vector::flatten::validate_shape(&sh.path, sh.stroke.as_ref()).map_err(|e| bad(CMD, e))?;
         Ok(())
     })?;
+    // A coalesced run that began with an unchanged value recorded "Edit Shape"; its first real change
+    // names the step, as the same change would have from the start (#18375 review).
+    if label != "Edit Shape"
+        && p.get("coalesce").is_some_and(|k| !k.is_null())
+        && let Some(st) = s.active_mut()
+        && st.history.undo_label() == Some("Edit Shape")
+    {
+        st.history.set_current_label(label);
+    }
     shape_info(s, id)
 }
 
@@ -940,6 +1033,26 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
     shape_info(s, keep)
 }
 
+/// Why Combine Shapes › `id` may not run on the layer selection: with no `layer`/`subpath` it takes two or more
+/// selected shape layers and nothing else, the state the menu enables it in (#18450). Checked at admission, so a
+/// refused call drops no floating selection and adds no History step.
+pub(crate) fn combine_selection_refusal(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
+    let combines = matches!(
+        id,
+        "layer.combineShapes.unite"
+            | "layer.combineShapes.subtractFrontShape"
+            | "layer.combineShapes.intersectShapeAreas"
+            | "layer.combineShapes.excludeOverlappingShapes"
+    );
+    if !combines || p.get("layer").is_some() || p.get("subpath").is_some() {
+        return None;
+    }
+    let d = s.active()?;
+    let sel = d.selected_layers();
+    let shapes = sel.len() > 1 && sel.iter().all(|id| d.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
+    (!shapes).then_some("Combine Shapes needs two or more shape layers and nothing else selected")
+}
+
 /// Layer › Combine Shapes › Unite / Subtract Front Shape / Intersect / Exclude: merges the
 /// selected shape layers with `op` ([`merge_shape_layers`]), or with one layer (or an explicit
 /// `layer`/`subpath`) sets the operation of that layer's components (`shape.edit`'s `op`).
@@ -977,6 +1090,10 @@ mod triangle_box_geometry_tests;
 #[cfg(test)]
 #[path = "combine_shapes_locked_layers_tests.rs"]
 mod combine_shapes_locked_layers_tests;
+
+#[cfg(test)]
+#[path = "polygon_fills_box_edit_tests.rs"]
+mod polygon_fills_box_edit_tests;
 
 #[cfg(test)]
 mod arrow_affine_regression_tests {

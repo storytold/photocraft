@@ -10,6 +10,7 @@
 - **Style:** `cargo fmt`, and `cargo clippy -- -D warnings`. Match surrounding code. Comments explain *why*.
 - **UI:** use `theme::Tokens` and the framework components (`Button`, `NumberField`, `Select`, `Slider`). Verify visually (offscreen `snapshot` example or the control channel) before submitting, and attach before/after screenshots to PRs.
 - **Commits:** small, focused, with a clear subject line.
+- **Claim before you work (#3561):** before writing code for a GitHub issue, say so in a one-line comment on it (for example "I'm working on this") and search open PRs for `#N` (`gh pr list --repo storytold/photocraft --state open --search "\"#N\""`). If an open PR already addresses it, pick a different one. A claim without a commit after 24 hours is up for grabs again, so a maintainer can un-claim stale ones. Several open PRs can "fix" the same issue when the comment went unseen, which costs reviewer time — the check takes seconds.
 
 ## Adding a command
 
@@ -52,7 +53,7 @@
 crates/
   geom color raster          L0 foundation (geometry, pixel formats + blend math, COW tiles); ICC colour management is craft-cms (craft-libs)
   ipp raw                    L0 standalone crates (no workspace deps): CUPS printing client, camera-raw develop
-  tablet                     L0 standalone pen tablet input (macOS AppKit, X11 XInput2, Windows barrel button); the one isolated unsafe crate
+  tablet                     L0 standalone pen tablet input (macOS AppKit, X11 XInput2, Wayland tablet-v2, Windows barrel button); the one isolated unsafe crate
   doc                        L1 document model (layers, masks, adjustments, effects, smart objects: pure data)
   ops paint algo text vector L2 history, brush engine, imaging algorithms, type engine, paths/shapes
   compose gpu format         L3 CPU compositor (the oracle), wgpu compositor, .pcraft native format
@@ -84,7 +85,7 @@ Priorities: important infrastructure first, then low-hanging parity, then the lo
    settings that do nothing. Its numbers are measured; prefer them to estimates.
 2. `docs/roadmap.md` → **Current focus**.
 3. `cargo xtask parity` → `docs/parity-checklist.md` lists every missing menu item, grouped by menu. Low-hanging fruit is usually a missing command whose algorithm already exists in `algo`, `paint`, `vector` or `text`.
-4. `log/devlog.md` → the "Still open" bullets of recent entries.
+4. Open issues and PR descriptions are the shared record of unfinished work. On the same machine, also check the "Still open" entries in the local dev log.
 
 When parity rises, raise `FLOOR` in `crates/ui-egui/src/parity.rs` (never lower it).
 
@@ -107,11 +108,11 @@ cargo xtask test-corpus     # if you touched psd, io, codecs, compose, gpu, text
 
 While iterating, run less and keep the full commands above as the final gate: `cargo test -p <crate> --lib --tests` skips the examples and doctests plain `cargo test` builds every time (ui-egui has 11 examples), and `cargo test -p <crate> --test <file>` runs one integration-test file. `cargo nextest run` runs tests in parallel across binaries; see `docs/development.md` › Faster test loops.
 
-**MCP in tests and agent sessions: `photocraft-cli mcp --headless`.** Plain `photocraft-cli mcp` works in the open PhotoCraft window while the ArtCraft Launcher's agents switch is on, and then may start PhotoCraft on the developer's machine when it is closed. Scripts, tests and agents that want a session without a window pass `--headless` (or use `photocraft-cli serve`); a test that runs the CLI also gives it its own settings, launcher and flags folders (`PHOTOCRAFT_CONFIG_DIR`, `CRAFT_MCP_DIR`, `CRAFT_FLAGS_FILE`, as `crate::command()` in `apps/photocraft-cli/tests/it/main.rs` does). To drive the running app on purpose, use `--control` (`docs/development.md`).
+**MCP in tests and agent sessions: `photocraft-cli mcp --headless`.** Scripts, tests and agents pass `--headless` with `--automation-read-root` and `--automation-write-root` (or use `photocraft-cli serve`), so the session never reaches a window; setup: `docs/mcp.md`. A test that runs the CLI also gives it its own settings, agent and flags folders (`PHOTOCRAFT_CONFIG_DIR`, `CRAFT_MCP_DIR`, `CRAFT_FLAGS_FILE`, as `crate::command()` in `apps/photocraft-cli/tests/it/main.rs` does). To drive the running app on purpose, use `--control` (`docs/development.md`).
 
 **Test corpora.** Real-file corpora live in `corpus/` (gitignored, never committed), fetched at pinned commits and sha256-verified by `cargo xtask corpus --all`: our Photoshop- and GIMP-authored oracles from https://github.com/storytold/photocraft-corpus plus psd-tools, ag-psd and PngSuite from their upstreams. Pins: `xtask/src/corpus_pins.rs`. The corpus tests are opt-in (cargo feature `corpus`): plain `cargo test` skips them, and with the feature on a missing corpus fails ("run `cargo xtask corpus --all`"). `cargo xtask test-corpus` fetches and runs them all. `cargo xtask test-corpus` runs each directory's fixed sample; `PHOTOCRAFT_FULL_SWEEP=1` runs every file. CI always runs them: the samples on pull requests and main, every file nightly. Never commit corpus files; new oracles go to photocraft-corpus (its `AGENTS.md`), then a pin bump here. Details: `docs/development.md` › Test corpora.
 
-The dev log is `log/devlog.md` (local, gitignored).
+The dev log is `log/devlog.md` (local, gitignored). For contributed work, put the handoff in the PR description: what changed, what you verified (including checks you did not run), and what remains open. Update it when later commits change the status. Link related issues or PRs so a contributor with a fresh clone can pick up the work.
 
 ### Where things are tracked
 

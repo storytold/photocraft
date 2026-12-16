@@ -38,6 +38,8 @@ pub(crate) mod filter_preview;
 pub mod gpu_canvas;
 mod gpu_picture;
 pub mod guide_select;
+#[cfg(test)]
+mod guide_snap_distance_tests;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
@@ -56,6 +58,8 @@ pub mod quick_pick;
 mod raster_source;
 pub(crate) mod rectangle_classifier;
 pub mod rulers;
+#[cfg(test)]
+mod rulers_corner_menu_tests;
 #[cfg(test)]
 mod rulers_guide_outside_canvas_tests;
 pub mod sampling;
@@ -76,6 +80,7 @@ mod transform_controls;
 pub(crate) use transform_controls::PlacedBoxMemo;
 pub(crate) mod viewport_pages;
 mod window_drop;
+pub(crate) mod zoom_all_windows;
 
 pub(crate) use cursor_policy::alt_samples;
 pub(crate) use display::GPU_OUTPUT;
@@ -84,11 +89,12 @@ pub(crate) use display::cache_key;
 #[cfg(test)]
 use display::sync_display_lut;
 use display::texture_key;
+pub(crate) use display::{TYPE_MASK_PREVIEW, type_mask_base_key};
 pub(crate) use display::{canvas_display, display_doc, display_image};
 pub(crate) use document_area::arranged_cells;
 pub use document_area::document_area;
-pub(crate) use document_display::view_target;
 pub use document_display::{CanvasHost, active_view};
+pub(crate) use document_display::{scroll_bar_thickness, view_target};
 pub use document_windows::extra_windows;
 #[cfg(test)]
 pub(crate) use filter_preview::committed_filter_preview;
@@ -109,6 +115,7 @@ pub(crate) use sampling::composite_color;
 pub(crate) use strokes::live_retouch_points;
 pub(crate) use strokes::multiple_color_target;
 pub use strokes::paint_target;
+pub(crate) use strokes::paint_target_for_document;
 #[cfg(test)]
 pub(crate) use strokes::strokes_live;
 pub(crate) use strokes::{CommittedStroke, LiveStroke, unsmoothed_line};
@@ -143,16 +150,12 @@ pub fn fmt_zoom(pct: f32) -> String {
 }
 
 pub fn mode_label(doc: &Document) -> &'static str {
-    match doc.mode {
-        photocraft_doc::ColorMode::Rgb => "RGB",
-        photocraft_doc::ColorMode::Grayscale => "Gray",
-        photocraft_doc::ColorMode::Cmyk => "CMYK",
-        photocraft_doc::ColorMode::Lab => "Lab",
-        photocraft_doc::ColorMode::Indexed => "Indexed",
-        photocraft_doc::ColorMode::Bitmap => "Bitmap",
-        photocraft_doc::ColorMode::Duotone => "Duotone",
-        photocraft_doc::ColorMode::Multichannel => "Multichannel",
-    }
+    mode_name(doc.mode)
+}
+
+/// The short name of a colour mode, as the title bar shows it.
+pub fn mode_name(mode: photocraft_doc::ColorMode) -> &'static str {
+    mode.short_name()
 }
 
 /// Per-frame reconciliation of the camera with its document: a resize re-centres it. Returns the pixel aspect the view
@@ -190,9 +193,10 @@ pub fn canvas_view(
     // The primary canvas keeps its view in `app.ui.views`: the pass starts from the stored view and stores the one it
     // ends with, unless something stored another view while the pass ran (a tool's commit that moved it), which then
     // stands; view commands asked of it meanwhile are kept for the next pass.
-    // A New Window for Document keeps a view of its own (`window_views`), which is not the document's.
-    let own_window = host.window.is_some_and(|window| app.ui.window_views.contains_key(&window));
-    let stored = (primary && !own_window).then(|| app.ui.views.get(idx).cloned()).flatten();
+    // A document's other views (New Window for Document) are kept in `extra_views`, not in `views`: only its front
+    // view is the document's own.
+    let other_view = document_windows::front_key(app, idx).is_some_and(|front| front.view != host.view);
+    let stored = (primary && !other_view).then(|| app.ui.views.get(idx).cloned()).flatten();
     // `View::zoom` is device pixels per document pixel; this canvas's geometry is in its own viewport's egui points. A
     // document window can sit on another display with a different scale, so only the primary canvas records `app.ppp`
     // for the frame's shared helpers (`point_zoom`, the navigator, control-channel coordinate mapping).
@@ -243,11 +247,17 @@ pub fn canvas_view(
 mod pattern_drag_tests;
 
 #[cfg(test)]
+mod tab_profile_mismatch_mark_tests;
+
+#[cfg(test)]
 mod tabs_tests;
 
 #[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
 mod screen_mode_floating_documents_tests;
+#[cfg(test)]
+#[path = "zoom_resize_windows_menu_zoom_tests.rs"]
+mod zoom_resize_windows_menu_zoom_tests;
 
 #[cfg(test)]
 mod canvas_settle_trials;
@@ -257,6 +267,9 @@ mod doc_window_dialog_tests;
 
 #[cfg(test)]
 mod document_window_title_tests;
+
+#[cfg(test)]
+mod document_window_level_tests;
 
 #[cfg(test)]
 mod arrange_window_origin_tests;
@@ -269,6 +282,9 @@ mod tests;
 
 #[cfg(test)]
 mod transform_controls_tests;
+
+#[cfg(test)]
+mod type_edit_session_history_tests;
 
 #[cfg(test)]
 mod layer_edges_tests;
@@ -841,6 +857,9 @@ mod multi_channel_ui_tests {
 }
 
 #[cfg(test)]
+#[path = "direct_selection_cursor_tests.rs"]
+mod direct_selection_cursor_tests;
+#[cfg(test)]
 #[path = "pen_gesture_owner_tests.rs"]
 mod pen_gesture_owner_tests;
 
@@ -850,3 +869,7 @@ mod path_selection_cursor_tests;
 
 #[cfg(test)]
 mod define_brush_preset_eraser_block_tests;
+
+#[cfg(test)]
+#[path = "canvas/delete_anchor_cursor_tests.rs"]
+mod delete_anchor_cursor_tests;

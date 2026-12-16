@@ -190,8 +190,20 @@ fn to_psd_rect(r: photocraft_geom::Rect) -> PsdRect {
     PsdRect { top: r.y0, left: r.x0, bottom: r.y1, right: r.x1 }
 }
 
+/// A 0..1 value as the byte PSD stores it, clamped: a mask density, a layer opacity. A value that
+/// is not a number counts as full, so a layer whose opacity arrived broken is saved visible; `as
+/// u8` alone would turn NaN into 0 and hide it without a word (#8612 review).
 fn q255(v: f32) -> u8 {
+    if v.is_nan() {
+        return 255;
+    }
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Whether a layer or mask rect is within what a PSD layer may span (the reader's limit, so a
+/// written layer reopens with its pixels).
+fn within_psd_limit(r: photocraft_geom::Rect) -> bool {
+    r.width() <= craft_psd::header::MAX_DIMENSION && r.height() <= craft_psd::header::MAX_DIMENSION
 }
 
 impl Ex<'_> {
@@ -199,7 +211,10 @@ impl Ex<'_> {
         if self.fmt.sample == SampleType::F32 { Compression::ZipPrediction } else { Compression::Rle }
     }
 
-    fn encode(&self, id: i16, plane: &[u8], w: usize, h: usize) -> ChannelData {
+    /// One channel, compressed, else raw. An error when even raw encoding fails: writing the
+    /// plane anyway would store a channel this reader rejects, so the layer would reopen empty
+    /// without a word (#8612).
+    fn encode(&self, id: i16, plane: &[u8], w: usize, h: usize) -> Result<ChannelData, String> {
         let depth = psd_depth(self.fmt.sample);
         // Photoshop writes empty layer/mask channels as just the raw compression code.
         // A ZIP stream for a zero-sized channel makes readers try to decompress an
@@ -207,18 +222,24 @@ impl Ex<'_> {
         let compression = if w == 0 || h == 0 { Compression::Raw } else { self.compression() };
         let c = ChannelData::encode(id, compression, plane, w, h, depth, self.version)
             .or_else(|_| ChannelData::encode(id, Compression::Raw, plane, w, h, depth, self.version))
-            .unwrap_or(ChannelData::new(id, Some(Compression::Raw), plane.to_vec()));
-        match &self.stage {
+            .map_err(|e| e.to_string())?;
+        Ok(match &self.stage {
             Some(stage) => stage.channel(c),
             None => c,
-        }
+        })
     }
 
     fn empty_channels(&self) -> Vec<ChannelData> {
-        (-1..self.cc as i16).map(|id| self.encode(id, &[], 0, 0)).collect()
+        // A zero-sized channel is just its compression code: nothing to encode, nothing to fail.
+        (-1..self.cc as i16).map(|id| self.encode(id, &[], 0, 0).unwrap_or_else(|_| ChannelData::new(id, Some(Compression::Raw), Vec::new()))).collect()
     }
 
-    fn pixel_channels(&self, s: &Surface, name: &str) -> (PsdRect, Vec<ChannelData>, Vec<String>) {
+    /// A layer's pixels as PSD channels: the rect its content spans, one encoded plane per
+    /// channel, and the warnings to show the user (a rect past what a PSD layer may span, or a
+    /// plane that would not encode, writes an empty layer and says why — #8612).
+    /// `stored` is the rect the layer was read with (see `Layer::psd_rect`): kept while the
+    /// pixels fit inside it, so margins of untouched pixels aren't cropped on resave.
+    fn pixel_channels(&self, s: &Surface, stored: Option<photocraft_geom::Rect>, name: &str) -> (PsdRect, Vec<ChannelData>, Vec<String>) {
         let mut warnings = Vec::new();
         let s = if s.format() != self.fmt {
             warnings.push(format!("layer \"{name}\": pixels converted from {:?} to {:?}", s.format(), self.fmt));
@@ -226,14 +247,28 @@ impl Ex<'_> {
         } else {
             s.clone()
         };
-        let r = s.content_bounds();
-        if r.is_empty() {
+        let content = s.content_bounds();
+        if content.is_empty() {
             return (PsdRect::default(), self.empty_channels(), warnings);
         }
         // A layer record is one dense rectangle, so a few pixels far apart make a box of mostly
         // nothing, gathered and then copied again. Past `banded_from` the layer is gathered and
         // encoded a band of rows at a time instead (#5333).
+        // A stored rect is only reused while it holds the content and stays gatherable: a
+        // hostile record rect (import keeps it even when it refused to decode the layer) would
+        // otherwise make the save gather a huge empty area.
+        let fits = |k: &photocraft_geom::Rect| {
+            let bytes = u64::from(k.width()).saturating_mul(u64::from(k.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
+            k.contains_rect(&content) && bytes <= banded::MAX_LAYER_GATHER_BYTES
+        };
+        let r = stored.filter(fits).unwrap_or(content);
         let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
+        // Wider or taller than a PSD layer may be: the reader refuses such a rect, so the layer
+        // would reopen empty. Said once here, before either path tries to write it (#8612).
+        if !within_psd_limit(r) {
+            warnings.push(format!("layer \"{name}\" spans {}×{} px, too large to write: saved without its pixels", r.width(), r.height()));
+            return (PsdRect::default(), self.empty_channels(), warnings);
+        }
         if dense > banded::banded_from() {
             return (to_psd_rect(r), self.banded_channels(&s, r), warnings);
         }
@@ -261,15 +296,32 @@ impl Ex<'_> {
         let order: Vec<(i16, &Vec<u8>)> =
             std::iter::once((-1, &planes[self.cc])).chain(planes.iter().take(self.cc).enumerate().map(|(c, p)| (c as i16, p))).collect();
         let ch = crate::pixels::par_map(order, |(id, plane)| self.encode(id, plane, w, h));
-        (to_psd_rect(r), ch, warnings)
+        match ch.into_iter().collect::<Result<Vec<_>, _>>() {
+            Ok(ch) => (to_psd_rect(r), ch, warnings),
+            Err(e) => {
+                warnings.push(format!("layer \"{name}\": its pixels could not be encoded ({e}): saved without its pixels"));
+                (PsdRect::default(), self.empty_channels(), warnings)
+            }
+        }
     }
 
-    fn mask(&self, m: &LayerMask, vector: Option<(f32, f32)>) -> (MaskData, Option<ChannelData>) {
+    /// A layer mask as PSD writes it: its rect and the encoded plane, or the vector mask's
+    /// density and feather where it has one. An error when the plane will not encode, so the
+    /// caller can say so instead of writing a mask that reopens empty (#8612).
+    fn mask(&self, m: &LayerMask, vector: Option<(f32, f32)>) -> Result<(MaskData, Option<ChannelData>), String> {
         let s = if m.surface.format() != self.mask_fmt { m.surface.convert(self.mask_fmt) } else { m.surface.clone() };
         let default = s.default_pixel().first().copied().unwrap_or(0.0);
         let r = s.content_bounds();
+        if !within_psd_limit(r) {
+            return Err(format!("it spans {}×{} px, past the PSD limit of {} px", r.width(), r.height(), craft_psd::header::MAX_DIMENSION));
+        }
+        // Past the gather size a mask is written band by band, as a layer is (`banded`), however
+        // sparse: empty tiles read as the default pixel, so dense, edge-only and sparse masks all
+        // save (autocraft-bot on #10262).
+        let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
+        let banded = dense > banded::banded_from();
         let (w, h) = (r.width() as usize, r.height() as usize);
-        let plane = if r.is_empty() { Vec::new() } else { deinterleave(&s.to_interleaved(r), 1, self.mask_fmt.sample, &[false]).remove(0) };
+        let plane = if r.is_empty() || banded { Vec::new() } else { deinterleave(&s.to_interleaved(r), 1, self.mask_fmt.sample, &[false]).remove(0) };
         let mut flags = 0u8;
         if !m.linked {
             flags |= PsdMask::FLAG_RELATIVE;
@@ -290,7 +342,8 @@ impl Ex<'_> {
             real: None,
             real_first: true,
         };
-        (MaskData::Mask(pm), Some(self.encode(-2, &plane, w, h)))
+        let channel = if banded { self.banded_mask(&s, r)? } else { self.encode(-2, &plane, w, h)? };
+        Ok((MaskData::Mask(pm), Some(channel)))
     }
 
     /// Prefer numbers above imported layer IDs, wrapping safely at u32::MAX.
@@ -313,7 +366,7 @@ impl Ex<'_> {
     fn record(&mut self, l: &Layer, extra: Vec<TaggedBlock>, pixels: Option<&Surface>) -> LayerRecord {
         let id = self.layer_id(l);
         let (rect, mut channels, warnings) = match pixels {
-            Some(s) => self.pixel_channels(s, &l.name),
+            Some(s) => self.pixel_channels(s, l.psd_rect, &l.name),
             None => (PsdRect::default(), self.empty_channels(), Vec::new()),
         };
         self.warnings.extend(warnings);
@@ -324,11 +377,20 @@ impl Ex<'_> {
             LayerContent::Shape(sh) if l.vector_mask.is_none() => Some((sh.density, sh.feather)),
             _ => l.vector_mask.as_ref().map(|vm| (vm.density, vm.feather)),
         };
+        let mut user_mask = false;
         if let Some(m) = &l.mask {
-            let (md, ch) = self.mask(m, vector);
-            mask = md;
-            channels.extend(ch);
-        } else if let Some(parameters) = mask_parameters(None, vector) {
+            match self.mask(m, vector) {
+                Ok((md, ch)) => {
+                    mask = md;
+                    channels.extend(ch);
+                    user_mask = true;
+                }
+                Err(e) => self.warnings.push(format!("layer \"{}\": its layer mask could not be encoded ({e}): saved without it", l.name)),
+            }
+        }
+        // No user mask written (none, or one that couldn't be encoded): the vector mask's density
+        // and feather still go in as parameters.
+        if !user_mask && let Some(parameters) = mask_parameters(None, vector) {
             // Parameters only: no user mask channel, so nothing hides on re-import.
             mask = MaskData::Mask(PsdMask {
                 rect: PsdRect::default(),
@@ -345,9 +407,9 @@ impl Ex<'_> {
             channels.retain(|c| c.id != -1);
         }
         // As Photoshop writes them: bit 4 is meaningful, and set for layers whose pixels don't
-        // show (adjustment layers).
+        // show (adjustment layers and shapes).
         let mut flags = LayerFlags(LayerFlags::BIT4_USEFUL);
-        if matches!(l.content, LayerContent::Adjustment(_)) {
+        if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Shape(_)) {
             flags.0 |= LayerFlags::PIXEL_DATA_IRRELEVANT;
         }
         flags.set_hidden(!l.visible);
@@ -550,7 +612,12 @@ impl Ex<'_> {
         }
         // Regenerate the private preview from its typed, source-bound value. Never retain a
         // stale block after source replacement or rasterization.
-        raw.retain(|(key, _)| key != &crate::vector_preview::PSD_KEY);
+        // The compressed-SVG marker this version knows is written from `svgz_as_vector` below; a
+        // payload it does not know stays with the unchanged Smart Object.
+        let smart = matches!(l.content, LayerContent::Smart(_));
+        raw.retain(|(key, data)| {
+            key != &crate::vector_preview::PSD_KEY && (key != &crate::svg::PSD_VECTOR_SVGZ || (smart && data.as_slice() != crate::svg::PSD_VECTOR_SVGZ_V1))
+        });
         let mut regenerated: Vec<([u8; 4], Vec<u8>)> = Vec::new();
         // `keys` is in the importer's priority order (`psd_raw` came from the first key present),
         // not file order: Photoshop writes `PlLd` before `SoLd`, and overwriting the first match
@@ -562,30 +629,62 @@ impl Ex<'_> {
                 None => raw.push((*keys[0], d.to_vec())),
             }
         };
-        let fill_rule = |raw: &mut Vec<([u8; 4], Vec<u8>)>, regenerated: &mut Vec<([u8; 4], Vec<u8>)>, f: &photocraft_doc::Fill| {
-            let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && blocks::parse_fill(k, d).as_ref() == Some(f));
+        // `shift`: how far the file's pattern phase lies from the layer's
+        // ([`blocks::pattern_phase_shift`], #19990). The kept block is compared as the importer
+        // reads it, with the shift taken off, so an unedited fractional phase keeps its block and
+        // the descriptor entries the writer does not know.
+        let fill_rule = |raw: &mut Vec<([u8; 4], Vec<u8>)>, regenerated: &mut Vec<([u8; 4], Vec<u8>)>, f: &photocraft_doc::Fill, shift: Option<(f32, f32)>| {
+            let as_read = |k: &[u8; 4], d: &[u8]| {
+                let mut read = blocks::parse_fill(k, d)?;
+                if let Some((dx, dy)) = shift {
+                    blocks::shift_pattern_phase(&mut read, (-dx, -dy));
+                }
+                Some(read)
+            };
+            let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && as_read(k, d.as_slice()).as_ref() == Some(f));
             if !keep {
                 raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
                 // Photoshop pads layer-level blocks to a multiple of 4 inside the length (every
                 // one in its own files is). A fill descriptor of 2 mod 4 bytes, as a pattern
                 // name of the wrong length gives, left the record's extra data unaligned.
-                let (key, mut data) = blocks::write_fill(f);
+                let (key, mut data) = match shift {
+                    // The file measures the phase from the document origin, not from the corner
+                    // of the layer's hide-all mask.
+                    Some(by) => {
+                        let mut written = f.clone();
+                        blocks::shift_pattern_phase(&mut written, by);
+                        blocks::write_fill(&written)
+                    }
+                    None => blocks::write_fill(f),
+                };
                 data.resize(data.len().next_multiple_of(4), 0);
                 regenerated.push((key, data));
             }
         };
         match &l.content {
             LayerContent::Adjustment(a) => self.adjustment_blocks(l, a, &mut raw, &mut regenerated),
-            LayerContent::Fill(f) => fill_rule(&mut raw, &mut regenerated, f),
+            LayerContent::Fill(f) => fill_rule(&mut raw, &mut regenerated, f, blocks::pattern_phase_shift(l, self.canvas)),
             LayerContent::Shape(sh) => {
-                if let Some(f) = &sh.fill {
-                    fill_rule(&mut raw, &mut regenerated, f);
+                // A shape whose fill lives in `vscg` (every shape Photoshop CS6 and later
+                // writes) keeps it there: `shape_blocks` rewrites that block when the fill
+                // changes. A second fill block next to it (`SoCo`/`GdFl`/`PtFl`) is something
+                // Photoshop never writes (none of the corpus shapes has one) and made an
+                // unedited re-save differ from the file it came from (#1281). One that an
+                // earlier save left there is dropped: it would go stale once the fill changes.
+                let in_vscg = raw.iter().any(|(k, d)| k == b"vscg" && crate::vector_map::fill_from_vscg(d).is_some());
+                if in_vscg {
+                    raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
+                } else if let Some(f) = &sh.fill {
+                    fill_rule(&mut raw, &mut regenerated, f, None);
                 }
                 let (w, h) = (self.canvas.width(), self.canvas.height());
                 crate::vector_map::shape_blocks(sh, &mut raw, w, h, self.dpi);
             }
             LayerContent::Text(t) => self.type_blocks(l, t, &mut raw),
             LayerContent::Smart(sm) => {
+                if sm.svgz_as_vector {
+                    raw.push((crate::svg::PSD_VECTOR_SVGZ, crate::svg::PSD_VECTOR_SVGZ_V1.to_vec()));
+                }
                 if let Some(preview) = self.smart.vector_preview(sm) {
                     raw.push((crate::vector_preview::PSD_KEY, preview.block.clone()));
                 }
@@ -725,6 +824,14 @@ impl Ex<'_> {
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
+        // PSD does not record the sampler. An explicit choice (including Bicubic) supersedes
+        // the imported cache when we can resample the source. Missing links still need that cache and mask.
+        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.is_some() && sm.stack_mode.is_none() {
+            self.source_composite(&src.uuid)
+        } else {
+            None
+        };
+        let reuse_cache = unchanged && resample_source.is_none();
         let placed = match same_source {
             Some(t) if t.placed.is_empty() && unchanged && self.smart.unplaced_owners.get(&sm.contents_id) == Some(&l.id) => String::new(),
             Some(t) if self.smart.placed_owners.get(&t.placed) == Some(&l.id) && self.smart.placed_used.insert(t.placed.clone()) => t.placed.clone(),
@@ -742,7 +849,7 @@ impl Ex<'_> {
         };
         if let (Some(t), Some(data)) = (same_source, sm.psd_raw.as_ref())
             && t.placed == placed
-            && unchanged
+            && reuse_cache
         {
             let keys: &[&[u8; 4]] = if raw.iter().any(|(k, _)| k == b"SoLd") { &[b"SoLd"] } else { &[b"SoLE", b"SoLd"] };
             match keys.iter().find_map(|k| raw.iter().position(|(rk, _)| rk == *k)) {
@@ -763,7 +870,15 @@ impl Ex<'_> {
         let size = same_source.and_then(|t| crate::smart_map::stored_size(&t.descriptor)).unwrap_or(src.size);
         let size = if size.0 > 0.0 && size.1 > 0.0 { size } else { size_from_layer(sm) };
         let mut warnings = Vec::new();
-        let fx = (!stack.filters.is_empty()).then(|| filter_fx(&stack, &l.name, &mut warnings));
+        // Rebuilding the sampled pixels does not edit an unchanged filter stack. Keep its
+        // imported descriptor, including parameters the typed filter does not represent.
+        let fx = (!stack.filters.is_empty()).then(|| {
+            same_source
+                .filter(|t| t.stack.as_ref() == Some(&stack))
+                .and_then(|t| blocks::get_desc(&t.descriptor, "filterFX"))
+                .cloned()
+                .unwrap_or_else(|| filter_fx(&stack, &l.name, &mut warnings))
+        });
         let spec = PlacedSpec {
             idnt: &src.uuid,
             placed: &placed,
@@ -785,7 +900,7 @@ impl Ex<'_> {
             let bounds = sm.cache.as_ref().map_or(self.canvas, |c| c.content_bounds().union(&self.canvas));
             // Shared placements receive distinct IDs, but an unchanged cache needs no source
             // pixels to be decoded or rendered again (the linked source may be missing).
-            let preserved = same_source.filter(|_| unchanged).and_then(|t| self.smart.old_fx.iter().find(|i| i.id == t.placed)).cloned();
+            let preserved = same_source.filter(|_| reuse_cache).and_then(|t| self.smart.old_fx.iter().find(|i| i.id == t.placed)).cloned();
             let item = if let Some(mut item) = preserved {
                 item.id = placed.clone();
                 if masked(sm)
@@ -795,13 +910,17 @@ impl Ex<'_> {
                 }
                 Some(item)
             } else {
-                match (sm.stack_mode, self.source_composite(&src.uuid)) {
+                match (sm.stack_mode, resample_source.or_else(|| self.source_composite(&src.uuid))) {
                     (None, Some((img, img_bounds))) => {
                         let unfiltered = match &sm.perspective {
-                            Some(p) => {
-                                photocraft_algo::warp::place_source_projective(&img, img_bounds, &photocraft_algo::transform::Homography(*p), sm.warp.as_ref())
-                            }
-                            None => photocraft_algo::warp::place_source(&img, img_bounds, &sm.transform, sm.warp.as_ref()),
+                            Some(p) => photocraft_algo::warp::place_source_projective_sampled(
+                                &img,
+                                img_bounds,
+                                &photocraft_algo::transform::Homography(*p),
+                                sm.warp.as_ref(),
+                                sm.sampling(),
+                            ),
+                            None => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.sampling()),
                         };
                         match unfiltered {
                             Ok(unfiltered) => {

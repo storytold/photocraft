@@ -5,7 +5,7 @@
 //! 1. the grip (the widget's);
 //! 2. font family dropdown;
 //! 3. font size field;
-//! 4. text colour swatch;
+//! 4. text colour swatch, disabled while type mask text is edited;
 //! 5. Left / Center / Right alignment buttons;
 //! 6. Warp Text button;
 //! 7. the ⋯ menu (the widget's).
@@ -13,8 +13,8 @@
 //! Shown when Window → Contextual Task Bar is on, a Type-family tool is active, there is an
 //! active document, no dialog is open, and a text-edit session is live.
 
-use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
+use craft::behavior::{EditEvent, IconId};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
@@ -22,6 +22,7 @@ use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft::ui::display::Divider;
 use craft::ui::pickers::Select;
+use craft::ui::primitives::MixedMark;
 use craft::ui::runtime::env::Label;
 use craft::ui::text::NumberField;
 use serde_json::json;
@@ -110,6 +111,19 @@ fn label(text: &str) -> Label {
     Label::from(text.to_string())
 }
 
+/// The alignment toggles as (align value, icon id, tooltip), top to bottom for vertical text.
+fn align_buttons(vertical: bool) -> [(&'static str, &'static str, &'static str); 3] {
+    if vertical {
+        [
+            ("left", "text_align_top", tl!("Top align text")),
+            ("center", "text_align_middle", tl!("Center text")),
+            ("right", "text_align_bottom", tl!("Bottom align text")),
+        ]
+    } else {
+        [("left", "align_left", tl!("Left align text")), ("center", "align_center", tl!("Center text")), ("right", "align_right", tl!("Right align text"))]
+    }
+}
+
 fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
     match app.session.prefs().units_and_rulers.type_units {
         photocraft_engine::prefs::TypeUnit::Points => (1.0, "pt"),
@@ -153,11 +167,33 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
         }
     }
 
-    // 2. Font size field
+    // 2. Font size field. A typed size applies when it commits; until then the field shows its own draft, kept here
+    // between passes: bound to the layer's size, the next pass would read as the host changing the value under the
+    // edit and drop it (#22348). The draft belongs to the text-edit session: a session that ends while the field is not
+    // drawn leaves its draft behind, and the next edit of the layer reads the layer's size again.
     let (unit, unit_label) = type_unit(app);
-    let mut display = Some(f64::from(size * unit));
+    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with(app.ui.text_edit.as_ref().map(|ed| (ed.layer, ed.session.as_str())));
+    let draft = ui.ctx().data(|d| d.get_temp::<Option<f64>>(draft_id));
+    let mut display = draft.unwrap_or(Some(f64::from(size * unit)));
     let size_field =
         NumberField::new(label(tl!("Size")), Bind::bound(&mut display)).range(f64::from(unit)..=1296.0 * f64::from(unit)).unit(unit_label).show(ui);
+    let mut next = draft;
+    for event in size_field.edit.events.iter() {
+        match event {
+            EditEvent::Update { value, .. } => next = Some(*value),
+            EditEvent::Begin { .. } => {}
+            _ => next = None,
+        }
+    }
+    if next != draft {
+        ui.ctx().data_mut(|d| {
+            if let Some(value) = next {
+                d.insert_temp(draft_id, value);
+            } else {
+                d.remove::<Option<f64>>(draft_id);
+            }
+        });
+    }
     if size_field.edit.events.committed().is_some()
         && let Some(d) = display
     {
@@ -168,18 +204,19 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
 
     Divider::vertical().show(ui);
 
-    // 3. Text colour swatch
-    let c = shown
-        .as_ref()
-        .map(|s| s.3)
-        .map(|c| {
-            let v = c.to_rgb();
-            [v[0], v[1], v[2], 1.0]
-        })
-        .unwrap_or(app.session.tools.foreground);
-    let swatch = Swatch::new(label(tl!("Set text color")), Srgba::from_rgb_array([c[0], c[1], c[2]])).tooltip(tl!("Set text color")).show(ui);
+    // 3. Text colour swatch — one rule with the options bar's well (#19548): the colour comes from every targeted
+    // run. Where those differ the swatch shows the mixed well with a question mark, as the reference application
+    // does, still reporting "Mixed", and `pick_color` opens Color Picker (Text Color) at white.
+    let color = super::values::character_values(app).color;
+    // Type mask text makes a selection, not pixels, so it has no colour: the swatch is greyed out.
+    let mask = app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask);
+    let swatch = Swatch::new(label(tl!("Set text color")), super::values::shown(color.map(Srgba::from)))
+        .mixed_mark(MixedMark::Question)
+        .tooltip(tl!("Set text color"))
+        .enabled(!mask)
+        .show(ui);
     if swatch.clicked {
-        super::defaults::open_color_picker(app, [c[0], c[1], c[2]]);
+        super::values::pick_color(app, color.map(|v| v.to_rgb_array()));
     }
 
     Divider::vertical().show(ui);
@@ -200,16 +237,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
             Some(t) => t.orientation == photocraft_doc::text::Orientation::Vertical,
             None => app.ui.tool.is_vertical_type(),
         };
-    let buttons = if vertical {
-        [
-            ("left", "vertical-align-top", tl!("Top align text")),
-            ("center", "vertical-align-middle", tl!("Center text")),
-            ("right", "vertical-align-bottom", tl!("Bottom align text")),
-        ]
-    } else {
-        [("left", "align-left", tl!("Left align text")), ("center", "align-center", tl!("Center text")), ("right", "align-right", tl!("Right align text"))]
-    };
-    for (align, icon, tip) in buttons {
+    for (align, icon, tip) in align_buttons(vertical) {
         let btn = ToggleButton::new(label(tip), Bind::given(shown_align == align)).icon(IconId::new(icon)).icon_only().show(ui);
         if btn.response.clicked() {
             app.ui.tool_options.type_align = align.into();
@@ -259,7 +287,16 @@ mod tests {
 
         // 2. Other tool (e.g. Move), even if a text_edit state existed: not eligible.
         app.ui.tool = Tool::Move;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer: 0, caret: 0, anchor: 0, session: String::new(), created: false, mask: false, document: None });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer: 0,
+            caret: 0,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+            document: None,
+        });
         assert!(!eligible(&app));
 
         // 3. Various other tools: not eligible.
@@ -275,6 +312,17 @@ mod tests {
         // 5. Window -> Contextual Task Bar toggle off: not eligible.
         app.ui.panels.context_task_bar = false;
         assert!(!eligible(&app));
+    }
+
+    /// An unknown icon id paints an empty button, so every alignment icon must be in the set.
+    #[test]
+    fn align_button_icons_resolve() {
+        crate::icons::register();
+        for vertical in [false, true] {
+            for (_, icon, _) in align_buttons(vertical) {
+                assert!(craft::ui::primitives::has_icon(&IconId::new(icon)), "{icon} is not in the icon set");
+            }
+        }
     }
 
     /// `text_anchor` produces four corners for the active text layer.
@@ -297,7 +345,16 @@ mod tests {
 
         app.ui.tool = Tool::Type;
         app.ui.panels.context_task_bar = true;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer, caret: 0, anchor: 0, session: String::new(), created: false, mask: false, document: None });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            caret: 0,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+            document: None,
+        });
 
         let corners = text_anchor(&mut app).expect("anchor rect exists");
         assert_eq!(corners.len(), 4);
@@ -321,7 +378,16 @@ mod tests {
         let layer = created["layer"].as_u64().unwrap();
         app.sync_views();
         app.ui.tool = Tool::Type;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer, caret: 0, anchor: 0, session: String::new(), created: false, mask: false, document: None });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            caret: 0,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+            document: None,
+        });
         assert!(crate::menus::is_enabled(&app, "type.warpText"));
     }
 
@@ -331,7 +397,16 @@ mod tests {
         let mut app = app_with_doc();
         app.ui.tool = Tool::Type;
         app.ui.panels.context_task_bar = true;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer: 0, caret: 0, anchor: 0, session: String::new(), created: false, mask: false, document: None });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer: 0,
+            caret: 0,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+            document: None,
+        });
         app.ui.task_bar_shown = Some([10.0, 20.0, 110.0, 50.0]);
 
         let ctx = egui::Context::default();
@@ -367,3 +442,11 @@ mod tests {
         assert!((pt_for_25_4mm - 72.0).abs() < 1e-4);
     }
 }
+
+#[cfg(test)]
+#[path = "task_bar_size_field_tests.rs"]
+mod size_field_tests;
+
+#[cfg(test)]
+#[path = "task_bar_mask_swatch_tests.rs"]
+mod mask_swatch_tests;

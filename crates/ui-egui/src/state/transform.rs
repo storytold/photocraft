@@ -22,6 +22,7 @@ fn quad_array(q: [Point; 4]) -> [[f64; 2]; 4] {
 /// The camelCase name the record gives a mode.
 fn mode_name(mode: TransformMode) -> &'static str {
     match mode {
+        TransformMode::Scale => "scale",
         TransformMode::Rotate => "rotate",
         TransformMode::Skew => "skew",
         TransformMode::Distort => "distort",
@@ -132,6 +133,8 @@ pub struct FreeTransform {
     pub session: TransformSession<SessionWarp>,
     /// The session's id (the canvas key of its preview document derives from it).
     pub id: u64,
+    /// A newly opened layer box can take the keyboard when its primary canvas has registered its stop.
+    pub(crate) canvas_focus_pending: bool,
     /// The active layer.
     pub layer: u64,
     /// Free Transform of several selected layers (#6501): every layer the box moves, in

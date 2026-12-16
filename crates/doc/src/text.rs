@@ -31,10 +31,11 @@ pub enum Digits {
     /// As typed.
     #[default]
     AsTyped,
-    /// Western digits (0–9), also for digits typed in an Indic script.
+    /// Western digits (0–9), also for digits typed in an Indic or the Arabic script.
     Western,
     /// The digits of the Indic script of the last letter before them in the paragraph; Western
-    /// after a letter of any other script, or with none before.
+    /// after a letter of any other script, or with none before, except that Arabic-Indic and
+    /// Persian digits stay as typed there.
     Contextual,
     Devanagari,
     Bengali,
@@ -45,6 +46,10 @@ pub enum Digits {
     Telugu,
     Kannada,
     Malayalam,
+    /// Arabic-Indic digits (U+0660–U+0669), as Arabic text uses.
+    ArabicIndic,
+    /// Extended Arabic-Indic digits (U+06F0–U+06F9), as Persian and Urdu text use.
+    Persian,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]

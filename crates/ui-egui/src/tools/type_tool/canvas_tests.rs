@@ -17,7 +17,7 @@ use photocraft_engine::color_cmds::ColorExt;
 use photocraft_geom::{Affine, Point};
 use serde_json::json;
 
-use super::{PathClick, layout, path_target, text_layer};
+use super::{PathClick, PathSource, layout, path_target, text_layer};
 use crate::PhotocraftApp;
 use crate::canvas::testing::{ToolEvent, tool_event, tool_event_response};
 
@@ -25,7 +25,7 @@ const ANTI_ALIAS_METHODS: [TextAntiAlias; 5] = [TextAntiAlias::None, TextAntiAli
 
 /// A text edit session on layer `layer` with the given selection, as the editor holds it.
 fn edit_of(layer: u64, caret: usize, anchor: usize, session: &str) -> crate::state::TextEdit {
-    crate::state::TextEdit { layer, document: None, caret, anchor, session: session.into(), created: false, mask: false }
+    crate::state::TextEdit { layer, document: None, caret, anchor, session: session.into(), created: false, mask: false, mask_start_mode: None }
 }
 
 /// Starts the session on the active type layer.
@@ -295,6 +295,8 @@ mod panel_defaults {
             for paragraph in [false, true] {
                 let mut app = new_app();
                 app.ui.tool_options = options.clone();
+                // Model the explicit size choice that the Character controls applied in the source document.
+                super::super::defaults::apply_defaults(&mut app, &json!({"size": options.type_size}));
                 app.ui.tool = tool;
                 app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
                 let revision = app.session.active().unwrap().revision;
@@ -694,6 +696,24 @@ fn size_applies_at_layer_and_selection_scope() {
     }
 }
 
+/// A layer scaled unevenly, as PSD type often is (#5858: 100% wide, 65% high), shows its size and
+/// leading at its vertical scale, as the reference application does; turning it does not change them.
+#[test]
+fn unevenly_scaled_type_shows_size_and_leading_at_its_vertical_scale() {
+    use craft::text::ui::character::Leading;
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text": "Banner", "size": 40, "x": 300, "y": 420})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.setStyle", json!({"layer": id.0, "leading": 60})).unwrap();
+    let _ = app.session.select_layer(id);
+    for (m, shown) in [([1.0, 0.0, 0.0, 0.5], (20.0, 30.0)), ([0.5, 0.0, 0.0, 1.0], (40.0, 60.0)), ([0.0, 0.5, -1.0, 0.0], (40.0, 60.0))] {
+        app.run("type.edit", json!({"layer": id.0, "transform": [m[0], m[1], m[2], m[3], 300.0, 420.0]})).unwrap();
+        let v = super::values::character_values(&app);
+        let size = v.size.unwrap();
+        let Some(Leading::Fixed(leading)) = v.leading else { panic!("{m:?}: leading {:?}", v.leading) };
+        assert!((size - shown.0).abs() < 1e-3 && (leading - shown.1).abs() < 1e-3, "{m:?}: shows {size} / {leading}, wants {shown:?}");
+    }
+}
+
 fn history_len(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
     h.state().session.active().unwrap().history.entries().len()
 }
@@ -1020,6 +1040,35 @@ fn a_drag_just_outside_the_typed_text_moves_it() {
     assert_affine(text(h.state(), id).transform, after.transform);
 }
 
+/// #11829: zoomed in, a drag from just outside the text by a part of a pixel moves it by whole document pixels, as
+/// the Move tool does, so the glyphs rasterize as before.
+#[test]
+fn a_drag_just_outside_the_text_moves_it_by_whole_pixels() {
+    let (app, id) = transform_app(false, false, Affine::translate(500.0, 350.0));
+    let mut h = harness(1.0, app);
+    let f = frame_of(h.state_mut()).unwrap();
+    let mid = (f.quad[1][1] + f.quad[2][1]) / 2.0;
+    set_view(&mut h, 4.0, [f.quad[1][0] as f32, mid as f32]);
+    let zoom = f64::from(h.state().point_zoom());
+    let near = frame_point(h.state(), [f.quad[1][0] + 20.0 / zoom, mid]);
+    let before = text(h.state(), id).transform;
+    // 2.5 and 1.5 document pixels at 400 %.
+    let pointer = [10.0 / zoom, 6.0 / zoom];
+    assert!(pointer.iter().all(|v| v.fract().abs() > 0.1), "the drag is a part of a pixel: {pointer:?}");
+    transform_drag(&mut h, near, near + egui::vec2(10.0, 6.0), Modifiers::NONE, false);
+    let after = text(h.state(), id).transform;
+    let moved = [after.m[4] - before.m[4], after.m[5] - before.m[5]];
+    for (m, p) in moved.into_iter().zip(pointer) {
+        assert!((m - m.round()).abs() < 1e-6, "moved by whole pixels: {moved:?}");
+        assert!((m - p).abs() <= 0.5 + 1e-6, "moved {moved:?} with the pointer {pointer:?}");
+    }
+    assert_eq!(after.m[..4], before.m[..4], "a move only");
+    // The reference point moves with the text, so the next rotation turns about the text's centre.
+    let g = frame_of(h.state_mut()).unwrap();
+    let pivot = [f.pivot[0] + moved[0], f.pivot[1] + moved[1]];
+    assert!(g.pivot.iter().zip(pivot).all(|(a, b)| (a - b).abs() < 1e-6), "pivot {:?} moved with the text to {pivot:?}", g.pivot);
+}
+
 /// #5956 review: the reach is screen points as the view draws them, so a pixel-aspect stretch
 /// doesn't widen it.
 #[test]
@@ -1144,6 +1193,10 @@ fn temporary_type_transform_scales_without_reflow_or_leaving_type() {
         h.run_steps(1);
         assert_eq!(selection(&h), (3, 3));
         assert_eq!(history_len(&h), count + 1, "one edit session");
+        // While the edit is open, Undo takes back its last change, the typing, first (#16374).
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(text(h.state(), id).text, before.text);
+        assert_eq!(text(h.state(), id).transform, after.transform, "the transform is an earlier change");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_affine(text(h.state(), id).transform, before.transform);
         assert_eq!(text(h.state(), id).text, before.text);
@@ -1418,7 +1471,42 @@ fn postscript_only_style_shows_actual_subfamily() {
     let _ = photocraft_text::shared();
     let style = photocraft_doc::text::CharStyle { font_family: "Inter".into(), postscript_name: Some("Inter-SemiBold".into()), ..Default::default() };
     // PLAN: `values::character_values` reads `fonts::selected_style` for `CharacterValues.style`; no layer constructor sets only a PostScript name
-    assert_eq!(super::selected_style(&style), "SemiBold");
+    // Another test on another thread may hold the engine for a moment; the style doesn't wait for it.
+    assert!(font_engine_free_within(|| super::selected_style(&style) == "SemiBold"), "{}", super::selected_style(&style));
+}
+
+/// Whether `check` holds within a few seconds. The type panels don't wait for the shared font
+/// engine (`fonts::faces_unless_busy`), and under `cargo test` other tests' threads use it too.
+fn font_engine_free_within(mut check: impl FnMut() -> bool) -> bool {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if check() {
+            return true;
+        }
+        if std::time::Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// While another thread holds the font engine (a background job laying out or re-rendering type), the Character
+/// panel and the axis sliders don't wait for it: the stored style name stands in, and the faces come once it is free.
+#[test]
+fn a_held_font_engine_does_not_hold_up_the_character_panel() {
+    let engine = photocraft_text::shared();
+    let style = photocraft_doc::text::CharStyle {
+        font_family: "Inter".into(),
+        font_style: "Bold".into(),
+        postscript_name: Some("Inter-SemiBold".into()),
+        ..Default::default()
+    };
+    let held = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(super::selected_style(&style), "Bold", "the stored name, without waiting");
+    assert!(super::fonts::faces_unless_busy("Inter").is_none());
+    drop(held);
+    assert!(font_engine_free_within(|| super::selected_style(&style) == "SemiBold"), "{}", super::selected_style(&style));
+    assert!(font_engine_free_within(|| super::fonts::faces_unless_busy("Inter").is_some_and(|faces| !faces.is_empty())));
 }
 
 /// A family's style list is the craft catalog's list for it, variable faces' named instances
@@ -1936,6 +2024,9 @@ fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
 /// Click with `tool` at (200, 300), type `text` and commit.
 fn type_with(app: &mut PhotocraftApp, tool: crate::state::Tool, text: &str) {
     app.ui.tool = tool;
+    // This geometry oracle compares the same explicitly chosen size across all Type tools.
+    let size = app.ui.tool_options.type_size;
+    defaults_apply(app, json!({"size": size}));
     drag_create(app, [200.0, 300.0], [200.0, 300.0]);
     type_text(app, text); // replaces the Type tool's selected placeholder
     commit_edit(app);
@@ -1959,7 +2050,7 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layers.len(), layers, "no layer is left behind");
     assert_eq!(st.history.entries().len(), steps + 1);
-    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask"));
+    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask Tool"));
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(selection_bounds(&app), None, "one undo restores the selection");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
@@ -2274,7 +2365,7 @@ fn clicking_inside_a_shape_starts_area_type_in_one_step() {
     use photocraft_doc::text::TextShape;
     let mut app = new_app();
     let shape = ellipse_layer(&mut app);
-    assert!(matches!(path_target(&app, 400.0, 350.0), Some(PathClick::Area { shape: Some(s) }) if s == shape));
+    assert!(matches!(path_target(&app, 400.0, 350.0), Some(PathClick::Area { source: PathSource::Shape(s) }) if s == shape));
     let before = app.session.active().unwrap().history.entries().len();
     click_at(&mut app, 400.0, 350.0);
     let id = LayerId(app.ui.text_edit.as_ref().expect("editing").layer);
@@ -2378,7 +2469,7 @@ fn over_existing_type_on_a_shape_the_pointer_is_the_plain_i_beam_and_a_click_edi
     let mut h = harness(1.0, app);
     let on_text = glyph(&mut h, LayerId(text), 1, 0.5);
     let d = crate::canvas::testing::view(h.state()).expect("a canvas view").to_doc(on_text);
-    assert!(matches!(path_target(h.state(), d.x, d.y), Some(PathClick::Area { shape: Some(s) }) if s == shape), "the text sits inside the shape");
+    assert!(matches!(path_target(h.state(), d.x, d.y), Some(PathClick::Area { source: PathSource::Shape(s) }) if s == shape), "the text sits inside the shape");
     h.hover_at(on_text);
     h.run_steps(2);
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text, "a click here edits the type, so the plain I-beam");
@@ -2398,19 +2489,19 @@ fn over_existing_type_on_a_shape_the_pointer_is_the_plain_i_beam_and_a_click_edi
 fn an_unselected_work_path_is_not_an_area_target() {
     // The canvas draws a Work Path only while it is selected in Paths (or a path tool is active,
     // #6551). One left unselected, as after Ctrl-click Load as Selection, is invisible with the
-    // Type tool, so a click inside it is plain point text; its outline still takes type on a
-    // path, as before area type (#5180).
+    // Type tool, so a click inside it or on its outline is plain point text (#12704).
     let mut app = new_app();
     std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).work_path =
         Some(photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(300.0, 300.0), (700.0, 300.0), (700.0, 500.0), (300.0, 500.0)])]));
     app.ui.selected_path = None;
     assert!(path_target(&app, 500.0, 400.0).is_none(), "inside a hidden work path");
-    assert!(matches!(path_target(&app, 500.0, 301.0), Some(PathClick::OnPath { shape: None, .. })));
+    assert!(path_target(&app, 500.0, 301.0).is_none(), "on a hidden work path's outline");
     click_at(&mut app, 500.0, 400.0);
     let id = LayerId(app.ui.text_edit.as_ref().expect("editing").layer);
     assert_eq!(text_layer(&app.session.active().unwrap().doc, id).unwrap().shape, photocraft_doc::text::TextShape::Point);
     app.ui.selected_path = Some("work".into());
-    assert!(matches!(path_target(&app, 500.0, 400.0), Some(PathClick::Area { shape: None })));
+    assert!(matches!(path_target(&app, 500.0, 400.0), Some(PathClick::Area { source: PathSource::Work })));
+    assert!(matches!(path_target(&app, 500.0, 301.0), Some(PathClick::OnPath { source: PathSource::Work, .. })));
 }
 
 /// The options bar's alignment buttons show the type layer's paragraph, as Photoshop's bar
@@ -2464,4 +2555,57 @@ fn styles_at_a_collapsed_caret_shows_the_caret_s_paragraph() {
         let (_, p) = super::styles_at(&app).unwrap();
         assert_eq!(p.align, want, "caret {caret}");
     }
+}
+
+/// Live pin of the two invariants the deleted #1091 benchmark (`temporary_type_transform_large_document_preview`)
+/// carried: a held Ctrl/Cmd corner-handle move damages only the type layer's own tiles on the canvas,
+/// and a stationary pointer reuses the already-rendered preview (same key, same Arc) instead of a
+/// fresh render. Same mechanism as the benchmark, on a small document, so CI runs it.
+#[test]
+fn temporary_type_transform_damage_stays_on_the_type_layer_and_a_still_pointer_reuses_the_render() {
+    /// The tiles `layer`'s rendered surface occupies in `d`: the only region a preview swap may damage.
+    fn layer_tiles(d: &photocraft_doc::Document, layer: LayerId) -> photocraft_geom::Rect {
+        d.layer(layer).and_then(|l| l.surface()).map(|s| s.tile_bounds()).unwrap_or(photocraft_geom::Rect::EMPTY)
+    }
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 1200, "height": 800})).unwrap();
+    let layer = LayerId(app.run("type.create", json!({"text": "Preview pin", "size": 48, "x": 100, "y": 140})).unwrap()["layer"].as_u64().unwrap());
+    begin_edit(&mut app).unwrap();
+    let frame = frame_of(&mut app).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    let revision = app.session.active().unwrap().revision;
+    let index = app.session.active_index().unwrap();
+    // The document shown before the first move; later moves swap previews, so the previous
+    // preview is the one before it.
+    let mut previous = layer_tiles(&app.session.active().unwrap().doc, layer);
+    assert!(!previous.is_empty(), "the type layer owns tiles before the drag");
+    let a = frame.quad[2];
+    tool_event(&mut app, ToolEvent::Down { x: a[0], y: a[1], pressure: 1.0 }, type_command());
+    let mut before = 0u64;
+    for i in 1..=4 {
+        tool_event(&mut app, ToolEvent::Move { x: a[0] + f64::from(i) * 12.0, y: a[1] + f64::from(i) * 6.0, pressure: 1.0 }, type_command());
+        let (rendered, after) = crate::type_transform::display_doc(&mut app, index).unwrap();
+        let damage = crate::type_transform::damage(&app, doc, revision, before, after).unwrap();
+        let area = i64::from(damage.width()) * i64::from(damage.height());
+        let shown = layer_tiles(&rendered, layer);
+        assert!(!shown.is_empty(), "move {i}: the preview renders the type layer");
+        assert!(
+            (1..=480_000).contains(&area),
+            "move {i}: preview damage {damage:?} ({area} px) must stay in the type layer's region, at most half of the 960000 px canvas"
+        );
+        // The size bound alone would still pass a damage rect of the right size in the wrong place,
+        // so pin where it is: exactly the union of the type layer's tiles in the two documents the
+        // pointer swaps. A tile outside the text layer fails here even when the area stays small.
+        assert_eq!(
+            damage,
+            previous.union(&shown),
+            "move {i}: damage must cover the type layer's tiles in the swapped previews ({previous:?} union {shown:?}), not a region of that size elsewhere on the canvas"
+        );
+        let (reused, same) = crate::type_transform::display_doc(&mut app, index).unwrap();
+        assert_eq!(same, after, "stationary pointer reuses the rendered preview");
+        assert!(std::sync::Arc::ptr_eq(&rendered, &reused), "the still-pointer call hands back the same rendered document, no second render");
+        before = after;
+        previous = shown;
+    }
+    crate::type_transform::cancel_drag(&mut app);
 }
