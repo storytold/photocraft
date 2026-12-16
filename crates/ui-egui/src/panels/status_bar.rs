@@ -146,6 +146,11 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (mut body_sent, mut trailing_sent) = (Vec::new(), Vec::new());
     Bar::new("", BarKind::Status)
         .trailing(|ui, _| {
+            // With nothing to show the group takes no room, and the framework runs a view its empty clip hides in every
+            // pass: show none then.
+            if render_path.is_none() && redraw.is_none() && progress.is_none() {
+                return;
+            }
             let props = TrailingProps { render_path: render_path.clone(), redraw: redraw.clone(), job: progress.clone(), out: Outbox::new(&mut trailing_sent) };
             let _ = MemoView::new("status-bar-trailing", props, trailing_view).show(ui);
         })
