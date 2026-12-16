@@ -790,6 +790,7 @@ pub(crate) fn refresh_checked(doc: &Document, t: &mut TextLayer) -> std::result:
 fn store_render(t: &mut TextLayer, dpi: f32, layout: photocraft_text::TextLayout, rendered: photocraft_text::Rendered) {
     t.cache = Some(rendered.surface);
     t.cache_from_file = Some(false);
+    photocraft_text::psd::restore_dynamic_text(t);
     t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, layout.bounds()).map(Arc::new);
 }
 
