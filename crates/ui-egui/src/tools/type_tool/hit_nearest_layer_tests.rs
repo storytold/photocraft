@@ -441,3 +441,106 @@ fn with_the_upper_text_open_the_nearer_text_takes_a_press_between_them() {
     assert!(!regions.iter().any(|r| inside(r, x, near_upper)), "nearer the edited text the press stays the edit's");
     assert!(regions.iter().any(|r| inside(r, x, near_lower)), "nearer the lower text it commits the edit");
 }
+
+/// #24476: an imported PSD type layer keeps Photoshop's pixels until edited, which can sit off our
+/// substituted layout. Clicking on those visible pixels edits the upper imported layer, not a lower
+/// text layer whose line happens to sit beneath them, while clear pixels inside the upper layer's
+/// bounds still let a lower line win and an invisible shifted layout does not steal clicks.
+#[test]
+fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::LayerContent;
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    let mut app = app();
+    let lower = text(&mut app, "Shadow line", 60.0, 200.0);
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    let upper = text(&mut app, "Imported", 60.0, 120.0);
+    let [ux0, uy0, ux1, uy1] = line_box(&mut app, upper, 0);
+    assert!(uy1 < ly0, "the upper layer's substituted layout sits above the lower line");
+
+    // Place another lower layer where the upper layer's invisible substituted layout sits.
+    let under_layout = text(&mut app, "Under layout", 60.0, 120.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": under_layout.0})).unwrap();
+
+    // Give `upper` file-sourced pixels whose left ink block covers the left half of `lower`'s line
+    // and whose far-right ink block extends `shown_bounds` across a clear gap over `lower`'s line.
+    let mid_x = ((lx0 + lx1) / 2.0).round() as i32;
+    let ink_rect = Rect::new(lx0.floor() as i32, ly0.floor() as i32, mid_x - 8, ly1.ceil() as i32);
+    let far_rect = Rect::new(lx1.ceil() as i32 + 12, ly0.floor() as i32, lx1.ceil() as i32 + 24, ly1.ceil() as i32);
+    app.session
+        .edit("imported pixels", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(upper).unwrap().content else { panic!("text") };
+            let mut surf = Surface::new(PixelFormat::RGBA8);
+            surf.fill_rect(ink_rect, &[1.0, 1.0, 1.0, 1.0]);
+            surf.fill_rect(far_rect, &[1.0, 1.0, 1.0, 1.0]);
+            t.cache = Some(surf);
+            t.cache_from_file = Some(true);
+            Ok(())
+        })
+        .unwrap();
+
+    let ink_pt = (f64::from(ink_rect.x0 + ink_rect.x1) / 2.0, f64::from(ink_rect.y0 + ink_rect.y1) / 2.0);
+    assert!(ink_pt.0 > lx0 && ink_pt.0 < lx1 && ink_pt.1 > ly0 && ink_pt.1 < ly1, "ink sits on the lower line");
+    assert_eq!(hit_layer(&mut app, ink_pt.0, ink_pt.1), Some(upper), "visible pixels of the imported upper layer win");
+
+    // Clear gap inside `upper`'s shown_bounds, over `lower`'s line: `lower` still wins.
+    let gap_pt = (f64::from(mid_x + 4), f64::from(ink_rect.y0 + ink_rect.y1) / 2.0);
+    assert!(gap_pt.0 > f64::from(ink_rect.x1) && gap_pt.0 < lx1, "gap is clear inside upper shown_bounds on lower line");
+    assert_eq!(hit_layer(&mut app, gap_pt.0, gap_pt.1), Some(lower), "clear gap inside upper bounds yields to lower line");
+
+    // On `upper`'s shifted substituted layout where `upper` draws no pixels: `under_layout` wins.
+    let shifted_pt = ((ux0 + ux1) / 2.0, (uy0 + uy1) / 2.0);
+    assert_eq!(hit_layer(&mut app, shifted_pt.0, shifted_pt.1), Some(under_layout), "invisible shifted layout does not steal clicks");
+
+    // With `under_layout` open for editing, `upper`'s invisible shifted layout does not commit it.
+    click(&mut app, shifted_pt.0, shifted_pt.1, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(under_layout));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, shifted_pt.0, shifted_pt.1)), "shifted layout does not claim the edited lower line");
+    super::commit(&mut app);
+
+    // Real click on `upper`'s visible ink opens `upper` for editing.
+    assert_eq!(clicked(&mut app, ink_pt.0, ink_pt.1), Some(upper));
+}
+
+/// #24476: imported type whose layout agrees with its shown pixels (the font is installed) keeps its line boxes: a
+/// click between its letters, where no ink sits, still edits it, not a lower text whose line is under the gap.
+#[test]
+fn a_click_between_the_letters_of_aligned_imported_text_edits_the_imported_layer() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::LayerContent;
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    let mut app = app();
+    let upper = text(&mut app, "Aligned words", 60.0, 120.0);
+    let [x0, y0, x1, y1] = line_box(&mut app, upper, 0);
+    // A lower copy shifted right, so its line lies under the middle of the upper line's box.
+    let lower = text(&mut app, "Aligned words", 60.0 + (x1 - x0) * 0.3, 120.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+
+    // Ink at both ends of the line box with a clear gap between, as the glyphs of the layout leave.
+    let (left, right) = (Rect::new(x0.floor() as i32, y0.floor() as i32, (x0 + (x1 - x0) * 0.3) as i32, y1.ceil() as i32), {
+        Rect::new((x0 + (x1 - x0) * 0.7) as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32)
+    });
+    app.session
+        .edit("imported pixels", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(upper).unwrap().content else { panic!("text") };
+            let mut surf = Surface::new(PixelFormat::RGBA8);
+            surf.fill_rect(left, &[1.0, 1.0, 1.0, 1.0]);
+            surf.fill_rect(right, &[1.0, 1.0, 1.0, 1.0]);
+            t.cache = Some(surf);
+            t.cache_from_file = Some(true);
+            Ok(())
+        })
+        .unwrap();
+
+    let [lx0, _, lx1, _] = line_box(&mut app, lower, 0);
+    let gap = (x0 + (x1 - x0) * 0.5, (y0 + y1) / 2.0);
+    assert!(gap.0 > f64::from(left.x1) && gap.0 < f64::from(right.x0), "the point is in the gap between the ink");
+    assert!(gap.0 > lx0 && gap.0 < lx1, "the lower line lies under the gap");
+    assert_eq!(hit_layer(&mut app, gap.0, gap.1), Some(upper), "the line box of aligned imported text takes the click");
+    assert_eq!(clicked(&mut app, gap.0, gap.1), Some(upper));
+}
