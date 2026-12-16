@@ -26,7 +26,7 @@ use serde_json::json;
 
 use super::editing::{cancel, commit_with, edit_home, end_if_left};
 use super::host::LayerHost;
-use super::layout::{doc_point, layout, path_warp};
+use super::layout::{deform, doc_point, drawn_frame, layout};
 use super::{Affine, LayerId, PhotocraftApp, text_layer};
 
 /// The document key of the text editor. One editing session is open at a time, so one key is enough; the session
@@ -147,7 +147,7 @@ fn doc_pt(p: photocraft_geom::Point) -> kurbo::Point {
 }
 
 /// The outline of what a text edit is laid out in, when it has no frame box: the shape an area wraps inside, or a
-/// line under each line of point or path text (the line bends with the path).
+/// line under each line of point or path text (the line bends with the path or the Warp Text style).
 fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
     let Some(shape) = app.session.active().and_then(|st| text_layer(&st.doc, id).map(|t| t.shape.clone())) else { return };
     let Some((l, aff, _)) = layout(app, id) else { return };
@@ -169,13 +169,13 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
             }
         }
         _ => {
-            let warp = path_warp(app, id, &l);
+            let warp = deform(app, id, &l);
             for ln in &l.lines {
                 // Horizontal: just under the baseline; vertical: the column's centre line.
                 let baseline = ln.baseline - l.range_shift(ln.range.clone());
                 let y = if l.vertical { baseline } else { baseline + ln.descent * 0.25 };
                 let (x0, x1) = (ln.x0.min(0.0), ln.x1.max(ln.x0 + 1.0));
-                // Sampled, so it bends with path type.
+                // Sampled, so it bends with path and warped type.
                 let pieces = if warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
                 let mut line = BezPath::new();
                 for i in 0..=pieces {
@@ -192,9 +192,10 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
 }
 
 /// The screen rect the editor takes presses in: a paragraph box's own rect, so a press inside it off the glyphs
-/// places the caret (#7606); for other text its laid-out bounds, grown by `EDITOR_SLOP_PT`.
+/// places the caret (#7606); for other text its laid-out bounds, grown by `EDITOR_SLOP_PT`. Warped type adds the area
+/// its glyphs are drawn in, so a press on a bent glyph is the editor's and not the move reach's (#9701).
 fn editor_rect(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, id: LayerId) -> Option<egui::Rect> {
-    let (rect, aff) = crate::type_transform::source_rect(app, id)?;
+    let (rect, aff) = drawn_frame(app, id)?;
     let quad = crate::type_transform::quad_of(rect, &aff)?;
     let mut bounds = egui::Rect::NOTHING;
     for corner in quad {
