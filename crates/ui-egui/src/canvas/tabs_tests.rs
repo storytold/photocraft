@@ -291,3 +291,25 @@ fn the_document_overflow_menu_scrolls_to_a_hidden_document() {
     h.run_steps(4);
     assert_eq!(h.state().session.active().unwrap().doc.name, "ch1-p60.png");
 }
+
+#[test]
+fn tab_title_follows_generated_name_provenance() {
+    let de = crate::i18n::fixture_lang("de", "layerName\tLayer\tEbene\n");
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+    session.execute("layer.new.layer", json!({})).unwrap();
+    let app_generated = PhotocraftApp::new(session, crate::Services::default());
+
+    let mut session_explicit = photocraft_engine::Session::new();
+    session_explicit.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+    session_explicit.execute("layer.new.layer", json!({"name": "Layer 1"})).unwrap();
+    let app_explicit = PhotocraftApp::new(session_explicit, crate::Services::default());
+
+    crate::i18n::with_language(de, || {
+        assert!(tab_title_at(&app_generated, 0, 100.0).contains("(Ebene 1, "), "{}", tab_title_at(&app_generated, 0, 100.0));
+        assert!(tab_title_at(&app_explicit, 0, 100.0).contains("(Layer 1, "), "{}", tab_title_at(&app_explicit, 0, 100.0));
+    });
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        assert!(tab_title_at(&app_generated, 0, 100.0).contains("(Layer 1, "), "{}", tab_title_at(&app_generated, 0, 100.0));
+    });
+}

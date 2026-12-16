@@ -128,6 +128,7 @@ fn whole_layers(d: &crate::DocState, ids: &[LayerId]) -> Option<Box<Document>> {
         let mut l = copied_layer(&d.doc, *id, ids)?;
         if d.doc.is_background(*id) {
             l.name = "Layer 0".into();
+            l.generated_name = true;
             l.locks = Default::default();
         }
         copies.layers.push(l);
@@ -745,7 +746,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let target = PixelFormat::new(fmt.mode, fmt.sample, true);
     let surf = if moved.format() == target { moved } else { moved.convert(target) };
     let id = s.edit("Paste", |doc, active| {
-        let mut l = Layer::raster(doc.next_layer_name("Layer"), target);
+        let mut l = Layer::raster(doc.next_layer_name("Layer"), target).with_generated_name();
         *crate::pixels_mut(&mut l)? = surf;
         let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
         if let Some(b) = board {
@@ -948,7 +949,7 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
     if let Some(r) = clip.resolution.filter(|r| r.is_finite() && *r > 0.0) {
         doc.resolution_dpi = r;
     }
-    let mut l = Layer::raster(doc.next_layer_name("Layer"), target);
+    let mut l = Layer::raster(doc.next_layer_name("Layer"), target).with_generated_name();
     *crate::pixels_mut(&mut l)? = if moved.format() == target { moved } else { moved.convert(target) };
     doc.layers.push(l);
     doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
@@ -972,8 +973,10 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
         // No selection: Layer via Copy duplicates the whole layer (Photoshop).
         let nid = s.edit("Layer Via Copy", |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            let from_background = doc.is_background(id);
             let mut dup = src.duplicate();
             dup.name = doc.copy_name(&src.name);
+            dup.generated_name = src.generated_name || (from_background && src.name == "Background");
             dup.locks = Default::default();
             let nid = doc.insert_above(Some(id), dup);
             // A lone copy joins its original's link group, as in the reference application (#11217).
@@ -994,7 +997,7 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
         if cut {
             clear_selected(doc, id, bg)?;
         }
-        let mut l = Layer::raster(doc.next_layer_name("Layer"), clip.surface.format());
+        let mut l = Layer::raster(doc.next_layer_name("Layer"), clip.surface.format()).with_generated_name();
         *crate::pixels_mut(&mut l)? = clip.surface;
         let nid = crate::layer_place::insert_new(doc, Some(id), l, crate::layer_place::Place::Above);
         *active = Some(nid);
@@ -1020,6 +1023,7 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let fmt = doc.pixel_format();
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
         let mut merged = Layer::raster(base.name.clone(), fmt);
+        merged.generated_name = base.generated_name;
         merged.locks = base.locks;
         // When the visible stack becomes a single Background, its history source is the original Background.
         if is_background && visible.len() == doc.layers.len() {

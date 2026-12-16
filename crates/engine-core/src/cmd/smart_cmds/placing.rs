@@ -244,7 +244,9 @@ pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
         let bytes = Arc::new(encode_source(&source)?);
         let source = SmartSource::Embedded { file_name: source.name, bytes };
         let cache = Surface::new(doc.pixel_format());
-        Ok(Layer::new(&l.name, LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, Some(cache)))))
+        let mut out = Layer::new(&l.name, LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, Some(cache))));
+        out.generated_name = l.generated_name;
+        Ok(out)
     })
 }
 
@@ -261,6 +263,7 @@ fn smart_contents_layer(l: &Layer, background: bool) -> Layer {
     }
     if background {
         inner.name = "Layer 0".into();
+        inner.generated_name = true;
     }
     inner
 }
@@ -283,6 +286,7 @@ fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) ->
     let mut out = build(smart_contents_layer(l, background))?;
     if background {
         out.name = "Layer 0".into();
+        out.generated_name = true;
     }
     out.visible = l.visible;
     out.opacity = l.opacity;
@@ -425,8 +429,10 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     s.edit("New Smart Object via Copy", |doc, active| {
         let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        let from_background = doc.is_background(id);
         let mut copy = src.duplicate();
         copy.name = doc.copy_name(&src.name);
+        copy.generated_name = src.generated_name || (from_background && src.name == "Background");
         if let LayerContent::Smart(sm) = &mut copy.content {
             // The copy drops the PSD record that placed it: restate its placement in source pixels first (#10553).
             if let Some((m, pixels)) = super::contents::psd_units_fit(doc, sm) {

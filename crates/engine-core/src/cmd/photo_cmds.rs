@@ -1658,7 +1658,7 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
     let mut surf = Surface::new(fmt);
     surf.write_region(area, &data);
     // The merged result is opaque: a real Background, as Crop and Straighten makes.
-    let mut bg = Layer::new("Background", LayerContent::Raster(surf));
+    let mut bg = Layer::new("Background", LayerContent::Raster(surf)).with_generated_name();
     bg.locks.transparency = true;
     bg.locks.position = true;
     doc.layers.push(bg);
@@ -1782,7 +1782,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         nd.icc_profile = doc.icc_profile.clone();
         nd.resolution_dpi = doc.resolution_dpi;
         nd.duotone = doc.duotone.clone();
-        let mut bg = Layer::new("Background", LayerContent::Raster(px));
+        let mut bg = Layer::new("Background", LayerContent::Raster(px)).with_generated_name();
         bg.locks.transparency = true;
         bg.locks.position = true;
         nd.layers.push(bg);

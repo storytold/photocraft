@@ -177,7 +177,7 @@ pub(super) fn gray_document(name: &str, like: &Document, plane: &[f32]) -> Docum
     let mut d = Document::new(name, like.size, ColorMode::Grayscale, like.depth);
     d.resolution_dpi = like.resolution_dpi;
     let fmt = d.pixel_format();
-    let mut bg = Layer::raster("Background", fmt);
+    let mut bg = Layer::raster("Background", fmt).with_generated_name();
     bg.locks.transparency = true;
     bg.locks.position = true;
     if let Some(s) = bg.surface_mut() {

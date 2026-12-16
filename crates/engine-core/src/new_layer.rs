@@ -119,8 +119,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // anchor for placement until the new layer becomes active.
         *active = top.or(*active);
         let place = crate::layer_place::new_plain_layer(doc, *active, below, earlier_footer);
+        let generated = name.is_none();
         let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());
         let mut layer = Layer::raster(name, doc.pixel_format());
+        layer.generated_name = generated;
         layer.blend = mode;
         layer.opacity = opacity;
         layer.label = label;
@@ -349,3 +351,109 @@ mod new_layer_neutral_fill_nesting_tests;
 #[cfg(test)]
 #[path = "new_layer_footer_alt_click_tests.rs"]
 mod new_layer_footer_alt_click_tests;
+
+#[cfg(test)]
+mod layer_name_provenance_tests {
+    use photocraft_doc::{Layer, LayerId};
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn layer(s: &Session, id: u64) -> &Layer {
+        s.active().unwrap().doc.layer(LayerId(id)).unwrap()
+    }
+
+    #[test]
+    fn generated_creation_marks_provenance() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        let bg = s.active().unwrap().doc.layers[0].id;
+        assert_eq!(layer(&s, bg.0).name, "Background");
+        assert!(layer(&s, bg.0).generated_name, "File > New Background is generated");
+
+        s.execute("file.new", json!({"width": 16, "height": 16, "background": "transparent"})).unwrap();
+        assert_eq!(s.active().unwrap().doc.layers[0].name, "Layer 1");
+        assert!(s.active().unwrap().doc.layers[0].generated_name, "transparent File > New Layer 1 is generated");
+
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+
+        for (cmd, params, expected_name) in [
+            ("layer.new.layer", json!({}), "Layer 1"),
+            ("layer.new.group", json!({}), "Group 1"),
+            ("layer.newAdjustmentLayer.curves", json!({}), "Curves 1"),
+            ("layer.newFillLayer.solidColor", json!({"color": "#112233"}), "Color Fill 1"),
+            ("layer.newFillLayer.gradient", json!({}), "Gradient Fill 1"),
+            ("layer.newFillLayer.pattern", json!({}), "Pattern Fill 1"),
+            ("shape.create", json!({"kind": "rect", "rect": [2, 2, 10, 10], "fill": "#ff0000"}), "Rectangle 1"),
+            ("layer.new.frame", json!({"x": 0, "y": 0, "width": 16, "height": 16}), "Frame 1"),
+            ("type.create", json!({"x": 4, "y": 12, "text": ""}), "Type Layer"),
+            ("layer.new.artboard", json!({"x": 50, "y": 0, "width": 20, "height": 20}), "Artboard 1"),
+        ] {
+            let id = s.execute(cmd, params).unwrap()["layer"].as_u64().unwrap();
+            assert_eq!(layer(&s, id).name, expected_name, "{cmd}");
+            assert!(layer(&s, id).generated_name, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn generated_duplication_and_background_conversion_mark_provenance() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        let bg_id = s.active().unwrap().doc.background().unwrap().id.0;
+        let gen_layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+
+        let dup_gen = s.execute("layer.duplicate", json!({"layer": gen_layer})).unwrap()["layer"].as_u64().unwrap();
+        assert_eq!(layer(&s, dup_gen).name, "Layer 1 copy");
+        assert!(layer(&s, dup_gen).generated_name);
+
+        let dup_bg = s.execute("layer.duplicate", json!({"layer": bg_id})).unwrap()["layer"].as_u64().unwrap();
+        assert_eq!(layer(&s, dup_bg).name, "Background copy");
+        assert!(layer(&s, dup_bg).generated_name);
+
+        let from_bg = s.execute("layer.new.layerFromBackground", json!({})).unwrap()["layer"].as_u64().unwrap();
+        assert_eq!(layer(&s, from_bg).name, "Layer 0");
+        assert!(layer(&s, from_bg).generated_name);
+    }
+
+    #[test]
+    fn explicit_names_and_renames_clear_generated_provenance() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+
+        let explicit_layer = s.execute("layer.new.layer", json!({"name": "Layer 99"})).unwrap()["layer"].as_u64().unwrap();
+        assert_eq!(layer(&s, explicit_layer).name, "Layer 99");
+        assert!(!layer(&s, explicit_layer).generated_name);
+
+        let explicit_group = s.execute("layer.new.group", json!({"name": "Group 99"})).unwrap()["layer"].as_u64().unwrap();
+        assert!(!layer(&s, explicit_group).generated_name);
+
+        let explicit_curves = s.execute("layer.newAdjustmentLayer.curves", json!({"name": "Curves 99"})).unwrap()["layer"].as_u64().unwrap();
+        assert!(!layer(&s, explicit_curves).generated_name);
+
+        let explicit_board =
+            s.execute("layer.new.artboard", json!({"x": 100, "y": 0, "width": 20, "height": 20, "name": "Artboard 99"})).unwrap()["layer"].as_u64().unwrap();
+        assert!(!layer(&s, explicit_board).generated_name);
+
+        let dup_explicit = s.execute("layer.duplicate", json!({"layer": explicit_layer})).unwrap()["layer"].as_u64().unwrap();
+        assert_eq!(layer(&s, dup_explicit).name, "Layer 99 copy");
+        assert!(!layer(&s, dup_explicit).generated_name);
+
+        let gen_layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        assert!(layer(&s, gen_layer).generated_name);
+        s.execute("layer.renameLayer", json!({"layer": gen_layer, "name": "Layer 1"})).unwrap();
+        assert!(!layer(&s, gen_layer).generated_name);
+
+        let gen_curves = s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap()["layer"].as_u64().unwrap();
+        assert!(layer(&s, gen_curves).generated_name);
+        s.execute("layer.setProps", json!({"layer": gen_curves, "name": "Curves 2"})).unwrap();
+        assert!(!layer(&s, gen_curves).generated_name);
+
+        let explicit_from_bg = s.execute("layer.new.layerFromBackground", json!({"name": "Layer 0"})).unwrap()["layer"].as_u64().unwrap();
+        assert!(!layer(&s, explicit_from_bg).generated_name);
+
+        let literal_type_layer = s.execute("type.create", json!({"x": 4, "y": 12, "text": "Type Layer"})).unwrap()["layer"].as_u64().unwrap();
+        assert_eq!(layer(&s, literal_type_layer).name, "Type Layer");
+        assert!(!layer(&s, literal_type_layer).generated_name);
+    }
+}

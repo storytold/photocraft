@@ -155,7 +155,7 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
         doc.mode = ColorMode::Multichannel;
         // The image stays in its channels. An opaque layer would cover the compositor's ink
         // backdrop, so the Background row uses a sparse, transparent surface at this depth.
-        let mut background = Layer::raster("Background", doc.pixel_format());
+        let mut background = Layer::raster("Background", doc.pixel_format()).with_generated_name();
         background.locks.transparency = true;
         background.locks.position = true;
         *active = Some(background.id);
@@ -248,7 +248,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         let mut surf = Surface::new(fmt);
         surf.write_region(canvas, &data);
         surf.prune();
-        let mut bg = Layer::new("Background", LayerContent::Raster(surf));
+        let mut bg = Layer::new("Background", LayerContent::Raster(surf)).with_generated_name();
         bg.locks.transparency = true;
         bg.locks.position = true;
         *active = Some(bg.id);

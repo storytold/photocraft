@@ -37,6 +37,88 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+const GENERATED_BASES: &[&str] = &[
+    "Layer",
+    "Group",
+    "Artboard",
+    "Shape",
+    "Rectangle",
+    "Rounded Rectangle",
+    "Ellipse",
+    "Triangle",
+    "Polygon",
+    "Line",
+    "Custom Shape",
+    "Frame",
+    "Video Layer",
+    "Color Fill",
+    "Gradient Fill",
+    "Pattern Fill",
+    "Content-Aware Fill",
+    "Vanishing Point",
+    "Black & White",
+    "Brightness/Contrast",
+    "Channel Mixer",
+    "Color Balance",
+    "Color Lookup",
+    "Curves",
+    "Exposure",
+    "Gradient Map",
+    "Hue/Saturation",
+    "Invert",
+    "Levels",
+    "Photo Filter",
+    "Posterize",
+    "Selective Color",
+    "Threshold",
+    "Vibrance",
+];
+
+fn generated_layer_name(name: &str) -> Option<String> {
+    let lang = crate::i18n::current();
+    if name == "Type Layer" {
+        return Some(crate::i18n::tr_ctx(lang, "layerName", "Type Layer").to_string()).filter(|s| s != name);
+    }
+    let (root, copy) = match name.rsplit_once(" copy") {
+        Some((root, "")) => (root, Some("")),
+        Some((root, n)) if n.strip_prefix(' ').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())) => (root, Some(n)),
+        _ => (name, None),
+    };
+    let shown_root = if root == "Background" && copy.is_some() {
+        crate::i18n::tr(lang, "Background").to_string()
+    } else {
+        let (base, n) = root.rsplit_once(' ')?;
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || !GENERATED_BASES.contains(&base) {
+            return None;
+        }
+        format!("{} {n}", crate::i18n::tr_ctx(lang, "layerName", base))
+    };
+    let shown = match copy {
+        Some(n) => format!("{shown_root} {}{n}", crate::i18n::tr_ctx(lang, "layerName", "copy")),
+        None => shown_root,
+    };
+    (shown != name).then_some(shown)
+}
+
+/// Display name of `layer` in the current UI language while keeping stored names intact.
+pub(crate) fn display_layer_name<'a>(doc: &Document, layer: &'a Layer) -> std::borrow::Cow<'a, str> {
+    if doc.is_background(layer.id) {
+        if doc.mode == ColorMode::Indexed {
+            return std::borrow::Cow::Borrowed(tl!("Index"));
+        }
+        if layer.name == "Background" {
+            return std::borrow::Cow::Borrowed(tl!("Background"));
+        }
+    }
+    if !layer.generated_name {
+        return std::borrow::Cow::Borrowed(&layer.name);
+    }
+    match generated_layer_name(&layer.name) {
+        Some(shown) => std::borrow::Cow::Owned(shown),
+        None => std::borrow::Cow::Borrowed(&layer.name),
+    }
+}
+
 /// The blend mode a panel key names.
 pub(crate) fn blend_of(key: &str) -> Option<BlendMode> {
     photocraft_engine::commands::parse_blend(key)
@@ -399,8 +481,7 @@ impl LayerTree for PhotoLayers {
             }
         };
         // An Indexed Color document's Background row reads "Index" in italics; the stored name stays (#16763).
-        let index_row = doc.mode == ColorMode::Indexed && doc.is_background(l.id);
-        let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
+        let mut info = LayerInfo::new(display_layer_name(doc, l).into_owned(), kind);
         info.italic = doc.is_background(l.id);
         info.visible = l.visible;
         info.label = ui_label(l.label);
@@ -1596,3 +1677,185 @@ mod layers_inherited_lock_icon_tests;
 #[cfg(test)]
 #[path = "../layers_thumbnail_transparency_grid_tests.rs"]
 mod layers_thumbnail_transparency_grid_tests;
+
+#[cfg(test)]
+mod layer_display_name_tests {
+    use craft::layers::ui::tree::LayerTree;
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::{Document, Layer, Size};
+    use serde_json::json;
+
+    use super::{GENERATED_BASES, PhotoLayers, display_layer_name};
+    use crate::PhotocraftApp;
+
+    fn german_fixture_catalog() -> &'static str {
+        let mut catalog = String::from(
+            "\tBackground\tHintergrund\n\
+             \tIndex\tIndex\n\
+             layerName\tType Layer\tTextebene\n\
+             layerName\tcopy\tKopie\n",
+        );
+        for (i, base) in GENERATED_BASES.iter().enumerate() {
+            let de = match *base {
+                "Layer" => "Ebene".to_string(),
+                "Group" => "Gruppe".to_string(),
+                "Curves" => "Gradationskurven".to_string(),
+                "Gradient Fill" => "Verlaufsfüllung".to_string(),
+                "Black & White" => "Schwarzweiß".to_string(),
+                _ => format!("DE_{i}"),
+            };
+            catalog.push_str(&format!("layerName\t{base}\t{de}\n"));
+        }
+        Box::leak(catalog.into_boxed_str())
+    }
+
+    fn base_de_translation(base: &str) -> String {
+        let i = GENERATED_BASES.iter().position(|b| *b == base).unwrap();
+        match base {
+            "Layer" => "Ebene".to_string(),
+            "Group" => "Gruppe".to_string(),
+            "Curves" => "Gradationskurven".to_string(),
+            "Gradient Fill" => "Verlaufsfüllung".to_string(),
+            "Black & White" => "Schwarzweiß".to_string(),
+            _ => format!("DE_{i}"),
+        }
+    }
+
+    #[test]
+    fn background_provenance_and_structural_detection() {
+        let de = crate::i18n::fixture_lang("de", german_fixture_catalog());
+        let doc = Document::with_background("test", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, photocraft_doc::Color::WHITE);
+        let bg = &doc.layers[0];
+        assert!(doc.is_background(bg.id));
+        assert_eq!(bg.name, "Background");
+
+        // An ordinary unlocked layer named "Background" is not structural Background.
+        let mut doc_ordinary = doc.clone();
+        let plain = Layer::raster("Background", doc.pixel_format());
+        doc_ordinary.layers.push(plain);
+        let plain_ref = &doc_ordinary.layers[1];
+
+        // A structural Background imported with a foreign-language name stays unchanged.
+        let mut doc_foreign = doc.clone();
+        let mut foreign_bg = Layer::raster("背景", doc.pixel_format());
+        foreign_bg.locks.transparency = true;
+        foreign_bg.locks.position = true;
+        doc_foreign.layers = vec![foreign_bg].into();
+
+        // Indexed Color document Background displays as "Index".
+        let mut doc_indexed = doc.clone();
+        doc_indexed.mode = ColorMode::Indexed;
+
+        // A generated layer with Background traits whose stored name is "Layer 0" keeps "Layer 0" / "Ebene 0".
+        let mut doc_relocked = doc.clone();
+        let mut relocked_bg = Layer::raster("Layer 0", doc.pixel_format()).with_generated_name();
+        relocked_bg.locks.transparency = true;
+        relocked_bg.locks.position = true;
+        doc_relocked.layers = vec![relocked_bg].into();
+
+        crate::i18n::with_language(de, || {
+            assert_eq!(display_layer_name(&doc, bg), "Hintergrund");
+            assert_eq!(display_layer_name(&doc_ordinary, plain_ref), "Background");
+            assert_eq!(display_layer_name(&doc_foreign, &doc_foreign.layers[0]), "背景");
+            assert_eq!(display_layer_name(&doc_indexed, &doc_indexed.layers[0]), "Index");
+            assert_eq!(display_layer_name(&doc_relocked, &doc_relocked.layers[0]), "Ebene 0");
+        });
+        crate::i18n::with_language(crate::i18n::Lang::EN, || {
+            assert_eq!(display_layer_name(&doc, bg), "Background");
+            assert_eq!(display_layer_name(&doc_indexed, &doc_indexed.layers[0]), "Index");
+            assert_eq!(display_layer_name(&doc_relocked, &doc_relocked.layers[0]), "Layer 0");
+        });
+        assert_eq!(bg.name, "Background", "stored name stays English");
+    }
+
+    #[test]
+    fn all_generated_patterns_translate_only_with_generated_provenance() {
+        let de = crate::i18n::fixture_lang("de", german_fixture_catalog());
+        let doc = Document::with_background("test", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, photocraft_doc::Color::WHITE);
+        let fmt = doc.pixel_format();
+
+        let mut cases: Vec<(String, String)> = vec![
+            ("Type Layer".into(), "Textebene".into()),
+            ("Background copy".into(), "Hintergrund Kopie".into()),
+            ("Background copy 2".into(), "Hintergrund Kopie 2".into()),
+            ("Layer 0".into(), "Ebene 0".into()),
+        ];
+        for base in GENERATED_BASES {
+            let de_base = base_de_translation(base);
+            cases.push((format!("{base} 1"), format!("{de_base} 1")));
+            cases.push((format!("{base} 2 copy"), format!("{de_base} 2 Kopie")));
+            cases.push((format!("{base} 3 copy 4"), format!("{de_base} 3 Kopie 4")));
+        }
+
+        crate::i18n::with_language(de, || {
+            for (stored, expected_de) in &cases {
+                let generated = Layer::raster(stored, fmt).with_generated_name();
+                assert_eq!(display_layer_name(&doc, &generated), *expected_de, "generated: {stored}");
+
+                // Imported layers (generated_name == false) matching the exact same pattern must stay unchanged.
+                let imported = Layer::raster(stored, fmt);
+                assert!(!imported.generated_name);
+                assert_eq!(display_layer_name(&doc, &imported), *stored, "imported: {stored}");
+            }
+        });
+
+        crate::i18n::with_language(crate::i18n::Lang::EN, || {
+            for (stored, _) in &cases {
+                let generated = Layer::raster(stored, fmt).with_generated_name();
+                assert_eq!(display_layer_name(&doc, &generated), *stored, "English generated: {stored}");
+            }
+        });
+    }
+
+    #[test]
+    fn imported_psd_and_deliberately_user_named_layers_keep_literal_names_in_german_ui() {
+        let de = crate::i18n::fixture_lang("de", german_fixture_catalog());
+
+        // 1. Deliberately user-named layers matching generated patterns via commands and renames.
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        let explicit_layer = app.run("layer.new.layer", json!({"name": "Layer 1"})).unwrap()["layer"].as_u64().unwrap();
+        let explicit_group = app.run("layer.new.group", json!({"name": "Group 1"})).unwrap()["layer"].as_u64().unwrap();
+        let explicit_curves = app.run("layer.newAdjustmentLayer.curves", json!({"name": "Curves 1"})).unwrap()["layer"].as_u64().unwrap();
+        let renamed_layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        app.run("layer.renameLayer", json!({"layer": renamed_layer, "name": "Layer 2"})).unwrap();
+        let renamed_copy = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        app.run("layer.setProps", json!({"layer": renamed_copy, "name": "Background copy"})).unwrap();
+        let generated_layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+
+        // 2. Imported PSD layers carrying generated-looking names must have generated_name == false.
+        let mut src_doc = Document::with_background("psd-src", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, photocraft_doc::Color::WHITE);
+        for name in ["Layer 1", "Group 1", "Curves 1", "Gradient Fill 1", "Type Layer", "Background copy", "Layer 1 copy"] {
+            src_doc.layers.push(Layer::raster(name, src_doc.pixel_format()));
+        }
+        let psd = photocraft_io::document_to_psd(&src_doc).unwrap();
+        let (imported_doc, _) = photocraft_io::psd_to_document(&psd);
+        for layer in &imported_doc.layers {
+            assert!(!layer.generated_name, "imported PSD layer {:?} must have generated_name == false", layer.name);
+        }
+
+        crate::i18n::with_language(de, || {
+            let st = app.session.active().unwrap();
+            let panel = PhotoLayers::new(&app, st, &Default::default(), false, None);
+            assert_eq!(panel.info(&photocraft_doc::LayerId(explicit_layer)).name, "Layer 1");
+            assert_eq!(panel.info(&photocraft_doc::LayerId(explicit_group)).name, "Group 1");
+            assert_eq!(panel.info(&photocraft_doc::LayerId(explicit_curves)).name, "Curves 1");
+            assert_eq!(panel.info(&photocraft_doc::LayerId(renamed_layer)).name, "Layer 2");
+            assert_eq!(panel.info(&photocraft_doc::LayerId(renamed_copy)).name, "Background copy");
+            // Background + generated layer show German display names:
+            let bg_id = st.doc.background().unwrap().id;
+            assert_eq!(panel.info(&bg_id).name, "Hintergrund");
+            assert_eq!(panel.info(&photocraft_doc::LayerId(generated_layer)).name, "Ebene 2");
+
+            // Imported PSD layers show their literal English names even under German UI, except structural Background:
+            for layer in &imported_doc.layers {
+                let shown = display_layer_name(&imported_doc, layer);
+                if imported_doc.is_background(layer.id) {
+                    assert_eq!(shown, "Hintergrund");
+                } else {
+                    assert_eq!(shown, layer.name, "imported PSD layer {:?}", layer.name);
+                }
+            }
+        });
+    }
+}

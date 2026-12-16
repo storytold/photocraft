@@ -75,6 +75,8 @@ pub(crate) fn open_from_footer(app: &mut PhotocraftApp, request: &Value) -> Resu
     open_with_origin(app, request.clone())
 }
 
+const SUGGESTED_NAME: &str = "_suggestedName";
+
 fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, String> {
     let doc = &app.session.active().ok_or("no document open")?.doc;
     if let Some(reason) = photocraft_engine::new_layer::mode_refusal(doc.mode) {
@@ -82,7 +84,12 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
     }
     let name = doc.next_layer_suggestion();
     let mode_row = layer_mode_param(doc);
-    Ok(params::open_param(app, COMMAND, DialogFields::new(), origin, move |fields: &mut DialogFields| {
+    let mut captured = match origin {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    captured.insert(SUGGESTED_NAME.into(), json!(name));
+    Ok(params::open_param(app, COMMAND, DialogFields::new(), Value::Object(captured), move |fields: &mut DialogFields| {
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
         // The rows of the reference application: Name and Color, the clipping check box, Mode and Opacity, then the
@@ -105,8 +112,16 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let mut p = params(&result.fields);
     if let Value::Object(origin) = params::captured(app, COMMAND) {
+        let suggested = origin.get(SUGGESTED_NAME).and_then(Value::as_str);
+        if suggested.is_some_and(|s| result.fields.text("name") == Some(s))
+            && let Some(obj) = p.as_object_mut()
+        {
+            obj.remove("name");
+        }
         for (k, v) in origin {
-            p[k] = v;
+            if k != SUGGESTED_NAME {
+                p[k] = v;
+            }
         }
     }
     let result = app.run(COMMAND, p);
@@ -279,6 +294,26 @@ mod tests {
         set(&mut app, id, "name", json!("   ")).unwrap();
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
         assert_eq!(top_layer(&app).name.as_str(), prefill, "spaces only gets the name the dialog suggested");
+        assert!(top_layer(&app).generated_name);
+    }
+
+    #[test]
+    fn untouched_suggested_name_keeps_generated_provenance_while_edited_name_clears_it() {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        let id = top(&app);
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!(top_layer(&app).name, "Layer 1");
+        assert!(top_layer(&app).generated_name, "accepting the untouched dialog suggestion keeps generated provenance");
+
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        let id = top(&app);
+        set(&mut app, id, "name", json!("Layer 99")).unwrap();
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!(top_layer(&app).name, "Layer 99");
+        assert!(!top_layer(&app).generated_name, "an explicit dialog name does not mark generated provenance");
     }
 
     #[test]

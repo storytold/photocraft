@@ -550,6 +550,7 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     let (old_id, id) = s.edit("Make Layer", |doc, active| {
         let bg = doc.background().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         // An empty Name gets the default name, as in the dialog.
+        let generated = opts.name.is_none();
         let (old_id, name) = (bg.id, opts.name.clone().unwrap_or_else(|| lowest_free_layer_name(doc, bg.id)));
         // The name is read before the layer is unlocked, from the other layers' names.
         let l = doc.background_mut().ok_or(EngineError::Other("the document has no Background layer".into()))?;
@@ -559,6 +560,7 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         let id = LayerId::fresh();
         l.id = id;
         l.name = name;
+        l.generated_name = generated;
         if let Some(mode) = opts.mode {
             l.blend = mode;
         }
@@ -783,6 +785,7 @@ pub(crate) fn restore_show_only_after_redo(st: &mut crate::doc_state::DocState, 
 
 pub(crate) fn unlock_background(l: &mut Layer) {
     l.name = "Layer 0".into();
+    l.generated_name = true;
     l.locks.transparency = false;
     l.locks.position = false;
 }

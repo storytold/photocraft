@@ -205,8 +205,10 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         // A frame drawn around a layer is named after it ("Red Frame"); an empty one is "Frame N".
+        let generated = name.is_none() && child.is_none();
         let name = name.unwrap_or_else(|| child.as_ref().map_or_else(|| doc.next_layer_name("Frame"), |c| format!("{} Frame", c.name)));
         let mut g = Layer::group(name, vec![]);
+        g.generated_name = generated;
         g.blend = BlendMode::Normal;
         g.frame = Some(Box::new(f));
         refresh(&mut g);
@@ -313,12 +315,14 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some((id, background)) = single {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
+        let generated = opts.name.is_none();
         let name = opts.name.clone().unwrap_or_else(|| st.doc.next_layer_name("Frame"));
         let gid = s.edit("Add Frame to Layers", |doc, active| {
             let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let mut image = if background { crate::smart_cmds::layer_to_smart(doc, layer)? } else { crate::smart_cmds::empty_layer_to_smart(doc, layer)? };
             image.visible = true;
             let mut frame = Layer::group(name, vec![image]);
+            frame.generated_name = generated;
             opts.apply(&mut frame, false);
             frame.blend = BlendMode::Normal;
             frame.frame = Some(Box::new(f));
@@ -341,7 +345,8 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         params.remove("width");
         params.remove("height");
     }
-    if p.get("name").is_none_or(|n| n.is_null() || n.as_str().is_some_and(|n| n.trim().is_empty())) {
+    let generated = p.get("name").is_none_or(|n| n.is_null() || n.as_str().is_some_and(|n| n.trim().is_empty()));
+    if generated {
         grouping["name"] = json!(st.doc.next_layer_name("Frame"));
     }
     let journal = s.journal.len();
@@ -365,6 +370,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(children) = l.children_mut() {
             *children = vec![image];
         }
+        l.generated_name = generated;
         l.frame = Some(Box::new(f));
         l.blend = BlendMode::Normal;
         refresh(l);
@@ -445,6 +451,7 @@ fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
         }
         if let Some(v) = p.get("name") {
             l.name = v.as_str().ok_or_else(|| bad("name must be a string"))?.into();
+            l.generated_name = false;
         }
         if !f.valid() {
             return Err(bad("invalid frame geometry or stroke"));
@@ -498,9 +505,13 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("invalid converted frame"));
         }
         let name = p.get("name").map(|v| v.as_str().ok_or_else(|| bad("name must be a string"))).transpose()?.unwrap_or(&l.name).to_string();
+        let explicit_name = p.get("name").is_some();
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         l.content = LayerContent::Group(photocraft_doc::Group { children: vec![], expanded: false, artboard: None, frame_stroke: None });
         l.name = name;
+        if explicit_name {
+            l.generated_name = false;
+        }
         l.frame = Some(Box::new(f));
         l.mask = None;
         l.effects = Default::default();

@@ -27,7 +27,11 @@ pub fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Opti
     if ids.is_empty() {
         return None;
     }
-    let names: Vec<String> = ids.iter().filter_map(|id| state.doc.layer(*id).map(|layer| layer.name.clone())).take(4).collect();
+    let names: Vec<String> = ids
+        .iter()
+        .filter_map(|id| state.doc.layer(*id).map(|layer| crate::panels::layers_tree::display_layer_name(&state.doc, layer).into_owned()))
+        .take(4)
+        .collect();
     let tag = PendingDelete { doc: state.doc.id.0, selected: selected.iter().map(|id| id.0).collect(), params: params.clone() };
     let prompt = StandardPrompt::confirm_delete(names, ids.len()).dont_show_again().tag(tag);
     Some(Ok(match alerts::open_prompt(app, prompt) {

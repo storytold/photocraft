@@ -225,6 +225,7 @@ pub(crate) fn layer_copy(doc: &Document, id: LayerId, add_copy: bool) -> Result<
     // A copy of the Background layer is an ordinary, unlocked layer (Photoshop).
     let from_background = doc.is_background(id);
     let mut dup = src.duplicate();
+    dup.generated_name = src.generated_name || (from_background && src.name == "Background");
     if add_copy {
         dup.name = doc.copy_name(&dup.name);
     }
@@ -326,6 +327,7 @@ fn merged_group(doc: &Document, id: LayerId) -> Result<Layer> {
     let mut tmp = doc.clone();
     tmp.layers = vec![solo].into();
     let mut merged = Layer::new(group.name.clone(), LayerContent::Raster(pixels::composite_layers_uncropped(&tmp, fmt)?));
+    merged.generated_name = group.generated_name;
     merged.id = group.id;
     merged.opacity = group.opacity;
     merged.blend = if group.blend == photocraft_doc::BlendMode::PassThrough { photocraft_doc::BlendMode::Normal } else { group.blend };

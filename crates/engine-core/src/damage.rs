@@ -149,6 +149,7 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
     let Layer {
         id,
         name: _,
+        generated_name: _,
         visible,
         locks: _,
         blend,

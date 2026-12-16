@@ -204,6 +204,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
     LayerM {
         id: l.id.0,
         name: l.name.clone(),
+        generated_name: l.generated_name,
         visible: l.visible,
         locks: l.locks,
         blend: l.blend,
@@ -634,6 +635,7 @@ impl Loader<'_> {
         Ok(Layer {
             id: self.id(m.id),
             name: m.name.clone(),
+            generated_name: m.generated_name,
             visible: m.visible,
             locks: m.locks,
             blend: m.blend,

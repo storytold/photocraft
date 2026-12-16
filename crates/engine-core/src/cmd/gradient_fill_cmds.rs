@@ -402,7 +402,7 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     };
     // Baked from the colours as given, then converted once to the document's mode (`fill_in_mode`).
     let fill = fill_in_mode(with_default_method(fill), doc.mode);
-    let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
+    let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill)).with_generated_name();
     l.opacity = opacity;
     l.blend = blend;
     l.mask = crate::commands::selection_mask(doc)?;
@@ -482,6 +482,7 @@ pub fn convert_in_place(doc: &mut Document, old: LayerId, mut new: Layer) -> Res
     let slot = doc.layer_mut(old).ok_or(EngineError::NoLayer(old))?;
     new.id = old;
     new.name = slot.name.clone();
+    new.generated_name = slot.generated_name;
     new.label = slot.label;
     new.clipped = slot.clipped;
     new.link_group = slot.link_group;

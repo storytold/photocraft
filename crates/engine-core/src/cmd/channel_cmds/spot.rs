@@ -35,7 +35,7 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
                 from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0])
             })
             .collect();
-        let mut bg = Layer::raster("Background", fmt);
+        let mut bg = Layer::raster("Background", fmt).with_generated_name();
         bg.locks.transparency = true;
         bg.locks.position = true;
         if let Some(sf) = bg.surface_mut() {
@@ -162,7 +162,7 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
         }
         data.push(1.0);
     }
-    let mut bg = Layer::raster("Background", fmt);
+    let mut bg = Layer::raster("Background", fmt).with_generated_name();
     bg.locks.transparency = true;
     bg.locks.position = true;
     if let Some(sf) = bg.surface_mut() {

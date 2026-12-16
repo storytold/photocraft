@@ -43,8 +43,10 @@ fn creation() -> Vec<CommandSpec> {
                 let below = crate::group_options::below("layer.new.group", p)?;
                 let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::Auto };
                 let id = s.edit("New Group", |doc, active| {
+                    let generated = opts.name.is_none();
                     let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
                     let mut group = Layer::group(name, vec![]);
+                    group.generated_name = generated;
                     opts.apply(&mut group, false);
                     let bg = crate::background_cmds::background_id(doc);
                     let id = crate::layer_place::insert_new(doc, *active, group, place);
@@ -117,6 +119,7 @@ fn duplication() -> Vec<CommandSpec> {
                 let mut dup = layer_copy(doc, id, add_copy)?;
                 if let Some(name) = name.as_ref().filter(|n| **n != dup.name) {
                     dup.name.clone_from(name);
+                    dup.generated_name = false;
                     typed = Some(name.clone());
                 }
                 let nid = doc.insert_above(Some(id), dup);
@@ -345,7 +348,7 @@ fn merging() -> Vec<CommandSpec> {
                 let fmt = doc.pixel_format();
                 // The composite is a layer the size of the canvas: one past the budget can't be held.
                 crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, "Flatten Image")?;
-                let mut bg = Layer::raster("Background", fmt);
+                let mut bg = Layer::raster("Background", fmt).with_generated_name();
                 bg.locks.transparency = true;
                 bg.locks.position = true;
                 if let Some(background) = doc.background().filter(|layer| layer.visible) {
@@ -385,7 +388,7 @@ fn solid_color_fill() -> Vec<CommandSpec> {
                     Some(k) if doc.mode == ColorMode::Cmyk => Fill::Solid(Color { mode: ColorMode::Cmyk, c: k, alpha: c[3] }),
                     _ => Fill::Solid(Color::rgba(c[0], c[1], c[2], c[3])).in_mode(doc.mode),
                 };
-                let mut l = Layer::new(doc.next_layer_name("Color Fill"), LayerContent::Fill(fill));
+                let mut l = Layer::new(doc.next_layer_name("Color Fill"), LayerContent::Fill(fill)).with_generated_name();
                 mask_new_layer(doc, &mut l, p, "layer.newFillLayer.solidColor", default_mask)?;
                 let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
                 *active = Some(id);
@@ -488,6 +491,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.
     let record = label != "Layer Visibility" || s.visibility_undoable();
+    let playing = s.recording.playing > 0;
     s.edit_with(label, record, |doc, _| {
         // The Background has no opacity, fill or blend mode: like Photoshop, setting
         // one that changes its look turns it into a normal layer ("Layer 0") first.
@@ -502,7 +506,12 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
             if background == Some(id) && (num("opacity") || num("fill") || blends) {
                 crate::extra_cmds::unlock_background(l);
             }
+            let same_name = p.get("name").and_then(Value::as_str).is_some_and(|v| v == l.name);
+            let was_generated = l.generated_name;
             apply_props(l, p, opacity, fill)?;
+            if same_name && (background == Some(id) || playing) {
+                l.generated_name = was_generated;
+            }
         }
         Ok(())
     })?;
@@ -575,6 +584,7 @@ fn props_label(p: &Value) -> &'static str {
 fn apply_props(l: &mut Layer, p: &Value, opacity: Option<f32>, fill: Option<f32>) -> Result<()> {
     if let Some(v) = p.get("name").and_then(Value::as_str) {
         l.name = v.to_string();
+        l.generated_name = false;
     }
     if let Some(v) = p.get("visible").and_then(Value::as_bool) {
         l.visible = v;

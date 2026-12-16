@@ -841,9 +841,11 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
         // instead of the whole document (#124). Unknown old pixels mean a full refresh.
         let damage = before.zip(t.cache.as_ref().map(|c| c.tile_bounds())).map(|(a, b)| a.union(&b));
         named.clone_from(&rename);
-        let name = rename.or_else(|| old_text.is_some_and(|old| old != t.text).then(|| layer_name(&t.text)));
+        let name = rename.as_ref().cloned().or_else(|| old_text.is_some_and(|old| old != t.text).then(|| layer_name(&t.text)));
         if let Some(n) = name {
+            let generated = rename.is_none() && t.text.lines().all(|l| l.trim().is_empty());
             l.name = n;
+            l.generated_name = generated;
         }
         Ok((r, damage))
     })?;
@@ -1210,7 +1212,9 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| {
                 let mut t = new_text_layer(s, p, "type.create")?;
                 let given = p.get("name").and_then(Value::as_str).map(str::to_string);
+                let provisional = given.is_some() && p.get("provisionalName").and_then(Value::as_bool) == Some(true);
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
+                let generated = provisional || (given.is_none() && t.text.lines().all(|l| l.trim().is_empty()));
                 // The reference application names new vertical text after its tool (#12058).
                 let label = if t.orientation == Orientation::Vertical { "New Vertical Type Layer" } else { NEW_TYPE_LAYER_LABEL };
                 let top = if p.get("aboveSelected").and_then(Value::as_bool) == Some(true) && matches!(&t.shape, TextShape::Point) {
@@ -1221,7 +1225,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let id = s.edit(label, |doc, active| {
                     refresh(doc, &mut t);
                     let anchor = top.or(*active);
-                    let id = crate::layer_place::insert_new(doc, anchor, Layer::new(name, LayerContent::Text(t)), crate::layer_place::Place::AutoEditable);
+                    let mut layer = Layer::new(name, LayerContent::Text(t));
+                    layer.generated_name = generated;
+                    let id = crate::layer_place::insert_new(doc, anchor, layer, crate::layer_place::Place::AutoEditable);
                     *active = Some(id);
                     Ok(id)
                 })?;

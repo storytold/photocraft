@@ -163,9 +163,16 @@ pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let names: Vec<(LayerId, String)> =
         ids.iter().zip(start..).map(|(id, n)| (*id, if number { format!("{name} {n:0digits$}") } else { name.clone() })).collect();
+    let playing = s.recording.playing > 0;
     s.edit("Name Change", |doc, _| {
         for (id, name) in &names {
-            doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.name.clone_from(name);
+            let is_background = doc.is_background(*id);
+            let layer = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
+            let same_name = layer.name == *name;
+            layer.name.clone_from(name);
+            if !(same_name && (is_background || playing)) {
+                layer.generated_name = false;
+            }
         }
         Ok(())
     })?;
@@ -307,8 +314,10 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
                 }
             }
         }
+        let generated = opts.name.is_none();
         let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
         let mut group = Layer::group(name, vec![]);
+        group.generated_name = generated;
         if let LayerContent::Group(g) = &mut group.content {
             g.expanded = expanded;
         }
@@ -390,6 +399,7 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
                 if is_background {
                     let base = doc.layer(lowest_id).ok_or(EngineError::NoLayer(lowest_id))?.clone();
                     let mut merged = Layer::raster(base.name.clone(), doc.pixel_format());
+                    merged.generated_name = base.generated_name;
                     merged.locks = base.locks;
                     merged.label = base.label;
                     merged.id = lowest_id;
@@ -406,6 +416,7 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
                     let top = doc.layer(top_id).ok_or(EngineError::NoLayer(top_id))?.clone();
                     let fmt = doc.pixel_format();
                     let mut merged = Layer::raster(top.name.clone(), PixelFormat::new(fmt.mode, fmt.sample, true));
+                    merged.generated_name = top.generated_name;
                     merged.locks = top.locks;
                     merged.label = top.label;
                     // Clipped layers of one chain merge into a layer still clipped to their base. Clipped
@@ -481,6 +492,7 @@ fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
             crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(format.mode, format.sample, true))
         }?;
         let mut merged = Layer::new(base.name.clone(), LayerContent::Raster(pixels));
+        merged.generated_name = base.generated_name;
         merged.id = base_id;
         merged.blend = base.blend;
         merged.opacity = base.opacity;
@@ -609,6 +621,7 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
             && copy.name != name
         {
             copy.name = name.to_string();
+            copy.generated_name = false;
             typed = Some((*only, copy.name.clone()));
         }
         let relink = if as_set { relink_copy_set } else { relink_copies };

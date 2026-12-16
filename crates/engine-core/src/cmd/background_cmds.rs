@@ -169,7 +169,7 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let pixels = photocraft_compose::flatten_to_surface(doc, fmt, matte);
         doc.layers = rest;
-        let mut out = Layer::raster("Background", fmt);
+        let mut out = Layer::raster("Background", fmt).with_generated_name();
         out.id = new_id;
         out.visible = visible;
         out.locks.transparency = true;

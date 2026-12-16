@@ -1128,7 +1128,7 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
         photocraft_algo::hdr::tone_document(&mut px, w, hgt, &method);
         let fmt = doc.pixel_format();
         let data: Vec<f32> = px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
-        let mut bg = Layer::raster("Background", fmt);
+        let mut bg = Layer::raster("Background", fmt).with_generated_name();
         bg.locks.transparency = true;
         bg.locks.position = true;
         crate::pixels_mut(&mut bg)?.write_region(doc.bounds(), &data);
