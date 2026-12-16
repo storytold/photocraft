@@ -139,38 +139,50 @@ pub(crate) fn type_mask_base_key(layer: photocraft_doc::LayerId) -> u64 {
 }
 
 /// [`display_doc`] with the gradient `live` a tool proposes this pass. Nothing is kept for the next pass. Under View ›
-/// Show Active Layer Only the document or preview shown has every layer but the active one hidden ([`active_only`]);
-/// the preview key stays the preview's own, and the display keys carry the view ([`active_only_key`]).
+/// Show Active Layer Only the document or preview shown has every layer of the document hidden but the active one, the
+/// groups that hold it and its clipping base ([`active_only`]); the preview key stays the preview's own, and the display
+/// keys carry the view ([`active_only_key`]).
 pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LiveProposal<'_>) -> (std::sync::Arc<Document>, u64) {
     let (doc, key) = display_doc_previews(app, idx, live);
     (active_only(app, idx, doc), key)
 }
 
-/// View › Show Active Layer Only (#9705): `doc` (document `idx` or a preview of it) with every layer hidden but the
-/// document's active layer, the groups that hold it and its clipping base, built once per shown document and layer;
-/// `doc` itself while the view is off or no layer is active. Only the canvas picture changes: the document keeps every
-/// layer's visibility.
-fn active_only(app: &mut PhotocraftApp, idx: usize, doc: std::sync::Arc<Document>) -> std::sync::Arc<Document> {
-    let Some(layer) = app.session.documents().get(idx).filter(|st| st.active_layer_only).and_then(|st| st.active_layer) else {
+/// View › Show Active Layer Only (#9705): `doc` (document `idx` or a preview of it) with every layer of the document
+/// hidden but its active layer, the groups that hold it and its clipping base, built once per shown document and layer;
+/// `doc` itself while the view is off or no layer is active. Layers only the preview has (an adjustment preview's
+/// temporary layer, a gradient's new layer, the inks of a Duotone document) stay as the preview has them. Only the
+/// canvas picture changes: the document keeps every layer's visibility.
+pub(crate) fn active_only(app: &mut PhotocraftApp, idx: usize, doc: std::sync::Arc<Document>) -> std::sync::Arc<Document> {
+    // Copies of closed documents and of documents whose view is off, and of previews that are gone, go at once.
+    let session = &app.session;
+    app.active_only_memo.retain(|id, shown| {
+        shown.retain(|(from, _, _)| from.strong_count() > 0);
+        !shown.is_empty() && session.documents().iter().any(|st| st.doc.id == *id && st.active_layer_only)
+    });
+    let Some(st) = app.session.documents().get(idx).filter(|st| st.active_layer_only) else {
         return doc;
     };
-    if let Some((from, shown_layer, shown)) = app.active_only_memo.get(&doc.id)
-        && *shown_layer == layer
-        && from.ptr_eq(&std::sync::Arc::downgrade(&doc))
-    {
+    let Some(layer) = st.active_layer else { return doc };
+    let session_doc = st.doc.clone();
+    let slot = app.active_only_memo.entry(doc.id).or_default();
+    if let Some((_, _, shown)) = slot.iter().find(|(from, shown_layer, _)| *shown_layer == layer && from.ptr_eq(&std::sync::Arc::downgrade(&doc))) {
         return shown.clone();
     }
-    let Some(shown) = photocraft_engine::select_extra_cmds::active_layer_only(&doc, layer).map(std::sync::Arc::new) else {
+    let Some(shown) = photocraft_engine::select_extra_cmds::active_layer_only(&doc, &session_doc, layer).map(std::sync::Arc::new) else {
         return doc;
     };
-    // Entries of closed documents and dropped previews go when another is stored.
-    app.active_only_memo.retain(|_, (from, _, _)| from.strong_count() > 0);
-    app.active_only_memo.insert(doc.id, (std::sync::Arc::downgrade(&doc), layer, shown.clone()));
+    // One copy per live document or preview the callers show (the canvas's and the Navigator's differ while a gradient
+    // is proposed), a few at most.
+    if slot.len() >= 4 {
+        slot.remove(0);
+    }
+    slot.push((std::sync::Arc::downgrade(&doc), layer, shown.clone()));
     shown
 }
 
-/// The document or live preview [`display_doc_live`] shows, before View › Show Active Layer Only.
-fn display_doc_previews(app: &mut PhotocraftApp, idx: usize, live: LiveProposal<'_>) -> (std::sync::Arc<Document>, u64) {
+/// The document or live preview [`display_doc_live`] shows, before View › Show Active Layer Only: what the document's
+/// own values (the histogram) count, whatever the view hides.
+pub(crate) fn display_doc_previews(app: &mut PhotocraftApp, idx: usize, live: LiveProposal<'_>) -> (std::sync::Arc<Document>, u64) {
     if let Some(shown) = crate::frame_tool::display_doc(app, idx) {
         return shown;
     }

@@ -1,6 +1,6 @@
 use craft::behavior::CanvasView;
 
-use super::display::{GPU_OUTPUT, LiveProposal, active_only_key, canvas_display, display_doc_live, texture_key};
+use super::display::{GPU_OUTPUT, LiveProposal, active_only, active_only_key, canvas_display, display_doc_live, texture_key};
 use super::filter_preview::filter_channel_preview;
 use super::navigator::navigator_waits_for_drag;
 use super::strokes::live_stroke;
@@ -88,6 +88,8 @@ pub(crate) fn canvas_picture(
     let mut reduced = false;
     if let Some((preview, key)) = filter_channel_preview(app, idx, ctx) {
         let k = app.filter_preview.as_ref().map_or(1, |p| p.key.k.max(1));
+        // View › Show Active Layer Only applies to the preview too (#9705).
+        let preview = active_only(app, idx, preview);
         bounds = preview_bounds(committed.size(), preview.size, k);
         (doc, preview_key, reduced) = (preview, key, k > 1);
     }
@@ -98,6 +100,8 @@ pub(crate) fn canvas_picture(
         && crate::adjust_preview::shown_key(app) == Some(preview_key)
         && let Some(st) = app.session.documents().get(idx)
         && crate::proxy::app_factor(app, &st.doc) > 1
+        // Under View › Show Active Layer Only (#9705) the GPU draws the filtered full-size preview instead of its proxy.
+        && active_only_key(app, &st.doc) == 0
     {
         (doc, preview_key) = (st.doc.clone(), 0);
     }

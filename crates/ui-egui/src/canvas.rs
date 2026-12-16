@@ -88,7 +88,7 @@ pub(crate) use display::cache_key;
 use display::sync_display_lut;
 use display::texture_key;
 pub(crate) use display::{TYPE_MASK_PREVIEW, type_mask_base_key};
-pub(crate) use display::{canvas_display, display_doc, display_image};
+pub(crate) use display::{canvas_display, display_doc, display_doc_previews, display_image};
 pub(crate) use document_area::arranged_cells;
 pub use document_area::document_area;
 pub use document_display::{CanvasHost, active_view};

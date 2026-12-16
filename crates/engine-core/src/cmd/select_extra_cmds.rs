@@ -11,6 +11,8 @@
 //!   quad (distort / perspective), an affine matrix, scale / rotate / skew / move about a
 //!   reference point, or a warp (same params as `edit.transform.warp`).
 
+use std::collections::HashSet;
+
 use photocraft_algo::segment::sky::{self, SkyParams};
 use photocraft_algo::segment::{Sampler, SurfaceSampler};
 use photocraft_algo::selection::{SelectionMode, combine_region};
@@ -131,27 +133,31 @@ fn show_active_layer_only(s: &mut Session, p: &Value) -> Result<Value> {
 /// `doc` as the canvas draws it under View › Show Active Layer Only: every layer hidden but
 /// `active`, the groups that hold it and the base of each of their clipping groups, so the active
 /// layer draws in place, through its groups and onto its clipping base. Layers inside `active` (a
-/// group) keep their own visibility, and no hidden layer is shown. `None` when `doc` has no layer
-/// `active`.
-pub fn active_layer_only(doc: &Document, active: LayerId) -> Option<Document> {
+/// group) keep their own visibility, and no hidden layer is shown. `doc` is the session document
+/// `session_doc` or a preview of it: a layer only the preview has (an adjustment preview's
+/// temporary layer, a gradient's new layer, the inks of a Duotone document) is not one of the
+/// document's layers and stays as the preview has it. `None` when `doc` has no layer `active`.
+pub fn active_layer_only(doc: &Document, session_doc: &Document, active: LayerId) -> Option<Document> {
     let path = doc.path_of(active)?;
+    let known: HashSet<LayerId> = session_doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     let mut shown = doc.clone();
-    hide_beside(shown.layers.as_mut_slice(), &path);
+    hide_beside(shown.layers.as_mut_slice(), &path, &known);
     Some(shown)
 }
 
-/// Hide every layer of `level` (one stack, bottom to top) but the one at `path`'s first index and
-/// its clipping base, then do the same inside it along the rest of `path`.
-fn hide_beside(level: &mut [Layer], path: &[usize]) {
+/// Hide every layer of `level` (one stack, bottom to top) that is one of the `known` layers but
+/// the one at `path`'s first index and its clipping base, then do the same inside it along the
+/// rest of `path`.
+fn hide_beside(level: &mut [Layer], path: &[usize], known: &HashSet<LayerId>) {
     let Some((&at, rest)) = path.split_first() else { return };
     let base = clip_base(level, at);
     for (i, layer) in level.iter_mut().enumerate() {
-        if i != at && Some(i) != base {
+        if i != at && Some(i) != base && known.contains(&layer.id) {
             layer.visible = false;
         }
     }
     if let Some(children) = level.get_mut(at).and_then(Layer::children_mut) {
-        hide_beside(children, rest);
+        hide_beside(children, rest, known);
     }
 }
 
@@ -505,16 +511,19 @@ mod tests {
         }
         fn shown(s: &Session) -> Document {
             let d = s.active().unwrap();
-            active_layer_only(&d.doc, d.active_layer.unwrap()).unwrap()
+            active_layer_only(&d.doc, &d.doc, d.active_layer.unwrap()).unwrap()
         }
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 20, "height": 20, "background": "white"})).unwrap();
         let bg = s.active().unwrap().doc.layers[0].id;
         s.execute("layer.new.layer", json!({})).unwrap();
         let top = s.active().unwrap().active_layer.unwrap();
-        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 20})).unwrap();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
+        s.edit("paint", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.fill_rect(Rect::new(0, 0, 10, 20), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
         let (steps, dirty) = {
             let d = s.active().unwrap();
             (d.history.past_len(), d.is_dirty())
@@ -581,7 +590,7 @@ mod tests {
         let bg = d.doc.layers[0].id;
         let all = [bg, outer_id, base_id, between_id, clipped_id, sibling_id, group_id, hidden_id, inner_id, above_id];
         let drawn = |active: LayerId| -> Vec<LayerId> {
-            let shown = active_layer_only(&d.doc, active).unwrap();
+            let shown = active_layer_only(&d.doc, &d.doc, active).unwrap();
             shown.walk().into_iter().filter(|(p, _, _)| shown.shown_at(p)).map(|(_, _, l)| l.id).collect()
         };
         let check = |active: LayerId, want: &[LayerId]| {
@@ -594,7 +603,29 @@ mod tests {
         check(group_id, &[group_id, inner_id]);
         check(above_id, &[above_id]);
         check(bg, &[bg]);
-        assert!(active_layer_only(&d.doc, LayerId(u64::MAX)).is_none());
+        assert!(active_layer_only(&d.doc, &d.doc, LayerId(u64::MAX)).is_none());
+    }
+
+    /// A preview of the document adds layers the document does not have (an adjustment preview's
+    /// clipped layer, a gradient's new layer): they stay as the preview has them, while the
+    /// document's own layers are hidden but the active one.
+    #[test]
+    fn show_active_layer_only_keeps_the_layers_only_a_preview_has() {
+        use photocraft_doc::PixelFormat;
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let d = s.active().unwrap();
+        let (bg, top) = (d.doc.layers[0].id, d.active_layer.unwrap());
+        let mut preview = (*d.doc).clone();
+        let mut temp = Layer::raster("temp", PixelFormat::RGBA8);
+        temp.clipped = true;
+        let temp_id = temp.id;
+        preview.insert_above(Some(top), temp);
+        let shown = active_layer_only(&preview, &d.doc, top).unwrap();
+        assert!(shown.layer(temp_id).is_some_and(|l| l.visible), "the preview's own layer is drawn");
+        assert!(shown.layer(top).is_some_and(|l| l.visible), "the active layer is drawn");
+        assert!(shown.layer(bg).is_some_and(|l| !l.visible), "the document's other layer is not");
     }
 
     /// Isolation lists a layer's groups around it, as the subtree scan it replaced did, on a
