@@ -1,12 +1,15 @@
 use super::PSD_MAX_FILE_SIZE;
 use super::estimate::{MERGED_RENDERED, MERGED_WEIGHT, fit_psd_size, psd_version, sign_global_blocks};
 use super::merged::{cmyk_of, merged_planes, placeholder_planes};
-use super::resources::{global_block, guides_resource, keep_imported_resource, legacy_name, pascal_names_resource, path_resources, unicode_names_resource};
+use super::resources::{
+    global_block, global_layer_mask, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name,
+    pascal_names_resource, path_resources, unicode_names_resource,
+};
 use super::smart::{SmartOut, link_group_resource};
 use super::{
-    ColorMode, Compression, Document, Ex, GlobalLayerMask, Header, ImageData, ImageResource, Interrupt, LayerContent, LayerInfo, LayerInfoPlacement,
-    MaskParameters, PixelFormat, PsdExportOptions, PsdFile, PsdMode, ResolutionInfo, SampleType, TaggedBlock, deinterleave, ids, psd_background, psd_depth,
-    psd_mode, q255, version_info_resource,
+    ColorMode, Compression, Document, Ex, Header, ImageData, ImageResource, Interrupt, LayerContent, LayerInfo, LayerInfoPlacement, MaskParameters,
+    PixelFormat, PsdExportOptions, PsdFile, PsdMode, ResolutionInfo, SampleType, TaggedBlock, deinterleave, ids, psd_background, psd_depth, psd_mode, q255,
+    version_info_resource,
 };
 
 /// Converts a document to a PSD file model (see [`document_to_psd_with`]).
@@ -63,7 +66,11 @@ fn document_to_psd_sized_with_patterns(
     if doc.mode == ColorMode::Multichannel {
         return crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns);
     }
-    if let Some(file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)? {
+    if let Some(mut file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)? {
+        // An Indexed document's RGB profile is written there too; Include ICC Profile off leaves it out.
+        if !opts.embed_icc {
+            file.0.resources.retain(|r| r.id != ids::ICC_PROFILE);
+        }
         return Ok(file);
     }
     let fmt = doc.pixel_format();
@@ -111,8 +118,10 @@ fn export_supported_document(
         warnings: Vec::new(),
         guides: doc.guides.clone(),
         comps: (!crate::comps_map::comps_unchanged(doc)).then(|| (doc.layer_comps.clone(), doc.last_document_state.clone())),
+        timeline_deleted: crate::timeline_map::deleted(doc),
         smart: SmartOut::new(doc, depth),
         patterns: doc.patterns.clone(),
+        pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
         background: psd_background(doc),
         stage: {
             let raw = doc.size.area().saturating_mul(fmt.bytes_per_pixel() as u64).saturating_mul(doc.walk().len() as u64 + 1);
@@ -145,7 +154,7 @@ fn export_supported_document(
         ImageResource::new(ids::GLOBAL_ANGLE, (doc.global_light.angle.round() as i32).to_be_bytes().to_vec()),
         ImageResource::new(ids::GLOBAL_ALTITUDE, (doc.global_light.altitude.round() as i32).to_be_bytes().to_vec()),
     ];
-    if let Some(icc) = &doc.icc_profile {
+    if let Some(icc) = doc.icc_profile.as_ref().filter(|_| opts.embed_icc) {
         resources.push(ImageResource::new(ids::ICC_PROFILE, icc.to_vec()));
     }
     if !doc.guides.horizontal.is_empty() || !doc.guides.vertical.is_empty() {
@@ -238,21 +247,25 @@ fn export_supported_document(
         tb.padding = Some(vec![0; (4 - txt2.len() % 4) % 4]);
         global_blocks.push(tb);
     }
+    // Resources regenerated from the document (`Some(None)`: dropped) replace their preserved
+    // copies: layer comps and slices while edited, the timeline while the preserved one no longer
+    // reads as the document's.
     let comps_resource = ex.comps.is_some().then(|| crate::comps_map::write_comps_resource(doc));
     let (slices_resource, slices_warning) = crate::slices_map::export_resource(doc, &ex.layer_ids);
     if let Some(warning) = slices_warning {
         ex.warnings.push(warning);
     }
+    let regenerated: Vec<(u16, Option<Vec<u8>>)> = [
+        (crate::comps_map::LAYER_COMPS, comps_resource),
+        (crate::slices_map::SLICES, slices_resource),
+        (crate::timeline_map::TIMELINE, crate::timeline_map::export_resource(doc)),
+    ]
+    .into_iter()
+    .filter_map(|(id, r)| Some((id, r?)))
+    .collect();
+    let clipping_flatness = imported_clipping_flatness_edit(doc);
     for (id, name, data) in &doc.metadata.psd_resources {
-        // Layer comps: the preserved list while unchanged, else regenerated (or dropped) below.
-        if *id == crate::comps_map::LAYER_COMPS && comps_resource.is_some() {
-            continue;
-        }
-        // Slices: the preserved resource while unchanged, else regenerated (or dropped) below.
-        if *id == crate::slices_map::SLICES && slices_resource.is_some() {
-            continue;
-        }
-        if !keep_imported_resource(doc, *id, data) {
+        if regenerated.iter().any(|(r, _)| r == id) || !keep_imported_resource(doc, *id, data) {
             continue;
         }
         // 1053 is written afresh with the extra channels. A kept copy (from a Multichannel file, or
@@ -261,7 +274,7 @@ fn export_supported_document(
         if *id == crate::channel_map::ALPHA_IDENTIFIERS {
             continue;
         }
-        let mut r = ImageResource::new(*id, data.to_vec());
+        let mut r = ImageResource::new(*id, imported_resource_data(*id, data, clipping_flatness));
         r.name = legacy_name(name);
         resources.push(r);
     }
@@ -269,12 +282,7 @@ fn export_supported_document(
         resources.push(ImageResource::new(crate::annotations_map::MEASUREMENT_SCALE, data));
     }
     resources.extend(crate::annotations_map::fresh_count_resource(doc, &mut ex.warnings));
-    if let Some(Some(data)) = comps_resource {
-        resources.push(ImageResource::new(crate::comps_map::LAYER_COMPS, data));
-    }
-    if let Some(Some(data)) = slices_resource {
-        resources.push(ImageResource::new(crate::slices_map::SLICES, data));
-    }
+    resources.extend(regenerated.into_iter().filter_map(|(id, data)| Some(ImageResource::new(id, data?))));
     resources.push(version_info_resource(real_merged));
 
     let has_layers = !ex.records.is_empty();
@@ -312,7 +320,9 @@ fn export_supported_document(
         resources,
         layer_info,
         layer_info_placement: placement,
-        global_layer_mask: (has_layers || !global_blocks.is_empty()).then(GlobalLayerMask::default),
+        // A document without layers still keeps its mask display options; one written flat by its
+        // mode (Bitmap) has no masks to show them on and keeps its shape.
+        global_layer_mask: (has_layers || !global_blocks.is_empty() || (doc.layers.is_empty() && doc.mask_overlay.is_some())).then(|| global_layer_mask(doc)),
         global_blocks,
         layer_mask_trailing: Vec::new(),
         image_data,
@@ -523,7 +533,7 @@ mod pattern_failure_tests {
             for name in ["Retained first", "Refused second"] {
                 let mut surface = Surface::new(PixelFormat::RGBA8);
                 surface.fill_rect(photocraft_geom::Rect::new(0, 0, 2, 2), &[0.25, 0.5, 0.75, 1.]);
-                doc.patterns.push(Pattern { id: name.into(), name: name.into(), width: 2, height: 2, surface });
+                doc.patterns.push(Pattern { id: name.into(), name: name.into(), width: 2, height: 2, source_mode: None, source_table: None, surface });
             }
             let before = doc.clone();
             let error = document_to_psd_with_pattern_limit(&doc, 16).unwrap_err();

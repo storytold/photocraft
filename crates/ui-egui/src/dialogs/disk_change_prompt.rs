@@ -30,7 +30,7 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, doc: DocId, path: &str, flat: b
     }
     let prompt = StandardPrompt::changed_on_disk(crate::file_open::display_name(path)).tag(HeldSave { doc, path: path.to_owned(), flat, choices });
     Some(Ok(match alerts::open_prompt(app, prompt) {
-        Ok(id) => json!({"dialog": id, "confirmationPending": true}),
+        Ok(id) => json!({"dialog": id.value(), "confirmationPending": true}),
         Err(_) => json!({"confirmationPending": true}),
     }))
 }
@@ -63,7 +63,7 @@ fn replace(app: &mut PhotocraftApp, held: HeldSave) -> Result<Value, String> {
         } else {
             // The document changed while the prompt was open and its file can't keep it any more:
             // Save As, never a write over the original with less (#5733).
-            app.save_dialog_flow(None, choices, true)
+            app.save_dialog_flow(None, choices, true, true)
         }
     })
 }

@@ -70,6 +70,24 @@ enum Kind {
     Path(PathFrame),
 }
 
+/// Whether `t` is drawn deformed (set on a path, or warped), so its glyphs leave its laid-out lines.
+pub fn deforms(t: &photocraft_doc::TextLayer) -> bool {
+    Warp::on_path(&t.shape).is_some() || t.warp.as_ref().is_some_and(|w| Warp::new(w, [0.0, 0.0, 1.0, 1.0]).is_some())
+}
+
+/// Whether the pixels `t` shows cover document point (`x`, `y`): ink is drawn there, not only inside its ink's
+/// bounds. A cache without alpha counts its whole content bounds.
+pub fn covers(t: &photocraft_doc::TextLayer, x: f64, y: f64) -> bool {
+    let Some(c) = &t.cache else { return false };
+    let r = c.content_bounds();
+    let (px, py) = (x.floor(), y.floor());
+    if r.is_empty() || !(px >= f64::from(r.x0) && px < f64::from(r.x1) && py >= f64::from(r.y0) && py < f64::from(r.y1)) {
+        return false;
+    }
+    let (px, py) = (px as i32, py as i32);
+    !c.format().alpha || c.sample_channel(px, py, c.channels() - 1) > 0.0
+}
+
 impl Warp {
     /// Prepares `w` for text whose bounds are `[x0, y0, x1, y1]` (text space). `None` for
     /// `warpNone`, unknown styles, an all-zero warp or empty bounds.
@@ -173,6 +191,16 @@ impl Warp {
         match &self.0 {
             Kind::Style(s) => s.apply(x, y),
             Kind::Path(p) => p.apply(x, y),
+        }
+    }
+
+    /// The text-space point a Warp Text style draws at (`x`, `y`), or the nearest one its box reaches: where a
+    /// click on warped glyphs lands in the laid-out lines. `None` for type on a path, whose place along the path
+    /// is [`Warp::path_text_x`], and for a point that is not finite.
+    pub fn unapply(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        match &self.0 {
+            Kind::Style(s) if x.is_finite() && y.is_finite() => Some(s.unapply(x, y)),
+            _ => None,
         }
     }
 

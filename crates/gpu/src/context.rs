@@ -1,11 +1,178 @@
 //! Native windowless wgpu context creation for headless composition and export.
 
 use std::fmt;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::health::DeviceHealth;
 use crate::{Compositor, Unsupported};
+
+/// Whether an initialization thread has finished, shared with the request that started it.
+type InitState = Arc<(Mutex<bool>, Condvar)>;
+
+/// Marks an initialization thread finished when it returns or unwinds.
+struct InitDone(InitState);
+
+impl Drop for InitDone {
+    fn drop(&mut self) {
+        let (finished, changed) = &*self.0;
+        *finished.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        changed.notify_all();
+    }
+}
+
+/// An initialization thread that was still running when its request timed out.
+///
+/// A process that exits while the thread is still inside the graphics driver can crash on exit.
+/// Call [`AbandonedInit::wait`] before the process exits.
+#[derive(Clone)]
+pub struct AbandonedInit {
+    state: InitState,
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// Test hook: told each time [`AbandonedInit::wait`] starts waiting for unfinished work.
+    waiting: Option<mpsc::Sender<()>>,
+}
+
+impl fmt::Debug for AbandonedInit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AbandonedInit").field("finished", &self.is_finished()).finish()
+    }
+}
+
+impl AbandonedInit {
+    /// Run `work` on a thread named `name` and track that thread.
+    fn start(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<Self> {
+        let state: InitState = Arc::new((Mutex::new(false), Condvar::new()));
+        let done = InitDone(state.clone());
+        let handle = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let _done = done;
+            work();
+        })?;
+        Ok(Self { state, thread: Arc::new(Mutex::new(Some(handle))), waiting: None })
+    }
+
+    /// Test hook: run `work` on its own thread and track it as an initialization thread that
+    /// outlived its timeout, so code that waits for one can be tested with a thread the test holds.
+    /// `work` receives a message each time [`AbandonedInit::wait`] starts waiting for it; the
+    /// receiver disconnects once every clone of the returned value is dropped.
+    #[doc(hidden)]
+    pub fn spawn(work: impl FnOnce(mpsc::Receiver<()>) + Send + 'static) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let mut init = Self::start("pc_gpu_init_test", move || work(rx))?;
+        init.waiting = Some(tx);
+        Ok(init)
+    }
+
+    /// Whether the thread has exited, after dropping any late result.
+    pub fn is_finished(&self) -> bool {
+        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
+        match thread.take() {
+            None => true,
+            Some(handle) if handle.is_finished() => {
+                let _ = handle.join();
+                true
+            }
+            Some(handle) => {
+                *thread = Some(handle);
+                false
+            }
+        }
+    }
+
+    /// Wait up to `limit` for the thread's work to finish, then join the thread. Returns whether
+    /// the work finished. The join also waits for the thread's thread-local destructors, which
+    /// `limit` does not cover.
+    pub fn wait(&self, limit: Duration) -> bool {
+        self.wait_from(Instant::now(), limit)
+    }
+
+    /// [`AbandonedInit::wait`] with its limit counted from `start`.
+    fn wait_from(&self, start: Instant, limit: Duration) -> bool {
+        let (finished, changed) = &*self.state;
+        let mut done = finished.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut told = false;
+        while !*done {
+            let Some(left) = limit.checked_sub(start.elapsed()).filter(|left| !left.is_zero()) else {
+                return false;
+            };
+            // Tell the test hook only once some time is left, so a wait that has already run out
+            // does not release the thread.
+            if !told {
+                told = true;
+                if let Some(waiting) = &self.waiting {
+                    let _ = waiting.send(());
+                }
+            }
+            done = changed.wait_timeout(done, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        drop(done);
+        // The thread has left the driver; join it so its thread-local destructors have run too.
+        // The lock stays held until the join returns, so `is_finished` on a clone waits for it.
+        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(handle) = thread.take() {
+            let _ = handle.join();
+        }
+        drop(thread);
+        true
+    }
+}
+
+/// Initialization threads that timed-out requests left running, for
+/// [`NativeContext::wait_for_abandoned_requests`]. Finished entries are pruned as new ones arrive.
+static ABANDONED: Mutex<Vec<AbandonedInit>> = Mutex::new(Vec::new());
+
+/// Track `init` in `registry` until it finishes.
+fn track_abandoned(registry: &Mutex<Vec<AbandonedInit>>, init: &AbandonedInit) {
+    let mut list = registry.lock().unwrap_or_else(PoisonError::into_inner);
+    list.retain(|tracked| !tracked.is_finished());
+    list.push(init.clone());
+}
+
+/// Wait up to `limit` for every thread in `registry`, then prune the finished ones. The lock is
+/// not held while waiting, so a timed-out request can still be tracked meanwhile.
+fn wait_all(registry: &Mutex<Vec<AbandonedInit>>, limit: Duration) -> bool {
+    let start = Instant::now();
+    let threads: Vec<AbandonedInit> = registry.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let mut all_finished = true;
+    for init in &threads {
+        all_finished &= init.wait_from(start, limit);
+    }
+    registry.lock().unwrap_or_else(PoisonError::into_inner).retain(|tracked| !tracked.is_finished());
+    all_finished
+}
+
+/// Run `work` on its own thread and wait up to `timeout` for its result. When the wait times out,
+/// the error comes back with an [`AbandonedInit`] for the thread, which drops the late result itself.
+/// The thread is also tracked process-wide until it finishes.
+fn run_with_timeout<T: Send + 'static>(
+    name: &str,
+    timeout: Duration,
+    work: impl FnOnce() -> Result<T, GpuContextError> + Send + 'static,
+) -> (Result<T, GpuContextError>, Option<AbandonedInit>) {
+    // With no buffer, a send completes only when the receiver takes the value, so a late result is
+    // never queued for the requesting thread to drop.
+    let (tx, rx) = std::sync::mpsc::sync_channel(0);
+    let thread_res = AbandonedInit::start(name, move || {
+        let res = work();
+        // A late result is dropped here, before the thread is marked finished.
+        let _ = tx.send(res);
+        drop(tx);
+    });
+    let init = match thread_res {
+        Ok(init) => init,
+        Err(e) => return (Err(GpuContextError::NoAdapter(format!("failed to spawn GPU initialization thread: {e}"))), None),
+    };
+    match rx.recv_timeout(timeout) {
+        Ok(res) => (res, None),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            track_abandoned(&ABANDONED, &init);
+            let err = GpuContextError::TimedOut { timeout, pending: init.clone() };
+            (Err(err), Some(init))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => (Err(GpuContextError::NoAdapter("GPU initialization thread disconnected".into())), None),
+    }
+}
 
 /// Errors encountered when creating or inspecting a native GPU context.
 #[derive(Debug, thiserror::Error)]
@@ -18,10 +185,11 @@ pub enum GpuContextError {
     Compositor(String),
     #[error("GPU device was lost: {0}")]
     DeviceLost(String),
-    /// Initialization did not finish within [`NativeContextOptions::timeout`]. Its thread is
-    /// still running inside wgpu and the driver; `pending` tells when it has finished.
+    /// Initialization did not finish within [`NativeContextOptions::timeout`]. Its thread is still
+    /// running inside wgpu and the driver. `pending` waits for it, and the process-wide
+    /// [`NativeContext::wait_for_abandoned_requests`] waits for every such thread.
     #[error("no suitable GPU adapter found: timed out after {timeout:?} requesting GPU adapter/device")]
-    TimedOut { timeout: Duration, pending: AbandonedRequest },
+    TimedOut { timeout: Duration, pending: AbandonedInit },
 }
 
 impl From<Unsupported> for GpuContextError {
@@ -45,13 +213,12 @@ pub struct NativeContextOptions {
     ///
     /// # Limitation
     /// If initialization times out, the background initialization thread cannot be forcibly terminated
-    /// in standard Rust and continues detached until wgpu completes or fails. Callers should avoid
-    /// repeatedly requesting initialization in tight loops when timeouts occur to prevent thread and
-    /// resource leaks. Exiting while that thread is still inside the driver can crash the process,
-    /// so wait for it first: [`AbandonedRequest::wait`] on the one in
-    /// [`GpuContextError::TimedOut`], or [`NativeContext::wait_for_abandoned_requests`] for all.
-    /// Either returns `false` when the thread is still running at the limit; the process then
-    /// either waits longer or exits accepting that risk.
+    /// in standard Rust and continues until wgpu completes or fails. [`NativeContext::request_tracked`]
+    /// returns an [`AbandonedInit`] for such a thread. Callers should avoid repeatedly requesting
+    /// initialization in tight loops when timeouts occur to prevent thread and resource leaks.
+    /// Before the process exits after a timeout, wait for the thread: [`AbandonedInit::wait`] on
+    /// the one in [`GpuContextError::TimedOut`], or [`NativeContext::wait_for_abandoned_requests`]
+    /// for every such thread, including those [`NativeContext::request`] gave up on.
     pub timeout: Option<Duration>,
 }
 
@@ -98,6 +265,12 @@ impl NativeContext {
 
     /// Request an adapter and device matching `options`.
     pub fn request(options: &NativeContextOptions) -> Result<Self, GpuContextError> {
+        Self::request_tracked(options).0
+    }
+
+    /// Like [`NativeContext::request`], and also returns the initialization thread when the
+    /// request timed out while it was still running.
+    pub fn request_tracked(options: &NativeContextOptions) -> (Result<Self, GpuContextError>, Option<AbandonedInit>) {
         let opts = options.clone();
         let init_work = move || -> Result<Self, GpuContextError> {
             let instance =
@@ -141,30 +314,21 @@ impl NativeContext {
             Ok(Self { device: Arc::new(device), queue: Arc::new(queue), adapter_info: info, health, acc_format, limits })
         };
 
-        if let Some(timeout) = options.timeout {
-            match run_with_timeout("pc_gpu_init", timeout, init_work) {
-                Ok(res) => res,
-                Err(InitWait::TimedOut(pending)) => Err(GpuContextError::TimedOut { timeout, pending }),
-                Err(InitWait::Disconnected) => Err(GpuContextError::NoAdapter("GPU initialization thread disconnected".into())),
-                Err(InitWait::Spawn(e)) => Err(GpuContextError::NoAdapter(format!("failed to spawn GPU initialization thread: {e}"))),
-            }
-        } else {
-            init_work()
+        match options.timeout {
+            Some(timeout) => run_with_timeout("pc_gpu_init", timeout, init_work),
+            None => (init_work(), None),
         }
     }
 
-    /// Wait up to `limit` for initialization threads that [`NativeContext::request`] gave up on
-    /// after its timeout. Returns whether none is still running.
+    /// Wait up to `limit` for every initialization thread that a timed-out request left running,
+    /// including requests whose [`AbandonedInit`] nobody kept. Returns whether none is still running.
     ///
-    /// A request that timed out leaves its thread inside wgpu and the driver. If the process
-    /// exits meanwhile, the driver's state is torn down under that thread, and software drivers
-    /// such as Lavapipe crash the whole process (a SIGSEGV or heap corruption after every test
-    /// already passed). Call this before exiting after a timed-out request. To wait for one
-    /// request only, use the [`AbandonedRequest`] in its [`GpuContextError::TimedOut`].
-    ///
-    /// Returns `false` when one is still running at `limit`; see [`NativeContextOptions::timeout`].
+    /// A process that exits while such a thread is inside the driver can crash: software drivers
+    /// such as Lavapipe tear their state down under it (a SIGSEGV after every test already passed).
+    /// Call this before exiting after a timed-out request. Returns `false` when one is still running
+    /// at `limit`; the process then either waits longer or exits, accepting that risk.
     pub fn wait_for_abandoned_requests(limit: Duration) -> bool {
-        wait_until(&ABANDONED.running, &ABANDONED.done, limit, |running| *running == 0)
+        wait_all(&ABANDONED, limit)
     }
 
     /// Build a new [`Compositor`] wired to this context's device and health flag.
@@ -239,143 +403,105 @@ impl NativeContext {
     }
 }
 
-/// Why [`run_with_timeout`] returned without the work's result.
-enum InitWait {
-    TimedOut(AbandonedRequest),
-    Disconnected,
-    Spawn(std::io::Error),
-}
-
-/// Run `work` on a thread named `name` and wait up to `timeout` for its result. On a timeout the
-/// thread keeps running, and the returned [`AbandonedRequest`] tells when it has finished.
-fn run_with_timeout<T, F>(name: &str, timeout: Duration, work: F) -> Result<T, InitWait>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    // A rendezvous channel: a result is either handed to this thread or, once it stopped
-    // waiting, dropped on the worker before the worker counts as finished.
-    let (tx, rx) = std::sync::mpsc::sync_channel(0);
-    let request = AbandonedRequest(Arc::new(InitThread::default()));
-    let thread_request = request.clone();
-    let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
-        // Declared first so it is dropped last, after an unclaimed result.
-        let _finish = FinishOnDrop(thread_request);
-        let res = work();
-        let _ = tx.send(res);
-    });
-    if let Err(e) = spawned {
-        return Err(InitWait::Spawn(e));
-    }
-    match rx.recv_timeout(timeout) {
-        Ok(res) => Ok(res),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            request.0.abandon();
-            // Stop taking the result, so the worker drops it itself.
-            drop(rx);
-            Err(InitWait::TimedOut(request))
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(InitWait::Disconnected),
-    }
-}
-
-/// Wait up to `limit` until `done` holds for the state behind `lock`, re-checking whenever `cv`
-/// is notified. A limit too far ahead to represent waits as long as it takes.
-fn wait_until<S>(lock: &Mutex<S>, cv: &Condvar, limit: Duration, done: impl Fn(&S) -> bool) -> bool {
-    let deadline = Instant::now().checked_add(limit);
-    let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    while !done(&state) {
-        state = match deadline {
-            Some(deadline) => {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return false;
-                }
-                cv.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0
-            }
-            None => cv.wait(state).unwrap_or_else(PoisonError::into_inner),
-        };
-    }
-    true
-}
-
-/// An initialization thread that [`NativeContext::request`] stopped waiting for after its
-/// timeout, still running inside wgpu and the driver until it finishes.
-#[derive(Clone)]
-pub struct AbandonedRequest(Arc<InitThread>);
-
-impl AbandonedRequest {
-    /// Wait up to `limit` for this thread to finish. Returns `false` when it is still running;
-    /// see [`NativeContextOptions::timeout`].
-    pub fn wait(&self, limit: Duration) -> bool {
-        wait_until(&self.0.state, &self.0.done, limit, |state| state.finished)
-    }
-
-    /// Whether the thread has finished, including dropping a context nobody claimed.
-    pub fn is_finished(&self) -> bool {
-        self.0.state.lock().unwrap_or_else(PoisonError::into_inner).finished
-    }
-}
-
-impl fmt::Debug for AbandonedRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AbandonedRequest").field("finished", &self.is_finished()).finish()
-    }
-}
-
-/// How many initialization threads [`NativeContext::request`] gave up on are still running.
-struct Abandoned {
-    running: Mutex<usize>,
-    done: Condvar,
-}
-
-static ABANDONED: Abandoned = Abandoned { running: Mutex::new(0), done: Condvar::new() };
-
-#[derive(Default)]
-struct ThreadState {
-    /// The request stopped waiting for the thread.
-    abandoned: bool,
-    /// The thread has finished.
-    finished: bool,
-}
-
-/// One initialization thread and a condition variable notified when it finishes.
-#[derive(Default)]
-struct InitThread {
-    state: Mutex<ThreadState>,
-    done: Condvar,
-}
-
-impl InitThread {
-    /// The request stopped waiting: count the thread in [`ABANDONED`] unless it already finished.
-    fn abandon(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if !state.finished && !state.abandoned {
-            state.abandoned = true;
-            *ABANDONED.running.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        }
-    }
-
-    fn finish(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.finished = true;
-        self.done.notify_all();
-        if state.abandoned {
-            let mut running = ABANDONED.running.lock().unwrap_or_else(PoisonError::into_inner);
-            *running = running.saturating_sub(1);
-            ABANDONED.done.notify_all();
-        }
-    }
-}
-
-/// Marks the initialization thread finished when it ends, also when it panics.
-struct FinishOnDrop(AbandonedRequest);
-
-impl Drop for FinishOnDrop {
-    fn drop(&mut self) {
-        self.0.0.finish();
-    }
-}
-
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Sets its flag when it is dropped on the initialization thread.
+    struct Late(Arc<AtomicBool>);
+
+    impl Drop for Late {
+        fn drop(&mut self) {
+            if std::thread::current().name() == Some("pc_gpu_init_test") {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn a_timed_out_request_returns_its_thread_and_the_thread_drops_the_late_result() {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let late = Late(dropped.clone());
+        let (res, abandoned) = run_with_timeout("pc_gpu_init_test", Duration::ZERO, move || {
+            let _ = released.recv();
+            Ok(late)
+        });
+        assert!(matches!(res, Err(GpuContextError::TimedOut { ref pending, .. }) if !pending.is_finished()), "{:?}", res.err());
+        let abandoned = abandoned.expect("a timed-out request returns its thread");
+        assert!(!abandoned.is_finished());
+        assert!(!abandoned.wait(Duration::ZERO));
+
+        release.send(()).unwrap();
+        assert!(abandoned.wait(Duration::MAX));
+        assert!(abandoned.is_finished());
+        assert!(dropped.load(Ordering::SeqCst), "the thread drops the late result before it is finished");
+    }
+
+    #[test]
+    fn a_wait_with_no_time_left_does_not_release_the_thread() {
+        let (told_tx, told) = std::sync::mpsc::channel();
+        let init = AbandonedInit::spawn(move |waiting| {
+            let _ = told_tx.send(waiting.recv().is_ok());
+        })
+        .unwrap();
+        assert!(!init.wait(Duration::ZERO));
+        // Dropping the last handle disconnects the thread's receiver.
+        drop(init);
+        assert_eq!(told.recv().ok(), Some(false), "a wait with no time left does not tell the thread it started waiting");
+    }
+
+    #[test]
+    fn a_wait_whose_limit_ran_out_before_it_started_does_not_release_the_thread() {
+        let (told_tx, told) = std::sync::mpsc::channel();
+        let init = AbandonedInit::spawn(move |waiting| {
+            let _ = told_tx.send(waiting.recv().is_ok());
+        })
+        .unwrap();
+        // A nonzero limit that ran out before the wait took the lock, as when taking it was slow.
+        let start = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        assert!(!init.wait_from(start, Duration::from_millis(500)));
+        drop(init);
+        assert_eq!(told.recv().ok(), Some(false), "a wait whose limit ran out does not tell the thread it started waiting");
+    }
+
+    #[test]
+    fn a_request_that_finishes_in_time_returns_no_thread() {
+        let (res, abandoned) = run_with_timeout("pc_gpu_init_test", Duration::MAX, || Ok(7));
+        assert_eq!(res.ok(), Some(7));
+        assert!(abandoned.is_none());
+    }
+
+    #[test]
+    fn a_registry_waits_for_each_running_thread_and_prunes_finished_ones() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let init = AbandonedInit::spawn(move |_| {
+            let _ = held.recv();
+        })
+        .unwrap();
+        let registry = Mutex::new(Vec::new());
+        track_abandoned(&registry, &init);
+
+        assert!(!wait_all(&registry, Duration::from_millis(20)), "a running thread is still running at the limit");
+        assert_eq!(registry.lock().unwrap().len(), 1, "a running thread stays tracked");
+
+        release.send(()).unwrap();
+        assert!(wait_all(&registry, Duration::from_secs(60)));
+        assert!(registry.lock().unwrap().is_empty(), "a finished thread is pruned");
+    }
+
+    #[test]
+    fn a_timed_out_request_is_waited_for_process_wide() {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (res, _) = run_with_timeout("pc_gpu_init_test", Duration::ZERO, move || {
+            let _ = released.recv();
+            Ok(())
+        });
+        assert!(matches!(res, Err(GpuContextError::TimedOut { .. })), "{:?}", res.err());
+        assert!(!NativeContext::wait_for_abandoned_requests(Duration::from_millis(20)), "the timed-out request is still running");
+
+        release.send(()).unwrap();
+        assert!(NativeContext::wait_for_abandoned_requests(Duration::from_secs(60)), "the process-wide wait never saw the request finish");
+    }
+}

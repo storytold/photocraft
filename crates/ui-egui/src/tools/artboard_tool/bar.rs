@@ -5,11 +5,10 @@
 // PLAN: the `craft::ui::widgets::{Button, Menu}` and `craft::ui::contract::{Entry, Trigger}` facade paths are assumed.
 
 use craft::behavior::kurbo::Size;
-use craft::behavior::{EditEvent, EditEvents};
+use craft::behavior::{EditEvent, EditEvents, IconId};
 use craft::draw::ui::artboard::{ArtboardBackground as Shown, ArtboardBar, ArtboardBarTarget, ArtboardPreset};
 use craft::theme::Srgba;
-use craft::ui::buttons::Button;
-use craft::ui::contract::{Entry, Show as _, Trigger};
+use craft::ui::contract::{Entry, Trigger};
 use craft::ui::menu::Menu;
 use craft::ui::runtime::requests::ColorRequest;
 use photocraft_doc::{ArtboardBackground, LayerId};
@@ -52,8 +51,10 @@ impl Gear {
         }
     }
 
-    /// Only Auto-nest Layers does something yet (the Move tool's auto-nesting, #10512); the others
-    /// are drawn checked and disabled until their behaviour is measured.
+    /// Only Auto-nest Layers can be switched; the others are drawn checked and disabled until their
+    /// behaviour is measured. A Move drag nests layers into and out of boards whatever Auto-nest
+    /// Layers says, as the reference application does (#18155); the option still controls whether
+    /// an arrow-key nudge does (#18153), which is not measured with it off.
     pub fn enabled(self) -> bool {
         self == Gear::AutoNest
     }
@@ -93,7 +94,7 @@ pub fn set_size(app: &mut PhotocraftApp, w: f32, h: f32) {
 fn selected_boards(app: &PhotocraftApp) -> Vec<LayerId> {
     let Some(st) = app.session.active() else { return Vec::new() };
     let mut ids: Vec<LayerId> = Vec::new();
-    for l in st.selected_layers() {
+    for &l in st.selected_layers() {
         if let Some(b) = st.doc.artboard_of(l)
             && !ids.contains(&b)
         {
@@ -275,7 +276,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 /// The gear button and its menu: the four entries as check rows, Auto-nest Layers live, the others disabled.
 pub fn gear(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let opener = Button::new(tl!("Options")).show(ui).response;
+    let compact = app.session.prefs().workspace.narrow_options_bar();
+    let opener = crate::option_cells::action(ui, tl!("Options").into(), IconId::new("settings"), true, compact).response;
     let o = &app.ui.artboard_tool;
     let entries: Vec<Entry<Gear>> = GEAR.iter().map(|(g, label)| Entry::new(*g, label.to_string()).checked(g.checked(o)).enabled(g.enabled())).collect();
     let pick = Menu::new(tl!("Options")).opened_by(&opener, Trigger::Press).pick(ui, &entries);

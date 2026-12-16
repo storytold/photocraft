@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::dialogs::blend_options::{blend_mode, blend_param};
 use crate::dialogs::params::{captured, open_param};
-use crate::panels::layers_tree::blend_key;
 
 /// The command of the Blending Options dialog, which is also its dialog key.
 pub const COMMAND: &str = "layer.smartFilter.blendingOptions";
@@ -72,11 +71,11 @@ pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<Dia
     let params = vec![
         blend_param("blend", tl!("Mode"), false, filter.blend),
         Param::read_only_text("blendNote", "", tl!("Dissolve is approximated: it blends without Photoshop's dither."))
-            .visible_when("blend", blend_key(BlendMode::Dissolve)),
+            .visible_when("blend", BlendMode::Dissolve.key().to_string()),
         Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)),
     ];
     let mut fields = DialogFields::new();
-    fields.set("blend", blend_key(filter.blend));
+    fields.set("blend", filter.blend.key().to_string());
     fields.set("opacity", f64::from(filter.opacity) * 100.0);
     app.filter_preview = None;
     Ok(open_param(app, COMMAND, fields, target, move |f| ParamDialog::new(COMMAND, title.clone(), params.clone()).values(Bind::bound(f)).previews(true)))
@@ -111,6 +110,16 @@ pub(crate) fn params_command(app: &PhotocraftApp, target: &Value, command: &str,
     // replaces them: merged, a removed one stays stored and can override the edit (a stale
     // Channel Mixer `gray` is read over `red`, a stale Color Lookup `data` over `lut`).
     let replace = command.starts_with("image.adjustments.");
+    // A plug-in filter records `{"id", "params"}` while its dialog holds the plug-in's parameters at the top level:
+    // nest them as a run records them, all of them, so they replace the recorded ones.
+    // Nested explicitly, so a plug-in parameter named `params` is not read as the nested object.
+    if command == photocraft_engine::plugin_cmds::RUN {
+        let mut fields = params.as_object().cloned().unwrap_or_default();
+        let id = fields.remove("id").unwrap_or_default();
+        fields.retain(|k, _| !k.starts_with("__"));
+        let params = photocraft_engine::plugin_cmds::recorded_params(&json!({"id": id, "params": fields})).map_err(|e| e.to_string())?;
+        return Ok(("layer.smartFilter.setParams".into(), json!({"layer": layer.0, "index": index, "params": params, "replace": true})));
+    }
     Ok(("layer.smartFilter.setParams".into(), json!({"layer": layer.0, "index": index, "params": params, "replace": replace})))
 }
 

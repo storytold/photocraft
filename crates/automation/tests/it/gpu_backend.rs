@@ -1,7 +1,7 @@
 //! Tests for the headless GPU backend, capability isolation, cache mutation, and CPU/GPU parity.
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-mod tests {
+mod gpu_tests {
     use std::fs;
 
     use photocraft_codecs::decode;
@@ -13,6 +13,7 @@ mod tests {
 
     use photocraft_automation::workspace::AuthorizedWorkspace;
     use photocraft_automation::{GpuRenderer, Headless};
+    use photocraft_engine::color_cmds::ColorExt;
 
     fn make_test_doc(w: u32, h: u32, depth: SampleType) -> Document {
         let mut doc = Document::with_background("test_doc", Size::new(w, h), ColorMode::Rgb, depth, Color::WHITE);
@@ -282,12 +283,12 @@ mod tests {
         assert_eq!(received_rows, 128);
     }
 
-    /// A renderer whose GPU request timed out waits for the abandoned initialization thread when
-    /// it is dropped. Without that, a test that took the "no GPU adapter" path still passed and
+    /// A renderer whose GPU request timed out keeps that request's thread, and dropping the renderer
+    /// waits for it. Without that wait, a test that took the "no GPU adapter" path still passed and
     /// then crashed with SIGSEGV as the process exited under the thread (#9824).
     #[test]
     fn a_renderer_whose_request_timed_out_waits_for_it_when_dropped() {
-        use photocraft_gpu::{NativeContext, NativeContextOptions};
+        use photocraft_gpu::context::NativeContextOptions;
 
         let options = NativeContextOptions { timeout: Some(std::time::Duration::ZERO), ..Default::default() };
         let mut gpu_renderer = GpuRenderer::with_options(options);
@@ -302,8 +303,9 @@ mod tests {
             }
             Err(e) => panic!("unexpected render error: {e:?}"),
         }
+        let init = gpu_renderer.abandoned_init().cloned().expect("a timed-out renderer keeps its initialization thread");
 
         drop(gpu_renderer);
-        assert!(NativeContext::wait_for_abandoned_requests(std::time::Duration::ZERO), "the drop returned with the request still inside the driver");
+        assert!(init.is_finished(), "the drop returned with the request still inside the driver");
     }
 }

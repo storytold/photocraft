@@ -14,16 +14,16 @@ use crate::canvas::testing;
 use crate::state::Tool;
 use craft::draw::ui::VectorMode;
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     prepared(PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()))
 }
 
 /// The app on `ctx`, a harness's context that has the framework installed.
-fn app_on(ctx: egui::Context) -> PhotocraftApp {
+fn app_on(ctx: egui::Context) -> Box<PhotocraftApp> {
     prepared(PhotocraftApp::with_context(ctx, photocraft_engine::Session::new(), crate::Services::default()))
 }
 
-fn prepared(mut app: PhotocraftApp) -> PhotocraftApp {
+fn prepared(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.ui.tool = Tool::Pen;
     app
@@ -38,9 +38,9 @@ fn square(app: &mut PhotocraftApp, x: f64, y: f64, side: f64) {
 }
 
 /// The options bar of the Pen in a harness `width` wide.
-fn options_harness(app: PhotocraftApp, width: f32) -> egui_kittest::Harness<'static, PhotocraftApp> {
+fn options_harness(app: Box<PhotocraftApp>, width: f32) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(width, 400.0)).build_ui_state(
-        |ui, app: &mut PhotocraftApp| {
+        |ui, app: &mut Box<PhotocraftApp>| {
             if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 ui.horizontal(|ui| super::options_bar(app, ui, Tool::Pen));
             }
@@ -192,7 +192,8 @@ fn an_operation_without_a_selected_shape_starts_a_new_shape_layer() {
 #[test]
 fn path_mode_adds_subpaths_with_the_operation() {
     let mut app = app();
-    assert_eq!(pen_path_op(&app.ui.tool_options), Some("combine"));
+    assert_eq!(pen_path_op(&app.ui.tool_options), Some("exclude"), "the Path-mode default (#12905)");
+    app.ui.tool_options.pen_path_op = "combine".into();
     square(&mut app, 20.0, 20.0, 100.0);
     square(&mut app, 30.0, 30.0, 10.0);
     app.ui.tool_options.pen_path_op = "intersect".into();
@@ -227,7 +228,7 @@ fn the_options_bar_menu_sets_the_operation_and_merges() {
     square(&mut app, 50.0, 50.0, 40.0);
     app.ui.tool_options.pen_path_op = "combine".into();
     let mut h = options_harness(app, 1100.0);
-    let open = |h: &mut egui_kittest::Harness<'_, PhotocraftApp>| {
+    let open = |h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>| {
         h.get_by_label("Path operations").click();
         h.run_steps(3);
     };
@@ -235,7 +236,7 @@ fn the_options_bar_menu_sets_the_operation_and_merges() {
     assert!(h.get_by_label("New Layer").accesskit_node().is_disabled(), "Path mode has no New Layer");
     h.get_by_label("Exclude Overlapping Shapes").click();
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.pen_path_op, "exclude");
+    assert_eq!(h.state().ui.tool_options.pen_path_mode_op.as_deref(), Some("exclude"), "the Path-mode value (#12905)");
     assert!(h.query_by_label("Exclude Overlapping Shapes").is_none(), "choosing closes the menu");
     // Merge Shape Components: the Work Path's hole stays a hole, now as plain outlines.
     let before = work(h.state());
@@ -274,12 +275,13 @@ fn merge_is_disabled_with_fewer_than_two_components() {
     assert!(!merge_disabled(2));
 }
 
-/// An unknown stored operation (an edited settings file) falls back to New Layer, never panics.
+/// An unknown stored operation (an edited settings file) falls back to New Layer, never panics;
+/// Path mode has no New Layer, so there the fallback is its own default (#12905).
 #[test]
 fn an_unknown_operation_falls_back_to_new_layer() {
     let mut app = app();
     app.ui.tool_options.pen_path_op = "melt".into();
-    assert_eq!(pen_path_op(&app.ui.tool_options), Some("combine"));
+    assert_eq!(pen_path_op(&app.ui.tool_options), Some("exclude"));
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     assert_eq!(pen_path_op(&app.ui.tool_options), None);
     let count = layers(&app);

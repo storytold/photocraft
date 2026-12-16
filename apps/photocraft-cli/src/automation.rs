@@ -4,6 +4,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use serde_json::Value;
 
 use photocraft_automation::{Headless, PhotocraftMcp, security};
+use photocraft_engine::registry;
 
 use crate::{
     Result,
@@ -13,6 +14,21 @@ use crate::{
 
 pub(crate) fn commands(a: &CommandsArgs, out: &mut dyn Write) -> Result {
     let h = Headless::new();
+    if let Some(id) = &a.id {
+        let spec = registry::spec(id)?;
+        if a.json {
+            let entry = registry::list_entry(&h.session, spec, h.session.disabled_reason(id));
+            return print_json(out, &entry, JsonStyle::Pretty);
+        }
+        writeln!(out, "{}  {}", spec.id, spec.label)?;
+        if !spec.menu.is_empty() {
+            writeln!(out, "{}", spec.menu.join(" > "))?;
+        }
+        if !spec.params.is_empty() {
+            writeln!(out, "\nParameters\n{}", spec.params)?;
+        }
+        return Ok(());
+    }
     let list = h.command_list();
     let needle = a.filter.as_deref().map(str::to_lowercase);
     let items: Vec<&Value> = list
@@ -20,7 +36,7 @@ pub(crate) fn commands(a: &CommandsArgs, out: &mut dyn Write) -> Result {
         .map(|v| v.iter().collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
-        .filter(|c| needle.as_ref().is_none_or(|n| photocraft_engine::commands::list_entry_matches(c, n)))
+        .filter(|c| needle.as_ref().is_none_or(|n| registry::list_entry_matches(c, n)))
         .collect();
     if a.json {
         return print_json(out, &Value::Array(items.into_iter().cloned().collect()), JsonStyle::Pretty);
@@ -35,7 +51,7 @@ pub(crate) fn commands(a: &CommandsArgs, out: &mut dyn Write) -> Result {
 pub(crate) fn serve(a: &ServeArgs, err: &mut dyn Write) -> Result {
     use std::sync::{Arc, Mutex};
     let mut h = Headless::with_workspace(a.automation.workspace()?);
-    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu).map_err(crate::CliError::Other)?;
+    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
     policy.apply_to_headless(&mut h);
     for d in h.drain_diagnostics() {
         let _ = writeln!(err, "warning: {d}");
@@ -87,7 +103,7 @@ pub(crate) fn mcp(a: &McpArgs, err: &mut dyn Write) -> Result {
         }
         None => {
             let mut h = Headless::with_workspace(a.automation.workspace()?);
-            let policy = crate::gpu::GpuPolicy::from_args(&a.gpu).map_err(crate::CliError::Other)?;
+            let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
             policy.apply_to_headless(&mut h);
             for d in h.drain_diagnostics() {
                 let _ = writeln!(err, "warning: {d}");
@@ -114,7 +130,7 @@ fn live_config(a: &McpArgs) -> Result<photocraft_automation::live::LiveConfig> {
     config.read_roots.clone_from(&a.automation.automation_read_root);
     config.write_root = a.automation.automation_write_root.clone();
     config.launch = std::env::current_exe().ok().and_then(|exe| photocraft_automation::live::launcher(&exe));
-    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu).map_err(crate::CliError::Other)?;
+    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
     config.prepare_headless = Some(Box::new(move |h| {
         policy.apply_to_headless(h);
         // stdout carries the protocol; the warnings a headless start has go to stderr.
