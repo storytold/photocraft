@@ -351,11 +351,18 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
                 }
             };
             let path = photocraft_engine::vector_cmds::path_json(&outline);
-            if let Err(e) = app.run(
+            match app.run(
                 "shape.create",
                 json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": history}),
             ) {
-                report(app, e);
+                Ok(_) => {
+                    // A join edits the existing layer: a placement record naming it must not keep a box round the combined path.
+                    let doc = app.session.active().map(|st| st.doc.id);
+                    if doc.is_some_and(|doc| app.ui.presets_ui.placed_custom_shape == Some((doc, id.0))) {
+                        app.ui.presets_ui.placed_custom_shape = None;
+                    }
+                }
+                Err(e) => report(app, e),
             }
             return;
         }
