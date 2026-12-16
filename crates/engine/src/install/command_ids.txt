@@ -35,6 +35,7 @@ layer.setAdjustment
 layer.replaceAdjustment
 layer.moveTo
 layer.translate
+layer.setPosition
 image.imageRotation.flipCanvasHorizontal
 image.imageRotation.flipCanvasVertical
 image.imageRotation.180
@@ -367,6 +368,7 @@ paint.backgroundEraser
 brush.presets.importAbr
 brush.presets.importImage
 gradient.presets.importGrd
+gradient.presets.exportGrd
 style.presets.importAsl
 style.presets.exportAsl
 actions.replace
@@ -1039,6 +1041,7 @@ layer.setEffectsVisible
 view.layerMask
 layer.toggleMaskOverlay
 layer.layerMask.edit
+layer.layerMask.reset
 actions.setHistory
 actions.setPlayback
 actions.move

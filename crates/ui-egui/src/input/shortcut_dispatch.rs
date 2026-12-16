@@ -1105,6 +1105,19 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     dispatch_as(app, ctx, &command, f.alt_variant);
 }
 
+/// Says on the status bar why each key press the runtime declined ran nothing, as a greyed menu row's shortcut does
+/// ([`dispatch_as`]). A command the menus still enable is left alone: it runs only through its fired press.
+pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, declined: &[Fired]) {
+    for f in declined {
+        let command = bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id));
+        let id = command.id.as_str();
+        let command_id = if id.starts_with(crate::actions::SHORTCUT_PREFIX) { "actions.play" } else { id };
+        if !crate::menus::is_enabled(app, command_id) {
+            dispatch_as(app, ctx, &command, f.alt_variant);
+        }
+    }
+}
+
 /// Run a shortcut's command like its menu item (dialogs included), or say why it can't run.
 pub fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
     dispatch_as(app, ctx, &CommandRef::new(id), false);

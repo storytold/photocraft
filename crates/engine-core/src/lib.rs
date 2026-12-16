@@ -73,6 +73,8 @@ pub use commands::{CommandSpec, command_specs};
 pub use photocraft_doc as doc;
 pub use photocraft_paint as paint;
 pub use photocraft_paint::BrushSettings;
+#[cfg(not(target_arch = "wasm32"))]
+pub use scratch::CliScratch;
 
 pub mod cmd;
 mod doc_state;
@@ -282,6 +284,15 @@ pub struct Session {
     pub smart_links: Vec<state::SmartLink>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
+    /// The font store `type.resolveMissingFonts` with `download` installs missing families from
+    /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
+    /// stand-in here.
+    pub font_store: Option<Arc<dyn craft_font_manager::store::Installer>>,
+    /// Type layers whose document was busy with a background job when a font installed by
+    /// `type.resolveMissingFonts` arrived: they keep their fallback-font pixels until they are
+    /// redrawn. The next install retries them, and so does the desktop shell's installed-font
+    /// follow-up (which takes them from here).
+    pub stale_type_layers: Vec<TypeLayerRef>,
     /// Quick Mask Options (colour, opacity, colour indicates) used when entering Quick Mask.
     pub quick_mask_options: state::QuickMaskOptions,
     /// Colour channel the running command may change (a single colour channel is targeted).
@@ -350,9 +361,9 @@ pub struct Session {
     /// scratch disk that pauses or resumes changes the limit ([`Session::sync_scratch_state`]).
     scratch_epoch: u64,
     /// The document before the latest [`Session::edit`] of the running command, which
-    /// [`Session::hint_damage`] checks a hint against. Set by `edit`, taken by `hint_damage`,
-    /// dropped when the command ends. Debug and test builds only.
-    #[cfg(any(test, debug_assertions))]
+    /// [`Session::hint_damage`] grows a hint by (a feathered mask's halo, #11351) and, in debug and
+    /// test builds, checks it against. Set by `edit`, taken by `hint_damage`, dropped when the
+    /// command ends.
     hint_before: Option<Arc<Document>>,
     /// Damage hints that missed a tile their edit changed ([`Session::hint_damage`]): each one a
     /// command reporting too narrow a redraw area (#4053). Counted in debug and test builds only;

@@ -149,6 +149,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             orientation: t.orientation,
             antialias: t.antialias,
             warp: t.warp.clone(),
+            dynamic: t.dynamic.map(photocraft_doc::text::DynamicText::normalized),
         },
         LayerContent::Shape(s) => ContentM::Shape {
             fill: s.fill.clone(),
@@ -229,6 +230,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
         content,
         psd_blocks: l.psd_blocks.iter().map(|(k, d)| (hex(k), sink.blob(d))).collect(),
         psd_id: l.psd_id,
+        psd_rect: l.psd_rect,
         fill_cache: l.fill_cache.as_ref().map(|fc| FillCacheM { fill: fc.fill.clone(), surface: surface_m(&fc.surface, sink) }),
         link_group: l.link_group,
         excluded_channels: l.excluded_channels,
@@ -531,6 +533,7 @@ impl Loader<'_> {
                 orientation,
                 antialias,
                 warp,
+                dynamic,
             } => LayerContent::Text(TextLayer {
                 text: text.clone(),
                 font_family: font_family.clone(),
@@ -546,6 +549,7 @@ impl Loader<'_> {
                 orientation: *orientation,
                 antialias: *antialias,
                 warp: warp.clone(),
+                dynamic: dynamic.map(photocraft_doc::text::DynamicText::normalized),
             }),
             ContentM::Shape { fill, cache, psd_raw, path, stroke, use_aligned_rendering, live, arrow_live, triangle_live, density, feather } => {
                 LayerContent::Shape(ShapeLayer {
@@ -653,6 +657,7 @@ impl Loader<'_> {
             content,
             psd_blocks,
             psd_id: m.psd_id,
+            psd_rect: m.psd_rect,
             fill_cache,
             link_group: m.link_group,
             excluded_channels: m.excluded_channels,

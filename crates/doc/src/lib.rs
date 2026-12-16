@@ -512,6 +512,8 @@ pub struct TextLayer {
     pub antialias: text::AntiAlias,
     /// Warp Text settings (applied to the glyph outlines when rendering).
     pub warp: Option<text::TextWarp>,
+    /// Dynamic Text layout read from or written to a PSD. `None` = ordinary type.
+    pub dynamic: Option<text::DynamicText>,
 }
 
 impl Default for TextLayer {
@@ -531,6 +533,7 @@ impl Default for TextLayer {
             orientation: text::Orientation::Horizontal,
             antialias: text::AntiAlias::Smooth,
             warp: None,
+            dynamic: None,
         }
     }
 }
@@ -788,6 +791,10 @@ pub struct Layer {
     /// PSD layer id (`lyid`), kept so ids stay stable across round trips.
     /// Cleared by [`Layer::duplicate`].
     pub psd_id: Option<u32>,
+    /// The layer record's rect as read from a PSD. Export writes it again while the pixels
+    /// still fit inside it, so a resave doesn't crop margins the file stored, as Photoshop
+    /// keeps them.
+    pub psd_rect: Option<Rect>,
     /// Photoshop-rendered pixels for fill layers (see [`FillCache`]).
     pub fill_cache: Option<FillCache>,
     /// Layer › Link Layers: layers sharing a link group move together. `None` = not linked.
@@ -837,6 +844,7 @@ impl Layer {
             frame: None,
             psd_blocks: Vec::new(),
             psd_id: None,
+            psd_rect: None,
             fill_cache: None,
             link_group: None,
             excluded_channels: 0,

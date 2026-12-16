@@ -1296,6 +1296,11 @@ pub struct TypePrefs {
     pub set_default_font_size_automatically: bool,
     pub smart_quotes: bool,
     pub missing_glyph_protection: bool,
+    /// Font menus list families by their English names. Off by default, as in the reference application: a font
+    /// that names itself in the interface language (a Korean font in a Korean interface) is listed by that name
+    /// (#10321). A `true` stored in a file written before this default changed cannot be told from the old default,
+    /// so it is reset as well, even when it was an explicit choice: such files load with the new default
+    /// (`SavedPrefs::migrate`, `parse_prefs_json`).
     pub show_font_names_in_english: bool,
     pub use_esc_to_commit: bool,
     pub text_engine: TextEngine,
@@ -1316,7 +1321,7 @@ impl Default for TypePrefs {
             set_default_font_size_automatically: true,
             smart_quotes: true,
             missing_glyph_protection: true,
-            show_font_names_in_english: true,
+            show_font_names_in_english: false,
             use_esc_to_commit: true,
             text_engine: TextEngine::WorldReady,
             font_preview: FontPreview::Medium,

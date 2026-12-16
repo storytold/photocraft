@@ -5,7 +5,7 @@
 //! The selected stop is shared with the Properties ramp ([`shared_selection`]): a click on the canvas selects the same
 //! stop there, and the other way round.
 
-use std::cell::RefCell;
+use std::collections::HashMap;
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::{EditEvent, Mixed};
@@ -22,49 +22,124 @@ use super::{active_gradient, edit_canvas_stop_color, edited_fill, live_mode, sto
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-thread_local! {
-    // The stop the canvas overlay and the Properties ramp share for the active Gradient Fill layer.
-    static SHARED_SELECTION: RefCell<(Option<LayerId>, Option<StopRef>)> = const { RefCell::new((None, None)) };
-    // The document that slot belongs to: layer ids repeat across open documents.
-    static SHARED_DOCUMENT: RefCell<Option<DocId>> = const { RefCell::new(None) };
+#[derive(Clone, Copy, Debug)]
+struct SharedSelection {
+    stop: Option<StopRef>,
+    color_count: usize,
+    opacity_count: usize,
+    position: Option<f32>,
+    revision: u64,
 }
 
-/// Names the document the shared selection is read for: another document drops the slot.
-pub(super) fn bind_document(document: Option<DocId>) {
-    SHARED_DOCUMENT.with(|cell| {
-        let mut bound = cell.borrow_mut();
-        if *bound != document {
-            *bound = document;
-            SHARED_SELECTION.with(|slot| *slot.borrow_mut() = (None, None));
+#[derive(Clone, Default)]
+struct SharedSelections(HashMap<(DocId, LayerId), SharedSelection>);
+
+const SHARED_SELECTIONS_ID: &str = "photocraft.gradient.shared-selections";
+
+fn shared_selections_id() -> egui::Id {
+    egui::Id::unique(SHARED_SELECTIONS_ID)
+}
+
+/// Drops selection entries for closed documents or removed layers. The remaining state lives only as long as this app's
+/// egui context.
+pub(crate) fn prune_shared_selections(app: &PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    let documents = app.session.documents();
+    ctx.data_mut(|data| {
+        let key = egui::util::id_type_map::RawKey::new::<SharedSelections>(shared_selections_id());
+        if let Some(selections) = data.get_temp_raw_mut(key).and_then(|value| value.downcast_mut::<SharedSelections>()) {
+            selections.0.retain(|(document, layer), _| documents.iter().any(|state| state.doc.id == *document && state.doc.layer(*layer).is_some()));
         }
     });
 }
 
-/// The stop selected for `layer` on the canvas and in Properties, if any.
-pub(super) fn shared_selection(layer: LayerId) -> Option<StopRef> {
-    SHARED_SELECTION.with(|cell| {
-        let (id, sel) = *cell.borrow();
-        (id == Some(layer)).then_some(sel).flatten()
-    })
+/// The stop selected for `layer` in `document` on the canvas and in Properties, if any.
+#[cfg(test)]
+pub(super) fn shared_selection(ctx: &egui::Context, document: DocId, layer: LayerId) -> Option<StopRef> {
+    ctx.data(|data| data.get_temp::<SharedSelections>(shared_selections_id()))
+        .and_then(|selections| selections.0.get(&(document, layer)).and_then(|selection| selection.stop))
 }
 
 /// The shared stop for `layer` as long as it is still one of `stops`: undo, redo or another edit of the fill can
 /// remove the stop the index named, and the editors would then show or edit nothing, or a stop that took its place.
-pub(super) fn held_selection(layer: LayerId, stops: &GradientStops) -> Option<StopRef> {
+pub(super) fn held_selection(ctx: &egui::Context, document: DocId, layer: LayerId, stops: &GradientStops, revision: u64) -> Option<StopRef> {
     let colours = stops.color.len();
     // An empty opacity row is drawn as its two end stops.
     let opacities = stops.opacity.len().max(2);
-    shared_selection(layer).filter(|sel| match *sel {
-        StopRef::Color(i) => i < colours,
-        StopRef::Opacity(i) => i < opacities,
-        StopRef::Midpoint(row, i) => i + 1 < if row == StopRow::Opacity { opacities } else { colours },
-        _ => true,
+    ctx.data_mut(|data| {
+        let selections = data.get_temp_mut_or_default::<SharedSelections>(shared_selections_id());
+        let selection = selections.0.get_mut(&(document, layer))?;
+        if selection.color_count != colours || selection.opacity_count != stops.opacity.len() {
+            *selection = empty_selection(stops, revision);
+            return None;
+        }
+        let valid = selection.stop.filter(|sel| match *sel {
+            StopRef::Color(i) => i < colours,
+            StopRef::Opacity(i) => i < opacities,
+            StopRef::Midpoint(row, i) => i + 1 < if row == StopRow::Opacity { opacities } else { colours },
+            _ => true,
+        });
+        let Some(stop) = valid else {
+            *selection = empty_selection(stops, revision);
+            return None;
+        };
+        let position = marker_position(stop, stops);
+        // A non-structural edit such as recolouring keeps the marker's location, so its shared selection survives.
+        // If history changes the selected marker's location or row counts, the same index may now name another stop.
+        if selection.revision != revision && selection.position != position {
+            *selection = empty_selection(stops, revision);
+            return None;
+        }
+        selection.revision = revision;
+        selection.position = position;
+        Some(stop)
     })
 }
 
-/// Keeps `selection` as the stop shared for `layer` (or none).
-pub(super) fn set_shared_selection(layer: LayerId, selection: Option<StopRef>) {
-    SHARED_SELECTION.with(|cell| *cell.borrow_mut() = (Some(layer), selection));
+/// Keeps `selection` as the stop shared for `document`/`layer` (or none), bound to the exact stop counts and revision
+/// that produced it.
+pub(super) fn set_shared_selection(ctx: &egui::Context, document: DocId, layer: LayerId, selection: Option<StopRef>, stops: &GradientStops, revision: u64) {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<SharedSelections>(shared_selections_id()).0.insert(
+            (document, layer),
+            SharedSelection {
+                stop: selection,
+                color_count: stops.color.len(),
+                opacity_count: stops.opacity.len(),
+                position: selection.and_then(|stop| marker_position(stop, stops)),
+                revision,
+            },
+        );
+    });
+}
+
+fn marker_position(stop: StopRef, stops: &GradientStops) -> Option<f32> {
+    match stop {
+        StopRef::Color(i) => stops.color.get(i).map(|stop| stop.location),
+        StopRef::Opacity(i) => stops.opacity_stops().get(i).map(|stop| stop.location),
+        StopRef::Midpoint(StopRow::Color, i) => {
+            let stops = &stops.color;
+            let left = stops.get(i)?;
+            let right = stops.get(i + 1)?;
+            Some(left.location + (right.location - left.location) * left.midpoint)
+        }
+        StopRef::Midpoint(StopRow::Opacity, i) => {
+            let stops = stops.opacity_stops();
+            let left = stops.get(i)?;
+            let right = stops.get(i + 1)?;
+            Some(left.location + (right.location - left.location) * left.midpoint)
+        }
+        _ => None,
+    }
+}
+
+fn empty_selection(stops: &GradientStops, revision: u64) -> SharedSelection {
+    SharedSelection { stop: None, color_count: stops.color.len(), opacity_count: stops.opacity.len(), position: None, revision }
+}
+
+/// Removing a marker can leave its old index in range but make it name a different stop.
+pub(super) fn removed_stop(before: &GradientStops, after: &GradientStops) -> bool {
+    after.color.len() < before.color.len() || after.opacity.len() < before.opacity.len()
 }
 
 /// The overlay's style for a document fill style: Radial and Angle share the circle the overlay draws.
@@ -173,8 +248,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     let Fill::Gradient { style, reverse, .. } = &fill else { return None };
     let value = LineGradient::new(GradientLine::new(point(start), point(end)), stops::of_fill(&fill));
     let sampler = stops::sampler(app.session.tools.foreground, app.session.tools.background);
-    bind_document(app.session.active().map(|s| s.doc.id));
-    let mut selection = held_selection(layer.id, &value.stops);
+    let state = app.session.active()?;
+    let (document, revision) = (state.doc.id, state.revision);
+    let mut selection = held_selection(ui.ctx(), document, layer.id, &value.stops, revision);
     let mut overlay = GradientOverlay::new("Gradient", Bind::given(value.clone()))
         .style(style_of(*style))
         .midpoints(true)
@@ -186,16 +262,26 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     }
     let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
-    set_shared_selection(layer.id, selection);
+    selection = out.selected;
+    let events = &out.edit.events;
+    if let Some(EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. }) = events.ended()
+        && before.same().is_some_and(|before| removed_stop(&before.stops, &after.stops))
+    {
+        selection = None;
+    }
+    set_shared_selection(ui.ctx(), document, layer.id, selection, &value.stops, revision);
     if let Some(requested) = &out.color_requested {
         edit_canvas_stop_color(app, layer.id, requested.index);
     }
-    let events = &out.edit.events;
     match events.ended() {
         Some(event @ (EditEvent::Commit { after, .. } | EditEvent::Set { after, .. })) => {
             if let Err(error) = app.run(cmds::SET, set_params(layer.id, after, gesture(event, out.picked, clicked))) {
                 app.ui.status = error;
                 app.ui.status_error = true;
+            } else if let Some(state) = app.session.active()
+                && let Some(current) = state.doc.layer(layer.id).and_then(fill_of)
+            {
+                set_shared_selection(ui.ctx(), state.doc.id, layer.id, selection, &stops::of_fill(current), state.revision);
             }
             None
         }

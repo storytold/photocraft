@@ -587,7 +587,7 @@ fn land_copies(
         let mut place = crate::layer_place::Place::AutoEditable;
         for l in copies.layers {
             let id = crate::layer_place::insert_new(doc, above, l, place);
-            place = crate::layer_place::Place::Above;
+            place = crate::layer_place::Place::AboveNew;
             above = Some(id);
             new.push(id);
         }
