@@ -1,9 +1,9 @@
-use super::filters::smart;
+use super::filters::{smart, smart_mut};
 use super::source::{
     SourceImage, cache_get, cache_key, cache_put, convert_svg_source, source_bytes, source_surface_from_buffer, svg_source_image_in, vector_scale,
 };
 use super::{
-    Affine, Arc, BlendMode, Document, EngineError, Homography, JobCtx, Layer, LayerContent, LayerId, PixelFormat, Rect, Result, SmartFilter, SmartObject,
+    Affine, Arc, BlendMode, Document, EngineError, Homography, JobCtx, Layer, LayerContent, LayerId, PixelFormat, Rect, Result, Size, SmartFilter, SmartObject,
     SmartSource, Stage, StageKey, Surface, Value, affine_homography, other, placement, stack_cache,
 };
 use std::collections::VecDeque;
@@ -159,6 +159,10 @@ pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opa
 /// authority denies surfaces its error (the trusted compositor path has no gate installed, so
 /// this reads ambiently only when the caller established one and it refuses).
 pub fn apply_smart_filters(placed: &Surface, sm: &SmartObject, canvas: Rect) -> Result<Surface> {
+    apply_smart_filters_in(None, placed, sm, canvas)
+}
+
+fn apply_smart_filters_in(doc: Option<&Document>, placed: &Surface, sm: &SmartObject, canvas: Rect) -> Result<Surface> {
     if !sm.filters_enabled || !sm.smart_filters.iter().any(|f| f.visible) {
         return Ok(placed.clone());
     }
@@ -166,7 +170,7 @@ pub fn apply_smart_filters(placed: &Surface, sm: &SmartObject, canvas: Rect) -> 
     // Edge pixels repeat at the canvas ∪ placed-content edge, as for layer filters.
     let extent = canvas.union(&placed.content_bounds());
     for f in sm.smart_filters.iter().filter(|f| f.visible) {
-        cur = apply_smart_filter(f, sm, &cur, filter_bounds(f, placed, canvas), extent, &JobCtx::new())?;
+        cur = apply_smart_filter(doc, f, sm, &cur, filter_bounds(f, placed, canvas), extent, &JobCtx::new())?;
     }
     Ok(match sm.filter_mask.as_ref().filter(|m| m.enabled) {
         Some(m) => photocraft_compose::filter_mask::mix(placed, &cur, m),
@@ -239,21 +243,45 @@ fn works_in_object(f: &SmartFilter) -> bool {
 /// One visible smart filter over `cur`, blended with its blend mode and opacity. `Err` when the
 /// requesting session's authority denies the filter's params: callers surface the error instead of
 /// rendering (and caching) unfiltered pixels.
-fn apply_smart_filter(f: &SmartFilter, sm: &SmartObject, cur: &Surface, canvas: Rect, extent: Rect, ctx: &JobCtx) -> Result<Surface> {
+fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject, cur: &Surface, canvas: Rect, extent: Rect, ctx: &JobCtx) -> Result<Surface> {
     // Equalize bypasses `apply_filter_to_surface_in` (the gate there), so check the command first.
     crate::jobs::authorize_render_command(&f.command, &f.params)?;
-    let params = crate::distort_cmds::placed_puppet_params(&f.command, &f.params, sm);
-    let rendered = if f.command == "image.adjustments.equalize" {
+    let mut params = crate::distort_cmds::placed_puppet_params(&f.command, &f.params, sm);
+    let mockup = f.command == "filter.distort.displace" && f.params["__mockupSurface"] == true;
+    if mockup {
+        super::mockup::check_render_extent(doc.map_or(canvas, Document::bounds))?;
+        let depth = super::mockup::amount(&f.params, "__mockupDepth", 100.0, 200.0);
+        for key in ["horizontal", "vertical"] {
+            if let Some(scale) = f.params[key].as_f64() {
+                params.to_mut()[key] = serde_json::json!(scale * f64::from(depth));
+            }
+        }
+    }
+    let projected = if mockup { super::mockup::project_onto_plane(cur, doc.map_or(canvas, Document::bounds), &f.params)? } else { None };
+
+    let rendered = if let Some(plane) = projected {
+        // A flat plane has straight projected lines. Its weave and mortar
+        // still affect lighting below, so they do not warp the contour.
+        Some(plane)
+    } else if mockup && f.params["__mockupMode"] == "architecture" {
+        Some(cur.clone())
+    } else if f.command == "image.adjustments.equalize" {
         ctx.check()?;
         crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref())?
     } else {
         crate::filters::apply_filter_to_surface_in(&f.command, &params, cur, canvas, None, extent, ctx)?
     };
-    let out = match rendered {
+    let mut out = match rendered {
         // Unknown ids (e.g. Photoshop filters we don't implement) leave the pixels alone.
         Some(out) => out,
         None => cur.clone(),
     };
+    if mockup
+        && f.params["__mockupMode"] != "architecture"
+        && let Some(doc) = doc
+    {
+        super::mockup::shade(doc, &mut out, &f.params, ctx)?;
+    }
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
 }
 
@@ -264,7 +292,16 @@ fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
 /// The source placed in document pixels, before any smart filter (uncached test oracle).
 #[cfg(test)]
 pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) -> Result<Surface> {
-    place_with_svg(name, bytes, doc, sm, is_vector_svg(sm, name, bytes), &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
+    place_with_svg(name, bytes, doc, sm, is_vector_svg(sm, name, bytes), None, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
+}
+
+fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_svg: bool) -> Result<SourceImage> {
+    let fmt = doc.pixel_format();
+    match sm.stack_mode {
+        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, stack_depth(fmt), mode, Some(true))?, doc),
+        Some(mode) => stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(false)),
+        None => super::source::source_image_classified(name, bytes, fmt, false),
+    }
 }
 
 fn place_with_svg(
@@ -273,6 +310,7 @@ fn place_with_svg(
     doc: &Document,
     sm: &SmartObject,
     is_svg: bool,
+    prepared: Option<&SourceImage>,
     svg: &mut impl FnMut(&[u8], f64) -> Result<SourceImage>,
 ) -> Result<Surface> {
     let fmt = doc.pixel_format();
@@ -296,11 +334,10 @@ fn place_with_svg(
             }
         });
     }
-    let img = match sm.stack_mode {
-        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, stack_depth(fmt), mode, Some(is_svg))?, doc)?,
-        None if is_svg => svg(bytes, 1.0)?,
-        Some(mode) => stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(is_svg))?,
-        None => super::source::source_image_classified(name, bytes, fmt, is_svg)?,
+    let img = match prepared {
+        Some(img) => img.clone(),
+        None if is_svg && sm.stack_mode.is_none() => svg(bytes, 1.0)?,
+        None => raster_source(name, bytes, doc, sm, is_svg)?,
     };
     // The placed stage is unclipped: a large enough placement (an image scaled to fill a huge
     // frame) would otherwise fill memory before any allocation could fail.
@@ -585,12 +622,12 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
         return Err(other("the smart object has unsupported visible filters"));
     }
     let mut warnings = Vec::new();
-    let placed = place_with_svg(&name, &bytes, doc, sm, true, &mut |_, scale| {
+    let placed = place_with_svg(&name, &bytes, doc, sm, true, None, &mut |_, scale| {
         let (image, omitted) = sources.image(&bytes, scale, name_key)?;
         warnings.extend(omitted);
         Ok(image)
     })?;
-    Ok((Some(apply_smart_filters(&placed, sm, doc.bounds())?), warnings))
+    Ok((Some(apply_smart_filters_in(Some(doc), &placed, sm, doc.bounds())?), warnings))
 }
 
 /// [`render`], reporting progress per smart filter to `ctx` and stopping between filters once it
@@ -601,18 +638,27 @@ pub(super) fn render_in(doc: &Document, sm: &SmartObject, ctx: &JobCtx) -> Resul
 }
 
 fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapshot: Option<(String, Arc<Vec<u8>>)>) -> Result<Option<Surface>> {
+    authorize_filters(sm)?;
+    let Some((name, original)) = snapshot.or_else(|| source_bytes(&doc.metadata, &sm.source)) else { return Ok(None) };
+    let bytes = display_source(sm, &original);
+    render_source(doc, sm, ctx, &name, &bytes, is_vector_svg(sm, &name, &bytes), None).map(Some)
+}
+
+fn authorize_filters(sm: &SmartObject) -> Result<()> {
     // A trusted UI render may have populated these stages. Check authority even on a hit.
     for filter in sm.smart_filters.iter().filter(|f| sm.filters_enabled && f.visible) {
         crate::jobs::authorize_render_command(&filter.command, &filter.params)?;
     }
-    let Some((name, original)) = snapshot.or_else(|| source_bytes(&doc.metadata, &sm.source)) else { return Ok(None) };
-    let bytes = display_source(sm, &original);
+    Ok(())
+}
+
+fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, bytes: &[u8], is_svg: bool, prepared: Option<&SourceImage>) -> Result<Surface> {
     let (fmt, canvas) = (doc.pixel_format(), doc.bounds());
-    // Older compressed SVGs keep their native-size raster placement.
-    let is_svg = is_vector_svg(sm, &name, &bytes);
+    // Plain SVG and a compressed SVG placed as a vector use the strict vector path; older compressed
+    // SVGs keep their native-size raster placement.
     let mut h = blake3::Hasher::new();
     h.update(b"smart-placement-v3:");
-    h.update(&stack_cache::placed_key(&bytes, fmt, sm, canvas));
+    h.update(&stack_cache::placed_key(bytes, fmt, sm, canvas));
     h.update(blake3::hash(name.as_bytes()).as_bytes());
     h.update(&[u8::from(is_svg)]);
     if is_svg {
@@ -623,14 +669,14 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
         if let Some(stage) = stack_cache::get(&placed_key) {
             return Ok(stage);
         }
-        let surface = place_with_svg(&name, &bytes, doc, sm, is_svg, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))?;
+        let surface = place_with_svg(name, bytes, doc, sm, is_svg, prepared, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))?;
         let stage = Stage { extent: canvas.union(&surface.content_bounds()), surface };
         stack_cache::put(placed_key, &stage);
         Ok(stage)
     };
     let filters: Vec<&SmartFilter> = sm.smart_filters.iter().filter(|f| sm.filters_enabled && f.visible).collect();
     if filters.is_empty() {
-        return Ok(Some(placed()?.surface));
+        return Ok(placed()?.surface);
     }
     let keys: Vec<StageKey> = filters
         .iter()
@@ -639,7 +685,10 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
             Some(*key)
         })
         .collect();
-    let deepest = keys.iter().enumerate().rev().find_map(|(i, key)| stack_cache::get(key).map(|stage| (i + 1, stage)));
+    // Lighting samples another layer at render time. Cache only stages below
+    // that dependency so updated base pixels cannot replay stale lighting.
+    let cacheable = filters.iter().position(|f| f.params["__mockupSurface"] == true).unwrap_or(filters.len());
+    let deepest = keys[..cacheable].iter().enumerate().rev().find_map(|(i, key)| stack_cache::get(key).map(|stage| (i + 1, stage)));
     let (done, mut cur) = match deepest {
         Some(hit) => hit,
         None => (0, placed()?),
@@ -656,14 +705,16 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
             Some(b) => b,
             None => *object_bounds.insert(filter_bounds(f, &placed()?.surface, canvas)),
         };
-        cur = Stage { surface: apply_smart_filter(f, sm, &cur.surface, bounds, cur.extent, ctx)?, extent: cur.extent };
-        stack_cache::put(*key, &cur);
+        cur = Stage { surface: apply_smart_filter(Some(doc), f, sm, &cur.surface, bounds, cur.extent, ctx)?, extent: cur.extent };
+        if i < cacheable {
+            stack_cache::put(*key, &cur);
+        }
     }
     ctx.progress(1.0, "");
-    Ok(Some(match sm.filter_mask.as_ref().filter(|m| m.enabled) {
+    Ok(match sm.filter_mask.as_ref().filter(|m| m.enabled) {
         Some(m) => photocraft_compose::filter_mask::mix(&placed()?.surface, &cur.surface, m),
         None => cur.surface,
-    }))
+    })
 }
 
 /// Bytes held by rendered smart filter stages.
@@ -740,6 +791,8 @@ fn refresh_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) -> Result<bool> {
     let ok = refresh_layer_in(doc, &mut l, ctx)?;
     if ok && let Some(dst) = doc.layer_mut(id) {
         dst.content = l.content;
+        // The layer shows the file as it is now: no longer out of date once saved and opened again (#18180).
+        crate::link_watch::record_read(doc, id);
     }
     Ok(ok)
 }
@@ -749,7 +802,50 @@ pub(super) fn refresh_or_fail(doc: &mut Document, id: LayerId) -> Result<()> {
 }
 
 pub(super) fn refresh_or_fail_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) -> Result<()> {
-    if refresh_in(doc, id, ctx)? {
+    let refreshed = refresh_in(doc, id, ctx)?;
+    require_refresh(doc, id, refreshed)
+}
+
+pub(crate) fn refresh_modified(doc: &mut Document, id: LayerId) -> Result<bool> {
+    refresh_link(doc, id, true)
+}
+
+pub(super) fn refresh_link_or_fail(doc: &mut Document, id: LayerId, recenter: bool) -> Result<()> {
+    let refreshed = refresh_link(doc, id, recenter)?;
+    require_refresh(doc, id, refreshed)
+}
+
+/// Refresh from one authorized snapshot so the new size describes the pixels actually shown.
+fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool> {
+    let mut sm = smart(doc, id)?.clone();
+    authorize_filters(&sm)?;
+    let Some((name, original)) = source_bytes(&doc.metadata, &sm.source) else { return Ok(false) };
+    let bytes = display_source(&sm, &original);
+    let is_svg = is_vector_svg(&sm, &name, &bytes);
+    let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(&name, &bytes, doc, &sm, is_svg)).transpose()?;
+    let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok());
+    let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));
+    if recenter
+        && sm.warp.is_none()
+        && sm.perspective.is_none()
+        && sm.transform.m[..4] == [1.0, 0.0, 0.0, 1.0]
+        && let (Some(old), Some(new)) = (sm.source_size, size)
+        && old != new
+    {
+        sm.transform.m[4] += (f64::from(old.width) - f64::from(new.width)) / 2.0;
+        sm.transform.m[5] += (f64::from(old.height) - f64::from(new.height)) / 2.0;
+    }
+    let pixels = render_source(doc, &sm, &JobCtx::new(), &name, &bytes, is_svg, prepared.as_ref())?;
+    sm.cache = Some(pixels);
+    sm.source_size = size;
+    *smart_mut(doc, id)? = sm;
+    // The layer shows the file as it is now: no longer out of date once saved and opened again (#18180).
+    crate::link_watch::record_read(doc, id);
+    Ok(true)
+}
+
+fn require_refresh(doc: &Document, id: LayerId, refreshed: bool) -> Result<()> {
+    if refreshed {
         return Ok(());
     }
     if let SmartSource::Linked { path } = &smart(doc, id)?.source

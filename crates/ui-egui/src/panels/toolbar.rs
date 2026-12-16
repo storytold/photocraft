@@ -22,6 +22,9 @@ use std::sync::Arc;
 
 use crate::app::framework::{SourceStates, derived_states};
 
+#[path = "toolbar_tool_cards.rs"]
+mod tool_cards;
+
 #[cfg(test)]
 #[path = "../toolbar_add_image_slot_tests.rs"]
 mod toolbar_add_image_slot_tests;
@@ -29,11 +32,20 @@ mod toolbar_add_image_slot_tests;
 #[path = "toolbar_docking_tests.rs"]
 mod toolbar_docking_tests;
 #[cfg(test)]
+#[path = "toolbar_double_click_flyout_tests.rs"]
+mod toolbar_double_click_flyout_tests;
+#[cfg(test)]
 #[path = "toolbar_flyout_mark_tests.rs"]
 mod toolbar_flyout_mark_tests;
 #[cfg(test)]
 #[path = "toolbar_quick_mask_icon_tests.rs"]
 mod toolbar_quick_mask_icon_tests;
+#[cfg(test)]
+#[path = "toolbar_quick_mask_tooltip_tests.rs"]
+mod toolbar_quick_mask_tooltip_tests;
+#[cfg(test)]
+#[path = "toolbar_rich_tooltips_tests.rs"]
+mod toolbar_rich_tooltips_tests;
 #[cfg(test)]
 #[path = "toolbar_rotate_view_reset_tests.rs"]
 mod toolbar_rotate_view_reset_tests;
@@ -240,11 +252,18 @@ pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     })
 }
 
-/// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks.
+/// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks. While the active
+/// document is in Quick Mask its tooltip and accessible name read "Exit Quick Mask Mode", whichever areas the colour
+/// marks, as the reference application's do (#19870); the command, its shortcut and the Select menu item keep their
+/// own name.
 fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
     let state = QuickMaskState::of(app);
     let tools = [RailTool::new(0_u8, CommandRef::new(QUICK_MASK)).icon(state.icon())];
-    let _ = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).show(ui);
+    let mut button = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off);
+    if state != QuickMaskState::Off {
+        button = button.button_title(tl!("Exit Quick Mask Mode"));
+    }
+    let _ = button.show(ui);
 }
 
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
@@ -313,7 +332,9 @@ fn rail<'a>(
     opens: Side,
     show_more: bool,
 ) -> ToolRail<'a, Tool> {
-    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens);
+    // A double-click on a tool's button opens its group's flyout, as in the reference application (#17745); Hand,
+    // Zoom and Rotate View keep their view actions below as well.
+    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens).double_click_flyouts();
     // Without the "…" slot the rail lays out its tool slots alone (#14622), the Extra Tools with it.
     let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
     // The "…" button is drawn selected while its pseudo-tool is current (#17833).
@@ -357,7 +378,8 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             quick_mask_button(app, ui);
         }
         if show_screen_mode {
-            ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+            let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+            crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
         }
     };
     // The buttons sit centred in the rail's columns, side by side in two columns. A two-column rail is two cells wide,
@@ -377,7 +399,8 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             }
             if show_screen_mode {
                 row().show(ui, |ui, _| {
-                    ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+                    let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+                    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
                 });
             }
             row().show(ui, |ui, _| add_image_button(app, ui, measuring));
@@ -443,7 +466,8 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let slots = app.toolbar_slots.get(&app.session.prefs);
     let extras = app.toolbar_slots.extras(&app.session.prefs);
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &extras, &app.ui.group_tools));
-    let current = app.ui.tool;
+    // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`); the selected tool stays.
+    let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
     let (show_more, ..) = shown(app);
     rail(&slots, &extras, &current, &remembered, opens, show_more).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
@@ -469,10 +493,16 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let slots = app.toolbar_slots.get(&app.session.prefs);
     let extras = app.toolbar_slots.extras(&app.session.prefs);
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &extras, &app.ui.group_tools));
-    let current = app.ui.tool;
+    // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`); the selected tool stays.
+    let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
+    // The rail takes its current tool as the last one used in its group. A shown tool that isn't the selected one is no
+    // choice of the user's, so what the rail reports as last used is dropped then.
+    let shows_selected = current == app.ui.tool;
     let (show_more, ..) = shown(app);
-    let out = rail(&slots, &extras, &current, &remembered, opens, show_more).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
+    let cards = tool_cards::ToolCards::new(app);
+    let out = rail(&slots, &extras, &current, &remembered, opens, show_more).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
     // double click wait for the answer.
@@ -496,7 +526,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         _ => {}
     }
-    if let Some(next) = &out.last_used {
+    if shows_selected && let Some(next) = &out.last_used {
         for slot in slots.iter().chain(std::iter::once(&**extras)) {
             if let Some(tool) = next.get(slot.id)
                 && remembered.get(slot.id) != Some(tool)
