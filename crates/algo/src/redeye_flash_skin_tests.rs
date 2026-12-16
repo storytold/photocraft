@@ -8,9 +8,18 @@ const IRIS: [f32; 4] = [110.0 / 255.0, 75.0 / 255.0, 50.0 / 255.0, 1.0];
 const W: usize = 400;
 const H: usize = 300;
 
-/// An eye at (200,150): white r=40, brown iris r=30, red pupil r=16, with skin above `lid`.
-fn eye(lid: usize) -> Vec<[f32; 4]> {
+/// An eye at (200,150): white r=40, brown iris r=30, red pupil r=16, with skin above `lid`. With
+/// `patch`, the lid right above the pupil is redder skin (225,150,140), which still passes the
+/// first redness bar.
+fn eye(lid: usize, patch: bool) -> Vec<[f32; 4]> {
     let mut px = vec![FLASH_SKIN; W * H];
+    if patch {
+        for y in lid - 4..lid {
+            for x in 194..206 {
+                px[y * W + x] = [225.0 / 255.0, 150.0 / 255.0, 140.0 / 255.0, 1.0];
+            }
+        }
+    }
     for y in lid..H {
         for x in 0..W {
             let d = (x as f32 + 0.5 - 200.0).hypot(y as f32 + 0.5 - 150.0);
@@ -34,19 +43,21 @@ fn click(px: &mut [[f32; 4]]) -> u32 {
 
 #[test]
 fn a_pupil_under_an_eyelid_of_flash_lit_skin_is_corrected_and_the_skin_is_not() {
-    // The lid covers the top 8 px of the pupil, so the pupil touches the skin.
-    let before = eye(142);
-    let mut px = before.clone();
-    assert!(click(&mut px) > 0);
-    for (b, a) in before.iter().zip(&px) {
-        if *b == RED {
-            assert!(a[0] < b[0] && (a[0] - a[1]).abs() < 1e-5, "pupil {a:?}");
-        } else {
-            assert_eq!(a, b, "only the pupil changes");
+    for patch in [false, true] {
+        // The lid covers the top 8 px of the pupil, so the pupil touches the skin.
+        let before = eye(142, patch);
+        let mut px = before.clone();
+        assert!(click(&mut px) > 0);
+        for (b, a) in before.iter().zip(&px) {
+            if *b == RED {
+                assert!(a[0] < b[0] && (a[0] - a[1]).abs() < 1e-5, "pupil {a:?}");
+            } else {
+                assert_eq!(a, b, "only the pupil changes (patch {patch})");
+            }
         }
+        // The corrected eye has no red left but the skin: a second click finds nothing.
+        let once = px.clone();
+        assert_eq!(click(&mut px), 0);
+        assert!(px == once);
     }
-    // The corrected eye has no red left but the skin: a second click finds nothing.
-    let once = px.clone();
-    assert_eq!(click(&mut px), 0);
-    assert!(px == once);
 }
