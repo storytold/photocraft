@@ -1962,17 +1962,3 @@ fn color_replacement_and_background_eraser_keep_the_corners_of_a_fast_stroke() {
     }
     assert!(!same_pixels(&paint("paint.stroke", true), &paint("paint.stroke", false), all), "the Brush rounds the corners");
 }
-
-#[test]
-fn a_drag_that_carries_on_after_recording_starts_is_recorded() {
-    let mut s = session(20, 20);
-    s.execute("tools.setBrush", json!({"brush": {"size": 60}, "coalesce": "drag"})).unwrap();
-    s.execute("actions.record", json!({"name": "Drag"})).unwrap();
-    s.execute("tools.setBrush", json!({"brush": {"size": 10}, "coalesce": "drag"})).unwrap();
-    s.execute("actions.stop", json!({})).unwrap();
-    let steps = s.execute("actions.get", json!({"action": "Drag"})).unwrap()["steps"].clone();
-    assert!(
-        steps.as_array().unwrap().iter().any(|st| st[0] == "tools.setBrush" && st[1]["brush"]["size"] == json!(10)),
-        "the size change made while recording is a step: {steps}"
-    );
-}

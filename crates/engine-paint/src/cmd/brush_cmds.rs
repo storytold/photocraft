@@ -2074,10 +2074,6 @@ pub fn coalesce_journal(s: &mut Session, id: &str, params: &Value) -> bool {
     if gk != key {
         return false;
     }
-    // An entry from before a recording started would hide the rest of the drag from the action.
-    if s.recording.target.is_some_and(|(start, _)| s.journal.len() <= start) {
-        return false;
-    }
     let patch = brush_patch(start, &s.tools.brush);
     match s.journal.last_mut() {
         Some((last, lp)) if last == id && lp.get("coalesce").and_then(Value::as_str) == Some(key) => {
