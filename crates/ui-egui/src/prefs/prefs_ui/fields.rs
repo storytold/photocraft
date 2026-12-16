@@ -156,6 +156,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // guide, grid and slice rows.
     use super::custom_rows::artboard_guides;
     tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.custom_rows());
+    // History & Content Credentials › Content Credentials (Beta): Document Settings (#16838): the radios, the Ask when
+    // opening row it greys and the Description box draw themselves.
+    tweak(&mut rules, super::custom_rows::content_credentials::GROUP, |r| r.custom_rows());
     for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
         tweak(&mut rules, key, |r| r.hidden());
     }
