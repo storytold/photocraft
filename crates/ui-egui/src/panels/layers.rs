@@ -303,3 +303,7 @@ mod no_document_tests;
 #[cfg(test)]
 #[path = "layers_chain_icon_tests.rs"]
 mod chain_icon_tests;
+
+#[cfg(test)]
+#[path = "layers_name_middle_ellipsis_tests.rs"]
+mod name_middle_ellipsis_tests;
