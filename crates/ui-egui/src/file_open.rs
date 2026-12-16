@@ -292,9 +292,7 @@ impl PhotocraftApp {
             crate::jobs_ui::start_open(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order)?;
             return Ok(fonts.warnings);
         }
-        let mut warnings = self.open_bytes_placed(&display_name(path), bytes, Some(path), slot, order)?;
-        warnings.extend(fonts.warnings);
-        Ok(warnings)
+        self.open_bytes_placed_with(&display_name(path), bytes, Some(path), slot, order, fonts.warnings)
     }
 
     /// Record that the active document was just opened from `path`: File › Save writes back to it
