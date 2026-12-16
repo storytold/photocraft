@@ -110,7 +110,13 @@ fn every_tools_control_shows_its_own_tooltip_and_no_caption_line() {
         // The graph's tip shows at the pointer, a surface with no tip part of its own; every other control carries
         // its tip as its accessible description.
         if which != GRAPH {
-            assert_eq!(description.as_deref(), Some(shown[0].as_str()), "{which:?}: the tooltip is also the accessible description");
+            // A setting that takes effect at the next launch has the window's restart note after its tooltip text.
+            let described = description.as_deref().map(|d| {
+                let d = d.strip_suffix(" Applies at next launch.").unwrap_or(d);
+                d.trim_end_matches('.')
+            });
+            let tip = shown[0].trim_end_matches('.');
+            assert_eq!(described, Some(tip), "{which:?}: the tooltip is also the accessible description");
         }
         seen.push(shown[0].clone());
     }
