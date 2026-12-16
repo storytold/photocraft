@@ -480,7 +480,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         if let LayerContent::Smart(sm) = &mut copy.content {
             // The copy drops the PSD record that placed it: restate its placement in source pixels first (#10553).
             if let Some((m, pixels)) = super::contents::psd_units_fit(doc, sm) {
-                super::contents::compose_fit(sm, &m, pixels);
+                super::contents::compose_fit(sm, &m, None, pixels);
             }
             // Independent contents: resolve to embedded bytes and drop the shared PSD uuid.
             sm.contents_id = SmartContentsId::fresh();
