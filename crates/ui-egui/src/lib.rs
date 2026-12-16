@@ -1028,6 +1028,8 @@ mod color_replacement_tests;
 #[cfg(test)]
 mod customize_toolbar_show_toggles_tests;
 #[cfg(test)]
+mod eyedropper_alt_sampler_hidden_tests;
+#[cfg(test)]
 mod eyedropper_shift_sampler_tests;
 #[cfg(test)]
 mod home_recent_count_tests;

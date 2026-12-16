@@ -393,12 +393,19 @@ impl<'a> PcEyedropper<'a> {
             let size = app.session.active().map(|d| d.doc.size);
             let inside = size.is_some_and(|s| (0.0..f64::from(s.width)).contains(&x) && (0.0..f64::from(s.height)).contains(&y));
             // The Color Sampler tool places no point off the canvas and says nothing.
-            if inside && let Err(e) = app.run("view.colorSamplers.add", json!({"x": x, "y": y})) {
-                // Only the limit is a plain report; any other refusal (a failed Pen draft left in
-                // another document) stays an error, also when the document is full.
-                let limit = e == photocraft_engine::sampler_cmds::limit_message();
-                app.ui.status = e;
-                app.ui.status_error = !limit;
+            if inside {
+                match app.run("view.colorSamplers.add", json!({"x": x, "y": y})) {
+                    // As the Color Sampler tool's click: a new point with no marker or Info row
+                    // would look like nothing happened (#24864).
+                    Ok(_) => app.ui.analysis.hide_color_samplers = false,
+                    Err(e) => {
+                        // Only the limit is a plain report; any other refusal (a failed Pen draft left in
+                        // another document) stays an error, also when the document is full.
+                        let limit = e == photocraft_engine::sampler_cmds::limit_message();
+                        app.ui.status = e;
+                        app.ui.status_error = !limit;
+                    }
+                }
             }
             true
         })
