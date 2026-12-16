@@ -14,8 +14,7 @@ use craft_psd::text::envelope;
 use photocraft_color::{Color, ColorMode};
 use photocraft_doc::TextLayer;
 use photocraft_doc::text::{
-    AntiAlias, Caps, CharStyle, DynamicText, DynamicTextPosition, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextRun,
-    TextShape, TextWarp,
+    AntiAlias, Caps, CharStyle, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextRun, TextShape, TextWarp,
 };
 use photocraft_geom::{Affine, Point};
 
@@ -25,9 +24,6 @@ use crate::fonts::guess_from_postscript;
 mod build;
 mod edit;
 mod import;
-
-#[cfg(test)]
-mod dynamic_text_keys_tests;
 
 #[cfg(test)]
 pub(crate) use build::font_entry;

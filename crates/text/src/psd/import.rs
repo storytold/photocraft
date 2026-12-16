@@ -1,7 +1,7 @@
 use super::build::engine_antialias;
 use super::{
-    Affine, AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, DynamicText, DynamicTextPosition, E, FontBaseline, Kerning, Orientation, ParagraphRun,
-    ParagraphStyle, Point, TextAlign, TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
+    Affine, AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, Point, TextAlign,
+    TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
 };
 
 /// Parses the document's `Txt2` block (Photoshop's text engine data for all type layers).
@@ -328,107 +328,10 @@ fn add_txt2_features(style: &mut CharStyle, txt2_style: &E) {
     }
 }
 
-// Dynamic Text keys in the type descriptor (#17426), as the reference application writes them.
-pub(super) const DYN_PREFIX: &[u8] = b"textDynamic";
-pub(super) const DYN_CONVERT: &str = "textDynamicConvert";
-pub(super) const DYN_MAGIC_PATH: &str = "textDynamicMagicPath";
-pub(super) const DYN_WORD_GAP: &str = "textDynamicWordGapV2";
-pub(super) const DYN_LINE_GAP: &str = "textDynamicLineGap";
-pub(super) const DYN_ALIGNMENT: &str = "textDynamicPathAlignment";
-pub(super) const DYN_DIRECTION: &str = "textDynamicPathDirection";
-pub(super) const DYN_ALIGN_TO: &str = "textDynamicPathAlignTo";
-pub(super) const DYN_START: &str = "textDynamicPathStartOffset";
-pub(super) const DYN_END: &str = "textDynamicPathEndOffset";
-pub(super) const DYN_BLOCK: &str = "textDynamicToBlockType";
-pub(super) const DYN_CIRCLE: &str = "textDynamicToCircle";
-pub(super) const DYN_ARCH: &str = "textDynamicToSemiCircleUp";
-pub(super) const DYN_BOW: &str = "textDynamicToSemiCircleDown";
-/// The largest stored word and line spacing (the Properties fields allow 0–300 % and 0–200 %).
-pub(super) const DYN_MAX_WORD_GAP: f64 = 3.0;
-pub(super) const DYN_MAX_LINE_GAP: f64 = 2.0;
-
-/// What a type descriptor's `textDynamic*` keys say.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum DynamicKeys {
-    /// No `textDynamic*` key.
-    Absent,
-    Read(DynamicText),
-    /// Keys PhotoCraft can't read (wrong type, value out of range, unknown name): the layer opens
-    /// as plain text and a save keeps the keys as they are.
-    Malformed,
-}
-
-/// Reads the Dynamic Text layout from a type descriptor's `textDynamic*` keys.
-pub(super) fn read_dynamic(text: &Descriptor) -> DynamicKeys {
-    if !text.items.iter().any(|(k, _)| k.as_bytes().starts_with(DYN_PREFIX)) {
-        return DynamicKeys::Absent;
-    }
-    read_dynamic_keys(text).map_or(DynamicKeys::Malformed, DynamicKeys::Read)
-}
-
-fn read_dynamic_keys(text: &Descriptor) -> Option<DynamicText> {
-    let magic = match text.get(DYN_MAGIC_PATH) {
-        Some(D::Boolean(b)) => Some(*b),
-        None => None,
-        Some(_) => return None,
-    };
-    let Some(convert) = text.get(DYN_CONVERT) else {
-        // Fit turned off leaves only `textDynamicMagicPath = false`.
-        return (magic == Some(false)).then_some(DynamicText::Off);
-    };
-    if magic == Some(false) {
-        return None;
-    }
-    let D::Enumerated { value, .. } = convert else { return None };
-    let fraction = |key: &str, max: f64| match text.get(key) {
-        Some(D::Double(v)) if (0.0..=max).contains(v) => Some(*v),
-        Some(D::UnitFloat { value, .. }) if (0.0..=max).contains(value) => Some(*value),
-        Some(D::Integer(i)) if (0.0..=max).contains(&f64::from(*i)) => Some(f64::from(*i)),
-        _ => None,
-    };
-    let enum_name = |key: &str| match text.get(key) {
-        Some(D::Enumerated { value, .. }) => std::str::from_utf8(value.as_bytes()).ok(),
-        _ => None,
-    };
-    let on_path = || {
-        // The alignment may carry the key's own name as a prefix (`textDynamicPathAlignmentCapHeight`).
-        let alignment = enum_name(DYN_ALIGNMENT)?;
-        let alignment = alignment.strip_prefix(DYN_ALIGNMENT).unwrap_or(alignment);
-        let position = match (alignment, enum_name(DYN_ALIGN_TO)?) {
-            ("HorizontalOrCenter", "Top") => DynamicTextPosition::Above,
-            ("EmboxCenter", "Center") => DynamicTextPosition::Centered,
-            ("CapHeight", "Bottom") => DynamicTextPosition::Below,
-            _ => return None,
-        };
-        let reverse = match enum_name(DYN_DIRECTION)? {
-            "Clockwise" => false,
-            "CounterClockwise" => true,
-            _ => return None,
-        };
-        // The offsets are kept as read; they only have to be numbers.
-        for key in [DYN_START, DYN_END] {
-            if text.get(key).is_some() && dnum(text.get(key)).is_none() {
-                return None;
-            }
-        }
-        Some((position, reverse))
-    };
-    match std::str::from_utf8(value.as_bytes()).ok()? {
-        DYN_BLOCK => Some(DynamicText::Block { word_gap: fraction(DYN_WORD_GAP, DYN_MAX_WORD_GAP)?, line_gap: fraction(DYN_LINE_GAP, DYN_MAX_LINE_GAP)? }),
-        DYN_CIRCLE => on_path().map(|(position, reverse)| DynamicText::Circle { position, reverse }),
-        DYN_ARCH => on_path().map(|(position, reverse)| DynamicText::Arch { position, reverse }),
-        DYN_BOW => on_path().map(|(position, reverse)| DynamicText::Bow { position, reverse }),
-        _ => None,
-    }
-}
-
 /// Builds a [`TextLayer`] (model, text and transform; no cache, no `psd_raw`) from `TySh` data.
 pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
     let t = parse_tysh(data)?;
     let mut layer = TextLayer { transform: t.transform, ..Default::default() };
-    if let DynamicKeys::Read(d) = read_dynamic(&t.text) {
-        layer.dynamic = Some(d);
-    }
     let txt = match t.text.get("Txt ") {
         Some(D::Text(s)) => Some(s.to_string_lossy().trim_end_matches('\0').to_string()),
         _ => None,

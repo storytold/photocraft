@@ -520,9 +520,6 @@ pub struct TextLayer {
     pub antialias: text::AntiAlias,
     /// Warp Text settings (applied to the glyph outlines when rendering).
     pub warp: Option<text::TextWarp>,
-    /// Dynamic Text layout read from a PSD (`None`: not dynamic, or keys PhotoCraft can't read,
-    /// which a PSD save keeps as they were).
-    pub dynamic: Option<text::DynamicText>,
 }
 
 impl Default for TextLayer {
@@ -542,7 +539,6 @@ impl Default for TextLayer {
             orientation: text::Orientation::Horizontal,
             antialias: text::AntiAlias::Smooth,
             warp: None,
-            dynamic: None,
         }
     }
 }

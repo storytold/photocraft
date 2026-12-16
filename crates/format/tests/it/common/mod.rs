@@ -144,7 +144,6 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             orientation: text::Orientation::Vertical,
             antialias: text::AntiAlias::Crisp,
             warp: Some(TextWarp { style: "warpArc".into(), value: 25.0, ..Default::default() }),
-            dynamic: Some(text::DynamicText::Arch { position: text::DynamicTextPosition::Centered, reverse: true }),
         }),
     );
     let mut shape = Layer::new(
