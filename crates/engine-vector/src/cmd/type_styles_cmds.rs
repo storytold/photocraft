@@ -172,6 +172,7 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     }
     if !friendly.is_empty() {
         let f = Value::Object(friendly.clone());
+        crate::type_cmds::check_list(&f).map_err(|m| bad(cmd, m))?;
         let mut fc = touched(perturbed_char(), |st| {
             apply_char_props(st, &f);
         });
