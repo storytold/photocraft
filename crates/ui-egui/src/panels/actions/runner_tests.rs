@@ -1302,21 +1302,30 @@ fn a_dialog_toggled_sizing_step_shows_its_dialog() {
 }
 
 /// OK on an unchanged sizing dialog does what the step does without its dialog, whatever form the size was recorded in:
-/// a percentage, points, a relative canvas, an anchor and an extension colour.
+/// a percentage, points, sides of another aspect ratio, a relative canvas, an anchor and an extension colour.
 #[test]
 fn an_unchanged_sizing_dialog_applies_the_recorded_step() {
+    let small = json!({"width": 40, "height": 30, "resolution": 144});
+    let large = json!({"width": 400, "height": 300, "resolution": 72});
+    let deep = json!({"width": 40, "height": 30, "depth": 32});
     let cases = [
-        ("image.imageSize", json!({"percent": 50})),
-        ("image.imageSize", json!({"width": 18, "units": "pt"})),
-        ("image.canvasSize", json!({"width": 25, "units": "percent"})),
-        ("image.canvasSize", json!({"width": 50, "units": "percent", "relative": true, "anchor": "topLeft", "extensionColor": "white"})),
-        ("image.canvasSize", json!({"height": 10, "relative": true, "anchor": "bottom", "extensionColor": "foreground"})),
+        (&small, "image.imageSize", json!({"percent": 50})),
+        (&small, "image.imageSize", json!({"width": 18, "units": "pt"})),
+        // The sides round apart from the aspect ratio: 1.5 % is 6 x 4.5, and 1.5 pt is 1.5 x 1.125 px.
+        (&large, "image.imageSize", json!({"percent": 1.5})),
+        (&large, "image.imageSize", json!({"width": 1.5, "units": "pt"})),
+        (&small, "image.imageSize", json!({"width": 30, "height": 10})),
+        (&small, "image.canvasSize", json!({"width": 25, "units": "percent"})),
+        (&small, "image.canvasSize", json!({"width": 50, "units": "percent", "relative": true, "anchor": "topLeft", "extensionColor": "white"})),
+        (&small, "image.canvasSize", json!({"height": 10, "relative": true, "anchor": "bottom", "extensionColor": "foreground"})),
+        // The named Gray is not #808080 on a 32-bit document.
+        (&deep, "image.canvasSize", json!({"width": 60, "height": 30, "anchor": "left", "extensionColor": "gray"})),
     ];
-    for (command, params) in cases {
+    for (document, command, params) in cases {
         let run = |dialog: bool| {
             let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-            app.run("file.new", json!({"width": 40, "height": 30, "resolution": 144})).unwrap();
-            app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+            app.run("file.new", document.clone()).unwrap();
+            app.run("edit.fill", json!({"color": [0.25, 0.25, 0.25]})).unwrap();
             let mut a = new_action("Size", vec![(command.into(), params.clone())]);
             if dialog {
                 a.dialogs.insert(0);
@@ -1333,7 +1342,8 @@ fn an_unchanged_sizing_dialog_applies_the_recorded_step() {
             (doc.size, [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].map(|(x, y)| background.pixel(x, y)))
         };
         let played = run(false);
-        assert_ne!(played.0, photocraft_engine::doc::Size::new(40, 30), "{command} {params} changes the size");
+        let size = |key: &str| document[key].as_u64().unwrap() as u32;
+        assert_ne!(played.0, photocraft_engine::doc::Size::new(size("width"), size("height")), "{command} {params} changes the size");
         assert_eq!(run(true), played, "{command} {params}");
     }
 }

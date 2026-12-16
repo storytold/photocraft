@@ -100,7 +100,8 @@ fn extension_param(extension: &CanvasExtension) -> Value {
         CanvasExtension::Background => json!("background"),
         CanvasExtension::White => json!("white"),
         CanvasExtension::Black => json!("black"),
-        CanvasExtension::Gray => json!(hex([0.5; 3])),
+        // The engine's named Gray, not `#808080`: they differ on 32-bit and Indexed documents.
+        CanvasExtension::Gray => json!("gray"),
         CanvasExtension::Other(rgb) => json!(hex(*rgb)),
         CanvasExtension::Transparent => json!("transparent"),
         _ => json!("background"),
@@ -126,7 +127,7 @@ pub(crate) fn note_canvas_extension(app: &PhotocraftApp, color: Value) {
     }
 }
 
-/// The canvas extension an `extensionColor` value names: a name, or `#rrggbb` (mid grey is Gray).
+/// The canvas extension an `extensionColor` value names: a name, or `#rrggbb` (an Other colour, even mid grey).
 fn extension_of(color: &Value) -> Option<CanvasExtension> {
     let name = color.as_str()?;
     Some(match name {
@@ -143,7 +144,7 @@ fn extension_of(color: &Value) -> Option<CanvasExtension> {
             }
             let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
             let rgb = [byte(0)?, byte(2)?, byte(4)?];
-            if rgb == [128, 128, 128] { CanvasExtension::Gray } else { CanvasExtension::Other(rgb.map(|b| f32::from(b) / 255.0)) }
+            CanvasExtension::Other(rgb.map(|b| f32::from(b) / 255.0))
         }
     })
 }
@@ -279,7 +280,12 @@ fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) 
             w = w.or(Some(ow * pc / 100.0));
             h = h.or(Some(oh * pc / 100.0));
         }
-        (w, h)
+        // A missing side keeps the aspect ratio, from the other side before rounding, as the command derives it.
+        match (w, h) {
+            (Some(w), None) => (Some(w), Some(w * oh / ow.max(1.0))),
+            (None, Some(h)) => (Some(h * ow / oh.max(1.0)), Some(h)),
+            sides => sides,
+        }
     } else {
         let relative = p.get("relative").and_then(Value::as_bool).unwrap_or(false);
         let percent = units == Some("percent");
@@ -294,7 +300,7 @@ fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) 
     }
     for (key, v) in [("width", w), ("height", h)] {
         if let Some(v) = v {
-            p.insert(key.into(), json!(v.round()));
+            p.insert(key.into(), json!(v.round().clamp(1.0, 300_000.0)));
         }
     }
     Value::Object(p)
@@ -322,14 +328,22 @@ fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
     let ctx = app.ctx().clone();
     // Resample first: it decides which fields take input.
     let keys: &[&str] = if image { &["resample", "resolution", "width", "height", "scaleStyles"] } else { &["width", "height"] };
+    // Both sides of an Image Size step are set as recorded: the aspect lock must not derive the first from the second.
+    let unlock = image && params.get("width").is_some() && params.get("height").is_some();
     for key in keys {
         let Some(value) = params.get(*key) else { continue };
+        if unlock && *key == "width" {
+            let _ = app.framework.dialogs.set_json_field(&ctx, id, "constrain", json!(false));
+        }
         let value = match (*key, value.as_str()) {
             ("resample", Some("none")) => Value::Null,
             ("resample", Some(name)) => resample_from_key(name).and_then(|m| serde_json::to_value(m).ok()).unwrap_or_else(|| value.clone()),
             _ => value.clone(),
         };
         let _ = app.framework.dialogs.set_json_field(&ctx, id, key, value);
+        if unlock && *key == "height" {
+            let _ = app.framework.dialogs.set_json_field(&ctx, id, "constrain", json!(true));
+        }
     }
 }
 
