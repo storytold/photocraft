@@ -30,7 +30,9 @@ fn dialog() -> (H, DialogId) {
     app.run("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("start opacity", |doc, active| {
-            doc.layer_mut(active.unwrap()).unwrap().opacity = START / 100.0;
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            layer.opacity = START / 100.0;
+            layer.fill_opacity = START / 100.0;
             Ok(())
         })
         .unwrap();
@@ -66,7 +68,7 @@ fn layer_opacity(h: &H) -> f32 {
 
 /// `number` written with the decimal mark the fields read on this system.
 fn local(number: &str) -> String {
-    let mark = craft::i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
+    let mark = crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or('.');
     number.replace('.', &mark.to_string())
 }
 
@@ -146,19 +148,25 @@ fn opacity_in_range_or_text_without_a_number_shows_no_alert() {
     }
 }
 
-/// The reference rounds a typed fraction to a whole percent.
+/// The reference rounds a typed fraction to a whole percent. The rounding is the Opacity field's own (craft-libs); what
+/// PhotoCraft adds, and this checks, is that the rounded percent reaches the draft and OK stores it on the layer.
 #[test]
 fn a_typed_fraction_of_opacity_rounds_to_a_whole_percent() {
     let (mut h, id) = dialog();
     type_and_leave(&mut h, "Opacity", &local("33.6"));
     assert_eq!(opacity(&h, id), 34.0);
+    ok(h.state_mut(), id);
+    assert_eq!((layer_opacity(&h) * 100.0).round(), 34.0, "the layer stores the whole percent");
 }
 
 /// Fill Opacity was not measured with an alert in the reference: it keeps today's silent clamp.
 #[test]
 fn fill_opacity_past_the_range_is_clamped_without_an_alert() {
     let (mut h, id) = dialog();
+    assert_eq!(fill_opacity(&h, id), START, "Fill Opacity starts inside the range");
     type_and_leave(&mut h, "Fill Opacity", "150");
-    assert!((0.0..=100.0).contains(&fill_opacity(&h, id)), "held to the range: {}", fill_opacity(&h, id));
+    let held = fill_opacity(&h, id);
+    assert!(held > START && (0.0..=100.0).contains(&held), "moved up and held to the range: {held}");
+    assert_eq!(held, 100.0, "the closest end of the range");
     assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
 }
