@@ -416,6 +416,22 @@ fn install_clip(s: &mut Session, clip: Clip) -> Value {
     json!({"bounds": [b.x0, b.y0, b.width(), b.height()]})
 }
 
+/// A raster marquee can include transparent padding around a sprite (#12522).
+/// Select All and soft or irregular masks still take the bounds of the copied pixels.
+fn marquee_bounds(mask: &Surface, canvas: Rect, pixels: Rect, check: &dyn Fn() -> Result<()>) -> Result<Rect> {
+    let area = mask.content_bounds().intersect(&canvas);
+    if area == canvas || area == pixels {
+        return Ok(pixels);
+    }
+    for tc in area.tiles() {
+        check()?;
+        if !crate::pixel_fill::Mask::of(mask, tc).full(tc.rect().intersect(&area)) {
+            return Ok(pixels);
+        }
+    }
+    Ok(area)
+}
+
 /// The pixel work of a planned copy: given a cancel check, it builds the clip.
 trait CopyWork: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static {}
 impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWork for F {}
@@ -429,6 +445,7 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let selection = d.doc.selection.clone();
+    let raster = merged || matches!(d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Raster(_)));
     let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
     // Copy Merged composites only what the selection covers, so a small selection on a huge
     // canvas copies as cheaply as on a small one.
@@ -496,7 +513,11 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
                 boards.into_iter().rev().find(|(_, r)| r.contains(cx, cy))
             }
         };
-        Ok(Clip { resolution: Some(resolution), source: Some(doc_id), board, ..clip })
+        let bounds = match &selection {
+            Some(mask) if raster => marquee_bounds(mask, canvas, clip.bounds, check)?,
+            _ => clip.bounds,
+        };
+        Ok(Clip { bounds, resolution: Some(resolution), source: Some(doc_id), board, ..clip })
     };
     Ok((work, pixels))
 }
@@ -663,6 +684,23 @@ pub(crate) fn clear_area(doc: &mut Document, id: LayerId, area: Rect, sel: Optio
     Ok(())
 }
 
+/// Edit › Clear: [`clear_area`], except that with a selection a layer with transparency loses
+/// each pixel's selection coverage up to all of it, `min(alpha, selection)`, as the Move tool's
+/// cut does (#7655). A selection that follows the pixels' own coverage, such as the outline a
+/// Move leaves (#7538) or the layer's transparency loaded as a selection, then clears them whole
+/// instead of leaving `a·(1 − a)` of every soft edge pixel. Opaque pixels clear as before
+/// (`1 − selection` left), and so does the Background, which takes the background colour (#12927).
+pub(crate) fn clear_coverage(doc: &mut Document, id: LayerId, area: Rect, sel: Option<&Surface>, background: [f32; 4]) -> Result<()> {
+    let Some(sel) = sel.filter(|_| !doc.is_background(id)) else {
+        return clear_area(doc, id, area, sel, background);
+    };
+    doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+    crate::pixels::try_lift_coverage(surf, area, sel)?;
+    surf.prune();
+    Ok(())
+}
+
 /// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). A new raster layer is centred
 /// on the active selection, also when it was copied in this document (#21540). Explicit placement, an artboard
 /// shift and Paste in Place take priority.
@@ -820,9 +858,27 @@ fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value,
     let point = |key| p.get(key).and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
     let center = |bounds: Rect| (mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
     let (cx, cy) = point("center").or_else(|| selection.map(center)).or_else(|| point("viewportCenter")).unwrap_or_else(|| center(canvas));
-    let b = clip.bounds;
+    // A selection in the source document centres the painted pixels (#21540),
+    // even when the clipboard image includes a transparent border.
+    let clamp = p.get("clampToCanvas").and_then(Value::as_bool) != Some(false);
+    let mut b = clip.bounds;
+    if home && selection.is_some() {
+        b = clip.surface.content_bounds();
+    } else if clamp && clip.source.is_some() && clip.layers.is_none() && (b.width() > canvas.width() || b.height() > canvas.height()) {
+        // Aligning an oversized marquee to the canvas origin can hide all the ink.
+        // Keep the cell alignment on each axis where the padding fits.
+        let pixels = clip.surface.content_bounds();
+        if !pixels.is_empty() {
+            if b.width() > canvas.width() {
+                (b.x0, b.x1) = (pixels.x0, pixels.x1);
+            }
+            if b.height() > canvas.height() {
+                (b.y0, b.y1) = (pixels.y0, pixels.y1);
+            }
+        }
+    }
     let (dx, dy) = ((cx - mid(b.x0, b.x1)).round(), (cy - mid(b.y0, b.y1)).round());
-    if p.get("clampToCanvas").and_then(Value::as_bool) == Some(false) || b.is_empty() {
+    if !clamp || b.is_empty() {
         return (dx as i32, dy as i32);
     }
     (clamp_shift(dx, b.x0, b.x1, canvas.x0, canvas.x1), clamp_shift(dy, b.y0, b.y1, canvas.y0, canvas.y1))

@@ -487,7 +487,11 @@ fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
 /// `craft-print` (`lpstat`, the Windows spooler) where that is the route; over IPP for a named
 /// server and where there is no `lp` (a sandbox).
 fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
-    let named = p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty());
+    let named = match p.get("printServer") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(server)) => (!server.is_empty()).then_some(server.as_str()),
+        Some(_) => return Err(bad("file.printers", "`printServer` must be a string")),
+    };
     if named.is_none() && (stand_in_printers(s.printer_source(), cfg!(target_arch = "wasm32")).is_some() || system_spooler().is_some()) {
         return Ok(printers_answer(system_printer_list(s)));
     }
@@ -1085,6 +1089,11 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
 
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
 fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    do_print_remembering(s, p, p, cmd)
+}
+
+/// [`do_print`] that prints `p` but remembers `remembered` as the last print's settings.
+fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &str) -> Result<Value> {
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
@@ -1097,6 +1106,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let label_text = label_text(d, p);
     let params = p.clone();
     let worker_params = params.clone();
+    let remembered = remembered.clone();
     let command = cmd.to_string();
     let spooler = s.print_spooler().cloned();
     if send && !dry {
@@ -1111,7 +1121,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text)
             },
             move |s, result| {
-                remember_print(s, &params);
+                remember_print(s, &remembered);
                 // A user can switch tabs while printing. Hooks belong to the source document;
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
@@ -1127,7 +1137,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         );
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
-    remember_print(s, p);
+    remember_print(s, &remembered);
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
 }
@@ -1175,21 +1185,9 @@ fn driver_printable(p: &Value) -> Option<Value> {
 /// The document's tab title without a view (#14142): "name (Layer 1, RGB/8)", the name, the active layer unless it
 /// is the Background, and the mode and depth, as the tab shows them for a document at the given zoom.
 fn headless_title(d: &crate::DocState) -> String {
-    use photocraft_doc::ColorMode;
     let doc = &d.doc;
     let layer = d.active_layer.and_then(|id| doc.layer(id)).filter(|l| !doc.is_background(l.id)).map(|l| format!("{}, ", l.name)).unwrap_or_default();
-    let bits = doc.depth.bits();
-    let mode = match doc.mode {
-        ColorMode::Rgb => format!("RGB/{bits}"),
-        ColorMode::Grayscale => format!("Gray/{bits}"),
-        ColorMode::Cmyk => format!("CMYK/{bits}"),
-        ColorMode::Lab => format!("Lab/{bits}"),
-        ColorMode::Duotone => format!("Duotone/{bits}"),
-        ColorMode::Multichannel => format!("Multichannel/{bits}"),
-        ColorMode::Indexed => "Index".to_string(),
-        ColorMode::Bitmap => "Bitmap".to_string(),
-    };
-    format!("{} ({layer}{mode})", doc.name)
+    format!("{} ({layer}{})", doc.name, d.tab_mode_and_depth())
 }
 
 /// The text of the page label (#14142): the document window's title, then the unsaved mark. A shell that has the
@@ -1423,6 +1421,26 @@ pub fn last_print(s: &Session) -> Option<Value> {
     s.file_menu.last_print.clone().or_else(|| s.prefs().dialogs.get(REMEMBERED).filter(|v| v.is_object()).cloned())
 }
 
+/// The printer profile the Print dialog offers first for PhotoCraft Manages Colors.
+pub const DEFAULT_PRINTER_PROFILE: &str = "coated-cmyk";
+
+/// Separations print only a CMYK document. Remembered settings that chose them fall back to
+/// PhotoCraft Manages Colors on any other document, for Print One Copy as for the Print dialog
+/// (#23552), with the dialog's default printer profile when none (or no usable name) was
+/// remembered: separations ignore the profile, so it may have been null or empty.
+pub fn fit_color_handling(settings: &mut Value, cmyk: bool) {
+    if cmyk || settings.get("colorHandling").and_then(Value::as_str) != Some("separations") {
+        return;
+    }
+    let named = settings.get("printerProfile").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
+    if let Some(o) = settings.as_object_mut() {
+        o.insert("colorHandling".into(), json!("photocraftManages"));
+        if !named {
+            o.insert("printerProfile".into(), json!(DEFAULT_PRINTER_PROFILE));
+        }
+    }
+}
+
 /// The `printer` parameter, or the system's default printer.
 fn printer_name(p: &Value) -> Result<String> {
     if let Some(name) = p.get("printer").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) {
@@ -1640,16 +1658,72 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
         let names: Vec<&str> = listed["printers"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
         drop_vanished_printer(&mut q, &names);
     }
-    if let (Some(o), Some(extra)) = (q.as_object_mut(), p.as_object()) {
-        for (k, v) in extra {
-            o.insert(k.clone(), v.clone());
+    let cmyk = s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk);
+    // This copy prints with the fallback, but the remembered settings keep what the user chose:
+    // Print One Copy shows no UI, so a fallback they never saw must not replace their choice.
+    let mut fitted = q.clone();
+    fit_color_handling(&mut fitted, cmyk);
+    for settings in [&mut q, &mut fitted] {
+        if let (Some(o), Some(extra)) = (settings.as_object_mut(), p.as_object()) {
+            for (k, v) in extra {
+                o.insert(k.clone(), v.clone());
+            }
         }
+        settings["copies"] = json!(1);
     }
-    q["copies"] = json!(1);
-    do_print(s, &q, "file.printOneCopy")
+    do_print_remembering(s, &fitted, &q, "file.printOneCopy")
 }
 
 // ---------- Package ----------
+
+/// An existing package folder (#14075): without `overwrite` an error naming it, before anything is
+/// written; with it `true`, and the new package later replaces it as a whole (it is not merged
+/// into it). A file or a symbolic link in its place is refused, not removed.
+fn check_package_folder(cmd: &str, folder: &str, overwrite: bool) -> Result<bool> {
+    let Ok(meta) = std::fs::symlink_metadata(folder) else { return Ok(false) };
+    if !meta.is_dir() {
+        let what = if meta.file_type().is_symlink() { "a symbolic link" } else { "a file" };
+        return Err(other(format!("cannot package into {folder}: it is {what}, not a package folder")));
+    }
+    if !overwrite {
+        return Err(bad(cmd, format!("the package folder {folder} already exists: pass \"overwrite\": true to replace it")));
+    }
+    Ok(true)
+}
+
+/// A sibling of `folder` that does not exist yet: `.<name>.<tag>`, numbered when taken.
+fn package_sibling(folder: &str, tag: &str) -> Result<String> {
+    let (parent, name) = folder.rsplit_once('/').ok_or_else(|| other(format!("cannot package into {folder}")))?;
+    (0..1000)
+        .map(|n| if n == 0 { format!("{parent}/.{name}.{tag}") } else { format!("{parent}/.{name}.{tag}-{n}") })
+        .find(|p| std::fs::symlink_metadata(p).is_err())
+        .ok_or_else(|| other(format!("cannot package into {folder}: no free name for a temporary folder next to it")))
+}
+
+/// Moves the finished package `built` to `folder`, replacing the old one (`existed`) only now, so
+/// a failure before this leaves it as it was. The old one is moved aside first and put back if
+/// the new one can't take its place.
+fn install_package(built: &str, folder: &str, existed: bool) -> Result<()> {
+    let fail = |e: std::io::Error| other(format!("cannot replace the package folder {folder}: {e}"));
+    if !existed {
+        return std::fs::rename(built, folder).map_err(fail);
+    }
+    // Checked again right before it is moved aside: a file or a symbolic link that took the
+    // folder's place while the package was built is refused and left there, like one found at the
+    // start. (Something can still take its place between this check and the rename.)
+    if !check_package_folder("file.package", folder, true)? {
+        return std::fs::rename(built, folder).map_err(fail);
+    }
+    let old = package_sibling(folder, "package-old")?;
+    std::fs::rename(folder, &old).map_err(fail)?;
+    if let Err(e) = std::fs::rename(built, folder) {
+        return Err(match std::fs::rename(&old, folder) {
+            Ok(()) => fail(e),
+            Err(back) => other(format!("cannot replace the package folder {folder}: {e}; the old package is in {old} ({back})")),
+        });
+    }
+    std::fs::remove_dir_all(&old).map_err(|e| other(format!("the package is in {folder}, but its old copy {old} could not be removed: {e}")))
+}
 
 fn package(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.package";
@@ -1661,7 +1735,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = std::path::absolute(dir).map_or_else(|_| dir.to_string(), |d| d.to_string_lossy().into_owned());
     let dir = crate::file_cmds::forward_slashes(dir);
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let mut doc = (*d.doc).clone();
+    let doc = (*d.doc).clone();
     let document = d.path.clone();
     let name = stem(&d.path.clone().unwrap_or_else(|| doc.name.clone()));
     // The native format keeps external links; our PSD writer has no `lnkE` (external linked
@@ -1671,14 +1745,72 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         Some(f) => return Err(bad(cmd, format!("unknown package format `{f}` (pcraft|psd|psb)"))),
         None => "pcraft".into(),
     };
+    let overwrite = match p.get("overwrite") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(cmd, format!("`overwrite` must be true or false, got {v}")))?,
+    };
+    // `sanitize` gives one plain name (no separator, no `.` or `..`), so the package folder is
+    // always a child of `dir`: replacing it never touches `dir` or anything else in it.
     let folder = join(&dir, &crate::file_cmds::sanitize(&name));
-    let links_dir = join(&folder, "Links");
+    let existed = check_package_folder(cmd, &folder, overwrite)?;
+    // The package is built next to `folder` and moved there when done: an earlier package in
+    // `folder` may be the document itself, its links still read from there.
+    let build = package_sibling(&folder, "package-new")?;
+    std::fs::create_dir_all(&dir).and_then(|()| std::fs::create_dir(&build)).map_err(|e| other(format!("cannot create {build}: {e}")))?;
+    let gate = s.authorize;
+    let refused = |link: &str| {
+        let mut req = p.clone();
+        if let Some(o) = req.as_object_mut() {
+            o.insert("path".into(), json!(link));
+        }
+        gate.is_some_and(|gate| gate(cmd, &req).is_err() || gate("layer.smartObjects.updateModifiedContent", &json!({"path": link})).is_err())
+    };
+    let packaged = build_package(doc, document.as_deref(), &name, &ext, &folder, &build, &refused);
+    let result = packaged.and_then(|r| install_package(&build, &folder, existed).map(|()| r));
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&build);
+    }
+    result
+}
+
+/// Writes the package of `doc` into `build`, linked to the paths it will have once `build` is
+/// moved to `folder`.
+fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &str, folder: &str, build: &str, refused: &dyn Fn(&str) -> bool) -> Result<Value> {
+    let links_dir = join(folder, "Links");
+    let build_links = join(build, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
     let mut copied: Vec<(String, String)> = Vec::new();
     let mut relinks: Vec<(photocraft_doc::LayerId, String)> = Vec::new();
     // (layer, the link's old base name, the base name its copy got), for copies renamed by a clash.
     let mut renames: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
     let mut missing = Vec::new();
+    // Packaged into the open package's own folder, a link already in its `Links` keeps its name:
+    // the open document's link then still finds the same file once the folder is replaced, and a
+    // different file with that name takes a numbered one instead. (lower-case name, file)
+    let links_path = std::path::Path::new(&links_dir);
+    let own: Vec<(String, std::path::PathBuf)> = doc
+        .walk()
+        .iter()
+        .filter_map(|(_, _, l)| match &l.content {
+            LayerContent::Smart(so) => match &so.source {
+                SmartSource::Linked { path } => crate::doc_path::resolve_in(path, document.map(std::path::Path::new)).ok(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .filter(|file| file.parent() == Some(links_path))
+        .filter_map(|file| Some((file.file_name()?.to_string_lossy().to_lowercase(), file)))
+        .collect();
+    // Two of them whose names differ only in case (two files on a case-sensitive file system, two
+    // spellings of one on a case-insensitive one) can't both keep their names: the new package's
+    // names are unique ignoring case. Refused before the old folder, which they read, is replaced.
+    if let Some((a, b)) = own.iter().enumerate().find_map(|(i, (name, a))| own.iter().skip(i + 1).find(|(n, b)| n == name && b != a).map(|(_, b)| (a, b))) {
+        return Err(other(format!(
+            "cannot package into {folder}: the document links to {} and {}, whose names differ only in case; relink one of them first",
+            a.display(),
+            b.display()
+        )));
+    }
     for (_, _, l) in doc.walk() {
         let LayerContent::Smart(so) = &l.content else { continue };
         let SmartSource::Linked { path } = &so.source else { continue };
@@ -1693,14 +1825,20 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         let target = match copied.iter().find(|(src, _)| src == path) {
             Some((_, t)) => t.clone(),
             None => {
+                // A path that is not followed is packaged as missing, like a file that is gone.
+                let Ok(file) = crate::doc_path::resolve_in(path, document.map(std::path::Path::new)) else {
+                    missing.push(path.clone());
+                    continue;
+                };
                 // A name no earlier copy has, ignoring case (macOS and Windows folders do): a
-                // renamed copy can't take the name of another link either. A file already in
-                // Links (an earlier package into the same folder) is never overwritten.
+                // renamed copy can't take the name of another link either, nor the name a link
+                // already in the folder's `Links` keeps.
                 let base = file_name(path);
                 let taken = |n: &str| {
                     copied.iter().any(|(_, t)| file_name(t).to_lowercase() == n.to_lowercase())
-                        || std::path::Path::new(&join(&links_dir, n)).exists()
-                        || std::fs::read_dir(&links_dir)
+                        || own.iter().any(|(name, f)| *name == n.to_lowercase() && *f != file)
+                        || std::path::Path::new(&join(&build_links, n)).exists()
+                        || std::fs::read_dir(&build_links)
                             .ok()
                             .into_iter()
                             .flatten()
@@ -1719,15 +1857,19 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
                     n += 1;
                 }
                 let t = join(&links_dir, &fname);
-                // A path that is not followed is packaged as missing, like a file that is gone.
-                let Ok(file) = crate::doc_path::resolve_in(path, document.as_deref().map(std::path::Path::new)) else {
+                // The path lives in the document, not in the params: a file the session's policy
+                // refuses is packaged as missing, as smart-object renders refuse to read it. Both
+                // spellings are gated, the stored link path as well as the resolved one, and by the
+                // command the renderer reads the file with too. `file.package` sees its own params
+                // (a gate may approve it by `dir`) with the link's `path` added.
+                if refused(path.as_str()) || refused(&file.to_string_lossy()) {
                     missing.push(path.clone());
                     continue;
-                };
+                }
                 // Only a file PhotoCraft can place is copied; anything else is packaged as missing.
                 match read_file(&file.to_string_lossy()).ok().filter(|bytes| crate::file_cmds::import(&fname, bytes).is_ok()) {
                     Some(bytes) => {
-                        write_file(&t, &bytes)?;
+                        write_file(&join(&build_links, &fname), &bytes)?;
                         copied.push((path.clone(), t.clone()));
                         t
                     }
@@ -1754,12 +1896,25 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut t = Session::new();
     t.add_document(doc, None);
+    // Relinked to the copies where they are now (relinking reads them), then pointed at where
+    // they will be: the same bytes.
     for (id, path) in &relinks {
-        t.execute("layer.smartObjects.relinkToFile", json!({"layer": id.0, "path": path}))?;
+        let built = join(&build_links, &file_name(path));
+        t.execute("layer.smartObjects.relinkToFile", json!({"layer": id.0, "path": built}))?;
     }
-    let out = join(&folder, &format!("{}.{ext}", crate::file_cmds::sanitize(&name)));
-    let pdoc = t.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let warnings = crate::file_cmds::save_doc(&pdoc, &out, None)?;
+    let mut pdoc = (*t.active().ok_or(EngineError::NoDocument)?.doc).clone();
+    // Only the native format keeps the links; PSD and PSB embed the files, which are read while
+    // the document is written, so there they stay at the copies that exist now.
+    for (id, path) in relinks.iter().filter(|_| ext == "pcraft") {
+        if let Some(layer) = pdoc.layer_mut(*id)
+            && let LayerContent::Smart(so) = &mut layer.content
+        {
+            so.source = SmartSource::Linked { path: path.clone() };
+        }
+    }
+    let file = format!("{}.{ext}", crate::file_cmds::sanitize(name));
+    let warnings = crate::file_cmds::save_doc(&pdoc, &join(build, &file), None)?;
+    let out = join(folder, &file);
     Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
 }
 
@@ -1772,15 +1927,20 @@ fn ps_comment_text(s: &str) -> String {
 }
 
 /// The active layer's path as the Paths panel lists it, last: a shape layer's "<name> Shape
-/// Path", else a layer's "<name> Vector Mask" (#13774). `None` for a layer without either.
+/// Path", else a layer's "<name> Vector Mask" (#13774). `None` for a layer without either, and
+/// for one whose path has no points (an empty vector mask), which the writer would skip.
 pub fn active_layer_path(doc: &Document, active: Option<photocraft_doc::LayerId>) -> Option<(String, &photocraft_doc::Path)> {
     let l = doc.layer(active?)?;
-    match &l.content {
+    let found = match &l.content {
         LayerContent::Shape(sh) => Some((format!("{} Shape Path", l.name), &sh.path)),
         _ => l.vector_mask.as_ref().map(|v| (format!("{} Vector Mask", l.name), &v.path)),
-    }
+    };
+    found.filter(|(_, p)| p.subpaths.iter().any(|sp| !sp.knots.is_empty()))
 }
 
+#[cfg(test)]
+#[path = "print_cmds/paths_export_file_header_tests.rs"]
+mod paths_export_file_header_tests;
 #[cfg(test)]
 #[path = "print_cmds/paths_export_layer_path_tests.rs"]
 mod paths_export_layer_path_tests;
@@ -1796,13 +1956,32 @@ pub fn paths_to_ai(doc: &Document, which: &str) -> Result<(String, usize)> {
 /// by its Paths panel name, and in All Paths (#13774). Coordinates are points (pixels at the
 /// document resolution), y up.
 pub fn paths_to_ai_for(doc: &Document, which: &str, active: Option<photocraft_doc::LayerId>) -> Result<(String, usize)> {
-    paths_to_ai_with(doc, which, None, active)
+    paths_to_ai_titled(doc, which, active, None)
 }
 
-/// [`paths_to_ai_for`] with `saved`, when given, naming one saved path exactly: no reserved word, `path:`
+/// A box value in points: a whole number without decimals, else 4 decimals (#13779).
+fn ai_points(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) } else { format!("{v:.4}") }
+}
+
+/// [`paths_to_ai_for`] with the `%%Title:` of the written file: `title` is its name with
+/// extension, or `None` for the document's name (the text returned without a file). The file
+/// follows the reference application's layout (#13779): its comments, prolog, setup and
+/// graphics state, the path blocks after `%%Note:`, CR line endings and no break after `%%EOF`.
+pub fn paths_to_ai_titled(doc: &Document, which: &str, active: Option<photocraft_doc::LayerId>, title: Option<&str>) -> Result<(String, usize)> {
+    paths_to_ai_titled_with(doc, which, None, active, title)
+}
+
+/// [`paths_to_ai_titled`] with `saved`, when given, naming one saved path exactly: no reserved word, `path:`
 /// prefix or layer name is read, and `which` is ignored. The Export Paths dialog's choices use it, so
 /// they cannot be taken for another path; the plain `which` calls keep their older reading.
-pub fn paths_to_ai_with(doc: &Document, which: &str, saved: Option<&str>, active: Option<photocraft_doc::LayerId>) -> Result<(String, usize)> {
+pub fn paths_to_ai_titled_with(
+    doc: &Document,
+    which: &str,
+    saved: Option<&str>,
+    active: Option<photocraft_doc::LayerId>,
+    title: Option<&str>,
+) -> Result<(String, usize)> {
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
     let k = 72.0 / dpi;
     let (w, h) = (f64::from(doc.size.width) * k, f64::from(doc.size.height) * k);
@@ -1837,14 +2016,15 @@ pub fn paths_to_ai_with(doc: &Document, which: &str, saved: Option<&str>, active
         }
     }
     let mut s = String::new();
-    s.push_str("%!PS-Adobe-2.0 EPSF-1.2\n%%Creator: PhotoCraft\n");
-    s.push_str(&format!("%%Title: ({})\n", ps_comment_text(&doc.name).replace([')', '('], "_")));
-    s.push_str(&format!(
-        "%%BoundingBox: 0 0 {} {}\n%%HiResBoundingBox: 0 0 {w:.4} {h:.4}\n%AI3_Cropmarks: 0 0 {w:.4} {h:.4}\n",
-        w.ceil() as i64,
-        h.ceil() as i64
-    ));
-    s.push_str("%%DocumentProcessColors: Black\n%%EndComments\n%%EndProlog\n%%BeginSetup\n%%EndSetup\n");
+    s.push_str("%!PS-Adobe-2.0\n%%Creator: PhotoCraft\n");
+    s.push_str(&format!("%%Title: ({})\n", ps_comment_text(title.unwrap_or(&doc.name)).replace([')', '(', '\\'], "_")));
+    s.push_str("%%DocumentNeededResources: procset Adobe_packedarray 2.0 0\n%%+ procset Adobe_IllustratorA_AI3 1.0 1\n%%ColorUsage: Black&White\n");
+    let (hw, hh) = (ai_points(w), ai_points(h));
+    s.push_str(&format!("%%BoundingBox: 0 0 {} {}\n%%HiResBoundingBox: 0 0 {hw} {hh}\n%AI3_Cropmarks: 0 0 {hw} {hh}\n", w.ceil() as i64, h.ceil() as i64));
+    s.push_str("%%DocumentPreview: None\n%%EndComments\n");
+    s.push_str("%%BeginProlog\n%%IncludeResource: procset Adobe_packedarray 2.0 0\nAdobe_packedarray /initialize get exec\n%%IncludeResource: procset Adobe_IllustratorA_AI3 1.0 1\n%%EndProlog\n");
+    s.push_str("%%BeginSetup\nAdobe_IllustratorA_AI3 /initialize get exec\nn\n%%EndSetup\n");
+    s.push_str("0.0 0.0 0.0 1.0 k\n0 i 0 J 0 j 1 w 4 M []0 d\n%%Note:\n");
     let pt = |x: f64, y: f64| (x * k, h - y * k);
     let mut n = 0;
     for path in &chosen {
@@ -1894,8 +2074,9 @@ pub fn paths_to_ai_with(doc: &Document, which: &str, saved: Option<&str>, active
         }
         s.push_str("%Adobe_Photoshop_Path_End\n");
     }
-    s.push_str("%%PageTrailer\n%%Trailer\n%%EOF\n");
-    Ok((s, n))
+    s.push_str("%%Trailer\n%%EOF");
+    // CR line endings only, as the reference application writes them.
+    Ok((s.replace('\n', "\r"), n))
 }
 
 fn paths_to_illustrator(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1903,13 +2084,16 @@ fn paths_to_illustrator(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let which = p.get("paths").and_then(Value::as_str).unwrap_or("all");
     let saved = p.get("savedPath").and_then(Value::as_str);
-    let (text, n) = paths_to_ai_with(&d.doc, which, saved, d.active_layer)?;
+    let out = p.get("path").and_then(Value::as_str).filter(|v| !v.is_empty());
+    // The written file's name is its title; the text returned without a file keeps the document's.
+    let title = out.map(|path| std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path));
+    let (text, n) = paths_to_ai_titled_with(&d.doc, which, saved, d.active_layer, title)?;
     // Document Bounds writes the frame alone (#13771); any other choice must match a path. Only the `paths`
     // choice is that exemption: a saved path that happens to be called `documentBounds` must exist.
     if n == 0 && (saved.is_some() || which != "documentBounds") {
         return Err(bad(cmd, format!("no paths match `{}`", saved.unwrap_or(which))));
     }
-    match p.get("path").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+    match out {
         Some(path) => {
             write_file(path, text.as_bytes())?;
             Ok(json!({"path": path, "paths": n}))
@@ -1958,7 +2142,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Printers",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {printers:[{name, default}], default:name|null} (the system spooler's printers; a name is Print's "printer")"##,
+            params: r##"{"printServer":str? (host[:port] or a socket path, with the system spooler as the default)} → {server:str|null, printers:[{name, default, info?, state?, acceptingJobs?, class?}], default:name|null, note:str?} (a name is Print's "printer". CUPS entries also include info, state, acceptingJobs and class. With no server named, an available system spooler returns its list without a note. On Unix, a named server uses CUPS directly. Without a named server or a spooler, Unix looks for the default CUPS endpoint. An unreachable named CUPS endpoint, an undetected default CUPS endpoint, or an unsupported route returns an empty list with a note. A failed listing request to an available CUPS endpoint returns a command error.)"##,
             enabled: crate::commands::always,
             journal: false,
             run: system_printers,
@@ -1977,7 +2161,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             &["File"],
             None,
-            r##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft"} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name>/, relinked to Links/)"##,
+            r##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft","overwrite":bool=false} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name>/, relinked to Links/; an existing <dir>/<name>/ is an error unless overwrite, which replaces that folder as a whole)"##,
             native_doc,
             package
         ),
@@ -2018,6 +2202,10 @@ mod package_clash_name_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_layer_rename_tests.rs"]
 mod package_layer_rename_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/package_overwrite_tests.rs"]
+mod package_overwrite_tests;
 
 #[cfg(test)]
 #[path = "print_cmds/package_psd_embedded_tests.rs"]
