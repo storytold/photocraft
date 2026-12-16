@@ -215,6 +215,16 @@ thread_local! {
     static RELOAD_ALLOC_LEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
+/// Upper bound on the encoded scratch bytes read during one tile reload. The
+/// decoded native tile outlives this buffer and must be accounted for separately.
+pub fn packed_tile_reload_bytes(format: &photocraft_color::PixelFormat) -> Option<usize> {
+    let bytes = usize::try_from(crate::stored_tiles_bytes(1, format)).ok()?;
+    // lz4_flex's bound uses a multiplication; tile formats have a small fixed
+    // channel count, but check before calling it rather than allowing wraparound.
+    bytes.checked_mul(110)?;
+    Some(lz4_flex::block::get_maximum_output_size(bytes))
+}
+
 /// Decode a tile read back from the scratch file. A buffer that can't be allocated is an error
 /// (the tile is then unreadable, like a failed read), never an abort.
 fn unpack(packed: &[u8], len: usize) -> Result<Vec<u8>, String> {

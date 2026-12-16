@@ -189,20 +189,27 @@ pub(crate) fn smart_render_need(bytes: &[u8]) -> u64 {
     source_pixels(bytes).saturating_mul(SMART_RENDER_BYTES_PER_PX.saturating_add(layers))
 }
 
-/// Image Size to `nw` x `nh`: the resampled pixel surfaces and masks (each layer's tiles scaled
-/// by the change of area, capped at a full canvas) in the document's pixel size, plus every
-/// distinct embedded smart object re-rendered from its source at once.
-pub(crate) fn image_size_need(doc: &Document, nw: u32, nh: u32) -> u64 {
+/// The existing resampled-layer forecast, before counting distinct Smart sources.
+/// Kept separate so a positive-noise intermediate can credit precisely the layer
+/// allocation this estimate already assigns to it.
+pub(crate) fn image_size_surface_need(doc: &Document, nw: u32, nh: u32) -> impl Fn(usize) -> u64 + use<> {
     let bpp = doc.pixel_format().bytes_per_pixel().max(1) as u64;
     let old_px = (u64::from(doc.size.width) * u64::from(doc.size.height)).max(1);
     let new_px = u64::from(nw) * u64::from(nh);
     let canvas_bytes = new_px.saturating_mul(bpp);
     let tile_bytes = (TILE_SIZE as u64) * (TILE_SIZE as u64) * bpp;
-    let resized = |tiles: usize| -> u64 {
+    move |tiles| {
         let old = (tiles as u64).saturating_mul(tile_bytes);
         let scaled = (old as u128 * u128::from(new_px) / u128::from(old_px)).min(u128::from(u64::MAX)) as u64;
         scaled.max(tile_bytes.min(canvas_bytes)).min(canvas_bytes)
-    };
+    }
+}
+
+/// Image Size to `nw` x `nh`: the resampled pixel surfaces and masks (each layer's tiles scaled
+/// by the change of area, capped at a full canvas) in the document's pixel size, plus every
+/// distinct embedded smart object re-rendered from its source at once.
+pub(crate) fn image_size_need(doc: &Document, nw: u32, nh: u32) -> u64 {
+    let resized = image_size_surface_need(doc, nw, nh);
     let mut need = 0u64;
     let mut seen = std::collections::HashSet::new();
     for (_, _, layer) in doc.walk() {

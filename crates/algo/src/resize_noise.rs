@@ -72,6 +72,17 @@ pub fn workspace_bytes(source_tiles: usize, output_tiles: usize, format: PixelFo
         .ok_or(AllocationError::SizeOverflow)
 }
 
+/// Peak transient packed scratch reads, at most one per worker. Source tile
+/// residency and the existing decoded patch samples are separate quantities.
+pub fn packed_reload_bytes(source_tiles: usize, _format: PixelFormat) -> Result<u64, AllocationError> {
+    #[cfg(target_arch = "wasm32")]
+    let per_worker = 0usize; // Image Size does not enable scratch spilling on web.
+    #[cfg(not(target_arch = "wasm32"))]
+    let per_worker = photocraft_raster::spill::packed_tile_reload_bytes(&_format).ok_or(AllocationError::SizeOverflow)?;
+    let bytes = source_tiles.min(BATCH).checked_mul(per_worker).ok_or(AllocationError::SizeOverflow)?;
+    u64::try_from(bytes).map_err(|_| AllocationError::SizeOverflow)
+}
+
 /// Blend a fixed 3x3 binomial average into already-resampled colour pixels.
 ///
 /// Zero returns the owned surface verbatim, without an allocation or tile walk. Positive

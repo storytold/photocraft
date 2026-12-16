@@ -395,13 +395,15 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         let need = if need == u64::MAX {
             need
         } else {
-            need.checked_add(noise.map_or(0, |(_, peak)| peak as u64)).ok_or_else(|| bad("image.imageSize", "the resize workspace is too large"))?
+            need.checked_add(noise.as_ref().map_or(0, |(_, peak)| peak.forecast_extra))
+                .ok_or_else(|| bad("image.imageSize", "the resize workspace is too large"))?
         };
         crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), need)?;
         // Color Sampler points scale with the pixels (same map `transform_geometry` applies).
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
+    let noise = noise.map(|(amount, peak)| (amount, peak.worker_bytes));
     s.edit("Image Size", |doc, _| {
         if let Some(r) = dpi {
             // Type keeps its pixel size; resampling below then scales it with the pixels.
@@ -565,14 +567,21 @@ fn noise_surface_tiles(surface: &Surface, sx: f64, sy: f64, canvas: Rect) -> Res
     Ok((count(support)?, count(candidates)?))
 }
 
-/// Sequential colour-surface smoothing needs one extra output at a time, not one per layer.
-/// Bound that high-water before changing sampler/document state, in addition to the existing
-/// resize admission. Actual resampler support bounds stored input and halo candidates.
-fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<usize> {
+#[derive(Default)]
+struct NoisePeak {
+    worker_bytes: usize,
+    forecast_extra: u64,
+}
+
+/// Forecast the largest extra cost of the one surface being smoothed over the
+/// existing resize estimate. This is not a bound on the whole operation: it does
+/// not revise the baseline for previously finalized surfaces or reserve native memory.
+fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<NoisePeak> {
     let sx = f64::from(nw) / f64::from(doc.size.width.max(1));
     let sy = f64::from(nh) / f64::from(doc.size.height.max(1));
-    let mut peak = 0;
-    let mut visit = |surface: &Surface| -> Result<()> {
+    let surface_credit = crate::memory_gate::image_size_surface_need(doc, nw, nh);
+    let mut peak = NoisePeak::default();
+    let mut visit = |surface: &Surface, baseline_credit: u64| -> Result<()> {
         if surface.tile_count() == 0 {
             return Ok(());
         }
@@ -585,21 +594,34 @@ fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<usize> {
         if bytes as u64 > MAX_RESAMPLE_BYTES {
             return Err(bad("image.imageSize", "the noise workspace is too large; choose a smaller size"));
         }
-        peak = peak.max(bytes);
+        let source_bytes = photocraft_raster::stored_tiles_bytes(source_tiles as u64, &surface.format());
+        if source_bytes == u64::MAX {
+            return Err(bad("image.imageSize", "the noise workspace is too large"));
+        }
+        let packed =
+            photocraft_algo::resize_noise::packed_reload_bytes(source_tiles, surface.format()).map_err(|error| bad("image.imageSize", error.to_string()))?;
+        let extra = (bytes as u64)
+            .checked_add(source_bytes.saturating_sub(baseline_credit))
+            .and_then(|need| need.checked_add(packed))
+            .ok_or_else(|| bad("image.imageSize", "the noise workspace is too large"))?;
+        peak.worker_bytes = peak.worker_bytes.max(bytes);
+        peak.forecast_extra = peak.forecast_extra.max(extra);
         Ok(())
     };
     for (_, _, layer) in doc.walk() {
         if keeps_resized_noise_pixels(layer)
             && let Some(surface) = layer.surface()
         {
-            visit(surface)?;
+            let credit = surface_credit(surface.tile_count());
+            visit(surface, credit)?;
         }
+        // The baseline estimates layer.surface() and masks, not these separate caches.
         if let Some(cache) = &layer.fill_cache {
-            visit(&cache.surface)?;
+            visit(&cache.surface, 0)?;
         }
         if let Some(video) = &layer.video {
             for surface in video.frames.iter().chain(video.original_frames.iter().flatten()) {
-                visit(surface)?;
+                visit(surface, 0)?;
             }
         }
     }

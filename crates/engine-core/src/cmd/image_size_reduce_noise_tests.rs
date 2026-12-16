@@ -135,7 +135,7 @@ fn worker_failure_in_the_actual_edit_route_publishes_no_partial_document_or_hist
 #[test]
 fn noise_admission_charges_the_sequential_high_water_instead_of_a_sum_per_layer() {
     let mut session = session("rgb", 8);
-    let initial = image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap();
+    let initial = image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap().worker_bytes;
     assert!(initial > 0);
     let old_need = crate::memory_gate::image_size_need(&session.active().unwrap().doc, 16, 16);
     session
@@ -144,7 +144,7 @@ fn noise_admission_charges_the_sequential_high_water_instead_of_a_sum_per_layer(
             Ok(())
         })
         .unwrap();
-    assert_eq!(image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap(), initial);
+    assert_eq!(image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap().worker_bytes, initial);
     assert!(crate::memory_gate::image_size_need(&session.active().unwrap().doc, 16, 16) > old_need);
 }
 
@@ -162,7 +162,7 @@ fn twenty_four_megapixel_domain_admission_does_not_multiply_output_storage_by_ni
             })
             .unwrap();
         let doc = &session.active().unwrap().doc;
-        let peak = image_size_noise_peak(doc, 6000, 4000).unwrap();
+        let peak = image_size_noise_peak(doc, 6000, 4000).unwrap().worker_bytes;
         let tile_storage = 384 * 256 * 256 * doc.pixel_format().bytes_per_pixel();
         assert!(peak >= tile_storage);
         assert!(peak < tile_storage + (2 << 20), "depth{depth}: {peak}");
@@ -273,7 +273,7 @@ fn one_distant_pixel_does_not_charge_the_empty_span_back_to_the_canvas() {
             Ok(())
         })
         .unwrap();
-    let peak = image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap();
+    let peak = image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap().worker_bytes;
     assert!(peak > 0 && peak < 8 << 20, "only actual output and halo tiles: {peak}");
     let before = surface(&session).clone();
     let resized = resize_surface_in_canvas(&before, 2.0, 2.0, Resample::PreserveDetails, Rect::new(0, 0, 8, 8));
@@ -313,7 +313,7 @@ fn generated_shape_and_text_caches_require_no_noise_workspace_before_refresh() {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap(), 0);
+        assert_eq!(image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap().worker_bytes, 0);
         let mut legacy = (*session.active().unwrap().doc).clone();
         resample_doc_with_noise(&mut legacy, "image.imageSize", 16, 16, Resample::PreserveDetails, true, None).unwrap();
         // A worker budget of zero proves neither discarded content cache is smoothed.
@@ -348,7 +348,7 @@ fn imported_own_pixel_text_keeps_smoothing_and_its_transactional_budget() {
     assert!(error.to_string().contains("limit is 0"));
     assert!(std::sync::Arc::ptr_eq(&before, &session.active().unwrap().doc));
     assert_eq!(session.active().unwrap().history.past_len(), history);
-    let peak = image_size_noise_peak(&before, 16, 16).unwrap();
+    let peak = image_size_noise_peak(&before, 16, 16).unwrap().worker_bytes;
     assert!(peak > 0);
     let base = resize_surface_in_canvas(surface(&session), 2.0, 2.0, Resample::PreserveDetails, before.bounds());
     let expected = photocraft_algo::resize_noise::reduce_noise(base, Rect::new(0, 0, 16, 16), 100, peak, &photocraft_raster::Interrupt::NONE).unwrap();
@@ -397,4 +397,25 @@ fn noise_registry_schema_exposes_its_bounds_and_default() {
     let noise = schema.param("noise").unwrap();
     assert_eq!(noise.range(), Some((0.0, 100.0)));
     assert_eq!(noise.default(), Some(&crate::param_schema::DefaultValue::Num(0.0)));
+}
+
+#[test]
+fn positive_noise_forecast_adds_only_the_uncredited_physical_input_and_packed_reads() {
+    let session = session("rgb", 8);
+    let doc = &session.active().unwrap().doc;
+    let original = surface(&session);
+    let (source_tiles, output_tiles) = noise_surface_tiles(original, 2.0, 2.0, doc.bounds()).unwrap();
+    let intermediate = resize_surface_in_canvas(original, 2.0, 2.0, Resample::PreserveDetails, doc.bounds());
+    assert_eq!(intermediate.tile_count(), 1, "a 16 px resize still allocates one whole physical tile");
+    let source_bytes = photocraft_raster::stored_tiles_bytes(source_tiles as u64, &original.format());
+    let credit = crate::memory_gate::image_size_surface_need(doc, 16, 16)(original.tile_count());
+    assert_eq!(credit, crate::memory_gate::image_size_need(doc, 16, 16));
+    assert!(source_bytes > credit, "the dense-canvas estimate credits only the small canvas, not a whole tile");
+    let worker = photocraft_algo::resize_noise::workspace_bytes(source_tiles, output_tiles, original.format()).unwrap();
+    let packed = photocraft_algo::resize_noise::packed_reload_bytes(source_tiles, original.format()).unwrap();
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(packed > 0);
+    let peak = image_size_noise_peak(doc, 16, 16).unwrap();
+    assert_eq!(peak.worker_bytes, worker, "do not change the existing worker cap");
+    assert_eq!(credit + peak.forecast_extra, source_bytes + worker as u64 + packed, "do not charge the baseline credit twice");
 }
