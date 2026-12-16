@@ -3,6 +3,7 @@ use crate::canvas_tool_menu::MenuKind;
 use craft::automation::actions::{Action, ActionList, ActionStep};
 use craft::color_ui::ui::{SampleSize, SampleSource};
 use craft::keymap::CommandRef;
+use photocraft_engine::actions_cmds::ActionsExt;
 
 /// An action named `name` whose steps run the given commands.
 // PLAN: assumed `app.session.actions.list` is craft-automation's `ActionList`
@@ -50,6 +51,83 @@ fn top_dialog(app: &mut PhotocraftApp, ctx: &egui::Context) -> Value {
     dialogs(app, ctx).last().cloned().unwrap_or(Value::Null)
 }
 
+#[test]
+fn control_pointer_samples_the_armed_properties_white_point() {
+    for (kind, mut pan) in [("levels", json!({"space": true})), ("curves", json!({"modifiers": {"space": true}}))] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 400, "height": 300, "mode": "rgb", "depth": 8})).unwrap();
+        app.session.execute("select.rect", json!({"x": 200, "y": 0, "width": 200, "height": 300})).unwrap();
+        app.session.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
+        app.session.execute("select.deselect", json!({})).unwrap();
+        app.session.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+        app.sync_views();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let steps = app.session.active().unwrap().history.past_len();
+        let at = json!({"x": 300, "y": 150});
+        let before = app.run("document.pixel", at.clone()).unwrap();
+        let tool = app.ui.tool;
+        crate::layer_picker::arm(&mut app, layer, Some(craft::imaging::ui::adjust::TonePicker::White));
+        let reply = pointer(
+            &mut app,
+            json!({"events": [
+                {"kind": "move", "x": 300, "y": 150},
+                {"kind": "up", "x": 300, "y": 150}
+            ]}),
+        );
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{kind}: hover and release do not sample");
+
+        let ctx = app.ctx().clone();
+        assert_eq!(call(&mut app, &ctx, "ui.set", json!({"zoom": 2, "center": [200, 150]}))["ok"], true);
+        crate::canvas::testing::frame(&mut app);
+        let center = app.ui.views[0].center;
+        pan["events"] = json!([
+            {"kind": "down", "x": 250, "y": 150},
+            {"kind": "move", "x": 190, "y": 150},
+            {"kind": "up", "x": 190, "y": 150}
+        ]);
+        assert_eq!(pointer(&mut app, pan)["ok"], true, "{kind}: Space drag was accepted");
+        assert!(app.ui.views[0].center[0] > center[0], "{kind}: Space drag panned the view");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{kind}: panning adds no history");
+        assert_eq!(app.run("document.pixel", at.clone()).unwrap(), before, "{kind}: panning does not sample");
+        assert!(crate::layer_picker::armed(&app).is_some(), "{kind}: panning keeps the picker armed");
+
+        let reply = pointer(
+            &mut app,
+            json!({"events": [
+                {"kind": "down", "x": 300, "y": 150},
+                {"kind": "up", "x": 300, "y": 150}
+            ]}),
+        );
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+        let pixel: Vec<f32> = serde_json::from_value(app.run("document.pixel", at.clone()).unwrap()).unwrap();
+        assert!(pixel.len() >= 3 && pixel[..3].iter().all(|value| *value > 0.99), "{kind}: {pixel:?}");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "{kind}: one adjustment history state");
+        assert!(crate::layer_picker::armed(&app).is_some(), "{kind}: the picker remains armed");
+        assert_eq!(app.ui.tool, tool, "{kind}: the tool is unchanged");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.run("document.pixel", at).unwrap(), before, "{kind}: Undo restores the original pixel");
+    }
+}
+
+#[test]
+fn control_pointer_cannot_sample_a_properties_picker_behind_the_save_prompt() {
+    let (mut app, ctx) = app_with_document();
+    app.session.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    app.sync_views();
+    crate::canvas::testing::frame(&mut app);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    crate::layer_picker::arm(&mut app, layer, Some(craft::imaging::ui::adjust::TonePicker::Black));
+    let steps = app.session.active().unwrap().history.past_len();
+    assert_eq!(call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "file.close"}))["ok"], true);
+    crate::canvas::testing::frame(&mut app);
+    assert!(crate::discard_ui::host_id(&app).is_some(), "the save prompt is open");
+    assert!(crate::layer_picker::armed(&app).is_some(), "the Properties picker is still armed beneath the prompt");
+    let reply = call(&mut app, &ctx, "ui.pointer", json!({"events": [{"kind": "down", "x": 10, "y": 10}]}));
+    assert_eq!(reply["ok"], true, "the pointer request reached the canvas route: {reply}");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+}
+
 /// #3674: a guessed name gets a pointer to the right one, in both directions; and every
 /// method listed for those hints is served.
 #[test]
@@ -71,12 +149,53 @@ fn unknown_names_suggest_the_right_method_or_command() {
     assert!(e.contains("did you mean `ui.inspect`"), "{e}");
     let e = error("edit.undo", json!({}));
     assert!(e.contains("engine.execute {\"command\": \"edit.undo\"}"), "{e}");
+    let unknown = call(&mut app, &ctx, "engine.execute", json!({"command": "edit.undoo"}));
+    assert_eq!(unknown["errorCode"], "unknown_command");
+    let shell = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "edit.search"}));
+    assert_eq!(shell["ok"], true, "{shell}");
     for m in METHODS {
         let (req, _rx) = ControlRequest::new(*m, json!({}));
         if let Reply::Done(v) = handle(&mut app, &ctx, &req) {
             assert!(!v.to_string().contains("unknown method"), "{m} is listed but not served: {v}");
         }
     }
+}
+
+#[test]
+fn engine_execute_keeps_the_command_error_and_disable_reason() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    let command = "select.all";
+    let expected = app.session.execute(command, json!({})).unwrap_err();
+    let photocraft_engine::EngineError::Disabled(_, reason) = &expected else { panic!("{expected}") };
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": command}));
+    assert_eq!(reply, json!({"ok": false, "error": expected.to_string(), "errorCode": "command_disabled", "reason": reason}));
+
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "file.new", "params": 7}));
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["errorCode"], "invalid_parameters");
+    assert!(reply["error"].as_str().is_some_and(|error| error.contains("params must be a JSON object")), "{reply}");
+
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "actions.play", "params": {"action": "missing"}}));
+    assert_eq!(reply["errorCode"], "invalid_parameters", "{reply}");
+
+    for (command, params) in [
+        ("document.inspect", json!({})),
+        ("document.activate", json!({"document": 0})),
+        ("file.close", json!({"save": "discard"})),
+        ("edit.paste", json!({"as": "text"})),
+    ] {
+        let reply = call(&mut app, &ctx, "engine.execute", json!({"command": command, "params": params}));
+        assert_eq!(reply["errorCode"], "no_document", "{reply}");
+    }
+    for id in ["layer.renameLayer", "window.newWindowForDocument", "layer.frame.convert"] {
+        let reply = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": id}));
+        assert_eq!(reply, json!({"ok": false, "error": "no document", "errorCode": "no_document"}), "{id}");
+    }
+
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "edit.paste", "params": {"as": "text"}}));
+    assert_eq!(reply, json!({"ok": false, "error": "`as` must be pixels, path or shape", "errorCode": "invalid_parameters"}));
 }
 
 #[test]
@@ -113,7 +232,7 @@ fn perf_output_includes_slow_frames() {
     }
     // A nested run (`actions.play` → its view steps through `App::run`) is inside the outer
     // call's time: the frame counts the outer command once, not the steps again.
-    app.session.actions.list.push(action("Zoom", vec![("view.zoomIn", json!({})), ("view.zoomOut", json!({}))])).unwrap();
+    app.session.actions_mut().list.push(action("Zoom", vec![("view.zoomIn", json!({})), ("view.zoomOut", json!({}))])).unwrap();
     let played = app.run("actions.play", json!({"action": "Zoom"})).unwrap();
     assert_eq!(played["ran"], 2, "{played}");
     let outer_ms = app.perf.command_ms;
@@ -294,7 +413,7 @@ fn framework_dialogs_are_set_confirmed_and_cancelled_by_id() {
         ("ui.dialog.confirm", json!({"choice": "delete"}), true, false),
     ];
     for (method, extra, accepted, kept) in routes {
-        let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Pixel);
+        let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Pixel, false);
         crate::mask_trash_prompt::intercept(&mut app, &command, &mark).expect("the drop opens the prompt").unwrap();
         let prompt = top(&mut app).expect("the prompt is listed")["id"].clone();
         let mut params = extra.clone();
@@ -382,7 +501,8 @@ fn shell_dialogs_are_listed_and_driven_through_ui_dialog() {
     assert_eq!(top_dialog(&mut app, &ctx)["fields"]["notes"], false);
     assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}))["ok"], true);
     assert!(!app.ui.view.show.notes && dialogs(&mut app, &ctx).is_empty());
-    // An OK that fails keeps the dialog open and says why.
+    // An OK that fails keeps the dialog open and says why. Pixel Aspect Ratio needs an open document (#19551).
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({})).unwrap();
     let id = top_dialog(&mut app, &ctx)["id"].clone();
     let r = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}));
@@ -447,7 +567,7 @@ fn agent_right_click_with_the_zoom_tool_opens_and_runs_the_view_menu() {
     let inspected = call(&mut app, &ctx, "ui.inspect", json!({}));
     let entries = inspected.pointer("/result/canvasToolMenu/entries").and_then(Value::as_array).unwrap();
     let ids: Vec<_> = entries.iter().filter_map(|row| row.get("id").and_then(Value::as_str)).collect();
-    assert_eq!(ids, ["view.fitOnScreen", "view.fillScreen", "view.actualPixels", "view.twoHundredPercent", "view.printSize", "view.zoomIn", "view.zoomOut"]);
+    assert_eq!(ids, ["view.fitOnScreen", "view.actualPixels", "view.twoHundredPercent", "view.printSize", "view.zoomIn", "view.zoomOut"]);
     assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id":"select.all"}))["ok"], false);
     assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id":"view.twoHundredPercent"}))["ok"], true);
     // The canvas runs the view command the row asked of it in its next frame.
@@ -457,7 +577,7 @@ fn agent_right_click_with_the_zoom_tool_opens_and_runs_the_view_menu() {
 }
 
 /// #11271: an agent's right-click with Space held is the held Hand's: the view menu, whatever the
-/// tool; with ⌘ as well (the held Zoom) it is not.
+/// tool. With ⌘ or ⌥ as well, the held Zoom opens the Zoom's own view menu (#20622).
 #[test]
 fn agent_space_right_click_opens_the_hand_view_menu() {
     for tool in [crate::state::Tool::Move, crate::state::Tool::Brush, crate::state::Tool::RectMarquee, crate::state::Tool::Pen] {
@@ -478,14 +598,21 @@ fn agent_space_right_click_opens_the_hand_view_menu() {
         assert_eq!(app.ui.tool, tool);
         app.ui.canvas_tool_menu = None;
         assert_eq!(pointer(&mut app, click(true, true))["ok"], true, "{tool:?}");
-        // ⌘ still makes it a ⌘/Ctrl+right-click, which lists the layers under the pointer (#307):
-        // the Zoom held by ⌘Space has no menu of its own, so the only menu is the layer list.
-        assert!(matches!(app.ui.canvas_tool_menu.as_ref().map(|m| &m.kind), Some(MenuKind::Layers { .. })), "{tool:?}: ⌘+right-click lists the layers");
+        // The modifier that activates the held Zoom belongs to the shortcut, so it opens the
+        // Zoom's view menu, not the layer list (#20622).
+        let zoom = app.ui.canvas_tool_menu.clone().unwrap_or_else(|| panic!("{tool:?}: the held Zoom opens no menu"));
+        assert_eq!(zoom.kind, MenuKind::View, "{tool:?}: the held Zoom's view menu, not the layer list");
+        assert_eq!(zoom.tool, crate::state::Tool::Zoom, "{tool:?}: the menu is the held Zoom's");
+        assert_eq!(zoom.under, Some(tool), "{tool:?}: held over the selected tool");
+        assert!(crate::canvas_tool_menu::rows(&zoom) == crate::canvas_tool_menu::VIEW_MENU, "{tool:?}: the Zoom's rows");
+        assert_eq!(app.ui.tool, tool, "{tool:?}: the tool is kept");
         app.ui.canvas_tool_menu = None;
-        // ⌥Space holds the Zoom too: no view menu, and not the Move tool's layer list.
+        // ⌥Space holds the Zoom too, and opens the same menu.
         let alt = json!({"space": true, "alt": true, "button": "secondary", "events": [{"kind":"down","x":8,"y":8},{"kind":"up","x":8,"y":8}]});
         assert_eq!(pointer(&mut app, alt)["ok"], true, "{tool:?}");
-        assert!(app.ui.canvas_tool_menu.is_none(), "{tool:?}: ⌥Space opens no menu and doesn't list the layers");
+        let zoom = app.ui.canvas_tool_menu.clone().unwrap_or_else(|| panic!("{tool:?}: Alt+Space opens no menu"));
+        assert_eq!(zoom.kind, MenuKind::View, "{tool:?}: Alt+Space opens the Zoom's view menu");
+        assert_eq!(zoom.tool, crate::state::Tool::Zoom, "{tool:?}: the menu is the held Zoom's");
     }
 }
 
@@ -551,7 +678,13 @@ fn agent_can_inspect_and_choose_pen_make_selection_from_full_context_menu() {
     let inspected = call(&mut app, &ctx, "ui.inspect", json!({}));
     assert_eq!(app.ui.canvas_tool_menu.as_ref().unwrap().pos, screen_point(&app, 8.0, 8.0));
     let entries = inspected.pointer("/result/canvasToolMenu/entries").and_then(Value::as_array).unwrap();
-    assert_eq!(entries.iter().filter(|row| row.get("separator") == Some(&json!(true))).count(), 9);
+    // #12915: (8,8) lies on the closed work path's diagonal, so the menu now leads with the
+    // segment's Add Anchor Point entry above one more separator.
+    assert_eq!(entries.iter().filter(|row| row.get("separator") == Some(&json!(true))).count(), 10);
+    assert!(
+        entries.iter().any(|row| row.get("id") == Some(&json!("path.addAnchor")) && row.get("enabled") == Some(&json!(true))),
+        "the segment entry heads the menu"
+    );
     assert!(entries.iter().any(|row| row.get("id") == Some(&json!("path.toSelection")) && row.get("enabled") == Some(&json!(true))));
     assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id":"file.new"}))["ok"], false);
     let chosen = call(&mut app, &ctx, "ui.context.choose", json!({"id":"path.toSelection"}));
@@ -728,7 +861,7 @@ fn ui_set_drives_the_crop_overlay_options() {
         json!({"cropOverlay": "spiral"}),
         json!({"cropOverlay": 1}),
         json!({"cropOverlayShow": "sometimes"}),
-        json!({"cropOverlayOrientation": 4}),
+        json!({"cropOverlayOrientation": 8}),
         json!({"cropOverlayOrientation": -1}),
         json!({"cropOverlayOrientation": "1"}),
         json!({"cropOverlay": "grid", "cropOverlayShow": "nope"}),
@@ -875,6 +1008,19 @@ fn ui_set_applies_all_fields_or_none() {
 }
 
 #[test]
+fn ui_set_keeps_a_rotation_at_either_end_of_the_range() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    for (given, kept) in [(-180.0, -180.0), (180.0, 180.0), (-200.0, 160.0)] {
+        let r = call(&mut app, &ctx, "ui.set", json!({"rotation": given}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(app.ui.views[0].rotation, kept, "ui.set rotation {given}");
+    }
+}
+
+#[test]
 fn ui_set_rejects_view_numbers_beyond_f32_range() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
@@ -952,6 +1098,21 @@ fn ui_set_theme_picks_a_library_theme_the_suite_has_not_loaded() {
     assert!(app.ui.theme.is_dark());
 }
 
+/// #17096: a size another Craft app writes to the suite becomes PhotoCraft's density preference, which the root reads.
+#[test]
+fn a_size_another_app_picks_becomes_the_density_preference() {
+    use craft::theme_store::{Op, SelectionChange};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.framework.sync_theme(&mut app.session);
+    assert_eq!(app.session.prefs().interface.density, photocraft_engine::prefs::UiDensity::Compact);
+    let base = app.framework.suite().accepted().clone();
+    app.framework.suite().watch().request(Op::Update { base, change: SelectionChange::size(craft::theme::Size::Comfortable) });
+    for _ in 0..4 {
+        app.framework.sync_theme(&mut app.session);
+    }
+    assert_eq!(app.session.prefs().interface.density, photocraft_engine::prefs::UiDensity::Comfortable);
+}
+
 /// A slot naming a theme the suite doesn't know (a deleted library theme) shows the mode's
 /// default, and once settled a frame resolves nothing.
 #[test]
@@ -981,16 +1142,42 @@ fn an_unknown_slot_theme_shows_the_mode_default_without_resolving_each_frame() {
     assert_eq!(app.framework.theme_resolves.load(Ordering::Relaxed), resolves, "a settled frame resolves nothing");
 }
 
+/// A finite f64 that overflows the brush's f32 size must reject the entire mixed update.
+#[test]
+fn ui_set_rejects_brush_size_overflow_before_applying_other_fields() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let r = call(&mut app, &ctx, "ui.set", json!({"tool": "move", "strokeTrace": false}));
+    assert_eq!(r["ok"], true, "{r}");
+    let brush_size = app.session.tools.brush.size;
+    let journal_len = app.session.journal.len();
+
+    let r = call(&mut app, &ctx, "ui.set", json!({"tool": "brush", "strokeTrace": true, "brushSize": -1e39}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(app.ui.tool, crate::state::Tool::Move);
+    assert!(!app.stroke_trace.enabled());
+    assert_eq!(app.session.tools.brush.size, brush_size);
+    assert_eq!(app.session.journal.len(), journal_len);
+    assert!(r["error"].as_str().is_some_and(|message| message.contains("brushSize")), "{r}");
+
+    let r = call(&mut app, &ctx, "ui.set", json!({"tool": "brush", "strokeTrace": true, "brushSize": -1.0}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.ui.tool, crate::state::Tool::Brush);
+    assert!(app.stroke_trace.enabled());
+    assert_eq!(app.session.tools.brush.size, -1.0);
+    assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("tools.setBrush"));
+}
+
 #[test]
 fn preferences_apply_is_available_over_control_without_closing() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
     let r = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "edit.preferences.interface"}));
-    // The Preferences window is held by the app; control addresses it by the id `ui.inspect` lists
-    // and the reply names it by its key.
+    // The Preferences window is held by the app; control addresses it by the id `ui.inspect` lists,
+    // and the reply names it by that id (#15544).
     let listed = dialogs(&mut app, &ctx);
     let window = listed.iter().find(|d| d["key"] == "preferences").expect("the Preferences window is listed");
-    assert_eq!(r["result"]["dialog"], window["key"], "{r}");
+    assert_eq!(r["result"]["dialog"], window["id"], "{r}");
     let id = window["id"].clone();
     let mut values = window["fields"]["values"].clone();
     values["interface"]["uiScale"] = json!("200");
@@ -1008,7 +1195,9 @@ fn preferences_apply_is_available_over_control_without_closing() {
 #[test]
 fn preferences_apply_respects_the_automation_command_policy() {
     let services = crate::Services {
-        automation_command: Some(Box::new(|id, _| if id == "prefs.set" { Err("preference changes denied".into()) } else { Ok(()) })),
+        automation_command: Some(Box::new(|id, _| {
+            if id == "prefs.set" { Err(photocraft_engine::EngineError::Other("preference changes denied".into())) } else { Ok(()) }
+        })),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
@@ -1032,7 +1221,9 @@ fn preferences_apply_respects_the_automation_command_policy() {
 #[test]
 fn synthetic_shortcuts_use_the_automation_command_policy() {
     let services = crate::Services {
-        automation_command: Some(Box::new(|id, _| if id.starts_with("file.") { Err("filesystem command denied".into()) } else { Ok(()) })),
+        automation_command: Some(Box::new(|id, _| {
+            if id.starts_with("file.") { Err(photocraft_engine::EngineError::Other("filesystem command denied".into())) } else { Ok(()) }
+        })),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
@@ -1167,6 +1358,68 @@ fn automation_save_passes_jpeg_options_without_asking() {
     assert_eq!(written.borrow().len(), 3, "a bad JPEG option writes nothing");
 }
 
+#[test]
+fn automation_save_applies_exact_jpeg_and_webp_quality_percent() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let captured = asked.clone();
+    let services = crate::Services {
+        export: Some(Box::new(move |_: &photocraft_doc::Document, path: &str, settings: &crate::ExportSettings| {
+            let encode = settings.io_options().encode;
+            captured.borrow_mut().push((path.to_owned(), encode.jpeg_quality, encode.webp_quality, encode.webp_lossless));
+            Ok((b"out".to_vec(), Vec::new()))
+        })),
+        automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+
+    for (path, quality) in [("out.jpg", 38), ("out.webp", 73)] {
+        let r = call(&mut app, &ctx, "app.save", json!({"path": path, "qualityPercent": quality}));
+        assert_eq!(r["result"]["path"], path, "{r}");
+        assert!(app.parked_save.is_none(), "automation saves never prompt");
+    }
+    assert_eq!(*asked.borrow(), [(String::from("out.jpg"), 38, 38, false), (String::from("out.webp"), 73, 73, false)]);
+
+    for bad in [json!(0), json!(101), json!(50.5), json!("38")] {
+        let r = call(&mut app, &ctx, "app.save", json!({"path": "refused.jpg", "qualityPercent": bad}));
+        assert!(r["error"].as_str().unwrap().contains("qualityPercent"), "{r}");
+    }
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "refused.jpg", "quality": 10, "qualityPercent": 38}));
+    assert!(r["error"].as_str().unwrap().contains("either"), "{r}");
+    assert_eq!(asked.borrow().len(), 2, "invalid options never reach the exporter");
+}
+
+#[test]
+fn desktop_control_activates_and_discards_the_requested_document() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let first = app.session.active().unwrap().doc.id;
+    app.run("file.new", json!({"width": 12, "height": 12})).unwrap();
+    let second = app.session.active().unwrap().doc.id;
+    assert_ne!(first, second);
+
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "document.activate", "params": {"document": 0}}));
+    assert_eq!(reply["result"]["document"], 0, "{reply}");
+    assert_eq!(app.session.active().unwrap().doc.id, first);
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "file.close", "params": {"document": 2, "save": "discard"}}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(app.session.documents().len(), 2);
+
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "file.close", "params": {"document": 1, "save": "discard"}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(app.session.documents().len(), 1);
+    assert_eq!(app.session.active().unwrap().doc.id, first);
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "file.close", "params": {"document": null, "save": "discard"}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(app.session.documents().is_empty());
+}
+
 /// `app.save` takes the DDS options (`ddsCompression`, `ddsMipmaps`) and never stops at DDS
 /// Options.
 #[test]
@@ -1199,6 +1452,34 @@ fn automation_save_passes_dds_options_without_asking() {
 }
 
 #[test]
+fn an_automation_open_without_a_location_is_not_listed_in_open_recent() {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::Document;
+    use photocraft_geom::Size;
+
+    let services = crate::Services {
+        import: Some(Box::new(|name: &str, _b: &[u8], _opts: &photocraft_io::ImportOptions| {
+            Ok((Document::new(name, Size::new(4, 4), ColorMode::Rgb, SampleType::U8), Vec::new()))
+        })),
+        automation_read: Some(Box::new(|path: &str| {
+            Ok(crate::AutomationReadResult {
+                name: path.rsplit('/').next().unwrap_or(path).to_string(),
+                bytes: b"x".to_vec(),
+                save_path: Some(path.to_string()),
+            })
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    let r = call(&mut app, &ctx, "app.open", json!({"path": "shots/gk_25.png"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("shots/gk_25.png"), "the save-back target stays the root-relative path");
+    // A root-relative path names no file for Open Recent or Home, so nothing is listed.
+    assert!(app.ui.recent_files.is_empty(), "{:?}", app.ui.recent_files);
+}
+
+#[test]
 fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
     use photocraft_color::{ColorMode, SampleType};
     use photocraft_doc::Document;
@@ -1216,9 +1497,13 @@ fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
     let ctx = app.ctx().clone();
     let r = call(&mut app, &ctx, "app.open", json!({"path": "in/warn.psd"}));
     assert!(r.to_string().contains("automation read authority is not configured"), "{r}");
+    assert_eq!(r["errorCode"], "path_not_authorized");
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "out.png"}));
+    assert_eq!(r["errorCode"], "no_document");
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
     let r = call(&mut app, &ctx, "app.save", json!({"path": "out.png"}));
     assert!(r.to_string().contains("automation write authority is not configured"), "{r}");
+    assert_eq!(r["errorCode"], "path_not_authorized");
 
     let written: Rc<RefCell<Vec<String>>> = Rc::default();
     let w = written.clone();
@@ -1234,6 +1519,7 @@ fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
                 save_path: Some(path.to_string()),
             })
         })),
+        automation_locate: Some(Box::new(|path: &str| Some(format!("/work/{path}")))),
         automation_write: Some(Box::new(move |path: &str, _b: &[u8]| {
             w.borrow_mut().push(path.to_string());
             Ok(())
@@ -1245,7 +1531,8 @@ fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
     assert_eq!(r["result"]["warnings"], json!(["Adjustment layer flattened"]), "{r}");
     assert_eq!(r["result"]["name"], "warn.psd");
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("in/warn.psd"));
-    assert_eq!(app.ui.recent_files, vec!["in/warn.psd".to_string()]);
+    // Open Recent lists where the file is, not the root-relative request path, which names nothing outside automation.
+    assert_eq!(*app.ui.recent_files, vec!["/work/in/warn.psd".to_string()]);
     let r = call(&mut app, &ctx, "app.save", json!({"path": "out.png"}));
     assert_eq!(r["result"], json!({"path": "out.png", "warnings": ["Layers were flattened"]}), "{r}");
     assert_eq!(*written.borrow(), vec!["out.png".to_string()]);
@@ -1269,9 +1556,40 @@ fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
     assert!(r["error"].as_str().unwrap().contains("pass `path`"), "{r}");
 }
 
+#[test]
+fn desktop_open_returns_typed_memory_refusal_without_opening_a_document() {
+    use photocraft_engine::EngineError;
+    use photocraft_engine::error::AutomationMemoryError;
+
+    let services = crate::Services {
+        automation_read: Some(Box::new(|name| Ok(crate::AutomationReadResult { name: name.into(), bytes: vec![0], save_path: None }))),
+        automation_import: Some(|_, _, opts| {
+            assert!(!opts.psd_high_memory_approved);
+            Err(EngineError::AutomationMemory {
+                message: "the importer needs approval".into(),
+                memory: AutomationMemoryError { required: 300, soft_limit: Some(200), hard_limit: 400, available_ram: None },
+            })
+        }),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    let reply = call(&mut app, &ctx, "app.open", json!({"path": "large.psd"}));
+    assert_eq!(reply["errorCode"], "budget_exceeded");
+    assert_eq!(reply["error"], "the importer needs approval");
+    assert_eq!(reply["required"], 300);
+    assert_eq!(reply["softLimit"], 200);
+    assert_eq!(reply["hardLimit"], 400);
+    assert!(reply.get("availableRam").is_none());
+    assert!(app.session.documents().is_empty());
+}
+
 fn deny_ambient_file(id: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
     if id.starts_with("file.") && id != "file.new" {
-        Err(photocraft_engine::EngineError::Other(format!("automation command `{id}` is disabled")))
+        Err(photocraft_engine::EngineError::Automation {
+            code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+            message: format!("automation command `{id}` is disabled"),
+        })
     } else {
         Ok(())
     }
@@ -1284,7 +1602,7 @@ fn gated_app_recording_writes() -> (Box<PhotocraftApp>, egui::Context, std::rc::
     let w = written.clone();
     let services = crate::Services {
         automation_authorize: Some(deny_ambient_file),
-        automation_command: Some(Box::new(|id, params| deny_ambient_file(id, params).map_err(|e| e.to_string()))),
+        automation_command: Some(Box::new(deny_ambient_file)),
         export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new())))),
         write: Some(Box::new(move |path: &str, _: &[u8]| {
             w.borrow_mut().push(path.to_string());
@@ -1305,6 +1623,9 @@ fn gated_app_recording_writes() -> (Box<PhotocraftApp>, egui::Context, std::rc::
 #[test]
 fn automation_confirming_a_file_writing_dialog_is_judged_as_its_file_command() {
     let (mut app, ctx, written, _) = gated_app_recording_writes();
+    let denied = call(&mut app, &ctx, "engine.execute", json!({"command": "file.save"}));
+    assert_eq!(denied["errorCode"], "path_not_authorized");
+    assert!(written.borrow().is_empty());
     let command = |app: &mut PhotocraftApp| crate::dialogs::open_command_dialog(app, "file.save", "Save").expect("the file-writing dialog opens");
     // A hosted dialog that writes files is a file command: its confirm is authorised as one.
     let prompt = command(&mut app);
@@ -1325,7 +1646,10 @@ fn automation_confirming_a_file_writing_dialog_is_judged_as_its_file_command() {
 /// included, is refused.
 fn desktop_file_policy(id: &str, _: &Value) -> photocraft_engine::Result<()> {
     if id.starts_with("file.") && !matches!(id, "file.new" | "file.close" | "file.closeAll" | "file.closeOthers") {
-        Err(photocraft_engine::EngineError::Other(format!("automation command `{id}` is disabled")))
+        Err(photocraft_engine::EngineError::Automation {
+            code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+            message: format!("automation command `{id}` is disabled"),
+        })
     } else {
         Ok(())
     }
@@ -1337,7 +1661,7 @@ fn desktop_file_policy(id: &str, _: &Value) -> photocraft_engine::Result<()> {
 fn dirty_close_prompted() -> (Box<PhotocraftApp>, egui::Context, std::rc::Rc<std::cell::RefCell<Vec<String>>>, String) {
     let (mut app, ctx, written, _) = gated_app_recording_writes();
     app.services.automation_authorize = Some(desktop_file_policy);
-    app.services.automation_command = Some(Box::new(|id, params| desktop_file_policy(id, params).map_err(|e| e.to_string())));
+    app.services.automation_command = Some(Box::new(desktop_file_policy));
     let own_file = std::env::temp_dir().join("outside").join("x.psd").to_string_lossy().into_owned();
     app.session.active_mut().unwrap().path = Some(own_file.clone());
     app.session.execute("layer.new.layer", json!({})).unwrap();
@@ -1354,7 +1678,8 @@ fn dirty_close_prompted() -> (Box<PhotocraftApp>, egui::Context, std::rc::Rc<std
 fn answer_save(app: &mut PhotocraftApp, ctx: &egui::Context, synthetic: bool) -> Result<(), String> {
     let prompt = top_dialog(app, ctx)["id"].clone();
     if synthetic {
-        let id = craft::automation::dialogs::dialog_id(&app.framework.dialogs, &json!({"dialog": prompt})).expect("the prompt is listed");
+        assert_eq!(prompt, crate::discard_ui::CONTROL_ID, "the prompt is listed as discard");
+        let id = crate::discard_ui::host_id(app).expect("the prompt is open");
         app.automation_input = true;
         let r = crate::dialogs::confirm(app, ctx, id);
         app.automation_input = false;
@@ -1390,7 +1715,7 @@ fn automation_saving_from_the_unsaved_changes_prompt_is_judged_as_file_save() {
     for synthetic in [false, true] {
         let (mut app, ctx, written, own_file) = dirty_close_prompted();
         app.services.automation_authorize = Some(allow);
-        app.services.automation_command = Some(Box::new(|id, params| allow(id, params).map_err(|e| e.to_string())));
+        app.services.automation_command = Some(Box::new(allow));
         let r = answer_save(&mut app, &ctx, synthetic);
         assert!(r.is_ok(), "synthetic={synthetic}: {r:?}");
         assert_eq!(*written.borrow(), vec![own_file], "synthetic={synthetic}: the document is written back");
@@ -1431,6 +1756,26 @@ fn automation_saving_from_the_unsaved_changes_prompt_needs_a_policy_to_judge_it(
 }
 
 #[test]
+fn unsaved_prompt_save_preserves_a_typed_policy_refusal() {
+    for use_gate in [true, false] {
+        let (mut app, ctx, written, _) = dirty_close_prompted();
+        if use_gate {
+            app.services.automation_command = None;
+        } else {
+            app.services.automation_authorize = None;
+        }
+        let prompt = top_dialog(&mut app, &ctx)["id"].clone();
+        let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": prompt, "choice": "save"}));
+        assert_eq!(reply["ok"], false, "use_gate={use_gate}: {reply}");
+        assert_eq!(reply["errorCode"], "path_not_authorized", "use_gate={use_gate}: {reply}");
+        assert!(reply["error"].as_str().is_some_and(|message| message.contains("file.save")), "{reply}");
+        assert!(written.borrow().is_empty(), "the refused save writes nothing");
+        assert_eq!(top_dialog(&mut app, &ctx)["id"], prompt, "the same question remains open");
+        assert_eq!(app.session.documents().len(), 1, "the refused save leaves the document open");
+    }
+}
+
+#[test]
 fn app_open_opens_a_directory_pcraft_and_falls_back_for_the_zip_form() {
     use photocraft_doc::Document;
     use serde_json::json;
@@ -1443,7 +1788,7 @@ fn app_open_opens_a_directory_pcraft_and_falls_back_for_the_zip_form() {
             } else if path == "zipped.pcraft" {
                 Ok(None) // a regular file: the bytes path reads the zip form
             } else {
-                Err(format!("corrupt bundle: {path}"))
+                Err(photocraft_engine::EngineError::Other(format!("corrupt bundle: {path}")))
             }
         })),
         import: Some(Box::new(|name: &str, _b: &[u8], _opts: &photocraft_io::ImportOptions| {
@@ -1453,9 +1798,13 @@ fn app_open_opens_a_directory_pcraft_and_falls_back_for_the_zip_form() {
             if path == "zipped.pcraft" {
                 Ok(crate::AutomationReadResult { name: path.rsplit('/').next().unwrap_or(path).to_string(), bytes: b"zip-bytes".to_vec(), save_path: None })
             } else {
-                Err(format!("no such path: {path}"))
+                Err(photocraft_engine::EngineError::Automation {
+                    code: photocraft_engine::error::AutomationErrorCode::FileNotFound,
+                    message: format!("no such path: {path}"),
+                })
             }
         })),
+        automation_locate: Some(Box::new(|path: &str| Some(format!("/work/{path}")))),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
@@ -1464,7 +1813,10 @@ fn app_open_opens_a_directory_pcraft_and_falls_back_for_the_zip_form() {
     let r = call(&mut app, &ctx, "app.open", json!({"path": "native.pcraft"}));
     assert_eq!(r["result"], json!({"path": "native.pcraft", "name": "native.pcraft", "warnings": []}), "{r}");
     assert_eq!(app.session.active().unwrap().doc.name, "Native");
-    assert_eq!(app.ui.recent_files, vec!["native.pcraft".to_string()], "the open is recorded in recent files");
+    let r = call(&mut app, &ctx, "app.open", json!({"path": "missing.png"}));
+    assert_eq!(r["errorCode"], "file_not_found");
+    assert_eq!(app.session.active().unwrap().doc.name, "Native");
+    assert_eq!(*app.ui.recent_files, vec!["/work/native.pcraft".to_string()], "the open is recorded in recent files, where it is on disk");
     assert_eq!(app.session.active().unwrap().path, None, "no save-back target: the automation writer replaces files, never directories");
     let r = call(&mut app, &ctx, "app.save", json!({}));
     assert!(r["error"].as_str().unwrap().contains("pass `path`"), "an in-place save is refused up front: {r}");
@@ -1549,6 +1901,39 @@ fn app_save_runs_as_a_background_job_and_the_final_reply_carries_the_path() {
 }
 
 #[test]
+fn background_automation_save_reports_the_typed_write_refusal() {
+    use photocraft_engine::EngineError;
+    use photocraft_engine::error::AutomationErrorCode;
+
+    let services = crate::Services {
+        automation_save: Some(std::sync::Arc::new(|_, _, _, _| {
+            Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "capability refused the destination".into() })
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = true;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut app = app.with_control(receiver);
+    let (mut request, answer) = ControlRequest::new("app.save", json!({"path": "denied.psd"}));
+    request.deadline = None;
+    sender.send(request).unwrap();
+    app.drain_control(&ctx);
+    for _ in 0..100 {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        if !app.saving() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let reply = answer.try_recv().unwrap();
+    assert_eq!(reply, json!({"ok": false, "errorCode": "path_not_authorized", "error": "capability refused the destination"}));
+    assert!(app.session.active().unwrap().path.is_none());
+}
+
+#[test]
 fn ui_inspect_replies_while_a_save_job_encodes() {
     // #2488: the control channel must keep answering while a large save runs.
     use serde_json::json;
@@ -1559,7 +1944,7 @@ fn ui_inspect_replies_while_a_save_job_encodes() {
     let services = crate::Services {
         automation_save: Some(std::sync::Arc::new(move |_doc, path: &str, _settings, ctl| {
             while !wait_for_gate.load(std::sync::atomic::Ordering::Acquire) {
-                ctl.check()?;
+                ctl.check().map_err(photocraft_engine::EngineError::Other)?;
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             record.lock().unwrap().push(path.to_string());
@@ -1618,7 +2003,7 @@ fn deny_smart_object_paths(id: &str, params: &Value) -> photocraft_engine::Resul
 fn smart_control_app() -> (Box<PhotocraftApp>, egui::Context, photocraft_doc::LayerId) {
     let services = crate::Services {
         automation_authorize: Some(deny_smart_object_paths),
-        automation_command: Some(Box::new(|id, params| deny_smart_object_paths(id, params).map_err(|e| e.to_string()))),
+        automation_command: Some(Box::new(deny_smart_object_paths)),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
@@ -1715,8 +2100,8 @@ fn control_refuses_linked_smart_objects_in_commands_and_actions_but_local_editin
         let r = call(&mut app, &ctx, "engine.execute", json!({"command": command, "params": {"layer": smart.0}}));
         assert_eq!(r["ok"], false, "{r}");
         assert!(r["error"].as_str().unwrap().contains("ambient smart-object path denied"), "{r}");
-        app.session.actions.list = ActionList::new();
-        app.session.actions.list.push(action("Linked contents", vec![(command, json!({"layer": smart.0}))])).unwrap();
+        app.session.actions_mut().list = ActionList::new();
+        app.session.actions_mut().list.push(action("Linked contents", vec![(command, json!({"layer": smart.0}))])).unwrap();
         let r = call(&mut app, &ctx, "engine.execute", json!({"command": "actions.play", "params": {"action": "Linked contents"}}));
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(r["result"]["ran"], 0, "{r}");
@@ -1742,7 +2127,7 @@ fn control_refuses_linked_smart_objects_in_commands_and_actions_but_local_editin
 fn actions_play_checks_each_step_over_control() {
     let services = crate::Services { automation_authorize: Some(deny_ambient_file), ..Default::default() };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    app.session.actions.list.push(action("Open", vec![("file.open", json!({"path": "/etc/passwd"})), ("layer.new.layer", json!({}))])).unwrap();
+    app.session.actions_mut().list.push(action("Open", vec![("file.open", json!({"path": "/etc/passwd"})), ("layer.new.layer", json!({}))])).unwrap();
     let ctx = app.ctx().clone();
     let r = call(&mut app, &ctx, "engine.execute", json!({"command": "actions.play", "params": {"action": "Open"}}));
     assert_eq!(r["ok"], true, "{r}");
@@ -1757,7 +2142,7 @@ fn actions_play_checks_each_step_over_control() {
 fn actions_play_checks_each_step_for_synthetic_input() {
     let services = crate::Services { automation_authorize: Some(deny_ambient_file), ..Default::default() };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    app.session.actions.list.push(action("Open", vec![("file.open", json!({"path": "/etc/passwd"})), ("layer.new.layer", json!({}))])).unwrap();
+    app.session.actions_mut().list.push(action("Open", vec![("file.open", json!({"path": "/etc/passwd"})), ("layer.new.layer", json!({}))])).unwrap();
     app.automation_input = true;
     let r = app.run("actions.play", json!({"action": "Open"})).unwrap();
     assert_eq!(r["ran"], 0, "{r}");
@@ -1766,7 +2151,7 @@ fn actions_play_checks_each_step_for_synthetic_input() {
 
     // A local play (no automation input) still runs recorded steps.
     app.automation_input = false;
-    app.session.actions.list.delete_step(0, 0).unwrap();
+    app.session.actions_mut().list.delete_step(0, 0).unwrap();
     app.session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
     let r = app.run("actions.play", json!({"action": "Open"})).unwrap();
     assert_eq!(r["ran"], 1, "{r}");
@@ -2067,6 +2452,33 @@ fn ui_set_filter_mask_target_needs_a_smart_object_with_filters() {
     assert_eq!(crate::canvas::paint_target(&app), json!("pixels"));
 }
 
+/// #13157: a `layerFilter` that hides the active smart object deselects it, so a `filterMaskTarget` in the
+/// same call is refused and neither field changes; a filter that keeps it listed takes both.
+#[test]
+fn ui_set_layer_filter_and_filter_mask_target_apply_together_or_not_at_all() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Other"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Smart"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    let smart = app.session.active().unwrap().active_layer;
+    let before = app.ui.layer_filter.clone();
+    let hides = json!({"layerFilter": {"by": "name", "name": "Other"}, "filterMaskTarget": true});
+    let bad = call(&mut app, &ctx, "ui.set", hides);
+    assert_eq!(bad["ok"], false, "{bad}");
+    assert_eq!(app.ui.layer_filter, before, "the filter is unchanged");
+    assert_eq!(app.session.active().unwrap().active_layer, smart, "the smart object stays active");
+    assert!(!app.filter_mask_targeted());
+    let keeps = json!({"layerFilter": {"by": "name", "name": "Smart"}, "filterMaskTarget": true});
+    let good = call(&mut app, &ctx, "ui.set", keeps);
+    assert_eq!(good["ok"], true, "{good}");
+    assert_eq!(app.ui.layer_filter.name, "Smart");
+    assert!(app.filter_mask_targeted());
+}
+
 /// FILE-215-3: with the filter mask shown (⌥-click its thumbnail), targeting the layer mask
 /// ends that view, and the brush paints the layer mask.
 #[test]
@@ -2119,9 +2531,10 @@ fn automation_library_open_requires_explicit_save_as_before_implicit_save() {
                 save_path: path.starts_with("work/").then(|| path.to_owned()),
             })
         })),
+        automation_locate: Some(Box::new(|path: &str| Some(format!("/roots/{path}")))),
         automation_write: Some(Box::new(move |path: &str, _: &[u8]| {
             if path == "failed.psd" {
-                return Err("test write failure".into());
+                return Err(photocraft_engine::EngineError::Other("test write failure".into()));
             }
             writes.borrow_mut().push(path.to_owned());
             Ok(())
@@ -2134,7 +2547,7 @@ fn automation_library_open_requires_explicit_save_as_before_implicit_save() {
     let opened = call(&mut app, &ctx, "app.open", json!({"path": "library/same.psd"}));
     assert_eq!(opened["ok"], true, "{opened}");
     assert_eq!(app.session.active().unwrap().path, None);
-    assert_eq!(app.ui.recent_files, vec!["library/same.psd"]);
+    assert_eq!(*app.ui.recent_files, vec!["/roots/library/same.psd"]);
     app.run("layer.new.layer", json!({"name": "edit"})).unwrap();
     assert!(app.session.active().unwrap().is_dirty());
     let refused = call(&mut app, &ctx, "app.save", json!({}));
@@ -2222,4 +2635,163 @@ fn shift_right_menu_choose_rejects_bad_choices_and_sets_the_tool() {
     // Magic Eraser has no menu.
     shift_right(&mut app, "magicEraser");
     assert!(inspect(&app, &ctx)["brushModeMenu"].is_null());
+}
+
+/// #13165: `ui.window.open` names a document, which would become the active one under an open modal dialog.
+/// It is refused with an error, and neither the active document nor the windows change.
+#[test]
+fn window_open_is_refused_while_a_modal_dialog_is_open() {
+    use craft::ui::dialog::{PromptKind, StandardPrompt};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    app.run("file.new", json!({"width": 48, "height": 48, "background": "white"})).unwrap();
+    let active = app.session.active_index();
+    let other = if active == Some(0) { 1 } else { 0 };
+    app.framework.dialogs.open(StandardPrompt::new(PromptKind::TrashMask));
+    let windows = app.ui.windows.len();
+    let reply = call(&mut app, &ctx, "ui.window.open", json!({"document": other}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains("modal dialog")), "{reply}");
+    assert_eq!(app.session.active_index(), active, "the refused open leaves the active document");
+    assert_eq!(app.ui.windows.len(), windows);
+    assert!(app.dialog_open(), "the dialog stays open");
+}
+
+/// #13167: in an Indexed Color document the Brush's Shift+right-click menu shows its first row as Threshold, and
+/// `ui.inspect` and `ui.context.choose` use that same label rather than Normal.
+#[test]
+fn shift_right_menu_names_normal_threshold_in_indexed_color() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+    app.run("image.mode.indexedColor", json!({})).unwrap();
+    shift_right(&mut app, "brush");
+    let menu = inspect(&app, &ctx)["brushModeMenu"].clone();
+    let choices = menu["choices"].as_array().unwrap();
+    assert!(choices.contains(&json!("Threshold")) && !choices.contains(&json!("Normal")), "{choices:?}");
+    assert_eq!(menu["mode"], json!("Threshold"));
+    let items = menu["items"].as_array().unwrap();
+    let row = items.iter().find(|i| i["label"] == json!("Threshold")).expect("a Threshold row");
+    assert_eq!(row["id"], row["label"]);
+    assert_eq!(row["checked"], json!(true));
+    assert!(!items.iter().any(|i| i["id"] == json!("Normal")));
+    assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id": "Threshold"}))["ok"], true);
+    assert_eq!(app.session.tools.brush.mode, photocraft_doc::BlendMode::Normal);
+}
+
+#[test]
+fn ui_set_align_edges_uses_scripted_tool_option_name() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    assert_eq!(call(&mut app, &ctx, "ui.set", json!({"useAlignedRendering": true}))["ok"], true);
+    assert!(app.ui.tool_options.align_edges);
+    assert_eq!(call(&mut app, &ctx, "ui.inspect", json!({}))["result"]["toolOptions"]["useAlignedRendering"], true);
+    assert_eq!(call(&mut app, &ctx, "ui.set", json!({"useAlignedRendering": "true"}))["ok"], false);
+    assert!(app.ui.tool_options.align_edges);
+}
+
+/// A fresh app with a document, as a control client finds it, and the context the control channel runs on.
+fn app_with_document() -> (Box<PhotocraftApp>, egui::Context) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    (app, ctx)
+}
+
+/// The id `ui.menu.invoke {id, wait: false}` replied for the dialog it opened.
+fn invoked_dialog(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Value {
+    let reply = call(app, ctx, "ui.menu.invoke", json!({"id": id, "wait": false}));
+    assert_eq!(reply["ok"], true, "{id}: {reply}");
+    crate::canvas::testing::frame(app);
+    reply["result"]["dialog"].clone()
+}
+
+/// #15544: Keyboard Shortcuts and Menus is listed under the id its menu items reply with, and
+/// `ui.dialog.cancel` with that id closes it, so a control client is never stuck behind it.
+#[test]
+fn keyboard_shortcuts_is_listed_and_cancelled_by_the_id_invoke_replies() {
+    for command in ["edit.keyboardShortcuts", "edit.menus"] {
+        let (mut app, ctx) = app_with_document();
+        let id = invoked_dialog(&mut app, &ctx, command);
+        assert!(id.is_string(), "{command}: the reply names the dialog: {id}");
+        let listed = dialogs(&mut app, &ctx);
+        assert!(listed.iter().any(|d| d["id"] == id), "{command}: {id} is listed in {listed:?}");
+        assert_eq!(call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.all"}))["ok"], false, "{command}: the dialog is modal");
+        let cancelled = call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": id}));
+        assert_eq!(cancelled["ok"], true, "{command}: {cancelled}");
+        assert!(!crate::prefs_ui::shortcuts_open(&app), "{command}: Cancel closed it");
+        assert!(dialogs(&mut app, &ctx).is_empty());
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": id}))["ok"], false, "{command}: nothing left to cancel");
+        let next = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.all"}));
+        assert_eq!(next["ok"], true, "{command}: commands run again: {next}");
+    }
+}
+
+/// #15544: Preferences replies with the id `ui.inspect` lists it under, and cancelling that id closes it.
+#[test]
+fn preferences_replies_with_the_id_it_is_listed_under() {
+    let (mut app, ctx) = app_with_document();
+    let id = invoked_dialog(&mut app, &ctx, "edit.preferences.interface");
+    let listed = dialogs(&mut app, &ctx);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["id"], id, "the reply is the listed id");
+    assert_eq!(listed[0]["key"], "preferences");
+    let cancelled = call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": id}));
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    crate::canvas::testing::frame(&mut app);
+    assert!(dialogs(&mut app, &ctx).is_empty());
+    assert_eq!(call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.all"}))["ok"], true);
+}
+
+/// #15544: Select › Color Range… replies with the bare id, as every other dialog does, not a `Result` around it.
+#[test]
+fn color_range_replies_with_the_bare_dialog_id() {
+    let (mut app, ctx) = app_with_document();
+    let id = invoked_dialog(&mut app, &ctx, "select.colorRange");
+    assert!(id.is_string(), "a bare id, not a wrapper: {id}");
+    assert_eq!(top_dialog(&mut app, &ctx)["id"], id);
+    assert_eq!(top_dialog(&mut app, &ctx)["key"], "select.colorRange");
+    let cancelled = call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": id}));
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    assert!(dialogs(&mut app, &ctx).is_empty());
+}
+
+/// #15544: the unsaved-changes prompt is listed as `"discard"` with the command it holds back, the document it
+/// asks about, how many are left and the choices, and `ui.dialog.confirm` / `ui.dialog.cancel` take that id
+/// (docs/control-protocol.md).
+#[test]
+fn the_unsaved_changes_prompt_is_listed_as_discard_and_answered_by_that_id() {
+    let (mut app, ctx) = app_with_document();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let prompt = |app: &mut PhotocraftApp| dialogs(app, &ctx).into_iter().find(|d| d["id"] == "discard");
+    assert!(prompt(&mut app).is_none());
+    // Close the changed document: the prompt is listed; Cancel keeps the document.
+    assert_eq!(call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "file.close"}))["ok"], true);
+    crate::canvas::testing::frame(&mut app);
+    let listed = prompt(&mut app).unwrap_or_else(|| panic!("listed as discard: {:?}", dialogs(&mut app, &ctx)));
+    let name = app.session.active().unwrap().doc.name.clone();
+    assert_eq!(listed["fields"]["command"], "file.close");
+    assert_eq!(listed["fields"]["document"], name.as_str());
+    assert_eq!(listed["fields"]["remaining"], 1);
+    assert_eq!(listed["fields"]["choices"], json!(["save", "dontSave", "cancel"]));
+    // Its rect is keyed by that id too, as `rects` keys every hosted dialog by its `dialogs` id; others keep theirs.
+    let host = crate::discard_ui::host_id(&app).expect("the prompt is open");
+    assert_eq!(super::inspect::dialog_key(&app, host), "discard");
+    let other = egui::Id::unique("another dialog");
+    assert_eq!(super::inspect::dialog_key(&app, other), other.value().to_string());
+    let cancelled = call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": "discard"}));
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    crate::canvas::testing::frame(&mut app);
+    assert!(prompt(&mut app).is_none());
+    assert_eq!(app.session.documents().len(), 1, "Cancel keeps the document");
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": "discard"}))["ok"], false, "nothing left to answer");
+    // Don't Save by that id closes it.
+    assert_eq!(call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "file.close"}))["ok"], true);
+    crate::canvas::testing::frame(&mut app);
+    let answered = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": "discard", "choice": "dontSave"}));
+    assert_eq!(answered["ok"], true, "{answered}");
+    crate::canvas::testing::frame(&mut app);
+    assert!(app.session.documents().is_empty(), "Don't Save closed the document");
 }

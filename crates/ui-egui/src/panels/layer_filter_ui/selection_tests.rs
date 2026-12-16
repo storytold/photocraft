@@ -41,7 +41,7 @@ fn select(h: &mut Harness<'_, Box<PhotocraftApp>>, names: &[&str]) {
 fn selection(h: &Harness<'_, Box<PhotocraftApp>>) -> (Vec<String>, Option<String>) {
     let st = h.state().session.active().unwrap();
     let name = |id: LayerId| st.doc.layer(id).unwrap().name.clone();
-    (st.selected_layers().into_iter().map(name).collect(), st.active_layer.map(name))
+    (st.selected_layers().iter().copied().map(name).collect(), st.active_layer.map(name))
 }
 
 enum Step {
@@ -82,7 +82,7 @@ fn setting_a_filter_deselects_the_layers_it_hides() {
             match step {
                 Filter(patch) => {
                     let filter = crate::layer_filter_ui::patched(&h.state().ui.layer_filter, &patch).unwrap();
-                    crate::layer_filter_ui::apply(h.state_mut(), filter);
+                    crate::layer_filter_ui::apply(h.state_mut(), filter).unwrap();
                 }
                 Select(names) => select(&mut h, names),
             }

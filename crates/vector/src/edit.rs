@@ -122,6 +122,43 @@ pub fn move_anchors(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) -> Res
     Ok(())
 }
 
+/// Add Anchor Point's ⌥-drag on a segment, as in Photoshop: the subpaths holding `anchors` are
+/// copied to the end of the path, in order, and the copies move by `d`; the originals stay. A copy
+/// keeps its source's operation, as measured in the reference (#13211: a copy of the first
+/// subpath, stored Exclude, stays Exclude). A copy of a joined subpath takes its component's
+/// stored operation instead, so it stands on its own rather than joining whichever component is
+/// last. When the subpath before a joined one (past any empty joined ones) is copied too, the copies
+/// stay joined, so a whole component is copied as one (#13280). Returns the copies' anchors.
+pub fn duplicate_subpaths(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) -> Result<Vec<[usize; 2]>, String> {
+    let mut subs = Vec::with_capacity(anchors.len());
+    for &[s, k] in anchors {
+        path.subpaths.get(s).and_then(|sp| sp.knots.get(k)).ok_or_else(|| format!("no knot {k} in subpath {s}"))?;
+        subs.push(s);
+    }
+    subs.sort_unstable();
+    subs.dedup();
+    let mut copies = Vec::new();
+    let mut copied: Option<usize> = None;
+    for s in subs {
+        let Some(mut sp) = path.subpaths.get(s).cloned() else { continue };
+        // Empty joined subpaths in between belong to the same component (`Path::components`), so they don't part
+        // the copies.
+        let joins_previous_copy = copied.is_some_and(|c| {
+            path.subpaths.get(c.saturating_add(1)..s).is_some_and(|between| between.iter().all(|b| b.op == PathOp::Join && b.knots.is_empty()))
+        });
+        copied = Some(s);
+        if sp.op == PathOp::Join && !joins_previous_copy {
+            // The operation stored on the component's first subpath (`Path::components`).
+            sp.op = path.subpaths.get(..s).unwrap_or_default().iter().rev().map(|h| h.op).find(|&op| op != PathOp::Join).unwrap_or(PathOp::Combine);
+        }
+        let at = path.subpaths.len();
+        copies.extend((0..sp.knots.len()).map(|k| [at, k]));
+        path.subpaths.push(sp);
+    }
+    move_anchors(path, &copies, d)?;
+    Ok(copies)
+}
+
 /// The Curvature Pen's anchor drag: moves the anchors like [`move_anchors`], then recomputes the
 /// handles of every smooth knot in the subpaths it touched with [`curvature_knots`], so the curve
 /// keeps flowing smoothly through all its anchors, as Photoshop does. Corner knots keep their own
@@ -923,6 +960,44 @@ mod tests {
         assert_eq!(anchors_in(&p, [110.0, -5.0, 40.0, 5.0]), vec![[0, 1]]);
         assert_eq!(subpath_anchors(&p, 0), vec![[0, 0], [0, 1], [0, 2]]);
         assert!(subpath_anchors(&p, 4).is_empty());
+    }
+
+    #[test]
+    fn duplicated_subpaths_go_to_the_end_and_a_joined_one_stands_alone() {
+        // Subpath 0 stores Exclude (being first, it draws as Combine); 1 joins it; 2 subtracts, 3 joins 2.
+        let mut p = tri();
+        p.subpaths[0].op = PathOp::Exclude;
+        let joined = Subpath { op: PathOp::Join, ..p.subpaths[0].clone() };
+        p.subpaths.push(joined.clone());
+        p.subpaths.push(Subpath { op: PathOp::Subtract, ..p.subpaths[0].clone() });
+        p.subpaths.push(joined);
+        let before = p.clone();
+        let copies = duplicate_subpaths(&mut p, &[[1, 0], [1, 2]], [5.0, -5.0]).unwrap();
+        assert_eq!(copies, vec![[4, 0], [4, 1], [4, 2]]);
+        assert_eq!(p.subpaths[..4], before.subpaths[..], "the originals stay");
+        assert_eq!(p.subpaths[4].op, PathOp::Exclude, "a joined subpath's copy takes its component's stored operation");
+        assert_eq!(p.subpaths[4].knots[0].anchor, add(before.subpaths[1].knots[0].anchor, [5.0, -5.0]));
+        duplicate_subpaths(&mut p, &[[0, 0]], [5.0, 0.0]).unwrap();
+        assert_eq!(p.subpaths[5].op, PathOp::Exclude, "a copy of the first subpath keeps its stored operation, as measured (#13211)");
+        duplicate_subpaths(&mut p, &[[3, 1]], [5.0, 0.0]).unwrap();
+        assert_eq!(p.subpaths[6].op, PathOp::Subtract, "a later joined subpath takes its component's operation");
+        assert!(duplicate_subpaths(&mut p, &[[9, 0]], [1.0, 1.0]).is_err());
+        assert_eq!(p.subpaths.len(), 7, "a bad anchor copies nothing");
+    }
+
+    #[test]
+    fn an_empty_joined_subpath_between_copies_keeps_them_joined() {
+        // Subpath 0 heads a component, 1 is an empty Join, 2 a joined hole: one component (CodeRabbit on #22028).
+        let mut p = tri();
+        p.subpaths.push(Subpath { op: PathOp::Join, knots: Vec::new(), ..p.subpaths[0].clone() });
+        p.subpaths.push(Subpath { op: PathOp::Join, ..p.subpaths[0].clone() });
+        assert_eq!(p.components(), vec![0..3]);
+        duplicate_subpaths(&mut p, &[[0, 0], [2, 0]], [5.0, 0.0]).unwrap();
+        assert_eq!(p.subpaths[4].op, PathOp::Join, "the hole's copy joins the head's copy");
+        assert_eq!(p.components(), vec![0..3, 3..5]);
+        // A hole copied without its head still stands on its own.
+        duplicate_subpaths(&mut p, &[[2, 0]], [5.0, 0.0]).unwrap();
+        assert_eq!(p.subpaths[5].op, p.subpaths[0].op, "a hole copied alone takes its component's operation");
     }
 }
 
