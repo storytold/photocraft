@@ -48,6 +48,12 @@ env:
   PHOTOCRAFT_FULL_SWEEP: ${{ inputs.full_sweep }}
   PHOTOCRAFT_NO_PRINT: "1"
   LPDEST: photocraft-no-such-printer
+  # The xwin tool and the Windows SDK and CRT it splats are pinned: the cache key names all three,
+  # and splat takes the SDK and CRT from these values, so a new release is picked up by a new key.
+  # Latest in the Visual Studio manifest when pinned: SDK Win11SDK_10.0.26100, CRT 14.44.17.14.
+  XWIN_VERSION: "0.10.0"
+  XWIN_SDK_VERSION: "10.0.26100"
+  XWIN_CRT_VERSION: "14.44.17.14"
 
 jobs:
   build:
@@ -94,18 +100,18 @@ jobs:
       - name: Install xwin and cargo-nextest
         uses: step-security/taiki-e-install-action@76747d22a7567cc4438546a84f11bdf18e670ab8 # v2.87.32
         with:
-          tool: xwin,cargo-nextest@0.9.150
+          tool: xwin@${{ env.XWIN_VERSION }},cargo-nextest@0.9.150
 
       - name: Cache xwin Windows SDK
         id: xwin-cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: /tmp/xwin
-          key: xwin-v1-x86_64-msvc
+          key: xwin-${{ env.XWIN_VERSION }}-sdk-${{ env.XWIN_SDK_VERSION }}-crt-${{ env.XWIN_CRT_VERSION }}-x86_64-msvc
 
       - name: Splat Windows SDK via xwin
         if: steps.xwin-cache.outputs.cache-hit != 'true'
-        run: xwin --accept-license splat --output /tmp/xwin
+        run: xwin --accept-license splat --output /tmp/xwin --sdk-version "$XWIN_SDK_VERSION" --crt-version "$XWIN_CRT_VERSION"
 
       - id: rust
         uses: storytold/craft-common-actions/actions/rust-channel@main
@@ -152,7 +158,7 @@ jobs:
           CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
           CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE -Clink-arg=/DELAYLOAD:opengl32.dll -Clink-arg=delayimp.lib"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE"
         run: |
           set -euo pipefail
           exclude_args=()
@@ -224,18 +230,18 @@ jobs:
       - name: Install xwin
         uses: step-security/taiki-e-install-action@76747d22a7567cc4438546a84f11bdf18e670ab8 # v2.87.32
         with:
-          tool: xwin
+          tool: xwin@${{ env.XWIN_VERSION }}
 
       - name: Cache xwin Windows SDK
         id: xwin-cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: /tmp/xwin
-          key: xwin-v1-x86_64-msvc
+          key: xwin-${{ env.XWIN_VERSION }}-sdk-${{ env.XWIN_SDK_VERSION }}-crt-${{ env.XWIN_CRT_VERSION }}-x86_64-msvc
 
       - name: Splat Windows SDK via xwin
         if: steps.xwin-cache.outputs.cache-hit != 'true'
-        run: xwin --accept-license splat --output /tmp/xwin
+        run: xwin --accept-license splat --output /tmp/xwin --sdk-version "$XWIN_SDK_VERSION" --crt-version "$XWIN_CRT_VERSION"
 
       - id: rust
         uses: storytold/craft-common-actions/actions/rust-channel@main
@@ -282,11 +288,13 @@ jobs:
           CFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
           CXXFLAGS_x86_64_pc_windows_msvc: "-Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc/tmp/xwin/crt/include /imsvc/tmp/xwin/sdk/include/ucrt /imsvc/tmp/xwin/sdk/include/um /imsvc/tmp/xwin/sdk/include/shared"
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE -Clink-arg=/DELAYLOAD:opengl32.dll -Clink-arg=delayimp.lib"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE"
         run: |
           set -euo pipefail
           exclude_args=()
           for pkg in $EXCLUDE; do
+            # Clippy lints the browser apps too, as the Linux gate's Clippy does; only their test build leaves them out.
+            case "$pkg" in photocraft-web | photocraft-web-boot) continue ;; esac
             exclude_args+=(--exclude "$pkg")
           done
           cargo clippy --target x86_64-pc-windows-msvc --workspace \
@@ -317,6 +325,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The display-name test reads the translation catalogs from CRAFT_I18N_DIR and passes without them.
+      - name: Check out craft-i18n
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
 
       - name: Install cargo-nextest
         uses: step-security/taiki-e-install-action@76747d22a7567cc4438546a84f11bdf18e670ab8 # v2.87.32
