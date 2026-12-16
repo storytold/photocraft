@@ -2,12 +2,12 @@
 //! reference application's groups: None ― Arc · Arc Lower · Arc Upper ― Arch · Bulge · Shell Lower · Shell Upper ―
 //! Flag · Wave · Fish · Rise ― Fisheye · Inflate · Squeeze · Twist.
 
-use craft::ui::contract::{MemoKey, MemoProps};
+use craft::ui::contract::MemoProps;
 use craft::ui::patterns::form_dialogs::{Param, ParamKind};
 use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::style::UiTokens;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
-use photocraft_geom::warp::{Warp, WarpStyle};
+use photocraft_geom::warp::{StyleWarp, WarpStyle};
 
 pub(super) const COMMAND: &str = "type.warpText";
 pub(super) const KEY: &str = "style";
@@ -17,13 +17,8 @@ const GROUP_STARTS: [WarpStyle; 4] = [WarpStyle::Arc, WarpStyle::Arch, WarpStyle
 
 /// The icon of one style: a 3 × 3 grid over a unit box, warped by the style at its default Bend (None: the
 /// untouched grid). Our own art.
-pub(super) struct StyleGlyph(WarpStyle);
-
-impl MemoProps for StyleGlyph {
-    fn key(&self, key: &mut MemoKey) {
-        self.0.id().key(key);
-    }
-}
+#[derive(MemoProps)]
+pub(super) struct StyleGlyph(#[memo_props(hash = "a field-less enum: its derived Hash is its variant")] WarpStyle);
 
 /// One glyph per style the menu lists, so an option's icon can borrow it for the whole run.
 static GLYPHS: [StyleGlyph; 16] = [
@@ -53,12 +48,14 @@ impl StyleGlyph {
     /// The warped grid's lines in unit coordinates.
     fn lines(&self) -> Vec<Vec<(f64, f64)>> {
         let unit = [0.0, 0.0, 1.0, 1.0];
-        let warp = if self.0.is_preset() { Warp::preset(self.0, 50.0, unit) } else { Warp::none(unit) };
+        // Prepared once for the whole icon; None (no preset) leaves every point where it is.
+        let warp = StyleWarp::new(self.0, 50.0, 0.0, 0.0, false, unit);
+        let map = |x: f64, y: f64| warp.as_ref().map_or((x, y), |w| w.apply(x, y));
         let line = |fixed: f64, across: bool| -> Vec<(f64, f64)> {
             (0..=STEPS)
                 .map(|k| {
                     let t = k as f64 / STEPS as f64;
-                    if across { warp.map(t, fixed) } else { warp.map(fixed, t) }
+                    if across { map(t, fixed) } else { map(fixed, t) }
                 })
                 .filter(|(x, y)| x.is_finite() && y.is_finite())
                 .collect()

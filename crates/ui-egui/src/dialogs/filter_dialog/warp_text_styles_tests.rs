@@ -16,7 +16,7 @@ fn open_style_list() -> Harness {
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
-        .with_size(egui::vec2(900.0, 1000.0))
+        .with_size(egui::vec2(900.0, 1600.0))
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h.state_mut().run("file.new", json!({"width": 400, "height": 200})).unwrap();
@@ -68,9 +68,11 @@ fn bow(line: &[Pos2]) -> f32 {
 fn each_style_has_an_icon_before_its_name_drawn_from_its_warp() {
     let h = open_style_list();
     let (lines, texts) = painted(&h);
-    // The rows in view: the list scrolls, its last styles may be below the fold.
+    // Every style is in view: the window is tall enough for the whole list.
     let rows: Vec<(String, Rect)> = h.query_all_by_role(Role::ListBoxOption).map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect())).collect();
-    assert!(rows.len() > 10 && rows[0].0 == "None", "{rows:?}");
+    let names: Vec<&str> = rows.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names.len(), 16, "{names:?}");
+    assert!(names[0] == "None" && names[14] == "Squeeze" && names[15] == "Twist", "{names:?}");
     for (style, row) in &rows {
         let (style, row) = (style.as_str(), *row);
         let name = texts.iter().find(|(text, at)| text == style && row.contains_rect(*at)).map(|(_, at)| at.left());
@@ -111,7 +113,5 @@ fn the_styles_are_listed_in_the_reference_groups() {
         "Squeeze",
         "Twist",
     ];
-    // The list scrolls: its last styles may be below the fold, but every group start is in view.
-    assert!(order.iter().filter(|o| *o == "―").count() == 4, "{order:?}");
-    assert_eq!(order, expected[..order.len()]);
+    assert_eq!(order, expected);
 }
