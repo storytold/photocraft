@@ -913,13 +913,14 @@ fn gradient_t(d: vec2<i32>) -> f32 {
 fn ellipse_fill_t(d: vec2<i32>, style: i32, ratio: f32) -> f32 {
     let w = max(op.p1.z, 1.0);
     let h = max(op.p1.w, 1.0);
-    let cx = op.p1.x + w / 2.0 + op.p2.x * w;
-    let cy = op.p1.y + h / 2.0 + op.p2.y * h;
+    // Stay frame-local before adding the subpixel offset, as the CPU sampler does.
+    let cx = w / 2.0 + op.p2.x * w;
+    let cy = h / 2.0 + op.p2.y * h;
     let a = radians(op.p0.x);
     let s = sin(a);
     let c = cos(a);
-    let dx = f32(d.x) + 0.5 - cx;
-    let dy = f32(d.y) + 0.5 - cy;
+    let dx = f32(d.x - i32(op.p1.x)) + 0.5 - cx;
+    let dy = f32(d.y - i32(op.p1.y)) + 0.5 - cy;
     let along = dx * c - dy * s;
     let across = (dx * s + dy * c) * ratio;
     let len = max(sqrt((c * w) * (c * w) + (s * h) * (s * h)), 1.0) * max(op.p0.y, 1e-3);

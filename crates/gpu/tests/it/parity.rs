@@ -1428,6 +1428,45 @@ fn elliptical_gradient_fills_match_cpu_at_rotated_axes() {
 }
 
 #[test]
+fn small_mask_aligned_ellipses_keep_fractional_offsets_far_from_origin() {
+    let Some(mut g) = gpu() else { return };
+    let angle = 37.0_f64;
+    let ratio = 3.0_f64;
+    let scale = 2.0_f64;
+    let offset = 0.001_f64;
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let dx = 1.5 - offset * 4.0;
+    let dy = -0.5;
+    let along = dx * cos - dy * sin;
+    let across = (dx * sin + dy * cos) * ratio;
+    for style in [GradientStyle::Radial, GradientStyle::Diamond] {
+        let reach = if style == GradientStyle::Radial { along.hypot(across) } else { along.abs() + across.abs() };
+        let t = (reach / (2.0 * scale)) as f32;
+        let mut fill = Fill::gradient(vec![(t - 0.018, Color::BLACK), (t + 0.022, Color::WHITE)], angle as f32, scale as f32, style, false);
+        if let Fill::Gradient { aspect_ratio, align, dither, offset: center, .. } = &mut fill {
+            *aspect_ratio = ratio as f32;
+            *align = true;
+            *dither = false;
+            *center = (offset as f32, 0.0);
+        }
+        for origin in [0, 190_000] {
+            let mut doc = Document::new("Masked ellipse", Size::new(200_000, 32), ColorMode::Rgb, SampleType::U8);
+            let mut layer = Layer::new("Masked gradient", LayerContent::Fill(fill.clone()));
+            let mut mask = LayerMask::hide_all();
+            mask.surface.fill_rect(Rect::from_xywh(origin, 8, 4, 4), &[1.0]);
+            layer.mask = Some(mask);
+            doc.layers.push(layer);
+            // Read four by four pixels, never a full-width GPU allocation.
+            let rect = Rect::from_xywh(origin, 8, 4, 4);
+            let cpu = photocraft_compose::render(&doc, rect);
+            let sample = cpu.px[7];
+            assert!(sample[3] > 0.99 && (0.35..0.55).contains(&sample[0]), "{style:?} origin {origin}: expected an opaque stop-interior pixel, got {sample:?}");
+            diff_rect(&mut g, &doc, rect, &format!("fractional masked {style:?}, x={origin}")).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+}
+
+#[test]
 fn formats_offsets_and_chunks() {
     let Some(mut g) = gpu() else { return };
     // 16-bit and float layers, and a layer extending off-canvas at negative coordinates.
