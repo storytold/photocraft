@@ -535,6 +535,10 @@ mod export_clut_cube_header_tests;
 mod place_group_stacking_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/place_covered_artboard_tests.rs"]
+mod place_covered_artboard_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/layers_to_files_single_layer_tests.rs"]
 mod layers_to_files_single_layer_tests;
 

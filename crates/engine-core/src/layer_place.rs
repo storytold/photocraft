@@ -53,7 +53,7 @@ pub enum Place {
     /// Point drawing, a new frame): never inside a group with a lock of its own (all, pixels,
     /// transparency or position) that would refuse that edit; the layer goes above the group.
     /// Never on an artboard its content is centred off, even beside a layer on that board: it goes
-    /// above the board.
+    /// above the board, or onto a higher board it is centred on, which would otherwise hide it.
     AutoEditable,
     /// Directly above the anchor, never inside it: a layer made from another layer, or the second
     /// and later of several new layers.
@@ -104,7 +104,7 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
     // ([`Place::Auto`]) are empty or cover the canvas (a neutral fill), and stay on the board.
     let editable_new = place == Place::AutoEditable;
     if editable_new && let Some(board) = off_board(doc, &path, layer) {
-        return (Vec::new(), board + 1);
+        return above_board(doc, board, layer);
     }
     let locks = &target.locks;
     let editable = !(locks.all || locks.pixels || locks.transparency || locks.position);
@@ -115,6 +115,9 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
             (path.clone(), target.children().map_or(0, <[Layer]>::len))
         }
         Place::Below if crate::background_cmds::background_id(doc) != Some(target.id) => (parent.to_vec(), k),
+        // An artboard anchor that doesn't take the content (centred off it, or locked): above it,
+        // unless another board covers that spot.
+        Place::AutoEditable if parent.is_empty() && target.artboard().is_some() => above_board(doc, k, layer),
         _ => (parent.to_vec(), k + 1),
     }
 }
@@ -216,6 +219,26 @@ fn off_board(doc: &Document, path: &[usize], layer: &Layer) -> Option<usize> {
     let (&top, inside) = path.split_first()?;
     let board = doc.layers.get(top)?.artboard()?;
     (!inside.is_empty() && !on_board(layer, board.rect)).then_some(top)
+}
+
+/// The slot of new content ([`Place::AutoEditable`]) that goes to the top level beside the
+/// artboard at top-level index `board`: directly above that board, unless a visible board higher
+/// in the stack holds the content's centre. Put under that board, the layer was hidden behind it
+/// (#22471: a file placed beside one board and centred on another went behind the other). It
+/// joins that board as its top layer instead, as a Move drop onto the board does, or goes
+/// directly above it when the board doesn't take it (locked, or too deep to nest).
+fn above_board(doc: &Document, board: usize, layer: &Layer) -> (LayerPath, usize) {
+    let above = (Vec::new(), board + 1);
+    if layer.artboard().is_some() {
+        return above;
+    }
+    let Some((cx, cy)) = crate::layer_multi_cmds::layer_bounds(layer).map(centre) else { return above };
+    // Topmost first: the board that is drawn over the others there.
+    let cover = doc.layers.iter().enumerate().skip(board + 1).rev().find(|(_, l)| l.visible && l.artboard().is_some_and(|b| b.rect.contains(cx, cy)));
+    let Some((i, cover)) = cover else { return above };
+    let locks = &cover.locks;
+    let editable = !(locks.all || locks.pixels || locks.transparency || locks.position);
+    if editable && takes_new_layers(cover, 1, layer, false) { (vec![i], cover.children().map_or(0, <[Layer]>::len)) } else { (Vec::new(), i + 1) }
 }
 
 /// Group nesting inside `layer` itself: 0 for a layer or an empty group, as
