@@ -135,6 +135,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         super::filters::add_smart_filter(doc, id, filter, None)?;
         doc.remove(art).ok_or(EngineError::NoLayer(art))?;
         super::placing::retarget_layer_refs(doc, art, id);
+        crate::layer_multi_cmds::validate_mockup_dependencies(doc, id)?;
         *active = Some(id);
         Ok(id)
     })?;
@@ -223,6 +224,9 @@ pub(super) fn amount(params: &Value, key: &str, default: f32, max: f32) -> f32 {
 /// Only Convert to Mockup can create private calibration and input references.
 pub(crate) fn validate_filter_edit(current: &Value, request: &Value, replace: bool) -> Result<()> {
     let mockup = current["__mockupSurface"] == true;
+    if mockup && !request.is_object() {
+        return Err(other("Mockup settings must be an object."));
+    }
     let adjustable = [
         "__mockupMode",
         "__mockupDepth",
@@ -289,6 +293,35 @@ pub(crate) fn offset_calibration(layer: &mut super::Layer, canvas: Rect, dx: i32
                 && let (Some(a), Some(b), Some(intercept)) = (a.as_f64(), b.as_f64(), c.as_f64())
             {
                 *c = json!(intercept - a * f64::from(dx) - b * f64::from(dy));
+            }
+        }
+    }
+}
+
+pub(crate) fn scale_calibration(layer: &mut super::Layer, canvas: Rect, sx: f64, sy: f64) {
+    let LayerContent::Smart(sm) = &mut layer.content else { return };
+    for f in sm.smart_filters.iter_mut().filter(|f| f.params["__mockupSurface"] == true) {
+        let p = &mut f.params;
+        let rect = sampling_frame(p, canvas);
+        let edge = |coord: i32, scale: f64| (f64::from(coord) * scale).round() as i32;
+        p["__mockupFrame"] = frame_json(Rect::new(edge(rect.x0, sx), edge(rect.y0, sy), edge(rect.x1, sx), edge(rect.y1, sy)));
+        let scale_number = |v: &mut Value, factor| {
+            if let Some(n) = v.as_f64() {
+                *v = json!(n * factor);
+            }
+        };
+        scale_number(&mut p["horizontal"], sx);
+        scale_number(&mut p["vertical"], sy);
+        scale_number(&mut p["__mockupWallReferenceX"], sx);
+        if p["__mockupWall"].is_object() {
+            let wall = &mut p["__mockupWall"];
+            scale_number(&mut wall["x"], sx);
+            scale_number(&mut wall["y"], sy);
+            if let Some(base) = wall["base"].as_array_mut()
+                && let [a, b, _] = base.as_mut_slice()
+            {
+                scale_number(a, 1.0 / sx);
+                scale_number(b, 1.0 / sy);
             }
         }
     }
@@ -408,6 +441,7 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
     const SIGMA: f32 = 4.0;
     let halo = if normals > 0.0 { 33 } else { 12 };
     let channels = art.channels();
+    let frame = sampling_frame(params, doc.bounds());
     for y in (area.y0..area.y1).step_by(96) {
         ctx.check()?;
         let strip = Rect::new(area.x0, y, area.x1, (y + 96).min(area.y1));
@@ -452,7 +486,7 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
             }
             if channels == 4 {
                 if let Some(segment) = &segment {
-                    p[3] *= 1.0 - segmentation * (1.0 - segment_coverage(segment, doc.bounds(), px, py));
+                    p[3] *= 1.0 - segmentation * (1.0 - segment_coverage(segment, frame, px, py));
                 }
                 if let Some(key) = key_color.filter(|_| color_mask > 0.0) {
                     let distance = color_distance(&background.px[j], &key);

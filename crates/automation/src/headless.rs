@@ -462,6 +462,14 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
+        let effective = format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| file_cmds::extension(target_text));
+        if let Some(ext @ ("psd" | "psb" | "tif" | "tiff")) = effective.as_deref()
+            && !file_cmds::losses_at(&doc, &format!("document.{ext}")).is_empty()
+            && (stored_path.as_deref() == Some(target_text)
+                || self.sources.get(&doc.id.0).zip(self.saved_source_of(target_text)).is_some_and(|(source, target)| source == &target))
+        {
+            return Err(AutomationError::BadRequest("Export the mockup to a different file to preserve the editable original.".into()));
+        }
         // Headless edits and saves often run back to back, before the idle pool drains.
         // Free unused filter buffers before allocating the encoder's working set (#1637).
         photocraft_raster::scratch::release();

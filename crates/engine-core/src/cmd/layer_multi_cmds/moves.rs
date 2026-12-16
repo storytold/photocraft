@@ -527,7 +527,7 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
 /// Mockup displacement is anchored to the canvas. Re-render at the new placement
 /// for both the live drag and the committed move.
 fn refresh_moved_mockups(doc: &mut Document, ids: &[LayerId], canvas_changed: bool) -> Result<()> {
-    for id in affected_mockups(doc, ids, canvas_changed) {
+    for id in mockup_dependency_order(doc, ids, canvas_changed)? {
         crate::smart_cmds::refresh(doc, id)?;
     }
     Ok(())
@@ -535,6 +535,14 @@ fn refresh_moved_mockups(doc: &mut Document, ids: &[LayerId], canvas_changed: bo
 
 /// Mockups affected by moving the artwork, one of its inputs, or an enclosing group.
 pub fn affected_mockups(doc: &Document, ids: &[LayerId], canvas_changed: bool) -> Vec<LayerId> {
+    mockup_dependency_order(doc, ids, canvas_changed).unwrap_or_default()
+}
+
+pub(crate) fn validate_mockup_dependencies(doc: &Document, id: LayerId) -> Result<()> {
+    mockup_dependency_order(doc, &[id], false).map(|_| ())
+}
+
+fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool) -> Result<Vec<LayerId>> {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
     let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();
@@ -588,7 +596,10 @@ pub fn affected_mockups(doc: &Document, ids: &[LayerId], canvas_changed: bool) -
             }
         }
     }
-    ordered
+    if ordered.len() != inputs.len() {
+        return Err(EngineError::Other("Mockup layers cannot have cyclic dependencies.".into()));
+    }
+    Ok(ordered)
 }
 
 /// `dx` and `dy` folded into one `tile`. A tile with no extent leaves the delta unchanged.

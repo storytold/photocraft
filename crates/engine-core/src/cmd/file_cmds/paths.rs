@@ -170,7 +170,7 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
     match extension(path).as_deref() {
         Some("ora") => photocraft_io::ora_losses(doc),
-        Some("psd" | "psb") if has_surface_mockups(doc) => vec!["editable surface mockups".into()],
+        Some("psd" | "psb" | "tif" | "tiff") if has_surface_mockups(doc) => vec!["editable surface mockups".into()],
         _ => Vec::new(),
     }
 }

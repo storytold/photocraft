@@ -395,7 +395,6 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
             if dst.filter_mask.is_none() {
                 dst.filter_mask = mask;
             }
-            refresh_or_fail_in(doc, to, ctx)?;
             if !copy {
                 let src = smart_mut(doc, from)?;
                 match index {
@@ -410,6 +409,10 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
                         src.filter_mask = None;
                     }
                 }
+            }
+            crate::layer_multi_cmds::validate_mockup_dependencies(doc, to)?;
+            refresh_or_fail_in(doc, to, ctx)?;
+            if !copy {
                 refresh_or_fail_in(doc, from, ctx)?;
             }
             Ok(())
