@@ -769,6 +769,7 @@ fn fractional_gradient_layers_compare_as_bytes() {
         stops: stops.clone(),
         angle: 0.0,
         scale: 1.0,
+        aspect_ratio: 1.0,
         style: GradientStyle::Linear,
         reverse: false,
         opacity_stops: Vec::new(),
@@ -1342,6 +1343,7 @@ fn fills_and_dissolve() {
         let mut d = base_doc(64, 48);
         let stops = vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (0.6, Color::rgb(0.0, 1.0, 0.2)), (1.0, Color::rgb(0.1, 0.1, 0.9))];
         let fill = Fill::Gradient {
+            aspect_ratio: 1.0,
             stops,
             angle: -20.0,
             scale: 0.6,
@@ -1405,6 +1407,24 @@ fn fills_and_dissolve() {
     l.opacity = 0.6;
     d.layers.push(l);
     check(&mut g, &d, "dissolve");
+}
+
+#[test]
+fn elliptical_gradient_fills_match_cpu_at_rotated_axes() {
+    let Some(mut g) = gpu() else { return };
+    for style in [GradientStyle::Radial, GradientStyle::Diamond] {
+        for angle in [0.0, 37.0] {
+            for ratio in [2.0, 20.0] {
+                let mut d = base_doc(64, 48);
+                let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle, 0.8, style, false);
+                if let Fill::Gradient { aspect_ratio, .. } = &mut fill {
+                    *aspect_ratio = ratio;
+                }
+                d.layers.push(Layer::new("Elliptical gradient", LayerContent::Fill(fill)));
+                check(&mut g, &d, &format!("elliptical {style:?} {angle} {ratio}"));
+            }
+        }
+    }
 }
 
 #[test]
@@ -4515,7 +4535,7 @@ fn ring_contour() -> Contour {
         (0.836, 0.234),
         (0.859, 0.344),
         (0.891, 0.445),
-        (0.914, 0.547),
+        (0.914, 0.5625),
         (0.945, 0.734),
         (0.977, 0.875),
         (1.0, 1.0),

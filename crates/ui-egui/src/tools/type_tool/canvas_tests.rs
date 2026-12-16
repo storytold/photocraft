@@ -799,7 +799,15 @@ fn size_drag_is_live_and_one_history_step_per_drag() {
     let mut last = 20.0;
     for d in 0..2 {
         let name = field_name(&h, egui::accesskit::Role::SpinButton, "Font size");
-        let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect().center();
+        // Only an options bar field's label or icon scrubs; a drag on its body selects text (#16814, measured, later
+        // than this test): the drag starts on the size icon, left of the field's text.
+        let body = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect();
+        let text = h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect()).find(|r| body.contains(r.center())).unwrap_or(body);
+        let field = if text.left() - body.left() > 10.0 {
+            egui::pos2((body.left() + text.left()) / 2.0, body.center().y)
+        } else {
+            egui::pos2(body.left() - 8.0, body.center().y)
+        };
         h.hover_at(field);
         h.run_steps(1);
         press(&mut h, field, true);
@@ -1736,9 +1744,9 @@ mod multi_layer_formatting {
         let mut h = controls(app, false);
         h.get_by_role_and_label(Role::ComboBox, "Font family").click();
         h.run();
-        h.event(egui::Event::Text("JetBrains".into()));
-        h.run();
-        h.key_press(egui::Key::ArrowDown);
+        // The whole family name typed and Enter: the family alone. A face row picked from the search would set
+        // its style too (#17345).
+        h.event(egui::Event::Text("JetBrains Mono".into()));
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();
@@ -2210,7 +2218,7 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layers.len(), layers, "no layer is left behind");
     assert_eq!(st.history.entries().len(), steps + 1);
-    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask Tool"));
+    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask Tool"), "#12071");
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(selection_bounds(&app), None, "one undo restores the selection");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
@@ -2219,6 +2227,24 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     type_with(&mut app, Tool::VerticalTypeMask, "HELLO");
     let v = selection_bounds(&app).unwrap();
     assert!(v.height() > 2 * v.width(), "{v:?}");
+}
+
+/// #12071: while a Type Mask is being typed, History lists no "New Type Layer" for its hidden
+/// working layer; the session's one state is already the mask's.
+#[test]
+fn a_type_mask_being_typed_lists_no_new_type_layer() {
+    use crate::canvas::{ToolEvent, tool_event};
+    use crate::state::Tool;
+    for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+        let mut app = new_app();
+        app.ui.tool = tool;
+        tool_event(&mut app, ToolEvent::Down { x: 200.0, y: 300.0, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Up { x: 200.0, y: 300.0 }, Modifiers::NONE);
+        type_text(&mut app, "Mask");
+        assert!(app.ui.text_edit.as_ref().is_some_and(|e| e.mask), "{tool:?}: editing a mask");
+        let entries = app.session.active().unwrap().history.entries();
+        assert!(!entries.iter().any(|e| e == "New Type Layer"), "{tool:?}: {entries:?}");
+    }
 }
 
 /// #1055: Cancel throws a Type Mask session away: the selection and the layers stay as they were.

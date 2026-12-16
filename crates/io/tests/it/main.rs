@@ -76,6 +76,7 @@ mod psd_recovery_generated;
 mod psd_roundtrip_bytes;
 mod psd_structure;
 mod psd_style_sheets;
+mod psd_symmetry_paths;
 mod psd_thumbnail;
 mod psd_timeline;
 mod psd_type_bounds;
