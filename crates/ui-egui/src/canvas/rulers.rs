@@ -12,7 +12,7 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_engine::prefs::{GuidesGridAndSlices, LineStyle, Unit};
+use photocraft_engine::prefs::{GuideLineStyle, GuidesGridAndSlices, LineStyle, Unit};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -90,14 +90,72 @@ fn round(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
+/// A guide preference's colour and line.
+type Look = ([u8; 3], GuideLine);
+
+/// The Artboard and Inactive Artboard guide colours' default, Light Blue (#4a84ff).
+const BOARD_GUIDE_RGB: [u8; 3] = [74, 132, 255];
+
+/// The framework's line for an Artboard or Inactive Artboard guide style.
+fn board_guide_line(style: GuideLineStyle) -> GuideLine {
+    match style {
+        GuideLineStyle::Lines => GuideLine::Solid,
+        GuideLineStyle::Dashed => GuideLine::Dashed,
+    }
+}
+
+/// The looks [`guides_of`] draws guides in: canvas guides in `canvas`, and on an artboard document (#8650) the active
+/// board's guides in the Artboard preference and, with Show Inactive Artboard Guides on, the other boards' guides in the
+/// Inactive Artboard preference.
+struct Looks {
+    canvas: Look,
+    board: Look,
+    /// `None` while Show Inactive Artboard Guides is off: guides on a board other than the active one are not drawn.
+    inactive: Option<Look>,
+}
+
+impl Looks {
+    fn new(g: &GuidesGridAndSlices, canvas: Look) -> Self {
+        let board = (pref_rgb(&g.artboard_guide_color, BOARD_GUIDE_RGB), board_guide_line(g.artboard_guide_style));
+        let inactive = g
+            .show_inactive_artboard_guides
+            .then(|| (pref_rgb(&g.inactive_artboard_guide_color, BOARD_GUIDE_RGB), board_guide_line(g.inactive_artboard_guide_style)));
+        Self { canvas, board, inactive }
+    }
+}
+
+/// How the guide at `position` across a vertical (`vertical`) or horizontal guide is drawn among `boards` (each board's
+/// rect, with whether it is the active one): its look and where it runs along its length, or `None` when it is not
+/// drawn (#8650). A guide belongs to a board when its position falls strictly inside the board across the guide, as
+/// Clear Selected Artboard Guides decides, and then runs only across that board; the active board wins over the
+/// others. A guide on no board is a canvas guide and runs across the whole view, as before, and so is every guide
+/// while no board is active.
+fn place(boards: &[(bool, DocRect)], looks: &Looks, vertical: bool, position: f64) -> Option<(Look, Option<(f64, f64)>)> {
+    let on = |rect: &DocRect| if vertical { rect.x0 < position && position < rect.x1 } else { rect.y0 < position && position < rect.y1 };
+    let span = |rect: &DocRect| if vertical { (rect.y0, rect.y1) } else { (rect.x0, rect.x1) };
+    if !boards.iter().any(|(active, _)| *active) {
+        return Some((looks.canvas, None));
+    }
+    if let Some((_, rect)) = boards.iter().find(|(active, rect)| *active && on(rect)) {
+        return Some((looks.board, Some(span(rect))));
+    }
+    match boards.iter().find(|(_, rect)| on(rect)) {
+        Some((_, rect)) => looks.inactive.map(|look| (look, Some(span(rect)))),
+        None => Some((looks.canvas, None)),
+    }
+}
+
 /// The guides `rulers::show` hands to `Guides`: `list` (the document's, or a dialog's preview) keyed with
-/// [`guide_select::key`], drawn in the preference style, in each guide's own colour or `color`.
-fn guides_of(list: &photocraft_doc::Guides, color: [u8; 3], line: GuideLine, locked: bool) -> Vec<Guide> {
+/// [`guide_select::key`], placed among `boards` by [`place`] (none for a preview: every guide a canvas guide), each in
+/// its own colour or its look's. A guide that is not drawn is left out, so it takes no click and no drag.
+fn guides_of(list: &photocraft_doc::Guides, looks: &Looks, boards: &[(bool, DocRect)], locked: bool) -> Vec<Guide> {
     let mut out = Vec::with_capacity(list.vertical.len() + list.horizontal.len());
     for (vertical, positions) in [(true, &list.vertical), (false, &list.horizontal)] {
         for (index, &position) in positions.iter().enumerate() {
+            let Some(((color, line), span)) = place(boards, looks, vertical, position) else { continue };
             let [r, g, b] = list.color(vertical, position).unwrap_or(color);
             let mut guide = Guide::new(guide_select::key(vertical, index), along(vertical), position);
+            guide.span = span;
             guide.color = Some(Rgba::rgb(r, g, b));
             guide.line = line;
             guide.locked = locked;
@@ -105,6 +163,29 @@ fn guides_of(list: &photocraft_doc::Guides, color: [u8; 3], line: GuideLine, loc
         }
     }
     out
+}
+
+/// Whether the active document's guide of an orientation at `position` is drawn, as [`show`] places it: a guide on an
+/// inactive board is not drawn while Show Inactive Artboard Guides is off, and a guide that is not drawn cannot stay
+/// selected.
+pub(crate) fn is_drawn(app: &PhotocraftApp, vertical: bool, position: f64) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let g = &app.session.prefs().guides_grid_and_slices;
+    let looks = Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_line(g.guide_style)));
+    place(&boards_of(&st.doc, st.active_layer), &looks, vertical, position).is_some()
+}
+
+/// The artboards of `doc` as (active, rect): the board of `active_layer` is the active one, as the canvas's page frames
+/// mark it (`artboard_ui::pages`).
+fn boards_of(doc: &photocraft_doc::Document, active_layer: Option<photocraft_doc::LayerId>) -> Vec<(bool, DocRect)> {
+    let active = active_layer.and_then(|id| doc.artboard_of(id));
+    doc.artboards()
+        .into_iter()
+        .map(|(id, _, board)| {
+            let r = board.rect;
+            (active == Some(id), DocRect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)))
+        })
+        .collect()
 }
 
 /// Whether `tool` takes guides with the platform command key held: the selection tools and every tool on which ⌘ is
@@ -168,7 +249,8 @@ pub(crate) fn zero_pointer(ctx: &egui::Context, canvas: egui::Rect, rulers: &cra
 /// canvas takes the pointer; another tile or window shows them as they are. Returns the guides' output, which
 /// `canvas_tool_menu::run` reads for the guide menu.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost, ruler: Option<GuideDrag>) -> Option<GuidesOutput> {
-    let doc = &app.session.documents().get(host.idx)?.doc;
+    let st = app.session.documents().get(host.idx)?;
+    let doc = &st.doc;
     let primary = app.session.active_index() == Some(host.idx);
     let content = ui.max_rect();
     let prefs = app.session.prefs();
@@ -219,7 +301,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     if !visible && !previewing && ruler.is_none() {
         return None;
     }
-    let shown = guides_of(list, color, guide_line(g.guide_style), app.ui.extras.lock_guides);
+    // The document's guides on an artboard document draw on their boards (#8650); a preview's draw as canvas guides.
+    let boards = if previewing { Vec::new() } else { boards_of(doc, st.active_layer) };
+    let looks = Looks::new(g, (color, guide_line(g.guide_style)));
+    let shown = guides_of(list, &looks, &boards, app.ui.extras.lock_guides);
     // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
     let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
         let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
@@ -360,3 +445,7 @@ mod tests;
 #[cfg(test)]
 #[path = "guide_alt_click_flip_tests.rs"]
 mod guide_alt_click_flip_tests;
+
+#[cfg(test)]
+#[path = "artboard_guides_tests.rs"]
+mod artboard_guides_tests;
