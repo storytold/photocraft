@@ -80,11 +80,20 @@ fn window_routing(case: &Case, report: &mut Report, marker: &Marker, desktop: &m
     })?;
 
     report.check("floating-and-redocking-keep-the-active-document", || {
+        ensure(!cascade_enabled(desktop)?, "a document was already floating before Float in Window")?;
         let floated = desktop.call("ui.menu.invoke", json!({"id": "window.arrange.floatInWindow", "params": {"position": [140, 120]}}))?;
-        ensure(floated["window"].as_i64().is_some(), "Float in Window did not create a window")?;
+        let window = floated["window"].as_u64().ok_or("Float in Window did not return a window ID")?;
         let floating = desktop.call("ui.inspect", json!({}))?;
+        let floating_menu = cascade_enabled(desktop)?;
+        ensure(floating_menu, "Float in Window left all documents docked")?;
         ensure(floating["session"]["active"] == 0 && desktop.sample(points)? == changed, "the floating window did not host the selected document")?;
         desktop.menu("window.arrange.consolidateAllToTabs")?;
+        let redocked_menu = cascade_enabled(desktop)?;
+        case.save_json(
+            "redock-layout.json",
+            &json!({"window": window, "cascade_while_floating": floating_menu, "cascade_after_consolidation": redocked_menu}),
+        )?;
+        ensure(!redocked_menu, "a floating window remained after consolidation")?;
         let state = desktop.call("ui.inspect", json!({}))?;
         let session = &state["session"];
         case.save_json("redocked-documents.json", session)?;
@@ -100,6 +109,15 @@ fn window_routing(case: &Case, report: &mut Report, marker: &Marker, desktop: &m
         let pixels = marker.capture(case, desktop, DOCUMENTS[0], points, "redocked-pixels.json")?;
         ensure(pixels == changed, "redocking changed the active document's pixels")
     })
+}
+
+fn cascade_enabled(desktop: &mut Desktop) -> TestResult<bool> {
+    // Cascade needs a floating document window. In the tabbed layout the menu item is disabled.
+    let menu = desktop.call("ui.menu.list", json!({}))?;
+    menu.as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == "window.arrange.cascade"))
+        .and_then(|row| row["enabled"].as_bool())
+        .ok_or_else(|| "the Window menu did not report whether Cascade is enabled".into())
 }
 
 fn editable_text(case: &Case, report: &mut Report, desktop: &mut Desktop) -> TestResult<()> {
