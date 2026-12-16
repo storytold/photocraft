@@ -109,8 +109,8 @@ fn jitter_leaves_an_inner_gradients_opacity_alone() {
     assert!(render(inner_glow(fading_red(), 1.0)) == render(inner_glow(fading_red(), 0.0)));
 }
 
-/// Jitter with another blend mode, Choke, Noise or a custom contour was not measured, so those
-/// glows keep painting without scatter: Jitter 100 matches Jitter 0.
+/// Jitter with another blend mode, Choke, Noise, a custom contour, the Precise technique or the
+/// Center source was not measured, so those glows keep painting without scatter: Jitter 100 matches Jitter 0.
 #[test]
 fn unmeasured_inner_glow_combinations_ignore_jitter() {
     let base = || inner_glow(red_to_blue(), 1.0);
@@ -124,6 +124,8 @@ fn unmeasured_inner_glow_combinations_ignore_jitter() {
         ("Choke 20", Glow { spread: 0.2, ..base() }),
         ("Noise 20", Glow { noise: 0.2, ..base() }),
         ("a custom contour", Glow { contour: cone, ..base() }),
+        ("Precise", Glow { technique: GlowTechnique::Precise, ..base() }),
+        ("Center", Glow { source: GlowSource::Center, ..base() }),
     ];
     for (name, glow) in cases {
         let unjittered = Glow { jitter: 0.0, ..glow.clone() };

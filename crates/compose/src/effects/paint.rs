@@ -996,7 +996,7 @@ pub(super) fn paint_glow(
             Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() }
         }
     };
-    let jitter = measured_glow_jitter(g);
+    let jitter = measured_glow_jitter(g, whole_shape.is_some());
     let w = m.w.max(1);
     paint(
         dst,
@@ -1014,20 +1014,25 @@ pub(super) fn paint_glow(
 }
 
 /// The Jitter a glow paints with: its `jitter` with the Normal blend mode, no Spread (Choke for an
-/// Inner Glow), no Noise and the Linear contour, the only case the reference application was
-/// measured in; any other combination keeps painting without scatter until it is measured
-/// (#14949, #14925). The GPU planner sends the same value.
-pub fn measured_glow_jitter(g: &Glow) -> f32 {
-    let measured = g.common.blend == BlendMode::Normal && g.spread <= 0.0 && g.noise <= 0.0 && matches!(g.contour, Contour::Linear);
+/// Inner Glow), no Noise and the Linear contour, and for an `inner` glow also the Softer technique
+/// and the Edge source (Precise and Center were not measured); any other combination keeps
+/// painting without scatter until it is measured (#14949, #14925). The GPU planner sends the same
+/// value.
+pub fn measured_glow_jitter(g: &Glow, inner: bool) -> f32 {
+    let measured = g.common.blend == BlendMode::Normal
+        && g.spread <= 0.0
+        && g.noise <= 0.0
+        && matches!(g.contour, Contour::Linear)
+        && (!inner || (g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge));
     if measured && g.jitter.is_finite() { g.jitter.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// A glow's gradient position `t` at document pixel `(x, y)` moved by Jitter `amount` (`0..=1`):
 /// `t + amount × (2n − 1)`, clamped to the gradient, with `n` the pixel's [`hash_noise`] taken
 /// with the axes swapped so the scatter does not follow Dissolve's speckle. The same pixel
-/// always moves the same way, so a render repeats. Beyond the glow's reach (`t` at the right
-/// stop) nothing moves, so an inner glow's interior keeps the right stop (#14925). The GPU's
-/// `glow_jitter` is the same rule.
+/// always moves the same way, so a render repeats. Nothing moves at the gradient's end
+/// (`t >= 1`, which may lie past the last colour stop), so the interior of a measured inner glow
+/// keeps the right stop (#14925). The GPU's `glow_jitter` is the same rule.
 fn glow_jitter(t: f32, amount: f32, x: i64, y: i64) -> f32 {
     if !amount.is_finite() || amount <= 0.0 || t >= 1.0 {
         return t;
