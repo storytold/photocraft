@@ -31,14 +31,56 @@ pub struct SpellDialog {
     /// continues it ([`crate::actions::resume`]).
     #[serde(skip)]
     pub resume: Option<u64>,
+    /// Opened while editing type: the characters of the edited layer that are checked (#14186).
+    #[serde(skip)]
+    edit_scope: Option<EditScope>,
+}
+
+/// The characters of the edited type layer that a check opened while editing covers (#14186): from the caret to the
+/// end of the text, or the selection. A correction inside changes the text's length, so the end is kept as the number
+/// of characters after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EditScope {
+    layer: LayerId,
+    start: usize,
+    after: usize,
+}
+
+impl EditScope {
+    /// The live edit's scope: from the caret to the end of the text without a selection, else the selection. `None`
+    /// without a live edit, for a Type Mask edit (not measured) and for a played Check Spelling step.
+    fn of_edit(app: &PhotocraftApp, resume: Option<u64>) -> Option<Self> {
+        let (layer, caret, anchor) = crate::type_tool::active_edit(app).filter(|ed| !ed.mask && resume.is_none()).map(|ed| (ed.layer, ed.caret, ed.anchor))?;
+        let len = text_of(app, layer).chars().count();
+        let (start, end) = if caret == anchor { (caret, len) } else { (caret.min(anchor), caret.max(anchor)) };
+        let end = end.min(len);
+        Some(EditScope { layer: LayerId(layer), start: start.min(end), after: len - end })
+    }
+
+    /// The checked characters of the layer's text as it is now.
+    fn range(self, app: &PhotocraftApp) -> Range<usize> {
+        let end = text_of(app, self.layer.0).chars().count().saturating_sub(self.after);
+        self.start.min(end)..end
+    }
+
+    /// Sets the list params `p` to this scope: the one layer and its range, whatever Check All Layers is.
+    fn apply(self, app: &PhotocraftApp, p: &mut Value) {
+        let range = self.range(app);
+        p["allLayers"] = json!(false);
+        p["layer"] = json!(self.layer.0);
+        p["range"] = json!([range.start, range.end]);
+    }
 }
 
 /// The engine's misspellings, as the raw JSON items of `edit.checkSpelling`. A single-layer check without a layer
 /// lists nothing: an absent opening layer must not adopt the newly active one. Check All Layers starts at the opening
-/// layer, or top to bottom (null) without one (#14174).
-fn list(app: &mut PhotocraftApp, all_layers: bool, layer: Option<LayerId>, ignore: &[String]) -> Vec<Value> {
+/// layer, or top to bottom (null) without one (#14174). A check opened while editing type covers only its `edit`
+/// scope (#14186).
+fn list(app: &mut PhotocraftApp, all_layers: bool, layer: Option<LayerId>, edit: Option<EditScope>, ignore: &[String]) -> Vec<Value> {
     let mut p = json!({ "action": "list", "allLayers": all_layers, "ignore": ignore, "suggestions": 8 });
-    if all_layers {
+    if let Some(edit) = edit {
+        edit.apply(app, &mut p);
+    } else if all_layers {
         p["from"] = json!(layer.map(|l| l.0));
     } else {
         let Some(layer) = layer else { return Vec::new() };
@@ -95,29 +137,34 @@ fn relist(app: &mut PhotocraftApp) -> Vec<SpellingItem> {
     let (checked, ignored) = (dialog.all_layers_checked(), dialog.ignored().to_vec());
     let Some(spell) = app.ui.type_panels.spell.as_mut() else { return Vec::new() };
     spell.all_layers = checked;
-    let layer = spell.layer;
-    let raw = list(app, checked, layer, &ignored);
+    let (layer, edit) = (spell.layer, spell.edit_scope);
+    let raw = list(app, checked, layer, edit, &ignored);
     to_items(app, &raw)
 }
 
 /// Opens Edit › Check Spelling (returns the misspellings). Opening it again while an action waits
-/// at a Check Spelling step keeps that action's token, so Done still continues it.
+/// at a Check Spelling step keeps that action's token, so Done still continues it. Opened while editing type, it
+/// checks only the edited layer from the caret to the end of its text (no wrap), or only the selection, with Check All
+/// Layers greyed and unticked; `all_layers` stays the remembered state and the edit stays open (#14186).
 pub fn open_spelling(app: &mut PhotocraftApp, all_layers: bool) -> Result<Value, String> {
     let resume = app.ui.type_panels.spell.as_ref().and_then(|d| d.resume);
     let layer = if resume.is_some() { app.ui.type_panels.spell.as_ref().and_then(|d| d.layer) } else { app.session.active().and_then(|st| st.active_layer) };
+    let edit_scope = EditScope::of_edit(app, resume);
     let mut params = json!({ "action": "list", "allLayers": all_layers });
-    if !all_layers {
+    if let Some(edit) = edit_scope {
+        edit.apply(app, &mut params);
+    } else if !all_layers {
         params["layer"] = json!(layer.ok_or("no layer was selected for this spelling check")?.0);
     }
     app.session.execute("edit.checkSpelling", params).map_err(|e| e.to_string())?;
-    let raw = list(app, all_layers, layer, &[]);
+    let raw = list(app, all_layers, layer, edit_scope, &[]);
     let type_edit = crate::type_tool::active_edit(app).zip(app.session.active()).map(|(ed, st)| (st.doc.id, ed.session.clone()));
-    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, type_edit, resume });
+    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, type_edit, resume, edit_scope });
     let items = to_items(app, &raw);
     // Opening over an open dialog replaces it and leaves the replaced one's Cancel as a result; that Cancel is not
     // the new dialog's, so it is dropped.
     let replaced = app.framework.dialogs.is_open::<CheckSpellingDialog>();
-    app.framework.dialogs.open(CheckSpellingDialog::new(items).all_layers(all_layers));
+    app.framework.dialogs.open(CheckSpellingDialog::new(items).all_layers(all_layers).all_layers_locked(edit_scope.is_some()));
     if replaced {
         let _ = app.framework.dialogs.take::<CheckSpellingDialog>();
     }
@@ -358,3 +405,7 @@ mod spell_order_ui_tests;
 #[cfg(test)]
 #[path = "../type_spell_keys_tests.rs"]
 mod spell_keys_tests;
+
+#[cfg(test)]
+#[path = "../type_spell_edit_mode_tests.rs"]
+mod spell_edit_mode_tests;
