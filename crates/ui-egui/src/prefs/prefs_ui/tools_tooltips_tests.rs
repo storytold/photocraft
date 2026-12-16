@@ -12,8 +12,8 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 const GRAPH: (Role, &str) = (Role::Group, "Pressure Curve");
 
 /// The page's controls by role and label, as the accessibility tree names them.
+/// Show Tooltips is not among them: #17388 made it the Notifications page's one Tooltips switch.
 const CONTROLS: &[(Role, &str)] = &[
-    (Role::CheckBox, "Show tooltips"),
     (Role::CheckBox, "Use Shift Key for Tool Switch"),
     (Role::CheckBox, "Zoom Clicked Point to Center"),
     (Role::CheckBox, "Enable Flick Panning"),
@@ -127,7 +127,7 @@ fn every_tools_control_shows_its_own_tooltip_and_no_caption_line() {
 #[test]
 fn either_show_tooltips_switch_off_hides_the_tools_tooltips() {
     let mut h = harness();
-    let sample = [CONTROLS[10], CONTROLS[12], GRAPH, (Role::Button, "Soft"), (Role::SpinButton, "Nudge Bundle Pause (ms)")];
+    let sample = [CONTROLS[9], CONTROLS[11], GRAPH, (Role::Button, "Soft"), (Role::SpinButton, "Nudge Bundle Pause (ms)")];
     for (interface_on, tools_on) in [(false, true), (true, false), (true, true)] {
         h.state_mut().session.edit_prefs(|p| {
             p.interface.show_tooltips = interface_on;

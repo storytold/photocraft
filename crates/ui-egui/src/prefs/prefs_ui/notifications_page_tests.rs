@@ -242,9 +242,13 @@ fn the_page_shows_its_three_rows_in_order() {
         "System alerts (always active)",
         "Error messages, legal consent requests and other messages the app needs.",
         "Tooltips",
-        "Text-only tool labels on hover.",
     ];
     let tops: Vec<f32> = order.iter().map(|line| top(line)).collect();
+    // A setting's help is its control's hover tooltip and accessible description, not a painted line, since the
+    // craft-libs Preferences window #19008 (later) builds on.
+    assert!(!texts.iter().any(|(text, _)| text == "Text-only tool labels on hover."), "the Tooltips help is no painted line");
+    let tooltips = h.get_by_role_and_label(Role::CheckBox, "Tooltips");
+    assert_eq!(tooltips.accesskit_node().description().as_deref(), Some("Text-only tool labels on hover."), "the Tooltips help describes its switch");
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "top to bottom {order:?}: {tops:?}");
     assert_eq!(texts.iter().filter(|(text, _)| text == "Tooltips").count(), 1, "Tooltips is labelled once");
     assert_eq!(texts.iter().filter(|(text, _)| text == "Set your notification preferences.").count(), 1, "the intro line is painted once, not label plus help");
