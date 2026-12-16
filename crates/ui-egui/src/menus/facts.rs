@@ -137,8 +137,9 @@ struct UiRuleFacts<'a> {
     updates_available: bool,
     /// The locked workspace greys the panel commands that move, float or close panels.
     workspaces_locked: bool,
-    /// Window › Arrange: the docked and floating document windows.
-    document_windows: (usize, usize),
+    /// Window › Arrange: the docked and floating document windows, and the views they show (a second window of a
+    /// document joins a group without adding one, and 4-up and 6-up count it, #19909).
+    document_windows: (usize, usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
     /// Edit › Copy: path components are selected, so it copies them.
@@ -295,7 +296,7 @@ impl<'a> RuleFacts<'a> {
                 clipboard_kinds: super::state::clipboard_kinds(app),
                 updates_available: app.updates_rt.available(),
                 workspaces_locked: app.workspaces.set.locked,
-                document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),
+                document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len(), crate::canvas::tabs::view_count(app)),
                 batch_action: crate::actions::selected_action(app).is_some(),
                 components_selected: crate::path_components::copies(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
