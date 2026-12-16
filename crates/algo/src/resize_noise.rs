@@ -95,6 +95,9 @@ pub fn packed_reload_bytes(source_tiles: usize, _format: PixelFormat) -> Result<
 /// `max_extra_bytes` first protects coordinate storage, then admits unique candidate
 /// output tiles, scratch and conservative metadata before the Surface COW clone. The underlying
 /// raster API's map/Arc metadata allocations remain infallible; pixel buffers are fallible.
+/// This worker limit covers the plan, COW output/metadata and decoded patch/read/result
+/// buffers, not source tile residency or packed scratch reload buffers. Image Size
+/// forecasts those separately; on native this is not a memory reservation.
 /// Callers must use this inside their existing transactional edit/memory admission.
 pub fn reduce_noise(source: Surface, area: Rect, amount: u8, max_extra_bytes: usize, interrupt: &Interrupt<'_>) -> Result<Surface, Error> {
     if amount > 100 {
