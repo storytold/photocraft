@@ -208,7 +208,10 @@ pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_col
     let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Cmyk, depth, true));
     match f {
         Fill::Solid(c) => surface.fill_rect(rect, &native_cmyk(*c)),
-        Fill::Gradient { .. } => surface.write_region(rect, render_cmyk_gradient(f, rect, frame)?.as_flattened()),
+        Fill::Gradient { .. } => {
+            let px = render_ramp(f, rect, frame, Ramp::with_colors(f, native_cmyk), None);
+            surface.write_region(rect, px.as_flattened());
+        }
         Fill::Pattern { .. } => return None,
     }
     surface.prune();
@@ -216,11 +219,32 @@ pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_col
 }
 
 /// The native CMYK samples (C, M, Y, K, alpha per pixel, row-major) of gradient `f` over `rect`,
-/// as [`render_cmyk_fill`] writes them; `None` for a solid colour or a pattern. For callers that
-/// write the samples into their own surface with a fallible write.
-pub fn render_cmyk_gradient(f: &Fill, rect: Rect, frame: Rect) -> Option<Vec<[f32; 5]>> {
-    let Fill::Gradient { .. } = f else { return None };
-    Some(render_ramp(f, rect, frame, Ramp::with_colors(f, native_cmyk), None))
+/// as [`render_cmyk_fill`] writes them; `Ok(None)` for a solid colour or a pattern. For callers
+/// that write the samples into their own surface with a fallible write; fails rather than aborts
+/// when the samples cannot be allocated.
+pub fn try_render_cmyk_gradient(f: &Fill, rect: Rect, frame: Rect) -> Result<Option<Vec<[f32; 5]>>, photocraft_raster::AllocationError> {
+    let Fill::Gradient { .. } = f else { return Ok(None) };
+    let mut px = try_pixels::<5>(rect)?;
+    render_ramp_into(f, rect, frame, Ramp::with_colors(f, native_cmyk).as_ref(), None, &mut px);
+    Ok(Some(px))
+}
+
+/// [`render_quantized`] that fails rather than aborts when the pixels cannot be allocated.
+pub fn try_render_quantized(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>) -> Result<Vec<[f32; 4]>, photocraft_raster::AllocationError> {
+    let mut px = try_pixels::<4>(rect)?;
+    render_quantized_into(f, rect, frame, quantum, &mut px);
+    Ok(px)
+}
+
+/// Zeroed pixels of `N` samples over `rect`, allocated fallibly.
+fn try_pixels<const N: usize>(rect: Rect) -> Result<Vec<[f32; N]>, photocraft_raster::AllocationError> {
+    use photocraft_raster::AllocationError::{NotEnoughMemory, SizeOverflow};
+    let len = usize::try_from(rect.width()).ok().and_then(|w| usize::try_from(rect.height()).ok().and_then(|h| w.checked_mul(h))).ok_or(SizeOverflow)?;
+    let bytes = len.checked_mul(std::mem::size_of::<[f32; N]>()).ok_or(SizeOverflow)?;
+    let mut px = Vec::new();
+    px.try_reserve_exact(len).map_err(|_| NotEnoughMemory { bytes })?;
+    px.resize(len, [0.0f32; N]);
+    Ok(px)
 }
 
 fn native_cmyk(c: photocraft_doc::Color) -> [f32; 5] {

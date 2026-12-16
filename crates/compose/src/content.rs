@@ -260,14 +260,23 @@ pub fn render_fill_content(layer: &Layer, f: &Fill, canvas: Rect, patterns: &[Pa
 /// document's fill layers in [`pattern::PatternSpace::of_pixels`] of the document, so they are
 /// what the compositor shows for the layer.
 pub fn render_fill_content_in(layer: &Layer, f: &Fill, canvas: Rect, patterns: &[Pattern], space: pattern::PatternSpace) -> Buffer {
-    render_fill_content_over(layer, f, canvas, canvas, patterns, space)
+    let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
+    render_fill(f, canvas, fill_frame(layer, canvas), &prepared, None)
 }
 
 /// [`render_fill_content_in`] over `rect` alone, the fill still laid out as it is over `canvas`:
-/// part of the canvas without rendering all of it.
-pub fn render_fill_content_over(layer: &Layer, f: &Fill, rect: Rect, canvas: Rect, patterns: &[Pattern], space: pattern::PatternSpace) -> Buffer {
+/// part of the canvas without rendering all of it. Fails rather than aborts when the pixels cannot
+/// be allocated.
+pub fn try_render_fill_content_over(
+    layer: &Layer,
+    f: &Fill,
+    rect: Rect,
+    canvas: Rect,
+    patterns: &[Pattern],
+    space: pattern::PatternSpace,
+) -> Result<Buffer, photocraft_raster::AllocationError> {
     let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
-    render_fill(f, rect, fill_frame(layer, canvas), &prepared, None)
+    render_fill_with(f, rect, fill_frame(layer, canvas), &prepared, None, &crate::FallibleBufferAlloc)
 }
 
 /// `quantum`: the document depth's levels, which a dithered gradient is rounded to

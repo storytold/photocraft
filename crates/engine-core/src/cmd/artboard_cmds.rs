@@ -981,7 +981,8 @@ fn overlapping_layers(doc: &Document, id: LayerId, rect: Rect) -> Result<Vec<Lay
     let above = doc.layers.iter().skip_while(|l| l.id != id).skip(1);
     let mut out = Vec::new();
     // Whether the base a clipped loose layer clips to is in the file: at first the exported board
-    // itself, which stays an artboard there. A board above never is: as a plain group over its
+    // itself (an artboard in the file, or a plain group where a PSD does not preserve artboards).
+    // A board above never is: as a plain group over its
     // added background it would clip the layer to more than its layers.
     let mut base_kept = true;
     for l in above {
@@ -1042,8 +1043,9 @@ fn overlapping_layers(doc: &Document, id: LayerId, rect: Rect) -> Result<Vec<Lay
 /// Fails when there is not enough memory to keep a fill's layout ([`keep_fill_layout`]).
 fn loose_layer(doc: &Document, l: &Layer, board: Rect, base_kept: &mut bool) -> Result<Option<Layer>> {
     if l.clipped {
-        // A clipped layer only ever paints inside its base.
-        if !*base_kept || !l.visible {
+        // A clipped layer only ever paints inside its base; one that misses the board stays out
+        // even over the exported board.
+        if !*base_kept || !l.visible || photocraft_compose::change_bounds(l, board).is_some_and(|r| r.is_empty()) {
             return Ok(None);
         }
     } else {
@@ -1089,35 +1091,43 @@ fn keep_fill_layout(doc: &Document, l: &mut Layer, board: Rect, reach: i32) -> R
     // Past the canvas only as far as the effects reach: the compositor renders the fill there
     // for them, while the canvas itself shows nothing past its edge.
     let r = board.inflate(reach).intersect(&canvas.inflate(reach));
-    if r.is_empty() {
-        return Ok(());
-    }
     let frame = photocraft_compose::fill_frame(l, canvas);
     // A CMYK document's colours are separated through its own profile, as the compositor reads the
     // cache back; the built-in profile would shift the colours of a document tagged with another.
     let space = photocraft_compose::cmyk_space(doc);
     let surface = photocraft_color::convert::with_cmyk_space(space.as_ref(), || -> Result<Surface> {
         let fmt = doc.pixel_format();
+        let mut s = Surface::new(fmt);
+        // A board wholly off the canvas gets an empty cache all the same: without one the
+        // compositor would lay the fill out again on the board.
+        if r.is_empty() {
+            return Ok(s);
+        }
+        let no_memory = |e: &dyn std::fmt::Display| {
+            EngineError::Other(format!("not enough memory to keep the layout of fill layer “{}” in an artboard's file ({e}); no file was written", l.name))
+        };
         // Native CMYK samples, as the compositor and a PSD save render a CMYK document's fill
         // (`render_cmyk_fill`), written with the same fallible write as the other fills.
-        let cmyk = if doc.mode == ColorMode::Cmyk { photocraft_compose::gradient_fill::render_cmyk_gradient(&f, r, frame) } else { None };
+        let cmyk = if doc.mode == ColorMode::Cmyk {
+            photocraft_compose::gradient_fill::try_render_cmyk_gradient(&f, r, frame).map_err(|e| no_memory(&e))?
+        } else {
+            None
+        };
         let (vals, prune): (Vec<f32>, bool) = match cmyk {
-            Some(px) => (px.into_flattened(), true),
+            Some(px) => (flatten(px.iter().flatten().copied(), px.len() * 5).map_err(|e| no_memory(&e))?, true),
             None => {
                 let px = match &f {
                     // Dithered to the document's depth, as the compositor renders it.
                     photocraft_doc::Fill::Gradient { .. } => {
-                        photocraft_compose::gradient_fill::render_quantized(&f, r, frame, photocraft_compose::adjustment_quantum(doc.depth))
+                        photocraft_compose::gradient_fill::try_render_quantized(&f, r, frame, photocraft_compose::adjustment_quantum(doc.depth))
+                            .map_err(|e| no_memory(&e))?
                     }
-                    _ => pattern_pixels(doc, l, &f, r),
+                    _ => pattern_pixels(doc, l, &f, r).map_err(|e| no_memory(&e))?,
                 };
-                (px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)).collect(), false)
+                (flatten(px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)), px.len() * fmt.channels()).map_err(|e| no_memory(&e))?, false)
             }
         };
-        let mut s = Surface::new(fmt);
-        s.try_write_region(r, &vals).map_err(|e| {
-            EngineError::Other(format!("not enough memory to keep the layout of fill layer “{}” in an artboard's file ({e}); no file was written", l.name))
-        })?;
+        s.try_write_region(r, &vals).map_err(|e| no_memory(&e))?;
         if prune {
             s.prune();
         }
@@ -1128,10 +1138,19 @@ fn keep_fill_layout(doc: &Document, l: &mut Layer, board: Rect, reach: i32) -> R
 }
 
 /// Pattern fill `f` of layer `l` over `r` (row-major RGBA), laid out as the document lays it out
-/// (on the canvas, as a PSD save stores a fill layer's pixels), rendered over `r` alone.
-fn pattern_pixels(doc: &Document, l: &Layer, f: &photocraft_doc::Fill, r: Rect) -> Vec<[f32; 4]> {
+/// (on the canvas, as a PSD save stores a fill layer's pixels), rendered over `r` alone. Fails
+/// when the pixels cannot be allocated.
+fn pattern_pixels(doc: &Document, l: &Layer, f: &photocraft_doc::Fill, r: Rect) -> std::result::Result<Vec<[f32; 4]>, photocraft_raster::AllocationError> {
     let space = photocraft_compose::pattern::PatternSpace::of_pixels(doc);
-    photocraft_compose::render_fill_content_over(l, f, r, doc.bounds(), &doc.patterns, space).into_px()
+    Ok(photocraft_compose::try_render_fill_content_over(l, f, r, doc.bounds(), &doc.patterns, space)?.into_px())
+}
+
+/// The samples `it` yields (`len` of them) in one fallibly allocated vector.
+fn flatten(it: impl Iterator<Item = f32>, len: usize) -> std::result::Result<Vec<f32>, std::collections::TryReserveError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)?;
+    v.extend(it);
+    Ok(v)
 }
 
 /// Moves layer `l` of `doc` by whole pixels into a board's file, where the whole canvas moves:
@@ -1144,7 +1163,7 @@ fn shift_for_export(doc: &Document, l: &mut Layer, dx: i32, dy: i32) {
     crate::commands::translate_layer(doc, l, dx, dy);
     crate::vector_cmds::translate_vectors(doc, l, f64::from(dx), f64::from(dy));
     shift_unmoved(l, dx, dy);
-    keep_shape_pixels(&old, l, dx, dy);
+    keep_shape_pixels(doc.bounds(), &old, l, dx, dy);
 }
 
 /// The part of [`shift_for_export`] the Move tool leaves in place.
@@ -1324,16 +1343,27 @@ fn name_border_width(w: u32, h: u32) -> u32 {
 /// canvas would then start again at the file's edge, and within the file (the name border) the
 /// shape would be cut at the file's old size, cutting off the part of a loose shape (#22400) or of
 /// the board's own shape that the larger file shows.
-fn keep_shape_pixels(old: &Layer, l: &mut Layer, dx: i32, dy: i32) {
+///
+/// Only a shape whose path (and stroke) lay within `canvas`, the canvas its pixels were rendered
+/// against, keeps them: they are whole. A shape reaching past it, or wholly off it (a board past
+/// the canvas edge), has a render cut at the canvas or empty, so the render the move made stays.
+fn keep_shape_pixels(canvas: Rect, old: &Layer, l: &mut Layer, dx: i32, dy: i32) {
     match (&old.content, &mut l.content) {
         (LayerContent::Shape(was), LayerContent::Shape(sh)) => {
-            if let Some(c) = &was.cache {
+            let pad = was.stroke.as_ref().filter(|s| s.opacity > 0.0).map_or(0.0, |s| f64::from(s.width.ceil()));
+            let whole = was.path.control_bounds().is_some_and(|(x0, y0, x1, y1)| {
+                (x0 - pad) >= f64::from(canvas.x0)
+                    && (y0 - pad) >= f64::from(canvas.y0)
+                    && (x1 + pad) <= f64::from(canvas.x1)
+                    && (y1 + pad) <= f64::from(canvas.y1)
+            });
+            if let Some(c) = was.cache.as_ref().filter(|_| whole) {
                 sh.cache = Some(crate::layer_multi_cmds::shift_surface(c, dx, dy));
             }
         }
         (LayerContent::Group(was), LayerContent::Group(g)) => {
             for (o, c) in was.children.iter().zip(g.children.iter_mut()) {
-                keep_shape_pixels(o, c, dx, dy);
+                keep_shape_pixels(canvas, o, c, dx, dy);
             }
         }
         _ => {}

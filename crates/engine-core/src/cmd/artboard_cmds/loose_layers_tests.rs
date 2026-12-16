@@ -528,3 +528,137 @@ fn a_loose_gradient_in_a_cmyk_document_keeps_its_native_samples_as_its_cache() {
     // Outside the board the cache holds nothing.
     assert_eq!(cache.pixel(100, 50)[4], 0.0);
 }
+
+/// Moves layer `id` by (dx, dy) as the Move tool does.
+fn move_layer(s: &mut Session, id: u64, dx: i32, dy: i32) {
+    s.edit("Move", |doc, _| {
+        let mut l = doc.layer(LayerId(id)).unwrap().clone();
+        crate::commands::translate_layer(doc, &mut l, dx, dy);
+        crate::vector_cmds::translate_vectors(doc, &mut l, f64::from(dx), f64::from(dy));
+        *doc.layer_mut(LayerId(id)).unwrap() = l;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Puts `l` on top of board `board`'s own layers.
+fn add_to_board(s: &mut Session, board: u64, l: Layer) {
+    s.edit("Add", |doc, _| {
+        doc.layer_mut(LayerId(board)).unwrap().children_mut().unwrap().push(l);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A board's own shape keeps showing in its file when the board lies past the canvas: the shape's
+/// pixels were cut at the canvas (none at all), so the file renders it again.
+#[test]
+fn a_shape_on_a_board_past_the_canvas_shows_in_its_file() {
+    let (mut s, [_, green]) = session();
+    s.edit("Shape", |doc, _| {
+        let path = photocraft_vector::shapes::rect(360.0, 60.0, 30.0, 30.0);
+        let mut sh = photocraft_doc::ShapeLayer { path, fill: Some(photocraft_doc::Fill::Solid(Color::rgb(0.1, 0.2, 0.9))), ..Default::default() };
+        crate::vector_cmds::refresh_shape(doc, &mut sh);
+        doc.layer_mut(LayerId(green)).unwrap().children_mut().unwrap().push(Layer::new("Shape", LayerContent::Shape(sh)));
+        Ok(())
+    })
+    .unwrap();
+    let on_canvas = rgb(source_px(&s, 375, 75));
+    assert_ne!(on_canvas, GREEN, "the shape covers the green layer on the canvas");
+    move_layer(&mut s, green, 2000, 0);
+    let out = Out::new("past-canvas");
+    for format in ["png", "psd"] {
+        let f = export(&mut s, &out, green, json!({"format": format}));
+        assert_eq!(rgb(px(&f, 75, 75)), on_canvas, "{format}: the shape at (75, 75)");
+        assert_eq!(rgb(px(&f, 30, 30)), GREEN, "{format}: the green layer beside it");
+    }
+}
+
+/// A board's own layer with an unlinked mask, and its own fill layer with stored pixels, both in
+/// document coordinates: in the board's file they move with the board.
+#[test]
+fn a_boards_own_unlinked_mask_and_stored_fill_pixels_move_with_it() {
+    let (mut s, [_, green]) = session();
+    s.edit("Mask", |doc, _| {
+        let layer = doc.layer_mut(LayerId(green)).unwrap().children_mut().unwrap().iter_mut().find(|l| l.name == "Green").unwrap();
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(320, 0, 370, 400), &[1.0]);
+        mask.linked = false;
+        layer.mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(rgb(source_px(&s, 340, 50)), GREEN, "the mask shows Green here");
+    assert_ne!(rgb(source_px(&s, 400, 50)), GREEN, "and hides it there");
+    let out = Out::new("own-mask");
+    let f = export(&mut s, &out, green, json!({}));
+    for (x, y) in [(340, 50), (400, 50), (310, 140)] {
+        assert_eq!(px(&f, x - 300, y), source_px(&s, x, y), "Green Board at ({x},{y})");
+    }
+    let mut fill = gradient_fill();
+    let fmt = s.active().unwrap().doc.pixel_format();
+    let mut stored = Surface::new(fmt);
+    stored.fill_rect(Rect::new(0, 0, 400, 400), &photocraft_raster::from_rgba(&fmt, [0.1, 0.1, 0.9, 1.0]));
+    stored.fill_rect(Rect::new(400, 0, 800, 400), &photocraft_raster::from_rgba(&fmt, [0.9, 0.9, 0.1, 1.0]));
+    let LayerContent::Fill(g) = &fill.content else { panic!("not a fill") };
+    fill.fill_cache = Some(photocraft_doc::FillCache { fill: g.clone(), surface: stored });
+    add_to_board(&mut s, green, fill);
+    assert_ne!(source_px(&s, 350, 50), source_px(&s, 450, 50), "the stored pixels change at x = 400");
+    for format in ["png", "psd"] {
+        let f = export(&mut s, &out, green, json!({"format": format}));
+        for (x, y) in [(350, 50), (450, 50), (310, 140), (490, 140)] {
+            let (got, want) = (px(&f, x - 300, y), source_px(&s, x, y));
+            assert!(close(got, want), "{format}: Green Board at ({x},{y}): got {got:?}, want {want:?}");
+        }
+    }
+}
+
+/// A board above an exported board that overlaps it keeps its own layer's unlinked mask over the
+/// same part of the board in the exported board's file.
+#[test]
+fn an_overlapping_boards_unlinked_mask_covers_the_same_part_of_the_file() {
+    let (mut s, [_, green]) = session();
+    let over = s.execute("layer.new.artboard", json!({"rect": [250, 20, 150, 150], "name": "Over Board"})).unwrap()["layer"].as_u64().unwrap();
+    let mut blue = pixels(&s.active().unwrap().doc, "Blue", Rect::new(260, 30, 390, 140), [30, 30, 220]);
+    let mut mask = photocraft_doc::LayerMask::hide_all();
+    mask.surface.fill_rect(Rect::new(260, 0, 340, 400), &[1.0]);
+    mask.linked = false;
+    blue.mask = Some(mask);
+    add_to_board(&mut s, over, blue);
+    assert_eq!(rgb(source_px(&s, 320, 60)), [30, 30, 220], "Blue shows inside the mask");
+    assert_ne!(rgb(source_px(&s, 380, 60)), [30, 30, 220], "and not past it");
+    let out = Out::new("overlap-mask");
+    for format in ["png", "psd"] {
+        let f = export(&mut s, &out, green, json!({"format": format}));
+        for (x, y) in [(320, 60), (380, 60), (310, 140)] {
+            assert_eq!(px(&f, x - 300, y), source_px(&s, x, y), "{format}: Green Board at ({x},{y})");
+        }
+    }
+}
+
+/// A loose gradient over a board wholly past the canvas has nothing of the canvas's gradient to
+/// show there; the file does not lay it out again over the board.
+#[test]
+fn a_loose_gradient_does_not_stretch_over_a_board_past_the_canvas() {
+    let (mut s, [_, green]) = session();
+    move_layer(&mut s, green, 2000, 0);
+    add_on_top(&mut s, gradient_fill());
+    let out = Out::new("gradient-past");
+    let f = export(&mut s, &out, green, json!({}));
+    for (x, y) in [(10, 140), (190, 140), (100, 10)] {
+        assert_eq!(rgb(px(&f, x, y)), [255, 255, 255], "the board's white at ({x},{y})");
+    }
+}
+
+/// A loose layer clipped to the exported board (the top one) but lying outside it changes nothing there, so it
+/// does not come into the file as an empty layer.
+#[test]
+fn a_clipped_loose_layer_outside_the_board_stays_out() {
+    let (mut s, [_, green]) = session();
+    let mut beside = pixels(&s.active().unwrap().doc, "Beside", Rect::new(600, 200, 650, 250), [30, 30, 220]);
+    beside.clipped = true;
+    add_on_top(&mut s, beside);
+    let out = Out::new("clipped-outside");
+    let psd = export(&mut s, &out, green, json!({"format": "psd"}));
+    assert_eq!(names(&psd.layers), ["Green Board"]);
+}
