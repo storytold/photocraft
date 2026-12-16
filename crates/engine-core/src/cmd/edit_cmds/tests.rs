@@ -253,6 +253,79 @@ fn active_bounds(s: &Session) -> Rect {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
 }
 
+/// A sprite cell can include a transparent border (#12522). Keep its size and the
+/// position of the painted pixels within it, including when the border comes first.
+#[test]
+fn new_from_clipboard_preserves_marquee_padding() {
+    for command in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 48, "height": 32, "background": "transparent"})).unwrap();
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(17, 8, 32, 24), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 16, "y": 8, "width": 16, "height": 16})).unwrap();
+        s.execute(command, json!({})).unwrap();
+        s.execute("file.newFromClipboard", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().doc.bounds(), Rect::new(0, 0, 16, 16), "{command}");
+        assert_eq!(active_bounds(&s), Rect::new(1, 0, 16, 16), "{command}");
+        s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        assert_eq!(active_bounds(&s), Rect::new(9, 8, 24, 24), "{command}");
+    }
+}
+
+#[test]
+fn paste_centres_painted_pixels_when_marquee_padding_would_hide_them() {
+    for command in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 50, 30), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 90, "height": 90})).unwrap();
+        s.execute(command, json!({})).unwrap();
+        s.execute("file.new", json!({"width": 48, "height": 8})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        // The painted width fits and centres. The taller painted span starts at the top.
+        assert_eq!(active_bounds(&s), Rect::new(4, 0, 44, 20), "{command}");
+        s.execute("file.new", json!({"width": 100, "height": 40})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        assert_eq!(active_bounds(&s), Rect::new(15, 10, 55, 30), "{command}");
+    }
+}
+
+#[test]
+fn copy_keeps_a_partial_selection_tight_even_when_the_gap_is_in_another_tile() {
+    let mut s = session();
+    s.execute("image.canvasSize", json!({"width": 600, "height": 100, "anchor": "topLeft"})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 6, "width": 300, "height": 30})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, Rect::new(8, 6, 308, 36));
+    s.edit("soften", |doc, _| {
+        doc.selection.as_mut().unwrap().write_pixel(300, 10, &[0.5]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, active_bounds(&s));
+}
+
+#[test]
+fn copy_keeps_select_all_tight_and_rejects_a_blank_marquee() {
+    let mut s = session();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let painted = active_bounds(&s);
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, painted);
+    s.execute("select.rect", json!({"x": 60, "y": 60, "width": 16, "height": 16})).unwrap();
+    assert!(s.execute("edit.copy", json!({})).is_err());
+    assert_eq!(s.clipboard.as_ref().unwrap().bounds, painted);
+}
+
 /// New from Clipboard takes the copied document's resolution (Photoshop's Clipboard preset),
 /// so a later Image Size by resolution scales from the right size.
 #[test]
