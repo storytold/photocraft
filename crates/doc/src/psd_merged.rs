@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use crate::{AlphaChannel, ColorMode, ColorTable, Document, Duotone, GlobalLight, Pattern, SampleType, Size, Timeline, layer_tree::LayerTree};
+use crate::{
+    AlphaChannel, ColorMode, ColorTable, Document, Duotone, GlobalLight, Group, Layer, LayerContent, Pattern, SampleType, Size, Timeline, layer_tree::LayerTree,
+};
 
 /// The image data section of the opened file, as it was stored, with the header fields its
 /// encoding depends on, and the document state that image shows.
@@ -81,8 +83,74 @@ impl CompositeState {
             && self.channels == doc.channels
             && self.quick_mask == doc.quick_mask
             && self.patterns == doc.patterns
-            && self.layers == doc.layers
+            && same_layers(&self.layers, &doc.layers)
     }
+}
+
+/// Whether two layer lists are equal but for the groups' `expanded` flag, at every nesting level:
+/// opening or closing a group in the Layers panel is a view change that leaves the merged image
+/// as it was.
+fn same_layers(a: &[Layer], b: &[Layer]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_layer(a, b))
+}
+
+fn same_layer(a: &Layer, b: &Layer) -> bool {
+    // Every field is named, so a field added to `Layer` has to be placed here.
+    let Layer {
+        id,
+        name,
+        visible,
+        locks,
+        blend,
+        opacity,
+        fill_opacity,
+        clipped,
+        mask,
+        vector_mask,
+        effects,
+        label,
+        content,
+        frame,
+        psd_blocks,
+        psd_id,
+        fill_cache,
+        link_group,
+        excluded_channels,
+        blend_if,
+        advanced,
+        video,
+        xmp,
+    } = a;
+    let content_matches = match (content, &b.content) {
+        (LayerContent::Group(x), LayerContent::Group(y)) => {
+            let Group { children, expanded: _, artboard, frame_stroke } = x;
+            artboard == &y.artboard && frame_stroke == &y.frame_stroke && same_layers(children, &y.children)
+        }
+        (x, y) => x == y,
+    };
+    content_matches
+        && id == &b.id
+        && name == &b.name
+        && visible == &b.visible
+        && locks == &b.locks
+        && blend == &b.blend
+        && opacity == &b.opacity
+        && fill_opacity == &b.fill_opacity
+        && clipped == &b.clipped
+        && mask == &b.mask
+        && vector_mask == &b.vector_mask
+        && effects == &b.effects
+        && label == &b.label
+        && frame == &b.frame
+        && psd_blocks == &b.psd_blocks
+        && psd_id == &b.psd_id
+        && fill_cache == &b.fill_cache
+        && link_group == &b.link_group
+        && excluded_channels == &b.excluded_channels
+        && blend_if == &b.blend_if
+        && advanced == &b.advanced
+        && video == &b.video
+        && xmp == &b.xmp
 }
 
 // `Arc`'s own equality only short-circuits on pointer identity for `Eq` data, which these are not:

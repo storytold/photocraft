@@ -1218,7 +1218,7 @@ pub(crate) fn merged_to_keep(
     let known = !matches!(image.compression, craft_psd::compression::Compression::Unknown(_));
     // An unassigned colour mode opens as RGB, which a save never writes the stored image for.
     let known_mode = doc_mode(file.header.color_mode).is_some();
-    if !layered || multichannel || !known_mode || file.layers().is_empty() || file.has_real_merged_data() == Some(false) || !known {
+    if !layered || multichannel || !known_mode || file.layers().is_empty() || file.has_real_merged_data() != Some(true) || !known {
         return Ok(None);
     }
     let len = image.encoded_len();
