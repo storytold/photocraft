@@ -20,7 +20,7 @@ fn preferences_submenu_reads_in_the_reference_order_with_two_separators() {
             "Interface…",
             "Workspace…",
             "Tools…",
-            "History Log…",
+            "History & Content Credentials…",
             "File Handling…",
             "Export…",
             "Performance…",
