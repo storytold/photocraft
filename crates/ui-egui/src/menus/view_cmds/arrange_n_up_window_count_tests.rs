@@ -51,9 +51,11 @@ fn six_up_waits_for_the_sixth_document_window() {
 fn a_second_window_of_a_document_counts_toward_four_up() {
     let (mut app, ctx) = documents(3);
     assert!(!enabled(&mut app, &ctx, FOUR_UP), "three document windows: 4-up is greyed");
-    let before = app.ui.document_windows.floating.len();
+    let doc = app.session.active().unwrap().doc.id;
+    let before = crate::canvas::document_windows::views_of(&app, doc).len();
     crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    assert!(app.ui.document_windows.floating.len() > before, "New Window for Document opened a second window");
+    // Main's #21700 (later) opens the second window as a docked tab, not a floating window.
+    assert!(crate::canvas::document_windows::views_of(&app, doc).len() > before, "New Window for Document opened a second window");
     assert_eq!(app.session.documents().len(), 3, "the second window is not a new document");
     assert!(enabled(&mut app, &ctx, FOUR_UP), "three documents plus a second window: 4-up is enabled");
     assert!(!enabled(&mut app, &ctx, SIX_UP), "three documents plus a second window: 6-up is greyed");
