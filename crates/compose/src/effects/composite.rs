@@ -561,7 +561,7 @@ impl<'a> EffectPass<'a> {
         let full = Map { w, h, v: shape.v.iter().map(|a| if inside(*a) { 1.0 } else { 0.0 }).collect() };
         for (_, e) in self.rev() {
             if let Effect::PatternOverlay { common, name, id, scale, angle, link, phase } = e {
-                paint_pattern(lay, &full, patterns, name, id, Placement::anchored(anchor, *link, *phase, *scale, *angle), big, common.blend, common.opacity);
+                paint_pattern(lay, &full, patterns, name, id, Placement::overlay(anchor, *link, *phase, *scale, *angle), big, common.blend, common.opacity);
             }
         }
         for (_, e) in self.rev() {

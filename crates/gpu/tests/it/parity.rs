@@ -1603,6 +1603,42 @@ fn gradient_overlay_centre_gpu_matches_cpu() {
     }
 }
 
+/// #14961: an unlinked, unrotated Pattern Overlay reads a magnified tile at pixel indices and
+/// rounds a half-pixel phase on the GPU as on the CPU; linked, rotated and minified overlays keep
+/// today's sampling on both.
+#[test]
+fn pattern_overlay_resampling_gpu_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let pat = checker_pattern();
+    let cases: [(f32, f32, bool, (f32, f32)); 8] = [
+        (2.0, 0.0, false, (0.0, 0.0)),
+        (1.5, 0.0, false, (0.0, 0.0)),
+        (2.0, 0.0, false, (10.0, 0.0)),
+        (1.0, 0.0, false, (25.5, -3.5)),
+        (3.25, 0.0, false, (2.5, 1.0)),
+        (0.5, 0.0, false, (0.5, 0.0)),
+        (2.0, 45.0, false, (0.0, 0.0)),
+        (2.0, 0.0, true, (0.5, 0.0)),
+    ];
+    for (scale, angle, link, phase) in cases {
+        let mut doc = Document::with_background("Pattern overlay resampling", Size::new(160, 120), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        doc.patterns.push(pat.clone());
+        let mut layer = Layer::raster("Shape", PixelFormat::RGBA8);
+        layer.surface_mut().unwrap().fill_rect(Rect::new(20, 15, 140, 105), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+        layer.effects.items.push(Effect::PatternOverlay {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            name: pat.name.clone(),
+            id: pat.id.clone(),
+            scale,
+            angle,
+            link,
+            phase,
+        });
+        doc.layers.push(layer);
+        diff_rect(&mut g, &doc, doc.bounds(), &format!("pattern overlay scale {scale} angle {angle} link {link} phase {phase:?}")).unwrap();
+    }
+}
+
 /// #14910: with Align with Layer on, the GPU lays a Gradient Overlay out over the 8-bit layer's
 /// half-opaque pixels like the CPU (squares at 100 % and N %, the box grows only from N = 50 on),
 /// and at 16 bit over every visible pixel as before.
