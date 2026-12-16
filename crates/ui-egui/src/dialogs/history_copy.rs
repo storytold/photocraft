@@ -15,25 +15,50 @@ pub(crate) fn owns(key: &str) -> bool {
     key == KEY
 }
 
-pub(super) fn is_open(app: &PhotocraftApp) -> bool {
-    app.framework.dialogs.open_dialogs().iter().any(|dialog| dialog.key.as_deref().is_some_and(owns))
+/// One pass of the dialog host. Injected input reaches every dialog, the picker's Cancel and Escape included, but it
+/// does not change the picker's choice: only the person at the editor picks the row.
+pub(super) fn run_host(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let chosen = if app.automation_input { choice(app) } else { None };
+    app.framework.dialogs.run(ui);
+    if let Some((id, value)) = chosen
+        && choice(app).is_some_and(|(_, now)| now != value)
+    {
+        // The picker is gone when the pass closed it; then there is nothing to restore.
+        app.framework.dialogs.set_json_field(ui.ctx(), id, STATE, value).ok();
+    }
+}
+
+/// The open picker and the state row it has chosen.
+fn choice(app: &PhotocraftApp) -> Option<(DialogId, Value)> {
+    let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|dialog| dialog.key.as_deref().is_some_and(owns))?;
+    let value = dialog.fields?.get(STATE)?.clone();
+    Some((dialog.id, value))
 }
 
 pub(super) fn document(captured: &Value) -> Option<DocId> {
     captured.get("document")?.as_u64().map(DocId)
 }
 
-pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
-    if app.automation_input || app.programmatic_playback || app.session.authorize.is_some() || app.ui.transform.is_some() || !app.framework.dialogs.is_empty() {
-        return None;
+/// Opens the picker, or says why it cannot open now: the picker is for the editor, so it stays shut for injected input,
+/// a script or an Action playing back, a pending authorization, another dialog, a pending operation and a recording.
+pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, Label> {
+    if app.automation_input || app.programmatic_playback || app.session.authorize.is_some() {
+        return Err(tl!("Open the history copy in the editor.").into());
+    }
+    if app.ui.transform.is_some() {
+        return Err(tl!("Finish the pending editor operation before opening a copy.").into());
+    }
+    if !app.framework.dialogs.is_empty() {
+        return Err(tl!("Close the open dialog before opening a history copy.").into());
     }
     if app.session.recording.target.is_some() {
-        return None;
+        return Err(tl!("Stop recording the action before opening a history copy.").into());
     }
-    let st = app.session.active()?;
+    let none = || Label::from(tl!("There is no history state to copy."));
+    let st = app.session.active().ok_or_else(none)?;
     let history = &st.history;
     let past = history.past_len();
-    let default = history.row_id(past)?.to_string();
+    let default = history.row_id(past).ok_or_else(none)?.to_string();
     let labels = history.entries().into_iter().chain(history.redo_labels().map(str::to_owned));
     let rows: Vec<_> = history
         .row_ids()
@@ -41,6 +66,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
         .enumerate()
         .map(|(index, (id, name))| {
             let position = (index + 1).to_string();
+            let name = crate::panels::history::step_text(&name);
             let label = crate::i18n::fmt(
                 if index == past { tl!("{position}. {name} (Current)") } else { tl!("{position}. {name}") },
                 &[("position", &position), ("name", &name)],
@@ -54,7 +80,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
         "historyGeneration": history.generation(),
         "revision": st.revision,
     });
-    Some(params::open_param_unsaved(app, KEY, DialogFields::new(), captured, move |fields| {
+    Ok(params::open_param_unsaved(app, KEY, DialogFields::new(), captured, move |fields| {
         let state = Param::new(STATE, tl!("History state"), ParamKind::choice(rows.clone(), Some(default.clone())));
         ParamDialog::command(KEY, tl!("Open an Unsaved History Copy"), vec![state]).ok_label(Label::from(tl!("Open Copy"))).values(Bind::bound(fields))
     }))
@@ -132,8 +158,18 @@ mod tests {
         id
     }
 
+    fn pixel_of(doc: &photocraft_doc::Document) -> [f32; 4] {
+        doc.layers.last().unwrap().surface().unwrap().rgba(1, 1)
+    }
+
     fn pixel(st: &photocraft_engine::DocState) -> [f32; 4] {
-        st.doc.layers.last().unwrap().surface().unwrap().rgba(1, 1)
+        pixel_of(&st.doc)
+    }
+
+    /// The pixel of the redo row the helper `choose_redo` picks, as the source holds it before any copy.
+    fn redo_pixel(app: &PhotocraftApp) -> [f32; 4] {
+        let st = app.session.active().unwrap();
+        pixel_of(&st.history.row_doc(st.history.past_len() + 1, &st.doc).unwrap())
     }
 
     #[test]
@@ -146,11 +182,13 @@ mod tests {
         let source_generation = source.history.generation();
         let source_row_ids: Vec<_> = source.history.row_ids().collect();
         let source_pixel = pixel(source);
+        let chosen_pixel = redo_pixel(&app);
+        assert_ne!(chosen_pixel, source_pixel);
         let id = choose_redo(&mut app);
         crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
         assert_eq!(app.session.documents().len(), 1);
         app.automation_input = true;
-        assert!(open(&mut app).is_none());
+        assert!(open(&mut app).is_err());
         app.automation_input = false;
 
         let id = choose_redo(&mut app);
@@ -166,9 +204,10 @@ mod tests {
         assert!(copy.path.is_none());
         assert!(copy.is_dirty());
         assert_eq!(copy.history.past_len(), 0);
-        assert_eq!(pixel(copy), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(pixel(copy), chosen_pixel);
         app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
         assert_eq!(pixel(app.session.active().unwrap()), [0.0, 1.0, 0.0, 1.0]);
+        assert_ne!(pixel(app.session.active().unwrap()), chosen_pixel);
 
         let original = &app.session.documents()[0];
         assert_eq!(original.doc.id, source_id);
@@ -238,19 +277,37 @@ mod tests {
         use crate::control::{ControlRequest, Reply, handle};
         let mut app = app();
         let ctx = app.ctx().clone();
+        let chosen_pixel = redo_pixel(&app);
         let id = choose_redo(&mut app);
         let first = app.session.active().unwrap().history.row_id(0).unwrap().to_string();
         for (method, params) in [
             ("ui.dialog.set", json!({"dialog": id.value().to_string(), "field": STATE, "value": first})),
             ("ui.dialog.confirm", json!({"dialog": id.value().to_string()})),
+            ("ui.dialog.apply", json!({"dialog": id.value().to_string()})),
         ] {
             let (request, _receiver) = ControlRequest::new(method, params);
             let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("expected an immediate refusal") };
             assert!(reply["error"].is_string(), "{reply}");
             assert_eq!(app.session.documents().len(), 1);
         }
+        let (request, _receiver) = ControlRequest::new("ui.dialog.cancel", json!({"dialog": id.value().to_string()}));
+        let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("expected an immediate reply") };
+        assert!(reply["error"].is_null(), "{reply}");
+        assert!(app.framework.dialogs.is_empty());
+        assert_eq!(app.session.documents().len(), 1);
+        let id = choose_redo(&mut app);
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-        assert_eq!(pixel(app.session.active().unwrap()), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(pixel(app.session.active().unwrap()), chosen_pixel);
+    }
+
+    #[test]
+    fn the_button_says_why_the_picker_stays_shut() {
+        let mut app = app();
+        app.automation_input = true;
+        crate::panels::history::apply(&mut app, HistoryEvent::NewDocument);
+        app.automation_input = false;
+        assert!(app.framework.dialogs.is_empty());
+        assert!(app.ui.status_error && !app.ui.status.is_empty());
     }
 
     #[test]

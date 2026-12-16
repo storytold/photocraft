@@ -402,8 +402,9 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
             Err(e) => return Some(err(e)),
         }
     };
-    if key_of(app, id).as_deref().is_some_and(crate::dialogs::history_copy::owns) {
-        return Some(err("Choose and confirm the history copy in the editor."));
+    // The history copy picker is chosen and confirmed in the editor; a control client may only close it.
+    if req.method != "ui.dialog.cancel" && key_of(app, id).as_deref().is_some_and(crate::dialogs::history_copy::owns) {
+        return Some(err("Choose and confirm the history copy in the editor; `ui.dialog.cancel` closes it."));
     }
     Some(match req.method.as_str() {
         "ui.dialog.set" => set(app, ctx, id, p),

@@ -674,9 +674,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
     find_replace_ui::show(app, ui.ctx());
-    if !(app.automation_input && history_copy::is_open(app)) {
-        app.framework.dialogs.run(ui);
-    }
+    history_copy::run_host(app, ui);
     take_results(app, &ui.ctx().clone());
 }
 
