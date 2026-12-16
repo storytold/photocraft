@@ -422,7 +422,7 @@ fn adjustments() -> Vec<CommandSpec> {
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
                 Some(LayerContent::Adjustment(adj)) if reset => format!("Reset {}", adj.label()),
-                Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.label()),
+                Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.layer_label()),
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
             };
