@@ -12,6 +12,9 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     // Right-click the options bar's tool icon (#2825); `tool.resetAll` asks first.
     ("tool.reset", "Reset Tool", &[], None),
     ("tool.resetAll", "Reset All Tools", &[], None),
+    // The picker the toolbar chips open, as rows under Tools in Keyboard Shortcuts; unbound by default (#8762).
+    ("color.picker.foreground", "Color Picker (Foreground Color)", &["Tools"], None),
+    ("color.picker.background", "Color Picker (Background Color)", &["Tools"], None),
     ("window.panel.group", "Change Panel Group", &[], None),
     ("window.panel.layout", "Change Panel Layout", &[], None),
     ("window.panel.move", "Move Panel", &[], None),
