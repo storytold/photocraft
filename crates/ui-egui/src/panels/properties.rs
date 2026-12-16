@@ -18,6 +18,8 @@ pub(super) mod masks_flyout;
 
 #[cfg(test)]
 mod combine_shapes_tests;
+#[cfg(test)]
+mod smart_interpolation_tests;
 
 #[cfg(test)]
 #[path = "properties_transform_union_tests.rs"]
