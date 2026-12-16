@@ -76,15 +76,28 @@ pub(crate) fn canvas_display(
 
 /// What View › Show Active Layer Only adds to `doc`'s display keys (#9705): 0 while it is off (or no layer is active),
 /// else a key of the layer it shows. Folded into [`canvas_display`]'s key and the GPU texture's key, so turning it on or
-/// off, or making another layer active, draws the whole canvas again instead of only an edit's damage.
+/// off, or making another layer active, draws the whole canvas again instead of only an edit's damage. The clipping base
+/// of the active layer and of each group holding it is folded in, as the view shows it: making or releasing a clipping
+/// mask changes what draws beyond the damage of the clipped layer's own bounds.
 pub(crate) fn active_only_key(app: &PhotocraftApp, doc: &Document) -> u64 {
-    app.session
-        .documents()
-        .iter()
-        .find(|st| st.doc.id == doc.id)
-        .filter(|st| st.active_layer_only)
-        .and_then(|st| st.active_layer)
-        .map_or(0, |layer| layer.0.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1 << 60)
+    const MIX: u64 = 0x9e37_79b9_7f4a_7c15;
+    let Some((st, layer)) =
+        app.session.documents().iter().find(|st| st.doc.id == doc.id).filter(|st| st.active_layer_only).and_then(|st| st.active_layer.map(|l| (st, l)))
+    else {
+        return 0;
+    };
+    let mut key = layer.0.wrapping_add(1).wrapping_mul(MIX);
+    let mut level: &[photocraft_doc::Layer] = &st.doc.layers;
+    for &at in st.doc.path_of(layer).iter().flatten() {
+        let clipped = level.get(at).is_some_and(|l| l.clipped);
+        let base = level.get(..at).filter(|_| clipped).and_then(|below| below.iter().rev().find(|l| !l.clipped));
+        if let Some(base) = base {
+            key = (key ^ base.id.0.wrapping_add(1)).wrapping_mul(MIX).rotate_left(23);
+        }
+        let Some(children) = level.get(at).and_then(photocraft_doc::Layer::children) else { break };
+        level = children;
+    }
+    key | 1 << 60
 }
 
 /// What a Multichannel document's ink preview depends on beyond its pixels: Color Settings ›

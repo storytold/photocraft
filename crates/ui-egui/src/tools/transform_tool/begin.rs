@@ -7,8 +7,8 @@ use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{
-    Above, AbovePlan, LayerPreview, Prepared, finish_preview, has_rendered_smart_filters, open_preview, prepare_layer, prepare_lone, prepare_several,
-    preview_image,
+    Above, AbovePlan, LayerPreview, Prepared, covers_of, finish_preview, has_rendered_smart_filters, open_preview, prepare_layer, prepare_lone,
+    prepare_several, preview_image,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
@@ -243,13 +243,14 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let source = doc.clone();
     // Keyboard entry keeps the large-layer job and its progress window. A handle already owns
     // a gesture, so it opens the session immediately and prepares the pixels independently.
-    let plan = (entry == Entry::Command).then(|| AbovePlan::new(&doc, id));
+    let covers = app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc));
+    let plan = (entry == Entry::Command).then(|| AbovePlan::new(&covers, id));
     // The layers of its clipping group are rendered too (#6700).
     let big = plan
         .as_ref()
         .is_some_and(|p| p.area().saturating_add(moving_area).saturating_add(super::clip::ClipPreview::area(&doc, id)) >= PREPARE_IN_BACKGROUND_PX);
     let prepare = move |canceled: &dyn Fn() -> bool| {
-        let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
+        let plan = plan.unwrap_or_else(|| AbovePlan::new(&covers, id));
         let mode = if frame_only {
             LayerPreview::Frame
         } else if fit_unfiltered_pixels {
@@ -415,7 +416,9 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let authorize = super::preview_authorization(app);
     let filtered =
         ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && matches!(&l.content, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))));
-    let top = *ids.last().ok_or("no layer")?;
+    if ids.is_empty() {
+        return Err("no layer".into());
+    }
     if b.is_empty() && !filtered {
         return Err("Could not transform: the layers are empty".into());
     }
@@ -441,9 +444,10 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
+    let covers = app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc));
     let prepare = move |canceled: &dyn Fn() -> bool| {
         photocraft_engine::smart_cmds::with_source_context(path.as_deref(), authorize, || {
-            prepare_several(&source, ids, top, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize))
+            prepare_several(&source, &covers, ids, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize))
         })
     };
     // Filtered pixels can cover far less than the source, even no pixels at all. Every source
@@ -612,7 +616,7 @@ pub(crate) fn begin_content_aware(
         s.prune();
     }
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
-    let above = Above::new(&doc, id, max_side);
+    let above = Above::new(&app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc)), id, max_side);
     above.hide_in(&mut pd.layers);
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), super::preview::read_surface(surf, region, max_side));
     app.transform_preview = Some(OpenPreview {

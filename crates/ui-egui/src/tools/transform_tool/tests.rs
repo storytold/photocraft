@@ -1238,6 +1238,31 @@ fn free_transform_keeps_the_layer_under_the_layers_over_it() {
     cancel(&mut app);
 }
 
+/// View › Show Active Layer Only hides the layers over the moving one on the canvas, so no picture of them is drawn over
+/// the box, when it opens or when an edit rebuilds it.
+#[test]
+fn free_transform_draws_no_hidden_layer_over_the_box_under_show_active_layer_only() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let red = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(16, 16, 40, 40), &[0.0, 1.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
+    let ctx = gpu_ctx();
+    begin(&mut app, &ctx).unwrap();
+    assert!(app.transform_preview.as_ref().unwrap().above.as_ref().unwrap().shown.is_some(), "the layer over it covers the box");
+    cancel(&mut app);
+
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    begin(&mut app, &ctx).unwrap();
+    assert!(app.transform_preview.as_ref().unwrap().above.as_ref().unwrap().shown.is_none(), "the view hides it");
+    cancel(&mut app);
+}
+
 /// #9387: a layer under others keeps its place in the stack when something over it blends or
 /// adjusts (a PSD usually has one): the plain layers over the moving one still cover it.
 #[test]

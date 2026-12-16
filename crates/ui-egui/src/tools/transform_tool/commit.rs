@@ -519,7 +519,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         }
     }
     if let (Some(a), Some(top)) = (pv.above.as_mut(), ids.last()) {
-        a.rebuild(&st.doc, *top);
+        a.rebuild(&super::preview::covers_of(st, &st.doc), *top);
         a.hide_in(&mut pd.layers);
     }
     // A clipping mask made or released while the box is open changes the group it previews with.

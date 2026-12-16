@@ -284,16 +284,27 @@ pub(super) fn prepare_layer(
     })
 }
 
+/// The document the layers covering the moving one are planned from ([`AbovePlan`], [`Above`]): `doc` as the canvas
+/// draws it, so under View › Show Active Layer Only the layers the view hides don't come back over the box (#9705).
+pub(super) fn covers_of(st: &photocraft_engine::DocState, doc: &Arc<Document>) -> Arc<Document> {
+    st.active_layer
+        .filter(|_| st.active_layer_only)
+        .and_then(|layer| photocraft_engine::select_extra_cmds::active_layer_only(doc, doc, layer))
+        .map_or_else(|| doc.clone(), Arc::new)
+}
+
 pub(super) fn prepare_several(
     doc: &Document,
+    covers: &Document,
     ids: Vec<LayerId>,
-    top: LayerId,
     b: photocraft_geom::Rect,
     session: u64,
     max_side: usize,
     canceled: &dyn Fn() -> bool,
 ) -> PreviewResult {
     use photocraft_engine::transform_cmds as tc;
+    // The topmost of the moving layers: the layers over it cover the box.
+    let top = *ids.last().ok_or("no layer")?;
     // `under`: the canvas under the box, without the moving pixels. `moving`: those pixels alone.
     let mut under = doc.clone();
     let mut lifted = Vec::new();
@@ -319,7 +330,7 @@ pub(super) fn prepare_several(
     }
 
     check_cancel(canceled)?;
-    let above = Above::new(doc, top, max_side);
+    let above = Above::new(covers, top, max_side);
     above.hide_in(&mut under.layers);
     // Opacity, fill, masks and styles are in the composite already.
     let mut several = Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b };

@@ -51,3 +51,15 @@ fn the_canvas_shows_only_the_active_layer_and_follows_it() {
     let (plain, _) = display_doc(&mut app, 0);
     assert!(std::sync::Arc::ptr_eq(&plain, &app.session.documents()[0].doc));
 }
+
+#[test]
+fn making_or_releasing_a_clipping_mask_on_the_active_layer_draws_the_canvas_again() {
+    let mut app = app();
+    app.run("view.showActiveLayerOnly", json!({})).unwrap();
+    let alone = display_key(&app);
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    let clipped = display_key(&app);
+    assert_ne!(clipped, alone, "the clipping base is drawn now");
+    app.run("layer.releaseClippingMask", json!({})).unwrap();
+    assert_eq!(display_key(&app), alone, "released, the base is hidden again");
+}
