@@ -11,7 +11,8 @@ pub fn layout(app: &mut PhotocraftApp, id: LayerId) -> Option<(Arc<TextLayout>, 
     let st = app.session.active()?;
     let t = text_layer(&st.doc, id)?;
     let transform = dragged.unwrap_or(t.transform);
-    let key = (st.doc.id.0, st.revision);
+    // A font registered later (served or installed) changes layouts without moving the revision.
+    let key = (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation());
     if let Some((k, laid)) = &app.type_layout
         && *k == key
         && let Some(l) = laid.get(&id.0)
@@ -20,7 +21,7 @@ pub fn layout(app: &mut PhotocraftApp, id: LayerId) -> Option<(Arc<TextLayout>, 
     }
     let l = Arc::new(photocraft_text::shared().lock().ok()?.layout(t, st.doc.resolution_dpi));
     let text = t.text.clone();
-    // Another document or revision: its layouts are stale.
+    // Another document, revision or font set: its layouts are stale.
     if app.type_layout.as_ref().is_none_or(|(k, _)| *k != key) {
         app.type_layout = Some((key, Default::default()));
     }

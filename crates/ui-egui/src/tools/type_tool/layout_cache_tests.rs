@@ -69,3 +69,20 @@ fn a_changed_layer_is_laid_out_anew() {
     app.run("type.edit", json!({"layer": short.0, "text": "ab and many more words after it"})).unwrap();
     assert!(width(&mut app, short) > before, "the longer text lays out wider");
 }
+
+/// The cache key also holds the shared font generation: a font registered between two layouts of a document at the
+/// same revision (a served or installed font whose layer keeps Photoshop's pixels moves no revision) is laid out
+/// anew, not served the layout set in the fallback font.
+#[test]
+fn a_font_registered_at_the_same_revision_lays_the_layer_out_anew() {
+    let mut app = app();
+    let id = text(&mut app, "Words on a line", 60.0, 60.0);
+    let (before, _, _) = layout(&mut app, id).unwrap();
+    let (again, _, _) = layout(&mut app, id).unwrap();
+    assert!(Arc::ptr_eq(&before, &again), "unchanged fonts keep the layout");
+    let revision = app.session.active().unwrap().revision;
+    photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.register_font_data(photocraft_text::fonts::INTER_REGULAR.to_vec());
+    assert_eq!(app.session.active().unwrap().revision, revision, "registering a font moves no revision");
+    let (after, _, _) = layout(&mut app, id).unwrap();
+    assert!(!Arc::ptr_eq(&before, &after), "the layout was kept across a font registration");
+}
