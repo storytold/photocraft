@@ -393,22 +393,16 @@ fn layers_min_width(app: &PhotocraftApp, fonts_ready: bool) -> f32 {
         let kind_slot = control.height.max(small.height);
         let filter_row = filter_select + tokens.space.gap.row + 5.0 * kind_slot;
 
-        // Row 2: Blend mode Select + Opacity caption + percent NumberField.
+        // Rows 2 and 3 are one two-column grid: the Blend mode Select over the Lock caption and its 5 small toggles,
+        // then the Opacity and Fill fields (caption + percent NumberField) lined up in one column an item gap away.
+        // The grid stacks its cells when the wider of each column's cells do not fit side by side.
         let opacity_width = caption_width(blend_words.opacity.as_str()) + label_gap + percent_field;
-        let blend_min = tokens.size.length.short.max(cx.text_width(TypeRole::Label, tl!("Normal")) + select_chrome);
-        let blend_row = blend_min + tokens.space.gap.section + opacity_width;
-
-        // Row 3: Lock caption + 5 small Lock toggles + Fill caption + percent NumberField.
-        let lock_width = caption_width(blend_words.lock.as_str()) + label_gap + 5.0 * small.height;
         let fill_width = caption_width(blend_words.fill.as_str()) + label_gap + percent_field;
-        let lock_row = lock_width + tokens.space.gap.section + fill_width;
+        let blend_min = tokens.size.length.short.max(cx.text_width(TypeRole::Label, tl!("Normal")) + select_chrome);
+        let lock_width = caption_width(blend_words.lock.as_str()) + label_gap + 5.0 * small.height;
+        let grid_row = blend_min.max(lock_width) + tokens.space.gap.item + opacity_width.max(fill_width);
 
-        // Rows 2 and 3 are one two-column grid (craft-layers `BlendRows`): the select and the lock strip share the
-        // first column, Opacity and Fill the second, an item gap apart. The grid stacks its cells, Opacity under the
-        // select, when the lock strip and the wider percentage cell do not fit side by side.
-        let grid_row = lock_width + tokens.space.gap.item + opacity_width.max(fill_width);
-
-        fallback.max(filter_row.max(blend_row).max(lock_row).max(grid_row) + pad_x).ceil()
+        fallback.max(filter_row.max(grid_row) + pad_x).ceil()
     })
 }
 

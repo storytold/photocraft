@@ -714,7 +714,7 @@ fn blend_if_entries(v: &Value, mode: ColorMode) -> Result<Option<Vec<BlendIfEntr
                 Some(r) => blend_range(r).map(Some).ok_or_else(|| {
                     bad(
                         CMD,
-                        format!("blendIf.{key}: expected [black, white] or [blackLow, blackHigh, whiteLow, whiteHigh], 0..255, in increasing order (got {r})"),
+                        format!("blendIf.{key}: expected [black, white] or [blackLow, blackHigh, whiteLow, whiteHigh], 0..255, each low value no greater than its high value (got {r})"),
                     )
                 }),
             }
@@ -745,8 +745,8 @@ fn blend_if_channel(v: &Value, mode: ColorMode) -> Option<usize> {
     names.iter().position(|c| *c == name).map(|i| i + 1)
 }
 
-/// `[black, white]` (unsplit) or `[blackLow, blackHigh, whiteLow, whiteHigh]`, each 0..=255 and
-/// in increasing order (the dialog's sliders can't cross).
+/// `[black, white]` (unsplit) or `[blackLow, blackHigh, whiteLow, whiteHigh]`, each 0..=255, with
+/// each point's low half no greater than its high half. The black and white points may cross.
 fn blend_range(v: &Value) -> Option<BlendRange> {
     let a = v.as_array()?;
     let n: Vec<u8> = a.iter().map(|x| x.as_f64().filter(|f| (0.0..=255.0).contains(f)).map(|f| f.round() as u8)).collect::<Option<_>>()?;
@@ -755,7 +755,7 @@ fn blend_range(v: &Value) -> Option<BlendRange> {
         [a, b, c, d] => [*a, *b, *c, *d],
         _ => return None,
     };
-    q.windows(2).all(|w| w[0] <= w[1]).then(|| BlendRange::from_bytes(q))
+    (q[0] <= q[1] && q[2] <= q[3]).then(|| BlendRange::from_bytes(q))
 }
 
 /// Why Global Light is greyed in a document whose only layer is the Background. Scripts and automation keep this text;

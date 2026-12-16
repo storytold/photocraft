@@ -75,10 +75,10 @@ fn copy_arrow_to_tool_defaults(app: &mut PhotocraftApp, id: photocraft_doc::Laye
                     Some((
                         *start,
                         *end,
-                        bounded(*width, 1.0, 4096.0),
-                        bounded(*length, 1.0, 4096.0),
+                        bounded(*width, 0.1, 10_000.0),
+                        bounded(*length, 0.1, 50_000.0),
                         bounded(*concavity, -50.0, 50.0),
-                        bounded(*weight, 1.0, 10000.0),
+                        bounded(*weight, 0.0, 1000.0),
                     ))
                 }
             }

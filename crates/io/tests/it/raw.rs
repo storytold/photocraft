@@ -713,13 +713,10 @@ fn truncated_raws_with_a_fittable_preview_do_not_panic() {
 fn a_re_develop_keeps_the_fitted_look() {
     let (w, h) = (480, 320);
     let mut cam = patches(w, h);
-    // A blown highlight in every colour, as a real exposure has: since craft-libs 54db2f7117 a NEF that states no
-    // white level takes each colour's saturation plateau, and the flat patches alone would read as one far below
-    // full scale, brightening the raw past its JPEG.
+    // A blown highlight, as a real exposure has: a NEF states no white level, so the decoder takes each colour's
+    // saturation plateau. Without one it took the brightest patch of the lowest colour for white.
     for y in 0..16 {
-        for x in 0..16 {
-            cam[y * w + x] = [1.0; 3];
-        }
+        cam[y * w..y * w + 16].fill([1.0; 3]);
     }
     let nef = nef_uncompressed(&cam, w, h, Some(camera_rendering(&cam, w, h)));
     let opened = import("DSC_0003.NEF", &nef).unwrap();
@@ -984,19 +981,18 @@ fn raw_open_camera_wb_legacy_baseline_pixels() {
     let tuned_px = [sample_rgb16(tuned_img.data(), w, 0, 0), sample_rgb16(tuned_img.data(), w, 7, 7), sample_rgb16(tuned_img.data(), w, 15, 15)];
     let tuned_hash = fnv1a_u16(tuned_img.data());
 
-    // Default RAW Open (`def_px`/`def_hash`) runs `craft_develop::sensor::demosaic` (`reflect` borders;
-    // center pixel `[51905, 40291, 54669]` matched legacy bit-for-bit before craft-libs 54db2f7117); `tuned_px`/`tuned_hash` reflects
-    // the `craft_develop` cutover for `RawTuning` (`camera_raw::develop`).
-    // craft-libs 54db2f7117 (NEF white level from each colour's saturation plateau) moved these values; the tuned
-    // develop now gives the same pixels on Windows and Linux (Linux CI read 11608494287871286357 too).
-    let expected_tuned_hash = 11_608_494_287_871_286_357;
+    // Default RAW Open (`def_px`/`def_hash`) runs `craft_develop::sensor::demosaic` (`reflect` borders);
+    // `tuned_px`/`tuned_hash` reflects the `craft_develop` cutover for `RawTuning` (`camera_raw::develop`).
+    // The fixture states no white level, so the decoder infers it from the data: since storytold/craft-libs
+    // 54db2f7117 a NEF's white is the lowest of the colours' saturation plateaus (was the plateau of all
+    // samples), which developed this scene brighter. Windows and Linux agree on both hashes since then.
     assert_eq!(
         (def_px, def_hash, tuned_px, tuned_hash),
         (
             [[41938, 33561, 65535], [65535, 52420, 65535], [65535, 56754, 64373]],
             15_822_862_236_240_123_491,
             [[54884, 44037, 65535], [65535, 65535, 65535], [65535, 65535, 65535]],
-            expected_tuned_hash,
+            11_608_494_287_871_286_357,
         )
     );
 }
