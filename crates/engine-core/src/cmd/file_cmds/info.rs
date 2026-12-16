@@ -808,7 +808,9 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if !edits.is_empty() {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        if xmp.as_deref().and_then(iptc::parse).as_ref().is_some_and(iptc::ambiguous_subject) {
+        let packet = nonblank_packet(xmp.as_deref());
+        let parsed = packet.and_then(iptc::parse);
+        if parsed.as_ref().is_some_and(iptc::ambiguous_subject) {
             let cur = read_file_info(xmp.as_deref());
             // An unchanged dialog can submit a blank list as text rather than an array.
             // This is only an ambiguity check; keep normal list writing and creator spelling.
@@ -820,7 +822,7 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("The document subject in the XMP packet is ambiguous. File Info was left unchanged.".into()));
             }
         }
-        if iptc::fields().any(|field| edits.contains_key(field.0)) && nonblank_packet(xmp.as_deref()).is_some_and(|packet| iptc::parse(packet).is_none()) {
+        if iptc::fields().any(|field| edits.contains_key(field.0)) && packet.is_some() && parsed.is_none() {
             for &(key, _, _, kind) in iptc::fields() {
                 if let Some(value) = edits.remove(key) {
                     let empty = if kind.is_list() { iptc::input_list(&value).is_empty() } else { value.as_str() == Some("") };
@@ -833,6 +835,11 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
         if !edits.is_empty() {
             let new = write_file_info(xmp.as_deref(), &Value::Object(edits));
             if xmp.as_deref() != Some(new.as_str()) {
+                // Only a new or previously structured packet must round-trip through the
+                // same reader. Keep the legacy nonstructured edit path unchanged.
+                if (packet.is_none() || parsed.is_some()) && iptc::parse(&new).is_none() {
+                    return Err(bad("The updated XMP packet could not be read safely. File Info was left unchanged.".into()));
+                }
                 s.edit("File Info", |doc, _| {
                     doc.metadata.xmp = Some(new.into());
                     Ok(())
