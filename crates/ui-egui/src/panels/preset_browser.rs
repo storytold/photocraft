@@ -2044,8 +2044,9 @@ fn gradient_gear(ui: &mut egui::Ui, view: PresetView, selected: bool) -> Option<
 /// Gradients panel's presets in the panel's folders and order, Basics open, with a gear menu and a New button. A
 /// click selects a gradient for the Gradient tool and keeps the picker open; a double click or Enter selects it and
 /// closes (`gradient.presets.select`: no history state, and the panel's selection follows). Escape or a press outside
-/// closes it and selects nothing. Renames, deletes and new presets run as the panel's do.
-pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Pos2, open: &mut bool) {
+/// closes it and selects nothing. Renames, deletes and new presets run as the panel's do. With `apply_to_layer` (the
+/// gradient fill layer's task bar) a pick also changes the selected Gradient Fill layer's stops, one history state.
+pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Pos2, open: &mut bool, apply_to_layer: bool) {
     let (names, inputs) = gradient_inputs(app);
     let source = gradient_source(inputs, gradient_thumb);
     let selected = app.ui.presets_ui.selected.get(GRADIENTS.id).cloned().map(PresetKey::Item);
@@ -2072,7 +2073,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     app.ui.presets_ui.browsers.insert(GRADIENT_PICKER.to_string(), state);
     let ctx = ui.ctx().clone();
     if let Some(PresetKey::Item(name)) = out.picked
-        && run(app, "gradient.presets.select", json!({"preset": name, "applyToLayer": false})).is_some()
+        && run(app, "gradient.presets.select", json!({"preset": name, "applyToLayer": apply_to_layer})).is_some()
     {
         app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
         app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name);

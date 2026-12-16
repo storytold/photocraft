@@ -117,6 +117,17 @@ pub(crate) fn fill_of(l: &Layer) -> Option<&Fill> {
     }
 }
 
+/// The fill the overlay draws for `layer`: the Properties panel's pending preview of it while a drag there runs (it
+/// can reorder the stops), else `committed`.
+pub(crate) fn drawn_fill(app: &PhotocraftApp, layer: &Layer, canvas: Rect32, committed: Fill) -> Fill {
+    app.gradient
+        .panel
+        .clone()
+        .filter(|(id, _)| *id == layer.id)
+        .and_then(|(_, params)| edited_fill(app, layer, canvas, cmds::SET, &params))
+        .unwrap_or(committed)
+}
+
 /// The fill an in-progress edit shows (`None` when it can't apply, e.g. a stale index).
 fn edited_fill(app: &PhotocraftApp, layer: &Layer, canvas: Rect32, cmd: &str, p: &Value) -> Option<Fill> {
     let f = fill_of(layer)?;
