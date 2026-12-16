@@ -172,3 +172,20 @@ fn a_file_opened_with_an_already_open_one_takes_the_targets_of_the_one_it_activa
     assert_eq!(checked(&app), second, "the document active before the open keeps its targets");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `ui.inspect` reports the active document's Snap To targets right after `document.activate`, also within one batch
+/// with no frame or later command in between to sync them (#19610 review).
+#[test]
+fn inspect_reports_the_targets_of_the_document_just_activated() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    new_document(&mut app);
+    let first = checked(&app);
+    new_document(&mut app);
+    menu(&mut app, "view.snapTo.layers", json!({"on": false}));
+    assert_ne!(checked(&app), first, "the second document changed a target");
+
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    let ctx = app.ctx().clone();
+    let reported = crate::control::inspect(&app, &ctx)["view"]["snap_to"]["layers"].clone();
+    assert_eq!(reported, json!(true), "inspect reports the first document's Layers target, not the second's");
+}
