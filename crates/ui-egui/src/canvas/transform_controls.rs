@@ -138,7 +138,7 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
 #[derive(Clone, Copy)]
 pub(crate) struct PointBoxMemo {
     key: (u64, u64, photocraft_doc::LayerId, u64, bool),
-    bounds: photocraft_geom::Rect,
+    frame: photocraft_engine::transform_cmds::PointTypeFrame,
 }
 
 impl PointBoxMemo {
@@ -163,10 +163,12 @@ fn point_controls(app: &PhotocraftApp, layer: &photocraft_doc::Layer) -> Option<
     let protection = app.session.prefs().type_.missing_glyph_protection();
     // Reopening a saved document can reuse both IDs and the initial revision.
     let key = (st.source(), st.revision, layer.id, fonts, protection);
-    if let Some(memo) = app.point_box_memo.get().filter(|memo| memo.key == key) {
-        return Some(memo.bounds);
-    }
-    let Some(bounds) = photocraft_engine::transform_cmds::try_point_type_frame(&st.doc, layer, protection) else {
+    let frame = if let Some(memo) = app.point_box_memo.get().filter(|memo| memo.key == key) {
+        memo.frame
+    } else if let Some(frame) = photocraft_engine::transform_cmds::try_point_type_frame(&st.doc, layer, protection) {
+        app.point_box_memo.set(Some(PointBoxMemo { key, frame }));
+        frame
+    } else {
         // The font scan ends on its own thread and wakes nobody; poll it as the Layers panel does rather
         // than redrawing at full rate. A busy render is short, so retry on the next frame.
         // The framework call records the wake the memoized canvas view needs to run again.
@@ -174,8 +176,10 @@ fn point_controls(app: &PhotocraftApp, layer: &photocraft_doc::Layer) -> Option<
         craft::ui::runtime::frame::request_repaint_after(app.ctx(), wait);
         return None;
     };
-    app.point_box_memo.set(Some(PointBoxMemo { key, bounds }));
-    Some(bounds)
+    Some(match frame {
+        photocraft_engine::transform_cmds::PointTypeFrame::Measured(bounds) => bounds,
+        photocraft_engine::transform_cmds::PointTypeFrame::Ink => photocraft_engine::transform_cmds::content_frame(&st.doc, layer),
+    })
 }
 
 /// What the Move tool's controls last read of a smart object's box, and the document state, layer and

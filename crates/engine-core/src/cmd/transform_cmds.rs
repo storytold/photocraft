@@ -90,10 +90,18 @@ fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
     rounded_point_box(point_type_box(doc, layer)?)
 }
 
-/// The Move controls' frame for a point type layer. Defer the measurement while the
-/// font scan or a render owns the engine. An unsupported box still uses the ink bounds.
-pub fn try_point_type_frame(doc: &Document, layer: &Layer, glyph_protection: bool) -> Option<Rect> {
-    let Some(t) = plain_point_type(layer) else { return Some(content_frame(doc, layer)) };
+/// What Move can reuse across repaints. Only a measured text box is independent
+/// of the layer's current rendered pixels.
+#[derive(Clone, Copy)]
+pub enum PointTypeFrame {
+    Measured(Rect),
+    Ink,
+}
+
+/// Defer while the font scan or a render owns the engine. For unsupported
+/// layouts remember to read the ink bounds, even when the ink is still empty.
+pub fn try_point_type_frame(doc: &Document, layer: &Layer, glyph_protection: bool) -> Option<PointTypeFrame> {
+    let Some(t) = plain_point_type(layer) else { return Some(PointTypeFrame::Ink) };
     let mut engine = match photocraft_text::try_shared()?.try_lock() {
         Ok(engine) => engine,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -101,7 +109,7 @@ pub fn try_point_type_frame(doc: &Document, layer: &Layer, glyph_protection: boo
     };
     let layout = point_layout_for_policy(&mut engine, t, doc.resolution_dpi, glyph_protection)?;
     drop(engine);
-    Some(measured_point_box(t, layout).and_then(rounded_point_box).unwrap_or_else(|| content_frame(doc, layer)))
+    Some(measured_point_box(t, layout).and_then(rounded_point_box).map_or(PointTypeFrame::Ink, PointTypeFrame::Measured))
 }
 
 // At startup the font scan can finish before the preference worker runs.

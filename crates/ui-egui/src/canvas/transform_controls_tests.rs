@@ -498,4 +498,28 @@ fn transform_controls_reuse_point_type_until_an_edit() {
     // Skewed type uses ink bounds and needs no measurement, even on a cold frame.
     app.session.execute("type.edit", json!({"transform": [1, 0, 0.2, 1, 20, 60]})).unwrap();
     assert_eq!(busy_frame(&mut app), Some(expected(&app)));
+
+    // Replacing only the rendered ink leaves the text and document revision unchanged.
+    let swap_ink = |app: &mut PhotocraftApp, ink| {
+        let st = app.session.active_mut().unwrap();
+        let id = st.active_layer.unwrap();
+        let layer = std::sync::Arc::make_mut(st.doc_mut()).layer_mut(id).unwrap();
+        let photocraft_doc::LayerContent::Text(t) = &mut layer.content else { panic!("expected point type") };
+        std::mem::replace(&mut t.cache, ink)
+    };
+    let ink = swap_ink(&mut app, None);
+    assert_eq!(frame(&app), None, "discarded ink must not leave handles behind");
+    assert_eq!(checked(&mut app), Some(false));
+    swap_ink(&mut app, ink);
+    assert_eq!(busy_frame(&mut app), Some(expected(&app)));
+
+    // A multi-line layout only discovers the fallback after measuring. Reuse
+    // that decision while the engine is busy, but follow the replacement ink.
+    app.session.execute("type.edit", json!({"text": "Hello\nagain", "transform": [1, 0, 0, 1, 20, 60]})).unwrap();
+    let before = repaint(&app);
+    let ink = swap_ink(&mut app, None).unwrap();
+    swap_ink(&mut app, Some(ink.translated(10, 0, ink.content_bounds())));
+    let moved = expected(&app);
+    assert!(moved[0] > before[0]);
+    assert_eq!(busy_frame(&mut app), Some(moved));
 }
