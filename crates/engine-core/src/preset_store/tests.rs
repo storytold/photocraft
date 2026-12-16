@@ -159,6 +159,9 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
         let mut restored = crate::session();
         restored.tools.current_preset = Some("D".into());
         restored.tools.pending_preset_entry = Some((Some(group.into()), 0));
+        Arc::make_mut(&mut *restored.tools.presets).push(sampled("D", "", tip8(2, 2, 2)));
+        assert_eq!(restored.tools.current_preset_index(), None, "not the namesake listed before the library loads");
+        Arc::make_mut(&mut *restored.tools.presets).pop();
         restored.attach_preset_store(open(Box::new(mem.clone())));
         if group == second {
             assert_eq!(restored.tools.remembered_preset_entry(), Some((Some(second.into()), 0)));

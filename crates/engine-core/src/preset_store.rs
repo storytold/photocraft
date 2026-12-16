@@ -392,8 +392,12 @@ fn entry_key(p: &BrushPreset) -> (String, Option<String>) {
 }
 
 impl crate::ToolState {
-    /// The index in `presets` of the current preset, told from others of its name.
+    /// The index in `presets` of the current preset, told from others of its name. `None` while the
+    /// library that holds it is still loading: a namesake may be listed already.
     pub fn current_preset_index(&self) -> Option<usize> {
+        if self.pending_preset_entry.is_some() {
+            return None;
+        }
         let name = self.current_preset.as_deref()?;
         self.presets.iter().enumerate().filter(|(_, p)| p.name.eq_ignore_ascii_case(name)).nth(self.current_preset_occurrence).map(|(i, _)| i)
     }

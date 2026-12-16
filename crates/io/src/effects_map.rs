@@ -92,6 +92,11 @@ pub(crate) fn blend_long_value(m: BlendMode) -> Value {
     Value::Enumerated { type_id: Id::new("BlnM"), value: Id::new(n) }
 }
 
+/// Whether [`blend_value`] can write `m`, rather than Normal in its place.
+pub(crate) fn blend_has_id(m: BlendMode) -> bool {
+    BLEND_NAMES.iter().any(|(b, _)| *b == m)
+}
+
 pub(crate) fn blend_value(m: BlendMode) -> Value {
     let n = BLEND_NAMES.iter().find(|(b, _)| *b == m).map_or("Nrml", |(_, n)| n);
     Value::Enumerated { type_id: Id::new("BlnM"), value: Id::new(n) }

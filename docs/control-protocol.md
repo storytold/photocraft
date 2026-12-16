@@ -391,7 +391,8 @@ the preferences.
 names and folder paths (with the folders below them) and keeps the folders in the file; with neither
 `presets` nor `groups` it writes the current preset. Without `path`
 the bytes come back as base64 in `data`; under an automation workspace `path` is refused, so use
-`data` there. `warnings` names each setting the format can't hold (response curves, the brush colour and
+`data` there. A reply holds at most 8 MiB (see [Transport limits](#transport-limits)), so a file over
+about 6 MB fails: export fewer brushes at a time. `warnings` names each setting the format can't hold (response curves, the brush colour and
 a few more) and the brushes it was dropped from.
 
 `brush.presets.importAbr` and `gradient.presets.importGrd` never overwrite a group by default: a

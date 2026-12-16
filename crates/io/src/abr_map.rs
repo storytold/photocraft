@@ -357,17 +357,25 @@ impl Mapper<'_> {
         Some((tip, Some(size)))
     }
 
-    fn pattern(&mut self, t: &Descriptor) -> Pattern {
+    /// A preset's texture (downsampled to [`MAX_PATTERN_EDGE`]) and how many times smaller it is
+    /// than in the file.
+    fn pattern(&mut self, t: &Descriptor) -> (Pattern, f32) {
         let id = text(t, "Idnt").unwrap_or_default();
         let name = text(t, "Nm  ").unwrap_or_default();
         let found =
             self.file.patterns.iter().find(|p| !id.is_empty() && p.id == id).or_else(|| self.file.patterns.iter().find(|p| !name.is_empty() && p.name == name));
-        match found.and_then(pattern_tile) {
-            Some(tile) => Pattern::Tile(tile),
+        match found.and_then(|p| Some((pattern_tile(p)?, p.width.max(p.height)))) {
+            Some((tile, edge)) => {
+                let reduced = edge as f32 / tile.width.max(tile.height) as f32;
+                if reduced > 1.0 {
+                    self.warnings.insert(format!("textures larger than {MAX_PATTERN_EDGE} px were downsampled"));
+                }
+                (Pattern::Tile(tile), reduced)
+            }
             None => {
                 let label = if name.is_empty() { id } else { name };
                 self.warnings.insert(format!("texture pattern \"{label}\" is not embedded in the file; a procedural paper texture stands in"));
-                Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed: 1 }
+                (Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed: 1 }, 1.0)
             }
         }
     }
@@ -402,7 +410,7 @@ impl Mapper<'_> {
         if let Some(t) = obj(d, "Brsh") {
             let (tip, sampled_size) = self.tip_shape(t)?;
             b.tip = tip.into();
-            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(1.0, 5000.0);
+            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
             if let Some(v) = pct(t, "Hrdn") {
                 b.hardness = v.clamp(0.0, 1.0);
             }
@@ -456,7 +464,14 @@ impl Mapper<'_> {
             dj.minimum = pct(d, "minimumDepth").unwrap_or(dj.minimum).clamp(0.0, 1.0);
             t.depth_jitter = dj;
             if let Some(p) = obj(d, "Txtr") {
-                b.texture.pattern = self.pattern(p);
+                let (pattern, reduced) = self.pattern(p);
+                b.texture.pattern = pattern;
+                // A reduced tile repeats as often as the full one did when it is drawn larger.
+                let scale = b.texture.scale * reduced;
+                b.texture.scale = scale.min(10.0);
+                if scale > 10.0 {
+                    self.warnings.insert("a large texture is drawn smaller than in the file: its scale is over 1000%".into());
+                }
             }
         }
         b.protect_texture = boolean(d, "protectTexture").unwrap_or(false);

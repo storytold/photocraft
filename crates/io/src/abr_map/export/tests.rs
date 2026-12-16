@@ -125,7 +125,7 @@ fn export(presets: &[BrushPreset]) -> AbrExport {
 /// read fails here.
 #[test]
 fn every_supported_setting_survives_a_round_trip() {
-    let presets = [preset("Full", full()), preset("Round", BrushSettings { hardness: 0.375, roundness: 0.5, ..Default::default() })];
+    let presets = [preset("Full", full()), preset("Round", BrushSettings { size: 0.5, hardness: 0.375, roundness: 0.5, ..Default::default() })];
     let out = export(&presets);
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     let back = read_abr(&out.bytes, "Shared").unwrap();
@@ -219,8 +219,10 @@ fn settings_the_file_cannot_hold_are_reported() {
     assert!(export(&[preset("Off", with_size(false))]).warnings.is_empty());
     let mut color = preset("Tinted", BrushSettings::default());
     color.captures.color = true;
-    let w = export(&[preset("On", with_size(true)), color]).warnings;
-    assert_eq!(w.len(), 2, "{w:?}");
+    let reflect = preset("Shiny", BrushSettings { mode: photocraft_color::BlendMode::Reflect, ..Default::default() });
+    let w = export(&[preset("On", with_size(true)), color, reflect]).warnings;
+    assert_eq!(w.len(), 3, "{w:?}");
+    assert!(w.iter().any(|w| w.contains("blend mode") && w.contains("\"Shiny\"")), "{w:?}");
     assert!(w.iter().any(|w| w.contains("curves") && w.contains("\"On\"")), "{w:?}");
     assert!(w.iter().any(|w| w.contains("color") && w.contains("\"Tinted\"")), "{w:?}");
 }
@@ -248,6 +250,20 @@ fn folders_past_the_depth_limit_are_reported() {
     p.folder = (0..abr::MAX_FOLDER_DEPTH).map(|i| format!("f{i}")).collect();
     let w = export(&[p]).warnings;
     assert!(w.len() == 1 && w[0].contains("Folders") && w[0].contains("\"Deep\""), "{w:?}");
+}
+
+/// The import reduces a large texture; it still repeats over the same distance, and says so.
+#[test]
+fn a_texture_the_import_reduces_keeps_its_repeat() {
+    let (edge, scale) = (super::super::MAX_PATTERN_EDGE * 2, 0.5);
+    let texture = Texture { enabled: true, scale, pattern: Pattern::Tile(tile(edge, 2, 3)), ..Default::default() };
+    let out = export(&[preset("Wide", BrushSettings { texture, ..Default::default() })]);
+    let back = read_abr(&out.bytes, "g").unwrap();
+    let t = &back.presets[0].brush.texture;
+    let Pattern::Tile(small) = &t.pattern else { panic!("the texture is lost") };
+    assert!(small.width < edge);
+    assert_eq!(small.width as f32 * t.scale, edge as f32 * scale);
+    assert!(back.warnings.iter().any(|w| w.contains("downsampled")), "{:?}", back.warnings);
 }
 
 /// Bitmaps past what a reader accepts are refused here, not written into a file that won't open.

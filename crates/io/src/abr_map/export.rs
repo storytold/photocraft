@@ -20,7 +20,7 @@ use photocraft_paint::{
     BrushPreset, BrushSettings, Control, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PresetCaptures, ResponseCurve, TipShape, brush::Smoothing,
 };
 
-use crate::effects_map::blend_value;
+use crate::effects_map::{blend_has_id, blend_value};
 
 /// Most brush names one warning lists.
 const NAMES_IN_WARNING: usize = 5;
@@ -333,6 +333,7 @@ fn unsupported(p: &BrushPreset) -> Vec<&'static str> {
     [
         (color, "The brush's color"),
         (b.behind, "The Behind paint mode"),
+        (tool_settings && !blend_has_id(b.mode), "The blend mode"),
         (tool_settings && mixer, "Some Mixer Brush options"),
         // The file keeps these two among the tool settings.
         (!tool_settings && b.mixer != MixerSettings::default(), "Mixer Brush options, in a preset without tool settings,"),
