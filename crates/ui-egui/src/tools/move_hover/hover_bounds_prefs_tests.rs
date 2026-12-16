@@ -367,8 +367,14 @@ fn type_number(h: &mut H, label: &str, text: &str) {
 
 /// Types `text` over the width field's value, then presses `key`.
 fn type_number_then(h: &mut H, label: &str, text: &str, key: egui::Key) {
-    field(h, label).unwrap_or_else(|| panic!("missing number field {label}")).click();
+    // A pointer click, as a user gives it: the page's search box keeps the keyboard focus against a click action.
+    let at = field(h, label).unwrap_or_else(|| panic!("missing number field {label}")).rect().center();
+    h.event(egui::Event::PointerMoved(at));
     h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(1);

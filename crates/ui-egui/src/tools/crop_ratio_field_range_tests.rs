@@ -34,6 +34,9 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
 
 /// Types `text` into the first ratio field, then Tabs out of it.
 fn type_ratio_width(h: &mut Harness<'static, Box<PhotocraftApp>>, text: &str) {
+    // Typed with the system's decimal mark, as a user types it (a comma locale reads "0.125" as no number).
+    let mark = craft::i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
+    let text = &text.replace('.', &mark.to_string());
     h.query_all_by_role(egui::accesskit::Role::SpinButton)
         .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Width")))
         .expect("the ratio's Width field")
@@ -61,9 +64,7 @@ fn an_out_of_range_ratio_alerts_once_and_keeps_a_value_in_range() {
     // Each typed value keeps the end it is past.
     for (typed, closest) in [("0.125", RATIO_MIN), ("300001", RATIO_MAX)] {
         let mut h = harness();
-        // Typed with the system's decimal mark, as a user types it (a comma locale reads "0.125" as no number).
-        let mark = craft::i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
-        type_ratio_width(&mut h, &typed.replace('.', &mark.to_string()));
+        type_ratio_width(&mut h, typed);
         h.run_steps(5);
         let kept = ratio_width(&h);
         assert_eq!(kept, closest, "{typed}: the closest end is kept");

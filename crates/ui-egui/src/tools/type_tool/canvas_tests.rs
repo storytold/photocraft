@@ -729,7 +729,15 @@ fn size_drag_is_live_and_one_history_step_per_drag() {
     let mut last = 20.0;
     for d in 0..2 {
         let name = field_name(&h, egui::accesskit::Role::SpinButton, "Font size");
-        let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect().center();
+        // Only an options bar field's label or icon scrubs; a drag on its body selects text (#16814, measured, later
+        // than this test): the drag starts on the size icon, left of the field's text.
+        let body = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect();
+        let text = h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect()).find(|r| body.contains(r.center())).unwrap_or(body);
+        let field = if text.left() - body.left() > 10.0 {
+            egui::pos2((body.left() + text.left()) / 2.0, body.center().y)
+        } else {
+            egui::pos2(body.left() - 8.0, body.center().y)
+        };
         h.hover_at(field);
         h.run_steps(1);
         press(&mut h, field, true);

@@ -93,8 +93,8 @@ fn auto_typed_in_any_letter_case_sets_automatic_leading_on_every_selected_layer_
         assert_eq!(leading(h.state(), ids), [None; 2], "{typed}: both layers take automatic leading");
         assert_eq!(history(h.state()), steps + 1, "{typed}: one history state");
         // Auto reads "(Auto)" at rest; a focused field edits from the worked-out number (craft-libs, main's #4454, which
-        // the pin takes over #17900/#17960): Escape leaves the field after the commit, as a click elsewhere does.
-        h.key_press(Key::Escape);
+        // the pin takes over #17900/#17960): the focus leaves the field after the commit, as a click elsewhere does.
+        h.ctx.memory_mut(|memory| memory.stop_text_input());
         h.run_steps(3);
         assert_eq!(leading(h.state(), ids), [None; 2], "{typed}: leaving the field keeps automatic leading");
         assert_eq!(shown(&h), wanted, "{typed}: the field shows the automatic leading as the Auto row leaves it");

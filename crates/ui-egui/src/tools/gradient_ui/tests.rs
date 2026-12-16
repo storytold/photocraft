@@ -108,7 +108,14 @@ fn sidebar_transparent_preset_reaches_classic_canvas_over_existing_art() {
     // Classic's straight ramp (Smooth, the default since #12004, has its own measured curve).
     app.ui.tool_options.gradient_method = "classic".into();
     let mut h = Harness::builder().with_size(egui::vec2(420.0, 600.0)).build_ui_state(|ui, app| crate::preset_panels::gradients_panel(app, ui), app);
-    h.get_by_label("Foreground to Transparent").click();
+    // A pointer click on the preset's tile, as a user gives it.
+    let at = h.get_by_label("Foreground to Transparent").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
     h.run();
     assert_eq!(h.state().session.presets().gradient.name, "Foreground to Transparent");
     drag(h.state_mut(), [20.0, 60.0], [180.0, 60.0]);
