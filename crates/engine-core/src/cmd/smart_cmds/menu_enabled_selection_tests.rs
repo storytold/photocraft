@@ -242,16 +242,17 @@ fn embed_all_linked_and_update_all_run_for_a_mixed_selection() {
     let smart = smart_object(&mut s);
     let pixel = pixel_layer(&mut s);
     select(&mut s, &[smart, pixel]);
-    // No linked smart object in the document: enabled, and running it changes nothing.
+    // No linked smart object in the document: enabled, and running it adds its one history state
+    // and changes no layer (#18462, measured).
     let (states, doc) = (s.active().unwrap().history.entries().len(), s.active().unwrap().doc.clone());
     assert_eq!(ran(&mut s, EMBED_ALL)["embedded"], json!([]));
-    assert_eq!(s.active().unwrap().history.entries().len(), states, "no history state");
+    assert_eq!(s.active().unwrap().history.entries().len(), states + 1, "one history state");
     assert!(s.active().unwrap().doc == doc, "nothing changed");
     ran(&mut s, UPDATE_ALL);
 
-    // Without the mix, a document without linked smart objects keeps Embed All Linked greyed.
+    // Without the mix it stays enabled: a smart object in the document is enough (#18462).
     select(&mut s, &[smart]);
-    refused(&mut s, EMBED_ALL, "no linked smart object");
+    enabled(&s, EMBED_ALL);
 
     let linked = linked_object(&mut s, "embed-all");
     select(&mut s, &[pixel, smart]);
@@ -280,8 +281,9 @@ fn convert_to_layers_on_the_active_smart_object_is_unchanged() {
     let high = smart_object(&mut s);
     select(&mut s, &[high, low]);
     ran(&mut s, TO_LAYERS);
+    // Every selected smart object converts in one step (#18470, measured), the active one too.
     assert!(!is_smart(&s, low), "the active smart object converts, as before");
-    assert!(is_smart(&s, high), "the other stays a smart object");
+    assert!(!is_smart(&s, high), "the other selected smart object converts too");
 }
 
 #[test]
