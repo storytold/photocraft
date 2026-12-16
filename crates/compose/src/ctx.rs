@@ -64,6 +64,47 @@ pub(crate) struct Ctx<'a> {
     /// Whether 8-bit RGB Curves put each channel's output on a whole level
     /// ([`adjust::tone_luts_depth_in`]); false for the split route's CMYK stand-ins.
     pub(crate) curve_levels: bool,
+    /// The haze colours of this render's Dehaze layers (see [`HazeColours`]).
+    pub(crate) haze: HazeColours,
+}
+
+/// The haze colour of each Dehaze layer of a render (`adjust::clarity`), by the address of its
+/// adjustment in the document: the brightest colour of the layer's whole input, which no tile
+/// holds. `render::prepare_haze` finds them before tiles start, by one render of the whole area
+/// with `record` set: each Dehaze layer there sees its whole input and records its colour.
+#[derive(Default)]
+pub(crate) struct HazeColours {
+    /// `None` until prepared: a layer then uses the brightest colour of the buffer it is given.
+    pub(crate) colours: std::sync::Mutex<Option<std::collections::HashMap<usize, [f32; 3]>>>,
+    pub(crate) record: bool,
+}
+
+impl HazeColours {
+    /// A recorder for the render that finds the colours.
+    pub(crate) fn recording() -> Self {
+        Self { colours: std::sync::Mutex::new(Some(Default::default())), record: true }
+    }
+
+    pub(crate) fn prepared(&self) -> bool {
+        self.colours.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// The haze colour for `adj` applied to `buf`: the prepared one, or else `buf`'s own
+    /// (recorded when this is a recorder).
+    fn colour(&self, adj: &photocraft_doc::Adjustment, buf: &Buffer) -> [f32; 3] {
+        let key = std::ptr::from_ref(adj) as usize;
+        let mut colours = self.colours.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = colours.as_ref().and_then(|m| m.get(&key)) {
+            return *c;
+        }
+        let own = adjust::clarity::haze_of(buf);
+        if self.record
+            && let Some(m) = colours.as_mut()
+        {
+            m.insert(key, own);
+        }
+        own
+    }
 }
 
 /// Memo of effect-map input identities for this render. A layer and its resolved bevel textures
@@ -137,6 +178,7 @@ impl<'a> Ctx<'a> {
             layer_keys: Default::default(),
             tone_luts: prepare_tones(&doc.layers, 0),
             curve_levels: true,
+            haze: HazeColours::default(),
         }
     }
 
@@ -150,6 +192,11 @@ impl<'a> Ctx<'a> {
     }
 
     pub(crate) fn apply_adjustment(&self, adj: &photocraft_doc::Adjustment, buf: &mut Buffer) {
+        if adjust::whole_image(adj) {
+            let haze = self.haze.colour(adj, buf);
+            adjust::clarity::with_haze(haze, || adjust::apply_in(adj, buf, self.transfer, Some(self.depth), self.mode));
+            return;
+        }
         let cached = self.tone_luts.iter().find(|(a, _)| std::ptr::eq(*a, adj));
         // Without a cached table, only a stand-in's tables (unrounded Curves) are built here;
         // other documents take `apply_in`, which builds the same tables as `for_doc` would.

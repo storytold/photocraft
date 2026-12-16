@@ -314,6 +314,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "New Adjustment Layer"], "Curves…", None, "layer.newAdjustmentLayer.curves"),
     (&["Layer", "New Adjustment Layer"], "Exposure…", None, "layer.newAdjustmentLayer.exposure"),
     (&["Layer", "New Adjustment Layer"], "Vibrance…", None, "layer.newAdjustmentLayer.vibrance"),
+    (&["Layer", "New Adjustment Layer"], "Clarity and Dehaze…", None, "layer.newAdjustmentLayer.clarityDehaze"),
     (&["Layer", "New Adjustment Layer"], "Hue/Saturation…", None, "layer.newAdjustmentLayer.hueSaturation"),
     (&["Layer", "New Adjustment Layer"], "Color Balance…", None, "layer.newAdjustmentLayer.colorBalance"),
     (&["Layer", "New Adjustment Layer"], "Black & White…", None, "layer.newAdjustmentLayer.blackWhite"),

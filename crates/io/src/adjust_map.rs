@@ -840,7 +840,9 @@ fn complement_constant(a: f32, b: f32, c: f32, k: f32) -> f32 {
 
 /// Serializes an adjustment into its PSD blocks: `(key, data)` pairs
 /// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind has an
-/// encoding; the result is empty only for an [`Adjustment::Unsupported`] with a malformed key.
+/// encoding but Clarity and Dehaze, whose PSD block is not known yet (the export warns that the
+/// layer's settings are not written); the result is also empty for an [`Adjustment::Unsupported`]
+/// with a malformed key.
 pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
     let block = |key: &[u8; 4], data: Vec<u8>| vec![(*key, data)];
     match adj {
@@ -890,8 +892,11 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
                 return vec![([k[0], k[1], k[2], k[3]], raw.to_vec())];
             }
         }
+        // No reference file shows this layer's block yet (#22746): writing a guessed layout could
+        // make the reference application refuse the file.
+        Adjustment::ClarityDehaze { .. } => {}
     }
-    // Only an `Unsupported` block whose key is not four bytes has no encoding.
+    // Clarity and Dehaze, and an `Unsupported` block whose key is not four bytes, have no encoding.
     Vec::new()
 }
 

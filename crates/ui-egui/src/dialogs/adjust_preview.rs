@@ -115,7 +115,8 @@ fn keeps_gray(adj: &Adjustment) -> bool {
         | Adjustment::Exposure { .. }
         | Adjustment::Posterize { .. }
         | Adjustment::Threshold { .. }
-        | Adjustment::Invert => true,
+        | Adjustment::Invert
+        | Adjustment::ClarityDehaze { .. } => true,
         Adjustment::HueSaturation { colorize, .. } => !colorize,
         _ => false,
     }

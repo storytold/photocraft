@@ -455,7 +455,7 @@ impl LayerTree for PhotoLayers {
         };
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
-            info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
+            info.icon = adjustment_kind(adj).map(AdjustmentKind::icon).or_else(|| adjustment_key_icon(adjustment_key(adj)?));
         }
         if let Some(m) = &l.mask {
             info.masks.push(MaskInfo::new(LayerPart::LayerMask, m.enabled, m.linked));
@@ -622,8 +622,8 @@ impl LayerTree for PhotoLayers {
                 .filter_map(|c| {
                     let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
                     let entry = Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string());
-                    Some(match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
-                        Some(kind) => entry.icon(IconSpec::svg(kind.icon())),
+                    Some(match adjustment_key_icon(key) {
+                        Some(icon) => entry.icon(IconSpec::svg(icon)),
                         None => entry,
                     })
                 })
@@ -1178,8 +1178,26 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         .collect()
 }
 
+/// The glyph of Clarity and Dehaze, which the Adjustments panel's kinds don't have yet: the catalog's contrast
+/// glyph, for the local contrast it adds (#22746).
+pub(super) const CLARITY_DEHAZE_ICON: &str = "contrast";
+
+/// The `layer.newAdjustmentLayer.{key}` key of an adjustment the panel's kinds don't have yet.
+fn adjustment_key(adj: &Adjustment) -> Option<&'static str> {
+    matches!(adj, Adjustment::ClarityDehaze { .. }).then_some("clarityDehaze")
+}
+
+/// The glyph of the `layer.newAdjustmentLayer.{key}` command, which the layers it makes show on their rows: the
+/// panel kind's, or the app's own for a kind the panel doesn't have yet.
+fn adjustment_key_icon(key: &str) -> Option<IconId> {
+    match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
+        Some(kind) => Some(kind.icon()),
+        None => (key == "clarityDehaze").then(|| IconId::new(CLARITY_DEHAZE_ICON)),
+    }
+}
+
 /// The Adjustments panel's kind of `adj`, whose glyph its Layers panel row shows; none for an adjustment kept as
-/// imported, which keeps the generic glyph.
+/// imported (which keeps the generic glyph) and for Clarity and Dehaze (which shows [`CLARITY_DEHAZE_ICON`]).
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
         Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
@@ -1198,7 +1216,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::Unsupported { .. } => return None,
+        Adjustment::ClarityDehaze { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 
