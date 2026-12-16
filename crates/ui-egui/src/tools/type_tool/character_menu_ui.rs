@@ -148,7 +148,8 @@ struct Shown(u32);
 
 const TARGET: u32 = 1;
 const CAN_RESET_CHARACTER: u32 = 1 << 1;
-/// Standard Vertical Roman Alignment is live: no type target (it sets the next type's style) or a vertical one.
+/// Standard Vertical Roman Alignment is live: no type target (it sets the next type's style), or vertical type among
+/// the targeted layers, which alone take its change.
 const ROMAN_LIVE: u32 = 1 << 2;
 /// Its check: every described character turns its roman text along the column; greyed for horizontal type, checked.
 const ROMAN_TURNED: u32 = 1 << 3;
@@ -157,7 +158,7 @@ const OPENTYPE_AT: u32 = TOGGLE_AT + TOGGLES.len() as u32;
 
 impl Shown {
     fn of(app: &PhotocraftApp) -> Shown {
-        let v = values::character_values(app);
+        let (v, roman) = values::character_values_and_roman(app);
         let toggles = [
             v.faux_bold == Some(true),
             v.faux_italic == Some(true),
@@ -172,14 +173,11 @@ impl Shown {
         if can_reset_character(app) {
             bits |= CAN_RESET_CHARACTER;
         }
-        if super::target_text(app).is_none_or(|t| t.orientation == photocraft_doc::text::Orientation::Vertical) {
-            bits |= ROMAN_LIVE;
-            if values::roman_turned(app) {
-                bits |= ROMAN_TURNED;
-            }
-        } else {
-            bits |= ROMAN_TURNED;
-        }
+        bits |= match roman {
+            Some(false) => ROMAN_LIVE,
+            Some(true) => ROMAN_LIVE | ROMAN_TURNED,
+            None => ROMAN_TURNED,
+        };
         for (i, on) in toggles.into_iter().enumerate() {
             bits |= u32::from(on) << (TOGGLE_AT as usize + i);
         }
@@ -274,7 +272,8 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), S
     if command == C::StandardVerticalRomanAlignment {
         // Checking turns the roman text along the column; unchecking sets it upright again, one character per em.
         if shown.0 & ROMAN_LIVE != 0 {
-            super::defaults::apply(app, json!({"rotateRoman": !shown.checked(command)}), None);
+            let vertical = |t: &photocraft_doc::TextLayer| t.orientation == photocraft_doc::text::Orientation::Vertical;
+            super::defaults::apply_to_layers(app, json!({"rotateRoman": !shown.checked(command)}), None, vertical);
         }
         return Ok(());
     }

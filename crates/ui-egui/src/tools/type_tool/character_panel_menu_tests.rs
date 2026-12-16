@@ -334,6 +334,29 @@ fn standard_vertical_roman_alignment_is_greyed_for_horizontal_type() {
     assert!(ids.iter().all(|&id| !style(&app, id).rotate_roman));
 }
 
+/// With horizontal and vertical type selected together, the row is live, reads its check from the vertical layer and
+/// changes only that layer, whichever of the two is active.
+#[test]
+fn standard_vertical_roman_alignment_acts_on_the_vertical_layers_of_a_mixed_selection() {
+    let label = C::StandardVerticalRomanAlignment;
+    for vertical_active in [true, false] {
+        let (mut app, [vertical, horizontal]) = app();
+        app.run("layer.select", json!({"layer": vertical.0, "mode": "replace"})).unwrap();
+        fire(&mut app, C::ChangeTextOrientation);
+        let (first, active) = if vertical_active { (horizontal, vertical) } else { (vertical, horizontal) };
+        app.run("layer.select", json!({"layer": first.0, "mode": "replace"})).unwrap();
+        app.run("layer.select", json!({"layer": active.0, "mode": "add"})).unwrap();
+        assert_eq!(app.session.active().unwrap().active_layer, Some(active));
+        assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "live and unchecked, vertical active: {vertical_active}");
+        fire(&mut app, label);
+        assert!(style(&app, vertical).rotate_roman, "the vertical layer turns, vertical active: {vertical_active}");
+        assert!(!style(&app, horizontal).rotate_roman, "the horizontal layer is left alone, vertical active: {vertical_active}");
+        assert!(checked(&app, label), "the horizontal layer's runs don't count, vertical active: {vertical_active}");
+        fire(&mut app, label);
+        assert!(!style(&app, vertical).rotate_roman, "upright again, vertical active: {vertical_active}");
+    }
+}
+
 /// Without a type layer the row sets the next type's style, which the Type tool hands to `type.create`.
 #[test]
 fn without_a_type_layer_standard_vertical_roman_alignment_sets_the_next_types_style() {

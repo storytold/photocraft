@@ -245,6 +245,11 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
 /// a type target, prepare the defaults for the next layer instead. `coalesce` is the gesture's history key
 /// (`history_keys::coalesce`); a running type session's key wins.
 pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>) {
+    apply_to_layers(app, props, coalesce, |_| true);
+}
+
+/// [`apply`], with a layer selection narrowed to the type layers `takes` accepts. A text edit keeps its own scope.
+pub(super) fn apply_to_layers(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>, takes: impl Fn(&TextLayer) -> bool) {
     if insertion_style::set_font(app, &props) {
         return;
     }
@@ -255,6 +260,9 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
         apply_defaults(app, &props);
         return;
     };
+    if let (Some(ids), Some(st)) = (p.get_mut("layers").and_then(serde_json::Value::as_array_mut), app.session.active()) {
+        ids.retain(|id| id.as_u64().and_then(|id| text_layer(&st.doc, LayerId(id))).is_some_and(&takes));
+    }
     if let Some(props) = props.as_object() {
         for (key, value) in props {
             p[key] = value.clone();
