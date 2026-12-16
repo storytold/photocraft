@@ -12,7 +12,7 @@ use photocraft_engine::adjust_params::*;
 use serde_json::Value;
 use serde_json::json;
 
-const KINDS: [&str; 15] = [
+const KINDS: [&str; 16] = [
     "invert",
     "brightnessContrast",
     "threshold",
@@ -28,6 +28,7 @@ const KINDS: [&str; 15] = [
     "channelMixer",
     "gradientMap",
     "selectiveColor",
+    "hueCurves",
 ];
 
 /// A non-default parameter set per kind (RGB channel keys for Levels/Curves).
@@ -49,6 +50,7 @@ pub(crate) fn sample(kind: &str) -> Value {
         "channelMixer" => json!({"red": [80, 30, -10, 5], "blue": [0, 10, 90, 0]}),
         "gradientMap" => json!({"stops": [[0, "#000000"], [0.5, "#ff0000"], [1, [1, 1, 1]]], "reverse": true, "dither": true}),
         "selectiveColor" => json!({"method": "absolute", "reds": [10, 0, -20, 5]}),
+        "hueCurves" => json!({"hue": [[0, 40], [120, -30], [240, 0]], "saturation": [[60, 1.6], [200, 0.3]], "luminance": [[300, 30]]}),
         _ => json!({}),
     }
 }

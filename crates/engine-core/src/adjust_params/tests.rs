@@ -1,6 +1,6 @@
 use super::*;
 
-const KINDS: [&str; 18] = [
+const KINDS: [&str; 19] = [
     "invert",
     "light",
     "brightnessContrast",
@@ -19,6 +19,7 @@ const KINDS: [&str; 18] = [
     "selectiveColor",
     "clarityDehaze",
     "grain",
+    "hueCurves",
 ];
 
 /// A non-default parameter set per kind (RGB channel keys for Levels/Curves).
@@ -43,6 +44,7 @@ pub(crate) fn sample(kind: &str) -> Value {
         "light" => json!({"exposure": 1.25, "contrast": 25, "highlights": -40, "shadows": 60, "whites": 10, "blacks": -10}),
         "clarityDehaze" => json!({"clarity": 35, "dehaze": -20}),
         "grain" => json!({"amount": 60, "size": 10, "roughness": 80}),
+        "hueCurves" => json!({"hue": [[0, 40], [120, -30], [240, 0]], "saturation": [[60, 1.6], [200, 0.3]], "luminance": [[300, 30]]}),
         _ => json!({}),
     }
 }
