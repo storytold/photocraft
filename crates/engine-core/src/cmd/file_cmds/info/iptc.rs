@@ -114,10 +114,85 @@ fn descriptions<'a, 'x>(doc: &'a Document<'x>) -> impl Iterator<Item = Node<'a, 
     rdf_roots(doc).flat_map(|n| n.children().filter(|d| d.has_tag_name((RDF_NS, "Description"))))
 }
 
-fn contacts<'a, 'x>(doc: &'a Document<'x>) -> impl Iterator<Item = Node<'a, 'x>> {
-    descriptions(doc)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DocumentSubject<'a> {
+    About(&'a str),
+    Legacy,
+    Empty,
+    Ambiguous,
+}
+
+fn eligible_about(node: Node<'_, '_>) -> bool {
+    node.attribute((RDF_NS, "ID")).is_none() && node.attribute((RDF_NS, "nodeID")).is_none()
+}
+
+fn document_about<'a, 'x: 'a>(node: Node<'a, 'x>) -> Option<&'a str> {
+    // Some older packets spelled the empty document marker without an attribute prefix.
+    // Do not treat a nonempty unqualified attribute as an RDF resource identifier.
+    node.attribute((RDF_NS, "about")).or_else(|| node.attribute("about").filter(|value| value.is_empty()))
+}
+
+fn subject<'a, 'x: 'a>(doc: &'a Document<'x>) -> DocumentSubject<'a> {
+    let mut named = None;
+    let mut ambiguous = false;
+    let mut bare = false;
+    for node in descriptions(doc) {
+        if !eligible_about(node) {
+            ambiguous = true;
+            continue;
+        }
+        match document_about(node) {
+            Some("") => return DocumentSubject::About(""),
+            Some(uri) => {
+                ambiguous |= named.is_some_and(|prior| prior != uri);
+                named = Some(uri);
+            }
+            None => bare = true,
+        }
+    }
+    if bare {
+        DocumentSubject::Legacy
+    } else if ambiguous {
+        DocumentSubject::Ambiguous
+    } else {
+        named.map_or(DocumentSubject::Empty, DocumentSubject::About)
+    }
+}
+
+pub(super) fn ambiguous_subject(doc: &Document<'_>) -> bool {
+    subject(doc) == DocumentSubject::Ambiguous
+}
+
+fn document_descriptions<'a, 'x: 'a>(doc: &'a Document<'x>) -> impl Iterator<Item = Node<'a, 'x>> {
+    let selected = subject(doc);
+    descriptions(doc).filter(move |&node| {
+        eligible_about(node)
+            && match selected {
+                DocumentSubject::About(uri) => document_about(node) == Some(uri),
+                DocumentSubject::Legacy => document_about(node).is_none(),
+                DocumentSubject::Empty | DocumentSubject::Ambiguous => false,
+            }
+    })
+}
+
+fn contacts<'a, 'x: 'a>(owners: impl Iterator<Item = Node<'a, 'x>>) -> impl Iterator<Item = Node<'a, 'x>> {
+    owners
         .flat_map(|d| d.children().filter(|n| n.has_tag_name((IPTC_NS, "CreatorContactInfo"))))
         .map(|n| n.children().find(|c| c.has_tag_name((RDF_NS, "Description"))).unwrap_or(n))
+}
+
+// Keep the selected subject when appending a split description. For a legacy packet an
+// empty-about split would shadow its existing bare descriptions on the next read.
+pub(super) fn split_description(doc: &Document<'_>, body: &str, rdf_bound: bool) -> String {
+    let description = info_description(body, rdf_bound);
+    match subject(doc) {
+        DocumentSubject::About(uri) if !uri.is_empty() => {
+            let uri = xml_escape(uri).replace('\n', "&#10;").replace('\t', "&#9;").replace('\r', "&#13;");
+            description.replacen("rdf:about=\"\"", &format!("rdf:about=\"{uri}\""), 1)
+        }
+        DocumentSubject::Legacy => description.replacen(" rdf:about=\"\"", "", 1),
+        _ => description,
+    }
 }
 
 fn node_text(node: Node<'_, '_>) -> String {
@@ -209,16 +284,16 @@ pub(super) fn read(packet: &str, out: &mut Map<String, Value>) {
     let doc = parse(packet);
     if let Some(doc) = &doc {
         for field in basic_fields() {
-            let value = field_value(field, descriptions(doc));
+            let value = field_value(field, document_descriptions(doc));
             let value = if field.3 == Seq { json!(display_seq(&value)) } else { value };
             out.insert(field.0.into(), value);
         }
     }
     for &field in IMAGE_FIELDS {
-        out.insert(field.0.into(), field_value(field, doc.iter().flat_map(descriptions)));
+        out.insert(field.0.into(), field_value(field, doc.iter().flat_map(document_descriptions)));
     }
     for &field in CONTACT_FIELDS {
-        out.insert(field.0.into(), field_value(field, doc.iter().flat_map(contacts)));
+        out.insert(field.0.into(), field_value(field, contacts(doc.iter().flat_map(document_descriptions))));
     }
 }
 
@@ -330,7 +405,10 @@ pub(super) fn write(packet: &mut String, values: &Value, shared_basic: bool) {
         return;
     }
     let Some(doc) = parse(packet) else { return };
-    let descriptions: Vec<_> = descriptions(&doc).collect();
+    if ambiguous_subject(&doc) {
+        return;
+    }
+    let descriptions: Vec<_> = document_descriptions(&doc).collect();
     let mut edits = Vec::new();
     let mut additions = String::new();
     for field in IMAGE_FIELDS.iter().copied().chain(basic_fields().filter(|_| shared_basic)) {
@@ -338,7 +416,7 @@ pub(super) fn write(packet: &mut String, values: &Value, shared_basic: bool) {
             additions.push_str(&update_field(packet, field, value, descriptions.iter().copied(), &mut edits));
         }
     }
-    let owners: Vec<_> = contacts(&doc).collect();
+    let owners: Vec<_> = contacts(descriptions.iter().copied()).collect();
     let compact = owners
         .first()
         .copied()
@@ -382,7 +460,7 @@ pub(super) fn write(packet: &mut String, values: &Value, shared_basic: bool) {
         && let Some(rdf) = rdf(&doc)
     {
         let bound = rdf.lookup_namespace_uri(Some("rdf")) == Some(RDF_NS);
-        insert_children(packet, rdf, info_description(&additions, bound), &mut edits);
+        insert_children(packet, rdf, split_description(&doc, &additions, bound), &mut edits);
     }
     edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     for (range, replacement) in edits {

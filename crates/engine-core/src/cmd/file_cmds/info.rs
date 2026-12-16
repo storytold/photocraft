@@ -691,6 +691,11 @@ fn field_values(kind: &str, v: &Value) -> Vec<String> {
 /// edit whatever prefix or spacing the producer used (#11116).
 pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     let xmp = nonblank_packet(xmp);
+    if let Some(packet) = xmp
+        && iptc::parse(packet).as_ref().is_some_and(iptc::ambiguous_subject)
+    {
+        return packet.to_owned();
+    }
     let cur = read_file_info(xmp);
     let shared_basic = xmp.is_none_or(|packet| iptc::parse(packet).is_some());
     // Keep the legacy handling for packets without usable namespace declarations.
@@ -757,7 +762,8 @@ fn packet_envelope(xml: &str) -> String {
 fn append_info_description(x: &mut String, body: &str) {
     if !body.is_empty() {
         let (at, bound) = rdf_end_scan(x).map_or((x.len(), false), |(a, _, bound)| (a, bound));
-        x.insert_str(at, &info_description(body, bound));
+        let description = iptc::parse(x).map_or_else(|| info_description(body, bound), |doc| iptc::split_description(&doc, body, bound));
+        x.insert_str(at, &description);
     }
 }
 
@@ -802,6 +808,11 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if !edits.is_empty() {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
+        if xmp.as_deref().and_then(iptc::parse).as_ref().is_some_and(iptc::ambiguous_subject)
+            && edits_file_info(&read_file_info(xmp.as_deref()), &Value::Object(edits.clone()))
+        {
+            return Err(bad("The document subject in the XMP packet is ambiguous. File Info was left unchanged.".into()));
+        }
         if iptc::fields().any(|field| edits.contains_key(field.0)) && nonblank_packet(xmp.as_deref()).is_some_and(|packet| iptc::parse(packet).is_none()) {
             for &(key, _, _, kind) in iptc::fields() {
                 if let Some(value) = edits.remove(key) {

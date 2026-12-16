@@ -187,3 +187,73 @@ fn file_info_iptc_text_and_alt_round_trip_carriage_returns_and_ampersands() {
         assert_eq!(&fields[key], expected, "{key}");
     }
 }
+
+#[test]
+fn file_info_iptc_keeps_distinct_subjects_when_editing_the_document() {
+    let first = r##"<r:Description r:about="#related" p:Headline="Resource headline"><d:description>Resource description</d:description></r:Description>"##;
+    let blank = r#"<r:Description r:nodeID="catalog" p:Headline="Catalog headline" />"#;
+    let id = r#"<r:Description r:ID="index" p:Headline="Index headline" />"#;
+    let packet = format!(
+        r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:p="http://ns.adobe.com/photoshop/1.0/" xmlns:d="http://purl.org/dc/elements/1.1/">
+    {first}{blank}{id}
+    <r:Description r:about="" p:Headline="Document headline" />
+    <r:Description r:about=""><d:description>Document description</d:description><d:title>Keep split title</d:title></r:Description>
+</r:RDF>"#
+    );
+    let before = read_file_info(Some(&packet));
+    let output = write_file_info(Some(&packet), &json!({"headline": "New headline","description": "New caption"}));
+    assert!(roxmltree::Document::parse(&output).is_ok());
+    assert!(
+        [first, blank, id].into_iter().all(|resource| output.contains(resource))
+            && before["headline"] == "Document headline"
+            && before["description"] == "Document description",
+        "before={before}; edited={output}"
+    );
+    let reopened = read_file_info(Some(&output));
+    assert_eq!(reopened["headline"], "New headline");
+    assert_eq!(reopened["description"], "New caption");
+    assert_eq!(reopened["title"], "Keep split title");
+}
+
+#[test]
+fn file_info_iptc_keeps_the_single_named_subject_and_its_split_fields() {
+    let packet = r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:p="http://ns.adobe.com/photoshop/1.0/">
+  <r:Description r:about="urn:example:photo" p:Headline="Before" />
+  <r:Description r:about="urn:example:photo" p:City="Harbor" />
+</r:RDF>"#;
+    assert_eq!(read_file_info(Some(packet))["headline"], "Before");
+    let output = write_file_info(Some(packet), &json!({"headline": "After", "description": "New caption"}));
+    let parsed = roxmltree::Document::parse(&output).unwrap();
+    let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    assert!(
+        parsed.root_element().children().filter(|n| n.has_tag_name((rdf, "Description"))).all(|n| { n.attribute((rdf, "about")) == Some("urn:example:photo") })
+    );
+    let read = read_file_info(Some(&output));
+    assert_eq!(read["headline"], "After");
+    assert_eq!(read["description"], "New caption");
+    assert_eq!(read["city"], "Harbor");
+}
+
+#[test]
+fn file_info_iptc_refuses_ambiguous_document_edits_without_a_history_step() {
+    let packet = r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:p="http://ns.adobe.com/photoshop/1.0/">
+  <r:Description r:about="urn:example:photo" p:Headline="One" />
+  <r:Description r:about="urn:example:related" p:Headline="Two" />
+</r:RDF>"#;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":8,"height":8})).unwrap();
+    s.edit("Set test XMP", |doc, _| {
+        doc.metadata.xmp = Some(packet.into());
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().history.entries().len();
+    let edit = json!({"headline": "New"});
+    assert_eq!(read_file_info(Some(packet))["headline"], "");
+    assert_eq!(s.execute("file.fileInfo", json!({"headline": ""})).unwrap()["headline"], "");
+    assert!(matches!(s.execute("file.fileInfo", edit.clone()), Err(crate::EngineError::BadParams { .. })));
+    let after = s.active().unwrap();
+    assert_eq!(after.history.entries().len(), before);
+    assert_eq!(after.doc.metadata.xmp.as_deref(), Some(packet));
+    assert_eq!(write_file_info(Some(packet), &edit), packet);
+}
