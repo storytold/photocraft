@@ -2,7 +2,7 @@
 //! are not valid in every client's tool-name grammar).
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -655,6 +655,16 @@ fn place_options(p: &PlaceParams) -> Value {
         opts.insert("approveHighMemory".into(), json!(true));
     }
     Value::Object(opts)
+}
+
+fn is_tiff_path(path: &str) -> bool {
+    Path::new(path).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("tif") || ext.eq_ignore_ascii_case("tiff"))
+}
+
+fn apply_tiff_layers_choice(params: &mut Value, tiff_layers: bool, is_tiff: bool) {
+    if is_tiff || tiff_layers {
+        params["tiffLayers"] = json!(tiff_layers);
+    }
 }
 
 impl PhotocraftMcp {
@@ -1376,6 +1386,7 @@ impl PhotocraftMcp {
             Some((c, None)) => return Ok(invalid_parameters(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),
         };
         if let Some(b) = self.bridge_client() {
+            let tiff_path = p.path.as_deref().is_some_and(is_tiff_path);
             // The desktop save takes the active document and the format from the path. Refuse
             // options it cannot apply instead of silently exporting a different result.
             let unsupported: Vec<&str> = [
@@ -1417,9 +1428,7 @@ impl PhotocraftMcp {
             if p.tiff_pyramid {
                 params["tiffPyramid"] = json!(true);
             }
-            if p.tiff_layers {
-                params["tiffLayers"] = json!(true);
-            }
+            apply_tiff_layers_choice(&mut params, p.tiff_layers, tiff_path);
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);
             }
@@ -1479,6 +1488,30 @@ pub fn render_document_png(doc: &photocraft_doc::Document, max_side: u32) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_save_preserves_explicit_flat_and_layered_tiff_choices() {
+        let omitted: SaveParams = serde_json::from_value(json!({})).unwrap();
+        let flat: SaveParams = serde_json::from_value(json!({"tiffLayers": false})).unwrap();
+        let layered: SaveParams = serde_json::from_value(json!({"tiffLayers": true})).unwrap();
+        assert!(serde_json::from_value::<SaveParams>(json!({"tiffLayers": null})).is_err());
+
+        let mut app_save = json!({"path": "art.tif"});
+        apply_tiff_layers_choice(&mut app_save, omitted.tiff_layers, is_tiff_path("art.tif"));
+        assert_eq!(app_save["tiffLayers"], json!(false), "omission keeps the documented flat TIFF default");
+
+        apply_tiff_layers_choice(&mut app_save, flat.tiff_layers, is_tiff_path("art.TIFF"));
+        assert_eq!(app_save["tiffLayers"], json!(false), "explicit false requests a flat TIFF");
+
+        apply_tiff_layers_choice(&mut app_save, layered.tiff_layers, is_tiff_path("art.tif"));
+        assert_eq!(app_save["tiffLayers"], json!(true), "explicit true requests a layered TIFF");
+
+        let mut non_tiff = json!({"path": "art.png"});
+        apply_tiff_layers_choice(&mut non_tiff, omitted.tiff_layers, is_tiff_path("art.png"));
+        assert!(non_tiff.get("tiffLayers").is_none(), "omission does not add TIFF options to another format");
+        apply_tiff_layers_choice(&mut non_tiff, layered.tiff_layers, is_tiff_path("art.png"));
+        assert_eq!(non_tiff["tiffLayers"], json!(true), "existing explicit option forwarding is preserved");
+    }
 
     #[test]
     fn command_rows_keep_bare_and_wrapped_replies_compatible() {
