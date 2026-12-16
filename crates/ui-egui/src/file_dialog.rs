@@ -128,7 +128,6 @@ pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
 
 enum SaveKind {
     Document,
-    Unnamed,
     Export,
 }
 
@@ -275,15 +274,6 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
     }
 
-    /// Use the download name for the file type and web downloads, but ask for a name on desktop.
-    pub(crate) fn pick_save_unnamed(
-        &mut self,
-        download: &str,
-        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
-    ) -> Result<Value, String> {
-        self.pick_save_in(download, SaveKind::Unnamed, None, Listed::All, None, then)
-    }
-
     /// [`Self::pick_save`] for File › Save As: with `listed`, only the types Edit › Customize Save
     /// Dialog File Formats leaves enabled, in its order (#18241). A File › Save that has to ask for
     /// a name passes false and keeps every type (not measured). With a customised list, a layered
@@ -381,9 +371,6 @@ impl PhotocraftApp {
         }
         let formats = self.listed_formats(listed);
         let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref());
-        if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
-            request.file_name = None;
-        }
         if let Some(title) = title
             && cfg!(not(target_arch = "wasm32"))
             && craft::ui::runtime::windows::os_of(self.ctx()) == craft::host::target::Os::Mac
@@ -539,23 +526,6 @@ impl PhotocraftApp {
         self.ask_file(request, move |app, picked| {
             let files = picked_files(picked)?;
             then(app, files)
-        })
-    }
-
-    /// Same asynchronous picker, offering the named file `types` in order; the first is the
-    /// type the picker starts on.
-    pub(crate) fn pick_file_bytes_typed(
-        &mut self,
-        types: &[(&str, &[&str])],
-        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
-    ) -> Result<Value, String> {
-        let mut request = types.iter().fold(PickRequest::open("file"), |req, (name, exts)| req.filter(*name, exts));
-        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
-            request = request.directory(dir);
-        }
-        self.ask_file(request, move |app, picked| {
-            let (name, bytes) = read_picked(picked)?;
-            then(app, name, bytes)
         })
     }
 
