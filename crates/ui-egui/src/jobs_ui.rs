@@ -470,6 +470,16 @@ pub(crate) fn start_automation_save(
     start_save_typed(app, path, location, settings, false, true, move |doc, path, settings, ctl| save(doc, path, settings, ctl))
 }
 
+/// Why a write to `path` (an automation save's file also by its `location`) must wait: a running save writes
+/// the same file. One writer per file, so an older snapshot can't land after a newer one; a background save's
+/// file goes by its request path and by its location, which a document it saved records (#21863). Inline
+/// writes ask too, as a recorded File › Save does while a background save runs.
+pub(crate) fn save_running_to(app: &PhotocraftApp, path: &str, location: Option<&str>) -> Option<String> {
+    let names = |s: &SaveJob| [Some(s.path.as_str()), s.location.as_deref()].into_iter().flatten().any(|n| n == path || location == Some(n));
+    let name = crate::file_open::display_name(path);
+    app.jobs.saves.iter().any(names).then(|| crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]))
+}
+
 fn start_save_typed(
     app: &mut PhotocraftApp,
     path: String,
@@ -491,14 +501,8 @@ fn start_save_typed(
     }
     crate::app::ensure_memory_to_save(&st.doc, &path).map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
     let name = crate::file_open::display_name(&path);
-    // One writer per file: an older snapshot must not land after a newer one. An automation save's
-    // file goes by its request path and by its location, which a document it saved records (#21863).
-    let names = |s: &SaveJob| [Some(s.path.as_str()), s.location.as_deref()].into_iter().flatten().any(|n| n == path || location.as_deref() == Some(n));
-    if app.jobs.saves.iter().any(names) {
-        return Err(EngineError::Automation {
-            code: AutomationErrorCode::CommandDisabled,
-            message: crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]),
-        });
+    if let Some(message) = save_running_to(app, &path, location.as_deref()) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
     // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
     if let Some(index) = app.session.active_index() {

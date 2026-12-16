@@ -612,6 +612,9 @@ impl PhotocraftApp {
             // `start_save` checks the memory itself: other callers reach it directly.
             return jobs_ui::start_save(self, path, None, settings.clone(), copy, save, false);
         }
+        if let Some(message) = jobs_ui::save_running_to(self, &path, None) {
+            return Err(message);
+        }
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
         if let Some(index) = self.session.active_index() {
             self.session.own_mask_overlay(index);
@@ -891,6 +894,9 @@ impl PhotocraftApp {
                 None => Ok(json!({"path": target, "job": self.jobs.last_started, "pending": true, "warnings": []})),
             };
         }
+        if let Some(message) = jobs_ui::save_running_to(self, &target, location.as_deref()) {
+            return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
+        }
         let state = self.session.active().ok_or_else(no_document)?;
         ensure_memory_to_save(&state.doc, &target).map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
         let (doc, revision) = (state.doc.id, state.revision);
@@ -1130,8 +1136,9 @@ mod tests {
     #[test]
     fn a_save_to_a_recorded_location_waits_for_a_running_save_to_its_request_path() {
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let release = Arc::new(AtomicBool::new(false));
+        let writes = Arc::new(AtomicUsize::new(0));
         let hold = |release: Arc<AtomicBool>| {
             Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
                 while !release.load(Ordering::Acquire) {
@@ -1143,6 +1150,13 @@ mod tests {
         let services = crate::Services {
             export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
             automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            write: Some({
+                let writes = writes.clone();
+                Box::new(move |_: &str, _: &[u8]| {
+                    writes.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                })
+            }),
             automation_save: Some({
                 let save = hold(release.clone());
                 Arc::new(move |doc: &photocraft_doc::Document, path: &str, settings: &ExportSettings, ctl: &jobs_ui::SaveCtl| {
@@ -1172,6 +1186,11 @@ mod tests {
         assert_eq!(app.jobs.saves.len(), 1, "no second worker writes the file");
         let _ = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
         assert_eq!(app.jobs.saves.len(), 1, "File › Save starts no second worker either");
+        // A recorded File › Save writes inline, as the action runner plays it: it waits too.
+        app.background_jobs = false;
+        assert!(app.replay_save("file.save", &json!({})).is_err(), "a played File › Save waits");
+        assert_eq!(writes.load(Ordering::Relaxed), 0, "nothing is written under the running save");
+        app.background_jobs = true;
 
         release.store(true, Ordering::Release);
         for _ in 0..200 {
