@@ -13,7 +13,7 @@ use photocraft_color::Color;
 use serde::{Deserialize, Serialize};
 
 /// Kerning mode (Photoshop: Metrics, Optical, 0).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Kerning {
     /// Font kerning (`kern` feature).
     #[default]
@@ -24,7 +24,35 @@ pub enum Kerning {
     Off,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Which digits the text's 0–9 are drawn with. The stored text keeps the digits as typed, so a
+/// search, a copy and a PSD keep them; only the drawn glyphs change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum Digits {
+    /// As typed.
+    #[default]
+    AsTyped,
+    /// Western digits (0–9), also for digits typed in an Indic or the Arabic script.
+    Western,
+    /// The digits of the Indic script of the last letter before them in the paragraph; Western
+    /// after a letter of any other script, or with none before, except that Arabic-Indic and
+    /// Persian digits stay as typed there.
+    Contextual,
+    Devanagari,
+    Bengali,
+    Gurmukhi,
+    Gujarati,
+    Odia,
+    Tamil,
+    Telugu,
+    Kannada,
+    Malayalam,
+    /// Arabic-Indic digits (U+0660–U+0669), as Arabic text uses.
+    ArabicIndic,
+    /// Extended Arabic-Indic digits (U+06F0–U+06F9), as Persian and Urdu text use.
+    Persian,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Caps {
     #[default]
     Normal,
@@ -34,7 +62,7 @@ pub enum Caps {
 
 /// Superscript / subscript (Photoshop's `FontBaseline`). The run is drawn smaller and raised or
 /// lowered; `size_pt` and `baseline_shift_pt` keep their own values.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum FontBaseline {
     #[default]
     Normal,
@@ -43,21 +71,21 @@ pub enum FontBaseline {
 }
 
 /// An OpenType feature setting, e.g. `{ tag: "ss01", value: 1 }`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct FontFeature {
     pub tag: String,
     pub value: u16,
 }
 
 /// A variable-font axis setting, e.g. `{ axis: "wght", value: 650.0 }`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct FontVariation {
     pub axis: String,
     pub value: f32,
 }
 
 /// Character style (Photoshop's Character panel).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
 pub struct CharStyle {
     /// Family name ("Inter"). Empty = the default family.
@@ -101,6 +129,8 @@ pub struct CharStyle {
     pub variations: Vec<FontVariation>,
     /// BCP-47 language tag (affects shaping and line breaking).
     pub language: Option<String>,
+    /// Digit style: which script's digits 0–9 are drawn with.
+    pub digits: Digits,
     /// Vertical type: roman text (Latin, digits) runs rotated 90° clockwise along the column
     /// (PSD `BaselineDirection` 2) instead of standing upright one character per em
     /// (`BaselineDirection` 1, what Photoshop's Vertical Type tool sets, #9470). CJK text stands
@@ -140,6 +170,7 @@ impl Default for CharStyle {
             features: Vec::new(),
             variations: Vec::new(),
             language: None,
+            digits: Digits::AsTyped,
             rotate_roman: false,
             style_sheet: None,
         }
@@ -147,13 +178,13 @@ impl Default for CharStyle {
 }
 
 /// A character style applied to `len` UTF-8 bytes.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct TextRun {
     pub len: usize,
     pub style: CharStyle,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum TextAlign {
     #[default]
     Left,
@@ -175,7 +206,7 @@ impl TextAlign {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum TextDirection {
     /// From the first strong character (Unicode bidi rules).
     #[default]
@@ -185,7 +216,7 @@ pub enum TextDirection {
 }
 
 /// Paragraph style (Photoshop's Paragraph panel).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
 pub struct ParagraphStyle {
     pub align: TextAlign,
@@ -221,7 +252,7 @@ impl Default for ParagraphStyle {
 }
 
 /// A paragraph style applied to `len` UTF-8 bytes (whole paragraphs, including the break).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct ParagraphRun {
     pub len: usize,
     pub style: ParagraphStyle,
@@ -230,7 +261,7 @@ pub struct ParagraphRun {
 /// Point text grows from its anchor (text-space origin = first baseline at the anchor);
 /// paragraph (box) text wraps inside a rectangle; path text runs along a curve; area text
 /// wraps inside a closed path.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum TextShape {
     #[default]
     Point,
@@ -258,7 +289,7 @@ pub enum TextShape {
     Area { path: super::vector::Path },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Orientation {
     #[default]
     Horizontal,
@@ -266,7 +297,7 @@ pub enum Orientation {
     Vertical,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum AntiAlias {
     None,
     Sharp,
@@ -283,7 +314,7 @@ pub enum AntiAlias {
 
 /// Warp text settings (Photoshop `warp` descriptor), applied to the glyph outlines by
 /// `photocraft-text` (see its `warp` module) and round-tripped through PSD.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct TextWarp {
     /// `warpNone`, `warpArc`, `warpFlag`, …
     pub style: String,
