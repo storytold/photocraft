@@ -220,13 +220,34 @@ fn properties_preview_does_not_cross_documents_with_the_same_layer_id() {
     app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
     let second = app.run("gradient.fill.create", json!({"from": [20, 60], "to": [180, 60]})).unwrap();
     let second_layer = photocraft_doc::LayerId(second["layer"].as_u64().unwrap());
-    assert_eq!(first_layer, second_layer, "the fixture exercises colliding per-document layer ids");
-    assert_ne!(first_document, app.session.active().unwrap().doc.id);
+    let second_document = app.session.active().unwrap().doc.id;
+    assert_ne!(first_document, second_document);
+    // New layer ids are process-global, so explicitly make this fresh document's fill collide with A.
+    let second_state = app.session.document_mut(second_document).unwrap();
+    second_state.doc.layer_mut(second_layer).unwrap().id = first_layer;
+    second_state.active_layer = Some(first_layer);
+    let second_doc = app.session.tracked(second_document).unwrap();
+    assert!(second_doc.doc.path_of(first_layer).is_some());
+    assert!(
+        second_doc
+            .doc
+            .layer(first_layer)
+            .is_some_and(|layer| matches!(&layer.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { .. })))
+    );
 
     app.session.set_active(0);
+    assert!(
+        app.session
+            .active()
+            .unwrap()
+            .doc
+            .layer(first_layer)
+            .is_some_and(|layer| matches!(&layer.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { .. })))
+    );
     testing::drag_in_panel(&mut app, first_layer, json!({"layer": first_layer.0, "angle": 37.0}));
     app.session.set_active(1);
     assert_eq!(app.session.active_index(), Some(1));
+    assert!(app.gradient.panel_in_document(second_document).is_none(), "Properties on document two uses its committed fill");
     assert!(canvas_key(&app).is_none(), "the foreign preview does not affect the canvas key");
     assert!(display_doc(&mut app, 1, None).is_none(), "document two keeps its committed fill");
 
