@@ -149,6 +149,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             orientation: t.orientation,
             antialias: t.antialias,
             warp: t.warp.clone(),
+            dynamic: t.dynamic.map(photocraft_doc::text::DynamicText::normalized),
         },
         LayerContent::Shape(s) => ContentM::Shape {
             fill: s.fill.clone(),
@@ -531,6 +532,7 @@ impl Loader<'_> {
                 orientation,
                 antialias,
                 warp,
+                dynamic,
             } => LayerContent::Text(TextLayer {
                 text: text.clone(),
                 font_family: font_family.clone(),
@@ -546,6 +548,7 @@ impl Loader<'_> {
                 orientation: *orientation,
                 antialias: *antialias,
                 warp: warp.clone(),
+                dynamic: dynamic.map(photocraft_doc::text::DynamicText::normalized),
             }),
             ContentM::Shape { fill, cache, psd_raw, path, stroke, use_aligned_rendering, live, arrow_live, triangle_live, density, feather } => {
                 LayerContent::Shape(ShapeLayer {
