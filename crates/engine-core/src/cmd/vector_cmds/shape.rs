@@ -110,9 +110,10 @@ fn live_kind(l: &LiveShape) -> &'static str {
     }
 }
 
-/// Re-renders a shape layer's cache for `doc` (canvas-clipped, document pixel format).
+/// Re-renders a shape layer's cache for `doc` (canvas-clipped, document pixel format), with
+/// pattern fills and strokes painted from the document's patterns.
 pub fn refresh_shape(doc: &Document, sh: &mut ShapeLayer) {
-    sh.cache = Some(vector::render_shape(sh, doc.pixel_format(), doc.bounds()));
+    sh.cache = Some(photocraft_compose::shape_paint::render_shape(doc, sh, doc.pixel_format(), doc.bounds()));
 }
 
 /// A staged stroke edit rendered with the same validation and cache refresh as `shape.edit`.
@@ -578,7 +579,7 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 }
 
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool additions keep the tool's History name; the Polygon tool's press-time additions take
+/// Line Tool and Custom Shape Tool additions keep the tool's History name; the Polygon tool's press-time additions take
 /// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
@@ -602,7 +603,7 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
         let op = p.get("op").and_then(Value::as_str).map_or(Some(PathOp::Combine), op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
         let id = LayerId(target);
         // A Line tool drag keeps its step, also when its arrow was joined into one `path` component.
-        let label = if label == "Line Tool" { label } else { add_label };
+        let label = if (matches!(kind, "line" | "path") && label == "Line Tool") || label == "Custom Shape Tool" { label } else { add_label };
         with_shape(s, id, label, |sh, _| {
             // An addition keeps the target layer's Align Edges unless the param says otherwise.
             if let Some(enabled) = use_aligned_rendering {
@@ -675,7 +676,7 @@ pub(super) fn path_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
             let d = s.active().ok_or(EngineError::NoDocument)?;
             (d.doc.work_path.clone().ok_or_else(|| bad(CMD, "there is no Work Path"))?, true)
         }
-        None => (super::resolve_path(s, name)?, false),
+        None => (super::resolve_path_for(s, p)?, false),
     };
     if !path.subpaths.iter().any(|sp| sp.knots.len() >= 2) {
         return Err(bad(CMD, "the path has no segment to make a shape from"));
@@ -1031,6 +1032,26 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
     })?;
     crate::layer_multi_cmds::reselect(s, vec![keep], Some(keep));
     shape_info(s, keep)
+}
+
+/// Why Combine Shapes › `id` may not run on the layer selection: with no `layer`/`subpath` it takes two or more
+/// selected shape layers and nothing else, the state the menu enables it in (#18450). Checked at admission, so a
+/// refused call drops no floating selection and adds no History step.
+pub(crate) fn combine_selection_refusal(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
+    let combines = matches!(
+        id,
+        "layer.combineShapes.unite"
+            | "layer.combineShapes.subtractFrontShape"
+            | "layer.combineShapes.intersectShapeAreas"
+            | "layer.combineShapes.excludeOverlappingShapes"
+    );
+    if !combines || p.get("layer").is_some() || p.get("subpath").is_some() {
+        return None;
+    }
+    let d = s.active()?;
+    let sel = d.selected_layers();
+    let shapes = sel.len() > 1 && sel.iter().all(|id| d.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
+    (!shapes).then_some("Combine Shapes needs two or more shape layers and nothing else selected")
 }
 
 /// Layer › Combine Shapes › Unite / Subtract Front Shape / Intersect / Exclude: merges the

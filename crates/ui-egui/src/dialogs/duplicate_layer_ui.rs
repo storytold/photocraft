@@ -49,6 +49,9 @@ fn destination(app: &PhotocraftApp, fields: &DialogFields) -> Result<Destination
 
 /// Opens the dialog on the selected layers. The document and the selection are captured for [`check`].
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    // The dialog proposes "<name> copy": the name the text gives a new layer still being edited,
+    // not its provisional "Layer N" (#12047).
+    crate::type_tool::commit_before_reading(app);
     let st = app.session.active().ok_or("no document")?;
     let source = st.doc.id.0;
     let selected = st.selected_layers();
