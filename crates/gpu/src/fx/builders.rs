@@ -49,7 +49,7 @@ impl B {
             return self.blur(src, bw);
         }
         // The shifted map's distance field is the field shifted by the same whole pixels.
-        let f = self.field(if inner { FieldKind::ChokeInside } else { FieldKind::StrokeOutside }, r);
+        let f = self.field(if inner { FieldKind::ChokeInside } else { FieldKind::Spread }, r);
         let d = if dx == 0.0 && dy == 0.0 {
             f
         } else {
