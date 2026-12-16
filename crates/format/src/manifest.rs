@@ -431,6 +431,20 @@ pub struct MetadataM {
     pub psd_resources: Vec<(u16, String, Hash)>,
     /// (signature hex, key hex, blob)
     pub psd_global_blocks: Vec<(String, String, Hash)>,
+    /// What each linked smart object file was when its layers last read it (older files: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_stamps: Vec<LinkedStampM>,
+}
+
+/// A linked file's size and modification time, by the path the document stores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedStampM {
+    pub path: String,
+    pub size: u64,
+    /// Seconds since 1970.
+    pub modified_secs: u64,
+    /// Nanoseconds past `modified_secs`.
+    pub modified_nanos: u32,
 }
 
 /// Optional historical information. Both record and binary payloads use the normal blob store.

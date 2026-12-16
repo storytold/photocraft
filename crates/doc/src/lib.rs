@@ -1039,6 +1039,10 @@ pub struct Metadata {
     /// Raw PSD global additional-layer-info blocks: (signature, key, data),
     /// e.g. `lnk2` embedded smart-object files, `Patt` patterns, `Txt2`.
     pub psd_global_blocks: Vec<PsdGlobalBlock>,
+    /// Each linked smart object file's size and modification time (nanoseconds since 1970) when
+    /// its layers last read it, by stored path. Saved with the document, so a file that changed
+    /// while the document was closed makes its layers out of date when it is opened (#18180).
+    pub linked_stamps: std::collections::BTreeMap<String, (u64, u128)>,
 }
 
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
