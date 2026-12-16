@@ -179,6 +179,19 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
     slots
 }
 
+/// What a line's start depends on besides parley's metrics: `line_kern` is the kerning and
+/// horizontal-scale growth along the line, which parley's alignment didn't see; `kerning` is the
+/// part of it that is kerning, which line breaking doesn't count; `hang` is the scaled width of the
+/// whitespace hanging left of a right-to-left line; `stretched` is whether the line's spaces fill
+/// the box.
+#[derive(Clone, Copy)]
+struct LineExtra {
+    line_kern: f32,
+    kerning: f32,
+    hang: f32,
+    stretched: bool,
+}
+
 /// The whitespace at the end of a right-to-left line's text, `trailing` px before horizontal
 /// scale: the indices of its slots. It hangs on the left of the line, or on the right of a
 /// left-to-right word the line wraps after.
@@ -376,11 +389,10 @@ impl Para<'_> {
     /// Where the line starts along its extent: box and area lines at their box or span edge,
     /// point and legacy unbounded path lines around the anchor. Explicit path ranges
     /// align center/right lines within their available span instead of around that anchor.
-    /// `line_kern` is the kerning and horizontal-scale growth along the line, which parley's
-    /// alignment didn't see; `rtl` is whether the paragraph's base direction is right-to-left;
-    /// `kerning` is the part of `line_kern` that is kerning, which line breaking doesn't count;
-    /// `hang` is the scaled width of the whitespace hanging left of a right-to-left line.
-    fn line_start(&self, f: &LineFrame, m: &parley::LineMetrics, line_kern: f32, kerning: f32, rtl: bool, hang: f32) -> f32 {
+    /// `extra` is what parley's alignment didn't see of the line; `rtl` is whether the
+    /// paragraph's base direction is right-to-left.
+    fn line_start(&self, f: &LineFrame, m: &parley::LineMetrics, extra: LineExtra, rtl: bool) -> f32 {
+        let LineExtra { line_kern, kerning, hang, stretched } = extra;
         let (offset, adv) = (m.offset, m.advance - m.trailing_whitespace);
         // Parley offset a right-to-left line left by its unscaled hanging whitespace, times `scale`
         // once the offset is scaled below; the whitespace takes its own scale.
@@ -392,7 +404,7 @@ impl Para<'_> {
                 TextAlign::Right | TextAlign::JustifyRight => span - adv - line_kern,
                 _ => self.indent_start,
             };
-            return target - offset - hang_shift(1.0);
+            return target - offset - hang;
         }
         // Parley aligned the unscaled line in `avail / break_scale`; scaling its offset back to the
         // box places the line as if it were `adv * break_scale` wide. Its real width is
@@ -409,12 +421,13 @@ impl Para<'_> {
         // Whether a right or centred line fits is up to its real width: the width parley aligned
         // it in is narrower than the box by the paragraph's largest scale. Line breaking doesn't
         // count kerning, so a line that fits without it stays aligned, however wide it kerns.
+        let fits = |free: f32| free >= -1e-3;
         let kern_of = |factor: f32| {
             let scaled_free = free * self.break_scale;
             let real_free = scaled_free - unseen;
             let start = if rtl { 1.0 } else { 0.0 };
             let parley = if aligned { factor } else { start };
-            let real = if real_free + kerning > 0.0 { factor } else { start };
+            let real = if fits(real_free) || fits(real_free + kerning) { factor } else { start };
             scaled_free * parley - real_free * real
         };
         let own_slack = f.last && matches!(self.ps.align, TextAlign::JustifyCenter | TextAlign::JustifyRight);
@@ -422,7 +435,11 @@ impl Para<'_> {
             _ if own_slack => 0.0,
             TextAlign::Center => kern_of(0.5),
             TextAlign::Right => kern_of(1.0),
-            _ if !aligned && rtl => unseen,
+            TextAlign::Left => kern_of(0.0),
+            // Parley starts these lines at the right edge, as if every character had the largest
+            // scale. A justified line whose spaces were widened to the box is placed from its real
+            // width already, and a justify-all last line is spread from where it starts.
+            _ if rtl && (!aligned || (!stretched && !(f.last && self.ps.align == TextAlign::JustifyAll))) => unseen,
             _ => 0.0,
         };
         let origin = f.slot.map_or(self.line_origin, |s| s.x);
@@ -430,7 +447,7 @@ impl Para<'_> {
         // The line's own width takes the justify-last-line slack.
         let slack = self.line_avail(f).unwrap_or(0.0) - adv - line_kern;
         let scaled_offset = offset * (self.break_scale - 1.0) - hang_shift(self.break_scale);
-        let own_offset = -offset - hang_shift(1.0);
+        let own_offset = -offset - hang;
         base + if f.last {
             match self.ps.align {
                 TextAlign::JustifyCenter => slack * 0.5 + own_offset,
@@ -444,26 +461,30 @@ impl Para<'_> {
 
     /// Parley justified this line to the box width divided by the paragraph's largest horizontal
     /// scale, so where the scaled glyphs are narrower it stops short of the box: the rest goes to
-    /// the spaces between its words (after its last tab, which keeps its stop).
-    fn justify_scaled_line(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], trailing: &[usize]) {
+    /// the spaces between its words (after its last tab, which keeps its stop). Returns whether the
+    /// line's spaces fill the box, as parley left them or widened here.
+    fn justify_scaled_line(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], trailing: &[usize]) -> bool {
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll)
             && !f.last
             && !matches!(line.break_reason(), parley::BreakReason::None | parley::BreakReason::Explicit);
         let scaled = self.break_scale != 1.0 || slots.iter().any(|s| s.growth != 0.0);
         let (Some(avail), true, true) = (self.line_avail(f), justified, scaled) else {
-            return;
+            return false;
         };
         let inked = |s: &KernSlot| !s.blank;
         let (Some(first), Some(last)) = (slots.iter().position(inked), slots.iter().rposition(inked)) else {
-            return;
+            return false;
         };
         let from = slots.iter().rposition(|s| s.tab).map_or(first, |t| t.max(first));
         let spaces: Vec<usize> = (from..last).filter(|&j| slots.get(j).is_some_and(|s| s.space)).collect();
         let width: f32 = slots.iter().zip(kern_px.iter()).enumerate().filter(|(j, _)| !trailing.contains(j)).map(|(_, (s, k))| s.advance + k).sum();
         let indent = if f.index == 0 { self.first_indent } else { 0.0 };
         let rest = avail - indent - width;
-        if spaces.is_empty() || !rest.is_finite() || rest <= 0.0 {
-            return;
+        if spaces.is_empty() || !rest.is_finite() {
+            return false;
+        }
+        if rest <= 0.0 {
+            return rest > -1e-2;
         }
         let step = rest / spaces.len() as f32;
         for j in spaces {
@@ -471,6 +492,7 @@ impl Para<'_> {
                 *k += step;
             }
         }
+        true
     }
 
     /// The width the line may fill: its area slot's, else the box's.
@@ -534,14 +556,14 @@ impl Para<'_> {
         let first_inked = slots.iter().position(|s| !s.blank).unwrap_or(slots.len());
         let left: Vec<usize> = if rtl { trailing.iter().copied().filter(|&j| j < first_inked).collect() } else { Vec::new() };
         let hang: f32 = left.iter().map(|&j| slots[j].advance).sum();
-        self.justify_scaled_line(line, f, &slots, &mut kern_px, &trailing);
+        let stretched = self.justify_scaled_line(line, f, &slots, &mut kern_px, &trailing);
         let line_kern: f32 = kern_px.iter().sum::<f32>() - trailing_tabs;
         let growth = slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth;
         // An extreme horizontal scale overflows the width it adds; the line start stays finite.
         let finite_or = |v: f32, or: f32| if v.is_finite() { v } else { or };
         let line_extra = finite_or(line_kern + growth, finite_or(line_kern, 0.0));
         let kerning = finite_or(line_kern, 0.0);
-        let dx = self.line_start(f, &m, line_extra, kerning, rtl, finite_or(hang, 0.0));
+        let dx = self.line_start(f, &m, LineExtra { line_kern: line_extra, kerning, hang: finite_or(hang, 0.0), stretched }, rtl);
         let dx = finite_or(dx, self.line_origin + self.indent_start);
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0) = (out.glyphs.len(), out.clusters.len());

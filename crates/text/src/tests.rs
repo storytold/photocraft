@@ -4303,3 +4303,109 @@ fn kerned_lines_keep_their_alignment_when_wider_than_the_box() {
         }
     }
 }
+
+#[test]
+fn kerned_line_that_exactly_fills_the_box_keeps_its_alignment() {
+    let mut e = TextEngine::new();
+    // Ten full-width characters of 20 px fill a 200 px box exactly without kerning.
+    let text = "あいうえおかきくけこさしすせそたちつてとなにぬねの";
+    for kern in [50.0, -50.0] {
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, kern, ..Default::default() };
+        for (align, factor, edge) in [(TextAlign::Right, 1.0, 200.0), (TextAlign::Center, 0.5, 100.0)] {
+            let t = TextLayer {
+                text: text.into(),
+                runs: vec![TextRun { len: text.len(), style: style.clone() }],
+                shape: TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 400.0 },
+                ..Default::default()
+            };
+            let l = e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0);
+            assert!(l.lines.len() >= 2, "the paragraph wraps: {:?}", l.lines);
+            for li in 0..l.lines.len() - 1 {
+                let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+                for c in l.clusters.iter().filter(|c| c.line == li) {
+                    (x0, x1) = (x0.min(c.x), x1.max(c.x + c.advance));
+                }
+                let at = x0 + (x1 - x0) * factor;
+                assert!((at - edge).abs() < 1.5, "kern {kern} {align:?} line {li}: ink {x0}..{x1}");
+            }
+        }
+    }
+}
+
+/// Trailing spaces hang outside right-to-left point text and the last line of justify-right and
+/// justify-centre text: the ink stays on its edge or centre however many there are.
+#[test]
+fn rtl_trailing_spaces_keep_point_and_justified_last_lines_on_their_edge() {
+    let mut e = TextEngine::new();
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+    let word = "שלום";
+    let ink = |l: &crate::TextLayout| {
+        let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+        for c in l.clusters.iter().filter(|c| c.range.start < word.len() && c.advance > 0.0) {
+            (x0, x1) = (x0.min(c.x), x1.max(c.x + c.advance));
+        }
+        (x0, x1)
+    };
+    for spaces in [0, 1, 3] {
+        let text = format!("{word}{}", " ".repeat(spaces));
+        let runs = vec![TextRun { len: text.len(), style: base.clone() }];
+        let cases = [
+            (TextAlign::Right, TextShape::Point, 1.0, 0.0),
+            (TextAlign::Center, TextShape::Point, 0.5, 0.0),
+            (TextAlign::JustifyRight, TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, 1.0, 300.0),
+            (TextAlign::JustifyCenter, TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, 0.5, 150.0),
+        ];
+        for (align, shape, factor, edge) in cases {
+            let t = TextLayer { text: text.clone(), runs: runs.clone(), shape, ..Default::default() };
+            let l = e.layout(&with_para(t, ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+            let (x0, x1) = ink(&l);
+            let at = x0 + (x1 - x0) * factor;
+            assert!((at - edge).abs() < 0.05, "{align:?} spaces={spaces}: at {at}, ink {x0}..{x1}");
+        }
+    }
+}
+
+/// A left-aligned right-to-left line that fits its box stays at the left edge when some characters
+/// are scaled down, though parley, which sees it exactly fill the box, takes it for overflowing.
+#[test]
+fn fitting_rtl_left_line_beside_narrowed_text_stays_at_the_left_edge() {
+    let mut e = TextEngine::new();
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+    // Ten full-width characters of 20 px fill the 200 px box exactly.
+    let text = "あいうえおかきくけこ";
+    let half = "あいうえお".len();
+    let runs = vec![TextRun { len: half, style: base.clone() }, TextRun { len: text.len() - half, style: CharStyle { horizontal_scale: 0.6, ..base } }];
+    let t = TextLayer { text: text.into(), runs, shape: TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 100.0 }, ..Default::default() };
+    let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::Left, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+    assert_eq!(l.lines.len(), 1);
+    let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+    for c in l.clusters.iter().filter(|c| c.advance > 0.0) {
+        (x0, x1) = (x0.min(c.x), x1.max(c.x + c.advance));
+    }
+    assert!(x1 - x0 < 190.0, "the scaled line is narrower than the box: ink {x0}..{x1}");
+    assert!(x0.abs() < 0.05, "ink {x0}..{x1}");
+}
+
+/// The last line of a justified right-to-left paragraph ends at the right edge when a character
+/// is scaled, as it does without scaling.
+#[test]
+fn justified_rtl_last_line_reaches_the_right_edge_beside_scaled_text() {
+    let mut e = TextEngine::new();
+    let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+    let word = "שלום";
+    let text = format!("{word} {word}");
+    let first = "ש".len();
+    for (name, runs) in [
+        ("plain", vec![TextRun { len: text.len(), style: base.clone() }]),
+        (
+            "scaled",
+            vec![TextRun { len: first, style: CharStyle { horizontal_scale: 1.5, ..base.clone() } }, TextRun { len: text.len() - first, style: base.clone() }],
+        ),
+    ] {
+        let t = TextLayer { text: text.clone(), runs, shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..Default::default() };
+        let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::JustifyLeft, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+        assert_eq!(l.lines.len(), 1);
+        let x1 = l.clusters.iter().filter(|c| c.advance > 0.0).map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+        assert!((x1 - 300.0).abs() < 0.05, "{name}: ink ends at {x1}");
+    }
+}
