@@ -277,6 +277,34 @@ fn warp_started_from_controls_uses_the_unfiltered_texture_frame() {
     assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED);
 }
 
+/// Warp's texels of a filtered smart object with an unlinked mask are the box's unfiltered ones with the mask applied,
+/// over the same frame: not the filtered result read again.
+#[test]
+fn warp_keeps_the_unfiltered_pixels_of_a_smart_object_with_an_unlinked_mask() {
+    let mut app = app_with_square(128, Rect::new(16, 16, 36, 36));
+    app.background_jobs = false;
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.other.offset", json!({"horizontal": 40, "undefinedAreas": "transparent"})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.surface.fill_rect(Rect::new(0, 0, 18, 128), &[0.0]);
+            mask.linked = false;
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED, "the box shows the unfiltered source");
+    crate::transform_tool::enter_warp(&mut app, &ctx);
+    assert!(open(&app).session.warp().is_some(), "in Warp");
+    assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED, "so does Warp");
+    assert_eq!(preview_color(&app, [17, 26]).a(), 0, "with the mask where it is");
+    cancel(&mut app);
+}
+
 #[test]
 fn an_empty_filtered_warped_object_uses_its_visible_source_as_the_box() {
     for background in [false, true] {

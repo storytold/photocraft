@@ -7,8 +7,8 @@ use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{
-    Above, AbovePlan, LayerPreview, Prepared, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview, prepare_layer, prepare_lone,
-    prepare_several, preview_image,
+    Above, AbovePlan, LayerPreview, Prepared, bare_texels, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview, prepare_layer,
+    prepare_lone, prepare_several, warp_preview_image,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
@@ -944,7 +944,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Back into Warp mode after leaving it: the texels it showed are kept.
     if untouched
         && let Some(w) = &existing
-        && app.transform_preview.as_ref().is_some_and(|pv| pv.other_texels.is_some())
+        && app.transform_preview.as_ref().is_some_and(|pv| pv.other_texels.as_ref().is_some_and(|o| o.stored_warp))
     {
         if let Some(pv) = app.transform_preview.as_mut() {
             swap_mode_texels(pv);
@@ -991,12 +991,64 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let (x, y) = h.apply(p[0], p[1]);
         [x, y]
     });
+    keep_placed_masks_in_warp(app, ctx);
     report_warp(app, Warp::custom(mesh, rect), false, over_source);
     // The warp toggle of an untouched Free Transform box: the commit is a Free Transform step
     // (#17579). Edit › Transform › Warp clears it again ([`begin_warp`]).
     if let Some(t) = app.ui.transform.as_mut() {
         t.free_transform_warp = untouched;
     }
+}
+
+/// The box's moving texels of a flattened layer (group, shape, smart object) leave its unlinked
+/// masks to the box's composite, which Warp mode doesn't draw: the mesh shows the texels alone.
+/// Warp mode then shows the box's texels with the masks applied where they are, so they move with
+/// the pixels as before the box applied them in place. The box's texels are kept for leaving Warp
+/// ([`OtherTexels`]). Nothing is read again: the texels are the ones the box prepared (with its
+/// file policy, over its frame), and the masks are the document's as Warp is entered, so texels
+/// made on an earlier entry are dropped and made again.
+fn keep_placed_masks_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let flattened = |l: &photocraft_doc::Layer| !matches!(l.content, LayerContent::Raster(_)) && crate::transform_fx::has_placed_mask(l);
+    // Texels still on their way would arrive without the masks: take them first.
+    if app.ui.transform.as_ref().is_some_and(|t| app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(flattened)) {
+        finish_preview(app, ctx, true);
+    }
+    let (Some(t), Some(pv), Some(st)) = (app.ui.transform.as_ref(), app.transform_preview.as_ref(), app.session.active()) else { return };
+    if t.selection || t.target.is_some() || t.path.is_some() || pv.styled.is_none() || pv.several.is_some() || !pv.ready() {
+        return;
+    }
+    let (id, session) = (LayerId(t.layer), t.id);
+    let Some(layer) = st.doc.layer(id) else { return };
+    // A stored smart-object warp's texels are its own ([`preview_without_smart_warp`]).
+    if pv.other_texels.as_ref().is_some_and(|o| o.stored_warp) {
+        return;
+    }
+    let stale = pv.other_texels.is_some();
+    // The area the box's texels cover, as the mesh takes it ([`enter_warp`]): a placed smart
+    // object's frame, an unfiltered source's, else the box's.
+    let area = pv
+        .texture_rect
+        .or_else(|| {
+            t.placed
+                .map(|p| p.frame)
+                .or(pv.texture_frame)
+                .map(|f| photocraft_geom::Rect::new(f.x0.floor() as i32, f.y0.floor() as i32, f.x1.ceil() as i32, f.y1.ceil() as i32))
+        })
+        .unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &[id]));
+    // The mask is built over the document, as the box's composite builds it: a feather blurs
+    // in what lies outside the texels' area too.
+    let mask = flattened(layer).then(|| crate::transform_fx::PlacedMask::all(layer, st.doc.bounds())).flatten();
+    let Some(pv) = app.transform_preview.as_mut() else { return };
+    if stale {
+        pv.other_texels = None;
+    }
+    let Some(mask) = mask else { return };
+    let Some((image, uv)) = pv.textures.level_image(0) else { return };
+    let mut image = (*image).clone();
+    mask.clip_image(&mut image, uv, area);
+    let masked = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-masked"), PreviewPixels::new(image, uv));
+    let texture_rect = pv.texture_rect.take();
+    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, masked), texture_rect, stored_warp: false });
 }
 
 /// Whether the active layer is warped: a Warp box is open on it, or it is a smart object with a
@@ -1046,9 +1098,10 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     }
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let Some(pv) = app.transform_preview.as_mut() else { return false };
-    let (image, uv) = preview_image(&plain, id, None, b, max_side, pv.styled.is_some());
+    let bare = pv.styled.is_some() && plain.layer(id).is_some_and(|l| bare_texels(l, pv.clip.as_ref()));
+    let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare, pv.styled.is_some());
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
-    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None });
+    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None, stored_warp: true });
     true
 }
 
@@ -1099,18 +1152,26 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Texels read over another area (a paragraph's box, letters outside it) are read again over `b`,
     // and kept as the box mode's texels for leaving Warp ([`OtherTexels`]).
     let reframed = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) != b;
-    if (current.is_some() || reframed || app.transform_preview.as_ref().is_some_and(|pv| pv.texture_rect.is_some()))
+    // Warp mode shows no composite to clip the texels with an unlinked mask: they carry it.
+    let masked = plain.layer(id).is_some_and(crate::transform_fx::has_placed_mask);
+    if (current.is_some() || reframed || masked || app.transform_preview.as_ref().is_some_and(|pv| pv.texture_rect.is_some()))
         && let Some(pv) = app.transform_preview.as_mut()
     {
         let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
         // Read as the session's texels were: without the style when the box draws it itself.
-        let (image, uv) = preview_image(&plain, id, None, b, max_side, pv.styled.is_some());
+        let bare = pv.styled.is_some() && plain.layer(id).is_some_and(|l| bare_texels(l, pv.clip.as_ref()));
+        // The type is read in full, also when it or its groups are hidden: the opacity hides the preview.
+        super::clip::show_with_ancestors(&mut plain, id);
+        let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare, pv.styled.is_some());
         let warped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
         let wide = std::mem::replace(&mut pv.textures, warped);
         let texture_rect = pv.texture_rect.take();
-        if texture_rect.is_some() || reframed {
-            pv.other_texels = Some(OtherTexels { texture: wide, texture_rect });
-        }
+        // Texels kept from an earlier entry go: these replace them when the box's are to be kept.
+        pv.other_texels = (texture_rect.is_some() || reframed || masked).then_some(OtherTexels { texture: wide, texture_rect, stored_warp: false });
+    } else if let Some(pv) = app.transform_preview.as_mut() {
+        // Warp mode shows the box's texels as they are: texels kept from an earlier entry (made
+        // for a mask that is off now, say) must not come back on leaving it.
+        pv.other_texels = None;
     }
     // Unwarped type opens as Arc at Bend 0, H 0, V 0, as the reference does (#12499).
     let unwarped = Warp { style: WarpStyle::Arc, ..Warp::none(rect) };

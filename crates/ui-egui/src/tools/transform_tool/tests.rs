@@ -2526,6 +2526,44 @@ fn leaving_warp_mode_restores_the_stored_warps_render() {
     assert_eq!((texels(&app), rect(&app)), (warped, box0), "leaving after a redo");
 }
 
+/// Texels an ordinary Warp kept for a smart object's unlinked mask are not the source without its
+/// stored warp: once Undo takes the box back to untouched, Warp mode previews the unwarped source
+/// again, not the masked render that already has the warp in it.
+#[test]
+fn undo_after_an_ordinary_warp_on_a_masked_stored_warp_previews_the_unwarped_source() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.warp", json!({"style": "cylinder", "values": [8, 32, 32, 8, 0.5, 0.5, 0.85], "rect": [8, 8, 32, 32]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 12, 64), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    let texels = |app: &PhotocraftApp| app.transform_preview.as_ref().unwrap().textures.size();
+    let warped = texels(&app);
+    assert!(warped[1] > 24, "the box opens on the render with the warp: {warped:?}");
+    move_box(&mut app, 4.0, 0.0);
+    settle(&mut app);
+    // Moved: an ordinary Warp over the render, with the unlinked mask applied to its texels.
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    assert!(open(&app).session.warp().is_some(), "in Warp");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
+    assert!(open(&app).session.warp().is_none() && open(&app).untouched(), "back to the untouched box");
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    assert_eq!(texels(&app), [24, 24], "the source without the stored warp, not the render with it");
+}
+
 /// A cylinder on a pixel layer commits as previewed: the pixels wrap round between the
 /// silhouettes and the ones on the back are hidden.
 #[test]
