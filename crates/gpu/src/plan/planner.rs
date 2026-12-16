@@ -1,6 +1,6 @@
 use super::lower::{
     Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, gradient_rows, overlay_placement, placement,
-    shapeless_blend, single_content_pass, stroke_widths, style_index,
+    reads_neighbours, shapeless_blend, single_content_pass, stroke_widths, style_index,
 };
 use super::types::{Checkpoint, DocCtx, FxLayer, Kernel, MapRef, MaskUse, Pass, Role, SurfaceRef, TexUse, Unsupported};
 use crate::textures::TexKind;
@@ -1218,6 +1218,9 @@ impl<'a> Planner<'a> {
 
     /// adjust::apply_with on a slot (consumes it).
     fn adjust(&mut self, adj: &Adjustment, src: Slot) -> Result<Slot, Unsupported> {
+        if reads_neighbours(adj) {
+            return Err(Unsupported(format!("{} reads the pixels around each pixel or lays a veil (evaluated on the CPU)", adj.label())));
+        }
         if !adjustment_on_gpu(adj, self.cx.mode) {
             return Err(Unsupported(format!("{} on CMYK/Lab channels (evaluated on the CPU)", adj.label())));
         }

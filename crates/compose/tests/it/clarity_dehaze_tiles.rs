@@ -1,0 +1,141 @@
+//! A Clarity and Dehaze layer reads the pixels around each pixel (#22746). Tiles, bands and a
+//! render of part of the canvas must still give exactly what one render of the whole canvas
+//! gives: a tile that only saw its own pixels would show seams along the tile grid.
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_compose::{Buffer, render, render_bands, render_tiled};
+use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
+use photocraft_geom::{Rect, Size};
+
+/// 50 px squares of a dark and a light colour, so edges run near every seam of the 256 px tile
+/// grid; with `adj` as an adjustment layer above them when given.
+fn checkered(depth: SampleType, adj: Option<Adjustment>) -> Document {
+    let mut doc = Document::new("clarity", Size::new(600, 420), ColorMode::Rgb, depth);
+    let mut layer = Layer::raster("photo", doc.pixel_format());
+    let surface = layer.surface_mut().unwrap();
+    for y in 0..9 {
+        for x in 0..12 {
+            let c: [f32; 4] = if (x + y) % 2 == 0 { [0.25, 0.3, 0.35, 1.0] } else { [0.75, 0.7, 0.6, 1.0] };
+            surface.fill_rect(Rect::from_xywh(x * 50, y * 50, 50, 50), &c);
+        }
+    }
+    doc.layers.push(layer);
+    if let Some(adj) = adj {
+        doc.layers.push(Layer::new("Clarity and Dehaze 1", LayerContent::Adjustment(adj)));
+    }
+    doc
+}
+
+fn max_diff(a: &Buffer, b: &Buffer) -> f32 {
+    assert_eq!(a.rect, b.rect);
+    a.px.iter().zip(&b.px).flat_map(|(p, q)| p.iter().zip(q).map(|(x, y)| (x - y).abs())).fold(0.0, f32::max)
+}
+
+/// The pixels of `whole` inside `r`.
+fn part(whole: &Buffer, r: Rect) -> Buffer {
+    let mut out = Buffer::transparent(r);
+    let w = r.width() as i32;
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            out.px[((y - r.y0) * w + x - r.x0) as usize] = whole.get(x, y);
+        }
+    }
+    out
+}
+
+const SETTINGS: [(f32, f32); 3] = [(60.0, 0.0), (0.0, 50.0), (-40.0, 35.0)];
+
+#[test]
+fn tiles_bands_and_parts_agree_with_the_whole_canvas() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        for (clarity, dehaze) in SETTINGS {
+            let what = format!("{depth:?} clarity {clarity} dehaze {dehaze}");
+            let doc = checkered(depth, Some(Adjustment::ClarityDehaze { clarity, dehaze }));
+            let bounds = doc.bounds();
+            // One tile larger than the canvas: every pixel sees all of its neighbours.
+            let whole = render_tiled(&doc, bounds, 1024);
+            assert_eq!(max_diff(&render(&doc, bounds), &whole), 0.0, "{what}: 256 px tiles");
+            assert_eq!(max_diff(&render_tiled(&doc, bounds, 100), &whole), 0.0, "{what}: 100 px tiles");
+            // Bands of one tile row each.
+            let mut banded = Buffer::transparent(bounds);
+            render_bands(&doc, bounds, 256, |band| -> Result<(), ()> {
+                for y in band.rect.y0..band.rect.y1 {
+                    for x in band.rect.x0..band.rect.x1 {
+                        banded.px[(y * bounds.width() as i32 + x) as usize] = band.get(x, y);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(max_diff(&banded, &whole), 0.0, "{what}: bands");
+            // A repaint of a damaged rectangle across a seam.
+            let damage = Rect::new(230, 190, 290, 300);
+            assert_eq!(max_diff(&render(&doc, damage), &part(&whole, damage)), 0.0, "{what}: a damaged rectangle");
+        }
+    }
+}
+
+#[test]
+fn the_layer_changes_the_composite_only_when_set() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let plain = render(&checkered(depth, None), Rect::new(0, 0, 600, 420));
+        let neutral = render(&checkered(depth, Some(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 0.0 })), Rect::new(0, 0, 600, 420));
+        // Up to the rounding to the document's levels an adjustment layer's result gets.
+        assert!(max_diff(&neutral, &plain) <= 1e-4, "{depth:?}: both at 0 change nothing");
+        for (clarity, dehaze) in SETTINGS {
+            let set = render(&checkered(depth, Some(Adjustment::ClarityDehaze { clarity, dehaze })), Rect::new(0, 0, 600, 420));
+            assert!(max_diff(&set, &plain) > 0.02, "{depth:?} clarity {clarity} dehaze {dehaze} changed nothing");
+        }
+    }
+}
+
+#[test]
+fn a_rect_past_the_canvas_agrees_with_itself_cut_into_tiles() {
+    // Tiles that straddle or lie past the canvas edge still see their neighbours inside the rect.
+    let doc = checkered(SampleType::U8, Some(Adjustment::ClarityDehaze { clarity: 60.0, dehaze: 30.0 }));
+    // The second band starts at y = 432, inside the raster's rows past the canvas (420..450): a band
+    // whose margin stopped at its own end would not see them.
+    let rect = Rect::new(400, -80, 1100, 480);
+    let whole = render_tiled(&doc, rect, 2048);
+    assert_eq!(max_diff(&render_tiled(&doc, rect, 256), &whole), 0.0, "256 px tiles");
+    assert_eq!(max_diff(&render_tiled(&doc, rect, 100), &whole), 0.0, "100 px tiles");
+    // Bands of one tile row each: the margin of a band past the canvas runs on into the next band.
+    let mut banded = Buffer::transparent(rect);
+    render_bands(&doc, rect, 1, |band| -> Result<(), ()> {
+        for y in band.rect.y0..band.rect.y1 {
+            for x in band.rect.x0..band.rect.x1 {
+                banded.px[((y - rect.y0) * rect.width() as i32 + x - rect.x0) as usize] = band.get(x, y);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(max_diff(&banded, &whole), 0.0, "bands");
+}
+
+#[test]
+fn bands_past_the_canvas_see_the_rest_of_the_request() {
+    // The raster runs on below the canvas; a band that ends there must still see the rows of the
+    // next band, as one render of the whole request does.
+    let mut doc = checkered(SampleType::U8, Some(Adjustment::ClarityDehaze { clarity: 60.0, dehaze: 30.0 }));
+    let surface = doc.layers[0].surface_mut().unwrap();
+    for y in 9..16 {
+        for x in 0..12 {
+            let c: [f32; 4] = if (x + y) % 2 == 0 { [0.25, 0.3, 0.35, 1.0] } else { [0.75, 0.7, 0.6, 1.0] };
+            surface.fill_rect(Rect::from_xywh(x * 50, y * 50, 50, 50), &c);
+        }
+    }
+    let rect = Rect::new(0, -60, 600, 800);
+    let whole = render_tiled(&doc, rect, 2048);
+    let mut banded = Buffer::transparent(rect);
+    let w = rect.width() as i32;
+    render_bands(&doc, rect, 256, |band| -> Result<(), ()> {
+        for y in band.rect.y0..band.rect.y1 {
+            for x in band.rect.x0..band.rect.x1 {
+                banded.px[((y - rect.y0) * w + x - rect.x0) as usize] = band.get(x, y);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(max_diff(&banded, &whole), 0.0, "bands past the canvas");
+}

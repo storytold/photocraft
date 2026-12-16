@@ -47,13 +47,20 @@ fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
     let tree = super::layers_tree::PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
     let footer = tree.footer();
     let commands: Vec<_> = photocraft_engine::command_specs().iter().filter_map(|spec| spec.id.strip_prefix("layer.newAdjustmentLayer.")).collect();
-    assert_eq!(commands.len(), AdjustmentKind::ALL.len());
+    // Every catalog kind's command, and Clarity and Dehaze, which the catalog doesn't have yet (#22746).
+    assert_eq!(commands.len(), AdjustmentKind::ALL.len() + 1);
     let (adjustments, rest) = footer.adjustment_menu.split_at(commands.len());
     let (separator, fills) = rest.split_first().expect("divider before the fills");
     for (entry, key) in adjustments.iter().zip(commands) {
-        let kind = AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key).expect("catalog kind for each command");
+        let icon = match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
+            Some(kind) => kind.icon(),
+            None => {
+                assert_eq!(key, "clarityDehaze", "catalog kind for each other command");
+                IconId::new(super::layers_tree::CLARITY_DEHAZE_ICON)
+            }
+        };
         assert_eq!(entry.value().unwrap(), &format!("layer.newAdjustmentLayer.{key}"));
-        assert_eq!(entry.icon_spec(), Some(&IconSpec::svg(kind.icon())));
+        assert_eq!(entry.icon_spec(), Some(&IconSpec::svg(icon)));
     }
     assert!(separator.is_separator());
     let expected_fills = [("solidColor", "circle_filled"), ("gradient", "gradient"), ("pattern", "grid")];

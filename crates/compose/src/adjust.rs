@@ -11,6 +11,7 @@ use photocraft_doc::adjust::{CurvePoint, HueRange, LevelsChannel, ToneSpace, lut
 use crate::Buffer;
 
 mod channels;
+pub mod clarity;
 mod color;
 pub mod temperature_tint;
 mod tone;
@@ -338,8 +339,20 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 p[..3].copy_from_slice(&o);
             }
         }
+        Adjustment::ClarityDehaze { clarity: amount, dehaze } => clarity::apply(buf, *amount, *dehaze, depth),
         // Not evaluated: identity (still round-trips through PSD).
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => {}
+    }
+}
+
+/// How far (in pixels) `adj`'s result at a pixel reaches for its input: 0 for the adjustments
+/// that change each pixel on its own. Renders of a document holding layers with a nonzero reach
+/// give every tile a margin of the summed reaches of those layers (capped, see
+/// `render::spatial_margin`), so tiles don't seam (`render::render_tile`).
+pub fn spatial_reach(adj: &Adjustment) -> i32 {
+    match adj {
+        Adjustment::ClarityDehaze { clarity: amount, dehaze } => clarity::reach(*amount, *dehaze),
+        _ => 0,
     }
 }
 
