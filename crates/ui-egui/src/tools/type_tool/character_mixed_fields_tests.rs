@@ -92,7 +92,9 @@ fn one_selected_layer_keeps_its_family_style_and_leading_number() {
     assert_eq!(family(&h), "Inter");
     assert!(style(&h).contains("SemiBold"), "{:?}", style(&h));
     assert!(size_number(&h).is_some(), "one layer has one size");
-    assert!(leading(&h).chars().any(|c| c.is_ascii_digit()), "Auto at one size shows its number: {:?}", leading(&h));
+    // Auto leading reads "(Auto)" at rest over one size too (craft-libs, main's #4454, which the pin takes over
+    // #17900/#17960); an edit starts from its number.
+    assert_eq!(leading(&h), "(Auto)", "Auto at one size reads (Auto) at rest");
 }
 
 #[test]
