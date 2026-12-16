@@ -14,6 +14,11 @@ pub(crate) fn adjustment_layer_active(st: &photocraft_engine::DocState) -> bool 
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)))
 }
 
+/// The active layer is a fill layer (Solid Color, Gradient or Pattern). It has no pixels to paste into.
+fn fill_layer_active(st: &photocraft_engine::DocState) -> bool {
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Fill(_)))
+}
+
 /// The Mixer Brush refuses an adjustment layer's content instead of painting the mask it falls back to (#17750):
 /// measured on an Invert adjustment layer with a mask. Other adjustment kinds, and a layer with no mask, keep their
 /// behaviour (not measured).
@@ -52,7 +57,8 @@ impl PhotocraftApp {
         // Paste on an adjustment layer makes a new layer above it: a new adjustment layer targets its mask, and
         // ⌘V there wrote the pasted picture into that mask (#9863). A shown mask (⌥-click) or one targeted in the
         // Channels panel still takes the paste, as the engine routes those itself (#1035).
-        if PASTE_IDS.contains(&id) && self.session.active().is_some_and(adjustment_layer_active) {
+        // A fill layer has no pixels either, and a new one targets its mask the same way.
+        if PASTE_IDS.contains(&id) && self.session.active().is_some_and(|st| adjustment_layer_active(st) || fill_layer_active(st)) {
             return params;
         }
         // The panel's mask target is the active layer's: Rotate/Flip on a named layer turns that
