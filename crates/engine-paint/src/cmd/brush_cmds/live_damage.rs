@@ -15,6 +15,19 @@ fn gradients(layer: &Layer) -> impl Iterator<Item = (&Gradient, bool)> {
     })
 }
 
+/// The widest enabled gradient stroke of `layer`, uncapped (0 when none).
+fn gradient_stroke_reach(layer: &Layer) -> f32 {
+    layer
+        .effects
+        .items
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Stroke(stroke) if stroke.common.enabled && matches!(stroke.paint, FxPaint::Gradient(_)) && stroke.size.is_finite() => Some(stroke.size),
+            _ => None,
+        })
+        .fold(0.0, f32::max)
+}
+
 /// The mappings the compositor paints with: a Gradient Overlay in its box
 /// ([`photocraft_compose::gradient_overlay_box`], laid out the overlay way), a Stroke in its frame.
 fn mappings(layer: &Layer, frames: (Rect, Rect), canvas: Rect, layout: Option<&GradientStrokeLayout>) -> Vec<GradientMapping> {
@@ -119,7 +132,10 @@ impl Tracker {
             watched.layout = layout;
             watched.bounds = bounds;
             if self.shapes && photocraft_compose::effects::has_effects(layer) {
-                influence = influence.inflate(photocraft_compose::effects::margin(layer));
+                // Inside/Center gradient strokes colour by edge distance over their full size, past margin's 512 px cap.
+                let canvas = doc.bounds();
+                let reach = gradient_stroke_reach(layer).min((canvas.width() + canvas.height()) as f32).ceil() as i32 + 2;
+                influence = influence.inflate(photocraft_compose::effects::margin(layer).max(reach));
             }
         }
         // Overlay-only strokes retain the original metadata-only path and exact damage policy.
