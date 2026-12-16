@@ -25,6 +25,29 @@ fn names(app: &PhotocraftApp) -> Vec<String> {
     app.session.tools.presets.iter().map(|p| p.name.clone()).collect()
 }
 
+/// Three distinct tip presets with deliberately different captured sizes and one display name.
+fn same_name_duplicates(presets: &[photocraft_paint::BrushPreset]) -> Vec<photocraft_paint::BrushPreset> {
+    let mut duplicates: Vec<_> = ["Soft Round", "Chalk", "Charcoal"]
+        .into_iter()
+        .zip([11.0, 22.0, 33.0])
+        .map(|(source_name, size)| {
+            let mut preset = presets.iter().find(|preset| preset.name == source_name).expect("factory presets provide each distinct tip").clone();
+            preset.name = "Same name".into();
+            preset.builtin = false;
+            // These built-ins normally keep the active size. The test needs picking the duplicate to
+            // apply its stored size so it can verify which entry the occurrence identifies.
+            preset.captures.size = true;
+            preset.brush.size = size;
+            preset
+        })
+        .collect();
+    assert_ne!(duplicates[0].brush.tip.source(), duplicates[1].brush.tip.source());
+    assert_ne!(duplicates[1].brush.tip.source(), duplicates[2].brush.tip.source());
+    assert_ne!(*duplicates[0].brush.tip, *duplicates[1].brush.tip, "the duplicate rows use different tip shapes");
+    assert_ne!(*duplicates[1].brush.tip, *duplicates[2].brush.tip, "the duplicate rows use different tip shapes");
+    duplicates
+}
+
 /// Picks preset `name` the way any route does, then runs the frame's note.
 fn pick(app: &mut PhotocraftApp, name: &str) {
     app.run("tools.setBrush", json!({ "preset": name })).unwrap();
@@ -100,27 +123,25 @@ fn deleting_an_earlier_duplicate_drops_only_ambiguous_recent_tiles() {
     let mut app = app();
     let original_names = names(&app);
     let original_presets = app.session.tools.presets.clone();
-    let mut duplicates = Vec::new();
-    for size in [11.0, 22.0, 33.0] {
-        let mut preset = app.session.tools.presets[0].clone();
-        preset.name = "Same name".into();
-        preset.builtin = false;
-        preset.brush.size = size;
-        duplicates.push(preset);
-    }
+    let first_recent = original_names.first().expect("factory presets provide a first Recent entry").clone();
+    pick(&mut app, &first_recent);
+    let mut duplicates = same_name_duplicates(&original_presets);
     duplicates.extend(original_presets.iter().cloned());
     *app.session.tools.presets = Arc::new(duplicates);
     let mut h = harness(app);
     assert!(h.query_by_label("Recent brushes").is_some(), "mounted picker shows Recent");
     let prior_recent = h.state().ui.brush_picker_state.recent.clone();
-    let unique = original_names
+    let unique_preset = original_presets
         .iter()
-        .find(|name| {
-            !prior_recent.iter().any(|key| matches!(key, BrushKey::Preset(recent) | BrushKey::PresetOccurrence { name: recent, .. } if recent == *name))
+        .find(|preset| {
+            preset.captures.size
+                && !prior_recent
+                    .iter()
+                    .any(|key| matches!(key, BrushKey::Preset(recent) | BrushKey::PresetOccurrence { name: recent, .. } if recent == &preset.name))
         })
-        .expect("an unrelated preset is available outside the initial Recent entries")
-        .clone();
-    let unique_size = original_presets.iter().find(|preset| preset.name == unique).unwrap().brush.size;
+        .expect("an unrelated preset that captures size is available outside the initial Recent entries");
+    let unique = unique_preset.name.clone();
+    let unique_size = unique_preset.brush.size;
 
     // Select the middle tip and then a different brush through the production command path.
     h.state_mut().run("tools.setBrush", json!({"preset": "Same name", "presetOccurrence": 1})).unwrap();
@@ -169,8 +190,8 @@ fn deleting_an_earlier_duplicate_drops_only_ambiguous_recent_tiles() {
     // Make another preset current so clicking the retained Recent tile must select it again.
     let alternate = original_presets
         .iter()
-        .find(|preset| preset.name != unique && preset.name != "Same name" && preset.brush.size != unique_size)
-        .expect("an ordinary preset has a distinct name and size");
+        .find(|preset| preset.captures.size && preset.name != unique && preset.name != "Same name" && preset.brush.size != unique_size)
+        .expect("an ordinary preset that captures a distinct size is available");
     h.state_mut().run("tools.setBrush", json!({"preset": alternate.name})).unwrap();
     assert_eq!(h.state().session.tools.brush.size, alternate.brush.size, "the alternate is current before the tile click");
     note_recent(h.state_mut());
@@ -191,14 +212,7 @@ fn deleting_an_earlier_duplicate_drops_only_ambiguous_recent_tiles() {
 fn first_observation_and_unrelated_edits_keep_the_same_duplicate_entry() {
     let mut app = app();
     let original_presets = app.session.tools.presets.clone();
-    let mut duplicates = Vec::new();
-    for size in [11.0, 22.0, 33.0] {
-        let mut preset = app.session.tools.presets[0].clone();
-        preset.name = "Same name".into();
-        preset.builtin = false;
-        preset.brush.size = size;
-        duplicates.push(preset);
-    }
+    let mut duplicates = same_name_duplicates(&original_presets);
     duplicates.extend(original_presets.iter().cloned());
     *app.session.tools.presets = Arc::new(duplicates);
 
@@ -218,14 +232,7 @@ fn first_observation_and_unrelated_edits_keep_the_same_duplicate_entry() {
 fn editing_an_earlier_sibling_tracks_the_active_entry_and_allows_reselection() {
     let mut app = app();
     let original_presets = app.session.tools.presets.clone();
-    let mut duplicates = Vec::new();
-    for size in [11.0, 22.0, 33.0] {
-        let mut preset = app.session.tools.presets[0].clone();
-        preset.name = "Same name".into();
-        preset.builtin = false;
-        preset.brush.size = size;
-        duplicates.push(preset);
-    }
+    let mut duplicates = same_name_duplicates(&original_presets);
     duplicates.extend(original_presets.iter().cloned());
     *app.session.tools.presets = Arc::new(duplicates);
     app.run("tools.setBrush", json!({"preset": "Same name", "presetOccurrence": 1})).unwrap();
@@ -252,18 +259,10 @@ fn editing_an_earlier_sibling_tracks_the_active_entry_and_allows_reselection() {
 }
 
 #[test]
-fn moving_same_source_duplicates_with_different_settings_drops_the_old_recent_occurrence() {
+fn moving_distinct_tip_duplicates_drops_the_old_recent_occurrence() {
     let mut app = app();
     let original_presets = app.session.tools.presets.clone();
-    let mut duplicates = Vec::new();
-    for size in [11.0, 22.0, 33.0] {
-        let mut preset = app.session.tools.presets[0].clone();
-        preset.name = "Same name".into();
-        preset.builtin = false;
-        preset.brush.size = size;
-        duplicates.push(preset);
-    }
-    assert_eq!(duplicates[0].brush.tip.source(), duplicates[1].brush.tip.source(), "cloning a preset can preserve the same tip source while settings differ");
+    let mut duplicates = same_name_duplicates(&original_presets);
     duplicates.extend(original_presets.iter().cloned());
     *app.session.tools.presets = Arc::new(duplicates);
 
@@ -279,7 +278,7 @@ fn moving_same_source_duplicates_with_different_settings_drops_the_old_recent_oc
     note_recent(&mut app);
     assert!(
         !app.ui.brush_picker_state.recent.iter().any(|key| matches!(key, BrushKey::PresetOccurrence { name, .. } if name == "Same name")),
-        "the old occurrence is removed even though both rows shared one tip source"
+        "the old occurrence is removed when the distinct tip rows move"
     );
 }
 
