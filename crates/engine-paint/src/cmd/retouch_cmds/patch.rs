@@ -315,7 +315,7 @@ fn plan_with(s: &Session, p: &Value, rendered: Option<&Surface>) -> Result<Plan>
 /// with the pattern from `texture` in place, the membrane solved `step` times coarser (1 = exact).
 /// Returns the damaged rectangle.
 fn patch_surface(surf: &mut Surface, sel: &Surface, plan: &Plan, lock: bool, step: usize) -> Rect {
-    let Plan { canvas, area, dst_shift, src_shift, .. } = *plan;
+    let Plan { canvas, area, dst_shift, src_shift, destination, .. } = *plan;
     // The repaired area plus a two-pixel ring: the ring is the Dirichlet boundary of the solve. It is
     // clipped to where both the repaired and the sampled pixels lie on the canvas, so a patch at the
     // canvas edge sees a free (Neumann) boundary there instead of the empty pixels beyond it.
@@ -335,7 +335,17 @@ fn patch_surface(surf: &mut Surface, sel: &Surface, plan: &Plan, lock: bool, ste
     // Selection coverage moved to the repaired place.
     let cov = coverage(sel, g.translate(-dst_shift.0, -dst_shift.1));
     let mask: Vec<bool> = cov.iter().map(|c| *c > 0.0).collect();
-    let healed = heal_region_coarse(&fmt, &src, &dst, &mask, step);
+    let mut healed = heal_region_coarse(&fmt, &src, &dst, &mask, step);
+    if destination && let Some(alpha) = photocraft_paint::retouch::alpha_index(&fmt) {
+        // A positive-alpha donor must survive an entirely transparent Destination. Keep the
+        // existing solved alpha everywhere else, including opaque and translucent targets.
+        let n = fmt.channels();
+        for (((out, sample), target), selected) in healed.data.chunks_exact_mut(n).zip(src.data.chunks_exact(n)).zip(dst.data.chunks_exact(n)).zip(&mask) {
+            if *selected && target[alpha] <= 0.0 && sample[alpha] > 0.0 {
+                out[alpha] = sample[alpha];
+            }
+        }
+    }
     apply_coverage(surf, g, &cov, 1.0, None, lock, &healed, BlendMode::Normal)
 }
 

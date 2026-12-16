@@ -170,7 +170,7 @@ fn an_opaque_pixel_under_the_selection_keeps_the_patch_allowed() {
 #[test]
 fn destination_can_patch_transparent_pixels_from_an_opaque_selection() {
     let mut s = blank(|s| {
-        s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 16, "width": 32, "height": 32})).unwrap();
         s.execute("edit.fill", json!({"contents": "color", "color": "#d04020"})).unwrap();
     });
     s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
@@ -203,6 +203,34 @@ fn destination_with_transparent_source_keeps_the_opaque_target_control() {
     s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
 
     assert_eq!(state(&s).1, steps + 1, "the formerly accepted destination remains accepted");
+    // The current all-channel clone solve takes alpha from the transparent donor here: its ring is
+    // also transparent, so no alpha correction is reconstructed. Keep that established result.
+    assert_eq!(s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(74, 30)[3], 0.0);
+}
+
+/// A translucent Destination retains the pre-existing solved alpha instead of taking the donor alpha.
+#[test]
+fn destination_keeps_solver_alpha_on_a_translucent_target() {
+    let mut s = blank(|s| {
+        s.edit("translucent destination", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let pixel = photocraft_raster::from_rgba(&surface.format(), [0.4, 0.2, 0.1, 0.5]);
+            surface.fill_rect(Rect::new(60, 16, 92, 48), &pixel);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 16, "width": 32, "height": 32})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#d04020"})).unwrap();
+    });
+    s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let target_alpha = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(74, 30)[3];
+    assert_eq!(target_alpha, 0.5);
+
+    s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
+
+    let actual_alpha = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(74, 30)[3];
+    assert_eq!(actual_alpha, target_alpha, "translucent targets retain the solver's established alpha");
 }
 
 /// The verdict of [`super::changes_a_pixel`] over the whole selection, read `band_rows` rows at a time.
