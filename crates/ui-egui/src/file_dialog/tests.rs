@@ -1624,21 +1624,45 @@ fn parameterized_import_without_a_path_keeps_the_scripted_csv_picker() {
 
 #[test]
 fn import_variable_data_sets_menu_alerts_on_a_bad_file() {
-    let (mut app, files, _) = app();
-    let ctx = egui::Context::default();
-    let layer = app.session.active().unwrap().doc.layers[0].id.0;
-    app.run("image.variables.define", json!({"defs": [{"name": "headline", "layer": layer, "type": "textReplacement"}]})).unwrap();
-    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
-    answer(&files, Picked::Contents(vec![("sets.csv".into(), b"headline,extra\nHello,x\n".to_vec())]));
-    app.poll_file_dialog();
-    // Refused: nothing imported, and the user gets an alert that says why (#13923).
-    assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
-    let ids = crate::dialogs::alerts::alerts(&app);
-    assert_eq!(ids.len(), 1);
-    let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
-    let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
-    assert!(message.contains("more names than the document has variables"), "{message}");
-    assert_eq!(app.ui.status, message);
+    let cases: &[(&[u8], &str)] = &[
+        (
+            b"Title,Badge,Extra\nHello,true,x\n",
+            "Could not parse the file contents as a data set. There were too many variable names in the first line of the text file.",
+        ),
+        (b"Title\nHello\n", "Could not parse the file contents as a data set. There were not enough variable names in the first line of the text file."),
+        (
+            b"Title;Badge\nHello;true\n",
+            "Could not parse the file contents as a data set. There were not enough variable names in the first line of the text file.",
+        ),
+        (b"title,Badge\nHello,true\n", "Could not parse the file contents as a data set. The name 'title' is not a variable in the current document."),
+        (b"Title,Badge\nHello,true\nWorld\n", "Could not parse the file contents as a data set. Data set 2 was incomplete."),
+        (b"Title,Badge\nHello,\n", "Could not parse the file contents as a data set. Data set 1 was incomplete."),
+        (b"Title,Badge\nHello,true\nWorld,false,extra\n", "Could not parse the file contents as a data set. Too many values were listed for data set 2."),
+    ];
+    for &(bytes, want) in cases {
+        let (mut app, files, _) = app();
+        let ctx = egui::Context::default();
+        let layer = app.session.active().unwrap().doc.layers[0].id.0;
+        app.run(
+            "image.variables.define",
+            json!({"defs": [
+                {"name": "Title", "layer": layer, "type": "textReplacement"},
+                {"name": "Badge", "layer": layer, "type": "visibility"},
+            ]}),
+        )
+        .unwrap();
+        crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
+        answer(&files, Picked::Contents(vec![("sets.csv".into(), bytes.to_vec())]));
+        app.poll_file_dialog();
+        // Refused: nothing imported, and the user gets the measured alert wording (#13923, #21725).
+        assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
+        let ids = crate::dialogs::alerts::alerts(&app);
+        assert_eq!(ids.len(), 1);
+        let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
+        let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
+        assert_eq!(message, want);
+        assert_eq!(app.ui.status, message);
+    }
 }
 
 #[test]
@@ -1648,13 +1672,13 @@ fn import_variable_data_sets_menu_alerts_on_an_empty_file() {
     crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"\n  \n".to_vec())]));
     app.poll_file_dialog();
-    // An empty file is refused like any other that does not fit: an alert, and the prefixed message (#13923).
+    // An empty file keeps its own sentence after the measured prefix (#13923, #21725).
     assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
     let ids = crate::dialogs::alerts::alerts(&app);
     assert_eq!(ids.len(), 1);
     let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
     let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
-    assert!(message.starts_with("This file can't be imported as data sets."), "{message}");
+    assert_eq!(message, "Could not parse the file contents as a data set. The file is empty: it has no first line of variable names.");
     assert_eq!(app.ui.status, message);
 }
 
