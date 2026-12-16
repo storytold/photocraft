@@ -141,9 +141,10 @@ fn point(p: &Value, k: &str) -> Option<(f64, f64)> {
 }
 
 /// The jitter seed of a retouching stroke: `p`'s `seed` when given, otherwise derived from its
-/// **first** point, so the live preview (which starts with the press point only) and the commit
-/// that receives every point scatter identically (#23964; as `retouch_ui::stroke_seed` does for
-/// the Pattern Stamp and Background Eraser).
+/// **first valid** point — the same point [`parse_brush_timed`] keeps, skipping rows that lack
+/// numeric coordinates — so the live preview (which starts with the press point only) and the
+/// commit that receives every point scatter identically (#23964; as `retouch_ui::stroke_seed`
+/// does for the Pattern Stamp and Background Eraser).
 pub(crate) fn stroke_seed(p: &Value) -> u64 {
     match p.get("seed").and_then(Value::as_u64) {
         Some(v) => v,
@@ -151,12 +152,13 @@ pub(crate) fn stroke_seed(p: &Value) -> u64 {
             let first = p
                 .get("points")
                 .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(Value::as_array)
-                .map(|a| {
-                    let x = a.first().and_then(Value::as_f64).unwrap_or(0.0);
-                    let y = a.get(1).and_then(Value::as_f64).unwrap_or(0.0);
-                    json!([x, y]).to_string()
+                .and_then(|a| {
+                    a.iter().find_map(|row| {
+                        let row = row.as_array()?;
+                        let x = row.first()?.as_f64()?;
+                        let y = row.get(1)?.as_f64()?;
+                        Some(json!([x, y]).to_string())
+                    })
                 })
                 .unwrap_or_default();
             photocraft_paint::rng::seed_from_bytes(first.as_bytes())
