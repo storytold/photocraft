@@ -2088,6 +2088,26 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
     assert!(app.ui.status.contains("select.all denied"), "{}", app.ui.status);
 }
 
+/// A shortcut-played action that fails on Exposure keeps its "Step N (id) failed" status line (the played action's
+/// status is not translated a second time on the shortcut path).
+#[test]
+fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    add_action(&mut app, new_action("Expose", vec![("image.adjustments.exposure".into(), json!({"exposure": -1}))]));
+    assign_shortcut(&mut app, "Expose", "F9").unwrap();
+    let ctx = app.ctx().clone();
+    let catalog = "\tExposure needs an RGB or Grayscale document (this one is {mode})\tL'exposition exige un document RVB (celui-ci est {mode})\n";
+    let cases = [
+        (crate::i18n::Lang::EN, "Exposure needs an RGB or Grayscale document (this one is CMYK Color)"),
+        (crate::i18n::fixture_lang("fr", catalog), "L'exposition exige un document RVB (celui-ci est CMYK Color)"),
+    ];
+    for (lang, expected) in cases {
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
+        assert_eq!(app.ui.status, format!("Step 1 (image.adjustments.exposure) failed: {expected}"));
+    }
+}
+
 #[test]
 fn a_nested_action_keeps_the_typed_path_refusal_in_headless_and_shell_reports() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -2356,6 +2376,46 @@ fn only_artboard_background(app: &PhotocraftApp) -> Option<[f32; 4]> {
     let boards = app.session.active().unwrap().doc.artboards();
     assert_eq!(boards.len(), 1);
     boards[0].2.background.rgba()
+}
+
+/// The generic Duplicate Image editor seeds and stores the name as text for both action paths.
+#[test]
+fn a_recorded_duplicate_editor_uses_the_typed_copy_name() {
+    for record in [true, false] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        let mut action = new_action("Duplicate", vec![("image.duplicate".into(), json!({"name": "Old", "mergedOnly": false}))]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+
+        let answer = if record {
+            record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap()
+        } else {
+            play(&mut app, &json!({"action": "Duplicate"})).unwrap()["paused"]["dialog"].as_u64().unwrap()
+        };
+        assert_eq!(dialog_fields(&app, answer)["name"], "Old");
+        set_field(&mut app, answer, "name", json!("Renamed copy")).unwrap();
+        answer_ok(&mut app, answer).unwrap();
+        assert!(app.session.documents().iter().any(|doc| doc.doc.name == "Renamed copy"));
+        let params = &app.session.actions().list.actions()[0].steps[0].params;
+        assert_eq!(params["name"], if record { "Renamed copy" } else { "Old" });
+        assert_eq!(params["mergedOnly"], false);
+    }
+}
+
+/// An older recorded step may have no name. A blank editor value keeps the generated copy name.
+#[test]
+fn a_duplicate_editor_with_no_name_keeps_the_generated_copy_name() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let expected = format!("{} copy", app.session.active().unwrap().doc.name);
+    add_action(&mut app, new_action("Duplicate", vec![("image.duplicate".into(), json!({"mergedOnly": false}))]));
+
+    let answer = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    answer_ok(&mut app, answer).unwrap();
+    assert!(app.session.documents().iter().any(|doc| doc.doc.name == expected));
+    let params = &app.session.actions().list.actions()[0].steps[0].params;
+    assert!(params.get("name").is_none());
 }
 
 /// New Artboard from Layers hides Background and Color, so a recorded step's values travel with the editor: playing the

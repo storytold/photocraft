@@ -99,6 +99,51 @@ fn group_from_layers_keeps_shared_locks_inherited_and_keeps_own_locks() {
     assert!(error.to_string().contains("locked"), "{error}");
 }
 
+/// The fixture's stack, with a layer clipped to the base that leaves: Shared{Source{Base, Clipped*},
+/// Destination{Staying}}, with Base and Staying selected.
+fn clipped_fixture(source_locks: Locks) -> (Session, LayerId, LayerId, LayerId) {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    let (base, clipped, staying) = session
+        .edit("Fixture layers", |doc, active| {
+            let base = Layer::raster("Base", doc.pixel_format());
+            let mut clipped = Layer::raster("Clipped", doc.pixel_format());
+            clipped.clipped = true;
+            let staying = Layer::raster("Staying", doc.pixel_format());
+            let (base_id, clipped_id, staying_id) = (base.id, clipped.id, staying.id);
+            let mut source = Layer::group("Source", vec![base, clipped]);
+            source.locks = source_locks;
+            let destination = Layer::group("Destination", vec![staying]);
+            let shared = Layer::group("Shared", vec![source, destination]);
+            doc.layers.push(shared);
+            *active = Some(base_id);
+            Ok((base_id, clipped_id, staying_id))
+        })
+        .unwrap();
+    for (layer, mode) in [(base, "replace"), (staying, "add")] {
+        session.execute("layer.select", json!({"layer": layer.0, "mode": mode})).unwrap();
+    }
+    (session, base, clipped, staying)
+}
+
+/// #18846: the layers clipped to a base travel with it into the new group, so they leave the same
+/// ancestors and must carry the same departed locks.
+#[test]
+fn group_from_layers_carries_the_departed_lock_to_the_layers_clipped_to_the_base() {
+    for locks in [Locks { all: true, ..Default::default() }, Locks { position: true, pixels: true, ..Default::default() }] {
+        let (mut session, base, clipped, staying) = clipped_fixture(locks);
+        let group = group(&mut session, GROUP_FROM_LAYERS);
+        let doc = &session.active().unwrap().doc;
+        let children: Vec<_> = doc.layer(group).unwrap().children().unwrap().iter().map(|layer| layer.id).collect();
+        assert!(children.contains(&base) && children.contains(&clipped) && children.contains(&staying), "{children:?}");
+        assert_eq!(doc.layer(base).unwrap().locks, locks, "the base");
+        assert_eq!(doc.layer(clipped).unwrap().locks, locks, "the layer clipped to it");
+        assert!(doc.layer(clipped).unwrap().clipped, "still clipped");
+        assert_eq!(doc.layer(staying).unwrap().locks, Locks::default());
+        assert_eq!(doc.layer(group).unwrap().locks, Locks::default());
+    }
+}
+
 #[test]
 fn group_layers_shortcut_keeps_its_existing_lock_behavior() {
     let locks = Locks { all: true, ..Default::default() };

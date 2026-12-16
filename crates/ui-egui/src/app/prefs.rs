@@ -68,14 +68,17 @@ impl PhotocraftApp {
 impl PhotocraftApp {
     /// Install the app's icons, fonts, image loaders and the theme. Call from the app creator
     /// (and again for a replacement Context) before the first `run_ui` so the very first frame
-    /// renders; otherwise `logic` does it and the first frame is skipped.
+    /// renders; otherwise `logic` does it and the first frame is skipped. A context set up here
+    /// does not watch the desktop's appearance: a window's context, a replacement one included,
+    /// goes through [`setup_window`](Self::setup_window).
     pub fn setup_context(ctx: &egui::Context, theme: theme::AppTheme) {
         Self::setup(ctx, theme, None, None, None);
     }
 
     /// [`setup_context`](Self::setup_context) for a window whose frame the platform decided
-    /// (`decision`): the runtime installs the frame's look with the fonts, and the dialogs that
-    /// open their own window keep their size and place in the settings folder `settings`.
+    /// (`decision`): the runtime installs the frame's look with the fonts and follows the
+    /// desktop's appearance settings, and the dialogs that open their own window keep their size and
+    /// place in the settings folder `settings`.
     pub fn setup_window(ctx: &egui::Context, theme: theme::AppTheme, decision: craft::window::policy::Decision, settings: Option<&std::path::Path>) {
         Self::setup(ctx, theme, Some(decision), settings, None);
     }

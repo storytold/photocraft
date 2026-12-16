@@ -1,14 +1,14 @@
 use craft::behavior::geometry::{BoxAllow, BoxState};
 use craft::behavior::kurbo::Rect;
-use craft::draw::ui::transform::{TransformEdit, TransformSession};
+use craft::draw::ui::transform::{Interpolation, TransformEdit, TransformSession};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 
 use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{
-    Above, AbovePlan, LayerPreview, Prepared, finish_preview, has_rendered_smart_filters, open_preview, prepare_layer, prepare_lone, prepare_several,
-    preview_image,
+    Above, AbovePlan, LayerPreview, Prepared, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview, prepare_layer, prepare_lone,
+    prepare_several, preview_image,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
@@ -32,9 +32,31 @@ fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: b
     configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok)
 }
 
-/// `session` with what [`open_session`] gives every session.
+/// The Interpolation entries the active document's depth lists greyed (#17881): Bicubic on a 32-bit RGB document, as
+/// the reference does there. Type, shape and smart object layers, and other colour modes at 32 bit, keep every entry
+/// (not measured).
+pub(crate) fn depth_unavailable_interpolations(app: &PhotocraftApp) -> &'static [Interpolation] {
+    let limited = app.session.active().is_some_and(|st| {
+        st.doc.mode == photocraft_color::ColorMode::Rgb
+            && st.doc.depth == photocraft_color::SampleType::F32
+            && st
+                .active_layer
+                .and_then(|id| st.doc.layer(id))
+                .is_none_or(|l| !matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_)))
+    });
+    if limited { &[Interpolation::Bicubic] } else { &[] }
+}
+
+/// `session` with what [`open_session`] gives every session. A stored interpolation the document's depth cannot use
+/// opens as Bilinear for this session only; the stored choice stays for the next document (#17881).
 fn configured(app: &PhotocraftApp, session: TransformSession<SessionWarp>, allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
-    session.allow(allow.with_warp(warp_ok)).settings(&settings(app), default_interpolation(app)).nudge_pause(crate::nudge_bundle::pause(app))
+    let mut stored = settings(app);
+    let default = default_interpolation(app);
+    if depth_unavailable_interpolations(app).contains(&stored.interpolation.unwrap_or(default)) {
+        stored.interpolation = Some(Interpolation::Bilinear);
+    }
+    // Two same-way quarter turns read W and H -100 % at 0° instead of 180°, as the reference does (#19623).
+    session.allow(allow.with_warp(warp_ok)).settings(&stored, default).nudge_pause(crate::nudge_bundle::pause(app)).paired_quarter_turn_readout()
 }
 
 /// A warped Smart Object has no placed quad. When filtering empties its cache,
@@ -43,7 +65,7 @@ pub(super) fn frame_empty_box(app: &mut PhotocraftApp, frame: Rect) {
     let Some(t) = app.ui.transform.as_ref() else { return };
     let old = t.session.rect();
     if t.layers.is_empty() && (old.width() <= 0.0 || old.height() <= 0.0) {
-        let session = configured(app, TransformSession::new(frame), BoxAllow::default(), true);
+        let session = configured(app, TransformSession::new(frame), BoxAllow::default(), true).placement_menu(t.session.has_placement_menu());
         if let Some(t) = app.ui.transform.as_mut() {
             t.session = session;
         }
@@ -176,7 +198,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let fit_unfiltered_pixels =
         entry != Entry::Frame && !frame_only && matches!(&layer.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart));
     // With a selection the box is the selection's (#5297).
-    let ink = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
+    let ink = photocraft_engine::transform_cmds::content_frame(&doc, layer);
     if ink.is_empty() && !fit_unfiltered_pixels {
         // A Solid Color or Pattern fill layer has no pixels of its own, so with nothing selected
         // its box comes from the mask: none for a reveal-all mask, which the reference answers
@@ -222,11 +244,15 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         moving_area = moving_area.max(unfiltered_area);
     }
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
+    let session_box = match &placed {
+        Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
+        None => open_session(app, rect, allow, warp_ok),
+    };
+    // An embedded smart object's box has the placement menu, Place and Cancel on top (#16732). A
+    // linked one and the Frame tool's frame keep the mode menu: not measured.
+    let embedded = !frame_only && matches!(&layer.content, LayerContent::Smart(sm) if matches!(sm.source, photocraft_doc::SmartSource::Embedded { .. }));
     let transform = FreeTransform {
-        session: match &placed {
-            Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
-            None => open_session(app, rect, allow, warp_ok),
-        },
+        session: session_box.placement_menu(embedded),
         id: session,
         layer: id.0,
         layers: Vec::new(),
@@ -237,16 +263,23 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         content_aware: None,
         placed: placed.map(|(_, _, p)| p),
         free_transform_warp: false,
+        canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
-    // Keyboard entry keeps the large-layer job and its progress window. A handle already owns
-    // a gesture, so it opens the session immediately and prepares the pixels independently.
-    let plan = (entry == Entry::Command).then(|| AbovePlan::new(&doc, id));
-    // The layers of its clipping group are rendered too (#6700).
-    let big = plan
-        .as_ref()
-        .is_some_and(|p| p.area().saturating_add(moving_area).saturating_add(super::clip::ClipPreview::area(&doc, id)) >= PREPARE_IN_BACKGROUND_PX);
+    // Commands keep the size threshold and progress window. Background Frame handles use the
+    // pending path so covering bounds are prepared after the box opens.
+    // Frame and Controls do not need a size estimate before opening their session. In particular,
+    // Frame's covering bounds can require scanning uncached raster content.
+    let (plan, big) = match entry {
+        Entry::Command => {
+            let plan = AbovePlan::new(&doc, id);
+            let clipping_area = super::clip::ClipPreview::area(&doc, id);
+            let big = plan.area().saturating_add(moving_area).saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX;
+            (Some(plan), big)
+        }
+        Entry::Controls | Entry::Frame => (None, false),
+    };
     let prepare = move |canceled: &dyn Fn() -> bool| {
         let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
         let mode = if frame_only {
@@ -260,6 +293,18 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
             prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize))
         })
     };
+    // A small rectangular Frame at the top of the root stack has a bounded source frame and no
+    // covering or clipping work. Its preview can be ready on press without measuring composites.
+    let small_uncovered_frame = entry == Entry::Frame
+        && frame_only
+        && doc.layers.last().is_some_and(|top| top.id == id)
+        && !layer.clipped
+        && layer.frame.as_deref().is_some_and(photocraft_engine::frame_cmds::is_rectangle)
+        && moving_area < PREPARE_IN_BACKGROUND_PX;
+    // Keep large or uncertain Frame work pending so covering bounds are computed after the box opens.
+    if entry == Entry::Frame && app.background_jobs && !small_uncovered_frame {
+        return open_pending_preview(app, ctx, transform, doc, prepare);
+    }
     if entry == Entry::Controls || !big || !app.background_jobs {
         return open_preview(app, ctx, entry, transform, doc, prepare);
     }
@@ -436,6 +481,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
@@ -504,7 +550,7 @@ pub const WARP_ONE_LAYER: &str = "Warp works on one layer at a time: select a si
 pub const WARP_GROUP: &str = "Warp doesn't work on a group";
 
 /// Why the open box can't warp: several layers (#6501) or a group (#16731).
-fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
+pub(super) fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     let t = app.ui.transform.as_ref()?;
     if !t.layers.is_empty() { Some(WARP_ONE_LAYER) } else { moves_group(app, t).then_some(WARP_GROUP) }
 }
@@ -633,6 +679,7 @@ pub(crate) fn begin_content_aware(
         content_aware: Some(Default::default()),
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }
@@ -721,6 +768,7 @@ fn begin_lone(
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
@@ -738,6 +786,15 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
     // A straight horizontal or vertical path still gets a box to turn.
     let rect = [x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)];
     open_path_box(app, params, path, rect, true)
+}
+
+/// Free Transform Path on a path the caller chose (`params` names it for `path.transform`), as the
+/// image task bar's Free Transform icon does whatever the tool (#19686).
+pub(crate) fn begin_path_target(app: &mut PhotocraftApp, params: serde_json::Value, path: photocraft_doc::vector::Path) -> Result<(), String> {
+    if app.transform_preparing.is_some() {
+        return Err("Free Transform is still preparing the layer".into());
+    }
+    begin_path(app, params, path)
 }
 
 /// Transform Symmetry (#17381): the Free Transform box over the painting symmetry, framing and
@@ -785,6 +842,7 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }
@@ -847,6 +905,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }

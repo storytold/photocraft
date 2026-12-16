@@ -107,6 +107,8 @@ struct LayersFacts<'a> {
     working_text: Option<u64>,
     /// The missing linked files of the open documents (the Smart Object filter).
     missing: craft::ui::contract::Revision,
+    /// The out-of-date linked files a look or an open found (the Smart Object filter, #18180).
+    out_of_date: craft::ui::contract::Revision,
     /// The shared text engine's fonts, `None` while the installed-font scan runs (the missing-font warnings).
     fonts: Option<u64>,
     foreign_drag: bool,
@@ -151,6 +153,7 @@ pub(crate) fn model(
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
         missing: app.session.missing_links_revision(),
+        out_of_date: app.session.out_of_date_links_revision(),
         fonts,
         foreign_drag,
         picked,
@@ -198,6 +201,7 @@ pub(crate) struct PhotoLayers {
     doc: Arc<Document>,
     active_layer: Option<LayerId>,
     selected: Vec<LayerId>,
+    /// The set the filter's Selected type lists (#10882, `DocState::isolated_layers`).
     isolated_layers: Vec<LayerId>,
     fx_collapsed: Vec<LayerId>,
     #[plain_data(assume = "craft-layers filter: plain values and strings")]
@@ -219,9 +223,14 @@ pub(crate) struct PhotoLayers {
     empty: Option<Arc<HashSet<LayerId>>>,
     /// The missing linked files of the active document.
     missing: HashSet<String>,
+    /// The active document's linked files that changed since its layers last read them (#18180).
+    out_of_date: HashSet<String>,
     /// The files embedded in an opened PSD: PSD import keeps
     /// their uuids as `Linked` paths ([`photocraft_io::linked::embedded_uuids`]).
     psd_embedded: HashSet<String>,
+    /// The library graphics an opened PSD links to: PSD import keeps their uuids as `Linked` paths too
+    /// ([`photocraft_io::linked::library_uuids`]). They are neither linked locally nor missing (#18654).
+    psd_library: HashSet<String>,
     /// The type layers that use a font that is not installed; none while the installed-font scan runs.
     missing_fonts: HashSet<LayerId>,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
@@ -245,7 +254,9 @@ impl PhotoLayers {
         // Read both whatever the filter is: the model outlives a switch from Kind to Smart Object, and
         // would otherwise hide the PSD-embedded and missing rows (and clear their selection) until a rebuild.
         let missing = app.session.missing_links();
+        let out_of_date = app.session.out_of_date_links();
         let psd_embedded = photocraft_io::linked::embedded_uuids(&st.doc.metadata);
+        let psd_library = photocraft_io::linked::library_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
@@ -270,7 +281,9 @@ impl PhotoLayers {
             working_text: working_text(app),
             empty,
             missing,
+            out_of_date,
             psd_embedded,
+            psd_library,
             missing_fonts,
             foreign_drag,
             picked,
@@ -311,9 +324,6 @@ impl PhotoLayers {
         let layer = LayerId(picked.0);
         let mut at = Some(layer);
         while let Some(id) = at {
-            if !photocraft_engine::select_extra_cmds::isolation_shows(self.doc(), &self.isolated_layers, id) {
-                return None;
-            }
             at = self.parent(&id);
             if at.is_some_and(|p| !self.is_open(&p)) {
                 return None;
@@ -359,12 +369,7 @@ impl LayerTree for PhotoLayers {
             None => &self.doc().layers,
             Some(id) => self.layer(id).filter(|l| l.frame.is_none()).and_then(Layer::children).unwrap_or_default(),
         };
-        list.iter()
-            .rev()
-            .filter(|l| Some(l.id.0) != self.working_text)
-            .filter(|l| photocraft_engine::select_extra_cmds::isolation_shows(self.doc(), &self.isolated_layers, l.id))
-            .map(|l| l.id)
-            .collect()
+        list.iter().rev().filter(|l| Some(l.id.0) != self.working_text).map(|l| l.id).collect()
     }
 
     fn parent(&self, id: &LayerId) -> Option<LayerId> {
@@ -403,7 +408,10 @@ impl LayerTree for PhotoLayers {
         let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
         info.italic = doc.is_background(l.id);
         info.visible = l.visible;
-        info.label = ui_label(l.label);
+        // Drawing only: an untagged row takes its nearest tagged ancestor group's colour (#18280).
+        // `document.inspect` and the colour filter still read the layer's own tag.
+        info.label = ui_label(l.label)
+            .or_else(|| std::iter::successors(index.parent(*id), |p| index.parent(*p)).find_map(|p| self.layer(&p).and_then(|g| ui_label(g.label))));
         let mut locks = LayerLocks::default();
         locks.transparency = l.locks.transparency;
         locks.pixels = l.locks.pixels;
@@ -411,6 +419,10 @@ impl LayerTree for PhotoLayers {
         locks.artboard = l.locks.artboard;
         locks.all = l.locks.all;
         info.locks = locks;
+        // Keep the header's lock buttons on the layer's own flags. The row separately shows
+        // the locks supplied by any enclosing group, including above an unlocked subgroup.
+        info.inherited_lock = index.parent(*id).is_some_and(|parent| doc.effective_locks(parent).any());
+        info.description = info.inherited_lock.then(|| tl!("Locked by group").to_string());
         info.background = doc.is_background(l.id);
         info.renamable = !info.background;
         info.clipped = l.clipped;
@@ -430,8 +442,9 @@ impl LayerTree for PhotoLayers {
         let blended = self.live_layer(l);
         info.advanced_blending = blended.excluded_channels != 0 || blended.advanced != Default::default() || !blended.blend_if.is_default();
         if let LayerContent::Smart(sm) = &l.content {
-            info.smart = Some(match sm.source {
-                photocraft_doc::SmartSource::Linked { .. } => SmartSource::Linked,
+            // A file embedded in an opened PSD keeps its uuid as a `Linked` path: it reads as embedded (#23667).
+            info.smart = Some(match &sm.source {
+                photocraft_doc::SmartSource::Linked { path } if !self.psd_embedded.contains(path) => SmartSource::Linked,
                 _ => SmartSource::Embedded,
             });
             info.has_smart_filters = !sm.smart_filters.is_empty();
@@ -443,6 +456,11 @@ impl LayerTree for PhotoLayers {
             Some(_) => l.children().and_then(<[Layer]>::first).and_then(thumb_badge),
             None => thumb_badge(l),
         };
+        // A type layer set in a font that is not installed: a warning triangle on its T thumbnail, which the row's
+        // description names as well (#18326).
+        if info.thumb_badge.is_none() && self.missing_fonts.contains(id) {
+            info.thumb_badge = Some(ThumbBadge::MissingFont);
+        }
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
             info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
@@ -477,13 +495,22 @@ impl LayerTree for PhotoLayers {
                 LayerContent::Smart(sm) => filter.smart.iter().any(|k| match (k, &sm.source) {
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Linked { path }) => self.psd_embedded.contains(path),
                     (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_embedded.contains(path) => false,
-                    (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path),
+                    // Linked to a library graphic: listed by the library button only, not as linked locally, missing or
+                    // embedded (#18654).
+                    (SmartKind::Library, photocraft_doc::SmartSource::Linked { path }) => self.psd_library.contains(path),
+                    (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_library.contains(path) => false,
+                    // A missing file lists only as missing; an out-of-date one only as out of date (#18180).
+                    (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path) && !self.out_of_date.contains(path),
+                    (SmartKind::OutOfDate, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path) && self.out_of_date.contains(path),
                     (SmartKind::Missing, photocraft_doc::SmartSource::Linked { path }) => self.missing.contains(path),
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Embedded { .. }) => true,
                     _ => false,
                 }),
                 _ => false,
             },
+            FilterBy::Selected => crate::layer_filter_ui::selected::lists(&self.filter, &self.isolated_layers, &self.selected, id),
+            // The colour filter reads the layer's own tag, not the colour an untagged row is drawn in (#18280).
+            FilterBy::Color => ui_label(l.label) == filter.color,
             _ => filter.lists(self, id),
         }
     }
@@ -627,7 +654,16 @@ impl LayerTree for PhotoLayers {
             (adjustments, styles)
         });
         footer.adjustment_menu = adjustments;
-        footer.style_menu = styles;
+        // The ten effect entries are check items, ticked when the active layer already has that effect, like the
+        // fx-badge menu on the layer's own row.
+        let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
+        footer.style_menu = styles
+            .into_iter()
+            .map(|entry| match entry.value().filter(|k| crate::layer_style::KINDS.iter().any(|(c, _)| c == *k)).map(|k| has(k)) {
+                Some(on) => entry.checked(on),
+                None => entry,
+            })
+            .collect();
         footer
     }
 
@@ -669,10 +705,14 @@ impl LayerTree for PhotoLayers {
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
         match menu_kind(self, target) {
             MenuKind::Layer(id) => {
-                let background = self.doc().is_background(id);
+                let background = crate::layer_menu_ui::menu_background(self.doc(), id);
                 // A Background's name menu has no colour rows (#18482); its thumbnail and selection menus keep them.
-                !crate::layer_menu_ui::short_background_menu(self.doc().mode, background, target.on_selection)
-                    && (target.part.is_some() || target.on_selection || !background)
+                !crate::layer_menu_ui::short_background_menu(
+                    self.doc().mode,
+                    background,
+                    target.on_selection,
+                    self.doc().layer(id).is_some_and(Layer::is_group),
+                ) && (target.part.is_some() || target.on_selection || !background)
             }
             MenuKind::Thumbnail(_) => true,
             _ => false,
@@ -888,6 +928,8 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
         if path != ["Layer", "New Adjustment Layer"] {
             return None;
         }
+        // Kinds the menu shows greyed for lack of a command (Clarity and dehaze, Grain) can't be a replacement.
+        photocraft_engine::commands::find(id)?;
         let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
         let caption = tl!(label).trim_end_matches('…').to_string();
         Some(Entry::new(format!("{REPLACE_ADJUSTMENT}{kind}"), caption).enabled(enabled && kind != current).into())
@@ -899,8 +941,16 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
 /// a mask thumbnail's menu, a layer thumbnail's, an effects row's, or the empty space's.
 pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<MenuRow<String>> {
     let has_selection = tree.doc().selection.is_some();
-    let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id)
-        if crate::layer_menu_ui::short_background_menu(tree.doc().mode, tree.doc().is_background(id), target.on_selection));
+    let short_menu = |id: LayerId| {
+        let doc = tree.doc();
+        crate::layer_menu_ui::short_background_menu(
+            doc.mode,
+            crate::layer_menu_ui::menu_background(doc, id),
+            target.on_selection,
+            doc.layer(id).is_some_and(Layer::is_group),
+        )
+    };
+    let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id) if short_menu(id));
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool, name_layer: Option<&Layer>| -> Vec<Entry<String>> {
         let mut out: Vec<Entry<String>> = Vec::new();
         for e in entries {
@@ -1066,7 +1116,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
         }
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
-            let background = tree.doc().is_background(id);
+            let background = crate::layer_menu_ui::menu_background(tree.doc(), id);
             let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
             let with_group = selection_has_group(tree);
             let mode = tree.doc().mode;
@@ -1091,16 +1141,15 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
                 out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
-            if target.part.is_none()
-                && !target.on_selection
-                && !background
-                && !l.is_group()
-                && let Some(css) = commands(vec![Some(("Copy CSS", photocraft_engine::layer_css_cmds::ID))], false, Some(l)).pop()
-            {
+            if target.part.is_none() && !target.on_selection && !background && !l.is_group() {
                 if out.last().is_some_and(Entry::is_item) {
                     out.push(Entry::separator());
                 }
-                out.push(css);
+                out.extend(commands(
+                    vec![Some(("Copy CSS", photocraft_engine::layer_css_cmds::ID)), Some(("Copy SVG", photocraft_engine::layer_svg_cmds::ID))],
+                    false,
+                    Some(l),
+                ));
             }
             let clipping_mask =
                 out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
@@ -1569,12 +1618,19 @@ mod layers_clipping_base_underline_tests;
 mod layers_group_arrow_menu_tests;
 
 #[cfg(test)]
+#[path = "layers_inherited_tag_colour_tests.rs"]
+mod layers_inherited_tag_colour_tests;
+#[cfg(test)]
 #[path = "layers_row_menu_adjustment_entries_tests.rs"]
 mod layers_row_menu_adjustment_entries_tests;
 
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]
 mod layers_indexed_lock_row_tests;
+
+#[cfg(test)]
+#[path = "layers_inherited_lock_icon_tests.rs"]
+mod layers_inherited_lock_icon_tests;
 
 #[cfg(test)]
 #[path = "../layers_thumbnail_transparency_grid_tests.rs"]
