@@ -91,7 +91,8 @@ fn watercolor(size: f32, band: f32, spacing: f32, texture: Texture, base: &Brush
             enabled: true,
             tip: TipShape::Sampled(ragged_disc_tip(256, 7)),
             size,
-            spacing: 0.05,
+            // Sparser than the main tip: dense dual dabs cost several times the paint time.
+            spacing: 0.2,
             scatter: 0.08,
             both_axes: true,
             flip: true,
@@ -269,9 +270,9 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
         // darker line dried along it, blooms and pools inside, paper tooth and granulation, and
         // pigment denser where the pen pressed. Wet Edges caps the stroke at half colour, so
         // overlaps build up.
-        g("Watercolor Wet Edges", watercolor(60.0, 0.15, 0.05, wash_texture(0.5, 0.0), base)),
+        g("Watercolor Wet Edges", watercolor(60.0, 0.15, 0.1, wash_texture(0.5, 0.0), base)),
         // A wide, lighter wash with bigger blooms.
-        g("Watercolor Wash", watercolor(160.0, 0.08, 0.05, wash_texture(1.0, -0.3), base)),
+        g("Watercolor Wash", watercolor(160.0, 0.08, 0.1, wash_texture(1.0, -0.3), base)),
         // A fine line that swells and thins with pen pressure, for detail over a wash.
         g(
             "Watercolor Detail",
