@@ -340,6 +340,9 @@ pub struct PhotocraftApp {
     /// `canvas::display_doc`'s live-adjust and Duotone documents per document: (snapshot,
     /// preview key, the document shown).
     display_memo: HashMap<DocId, (std::sync::Weak<Document>, u64, std::sync::Arc<Document>)>,
+    /// View › Show Active Layer Only's canvas documents per document (`canvas::display_doc`, #9705): (the document or
+    /// preview shown, the active layer, that document with the other layers hidden).
+    active_only_memo: HashMap<DocId, (std::sync::Weak<Document>, photocraft_doc::LayerId, std::sync::Arc<Document>)>,
     /// The main canvas's last GPU view of each document while it shows the plain document on
     /// the GPU canvas: the Navigator draws the same texture at its own size (#4518).
     navigator_gpu: HashMap<DocId, crate::gpu_canvas::ViewParams>,

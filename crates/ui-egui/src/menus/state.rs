@@ -274,6 +274,10 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if id == "select.isolateLayers" {
         return Some(app.session.active().is_some_and(|d| !d.isolated_layers.is_empty()));
     }
+    // View › Show Active Layer Only is the active document's view (#9705).
+    if id == "view.showActiveLayerOnly" {
+        return Some(app.session.active().is_some_and(|d| d.active_layer_only));
+    }
     // Select › Edit in Quick Mask Mode carries a check while the active document is in Quick Mask;
     // the mode is the document's, so switching documents switches the mark (#17792).
     if id == "select.editInQuickMaskMode" {

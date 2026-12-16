@@ -67,6 +67,11 @@ pub struct DocState {
     pub(crate) edit_from: Option<u64>,
     /// Select › Isolate Layers: the Layers panel lists only these layers (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
+    /// View › Show Active Layer Only (#9705): the canvas draws only the active layer, the groups
+    /// that hold it and its clipping base ([`crate::select_extra_cmds::active_layer_only`]). View
+    /// state: no layer's visibility changes, no history, not saved, and the Layers panel lists
+    /// every layer.
+    pub active_layer_only: bool,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
     /// The symmetry Symmetry Off last turned off, which Last Used Symmetry brings back (#17379).
@@ -263,6 +268,7 @@ impl DocState {
             state_symmetry: Vec::new(),
             edit_from: None,
             isolated_layers: Vec::new(),
+            active_layer_only: false,
             symmetry,
             last_symmetry: None,
             symmetry_hidden: false,

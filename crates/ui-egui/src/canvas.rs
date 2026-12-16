@@ -670,6 +670,9 @@ mod zoom_animation_tests {
 mod display_memo_tests;
 
 #[cfg(test)]
+mod active_layer_only_tests;
+
+#[cfg(test)]
 mod cpu_background_gpu_tests;
 
 #[cfg(test)]

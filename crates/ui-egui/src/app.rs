@@ -55,6 +55,7 @@ impl PhotocraftApp {
             raster_logs: HashMap::new(),
             navigator_textures: HashMap::new(),
             display_memo: HashMap::new(),
+            active_only_memo: HashMap::new(),
             navigator_gpu: HashMap::new(),
             navigator_plain: std::collections::HashSet::new(),
             streams: HashMap::new(),

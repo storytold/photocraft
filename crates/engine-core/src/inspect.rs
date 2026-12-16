@@ -40,7 +40,7 @@ fn document_with(d: &DocState, detail: bool) -> Value {
     let doc = &d.doc;
     let selected = d.selected_layers();
     let instances = smart_instances(&doc.layers);
-    json!({
+    let mut v = json!({
         "name": doc.name,
         "path": &d.path,
         "width": doc.size.width,
@@ -74,7 +74,10 @@ fn document_with(d: &DocState, detail: bool) -> Value {
             "dataSets": doc.variables.data_sets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
             "active": doc.variables.active,
         })),
-    })
+    });
+    // View › Show Active Layer Only (#9705): view state, as `isolatedLayers` above.
+    v["activeLayerOnly"] = json!(d.active_layer_only);
+    v
 }
 
 /// Layer tree top-to-bottom (display order). Smart object instances are counted within `l`.
