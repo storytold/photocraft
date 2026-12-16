@@ -44,7 +44,7 @@ pub struct SelectedGuide {
 }
 
 /// The selected guide's orientation and index in the active document, while guides can be
-/// interacted with (shown, unlocked).
+/// interacted with (shown, unlocked) and the guide itself is drawn (not hidden on an inactive artboard).
 pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
     let sel = app.ui.selected_guide?;
     if !interactive(app) || app.session.active_index() != Some(sel.doc) {
@@ -52,6 +52,9 @@ pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
     }
     let guides = &app.session.active()?.doc.guides;
     let list = if sel.vertical { &guides.vertical } else { &guides.horizontal };
+    if !crate::canvas::rulers::is_drawn(app, sel.vertical, sel.position) {
+        return None;
+    }
     list.iter().position(|p| *p == sel.position).map(|i| (sel.vertical, i))
 }
 
