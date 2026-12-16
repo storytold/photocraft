@@ -283,7 +283,10 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     // Auto-Select as it is set, as in Photoshop: the ⌘ that summons it doesn't turn it round too
     // (#9619). Only in the Move tool itself does ⌘ flip the option.
     let flip = mods.cmd && !standing_in;
-    if !pixels_now && app.ui.tool_options.move_auto_select != flip {
+    // The pick skips the locked Background, but a plain drag on the only Background still offers its conversion
+    // through the lock route below, as with Auto-Select off (#24802).
+    let converts = !standing_in && mods == Mods::NONE && crate::move_lock::background_target(app).is_some() && inside_document(app, p);
+    if !pixels_now && !converts && app.ui.tool_options.move_auto_select != flip {
         let target = app.ui.tool_options.move_target.clone();
         let auto = !standing_in;
         let mode = if !mods.shift {

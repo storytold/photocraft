@@ -15,6 +15,10 @@ use crate::canvas::testing;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::direct_select::PathRef;
 
+// #13461: the Custom Shape tool's History step names (this file is a sibling of `tests`).
+#[path = "custom_shape_history_name_tests.rs"]
+mod custom_shape_history_name_tests;
+
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
