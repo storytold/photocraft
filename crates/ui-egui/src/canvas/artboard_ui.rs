@@ -3,12 +3,14 @@
 //! the document is `layer.artboard.set` and friends. View › Fit Artboard on Screen is the
 //! canvas's `ViewCommands::FitArtboard`, aimed at the active frame `pages` marks.
 
+use std::sync::Arc;
+
 use craft::behavior::EditEvent;
 use craft::behavior::kurbo::{Rect as DocRect, Size};
 use craft::draw::ui::artboard::{ArtboardBackground as BoardBackground, ArtboardItem, ArtboardPreset, ArtboardProperties};
 use craft::theme::Srgba;
 use craft::ui::canvas::PageFrame;
-use photocraft_doc::{ArtboardBackground, Document, Layer};
+use photocraft_doc::{ArtboardBackground, Document, Layer, LayerContent};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -23,27 +25,56 @@ fn doc_rect(r: photocraft_geom::Rect) -> DocRect {
 /// One frame per artboard of document `idx`, in `doc.artboards()` order. The active layer's board
 /// is the active frame, the others are marked inactive. The frames carry no fill: the document
 /// picture paints each board's background.
-pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Vec<PageFrame> {
-    let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
-    let active = st.active_layer.and_then(|id| st.doc.artboard_of(id));
-    st.doc.artboards().into_iter().map(|(id, name, a)| PageFrame::new(doc_rect(a.rect)).name(name).active(active == Some(id))).collect()
+pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Arc<[PageFrame]> {
+    let Some(st) = app.session.documents().get(idx) else { return Arc::new([]) };
+    let show_names = app.ui.view.shows(!app.session.prefs().artboard_names_hidden);
+    app.doc_queries.pages(&app.session, st, show_names, || {
+        let active = st.active_layer.and_then(|id| st.doc.artboard_of(id));
+        st.doc
+            .artboards()
+            .into_iter()
+            .map(|(id, name, a)| {
+                let frame = PageFrame::new(doc_rect(a.rect)).active(active == Some(id));
+                if show_names { frame.name(name) } else { frame }
+            })
+            .collect()
+    })
 }
 
-/// Where visible layers outside the boards draw: Photoshop shows those over the pasteboard, so a
-/// board added next to earlier work must not paint over it (#5712). The Background and any layer
-/// that covers the whole canvas (or may draw anywhere, such as a fill layer) are backdrop, not
-/// loose work: they keep the pasteboard. The framework subtracts these rects and the pages from
-/// the pasteboard in every view.
+/// Where visible layers outside the boards draw. Loose work stays over the pasteboard (#5712).
+/// A bounded pixel layer spanning the canvas opens it unless a canvas-wide fill keeps the
+/// pasteboard. A visible Background opens it when no other canvas-wide layer is visible (#17309).
+/// The framework subtracts these rects and the pages from the pasteboard.
 pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     let canvas = doc.bounds();
-    let background = doc.background().map(|b| b.id);
-    doc.layers
-        .iter()
-        .filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background)
-        .filter_map(|l| photocraft_compose::composite_bounds(l, canvas))
-        .filter(|b| !b.is_empty() && !b.contains_rect(&canvas))
-        .map(doc_rect)
-        .collect()
+    let background = doc.background();
+    let background_id = background.map(|layer| layer.id);
+    let mut regions = Vec::new();
+    let mut has_canvas_wide_layer = false;
+    let mut has_canvas_wide_pixels = false;
+    let mut has_canvas_wide_fill = false;
+    for layer in doc.layers.iter().filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background_id) {
+        let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
+            has_canvas_wide_layer = true;
+            has_canvas_wide_fill |= matches!(layer.content, LayerContent::Fill(_));
+            continue;
+        };
+        if bounds.is_empty() {
+            continue;
+        }
+        if bounds.contains_rect(&canvas) {
+            has_canvas_wide_layer = true;
+            has_canvas_wide_pixels |= matches!(layer.content, LayerContent::Raster(_));
+            has_canvas_wide_fill |= matches!(layer.content, LayerContent::Fill(_));
+        } else {
+            regions.push(doc_rect(bounds));
+        }
+    }
+    let show_background = background.is_some_and(|layer| layer.visible) && !has_canvas_wide_layer;
+    if !canvas.is_empty() && ((has_canvas_wide_pixels && !has_canvas_wide_fill) || show_background) {
+        regions.push(doc_rect(canvas));
+    }
+    regions
 }
 
 fn is_artboard(l: &Layer) -> bool {
@@ -137,6 +168,8 @@ mod tests {
         let (mut app, _) = app();
         app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
         let mut doc = (*app.session.active().unwrap().doc).clone();
+        // Only the loose layer should open the pasteboard in this case.
+        doc.background_mut().unwrap().visible = false;
         let mut px = photocraft_doc::Layer::raster("Work", doc.pixel_format());
         px.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(60, 10, 80, 30), &[1.0, 0.0, 0.0, 1.0]);
         doc.layers.insert(0, px);
@@ -144,17 +177,44 @@ mod tests {
     }
 
     #[test]
-    fn full_canvas_layers_keep_the_pasteboard() {
-        // The white Background (from `app()`) and a loose layer filling the whole canvas are
-        // backdrop: the pasteboard still shows outside the board.
+    fn full_canvas_pixel_layers_open_the_canvas() {
+        // An ordinary pixel layer filling the whole canvas draws around the boards (#18169), with or without a Background.
         let (mut app, _) = app();
         app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
         let mut doc = (*app.session.active().unwrap().doc).clone();
-        assert!(doc.background().is_some());
+        let canvas = doc.bounds();
+        assert!(doc.background().unwrap().visible);
         let mut px = photocraft_doc::Layer::raster("Wash", doc.pixel_format());
-        px.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.0, 0.0, 1.0, 1.0]);
+        px.surface_mut().unwrap().fill_rect(canvas, &[0.0, 0.0, 1.0, 1.0]);
         doc.layers.push(px);
-        assert!(uncovered(&doc).is_empty());
+        assert_eq!(uncovered(&doc), vec![doc_rect(canvas)], "a visible Background does not hide the full-canvas layer");
+        doc.background_mut().unwrap().locks.position = false;
+        assert!(doc.background().is_none());
+        assert_eq!(uncovered(&doc), vec![doc_rect(canvas)], "the same rule applies without a Background");
+    }
+
+    #[test]
+    fn layers_with_an_opaque_default_keep_the_pasteboard() {
+        let (mut app, _) = app();
+        app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
+        let mut doc = (*app.session.active().unwrap().doc).clone();
+        let canvas = doc.bounds();
+        assert!(doc.background().unwrap().visible);
+
+        // An empty ordinary layer has bounded, empty content. It does not hide the Background.
+        let fmt = doc.pixel_format();
+        doc.layers.push(Layer::raster("Empty", fmt));
+        assert_eq!(uncovered(&doc), vec![doc_rect(canvas)]);
+
+        // An opaque default can paint anywhere even without allocated raster tiles.
+        let mut wash = Layer::raster("Opaque wash", fmt);
+        *wash.surface_mut().unwrap() = photocraft_raster::Surface::with_default(fmt, &[0.0, 0.0, 1.0, 1.0]);
+        for layer in [wash.clone(), Layer::group("Wash group", vec![wash])] {
+            assert!(photocraft_compose::composite_bounds(&layer, canvas).is_none());
+            let mut shown = doc.clone();
+            shown.layers.push(layer);
+            assert!(uncovered(&shown).is_empty());
+        }
     }
 
     #[test]
@@ -176,9 +236,17 @@ mod tests {
         let a = app.run("layerComp.new", json!({})).unwrap()["comp"].as_u64().unwrap() as u32;
         let b = app.run("layerComp.new", json!({})).unwrap()["comp"].as_u64().unwrap() as u32;
         assert_eq!(crate::comps_ui::target(&app), Some(b));
-        app.ui.layer_comp_selected = Some(a);
+        crate::comps_ui::select(&mut app, Some(a));
         assert_eq!(crate::comps_ui::target(&app), Some(a));
-        app.ui.layer_comp_selected = Some(999);
+        crate::comps_ui::select(&mut app, Some(999));
         assert_eq!(crate::comps_ui::target(&app), Some(b));
     }
 }
+
+#[cfg(test)]
+#[path = "../artboard_top_level_background_tests.rs"]
+mod top_level_background_tests;
+
+#[cfg(test)]
+#[path = "artboard_outside_layers_tests.rs"]
+mod artboard_outside_layers_tests;

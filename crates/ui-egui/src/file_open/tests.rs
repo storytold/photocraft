@@ -4,6 +4,7 @@ use craft::host::{Picked, ScriptedFiles};
 use craft::ui::runtime::drag::OsFile;
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::Document;
+use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_geom::Size;
 use serde_json::json;
 use std::cell::RefCell;
@@ -60,8 +61,8 @@ fn chosen(paths: &[String]) -> Picked {
 
 /// Files named `names` (holding `bytes`) in a fresh directory for `tag`: (directory, paths).
 fn files(tag: &str, names: &[&str], bytes: &[u8]) -> (std::path::PathBuf, Vec<String>) {
-    let dir = std::env::temp_dir().join(format!("photocraft-file-open-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // A private, unpredictable directory (callers remove it): a planted symlink cannot redirect the writes.
+    let dir = tempfile::Builder::new().prefix(&format!("photocraft-file-open-{tag}-")).tempdir().unwrap().keep();
     let paths = names
         .iter()
         .map(|name| {
@@ -89,9 +90,34 @@ fn open_file_sets_name_path_and_recent() {
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.name, "cat.psd");
     assert_eq!(st.path.as_deref(), Some("/pics/cat.psd"));
-    assert_eq!(app.ui.recent_files, vec!["/pics/cat.psd".to_string()]);
+    assert_eq!(*app.ui.recent_files, vec!["/pics/cat.psd".to_string()]);
     assert!(!app.ui.status_error);
     assert!(app.ui.notices.is_empty());
+}
+
+/// A `.tx` render texture opens read-only on the inline and automation paths too (the
+/// background open gets it from the importer): Save asks for a new file instead of writing a
+/// plain TIFF over the texture.
+#[test]
+fn tx_texture_does_not_acquire_its_path() {
+    let img = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Gray, vec![40; 4]).unwrap();
+    let tiff = photocraft_codecs::encode(&img, photocraft_codecs::Format::Tiff, &Default::default()).unwrap();
+    for automation in [false, true] {
+        let (mut app, _written) = app_with(vec![Picked::Cancelled]);
+        if automation {
+            app.open_automation_bytes("wall.tx", &tiff).unwrap();
+        } else {
+            app.open_file("/tex/wall.tx", &tiff).unwrap();
+        }
+        let st = app.session.active().unwrap();
+        assert!(st.source_read_only, "automation: {automation}");
+        assert!(st.path.is_none(), "automation: {automation}");
+        assert_eq!(menus::invoke(&mut app, &egui::Context::default(), "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
+    }
+    // The same bytes under a TIFF name keep their path, as before.
+    let (mut app, _written) = app_with(vec![Picked::Cancelled]);
+    app.open_file("/tex/wall.tif", &tiff).unwrap();
+    assert!(!app.session.active().unwrap().source_read_only);
 }
 
 #[test]
@@ -151,7 +177,7 @@ fn file_open_dialog_opens_every_selected_path() {
         app.session.documents().iter().map(|doc| doc.path.as_deref()).collect::<Vec<_>>(),
         paths.iter().map(|path| Some(path.as_str())).collect::<Vec<_>>()
     );
-    assert_eq!(app.ui.recent_files, vec![paths[1].clone(), paths[0].clone()]);
+    assert_eq!(*app.ui.recent_files, vec![paths[1].clone(), paths[0].clone()]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -185,7 +211,7 @@ fn the_web_opens_every_selected_file() {
     // Each good file is its own tab; the broken one is reported without stopping the rest.
     let names: Vec<_> = app.session.documents().iter().map(|st| st.doc.name.as_str()).collect();
     assert_eq!(names, ["one.png", "two.jpg"]);
-    assert!(app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("broken.png")), "{:?}", app.ui.notices);
+    assert!(open_error_messages(&app).iter().any(|message| message.contains("broken.png")), "{:?}", app.ui.notices);
 }
 
 /// #5749: the web shell reads dropped files itself, so it asks where they landed: image files
@@ -298,7 +324,7 @@ fn save_in_place_skips_files_it_would_write_back_with_less() {
 fn save_in_place_skips_alpha_profiles_and_layer_state_the_file_would_drop() {
     let (mut app, written) = app_with(vec![Picked::Cancelled; 3]);
     let ctx = egui::Context::default();
-    let edit = |app: &mut PhotocraftApp, f: &dyn Fn(&mut Document)| f(std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().doc));
+    let edit = |app: &mut PhotocraftApp, f: &dyn Fn(&mut Document)| f(std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()));
     // An RGB layer with transparency: DPX keeps its alpha, so it is written back.
     app.open_file("/pics/rgb.dpx", b"x").unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -416,7 +442,7 @@ fn open_failures_are_errors_and_leave_no_document() {
     assert!(app.ui.recent_files.is_empty());
     assert!(app.ui.status_error);
     assert!(app.ui.status.starts_with("Couldn't open broken.psd"), "{}", app.ui.status);
-    assert!(app.ui.notices.last().is_some_and(|n| n.tone == craft::theme::variant::Tone::Bad));
+    assert_eq!(open_error_messages(&app).len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -429,8 +455,9 @@ fn a_picked_file_that_cannot_be_read_is_reported_like_any_open_failure() {
     answer(&mut app);
     assert!(app.session.documents().is_empty());
     assert!(app.ui.status_error);
-    let notice = app.ui.notices.last().unwrap();
-    assert!(notice.tone == craft::theme::variant::Tone::Bad && notice.title.starts_with("Couldn't open big.psb: "), "{}", notice.title);
+    let messages = open_error_messages(&app);
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].starts_with("Couldn't open big.psb: "), "{}", messages[0]);
     // Commands that read a picked file (scripts, notes, Place) fail with the file's name.
     app.ui.status_error = false;
     app.pick_file_bytes(|_, _, _| Err("read".into())).unwrap();
@@ -451,7 +478,8 @@ fn open_paths_reports_each_failure_without_panicking() {
     assert_eq!(n, 0);
     assert!(app.session.documents().is_empty());
     assert!(app.ui.status_error);
-    assert_eq!(app.ui.notices.len(), 4, "one notice per failure");
+    assert_eq!(open_error_messages(&app).len(), 4, "one modal alert per failure");
+    assert!(app.ui.notices.is_empty());
     // Bad control params error instead of panicking.
     let ctx = egui::Context::default();
     assert!(menus::invoke(&mut app, &ctx, "file.open", json!({ "path": "" })).is_err());
@@ -473,7 +501,7 @@ fn os_open_events_open_files_with_paths() {
     app.drain_os_events(&ctx);
     assert_eq!(app.session.documents().len(), 2);
     assert_eq!(app.session.active().and_then(|s| s.path.clone()).as_deref(), Some(paths[1].as_str()));
-    assert_eq!(app.ui.recent_files, vec![paths[1].clone(), paths[0].clone()]);
+    assert_eq!(*app.ui.recent_files, vec![paths[1].clone(), paths[0].clone()]);
     // Drained: a second poll opens nothing more.
     app.drain_os_events(&ctx);
     assert_eq!(app.session.documents().len(), 2);
@@ -544,7 +572,8 @@ fn dropped_files_open_with_path_and_recent() {
             // through egui's whole-file `std::fs::read`.
             dropped(abs, Err("egui's reader must not be used".into())),
             // Unreadable and undecodable drops are errors; no path means no recent entry.
-            dropped("gone.psd", Err("permission denied".into())),
+            // They open in name order: "dropped" (no name), dropped.psd, rel.psd, unreadable.psd.
+            dropped("unreadable.psd", Err("permission denied".into())),
             dropped("rel.psd", Ok(b"x".to_vec())),
             dropped("", Ok(b"bad".to_vec())),
         ],
@@ -554,9 +583,12 @@ fn dropped_files_open_with_path_and_recent() {
     assert_eq!(app.session.documents()[0].path.as_deref(), Some(abs_s.as_str()));
     assert_eq!(app.session.documents()[0].doc.name, "dropped.psd");
     assert_eq!(app.session.documents()[1].path, None);
-    assert_eq!(app.ui.recent_files, vec![abs_s]);
+    assert_eq!(*app.ui.recent_files, vec![abs_s]);
     assert!(app.ui.status_error);
-    assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 2);
+    // The alerts come in the order the files open, and the status shows the last.
+    assert_eq!(open_error_messages(&app), ["Couldn't open dropped: not an image", "Couldn't open unreadable.psd: couldn't read the file"]);
+    assert!(app.ui.notices.is_empty(), "open failures use modal alerts, not corner notices");
+    assert_eq!(app.ui.status, "Couldn't open unreadable.psd: couldn't read the file");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1105,8 +1137,8 @@ fn closing_the_document_while_its_file_is_placed_places_nothing_elsewhere() {
     assert_eq!((layer_count(&app), history_steps(&app)), (b_layers, b_steps));
 }
 
-/// Without background jobs too: leaving A's Free Transform for B cancels that place (#1099) and A's
-/// next file waits for A instead of going into B.
+/// Without background jobs too: leaving A's Free Transform for B applies that place in A (#9735)
+/// and A's next file waits for A instead of going into B.
 #[test]
 fn inline_drops_stay_with_their_document_when_the_tab_changes() {
     let mut app = app_with_canvas();
@@ -1126,7 +1158,7 @@ fn inline_drops_stay_with_their_document_when_the_tab_changes() {
     app.sync_views();
     app.place_next_dropped(&ctx);
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
-    assert_eq!(layer_count(&app), layers + 1, "the first was cancelled by leaving it, the second placed");
+    assert_eq!(layer_count(&app), layers + 2, "the first was applied in A on leaving it, the second placed");
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "second");
 }
@@ -1284,7 +1316,7 @@ fn views_and_windows_stay_with_their_documents() {
     }
     // Each document also has a floating window; a window follows its document through moves and closes.
     let ids: Vec<photocraft_doc::DocId> = app.session.documents().iter().map(|d| d.doc.id).collect();
-    let made: Vec<u64> = ids.iter().map(|id| app.ui.document_windows.new_window_for(id, egui::Rect::NOTHING)).collect();
+    let made: Vec<u64> = ids.iter().map(|id| app.ui.document_windows.new_window_for(&crate::state::ViewKey::first(*id), egui::Rect::NOTHING)).collect();
     let zooms = |app: &PhotocraftApp| app.ui.views.iter().map(|v| v.zoom).collect::<Vec<_>>();
     // Each floating window with the index of the document it shows.
     let windows = |app: &PhotocraftApp| {
@@ -1293,7 +1325,7 @@ fn views_and_windows_stay_with_their_documents() {
             .document_windows
             .floating
             .iter()
-            .map(|(group, _)| (group.id, docs.iter().position(|d| d.doc.id == group.documents[0]).unwrap()))
+            .map(|(group, _)| (group.id, docs.iter().position(|d| d.doc.id == group.documents[0].doc).unwrap()))
             .collect::<Vec<_>>()
     };
     assert_eq!(app.run("document.move", json!({"document": 0, "to": 3})).unwrap(), json!({"document": 3}));
@@ -1310,22 +1342,110 @@ fn views_and_windows_stay_with_their_documents() {
     assert_eq!(windows(&app), [(made[0], 2), (made[1], 0), (made[3], 1)]);
 }
 
+/// CodeRabbit on #10390: with Open Documents as Tabs off, a document is shown only in its floating
+/// window, so closing that window closes the document through File › Close: a clean one closes,
+/// one with changes asks first and, cancelled, keeps its window. It never turns back into a tab.
+#[test]
+fn closing_a_documents_only_floating_window_closes_the_document() {
+    use craft::window::policy::{Decision, Desktop, DesktopKind, Frame};
+    use egui::{RawInput, Rect, ViewportEvent, ViewportId, ViewportIdMap, ViewportInfo, pos2, vec2};
+
+    let (mut app, _) = app_with(Vec::new());
+    let ctx = app.ctx().clone();
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    PhotocraftApp::setup_window(&ctx, crate::theme::AppTheme::pro(), Decision { frame: Frame::Native, overridden: None, desktop }, None);
+    ctx.set_embed_viewports(false);
+    // An OS-window stand-in: it notes each window's title and reports the events queued for it.
+    let windows = Rc::new(RefCell::new(ViewportIdMap::<(String, ViewportInfo)>::default()));
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+    let shared = windows.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut window| {
+        let id = window.ids.this;
+        let info = {
+            let mut windows = shared.borrow_mut();
+            let (title, info) = windows.entry(id).or_default();
+            if let Some(new) = window.builder.title.clone() {
+                *title = new;
+            }
+            info.inner_rect = Some(screen);
+            info.outer_rect = Some(screen);
+            info.native_pixels_per_point = Some(1.0);
+            info.clone()
+        };
+        let input = RawInput { viewport_id: id, viewports: std::iter::once((id, info)).collect(), screen_rect: Some(screen), ..Default::default() };
+        ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui)).textures_delta.clear();
+    });
+    let frame = |app: &mut PhotocraftApp| {
+        let input = RawInput { screen_rect: Some(screen), ..Default::default() };
+        ctx.run_ui(input, |ui| crate::canvas::extra_windows(app, ui)).textures_delta.clear();
+    };
+    // Presses the Close of the window showing the document `name`, for one frame.
+    let close = |app: &mut PhotocraftApp, name: &str| {
+        // Only the windows shown now: after a close, a later window may be drawn under another viewport id.
+        windows.borrow_mut().clear();
+        frame(app);
+        let viewport: ViewportId = *windows.borrow().iter().find(|(_, (title, _))| title.contains(name)).map(|(id, _)| id).unwrap();
+        windows.borrow_mut().get_mut(&viewport).unwrap().1.events = vec![ViewportEvent::Close];
+        frame(app);
+        windows.borrow_mut().get_mut(&viewport).unwrap().1.events.clear();
+    };
+
+    app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = false);
+    app.run("file.new", json!({"name": "First", "width": 40, "height": 40})).unwrap();
+    app.run("file.new", json!({"name": "Second", "width": 40, "height": 40})).unwrap();
+    assert_eq!((app.session.documents().len(), app.ui.document_windows.floating.len()), (2, 2));
+    frame(&mut app);
+    // A clean document: closing its window closes it.
+    close(&mut app, "First");
+    assert_eq!(app.session.documents().len(), 1, "the document closed with its window");
+    assert_eq!(app.ui.document_windows.floating.len(), 1);
+    assert!(crate::canvas::tabs::docked_view_keys(&app).is_empty(), "nothing became a tab");
+    // One with changes: asked about, and cancelling keeps the window.
+    app.session.set_active(0);
+    app.run("edit.fillForeground", json!({})).unwrap();
+    assert!(app.session.documents()[0].is_dirty());
+    let edited = app.ui.document_windows.floating[0].0.id;
+    close(&mut app, "Second");
+    assert!(app.discard.is_some(), "asked whether to save");
+    // The app's next pass puts the question up.
+    crate::discard_ui::take(&mut app, &ctx);
+    let (cancel, _reply) = crate::control::ControlRequest::new("ui.dialog.cancel", json!({"dialog": crate::discard_ui::CONTROL_ID}));
+    let crate::control::Reply::Done(cancelled) = crate::control::handle(&mut app, &ctx, &cancel) else { panic!("cancel replies at once") };
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    frame(&mut app);
+    assert!(app.discard.is_none(), "the question is answered");
+    assert_eq!(app.session.documents().len(), 1, "cancelled: the document stays open");
+    assert!(app.ui.document_windows.floating.iter().any(|(group, _)| group.id == edited), "and so does its window");
+}
+
 #[test]
 fn open_documents_as_tabs_preference_controls_floating_windows() {
     let (mut app, _) = app_with(Vec::new());
     app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = false);
     app.open_bytes("a.psd", b"x").unwrap();
-    let floating = |app: &PhotocraftApp| app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.clone()).collect::<Vec<_>>();
+    let floating = |app: &PhotocraftApp| {
+        app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.iter().map(|k| k.doc).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
     let id = |app: &PhotocraftApp, at: usize| app.session.documents()[at].doc.id;
     assert_eq!(floating(&app), [vec![id(&app, 0)]]);
 
     app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
     assert_eq!(floating(&app), [vec![id(&app, 0)], vec![id(&app, 1)]]);
+    // #9728: each opens in its own floating window only, not as a tab as well.
+    assert!((0..2).all(|d| crate::view_cmds::document_is_floating(&app, id(&app, d))), "no document is also a tab");
+    // CodeRabbit on #10390: as the tab strip itself filters them.
+    assert!(crate::canvas::tabs::docked_view_keys(&app).is_empty(), "the tab strip lists none");
 
     // Opening with preference true docks into tabs, creating no new floating window
     app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = true);
     app.open_bytes("b.psd", b"x").unwrap();
     assert_eq!(floating(&app).len(), 2);
+    // #9728 review: the preference says where a document opens, so turning it back on leaves the
+    // two already floating where they are, as Photoshop does. Consolidate All to Tabs docks them.
+    assert!((0..2).all(|d| crate::view_cmds::document_is_floating(&app, id(&app, d))), "the open windows keep floating");
+    crate::menus::invoke(&mut app, &egui::Context::default(), "window.arrange.consolidateAllToTabs", json!({})).unwrap();
+    assert!(floating(&app).is_empty(), "every document is a tab again: {:?}", floating(&app));
+    assert_eq!(crate::canvas::tabs::docked_view_keys(&app).len(), 3);
 }
 
 #[test]
@@ -1396,7 +1516,14 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
     let (mut app, _) = app_with(Vec::new());
     app.open_bytes("existing.psd", b"x").unwrap();
     let batch = jobs_ui::begin_batch(&mut app);
-    let tab = |seq: usize| OpenTab { job: JobId(100 + seq as u64), name: format!("f{seq}.psd"), path: None, slot: None, order: Some(OpenOrder { batch, seq }) };
+    let tab = |seq: usize| OpenTab {
+        job: JobId(100 + seq as u64),
+        name: format!("f{seq}.psd"),
+        path: None,
+        error_source: None,
+        slot: None,
+        order: Some(OpenOrder { batch, seq }),
+    };
     app.jobs.opens.extend((0..4).map(tab));
     // f1 opened at once (a preset file, say, or background jobs off for it).
     app.jobs.opens.remove(1);
@@ -1418,15 +1545,59 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
     assert_eq!(app.ui.views.len(), 5, "views follow their documents");
     assert!(app.jobs.batches.is_empty(), "forgotten once every member opened");
     // A tab with a slot (dropped on the tabs) keeps it; one from a forgotten set goes to the end.
-    let dropped = OpenTab { job: JobId(200), name: "dropped.psd".into(), path: None, slot: Some(0), order: None };
+    let dropped = OpenTab { job: JobId(200), name: "dropped.psd".into(), path: None, error_source: None, slot: Some(0), order: None };
     let index = app.session.add_document(Document::new("dropped.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     let id = app.session.documents()[index].doc.id;
     jobs_ui::finish_open_tab(&mut app, &dropped, &json!({"document": index, "docId": id.0})).unwrap();
-    let late = OpenTab { job: JobId(201), name: "late.psd".into(), path: None, slot: None, order: Some(OpenOrder { batch: 999, seq: 0 }) };
+    let late = OpenTab { job: JobId(201), name: "late.psd".into(), path: None, error_source: None, slot: None, order: Some(OpenOrder { batch: 999, seq: 0 }) };
     let index = app.session.add_document(Document::new("late.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     let id = app.session.documents()[index].doc.id;
     jobs_ui::finish_open_tab(&mut app, &late, &json!({"document": index, "docId": id.0})).unwrap();
     assert_eq!(doc_names(&app), ["dropped.psd", "existing.psd", "f0.psd", "f1.psd", "f2.psd", "f3.psd", "late.psd"]);
+}
+
+/// #12806: files dropped together open in name order, not the order the OS lists them in.
+#[test]
+fn dropped_files_open_in_name_order() {
+    let ctx = egui::Context::default();
+    let pages = || ["page_10.png", "page_2.png", "Page_01.png", "page_03.png"].map(|name| dropped(name, Ok(b"x".to_vec()))).to_vec();
+    // On the window away from the tab strip: after the documents already there.
+    let (mut app, _) = app_with(Vec::new());
+    app.open_bytes("existing.psd", b"x").unwrap();
+    app.open_dropped(&ctx, pages(), DropTo::Window);
+    assert_eq!(doc_names(&app), ["existing.psd", "Page_01.png", "page_2.png", "page_03.png", "page_10.png"]);
+    assert!(app.jobs.batches.is_empty(), "nothing left opening");
+    // On the tab strip, before the first tab: in name order from that slot.
+    let mut app = app_with_canvas();
+    app.open_dropped(&ctx, pages(), DropTo::Slot(0));
+    assert_eq!(doc_names(&app), ["Page_01.png", "page_2.png", "page_03.png", "page_10.png", "canvas.psd"]);
+    assert!(app.jobs.batches.is_empty(), "a slot needs no set");
+}
+
+/// #12806: dropped files opening in the background are a set, like File › Open's: their tabs
+/// end up in name order however the opens finish.
+#[test]
+fn dropped_files_opening_in_the_background_keep_their_name_order() {
+    use crate::jobs_ui;
+    let ctx = egui::Context::default();
+    let (mut app, _) = app_with(Vec::new());
+    app.open_bytes("existing.psd", b"x").unwrap();
+    app.background_jobs = true;
+    let pages = ["page_10.png", "page_2.png", "page_1.png"].map(|name| dropped(name, Ok(b"x".to_vec()))).to_vec();
+    app.open_dropped(&ctx, pages, DropTo::Window);
+    let opening: Vec<_> = app.jobs.opens.iter().map(|o| (o.name.clone(), o.slot, o.order.map(|x| x.seq))).collect();
+    assert_eq!(opening, [("page_1.png".to_string(), None, Some(0)), ("page_2.png".to_string(), None, Some(1)), ("page_10.png".to_string(), None, Some(2))]);
+    assert_eq!(app.jobs.batches.len(), 1, "kept while its members are opening");
+    // They finish last, first, middle.
+    for seq in [2usize, 0, 1] {
+        let i = app.jobs.opens.iter().position(|o| o.order.is_some_and(|x| x.seq == seq)).unwrap();
+        let tab = app.jobs.opens.remove(i);
+        let index = app.session.add_document(Document::new(&tab.name, Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
+        let id = app.session.documents()[index].doc.id;
+        jobs_ui::finish_open_tab(&mut app, &tab, &json!({"document": index, "docId": id.0})).unwrap();
+    }
+    assert_eq!(doc_names(&app), ["existing.psd", "page_1.png", "page_2.png", "page_10.png"]);
+    assert!(app.jobs.batches.is_empty(), "forgotten once every member opened");
 }
 
 /// #4373: Save a Copy is recorded in an action, like Save and Save As, and played back as a copy:
@@ -1444,7 +1615,7 @@ fn save_a_copy_is_recorded_and_replayed_as_a_copy() {
     app.run("actions.stop", json!({})).unwrap();
     // PLAN: assumed panels-w29's `ActionStep` is `craft::automation::actions::ActionStep`
     let saved = craft::automation::actions::ActionStep::new("file.saveACopy", json!({"path": "/pics/copy.png"}));
-    assert_eq!(app.session.actions.list.actions()[0].steps.last(), Some(&saved));
+    assert_eq!(app.session.actions().list.actions()[0].steps.last(), Some(&saved));
     assert_eq!(crate::actions::label_of("file.saveACopy"), "Save a Copy");
     written.borrow_mut().clear();
     let played = app.run("actions.play", json!({"action": 0})).unwrap();
@@ -1492,8 +1663,10 @@ fn export_as_is_recorded_and_replayed() {
     // The dialog's next pass takes the answered path and exports.
     control(&mut app, "ui.dialog.confirm", json!({"dialog": id}));
     app.run("actions.stop", json!({})).unwrap();
-    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 20, 10, Some(70))]);
-    let craft::automation::actions::ActionStep { command: step_id, params: step } = app.session.actions.list.actions()[0].steps.last().cloned().unwrap();
+    // The control channel still carries the old 1..100 quality 70, which Export As maps to the
+    // lower of the two nearest steps, encoder quality 65 (#13722).
+    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 20, 10, Some(65))]);
+    let craft::automation::actions::ActionStep { command: step_id, params: step } = app.session.actions().list.actions()[0].steps.last().cloned().unwrap();
     assert_eq!(step_id, "file.export.exportAs");
     // The scale is the dialog's percentage, a number whatever its JSON form (`50` or `50.0`).
     assert_eq!((&step["path"], &step["format"], &step["quality"]), (&json!("/pics/out.jpg"), &json!("jpg"), &json!(70)));
@@ -1505,7 +1678,7 @@ fn export_as_is_recorded_and_replayed() {
     exported.borrow_mut().clear();
     let played = app.run("actions.play", json!({"action": 0})).unwrap();
     assert!(played.get("failed").is_none(), "{played}");
-    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 50, 30, Some(70))], "the played document, scaled as recorded");
+    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 50, 30, Some(65))], "the played document, scaled as recorded");
     assert!(!app.dialog_open(), "no dialog on playback");
 }
 
@@ -1519,11 +1692,11 @@ fn saving_a_new_document_lists_it_in_recent_files() {
     assert!(app.ui.recent_files.is_empty());
     menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
     answer(&mut app);
-    assert_eq!(app.ui.recent_files, ["/pics/new.psd"]);
+    assert_eq!(*app.ui.recent_files, ["/pics/new.psd"]);
     assert_eq!(app.session.prefs().file_handling.recent_files, ["/pics/new.psd"], "kept for the next launch");
     menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
     answer(&mut app);
-    assert_eq!(app.ui.recent_files, ["/pics/new.psd"], "a copy isn't the document's file");
+    assert_eq!(*app.ui.recent_files, ["/pics/new.psd"], "a copy isn't the document's file");
 }
 
 /// #4559: a file whose type uses a font that isn't installed opens with a notice naming it, as
@@ -1690,7 +1863,17 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 }
 
 fn error_titles(app: &PhotocraftApp) -> Vec<String> {
-    app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).map(|n| n.title.clone()).collect()
+    app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).map(|n| n.title.clone()).chain(open_error_messages(app)).collect()
+}
+
+fn open_error_messages(app: &PhotocraftApp) -> Vec<String> {
+    app.framework
+        .dialogs
+        .open_dialogs()
+        .into_iter()
+        .filter(|d| d.key.as_deref() == Some("alert"))
+        .filter_map(|d| d.fields.and_then(|f| f.get("message").and_then(serde_json::Value::as_str).map(str::to_owned)))
+        .collect()
 }
 
 /// The Home screen (no document open) is where a first drop lands: every file opens as its own
@@ -1716,6 +1899,7 @@ fn files_dropped_with_no_document_open_all_open() {
     assert_eq!(doc_names(&app), names);
     assert!(app.drop_places.is_empty());
     assert!(error_titles(&app).is_empty(), "{:?}", app.ui.notices);
+    assert!(open_error_messages(&app).is_empty(), "{:?}", app.framework.dialogs.open_dialogs());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1798,7 +1982,7 @@ fn several_files_dropped_on_the_canvas_are_queued_in_order() {
         })
         .collect();
     assert_eq!(queued, ["one.png", "two.jpg"]);
-    assert!(error_titles(&app).iter().any(|t| t.starts_with("Couldn't open set.abr: ")), "{:?}", app.ui.notices);
+    assert!(open_error_messages(&app).iter().any(|t| t.starts_with("Couldn't open set.abr: ")), "{:?}", app.framework.dialogs.open_dialogs());
 }
 
 #[test]
@@ -1835,9 +2019,11 @@ fn open_as_smart_object_dialog_opens_one_document_per_selected_file() {
 
     assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["one-1", "two-1"]);
     assert!(app.session.documents().iter().all(|d| d.path.is_none() && d.doc.layers.len() == 1));
-    assert!(
-        app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.starts_with("Couldn't open bad.png")),
-        "the unreadable file is reported"
+    assert_eq!(
+        open_error_messages(&app),
+        ["Could not open \"bad.png\" because PhotoCraft does not recognize this type of file."],
+        "the unreadable file has one exact modal alert; status: {}",
+        app.ui.status
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1860,9 +2046,11 @@ fn open_as_smart_object_opens_in_the_background_in_name_order() {
     tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
     assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["one-1", "two-1"]);
     assert!(app.session.documents().iter().all(|d| d.path.is_none() && d.doc.layers.len() == 1));
-    assert!(
-        app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.starts_with("Couldn't open bad.png")),
-        "the unreadable file is reported"
+    assert_eq!(
+        open_error_messages(&app),
+        ["Could not open \"bad.png\" because PhotoCraft does not recognize this type of file."],
+        "the unreadable file has one exact modal alert; status: {}",
+        app.ui.status
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
