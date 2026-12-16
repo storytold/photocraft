@@ -70,6 +70,45 @@ fn delete_with_a_note_selected_asks_and_deletes_the_note_not_the_layer() {
 }
 
 #[test]
+fn confirming_delete_does_not_remove_the_note_that_replaced_its_index() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.run("notes.add", json!({"x": 30, "y": 30, "text": "keep this"})).unwrap();
+    ask_delete_note(app, 0);
+    let id = prompt(app).expect("the alert");
+
+    app.run("notes.delete", json!({"index": 0})).unwrap();
+    app.run("notes.add", json!({"x": 40, "y": 40, "text": "another note"})).unwrap();
+    let before = app.session.active().unwrap();
+    let original_notes = before.doc.notes.clone();
+    let history_steps = before.history.past_len();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+
+    let after = app.session.active().unwrap();
+    assert_eq!(after.doc.notes, original_notes, "confirmation leaves the changed note list alone");
+    assert_eq!(after.history.past_len(), history_steps, "a stale confirmation makes no history entry");
+    assert!(app.ui.status_error && !app.ui.status.is_empty(), "the stale confirmation is reported");
+}
+
+#[test]
+fn confirming_delete_removes_the_note_after_an_unrelated_edit() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    ask_delete_note(app, 0);
+    let id = prompt(app).expect("the alert");
+
+    app.run("layer.new.layer", json!({"name": "More ink"})).unwrap();
+    let layer_count = layers(app);
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+
+    assert_eq!(notes(app), 0, "the confirmed note was removed");
+    assert_eq!(layers(app), layer_count, "the unrelated edit remains");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Delete Note"));
+}
+
+#[test]
 fn dont_show_again_skips_the_alert_next_time() {
     let mut h = harness();
     let ctx = h.ctx.clone();

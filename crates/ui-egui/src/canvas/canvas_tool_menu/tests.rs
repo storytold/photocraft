@@ -90,6 +90,14 @@ pub(super) fn pen_clicks(app: &mut PhotocraftApp, at: &[(f64, f64)]) {
     }
 }
 
+/// The open canvas menu's row named `label`: a menu item, not a control of the same name elsewhere on the canvas (the
+/// image task bar's Free Transform button).
+pub(crate) fn menu_row<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, label: &'h str) -> Option<egui_kittest::Node<'h>> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    h.query_all_by_label(label).find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio))
+}
+
 pub(crate) fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     app.sync_views();
     let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(
@@ -98,7 +106,7 @@ pub(crate) fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<Photo
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -305,11 +313,11 @@ const ROWS: &[Case] = &[
     row("hand with Space held", Tool::Hand, NO, Place::Image, Setup::Plain, Held::Space, Want::Menu("View")),
     row("brush with Cmd+Space held", Tool::Brush, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("Layers")),
     row("brush with Alt+Space held", Tool::Brush, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Nothing),
-    row("hand with Cmd+Space held", Tool::Hand, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("Layers")),
-    row("hand with Alt+Space held", Tool::Hand, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Nothing),
+    row("hand with Cmd+Space held", Tool::Hand, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("View")),
+    row("hand with Alt+Space held", Tool::Hand, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Menu("View")),
     row("brush: picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker),
     row("eraser: picker", Tool::Eraser, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker),
-    row("brush outside the image keeps its picker", Tool::Brush, NO, Place::Pasteboard, Setup::Plain, Held::Nothing, Want::Picker),
+    row("brush outside the image opens the pasteboard menu", Tool::Brush, NO, Place::Pasteboard, Setup::Plain, Held::Nothing, Want::Menu("Pasteboard")),
     row("brush: a press that moved still opens the picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker).by(Gesture::Moved),
     row("brush: a release in the press's frame still opens the picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker)
         .by(Gesture::OneFrame),
@@ -410,7 +418,12 @@ fn context_popup_table() {
         }
         let rect = h.state().last_canvas_rect;
         let at = match row.place {
-            Place::Image => rect.center(),
+            // The image's centre: a fitted image is centred in the part of the canvas the scroll bars leave, not on the
+            // canvas's centre.
+            Place::Image => {
+                let size = h.state().session.active().unwrap().doc.size;
+                screen_of(h.state(), [size.width as f32 / 2.0, size.height as f32 / 2.0])
+            }
             Place::Pasteboard => rect.min + vec2(5.0, 5.0),
             Place::Guide => screen_of(h.state(), [16.0, 8.0]),
         };
@@ -440,6 +453,8 @@ fn context_popup_table() {
                 assert_eq!(got, kind, "{}", row.name);
                 if got == "Tool" {
                     assert_eq!(tool, row.tool, "{}: the menu is the tool's", row.name);
+                } else if row.tool == Tool::Hand && matches!(row.held, Held::CmdSpace | Held::AltSpace) {
+                    assert_eq!(tool, Tool::Zoom, "{}: the menu is the held Zoom's", row.name);
                 }
             }
         }
@@ -581,7 +596,7 @@ fn type_edit_menu_lists_spelling_suggestions_for_the_word_under_the_pointer() {
     app.run("type.insertText", json!({"layer": id, "text": " Zqx"})).unwrap();
     assert!(open_here(&mut app, Tool::Type, [600.0, 15.0]));
     let menu = app.ui.canvas_tool_menu.clone().unwrap();
-    assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s) } if s.word == "Zqx"));
+    assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s), .. } if s.word == "Zqx"));
     choose(&mut app, &ctx, SPELLING_ADD);
     assert!(app.session.prefs().user_dictionary.iter().any(|w| w == "Zqx"));
 }
@@ -807,12 +822,12 @@ fn crop_menu_rows_act_like_the_options_bar() {
     // Clear empties W x H x Resolution, as the bar's Clear.
     choose(&mut app, &ctx, CROP_CLEAR);
     assert_eq!(app.ui.tool_options.crop.size.width, None);
-    // Overlays: another overlay starts at its first orientation; when it shows.
+    // Overlays: another overlay keeps the orientation counter Triangle and Golden Spiral share (#17673); when it shows.
     app.ui.tool_options.crop.guide = CropGuide::GoldenSpiral;
     app.ui.tool_options.crop.guide_orientation = 2;
     reopen(&mut app);
     choose(&mut app, &ctx, "crop.overlay.triangle");
-    assert_eq!((app.ui.tool_options.crop.guide, app.ui.tool_options.crop.guide_orientation), (CropGuide::Triangle, 0));
+    assert_eq!((app.ui.tool_options.crop.guide, app.ui.tool_options.crop.guide_orientation), (CropGuide::Triangle, 2));
     reopen(&mut app);
     choose(&mut app, &ctx, "crop.overlayShow.never");
     assert_eq!(app.ui.tool_options.crop.guide_show, GuideShow::Never);
@@ -850,3 +865,6 @@ fn crop_menu_rows_act_like_the_options_bar() {
     assert_eq!(frame_of(&app), None);
     assert_eq!(app.session.active().unwrap().doc.size, size);
 }
+
+#[path = "../pasteboard_menu_screen_mode_tests.rs"]
+mod pasteboard_menu_screen_mode_tests;
