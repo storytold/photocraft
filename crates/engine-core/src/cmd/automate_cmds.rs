@@ -521,18 +521,31 @@ fn launcher_expected(options: &Value) -> bool {
     options.get("shim").and_then(Value::as_bool).unwrap_or(cfg!(unix) || cfg!(windows))
 }
 
-/// The launcher of a droplet that is about to run, when the droplet's record says it has one AND the
-/// file at the launcher name really is a launcher (see [`is_a_launcher`]). A droplet that was told not
+/// The launchers of a droplet that is about to run, when the droplet's record says it has one AND the
+/// file at a launcher name really is a launcher (see [`is_a_launcher`]). A droplet that was told not
 /// to generate a launcher keeps the `.command` name free for the log its Errors row chose, and a
 /// droplet whose launcher was deleted can log there too: the protection is for the launcher, not for
 /// whatever file happens to carry the name - once a run has logged there, the next run of the same
 /// droplet has to update that log rather than read it as a launcher (#15869 review, third round).
-fn launcher_of_droplet(droplet: &str, options: &Value) -> Option<String> {
+/// On Linux this also covers the `.command` script that builds before #25039 wrote there, so a droplet
+/// made by one of them keeps that launcher too.
+fn launchers_of_droplet(droplet: &str, options: &Value) -> Vec<String> {
     if !launcher_expected(options) {
-        return None;
+        return Vec::new();
     }
-    let launcher = droplet_launcher(droplet);
-    is_a_launcher(&launcher).then_some(launcher)
+    std::iter::once(droplet_launcher(droplet)).chain(legacy_launcher(droplet)).filter(|name| is_a_launcher(name)).collect()
+}
+
+/// The `.command` script that builds before #25039 wrote beside a Linux droplet.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn legacy_launcher(droplet: &str) -> Option<String> {
+    Some(format!("{}.command", canonical_droplet(droplet).trim_end_matches(".pcdroplet").trim_end_matches(".json")))
+}
+
+/// Elsewhere the launcher kept its name.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn legacy_launcher(_: &str) -> Option<String> {
+    None
 }
 
 /// The first 20 bytes of every Shell Link (`.lnk`): its header size, then LinkCLSID
@@ -633,13 +646,19 @@ struct UnixCli {
 /// nothing to the file manager); the running AppImage, whose `--cli` starts the CLI it carries (the
 /// program's own folder is a mount that ends with the app); `photocraft-cli` beside the running
 /// program `beside` (the deb and rpm packages and the release archive have both); then PATH. The
-/// nightly archive carries only the app, so it finds none of these.
+/// nightly archive carries only the app, so it finds none of these. A candidate counts only when it is
+/// an executable file, and it is kept as an absolute path: the file manager starts the entry from a
+/// folder of its own, where a relative PATH entry names another file or none (#25039 review).
 #[cfg(all(unix, not(target_os = "macos")))]
 fn unix_cli(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, beside: Option<&std::path::Path>) -> Option<UnixCli> {
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     const EXE: &str = "photocraft-cli";
     let set = |key: &str| var(key).filter(|value| !value.is_empty());
-    let file = |path: PathBuf| path.is_file().then(|| path.to_string_lossy().into_owned());
+    let file = |path: PathBuf| {
+        let runs = std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+        runs.then(|| std::path::absolute(&path).ok()).flatten().map(|abs| abs.to_string_lossy().into_owned())
+    };
     let plain = |path: String| UnixCli { argv: vec![path], forward_files: false };
     if let Some(cli) = set("PHOTOCRAFT_CLI").map(PathBuf::from).and_then(file) {
         return Some(plain(cli));
@@ -968,13 +987,13 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
 /// The `.command` launcher saved next to the droplet is protected too: it is no image, no result and
 /// not the definition, so a log aimed at it wrote UTF-16 log bytes over the shell script and the next
 /// launch had no script to run (#15869 review). Whether the droplet has one comes from its own record
-/// and the file's own first lines, see [`launcher_of_droplet`].
+/// and the file's own first lines, see [`launchers_of_droplet`].
 fn write_droplet_log(result: &mut Value, log: &str, inputs: &[String], outputs: &[String], droplet: &str, options: &Value) {
     let none = Vec::new();
     let entries = crate::file_cmds::error_log_entries(result.get("errors").and_then(Value::as_array).unwrap_or(&none));
     let bytes = crate::file_cmds::encode_droplet_error_log(entries.iter().map(|(file, error)| (file.as_str(), error.as_str())));
-    let launcher = launcher_of_droplet(droplet, options);
-    let mut protected = inputs.iter().chain(outputs).map(String::as_str).chain(launcher.as_deref()).chain(std::iter::once(droplet));
+    let launchers = launchers_of_droplet(droplet, options);
+    let mut protected = inputs.iter().chain(outputs).chain(&launchers).map(String::as_str).chain(std::iter::once(droplet));
     if protected.any(|file| crate::file_cmds::same_destination(log, file)) {
         result["errorLogError"] = json!(crate::file_cmds::ERROR_LOG_CONFLICT);
     } else if let Err(error) = write_file(log, &bytes) {

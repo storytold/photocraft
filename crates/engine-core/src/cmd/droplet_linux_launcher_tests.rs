@@ -88,25 +88,27 @@ fn the_desktop_launcher_hands_every_dropped_path_to_the_cli_unchanged() {
 #[test]
 fn the_cli_is_looked_up_where_the_linux_builds_put_it() {
     // Order: PHOTOCRAFT_CLI, the Flatpak's own CLI, the running AppImage's, beside the running
-    // program, PATH.
+    // program, PATH. Only executable files count.
     let (_tmp, dir) = tmp("cli-lookup");
-    let put = |sub: &str, name: &str| {
+    let put = |sub: &str, name: &str, mode: u32| {
         let folder = format!("{dir}/{sub}");
         std::fs::create_dir_all(&folder).unwrap();
         let file = format!("{folder}/{name}");
         std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
         file
     };
-    let named = put("named", "photocraft-cli");
-    let image = put("img", "PhotoCraft.AppImage");
-    let beside = put("app", "photocraft-cli");
-    let on_path = put("bin", "photocraft-cli");
+    let named = put("named", "photocraft-cli", 0o755);
+    let image = put("img", "PhotoCraft.AppImage", 0o755);
+    let beside = put("app", "photocraft-cli", 0o755);
+    put("plain", "photocraft-cli", 0o644);
+    let on_path = put("bin", "photocraft-cli", 0o755);
     let app = std::path::PathBuf::from(format!("{dir}/app"));
     let found = |env: &[(&str, String)]| {
         let var = |key: &str| env.iter().find(|(k, _)| *k == key).map(|(_, v)| std::ffi::OsString::from(v));
         unix_cli(&var, Some(app.as_path())).map(|cli| (cli.argv, cli.forward_files))
     };
-    let env = [("PHOTOCRAFT_CLI", named.clone()), ("APPIMAGE", image.clone()), ("PATH", format!("{dir}/nowhere:{dir}/bin"))];
+    let env = [("PHOTOCRAFT_CLI", named.clone()), ("APPIMAGE", image.clone()), ("PATH", format!("{dir}/nowhere:{dir}/plain:{dir}/bin"))];
     assert_eq!(found(&env), Some((vec![named.clone()], false)));
     let flatpak = [("FLATPAK_ID", "ai.storyteller.photocraft".to_string()), ("APPIMAGE", image.clone())];
     let (argv, forward) = found(&flatpak).unwrap();
@@ -116,7 +118,39 @@ fn the_cli_is_looked_up_where_the_linux_builds_put_it() {
     std::fs::remove_file(&image).unwrap();
     assert_eq!(found(&env), Some((vec![beside.clone()], false)), "then the CLI beside the program");
     std::fs::remove_file(&beside).unwrap();
-    assert_eq!(found(&env), Some((vec![on_path.clone()], false)), "then PATH");
+    assert_eq!(found(&env), Some((vec![on_path.clone()], false)), "then PATH, past a file that cannot run");
+    // A relative PATH entry is kept as the absolute path it names here: the file manager starts the
+    // entry from a folder of its own.
+    let cwd = std::env::current_dir().unwrap();
+    let relative = format!("{}{}", "../".repeat(cwd.components().count()), dir.trim_start_matches('/'));
+    let (argv, _) = found(&[("PATH", format!("{relative}/bin"))]).unwrap();
+    assert!(argv[0].starts_with('/') && std::fs::canonicalize(&argv[0]).unwrap() == std::fs::canonicalize(&on_path).unwrap(), "{argv:?}");
     std::fs::remove_file(&on_path).unwrap();
     assert_eq!(found(&env), None, "no CLI anywhere");
+}
+
+/// A droplet made before #25039 has the `.command` script beside it; a log aimed at that script
+/// still leaves it as it was (#25039 review).
+#[test]
+fn an_error_log_naming_the_older_command_launcher_never_replaces_it() {
+    let (_tmp, dir) = tmp("legacy-launcher");
+    let input = format!("{dir}/a.png");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 3})).unwrap();
+    crate::file_cmds::save_doc(&s.active().unwrap().doc, &input, None).unwrap();
+    let legacy = format!("{dir}/Fails.command");
+    let dp = crate::session()
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/Fails"), "steps": [["layer.delete", {"layer": 999}]], "output": format!("{dir}/out"), "errors": "log", "errorLog": &legacy, "shim": true}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let script = format!("#!/bin/sh\n{SHIM_MARKER}\nexec photocraft-cli droplet '{dp}' \"$@\"\n");
+    std::fs::write(&legacy, &script).unwrap();
+    let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": dp, "input": [input]})).unwrap();
+    assert_eq!(std::fs::read_to_string(&legacy).unwrap(), script, "{legacy} still holds the launcher, not the log");
+    assert!(r["errorLogError"].as_str().is_some_and(|e| e.contains("must not replace")), "{r}");
 }
