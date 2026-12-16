@@ -162,7 +162,7 @@ fn psd_contour_points(points: &[CurvePoint]) -> Vec<usize> {
 /// The most points Photoshop reads in an effect's contour (`ShpC` › `Crv `): a layer whose effects
 /// carry a longer one fails to load ("A problem was encountered reading layer … program error"),
 /// and Photoshop then drops all of its effects; 16 loads (#9556).
-const PSD_CONTOUR_POINTS: usize = 16;
+pub const PSD_CONTOUR_POINTS: usize = 16;
 fn contour_value(c: &Contour) -> Value {
     let (name, points) = match c {
         Contour::Linear => ("Linear".to_string(), vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }]),

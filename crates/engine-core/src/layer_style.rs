@@ -1071,6 +1071,9 @@ pub(crate) fn allows_several(e: &Effect) -> bool {
     matches!(e, Effect::Stroke(_) | Effect::DropShadow(_) | Effect::InnerShadow(_) | Effect::ColorOverlay { .. } | Effect::GradientOverlay { .. })
 }
 
+/// The param a step loaded from a recorded Set of a layer's effects carries: the Set itself.
+pub(crate) const RECORDED_SET: &str = "_atnLayerEffectsSet";
+
 /// Upper bound on the effects one `layer.layerStyle.replace` call accepts, so an
 /// automation mistake can't ask for an unbounded document change.
 const MAX_EFFECTS: usize = 256;
@@ -1093,6 +1096,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut list = Vec::with_capacity(entries.len());
     let mut pats = Vec::new();
+    // A step of a recorded Set of the layer's effects (#9805) carries the Set it was loaded from.
+    let recorded = p.get(RECORDED_SET).is_some();
     for e in entries {
         let kind = e.get("kind").and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect needs a `kind` string"))?;
         let mut params = match e.get("params") {
@@ -1139,7 +1144,17 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 fx
             }
         };
-        let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx)?;
+        let (fx, pat) = crate::pattern_cmds::resolve_effect_as(s, fx, recorded)?;
+        // A recorded Set's pattern stroke or bevel texture naming a pattern installed nowhere would
+        // draw nothing: the step stops, as for a Pattern Overlay, so the layer does not get an
+        // incomplete style (#9805). A switched-off one draws nothing either way and stays as
+        // recorded; the Layer Style dialog's edit passes such a reference through.
+        if recorded
+            && fx.enabled()
+            && let Some(why) = crate::pattern_cmds::missing_effect_pattern(s, &fx, pat.as_ref())
+        {
+            return Err(bad(CMD, why));
+        }
         if let Some(pat) = pat {
             pats.push(pat);
         }
@@ -1151,6 +1166,12 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => Err(bad(CMD, format!("`{key}` must be an object"))),
     };
     let blending = options("blendingOptions")?;
+    // A recorded Set of the layer's effects carries the list's master switch (#9805); the dialog
+    // leaves it out and keeps the layer's.
+    let visible = match p.get("effectsVisible") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(CMD, "`effectsVisible` must be true or false"))?),
+    };
     let light = options("globalLight")?
         .map(|params| {
             let current = s.active().ok_or(EngineError::NoDocument)?.doc.global_light;
@@ -1181,14 +1202,18 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         // The list's master switch (`layer.setEffectsVisible`, the Layers panel's "Effects" eye)
-        // survives the edit: the dialog models per-effect state, not the switch (#3648). A layer
-        // with no effects yet still has the default `enabled: true`, so its style shows.
+        // survives the edit unless `effectsVisible` sets it: the dialog models per-effect state,
+        // not the switch (#3648). A layer with no effects yet still has the default
+        // `enabled: true`, so its style shows.
         let mut items: Vec<Effect> = list.into_iter().map(|e| e.in_mode(mode)).collect();
         // The dialog's draft carries existing effects in storage order and appends new ones; the
         // stack is stored in Photoshop's canonical kind order whatever the draft held (drop shadow
         // last), which also puts an older file's list back in order on the first style edit.
         photocraft_doc::sort_effects_canonical(&mut items);
         l.effects.items = items;
+        if let Some(visible) = visible {
+            l.effects.enabled = visible;
+        }
         Ok(())
     })?;
     Ok(json!({ "layer": id.0, "effects": count }))
@@ -1345,7 +1370,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Layer Style",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}]} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params)"##,
+            params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}],"effectsVisible":bool? (the list's master switch, the Layers panel's "Effects" eye, as a recorded Set of the layer's effects sets it; absent: the layer's switch is kept)} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params)"##,
             enabled: has_layer,
             run: replace_effects,
             journal: true,

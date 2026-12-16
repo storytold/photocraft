@@ -1384,6 +1384,8 @@ fn every_mapped_command_exports_and_imports_back() {
         // Load with the recorded descriptor riding along (gradient_fill_steps_export_and_import_back).
         "gradient.fill.set",
         "layer.newFillLayer.gradient",
+        // Loads with the recorded Set riding along (layer_effects_set_tests).
+        "layer.layerStyle.replace",
     ];
     let unexpected: Vec<&str> = missing.iter().copied().filter(|id| !allowed.contains(id)).collect();
     assert!(unexpected.is_empty(), "add round-trip cases for {unexpected:?}");
