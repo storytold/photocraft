@@ -84,6 +84,29 @@ fn a_raw_develop_layer_shows_what_the_filter_develops() {
     assert!(max_diff(&composite(&layered), &before) < 1e-6, "the pixels below are untouched");
 }
 
+/// In a Grayscale document the layer shows grey, as the filter's result in the grey surface does.
+#[test]
+fn a_raw_develop_layer_in_a_grayscale_document_matches_the_filter() {
+    let grays = || {
+        let mut s = busy();
+        s.execute("image.mode.grayscale", json!({"flatten": true})).unwrap();
+        s
+    };
+    let looks = [look(), json!({"temperature": 50}), json!({"gradeShadows": {"hue": 30, "sat": 60, "lum": 10}})];
+    for params in looks {
+        let mut layered = grays();
+        layered.execute("layer.newAdjustmentLayer.rawDevelop", params.clone()).unwrap();
+        let shown = composite(&layered);
+        let grey = shown.px.iter().flat_map(|p| [(p[0] - p[1]).abs(), (p[1] - p[2]).abs()]).fold(0.0, f32::max);
+        assert!(grey < 1e-6, "{params}: the layer's colours are grey, off by {grey}");
+
+        let mut filtered = grays();
+        filtered.execute("filter.cameraRaw", params.clone()).unwrap();
+        let off = max_diff(&shown, &composite(&filtered));
+        assert!(off < 2e-3, "{params}: the layer matches the filter in Grayscale: off by {off}");
+    }
+}
+
 /// `layer.setAdjustment` changes the controls it names and keeps the others, and the layer's
 /// settings survive a `.pcraft` save.
 #[test]

@@ -343,7 +343,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
         // the compositor passes the canvas (`Ctx::apply_adjustment`).
         Adjustment::RawDevelop { settings } => {
             let frame = buf.rect;
-            raw_develop::apply(settings, buf, frame, depth);
+            raw_develop::apply(settings, buf, frame, depth, mode);
         }
         // Not evaluated: identity (still round-trips through PSD).
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => {}
