@@ -190,6 +190,12 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
     entries
 }
 
+/// Whether every character the controls describe (as `target_styles` finds them) turns its roman text along a vertical
+/// column: the check of the Character panel menu's Standard Vertical Roman Alignment (#16375).
+pub(crate) fn roman_turned(app: &PhotocraftApp) -> bool {
+    target_styles(app).0.iter().all(|style| style.rotate_roman)
+}
+
 /// The character values at the target: equal values shown, differing ones mixed. Sizes show as the layer appears
 /// (a 12 pt layer scaled 200 % reads 24 pt).
 pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {

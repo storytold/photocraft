@@ -295,14 +295,62 @@ fn change_text_orientation_turns_the_selected_layers_and_back() {
 #[test]
 fn entries_without_a_command_are_greyed_and_change_nothing() {
     let (mut app, _) = app();
-    for label in
-        [C::StandardVerticalRomanAlignment, C::TateChuYoko, C::CharacterAlignment, C::FractionalWidths, C::SystemLayout, C::NoBreak, C::MiddleEasternFeatures]
-    {
+    for label in [C::TateChuYoko, C::CharacterAlignment, C::FractionalWidths, C::SystemLayout, C::NoBreak, C::MiddleEasternFeatures] {
         assert_eq!(state(&app, label), state(&app, label).enabled(false), "{label:?} is greyed");
         let revision = app.session.active().unwrap().revision;
         fire(&mut app, label);
         assert_eq!(app.session.active().unwrap().revision, revision, "{label:?} changes nothing");
     }
+}
+
+/// #16375: with vertical type selected, Standard Vertical Roman Alignment is live and unchecked while the roman text
+/// stands upright; checking it turns the roman text of both selected layers along the column in one history state,
+/// and unchecking it sets them upright again.
+#[test]
+fn standard_vertical_roman_alignment_turns_the_roman_text_of_vertical_layers() {
+    let (mut app, ids) = app();
+    let label = C::StandardVerticalRomanAlignment;
+    fire(&mut app, C::ChangeTextOrientation);
+    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "live and unchecked over upright vertical type");
+    let steps = app.session.active().unwrap().history.past_len();
+    fire(&mut app, label);
+    assert!(ids.iter().all(|&id| style(&app, id).rotate_roman), "both selected layers turn their roman text");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "one history state");
+    assert!(checked(&app, label), "checked while the roman text is turned");
+    fire(&mut app, label);
+    assert!(ids.iter().all(|&id| !style(&app, id).rotate_roman), "upright again");
+    assert!(!checked(&app, label), "unchecked again");
+}
+
+/// Over horizontal type the row stays greyed with its check, as the reference shows it, and changes nothing.
+#[test]
+fn standard_vertical_roman_alignment_is_greyed_for_horizontal_type() {
+    let (mut app, ids) = app();
+    let label = C::StandardVerticalRomanAlignment;
+    assert_eq!(state(&app, label), state(&app, label).enabled(false).checked(true));
+    let revision = app.session.active().unwrap().revision;
+    fire(&mut app, label);
+    assert_eq!(app.session.active().unwrap().revision, revision, "nothing changes");
+    assert!(ids.iter().all(|&id| !style(&app, id).rotate_roman));
+}
+
+/// Without a type layer the row sets the next type's style, which the Type tool hands to `type.create`.
+#[test]
+fn without_a_type_layer_standard_vertical_roman_alignment_sets_the_next_types_style() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    let label = C::StandardVerticalRomanAlignment;
+    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "new type stands upright");
+    fire(&mut app, label);
+    assert!(checked(&app, label), "the row follows the default it set");
+    let mut params = super::super::defaults::default_style_params(&app, &app.ui.tool_options);
+    assert_eq!(params["rotateRoman"], json!(true), "the next type turns its roman text: {params}");
+    params["text"] = json!("ab");
+    params["x"] = json!(100);
+    params["y"] = json!(20);
+    params["orientation"] = json!("vertical");
+    let made = LayerId(app.run("type.create", params).unwrap()["layer"].as_u64().unwrap());
+    assert!(style(&app, made).rotate_roman, "and the new vertical layer turns its roman text");
 }
 
 #[test]
