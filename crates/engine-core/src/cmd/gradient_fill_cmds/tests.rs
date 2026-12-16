@@ -317,6 +317,9 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 480, "height": 320})).unwrap();
             s.execute(CREATE, json!({"from": from, "to": to, "style": style})).unwrap();
+            // Where create put the handles: an Angle drag's points snap to their pixel centres (#13061).
+            let made = s.execute(GET, json!({})).unwrap();
+            let (from, to) = (pt(&made, "from"), pt(&made, "to"));
             // End dragged almost onto the start: below 1 % on this larger canvas.
             let g = s.execute(SET, json!({"to": short})).unwrap();
             assert!((g["scale"].as_f64().unwrap() - 1.0).abs() < 1e-3, "{style}: {g}");
@@ -328,6 +331,7 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 480, "height": 320})).unwrap();
             s.execute(CREATE, json!({"from": from, "to": to, "style": style})).unwrap();
+            let to = pt(&s.execute(GET, json!({})).unwrap(), "to");
             let g = s.execute(SET, json!({"from": short_start})).unwrap();
             assert!(close(pt(&g, "to"), to), "{style}: end moved: {g}");
         }

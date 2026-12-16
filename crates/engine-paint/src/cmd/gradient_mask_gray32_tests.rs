@@ -140,12 +140,13 @@ fn rgb32_and_integer_gray_masks_keep_today() {
     let mid = sample(&rgb, &p)[10];
     assert!((mid - 0.3021).abs() <= 0.02, "rgb32 smooth mid {mid}");
 
-    for depth in [8u32, 16] {
+    for (depth, want) in [(8u32, 77.0 / 255.0), (16, 0.3847)] {
         let mut s = mask_doc("gray", depth);
         let p = paint(&mut s, json!({"method": "smooth"}));
         let mid = sample(&s, &p)[10];
-        // Integer masks stay display-referred (~0.38 in 0..1).
-        assert!((mid - 0.3847).abs() <= 0.02, "gray{depth} smooth mid {mid}");
+        // An 8-bit mask stores #17547's measured Smooth level (77 at the midpoint; #17547 landed after this test);
+        // a 16-bit one, not measured, stays display-referred (~0.38 in 0..1).
+        assert!((mid - want).abs() <= 0.02, "gray{depth} smooth mid {mid}");
     }
 }
 
