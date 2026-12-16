@@ -119,11 +119,12 @@ fn eight_and_sixteen_bit_masks_keep_today() {
     for depth in [8u32, 16] {
         let mut s = mask_doc("rgb", depth);
         let got = flat(&mut s, "#808080", true);
-        // Still Rec. 601 / encoded grey, not the 32-bit Dot Gain level.
-        assert!((got - 128.0 / 255.0).abs() <= 0.01, "rgb{depth} grey128: {got}");
+        // The working gray of the encoded colour (#17548: 128 stores 105, red 107), not the
+        // 32-bit path's level for linear-light stop values.
+        assert!((got - 105.0 / 255.0).abs() <= 0.01, "rgb{depth} grey128: {got}");
 
         let mut red = mask_doc("rgb", depth);
         let r = flat(&mut red, "#ff0000", true);
-        assert!((r - 0.299).abs() <= 0.02, "rgb{depth} red: {r}");
+        assert!((r - 107.0 / 255.0).abs() <= 0.01, "rgb{depth} red: {r}");
     }
 }

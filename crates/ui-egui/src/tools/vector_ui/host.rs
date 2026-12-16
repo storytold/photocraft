@@ -87,7 +87,7 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
         if tool == Tool::Rectangle {
             options = options.constraints(super::shapes::constraints_of(o));
         }
-        state.shapes.options(options).snapping(SHAPE_SNAP).preview(true);
+        state.shapes.options(options).snapping(SHAPE_SNAP).box_pixels(crate::canvas::snap_ui::box_pixels(app)).preview(true);
         return Which::Shapes;
     }
     match tool {
@@ -332,6 +332,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 super::shapes::finish_drag_pressed(app, state.shapes.kind(), &after, mods, state.press_mods);
             }
             ShapeDragEvent::Click { at, kind, .. } => {
+                // The press of a box tool is not snapped to the pixel grid (its drag grows outward instead): a click
+                // keeps the whole-pixel point the grid gave it.
+                let outward = crate::canvas::snap_ui::box_pixels(app) == craft::draw::geometry::shape::BoxPixels::Outward;
+                let at = if outward { at.round() } else { at };
                 super::shapes::click(app, kind, [at.x, at.y]);
             }
             _ => {}

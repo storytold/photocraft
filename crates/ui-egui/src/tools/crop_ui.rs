@@ -103,7 +103,10 @@ pub(crate) fn document(app: &PhotocraftApp) -> Option<CropDocument> {
     let selection = st.doc.selection.as_ref().map(|s| s.content_bounds().intersect(&canvas)).filter(|b| !b.is_empty());
     let bounds = selection.map(|b| Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)));
     let size = Size::new(f64::from(st.doc.size.width), f64::from(st.doc.size.height));
-    Some(CropDocument::new(CropDocKey::new(st.doc.id.0), size, f64::from(st.doc.resolution_dpi)).selection(bounds).upright(upright(app)))
+    // The Units preferences' column size: W and H then also take Columns (#16812).
+    let units = &app.session.prefs().units_and_rulers;
+    let columns = craft::ui::runtime::env::ColumnSize::new(units.column_width, units.gutter);
+    Some(CropDocument::new(CropDocKey::new(st.doc.id.0), size, f64::from(st.doc.resolution_dpi)).selection(bounds).upright(upright(app)).column_size(columns))
 }
 
 /// The active document cannot be turned (a Bitmap document, #17678): `image.crop` refuses an angle there as Image
