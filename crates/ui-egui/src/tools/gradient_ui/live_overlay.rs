@@ -17,9 +17,11 @@ use craft::color_ui::gradient::{StopRows, StopRules};
 use craft::color_ui::ui::gradient::{ColorStop, GradientStops, OpacityStop, StopRef, StopRow};
 use craft::draw::ui::gradient::{GradientLine, GradientLineDraw, GradientOverlay, GradientStyle as OverlayStyle, LineGradient, LinePart};
 use craft::theme::Srgba;
+use craft::ui::canvas::canvas_space;
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::runtime::cursor;
-use egui::{Rect, Ui};
+use craft::ui::runtime::env::Env;
+use egui::{Pos2, Rect, Ui};
 use photocraft_doc::{DocId, Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::{Value, json};
@@ -272,6 +274,42 @@ fn gesture(event: &EditEvent<LineGradient>, picked: Option<LinePart>, clicked: b
 /// measured and keep today's screen distance.
 const TEAR_OFF: f32 = 100.0;
 
+/// How far, in screen points, the overlay draws an Angle gradient's end handle beyond its circle (#18677): a drag of
+/// that handle puts the end this much short of the pointer, on its ray.
+const ANGLE_END_OFFSET: f32 = 50.0;
+
+/// The centre of the document pixel `p` is in. A point on a pixel's top or left edge counts as in it, against the
+/// float error of the screen mapping.
+fn pixel_centre(p: Point) -> Point {
+    Point::new((p.x + 1e-3).floor() + 0.5, (p.y + 1e-3).floor() + 0.5)
+}
+
+/// An Angle fill's handle drag puts the handle by the centre of the pixel the pointer is in, as the creating drag's
+/// points snap (`gradient.fill.new`, #13061), so the live fill's seam stays on the painted one's row. The start goes
+/// on that centre; the end goes 50 px short of it on its ray, where the overlay puts it (#18677), so the measured
+/// angle and radius hold. A handle the overlay put elsewhere than the pointer (Shift's 45 degrees, the canvas snap),
+/// an arrow's turn and a move of the whole line keep the overlay's place.
+fn angle_handle_on_pixel_centre(ui: &Ui, before: &GradientLine, edited: &mut LineGradient) {
+    let Some(space) = canvas_space(&Env::of(ui).view()) else { return };
+    let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) else { return };
+    let view = &space.view;
+    let close = |a: Point, b: Point| a.distance(b) < 1e-3;
+    let line = &mut edited.line;
+    let (start, end) = (!close(line.start, before.start), !close(line.end, before.end));
+    if start && !end && close(line.start, view.to_doc(pointer)) {
+        line.start = pixel_centre(line.start);
+    } else if end && !start {
+        let centre = view.to_screen(line.start);
+        let short = |p: Pos2| {
+            let ray = p - centre;
+            centre + ray.normalized() * (ray.length() - ANGLE_END_OFFSET).max(0.0)
+        };
+        if close(view.to_doc(short(pointer)), line.end) {
+            line.end = view.to_doc(short(view.to_screen(pixel_centre(view.to_doc(pointer)))));
+        }
+    }
+}
+
 /// The overlay's Shift-drag line (#17500): shown as a new Gradient Fill layer's drag while it runs, made one on its
 /// commit, nothing on its cancel. A line the overlay stopped reporting (the overlay went away mid-drag) ends with the
 /// pointer's button.
@@ -405,7 +443,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
     if let Some(requested) = out.color_requested.as_ref().filter(|_| !opacity) {
         edit_canvas_stop_color(app, layer.id, requested.index);
     }
-    let unview = |edited: &LineGradient| if opacity { from_opacity_view(&value, edited) } else { edited.clone() };
+    let angle = *style == GradientStyle::Angle;
+    let unview = |edited: &LineGradient| {
+        let mut edited = if opacity { from_opacity_view(&value, edited) } else { edited.clone() };
+        if angle && !out.turned {
+            angle_handle_on_pixel_centre(ui, &value.line, &mut edited);
+        }
+        edited
+    };
     let events = &out.edit.events;
     match events.ended() {
         Some(event @ (EditEvent::Commit { after, .. } | EditEvent::Set { after, .. })) => {
