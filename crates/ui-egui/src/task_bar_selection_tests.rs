@@ -138,7 +138,8 @@ fn controls_come_in_order_and_modify_selection_lists_its_entries() {
 fn new_adjustment_layer_lists_the_layer_menus_entries() {
     let mut h = harness();
     click(&mut h, "New adjustment layer");
-    let entries = ["Brightness/Contrast…", "Levels…", "Curves…", "Invert…", "Selective Color…"];
+    // #17622 (later, measured) moves Selective Color… into the colour group, ahead of Invert….
+    let entries = ["Brightness/Contrast…", "Levels…", "Curves…", "Selective Color…", "Invert…"];
     let ys: Vec<f32> = entries.iter().map(|label| top(&h, label)).collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "top to bottom in the Layer menu's order {entries:?}: {ys:?}");
 }

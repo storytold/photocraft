@@ -2922,10 +2922,11 @@ mod type_edit_menu_paste_attributes_tests {
         assert!(open_here(&mut app, Tool::Type, [150.0, 100.0]));
         let menu = app.ui.canvas_tool_menu.clone().expect("edit menu opened");
 
-        // Listed directly after Paste and before Clear.
+        // Listed directly after Paste without Formatting, which follows Paste, as #19578 measured.
         let ids: Vec<&str> = rows(&menu).iter().flatten().map(|(_, id)| *id).collect();
         let paste_pos = ids.iter().position(|id| *id == "edit.paste").unwrap();
-        assert_eq!(ids.get(paste_pos + 1), Some(&PASTE_TEXT_ATTRIBUTES));
+        assert_eq!(ids.get(paste_pos + 1), Some(&"edit.pasteSpecial.pasteWithoutFormatting"));
+        assert_eq!(ids.get(paste_pos + 2), Some(&PASTE_TEXT_ATTRIBUTES));
 
         // Greyed with an empty clipboard.
         assert!(!available(&app, &menu, PASTE_TEXT_ATTRIBUTES));

@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::count_tests::{call, listed, right_click};
 use super::tests::{labels, screen_of};
-use super::{COUNT_MENU, CanvasToolMenu, MEASURED_SELECTION_MENU, MenuKind, SELECTION_MENU, Tool, available, entry_enabled, rows};
+use super::{COUNT_MENU, CanvasToolMenu, MEASURED_SELECTION_MENU, MenuKind, Tool, available, entry_enabled, rows};
 use crate::PhotocraftApp;
 
 /// The reference document, small: 64 × 48 with committed "Hello" at the left and a pixel layer
@@ -255,7 +255,9 @@ fn the_other_type_tools_keep_their_routes() {
     // The Magic Wand has its own menu now (#11783): the Lasso stands for the selection tools.
     let (mut app, _ctx) = selected_mask_app(Tool::Lasso);
     right_click(&mut app, 42.0, 32.0);
-    assert_eq!(labels(rows(&open_menu(&app))), labels(SELECTION_MENU), "the Lasso keeps the selection tools' menu");
+    // #19566 (later) gives the marquees and lassos the measured table: no Distort or Perspective, Delete and Fill
+    // Selection after the fills (canvas_selection_menu_order_tests).
+    assert_eq!(labels(rows(&open_menu(&app))), labels(MEASURED_SELECTION_MENU), "the Lasso keeps the selection tools' menu");
     let (mut app, ctx) = mask_app(Tool::Count);
     right_click(&mut app, OFF_TEXT.0, OFF_TEXT.1);
     assert_eq!(labels(rows(&open_menu(&app))), labels(COUNT_MENU), "Count keeps its menu");

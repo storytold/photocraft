@@ -174,6 +174,7 @@ fn copy_css_closes_a_single_layers_name_menu_with_the_layer_menus_state() {
     use crate::PhotocraftApp;
 
     const COPY_CSS: &str = "layer.copyCSS";
+    const COPY_SVG: &str = photocraft_engine::layer_svg_cmds::ID;
 
     fn made(v: Value) -> LayerId {
         LayerId(v["layer"].as_u64().unwrap())
@@ -218,13 +219,18 @@ fn copy_css_closes_a_single_layers_name_menu_with_the_layer_menus_state() {
     for on in [pixel, shape, text] {
         let (m, colors, last) = menu(&mut app, &[on], on);
         let at = position(&m, COPY_CSS).unwrap_or_else(|| panic!("layer {} offers Copy CSS", on.0));
-        assert_eq!(at + 1, m.len(), "Copy CSS is the last entry on layer {}", on.0);
+        // #18302 (later, measured) adds Copy SVG right after Copy CSS where the layer offers it; the block stays last.
+        let end = position(&m, COPY_SVG).map_or(at, |svg| {
+            assert_eq!(svg, at + 1, "Copy SVG follows Copy CSS on layer {}", on.0);
+            svg
+        });
+        assert_eq!(end + 1, m.len(), "the Copy CSS block is the last on layer {}", on.0);
         assert!(at > 0 && m[at - 1].is_separator(), "a separator starts its block on layer {}", on.0);
         let rename = position(&m, RENAME).expect("Rename Layer…");
         assert!(rename < at, "after Rename Layer… on layer {}", on.0);
         assert!(colors, "the Label Color submenu follows it on layer {}", on.0);
         assert!(
-            matches!(&last, Some(MenuRow::Entry(e) | MenuRow::Shortcut(e, _)) if e.value().is_some_and(|v| v == COPY_CSS)),
+            matches!(&last, Some(MenuRow::Entry(e) | MenuRow::Shortcut(e, _)) if e.value().is_some_and(|v| v == COPY_CSS || v == COPY_SVG)),
             "no submenu comes after it on layer {}",
             on.0
         );
