@@ -119,7 +119,6 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
     let hung1 = root.join("hung1");
     let hung2 = root.join("hung2");
     let hung3 = root.join("hung3");
-    spill::set_query_wait_for_tests(Some(Duration::from_millis(120)));
     spill::set_query_hook_for_tests(Some(stall));
 
     // A. A healthy folder.
@@ -129,6 +128,7 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
 
     // B. Configuring a folder that never answers: status reads stay prompt meanwhile (they
     //    blocked on the config lock before), and configure gives up after its wait.
+    spill::set_query_wait_for_tests(Some(Duration::from_millis(120)));
     arm();
     let began = Instant::now();
     let configuring = {
@@ -159,7 +159,6 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
     //    here so retiring the previous scratch file keeps its real-world timeout budget.
     spill::set_query_wait_for_tests(None);
     prompt("configure away from a hung folder", || spill::configure(Some(&good2), 1 << 20)).unwrap();
-    spill::set_query_wait_for_tests(Some(Duration::from_millis(120)));
     assert!(spill::enabled() && !spill::paused());
 
     // E. The stuck query's late answer is about a folder that is no longer current: discarded.
@@ -170,10 +169,12 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
     assert!(spill::enabled() && !spill::paused() && st.last_error.is_none(), "{st:?}");
 
     // F. A late answer for the current folder applies: spilling resumes by itself.
+    spill::set_query_wait_for_tests(Some(Duration::from_millis(120)));
     arm();
     let result = bounded("configure of a second hung folder", || spill::configure(Some(&hung2), 1 << 20));
     assert!(result.is_err());
     assert!(spill::paused());
+    spill::set_query_wait_for_tests(None);
     release();
     poll_until("the late answer to resume spilling", || spill::enabled() && !spill::paused() && spill::last_error().is_none());
     assert_eq!(spill::stats().dir.as_deref(), Some(hung2.as_path()));
@@ -181,6 +182,7 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
     // G. The open folder stops answering when measured: no answer counts as unknown, spilling
     //    goes on, and asking again costs nothing.
     spill::configure(Some(&hung3), 1 << 20).unwrap();
+    spill::set_query_wait_for_tests(Some(Duration::from_millis(120)));
     arm();
     assert_eq!(bounded("scratch_capacity", spill::scratch_capacity), None);
     assert!(spill::free_space_unmeasured());
@@ -190,6 +192,7 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
         assert_eq!(prompt("scratch_capacity", spill::scratch_capacity), None);
     }
     assert_eq!(ENTERED.load(Ordering::SeqCst), 1, "asking again started a second query");
+    spill::set_query_wait_for_tests(None);
     release();
     if measurable {
         poll_until("the late answer to measure the volume", || !spill::free_space_unmeasured());
@@ -199,6 +202,7 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
 
     // H. The growth check never stalls eviction: tiles still spill while it is unanswered.
     spill::set_budget(8 * TILE_BYTES);
+    spill::set_query_wait_for_tests(Some(Duration::from_millis(120)));
     arm();
     spill::set_size_cap(Some(1 << 50));
     let trigger_tiles = surface(1, 32);
