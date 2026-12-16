@@ -168,6 +168,9 @@ struct ShownFacts<'a> {
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
     free_transform_path: bool,
+    /// Select › Isolate Layers' tick: the Layers panel filter's type is Selected, UI state that a type change made
+    /// while the command is unavailable doesn't move the document's revision with (#10882).
+    isolate_layers: bool,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -205,6 +208,7 @@ impl<'a> MenuFacts<'a> {
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),
+                isolate_layers: ui.layer_filter.by == craft::layers::ui::filter::FilterBy::Selected,
             },
         }
     }

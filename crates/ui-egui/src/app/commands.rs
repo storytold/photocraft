@@ -12,7 +12,11 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
-        let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
+        let params = match id {
+            "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
+            crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),
+            _ => params,
+        };
         let library_change = matches!(id, "actions.clearAll" | "actions.reset" | "actions.replace" | "actions.undoLibrary");
         if library_change && let Err(error) = actions::library::idle(self, id) {
             self.ui.status = error.clone();
@@ -87,6 +91,12 @@ impl PhotocraftApp {
             && let Ok(reply) = &result
         {
             crate::layer_filter_ui::find::apply(self, reply);
+        }
+        // Isolate Layers is the Layers panel filter's Selected type, however it runs (#10882).
+        if id == crate::layer_filter_ui::selected::ISOLATE
+            && let Ok(reply) = &result
+        {
+            crate::layer_filter_ui::selected::follow(self, reply);
         }
         // A Gradient Map whose method isn't known draws Classic; the reply says so and so does the window.
         if matches!(id, "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" | "layer.setAdjustment")

@@ -62,7 +62,13 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
-    let mut panel = LayersPanel::new(tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::bound(&mut filter)).document(st.doc.id);
+    let mut panel = LayersPanel::new(tree)
+        .settings(settings)
+        .thumbnails(&thumbs, &source)
+        .filter(Bind::bound(&mut filter))
+        // A filter that lists no row says so, as Selected with nothing selected does (#10882).
+        .no_matches_message(tl!("No layers match the filter."))
+        .document(st.doc.id);
     if !holds_menu {
         panel = panel.row_menu(|target| layers_tree::row_menu_rows(app, tree, target));
     }
@@ -109,6 +115,11 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     if filter != before {
         app.ui.layer_filter = filter;
+        // Picking or leaving Selected takes or drops its set (#10882).
+        if let Err(error) = crate::layer_filter_ui::selected::sync(app, &before) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
     }
     // A replay reports no hover: only the real run's says where the pointer is, and a replay keeps the last one.
     if out.requests_taken {

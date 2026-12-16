@@ -271,8 +271,9 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     // Check items stay check items with no document open (`Some(false)`, not `None`): a native
     // menu can't change an item's kind in place, so a change would rebuild the whole menu.
+    // Isolate Layers is the Layers panel filter's Selected type (#10882): checked while the active document's filter is it.
     if id == "select.isolateLayers" {
-        return Some(app.session.active().is_some_and(|d| !d.isolated_layers.is_empty()));
+        return Some(app.session.active().is_some() && app.ui.layer_filter.by == craft::layers::ui::filter::FilterBy::Selected);
     }
     // Select › Edit in Quick Mask Mode carries a check while the active document is in Quick Mask;
     // the mode is the document's, so switching documents switches the mark (#17792).
