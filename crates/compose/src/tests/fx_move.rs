@@ -263,7 +263,7 @@ fn group_maps_rebuild_when_canvas_changes_a_child_gradient_stroke() {
     d.size = Size::new(80, 40);
     let warm = flatten(&d);
     assert_eq!(fx_builds(id), built + 1, "canvas-dependent child output rebuilds the group maps");
-    assert_ne!(before.px, warm.px, "the resized canvas changes the child stroke and group shadow");
+    assert!(before.px != render(&d, before.rect).px, "the resized canvas changes the child stroke and group shadow");
     assert!(warm.px == cold(&d, d.bounds()).px, "resized render matches a cold build");
 }
 

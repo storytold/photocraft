@@ -45,7 +45,10 @@ use bevel::{bevel_maps, satin_map};
 use blur::{blur, box_line, dilate, tent, tent_direct};
 pub use blur::{size_one_kernel, tent_kernel};
 pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, map_count};
-pub use composite::{build_maps, composite_with_effects, groups_interior, outline_share, premerges_layer, shadow_see_through, stroke_widths};
+pub use composite::{
+    build_maps, composite_with_effects, estimates_edge, groups_interior, outline_share, premerges_layer, shadow_see_through, stroke_under_interior,
+    stroke_widths,
+};
 pub use distance::{FieldKind, STROKE_CHAMFER_MAX, bevel_distance_fields, distance_field, stroke_outside_exact};
 #[cfg(test)]
 use distance::{
@@ -54,8 +57,8 @@ use distance::{
 };
 use paint::dissolves;
 pub use paint::{
-    aa_shift, anti_aliased_contour, bevel_contour_lut, glow_gradient_gain, glow_lut, glow_paint_lut, gradient_t, gradient_units, hash_noise, ranged_lut,
-    sample_gradient, satin_aa_shift, satin_lut, spread_split,
+    GradientMapping, aa_shift, anti_aliased_contour, bevel_contour_lut, glow_gradient_gain, glow_lut, glow_paint_lut, gradient_t, gradient_units, hash_noise,
+    measured_glow_jitter, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut, sample_gradient, satin_aa_shift, satin_lut, spread_split,
 };
 #[cfg(test)]
 use paint::{glow_map, lut_at, noise, offset, shadow_map};
@@ -177,6 +180,80 @@ impl Map {
     }
 }
 
+/// Small, renderer-derived shape fingerprints, retained with the existing effect maps.
+/// Absolute 32-pixel blocks keep comparison independent of the map's padded region.
+#[derive(Clone)]
+pub struct GradientShape {
+    pub bounds: Rect,
+    blocks: Vec<((i32, i32), u64)>,
+}
+
+impl GradientShape {
+    fn new(shape: &Map, rect: Rect) -> Self {
+        use std::hash::Hasher;
+        let block = 32;
+        let (bx, by) = (rect.x0.div_euclid(block), rect.y0.div_euclid(block));
+        let width = if rect.is_empty() { 0 } else { (rect.x1 - 1).div_euclid(block) - bx + 1 };
+        let height = if rect.is_empty() { 0 } else { (rect.y1 - 1).div_euclid(block) - by + 1 };
+        let mut hashes = vec![std::collections::hash_map::DefaultHasher::new(); (width * height) as usize];
+        let mut occupied = vec![false; hashes.len()];
+        let mut bounds = Rect::EMPTY;
+        for y in 0..shape.h {
+            for x in 0..shape.w {
+                let value = shape.v[y * shape.w + x];
+                let (x, y) = (rect.x0 + x as i32, rect.y0 + y as i32);
+                if value > distance::INSIDE_EPS {
+                    bounds = bounds.union(&Rect::new(x, y, x + 1, y + 1));
+                }
+                if value != 0.0 {
+                    let (cx, cy) = (x.div_euclid(block), y.div_euclid(block));
+                    let index = ((cy - by) * width + cx - bx) as usize;
+                    let offset = y.rem_euclid(block) * block + x.rem_euclid(block);
+                    hashes[index].write_u64(((offset as u64) << 32) | u64::from(value.to_bits()));
+                    occupied[index] = true;
+                }
+            }
+        }
+        let blocks =
+            hashes.iter().enumerate().filter(|(i, _)| occupied[*i]).map(|(i, h)| (((by + i as i32 / width), (bx + i as i32 % width)), h.finish())).collect();
+        Self { bounds, blocks }
+    }
+
+    /// Blocks whose actual rendered coverage changed, including non-local mask fallback or
+    /// feather-rounding changes. No mask-locality assumption or second pixel scan is needed.
+    pub fn changed_bounds(&self, current: &Self) -> Rect {
+        let mut before = self.blocks.iter().peekable();
+        let mut after = current.blocks.iter().peekable();
+        let mut changed = Rect::EMPTY;
+        while before.peek().is_some() || after.peek().is_some() {
+            let entry = match (before.peek(), after.peek()) {
+                (Some(a), Some(b)) if a.0 == b.0 => {
+                    let entry = (a.1 != b.1).then_some(a.0);
+                    before.next();
+                    after.next();
+                    entry
+                }
+                (Some(a), Some(b)) if a.0 < b.0 => before.next().map(|a| a.0),
+                (Some(_), Some(_)) => after.next().map(|a| a.0),
+                (Some(_), None) => before.next().map(|a| a.0),
+                (None, Some(_)) => after.next().map(|a| a.0),
+                (None, None) => None,
+            };
+            if let Some((y, x)) = entry {
+                changed = changed.union(&Rect::new(x * 32, y * 32, x * 32 + 32, y * 32 + 32));
+            }
+        }
+        changed
+    }
+}
+
+/// Exact Stroke frames and compact coverage metadata from one renderer map build.
+#[derive(Clone)]
+pub struct GradientStrokeLayout {
+    pub shape: GradientShape,
+    pub frames: Vec<Rect>,
+}
+
 /// Effect maps derived from a layer's shape (its alpha), computed once over the layer's whole
 /// region and cropped per render tile. They depend only on the shape, the effect settings and the
 /// global light, never on the backdrop, so they can be cached across tiles and edits.
@@ -203,11 +280,15 @@ pub struct FxArrays {
     vdout: Option<Vec<f32>>,
     /// Shape layers: exact Euclidean distance outside the vector outline (from local coverage).
     vdout_exact: Option<Vec<f32>>,
+    /// Shape layers: the vector outline's coverage of each edge pixel, estimated from its
+    /// neighbours (the share of an edge pixel an outside stroke fills beneath the line).
+    vcov: Option<Vec<f32>>,
     /// `shape` joins the alpha with a filled shape's outline (`crate::effect_outline`).
     outline: bool,
     /// Frames of gradient strokes by outside width (bits): see [`stroke_frame`]. Absolute, so
     /// maps holding any are never rebased (gradient strokes aren't [`maps_are_local`]).
     frames: Vec<(u32, Rect)>,
+    gradient_shape: Option<GradientShape>,
 }
 
 impl std::ops::Deref for FxMaps {
@@ -268,12 +349,17 @@ impl FxMaps {
             && opt(&a.dout_exact, &b.dout_exact)
             && opt(&a.vdout, &b.vdout)
             && opt(&a.vdout_exact, &b.vdout_exact)
+            && opt(&a.vcov, &b.vcov)
             && a.outline == b.outline
             && a.frames == b.frames
     }
 }
 
 impl FxMaps {
+    pub fn gradient_shape(&self) -> Option<&GradientShape> {
+        self.gradient_shape.as_ref()
+    }
+
     /// The frame of a gradient stroke `st` of this layer (see [`stroke_frame`]), if built.
     pub fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Option<Rect> {
         self.frames.iter().find(|f| f.0 == stroke_widths(st).1.to_bits()).map(|f| f.1)
@@ -290,9 +376,11 @@ impl FxMaps {
             + usize::from(self.dout.is_some())
             + usize::from(self.dout_exact.is_some())
             + usize::from(self.vdout.is_some())
-            + usize::from(self.vdout_exact.is_some()))
+            + usize::from(self.vdout_exact.is_some())
+            + usize::from(self.vcov.is_some()))
             * n
             * 4
+            + self.gradient_shape.as_ref().map_or(0, |s| s.blocks.len() * std::mem::size_of::<((i32, i32), u64)>())
     }
 
     fn crop_vec(&self, v: &[f32], to: Rect, fill: f32) -> Vec<f32> {
@@ -324,10 +412,16 @@ mod drop_shadow_anti_alias_tests;
 mod inner_shadow_anti_alias_tests;
 #[cfg(test)]
 mod inner_shadow_size_one_tests;
+#[cfg(test)]
+mod outer_glow_anti_alias_tests;
+#[cfg(test)]
+mod outer_glow_precise_alpha_tests;
 
 #[cfg(test)]
 mod inner_shadow_noise_tests;
 
+#[cfg(test)]
+mod outer_glow_jitter_tests;
 #[cfg(test)]
 mod outer_glow_noise_tests;
 #[cfg(test)]
@@ -353,8 +447,20 @@ mod satin_size_one_tests;
 mod inner_glow_size_one_tests;
 
 #[cfg(test)]
+mod gradient_overlay_centre_tests;
+
+#[cfg(test)]
+mod gradient_overlay_alpha_box_tests;
+
+#[cfg(test)]
+mod gradient_overlay_dither_tests;
+#[cfg(test)]
 mod inner_glow_noise_tests;
+
 #[cfg(test)]
 mod stroke_partial_alpha_tests;
 #[cfg(test)]
 mod stroke_shape_burst_tests;
+
+#[cfg(test)]
+mod inner_glow_gradient_render_tests;

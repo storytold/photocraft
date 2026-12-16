@@ -5,6 +5,7 @@
 //! remembered (#10527); every other row opens at its default.
 
 use craft::ui::contract::Bind;
+use craft::ui::dialog::Alert;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use serde_json::{Value, json};
@@ -119,6 +120,25 @@ fn work_path_params(_: &PhotocraftApp) -> Vec<Param> {
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke
 /// button, the Pen's canvas menu). `name` is unused by Make Work Path, which acts on the selection.
 pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
+    open_with(app, command, name, None, false);
+}
+
+/// [`open`] for a path that may be a saved path called "layer": `saved` rides along as `"saved": true`, so the
+/// command the dialog runs addresses that path and not the active layer's, which a bare "layer" means (#21546).
+pub(crate) fn open_target(app: &mut PhotocraftApp, command: &str, name: &str, saved: bool) {
+    open_with(app, command, name, None, saved);
+}
+
+/// Path Selection's Fill Subpath… and Stroke Subpath… (#13289): the dialog of `command` for the subpaths `subpaths`
+/// of the path `name` only.
+pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize]) {
+    open_with(app, command, name, Some(subpaths), false);
+}
+
+/// The key of the subpaths a dialog acts on, as their indices joined by commas; absent for the whole path.
+const SUBPATHS: &str = "subpaths";
+
+fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Option<&[usize]>, saved: bool) {
     let build: fn(&PhotocraftApp) -> Vec<Param> = match command {
         "edit.defineCustomShape" => define_custom_shape,
         "path.toSelection" => make_selection_params,
@@ -135,6 +155,12 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
         // The shape's name is typed; the path it is defined from rides along.
         "edit.defineCustomShape" => fields.set("path", name),
         _ => fields.set("name", name),
+    }
+    if let Some(subpaths) = subpaths {
+        fields.set(SUBPATHS, subpaths.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+    }
+    if saved {
+        fields.set("saved", true);
     }
     let mut rows = build(app);
     if command == "edit.defineCustomShape" {
@@ -181,8 +207,23 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
 /// it belongs to the step the command added.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let Some(params) = command_params(app, result) else { return Ok(()) };
+    // An empty or spaces-only shape name: the "Shape Name" alert, over the dialog, which stays open (#14291). The Edit
+    // menu's dialog has this key too, so both openers come here.
+    if result.key == "edit.defineCustomShape"
+        && params.get("name").and_then(Value::as_str).and_then(photocraft_engine::edit_menu_cmds::custom_shape_name).is_none()
+    {
+        let message = tl!("You must specify a name for the shape.");
+        crate::dialogs::alerts::show(app, Alert::new(tl!("Shape Name"), message));
+        return Err(Label::from(message));
+    }
+    // A second shape of a taken name keys both shapes by group and position: the Shapes panel's selection and the
+    // Custom Shape tool's shape get their shapes' new keys, as after a panel rename (#14291).
+    let chosen = (result.key == "edit.defineCustomShape").then(|| crate::panels::preset_browser::shapes_before_manager_edit(app, None));
     let revision = app.session.active().map(|st| st.revision);
     app.run(result.key.as_str(), params.clone()).map_err(Label::from)?;
+    if let Some(chosen) = chosen {
+        crate::panels::preset_browser::keep_chosen_shapes(app, chosen);
+    }
     if result.key == "path.toSelection" {
         name_make_selection_step(app, &params, revision);
     }
@@ -196,7 +237,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
     let num = |k: &str, default: f64| f.number(k).unwrap_or(default);
     let name = f.text("name").unwrap_or_default().to_string();
     let round1 = |v: f64| (v * 10.0).round() / 10.0;
-    let params = match key {
+    let mut params = match key {
         // This family also confirms the Edit menu's dialog, which leaves path resolution to
         // the command. Only the Pen opener supplies an explicit path; do not invent an empty name.
         "edit.defineCustomShape" => match f.text("path") {
@@ -232,6 +273,15 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
         "select.toWorkPath" => json!({"tolerance": num("tolerance", 2.0)}),
         _ => return None,
     };
+    if let Some(list) = f.text(SUBPATHS).filter(|_| matches!(key, "path.fill" | "path.stroke")) {
+        // Only this module writes the list; a part that is not an index is dropped, and the command refuses an empty or
+        // out-of-range list.
+        let subpaths: Vec<u64> = list.split(',').filter_map(|i| i.trim().parse().ok()).collect();
+        params[SUBPATHS] = json!(subpaths);
+    }
+    if f.bool("saved") == Some(true) {
+        params["saved"] = json!(true);
+    }
     Some(params)
 }
 
@@ -264,3 +314,7 @@ pub(crate) fn make_selection(app: &mut PhotocraftApp) -> Result<(), String> {
     open(app, "path.toSelection", &name);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "define_custom_shape_alert_tests.rs"]
+mod define_custom_shape_alert_tests;
