@@ -122,6 +122,8 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         }
         None => committed.clone(),
     };
+    #[cfg(test)]
+    let input_preview_stops = preview.as_ref().and_then(|(_, params)| params.get("stops")).and_then(serde_json::Value::as_array).map(Vec::len);
 
     // The editor applies a sampled colour to the stop shared with the canvas overlay.
     let owner = ("gradient-fill", layer.id.0);
@@ -289,7 +291,6 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
                 .and_then(|(_, params)| params.get("stops"))
                 .and_then(serde_json::Value::as_array)
                 .map(Vec::len);
-            let input_preview_stops = preview.as_ref().and_then(|(_, params)| params.get("stops")).and_then(serde_json::Value::as_array).map(Vec::len);
             record_test_gesture_frame(format!(
                 "pointer={pointer:?} primary_down={primary_down} modifiers={modifiers:?} properties_salt={properties_salt:?} target=document:{document:?}/layer:{} origin=GradientEditor events={stop_editor_events:?} color_request={color_requested} selection_before={selection_before:?} selection_after={selection:?} input_preview_stop_count={input_preview_stops:?} output_preview_stop_count={preview_stops:?}",
                 layer.id.0,
