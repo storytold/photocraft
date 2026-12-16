@@ -39,7 +39,7 @@ use craft::window::system::NoWindows as Desktop;
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity};
+use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity, UiFontSize};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -309,6 +309,27 @@ fn app_sizes() -> &'static Arc<AppSizes> {
     &SIZES_ONCE
 }
 
+/// PhotoCraft scales the font faces directly, so the suite's text-size step does not widen
+/// number cells for us. Leave room for the percent suffix and slider arrow or the control
+/// stacks below its label in single-line bars (#24959). Keep a stable cache key per size.
+fn number_field_sizes(size: UiFontSize) -> &'static Arc<AppSizes> {
+    fn scaled(size: UiFontSize) -> Arc<AppSizes> {
+        let mut sizes = (**app_sizes()).clone();
+        for (density, overrides) in [(Size::Compact, &mut sizes.compact), (Size::Comfortable, &mut sizes.comfortable)] {
+            let width = craft::theme::sizes::builtin(density).base.size.length.number.md;
+            overrides.insert("size.length.number.md".into(), craft::theme::SizeValue::Number((width * crate::theme::font_scale(size)).ceil()));
+        }
+        Arc::new(sizes)
+    }
+    static MEDIUM: std::sync::LazyLock<Arc<AppSizes>> = std::sync::LazyLock::new(|| scaled(UiFontSize::Medium));
+    static LARGE: std::sync::LazyLock<Arc<AppSizes>> = std::sync::LazyLock::new(|| scaled(UiFontSize::Large));
+    match size {
+        UiFontSize::Medium => &MEDIUM,
+        UiFontSize::Large => &LARGE,
+        UiFontSize::Tiny | UiFontSize::Small => app_sizes(),
+    }
+}
+
 /// The root values PhotoCraft gives the runtime before the theme, mode, scale and direction: the
 /// contrast, size and sizes a theme's tokens resolve under.
 fn base_root() -> RootEnv {
@@ -445,6 +466,7 @@ impl Framework {
             .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
             .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
+        root.sizes = Arc::clone(number_field_sizes(session.prefs().interface.ui_font_size));
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
         root.shortcuts_repeat = shortcuts_repeat;
         // Framework tooltips do not consult the egui style delay used by legacy controls. The one
