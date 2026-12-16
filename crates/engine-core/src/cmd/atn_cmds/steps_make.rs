@@ -1264,6 +1264,8 @@ pub(super) fn set_from(d: &Descriptor) -> Mapped {
         (Some("Prpr"), Target::Property(p)) if p == "QucM" => step("select.editInQuickMaskMode", json!({"on": true})),
         // Image › Analysis › Set Measurement Scale › Custom (#10723).
         (Some("Prpr"), Target::Property(p)) if p == "measurementScale" => super::steps_measurement::from(d),
+        // The Layer Style dialog's OK: a Set of the layer's effects (#9805).
+        (Some("Prpr"), Target::Property(p)) if p == "Lefx" => super::steps_layer_style::effects_set_from(d),
         // Layer › New › Layer From Background (Photoshop records the New Layer dialog's values
         // as a `set` of the Background); values other than the defaults then apply to the layer.
         (Some("Lyr"), Target::Property(p)) if p == "Bckg" => background_from(d),
@@ -1369,6 +1371,7 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "path.set" => return super::steps_path::to(p),
         super::steps_measurement::SET_SCALE => return super::steps_measurement::to(p),
+        super::steps_layer_style::REPLACE => return super::steps_layer_style::effects_set_to(p),
         "select.all" => sel(enm("Ordn", "Al  ")),
         "select.deselect" => sel(enm("Ordn", "None")),
         "select.reselect" => sel(enm("Ordn", "Prvs")),
