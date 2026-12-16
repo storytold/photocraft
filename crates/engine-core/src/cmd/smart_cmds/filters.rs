@@ -89,7 +89,7 @@ pub(crate) fn add_smart_filter_in(
             sm.filter_mask = Some(mask_from_selection(sel));
         }
         sm.smart_filters.push(sf);
-        return refresh_or_fail_in(doc, id, ctx);
+        return refresh_filter_edit(doc, id, ctx);
     }
     // Applied to the cache, not rendered from the source: a Blur Gallery filter's pins are fractions of the canvas, not
     // of the object, and it is recorded as such.
@@ -107,7 +107,7 @@ pub(crate) fn add_smart_filter_in(
         .ok_or_else(|| other(format!("unknown filter {}", sf.command)))?;
     sm.cache = Some(out);
     sm.smart_filters.push(sf);
-    Ok(())
+    refresh_mockup_consumers(doc, id, ctx)
 }
 
 // ---------- smart filter editing ----------
@@ -137,10 +137,22 @@ fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnc
         move |doc, _, ctx| {
             *smart_mut(doc, id)? = edited;
             crate::layer_multi_cmds::validate_mockup_dependencies(doc, id)?;
-            refresh_or_fail_in(doc, id, ctx)
+            refresh_filter_edit(doc, id, ctx)
         },
         move |()| json!({"layer": id.0}),
     )
+}
+
+fn refresh_filter_edit(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
+    refresh_or_fail_in(doc, id, ctx)?;
+    refresh_mockup_consumers(doc, id, ctx)
+}
+
+fn refresh_mockup_consumers(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
+    for consumer in crate::layer_multi_cmds::affected_mockups(doc, &[id], false).into_iter().filter(|&layer| layer != id) {
+        refresh_or_fail_in(doc, consumer, ctx)?;
+    }
+    Ok(())
 }
 
 /// A visible filter this build cannot re-render keeps its effect only in cached pixels.

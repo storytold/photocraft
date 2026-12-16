@@ -56,6 +56,23 @@ fn mockup_inputs_follow_moves_and_replacements_and_psd_keeps_the_appearance() {
     let layer = reopened.layers.iter().find(|layer| layer.name == "Artwork").unwrap();
     assert!(matches!(layer.content, LayerContent::Raster(_)));
     assert_eq!(layer.surface().unwrap().rgba(16, 20), read(doc));
+
+    let replaced = LayerId(replaced["layer"].as_u64().unwrap());
+    s.execute("layer.translate", json!({"layer": replaced.0, "dx": -32, "dy": 0})).unwrap();
+    let before_filter = read(&s.active().unwrap().doc);
+    s.edit("Add base filter", |doc, _| {
+        super::filters::add_smart_filter(
+            doc,
+            replaced,
+            SmartFilter { command: "image.adjustments.invert".into(), params: json!({}), blend: BlendMode::Normal, opacity: 1.0, visible: true },
+            None,
+        )
+    })
+    .unwrap();
+    let after_filter = read(&s.active().unwrap().doc);
+    assert!(after_filter[0] > before_filter[0]);
+    s.execute("layer.smartFilter.setVisible", json!({"layer": replaced.0, "index": 0, "visible": false})).unwrap();
+    assert_eq!(read(&s.active().unwrap().doc), before_filter);
 }
 
 #[test]

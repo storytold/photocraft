@@ -601,6 +601,23 @@ impl PhotocraftApp {
         }
     }
 
+    pub(crate) fn check_mockup_export(&self, doc: &photocraft_engine::doc::Document, path: &str, automation: bool) -> Result<(), String> {
+        if mockup_export_loses_editability(doc, path)
+            && let Some(source) = self.session.documents().iter().find(|state| state.doc.id == doc.id).and_then(|state| state.path.as_deref())
+        {
+            let replaces_source = source == path
+                || if automation {
+                    self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(path, source))
+                } else {
+                    photocraft_engine::file_cmds::same_destination(path, source)
+                };
+            if replaces_source {
+                return Err(tl!("Export the mockup to a different file to preserve the editable original.").to_string());
+            }
+        }
+        Ok(())
+    }
+
     /// Encodes the active document with `settings` and writes it to `path`, which becomes the
     /// document's path unless saving a copy. A copy leaves the original's path and unsaved
     /// changes intact. Returns the path and the export warnings (also shown to the user), or
@@ -611,12 +628,8 @@ impl PhotocraftApp {
         // (#12047).
         crate::type_tool::commit_before_reading(self);
         let state = self.session.active().ok_or("no document")?;
-        if mockup_export_loses_editability(&state.doc, &path)
-            && state.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_destination(own, &path))
-        {
-            return Err(tl!("Export the mockup to a different file to preserve the editable original.").to_string());
-        }
         let copy = copy || mockup_export_loses_editability(&state.doc, &path);
+        self.check_mockup_export(&state.doc, &path, false)?;
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
@@ -880,6 +893,10 @@ impl PhotocraftApp {
                 }
             })?
         };
+        let state = self.session.active().ok_or_else(no_document)?;
+        self.check_mockup_export(&state.doc, &target, true)
+            .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
+        let copy = mockup_export_loses_editability(&state.doc, &target);
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
@@ -893,7 +910,7 @@ impl PhotocraftApp {
         if self.background_jobs
             && let Some(save) = self.services.automation_save.clone()
         {
-            return match jobs_ui::start_automation_save(self, target.clone(), settings, save)? {
+            return match jobs_ui::start_automation_save(self, target.clone(), settings, copy, save)? {
                 Some((path, warnings)) => Ok(reply(&path, &warnings)),
                 None => {
                     let job = self.jobs.last_started;
@@ -911,7 +928,7 @@ impl PhotocraftApp {
             message: "automation write authority is not configured".into(),
         })?;
         write(&target, &bytes)?;
-        self.saved_automation(doc, revision, &target, &warnings, false);
+        self.saved_automation(doc, revision, &target, &warnings, copy);
         Ok(reply(&target, &warnings))
     }
 }
@@ -949,8 +966,7 @@ impl PhotocraftApp {
 /// failed allocation aborts the module and the unsaved document is lost with it. The document
 /// stays open and unchanged, and the message says how to free memory.
 fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path: &str) -> bool {
-    matches!(photocraft_engine::file_cmds::extension(path).as_deref(), Some("psd" | "psb" | "tif" | "tiff"))
-        && !photocraft_engine::file_cmds::losses_at(doc, path).is_empty()
+    photocraft_engine::file_cmds::mockup_export_loses_editability(doc, photocraft_engine::file_cmds::extension(path).as_deref())
 }
 
 pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str) -> Result<(), String> {

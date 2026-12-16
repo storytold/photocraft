@@ -175,6 +175,11 @@ pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
     }
 }
 
+/// A surface mockup remains editable only in the native format.
+pub fn mockup_export_loses_editability(doc: &photocraft_doc::Document, ext: Option<&str>) -> bool {
+    ext != Some(photocraft_format::EXTENSION) && has_surface_mockups(doc)
+}
+
 fn has_surface_mockups(doc: &photocraft_doc::Document) -> bool {
     doc.walk().iter().any(|(_, _, layer)| {
         matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.params["__mockupSurface"] == true))
