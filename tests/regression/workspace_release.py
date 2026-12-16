@@ -73,6 +73,12 @@ def exercise(executable, fixture, work, evidence, verdict):
             write_json(evidence / "redocked-documents.json", state["session"])
             require(sorted(row["name"] for row in state["session"]["documents"]) == sorted(names[:3]),
                     "redocking changed which documents are open")
+            active = state["session"]["active"]
+            require(active is not None and state["session"]["documents"][active]["name"] == names[0],
+                    "redocking changed the active document")
+            redocked = observe(control, wait_for_document(control, names[0]), fixture,
+                               sample, evidence / "redocked-pixels.json")
+            require(redocked == changed, "redocking changed the active document's pixels")
 
         control.call("app.open", path=names[3])
         initial, edited = "Point sample", "New point text"

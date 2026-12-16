@@ -96,6 +96,14 @@ def exercise(executable, fixture, work, evidence, verdict):
             masked, hidden = pixels(control, select, fixture, selection_points, evidence / "selection-mask.json")
             require(masked == inside, "mask changed the selected pixels")
             transparent(hidden)
+            command("layer.layerMask.enabled", enabled=False)
+            revealed = pixels(control, select, fixture, selection_points, evidence / "mask-disabled.json")
+            require(revealed == [inside, outside], "disabling the mask did not reveal the intact pixels")
+
+            # Undo the toggle first so the next undo still tests the original Reveal Selection.
+            command("edit.undo")
+            remasked = pixels(control, select, fixture, selection_points, evidence / "mask-reenabled.json")
+            require(remasked == [masked, hidden], "undoing the disable did not restore the mask")
             command("edit.undo")
             restored = pixels(control, select, fixture, selection_points, evidence / "mask-undo.json")
             require(restored == [inside, outside], "removing the mask did not reveal the original pixels")
