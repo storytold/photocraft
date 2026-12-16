@@ -7174,3 +7174,52 @@ fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
 /// Every engine command id, one per line: the app's registry order, which the top crate's order
 /// test keeps equal to the ids every engine crate installs.
 const ENGINE_COMMAND_IDS: &str = include_str!("../../../../engine/src/install/command_ids.txt");
+
+#[test]
+fn image_size_atn_refuses_to_lose_active_reduce_noise() {
+    let params = json!({"resample":"preserveDetails","percent":200,"noise":40});
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width":8,"height":8})).unwrap();
+    session.actions_mut().list.push(Action::new("Resize", vec![ActionStep::new("image.imageSize", params.clone())])).unwrap();
+    let original = session.actions().list.clone();
+    let error = session.execute("actions.save", json!({"action":"Resize"})).unwrap_err().to_string();
+    assert!(error.contains("image.imageSize") && error.contains("skipUnsupported"), "{error}");
+    let saved = session.execute("actions.save", json!({"action":"Resize","skipUnsupported":true})).unwrap();
+    assert_eq!(saved["skipped"], json!([{"action":"Resize","step":0,"id":"image.imageSize"}]));
+    assert_eq!(saved["steps"], 0);
+    assert_eq!(session.actions().list, original);
+    session.execute("actions.play", json!({"action":"Resize"})).unwrap();
+    assert_eq!(session.active().unwrap().doc.size.width, 16);
+}
+
+#[test]
+fn image_size_atn_rejects_noise_when_playback_document_decides_enlargement() {
+    for params in [
+        json!({"width":4,"percent":50,"resample":"preserveDetails","noise":1}),
+        json!({"height":2,"units":"pt","resample":"preserveDetails","noise":100}),
+        json!({"resolution":72,"keepPrintSize":true,"resample":"preserveDetails","noise":40}),
+    ] {
+        assert!(image_size_round_trip(&params).is_none(), "{params}");
+    }
+}
+
+#[test]
+fn image_size_atn_keeps_omitted_zero_and_inactive_noise_routes() {
+    let enlarging = json!({"percent":200,"resample":"preserveDetails"});
+    let mut zero = enlarging.clone();
+    zero["noise"] = json!(0);
+    let baseline = image_size_round_trip(&enlarging).unwrap();
+    assert_eq!(image_size_round_trip(&zero), Some(baseline));
+    for plain in [
+        json!({"percent":50,"resample":"preserveDetails"}),
+        json!({"percent":100,"resample":"preserveDetails"}),
+        json!({"percent":200,"resample":"bicubic"}),
+        json!({"percent":200,"resample":false}),
+        json!({"width":80,"resolution":72,"resample":"none"}),
+    ] {
+        let mut authored = plain.clone();
+        authored["noise"] = json!(40);
+        let expected = image_size_round_trip(&plain).unwrap();
+        assert_eq!(image_size_round_trip(&authored), Some(expected), "{authored}");
+    }
+}
