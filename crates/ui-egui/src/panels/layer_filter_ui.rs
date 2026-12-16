@@ -3,7 +3,7 @@
 //! module reads `ui.set {layerFilter}` into a `LayerFilter` ([`patched`]) and applies a filter to
 //! the panel with the selection change Photoshop makes ([`apply`], [`deselect_hidden`]). The types
 //! are Kind, Name, Effect (#10880), Mode, Attribute (#10881), Color (#5898), Smart Object,
-//! Artboard and Group (#10883).
+//! Selected (#10882, [`selected`]), Artboard and Group (#10883).
 
 use craft::behavior::SelectionChange;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind};
@@ -97,12 +97,18 @@ pub fn patched(current: &LayerFilter, v: &Value) -> Result<LayerFilter, String> 
 
 /// Store `filter` as the active document's Layers panel filter; a change deselects what it hides
 /// ([`deselect_hidden`]), an unchanged filter does nothing. A refused deselection (an automation
-/// policy) puts the filter back and returns the refusal, so nothing changes.
+/// policy) puts the filter back and returns the refusal, so nothing changes. Picking or leaving Selected takes or
+/// drops its set first ([`selected::sync`]).
 pub fn apply(app: &mut PhotocraftApp, filter: LayerFilter) -> Result<(), String> {
+    if filter == app.ui.layer_filter {
+        return Ok(());
+    }
     let before = std::mem::replace(&mut app.ui.layer_filter, filter);
-    let applied = deselect_hidden(app, &before);
+    let applied = selected::sync(app, &before).and_then(|()| deselect_hidden(app));
     if applied.is_err() {
-        app.ui.layer_filter = before;
+        let refused = std::mem::replace(&mut app.ui.layer_filter, before);
+        // A refusal after the Selected set was taken or dropped puts the set back in step with the filter.
+        let _ = selected::sync(app, &refused);
     }
     applied
 }
@@ -121,17 +127,14 @@ pub(crate) fn keeps_active(app: &PhotocraftApp, filter: &LayerFilter) -> bool {
     }
 }
 
-/// When the panel's filter is no longer `before`, deselect the layers it hides, as the panel's
-/// own filter row does (#10879): the listed ones stay selected, one of them active, and a Smart
-/// Filter row selected on its own stays so only while it is listed. Like any layer selection this
-/// is no history step. The selection changes run as the commands a click in the panel runs; while an
-/// automation request runs, its policy (`Session::authorize`) judges each of them first, and the first
-/// refusal is returned before the selection changes.
-pub(crate) fn deselect_hidden(app: &mut PhotocraftApp, before: &LayerFilter) -> Result<(), String> {
+/// After a filter change or a committed property-row edit, deselect the layers the filter hides,
+/// as the panel's own filter row does (#10879): the listed ones stay selected, one of them active,
+/// and a Smart Filter row selected on its own stays so only while it is listed. Like any layer
+/// selection this is no history step. The selection changes run as the commands a click in the
+/// panel runs; while an automation request runs, its policy (`Session::authorize`) judges each of
+/// them first, and the first refusal is returned before the selection changes.
+pub(crate) fn deselect_hidden(app: &mut PhotocraftApp) -> Result<(), String> {
     let filter = app.ui.layer_filter.clone();
-    if filter == *before {
-        return Ok(());
-    }
     let Some(st) = app.session.active() else { return Ok(()) };
     let doc = st.doc.id;
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
@@ -163,10 +166,16 @@ pub mod find;
 
 pub mod attribute;
 
+pub mod selected;
+#[cfg(test)]
+mod selected_tests;
+
 #[cfg(test)]
 mod attribute_tests;
 #[cfg(test)]
 mod find_tests;
+#[cfg(test)]
+mod hidden_target_row_edit_tests;
 #[cfg(test)]
 mod selection_tests;
 #[cfg(test)]
@@ -176,6 +185,13 @@ mod tests;
 mod kind_mode_tests;
 #[cfg(test)]
 mod psd_embedded_smart_tests;
+#[cfg(test)]
+mod psd_library_smart_tests;
 
 #[cfg(test)]
 mod smart_linked_excludes_missing_tests;
+
+#[cfg(test)]
+mod smart_library_button_tests;
+#[cfg(test)]
+mod smart_out_of_date_button_tests;

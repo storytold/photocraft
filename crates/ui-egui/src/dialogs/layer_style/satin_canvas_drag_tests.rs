@@ -17,11 +17,15 @@ fn satin() -> (Box<PhotocraftApp>, craft::ui::dialog::DialogId, craft::imaging::
     app.run("layer.layerStyle.satin", json!({"angle": 90, "distance": 20})).unwrap();
     let id = open(&mut app, Some(EffectKind::Satin.key())).unwrap();
     let fx = first_of(&app, id, EffectKind::Satin);
-    edit(&mut app, id, |d| {
+    reset_satin(&mut app, id, fx);
+    (app, id, fx)
+}
+
+fn reset_satin(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId, fx: craft::imaging::layer_style::EffectId) {
+    edit(app, id, |d| {
         d.set_param(fx, "angle", StyleValue::Number(90.0));
         d.set_param(fx, "distance", StyleValue::Number(20.0));
     });
-    (app, id, fx)
 }
 
 fn shown(app: &PhotocraftApp, id: craft::ui::dialog::DialogId, fx: craft::imaging::layer_style::EffectId) -> (f64, f64) {
@@ -173,8 +177,9 @@ fn canvas_drag(app: &mut PhotocraftApp, start: [f64; 2], delta: [f64; 2], mods: 
 /// Through the canvas: the drag counts in document pixels at every zoom (60 screen px at 200 % is 30 px).
 #[test]
 fn on_the_canvas_a_drag_counts_in_document_pixels_at_every_zoom() {
+    let (mut app, id, fx) = canvas_app();
     for (zoom, delta, want) in [(2.0f32, [30.0, 0.0], (146.0, 36.0)), (2.0, [5.0, -30.0], (-116.0, 11.0)), (1.0, [30.0, 0.0], (146.0, 36.0))] {
-        let (mut app, id, fx) = canvas_app();
+        reset_satin(&mut app, id, fx);
         app.ui.views[0].zoom = zoom;
         let start = [200.0, 150.0];
         clear_of_dialogs(&mut app, start);
@@ -190,8 +195,9 @@ fn on_the_canvas_a_drag_counts_in_document_pixels_at_every_zoom() {
 /// Through the canvas: Shift changes nothing and doesn't snap the angle.
 #[test]
 fn on_the_canvas_shift_changes_nothing() {
+    let (mut app, id, fx) = canvas_app();
     for (delta, want) in [([30.0, 0.0], (146.0, 36.0)), ([5.0, -30.0], (-116.0, 11.0)), ([30.0, 10.0], (135.0, 42.0))] {
-        let (mut app, id, fx) = canvas_app();
+        reset_satin(&mut app, id, fx);
         let start = [200.0, 150.0];
         clear_of_dialogs(&mut app, start);
         canvas_drag(&mut app, start, delta, Modifiers::SHIFT, false);

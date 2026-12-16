@@ -35,6 +35,7 @@ layer.setAdjustment
 layer.replaceAdjustment
 layer.moveTo
 layer.translate
+layer.setPosition
 image.imageRotation.flipCanvasHorizontal
 image.imageRotation.flipCanvasVertical
 image.imageRotation.180
@@ -222,12 +223,14 @@ gradient.fill.create
 gradient.fill.set
 gradient.fill.stop
 gradient.fill.get
+layer.fillBehind
 layer.fill.solidColor.set
 layer.fill.pattern.set
 type.create
 type.edit
 type.editStep
 type.setStyle
+type.pasteTextAttributes
 type.rasterize
 type.info
 type.fonts
@@ -311,6 +314,7 @@ edit.copy
 edit.copyMerged
 edit.paste
 file.newFromClipboard
+edit.pasteSpecial.pasteWithoutFormatting
 edit.pasteSpecial.pasteInPlace
 layer.new.layerViaCopy
 layer.new.layerViaCut
@@ -367,6 +371,7 @@ paint.backgroundEraser
 brush.presets.importAbr
 brush.presets.importImage
 gradient.presets.importGrd
+gradient.presets.exportGrd
 style.presets.importAsl
 style.presets.exportAsl
 actions.replace
@@ -525,6 +530,13 @@ type.openType.titlingAlternates
 type.openType.ornaments
 type.openType.ordinals
 type.openType.fractions
+type.openType.justificationAlternates
+type.openType.proportionalMetrics
+type.openType.kana
+type.openType.romanItalics
+type.openType.japanese78
+type.openType.japaneseExpert
+type.openType.japaneseTraditional
 type.openType.numerals.default
 type.openType.numerals.lining
 type.openType.numerals.oldstyle
@@ -595,6 +607,7 @@ type.hitTest
 type.caret
 type.navigate
 layer.smartObjects.convertToSmartObject
+layer.convertToMockup
 filter.convertForSmartFilters
 layer.smartObjects.newSmartObjectViaCopy
 layer.smartObjects.rasterize
@@ -653,6 +666,7 @@ prefs.resetWarningDialogs
 edit.preferences.general
 edit.preferences.interface
 edit.preferences.workspace
+edit.preferences.notifications
 edit.preferences.tools
 edit.preferences.historyLog
 edit.preferences.fileHandling
@@ -790,6 +804,7 @@ layer.layerStyle.globalLight
 layer.layerStyle.createLayer
 layer.layerStyle.scaleEffects
 layer.layerStyle.transferEffects
+layer.blendIntoScene
 layer.layerContentOptions
 layer.quickExportAsPng
 layer.exportAs
@@ -874,6 +889,7 @@ notes.list
 file.import.notes
 type.font.favorite
 type.font.library
+type.matchFont
 history.undo
 history.redo
 history.deleteState
@@ -904,6 +920,7 @@ gradient.presets.apply
 gradient.presets.new
 gradient.presets.edit
 gradient.presets.reset
+gradient.presets.appendLegacy
 pattern.presets.list
 pattern.presets.select
 pattern.presets.apply
@@ -925,8 +942,12 @@ tool.presets.new
 tool.presets.select
 tool.presets.edit
 tool.presets.reset
+tool.presets.load
+tool.presets.save
 tool.presets.sortByTool
 tool.presets.convertAll
+tool.presets.convert
+tool.presets.loadSet
 cloneSource.list
 cloneSource.select
 cloneSource.set
@@ -1039,6 +1060,7 @@ layer.setEffectsVisible
 view.layerMask
 layer.toggleMaskOverlay
 layer.layerMask.edit
+layer.layerMask.reset
 actions.setHistory
 actions.setPlayback
 actions.move

@@ -19,6 +19,7 @@ use craft::i18n::Direction;
 use craft::keymap::Overrides;
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ModeChoice, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
 use craft::theme_store::{SelectionChange, SuiteClient};
+use craft::ui::canvas::ReadoutCorner;
 use craft::ui::contract::{MemoProps, Tracked};
 use craft::ui::dialog::DialogHost;
 use craft::ui::fonts::UiFonts;
@@ -38,7 +39,7 @@ use craft::window::system::NoWindows as Desktop;
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, UiDensity};
+use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -64,7 +65,7 @@ pub(crate) fn placement_store(settings: Option<&std::path::Path>) -> Option<Arc<
 /// Installs the runtime on `ctx` with `fonts`, the root window's decided `frame` (`None` where
 /// the platform decides none) and the window placement store of the settings folder `settings`
 /// ([`placement_store`]), unless it is there already (`setup_window` again for the same context).
-/// Only `theme::install_runtime` calls it.
+/// Only a window (`frame` set) watches the desktop's appearance. Only `theme::install_runtime` calls it.
 pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>, settings: Option<&std::path::Path>) {
     // The wheel zooms with the canvas's own keys and scrolls sideways with Shift or Command, as
     // PhotoCraft's input always has.
@@ -150,6 +151,9 @@ pub struct Framework {
     files: Option<Arc<dyn Files>>,
     /// The commands the runtime's keys and surfaces fired since `shortcuts::handle` last ran.
     pub(crate) fired: Vec<Fired>,
+    /// The key presses the runtime did not run because the app's own state of the command disables it, since
+    /// `shortcuts::handle` last ran: it says why on the status bar.
+    pub(crate) declined: Vec<Fired>,
     /// Whether a component refused its input in the frames since the last alert: the frame plays
     /// its alert once.
     pub(crate) refused: bool,
@@ -264,6 +268,18 @@ fn suite_size(density: UiDensity) -> Size {
     }
 }
 
+/// Whether value readouts show, and at which corner of the pointer, for Show Transformation Values (#18999). Never
+/// keeps the corner's library default; nothing paints at it.
+fn readout_corner(values: TransformationValues) -> (bool, ReadoutCorner) {
+    match values {
+        TransformationValues::Never => (false, ReadoutCorner::default()),
+        TransformationValues::TopLeft => (true, ReadoutCorner::TopLeft),
+        TransformationValues::TopRight => (true, ReadoutCorner::TopRight),
+        TransformationValues::BottomLeft => (true, ReadoutCorner::BottomLeft),
+        TransformationValues::BottomRight => (true, ReadoutCorner::BottomRight),
+    }
+}
+
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
 const DEFAULT_DARK: &str = "craft.artcraft";
 /// PhotoCraft's theme in the light mode when nobody chose one: Pro (Light).
@@ -374,6 +390,7 @@ impl Framework {
             held_states: HeldStates::default(),
             files,
             fired: Vec::new(),
+            declined: Vec::new(),
             refused: false,
             delivered: Vec::new(),
             brush_step_held: None,
@@ -430,9 +447,16 @@ impl Framework {
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
         root.shortcuts_repeat = shortcuts_repeat;
-        // Framework tooltips do not consult the egui style delay used by legacy controls.
-        root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
-        root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
+        // Framework tooltips do not consult the egui style delay used by legacy controls. The one
+        // Notifications page switch (#17388) is the merged value, not either older key.
+        root.tooltips = session.prefs().tooltips_on();
+        // Alt with a top-row digit is the app's (Brush Smoothing, `tools.smoothing.N`); only the keypad's digits type an
+        // Alt code, the ones Windows composes codes from.
+        root.alt_code_keys = craft::ui::runtime::env::AltCodeKeys::Keypad;
+        // Show Transformation Values (#18999): Never silences the value readouts, a corner places them.
+        let (shown, corner) = readout_corner(session.prefs().tools.show_transformation_values);
+        root.values.set(craft::ui::canvas::ShowReadouts(shown));
+        root.values.set(corner);
         // Length fields read the Point/Pica size from the root; each passes its document's pixels
         // per inch in its own `LengthUnits`.
         root.values.set(match session.prefs().units_and_rulers.point_size {
@@ -683,6 +707,8 @@ pub(crate) const COMMAND_SOURCES: &[CommandSource] = &[
     CommandSource { name: "canvasColor", states: no_states, run: crate::canvas_tool_menu::run_canvas_color },
     // The options bar's engine-command buttons: their commands run through `shortcuts::handle`.
     CommandSource { name: "selection", states: crate::panels::options_bar::selection::source_states, run: |_, _, _| false },
+    // The dock's tab menu: its Auto-Show Hidden Panels row's check (#11405); the row runs `prefs.set`.
+    CommandSource { name: "dockTab", states: crate::panels::panel_docking::source_states, run: |_, _, _| false },
 ];
 
 /// Every source by its name, with its states: the command sources, then the panels, each under its panel id. A later
@@ -812,6 +838,7 @@ impl PhotocraftApp {
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
+            self.framework.declined.extend(output.declined);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
             self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched, shortcuts_repeat)

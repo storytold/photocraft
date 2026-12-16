@@ -34,7 +34,7 @@ pub(crate) struct PresetClash(Held);
 fn clashing(app: &PhotocraftApp, cmd: &str, group: &str) -> usize {
     match cmd {
         "brush.presets.importAbr" => app.session.tools.presets.iter().filter(|x| !x.builtin && x.group == group).count(),
-        "gradient.presets.importGrd" => app.session.presets().gradients.iter().filter(|g| g.name == group).map(|g| g.items.len()).sum(),
+        "gradient.presets.importGrd" => app.session.presets().gradients.iter().filter(|g| g.name == group).map(|g| g.item_count()).sum(),
         _ => 0,
     }
 }
