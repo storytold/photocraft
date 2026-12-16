@@ -355,7 +355,8 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
         && let Some((index, state)) = checkpoint
         && s.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
     {
-        s.docs[index] = state;
+        // In place, so the document keeps its identity (`Tracked::source`) for the UI state keyed by it.
+        *s.docs[index] = state.into_inner();
         s.journal.truncate(journal);
         s.typed_layer = typed_layer;
         if let Some((idx, automation)) = provenance {

@@ -40,7 +40,7 @@ pub(crate) use items::{holdings, menu_tint};
 #[cfg(test)]
 use state::translated_menu_label;
 pub use state::{fade_label, is_enabled};
-pub(crate) use state::{retain_transform_modes, reveal_label, targeted_custom_shape_path};
+pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
 /// rules (a full-window workspace or a pending crop). Both bars, the runtime's command gate and

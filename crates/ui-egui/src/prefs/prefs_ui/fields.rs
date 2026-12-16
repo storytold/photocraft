@@ -236,6 +236,10 @@ impl PrefPages {
                 None => resets.push(key),
             }
         }
+        // Choosing the behaviour here is an answer to the first-use question about it.
+        if values.contains_key("tools.doubleClickLayerMaskLaunchesSelectAndMask") {
+            values.insert("tools.layerMaskDoubleClickAnswered".into(), Value::Bool(true));
+        }
         (Value::Object(values), resets)
     }
 }
