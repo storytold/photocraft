@@ -344,7 +344,7 @@ impl ExtraViews {
     }
 
     /// Every kept view with its key.
-    pub fn iter(&self) -> impl Iterator<Item = &(ViewKey, View)> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &(ViewKey, View)> + Clone {
         self.others.iter()
     }
 
