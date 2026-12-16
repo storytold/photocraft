@@ -97,8 +97,9 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     }
     match apply {
         Some(ApplyBy::Key | ApplyBy::DoubleClick) => commit(app),
+        // A far press applies by its own rule, also when its click ends in the same pass (#25012).
+        _ if let Some(at) = far_press => commit::apply_far_press(app, at),
         Some(ApplyBy::ClickOutside { at, .. }) => commit::apply_click(app, at),
-        _ if let Some(at) = far_press => commit::apply_click(app, at),
         _ => {}
     }
     if discard {
