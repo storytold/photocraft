@@ -30,6 +30,12 @@ pub fn hit_char(layout: &TextLayout, text: &str, x: f32, y: f32) -> (usize, usiz
     (char_index(text, byte), line)
 }
 
+/// Nearest caret to line-space `x` on line `line`: [`hit_char`] for a caller that has already
+/// found the pointer's line, such as a hit on type on a path.
+pub fn hit_char_on_line(layout: &TextLayout, text: &str, x: f32, line: usize) -> (usize, usize) {
+    (char_index(text, layout.hit_test_x_on_line(line, x)), line)
+}
+
 /// Text-space point inside the laid-out line boxes, expanded by `slop` px on every side.
 pub fn text_point_inside(layout: &TextLayout, x: f32, y: f32, slop: f32) -> bool {
     let slop = if slop.is_finite() { slop.max(0.0) } else { 0.0 };
