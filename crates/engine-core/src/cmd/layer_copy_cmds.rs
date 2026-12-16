@@ -673,7 +673,7 @@ fn land_copies(
         }
         for l in layers {
             let id = crate::layer_place::insert_new(doc, above, l, place);
-            place = crate::layer_place::Place::Above;
+            place = crate::layer_place::Place::AboveNew;
             above = Some(id);
             new.push(id);
         }
