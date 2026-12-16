@@ -320,6 +320,8 @@ pub(super) struct ResolvedSource {
     invert: bool,
 }
 
+/// Resolve a channel reference (`p`) to the document, layer and plane it reads, for `cmd`;
+/// `gray`: whether a colour composite reads as its luminosity.
 pub(super) fn resolve_source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<ResolvedSource> {
     resolve_source_as(s, p, cmd, gray, true)
 }
@@ -374,6 +376,13 @@ fn resolve_source_as(s: &Session, p: &Value, cmd: &str, gray: bool, rgb_as_gray:
 }
 
 impl ResolvedSource {
+    /// The layer whose own transparency this loads (⌘-click on its thumbnail), if any, and only
+    /// in the document `doc_id`: what Paste Into Each Selected Layer remembers per click.
+    pub(super) fn transparency_layer(&self, doc_id: photocraft_doc::DocId) -> Option<LayerId> {
+        let own = self.r == ChanRef::Transparency && !self.merged_transparency && !self.invert && self.doc.id == doc_id;
+        own.then(|| self.layer.or(self.active)).flatten()
+    }
+
     /// Refuses a document-level channel the source doesn't have (an alpha or colour index, Quick
     /// Mask), without reading pixels: [`Self::planes`] refuses the same.
     pub(super) fn check_channel(&self) -> Result<()> {
