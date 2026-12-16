@@ -400,3 +400,51 @@ fn a_press_that_closed_the_picker_off_its_opener_does_not_swallow_the_next_activ
     h.run_steps(4);
     assert_eq!(expanded(&h), Some(true), "the next activation opens the picker");
 }
+
+#[test]
+fn the_bar_follows_the_end_handle_while_it_is_dragged_on_the_canvas() {
+    let (mut h, id) = harness(Tool::Gradient);
+    let at_line = bar(&h).expect("the bar shows under the line");
+    let committed = fill(&h, id);
+    let (from, to) = (screen(&h, END), screen(&h, [600.0, 500.0]));
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(from + (to - from) * 0.5));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    assert_eq!(fill(&h, id), committed, "nothing is committed before the release");
+    let dragged = bar(&h).expect("the bar shows during the drag");
+    assert!(dragged[1] > at_line[1] + 100.0, "the bar follows the dragged handle down: {dragged:?} vs {at_line:?}");
+    assert!(dragged[1] > to.y, "under the dragged end: {dragged:?} vs {to:?}");
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(4);
+    assert_ne!(fill(&h, id), committed, "the release commits the drag");
+    let after = bar(&h).expect("the bar shows after the release");
+    assert!((after[1] - dragged[1]).abs() < 2.0, "the bar stays where the drag left it: {after:?} vs {dragged:?}");
+}
+
+#[test]
+fn new_gradient_in_the_picker_saves_the_fill_layers_gradient() {
+    let (mut h, id) = harness(Tool::Move);
+    h.state_mut().run("gradient.fill.set", json!({"layer": id.0, "stops": [[0.0, [0.0, 1.0, 0.0, 1.0]], [1.0, [1.0, 1.0, 0.0, 1.0]]]})).unwrap();
+    h.run_steps(4);
+    let listed = |h: &mut AppHarness| h.state_mut().run("gradient.presets.list", json!({})).unwrap()["groups"].to_string();
+    let before = listed(&mut h);
+    h.get_by_label("Fill layer gradient presets").click();
+    h.run_steps(4);
+    h.get_by_label("New Gradient…").click();
+    h.run_steps(4);
+    let after = listed(&mut h);
+    assert_ne!(after, before, "a preset was added");
+    let groups: serde_json::Value = serde_json::from_str(&after).unwrap();
+    let custom =
+        groups.as_array().unwrap().iter().flat_map(|g| g["presets"].as_array().unwrap().clone()).find(|p| p["name"] == "Custom").expect("the new preset");
+    assert_eq!(
+        custom["stops"].to_string().to_lowercase(),
+        json!([[0.0, "#00ff00"], [1.0, "#ffff00"]]).to_string().to_lowercase(),
+        "the layer's stops, not the tool's: {custom}"
+    );
+}

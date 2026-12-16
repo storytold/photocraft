@@ -2040,6 +2040,19 @@ fn gradient_gear(ui: &mut egui::Ui, view: PresetView, selected: bool) -> Option<
     picked.or(add.then_some(GradientGear::New))
 }
 
+/// The `gradient.presets.new` stops and transparency of the active gradient fill layer's gradient, as the command takes
+/// them; `None` when the active layer is not one.
+fn active_fill_stops(app: &PhotocraftApp) -> Option<Value> {
+    let st = app.session.active()?;
+    let fill = crate::tools::gradient_ui::fill_of(st.doc.layer(st.active_layer?)?)?;
+    let stops = crate::tools::gradient_ui::stops::of_fill(fill);
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let color: Vec<Value> =
+        stops.color.iter().map(|s| json!([s.location, format!("#{:02x}{:02x}{:02x}", byte(s.color.r), byte(s.color.g), byte(s.color.b))])).collect();
+    let transparency: Vec<Value> = stops.opacity.iter().map(|s| json!([s.location, s.opacity * 100.0])).collect();
+    Some(json!({"stops": color, "transparency": transparency}))
+}
+
 /// The gradient preset picker, open at screen point `at` while `open` holds; every close writes `false`. It shows the
 /// Gradients panel's presets in the panel's folders and order, Basics open, with a gear menu and a New button. A
 /// click selects a gradient for the Gradient tool and keeps the picker open; a double click or Enter selects it and
@@ -2086,7 +2099,12 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     match gear {
         // The new gradient opens its rename in the picker, not in the Gradients panel.
         Some(GradientGear::New) => {
-            if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), (GRADIENTS.new_params)())
+            let mut params = (GRADIENTS.new_params)();
+            // The picker of the fill layer's bar names that layer's gradient: its stops are the new preset's, not the tool's.
+            if apply_to_layer && let (Some(Value::Object(layer)), Value::Object(map)) = (active_fill_stops(app), &mut params) {
+                map.extend(layer);
+            }
+            if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), params)
                 && let Some(name) = reply.get("name").and_then(Value::as_str)
             {
                 app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name.to_string());

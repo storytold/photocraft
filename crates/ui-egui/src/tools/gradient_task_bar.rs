@@ -20,7 +20,8 @@
 //! layer shows its own bar (one bar at a time: the frame's, as before).
 //!
 //! Placement: centred under the bounds of what the Gradient tool's overlay draws (the line, the Radial/Angle circle,
-//! the diamond, the mirrored half of Reflected; during a drag in Properties, its preview), a little below it, kept
+//! the diamond, the mirrored half of Reflected; during a drag in Properties or of the overlay's handles, its preview),
+//! a little below it, kept
 //! inside the view rather than flipped above the whole control. While no overlay shows (another tool), the bar keeps
 //! the place of the last line it showed under.
 
@@ -214,15 +215,20 @@ struct Run {
 }
 
 /// Shows the bar under the selected gradient fill layer's gradient control, inside `area` (the canvas body's rect).
-pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect) -> bool {
+/// `live` is the fill a drag of the overlay's own handles proposes this pass (`live_overlay::show`): the bar follows it,
+/// as it follows a Properties drag's preview, instead of staying under the committed line until the release.
+pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect, live: Option<&(LayerId, Fill)>) -> bool {
     let ctx = ui.ctx().clone();
-    let Some(t) = target(app) else {
+    let Some(mut t) = target(app) else {
         ctx.data_mut(|data| {
             data.remove::<ShownRect>(shown_id());
             data.remove::<PresetPopup>(popup_id());
         });
         return false;
     };
+    if let Some((_, proposed)) = live.filter(|(id, _)| *id == t.layer) {
+        t.drawn = proposed.clone();
+    }
     // While the overlay draws the line the bar follows it; otherwise it stays under the line it last showed under.
     let current = Line::of(&t);
     let kept = ctx.data(|data| data.get_temp::<KeptLine>(kept_id())).filter(|k| k.doc == t.doc && k.layer == t.layer.0).map(|k| k.line);
