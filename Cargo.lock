@@ -6920,6 +6920,7 @@ version = "0.24.6"
 dependencies = [
  "craft-tracked",
  "craft-ui-macros",
+ "log",
  "photocraft-color",
  "photocraft-geom",
  "photocraft-raster",

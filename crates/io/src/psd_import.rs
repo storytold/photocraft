@@ -1808,3 +1808,7 @@ mod tests;
 #[cfg(test)]
 #[path = "psd_import_embedded_smart_source_tests.rs"]
 mod embedded_smart_source_tests;
+
+#[cfg(test)]
+#[path = "psd_import_library_link_tests.rs"]
+mod library_link_tests;

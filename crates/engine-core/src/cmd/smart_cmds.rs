@@ -54,6 +54,11 @@ fn other(msg: impl Into<String>) -> EngineError {
     EngineError::Other(msg.into())
 }
 
+/// Update Modified Content on a smart object linked to a library graphic in an opened PSD (#18654):
+/// PhotoCraft has no library service, so the layer keeps the pixels stored in the file.
+const LIBRARY_UPDATE_UNSUPPORTED: &str =
+    "the smart object is linked to a library graphic; updating it from the library is not supported, so it keeps the contents stored in the document";
+
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
@@ -531,6 +536,10 @@ pub fn specs() -> Vec<CommandSpec> {
             |s| unmixed(s).and_then(|_| has_linked(s)),
             |s, p| {
                 let id = layer_param(s, p)?;
+                let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                if photocraft_io::linked::is_library_linked(&doc.metadata, &smart(doc, id)?.source) {
+                    return Err(other(LIBRARY_UPDATE_UNSUPPORTED));
+                }
                 s.edit("Update Modified Smart Object", |doc, _| refresh_link_or_fail(doc, id, true))?;
                 Ok(json!({"layer": id.0}))
             }
@@ -696,6 +705,8 @@ mod menu_enabled_selection_tests;
 mod menu_lock_all_tests;
 #[cfg(test)]
 mod psd_embedded_kind_tests;
+#[cfg(test)]
+mod psd_library_link_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
 #[cfg(test)]

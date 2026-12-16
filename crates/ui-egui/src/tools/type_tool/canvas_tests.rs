@@ -374,10 +374,10 @@ mod panel_defaults {
     }
 
     #[test]
-    fn selected_text_edits_leave_panel_defaults_and_other_characters_untouched() {
+    fn selected_text_edits_set_the_defaults_and_leave_other_characters_untouched() {
         let mut app = new_app();
         defaults_apply(&mut app, json!({"tracking": 80, "fauxBold": true}));
-        let defaults = app.ui.tool_options.type_style_defaults.clone();
+        let mut defaults = app.ui.tool_options.type_style_defaults.clone();
         let id = LayerId(app.run("type.create", json!({"text": "AéBC", "size": 24})).unwrap()["layer"].as_u64().unwrap());
         app.ui.text_edit = Some(edit_of(id.0, 2, 1, "panel-default-selection"));
         defaults_apply(&mut app, json!({"tracking": 15}));
@@ -386,10 +386,80 @@ mod panel_defaults {
         assert_eq!(runs.iter().map(|r| (r.len, r.style.tracking)).collect::<Vec<_>>(), [(1, 0.0), (2, 15.0), (2, 0.0)]);
         assert!(photocraft_engine::type_extra_cmds::feature_on(&runs[1].style, "frac"));
         assert!(!photocraft_engine::type_extra_cmds::feature_on(&runs[0].style, "frac"));
+        // #12463: the selection's new settings are new type's too; the other defaults are kept.
+        defaults.insert("tracking".into(), json!(15));
+        defaults.insert("features".into(), json!({"frac": true}));
         assert_eq!(app.ui.tool_options.type_style_defaults, defaults);
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(text(&app, id).char_runs().len(), 1, "selection edits keep their typing-session coalescing");
         assert_eq!(text(&app, id).char_runs()[0].style.tracking, 0.0);
+    }
+
+    /// The new type layer the Type tool's last gesture made.
+    fn created(app: &PhotocraftApp) -> TextLayer {
+        let ed = app.ui.text_edit.as_ref().expect("a new type session");
+        assert!(ed.created, "the gesture made new type");
+        text(app, LayerId(ed.layer))
+    }
+
+    /// #12463: settings the Character panel gives a selected type layer format it and are new
+    /// type's too. The new type is made in a fresh app that has only the tool options, so it
+    /// starts from them and not from this layer.
+    #[test]
+    fn character_panel_changes_on_a_selected_type_layer_reach_the_next_new_type() {
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        let mut h = panel_harness(app);
+        number(&mut h, "Tracking", "80");
+        h.get_by_label("Faux Bold").click();
+        h.run();
+        let c = text(h.state(), id).char_runs()[0].style.clone();
+        assert!(c.tracking == 80.0 && c.faux_bold, "the selected layer takes the settings");
+        let mut app = new_app();
+        app.ui.tool_options = h.state().ui.tool_options.clone();
+        drag_create(&mut app, [600.0, 400.0], [1000.0, 700.0]);
+        let t = created(&app);
+        let c = &t.char_runs()[0].style;
+        assert_eq!(c.tracking, 80.0, "new type keeps the tracking");
+        assert!(c.faux_bold, "new type keeps Faux Bold");
+    }
+
+    /// #12463: a 0 % vertical scale the engine ignores on a type layer does not replace the
+    /// vertical scale kept for new type.
+    #[test]
+    fn a_zero_vertical_scale_on_a_type_layer_keeps_the_scale_kept_for_new_type() {
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+        defaults_apply(&mut app, json!({"verticalScale": 120}));
+        defaults_apply(&mut app, json!({"verticalScale": 0}));
+        assert_eq!(app.ui.tool_options.type_style_defaults.get("verticalScale"), Some(&json!(120)));
+        assert_eq!(text(&app, id).char_runs()[0].style.vertical_scale, 1.2, "the layer keeps its scale");
+    }
+
+    /// #12463: a weight given to selected characters is the next new type's weight. Their colour
+    /// and paragraph settings are not: new type takes the foreground colour and its own paragraph.
+    #[test]
+    fn a_weight_given_to_selected_characters_is_new_types_but_colour_and_paragraphs_are_not() {
+        let mut app = new_app();
+        app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+        let id = LayerId(app.run("type.create", json!({"text": "Brand", "x": 60, "y": 120, "size": 24})).unwrap()["layer"].as_u64().unwrap());
+        app.ui.text_edit = Some(edit_of(id.0, 3, 0, "weight-selection"));
+        defaults_apply(&mut app, json!({"variations": {"wght": 650}, "color": "#ff0000", "startIndent": 12}));
+        let t = text(&app, id);
+        let c = &t.char_runs()[0].style;
+        assert!(c.variations.iter().any(|v| v.axis == "wght" && v.value == 650.0), "the selected characters take the weight");
+        assert_eq!(c.color.to_rgba8(), [255, 0, 0, 255], "and the colour");
+        assert!(t.paragraph_runs()[0].style.start_indent_pt > 0.0, "and their paragraph the indent");
+        app.ui.text_edit = None;
+        drag_create(&mut app, [600.0, 400.0], [1000.0, 700.0]);
+        let t = created(&app);
+        let c = &t.char_runs()[0].style;
+        assert!(c.variations.iter().any(|v| v.axis == "wght" && v.value == 650.0), "new type keeps the weight");
+        assert_eq!(c.color.to_rgba8(), [51, 102, 153, 255], "new type takes the foreground colour");
+        assert_eq!(t.paragraph_runs()[0].style.start_indent_pt, 0.0, "the indent stayed with its paragraph");
+        assert!(!app.ui.tool_options.type_style_defaults.contains_key("color"));
     }
 
     /// The swatch's colour request opens the picker with the foreground; Cancel changes nothing.
