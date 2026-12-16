@@ -89,9 +89,11 @@ pub fn web_palette() -> Vec<Rgb8> {
     v
 }
 
-/// Classic Mac OS system palette: the web cube plus 10-step red, green, blue and gray ramps.
+/// Classic Mac OS system palette: the web cube plus 10-step red, green, blue and gray ramps. The
+/// table runs from white down through the cube (FFFFFF, FFFFCC, FFFF99, …), then the four ramps,
+/// and ends with black (#14344).
 pub fn mac_palette() -> Vec<Rgb8> {
-    let mut v = web_palette();
+    let mut v: Vec<Rgb8> = web_palette().into_iter().skip(1).rev().collect();
     // Ramps use the values between cube steps (17-unit spacing, skipping multiples of 51).
     let steps: Vec<u8> = (1..=15u8).map(|k| k * 17).filter(|x| x % 51 != 0).collect();
     for &s in steps.iter().rev() {
@@ -106,11 +108,13 @@ pub fn mac_palette() -> Vec<Rgb8> {
     for &s in steps.iter().rev() {
         v.push([s, s, s]);
     }
+    v.push([0, 0, 0]);
     v.truncate(256);
     v
 }
 
-/// Windows default palette: the 20 static system colours plus the web cube and a gray ramp.
+/// Windows default palette: the 20 static system colours plus the web cube and a gray ramp. The
+/// table starts with black and the static colours and ends with white (#14344).
 pub fn windows_palette() -> Vec<Rgb8> {
     let mut v: Vec<Rgb8> = vec![
         [0, 0, 0],
@@ -132,20 +136,21 @@ pub fn windows_palette() -> Vec<Rgb8> {
         [0, 0, 255],
         [255, 0, 255],
         [0, 255, 255],
-        [255, 255, 255],
     ];
+    const WHITE: Rgb8 = [255, 255, 255];
     for c in web_palette() {
-        if !v.contains(&c) {
+        if c != WHITE && !v.contains(&c) {
             v.push(c);
         }
     }
     let mut g = 8u8;
-    while v.len() < 256 {
+    while v.len() < 255 {
         if !v.contains(&[g, g, g]) {
             v.push([g, g, g]);
         }
         g = g.wrapping_add(12);
     }
+    v.push(WHITE);
     v
 }
 
@@ -404,6 +409,11 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
             if hist.len() > 256 {
                 return Err(format!("the image has {} colours; Exact needs 256 or fewer", hist.len()));
             }
+            // Forced entries absent from the image still consume palette slots.
+            let required = hist.len() + pal.iter().filter(|color| !hist.iter().any(|(existing, _)| existing == *color)).count();
+            if required > 256 {
+                return Err(format!("the image and forced colours need {required} entries; Exact needs 256 or fewer"));
+            }
             hist.iter().map(|h| h.0).collect()
         }
         PaletteKind::SystemMac => mac_palette(),
@@ -515,6 +525,16 @@ pub enum AlphaMode {
     Opaque,
     /// Legacy: fully transparent pixels are left alone, the rest keep their alpha.
     Keep,
+}
+
+impl AlphaMode {
+    /// The paint-path mode for a colour table whose transparent entry is `transparent`: the entry
+    /// only carries clear pixels (painting keeps the colour opaque), and a table with no transparent
+    /// entry keeps the legacy alpha. Used by the paint paths as the `#7320` merge unified the
+    /// quantizer's alpha argument (main's paint code took its table entry here).
+    pub fn carries(transparent: Option<u8>) -> AlphaMode {
+        transparent.map_or(AlphaMode::Keep, |t| AlphaMode::Carries(usize::from(t)))
+    }
 }
 
 /// The transparent entry of `mode`, if it has one.
@@ -799,8 +819,8 @@ impl<'a> BitmapStrips<'a> {
                         let (rx, ry) = (x * c + y * s, -x * s + y * c);
                         let u = (rx / cell).rem_euclid(1.0) * 2.0 - 1.0;
                         let vv = (ry / cell).rem_euclid(1.0) * 2.0 - 1.0;
-                        // Ink (black) covers where the spot function exceeds the gray level.
-                        *v = if cdf(spot(shape, u, vv)) >= *v { 0.0 } else { 1.0 };
+                        // Pure white takes no ink, even where the sampled CDF reaches 1. Keep both comparisons eager.
+                        *v = if (cdf(spot(shape, u, vv)) >= *v) & (*v < 1.0) { 0.0 } else { 1.0 };
                     }
                 });
             }

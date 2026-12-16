@@ -4,33 +4,508 @@
 
 use craft::behavior::canvas::zoom::wrapped_canvas;
 use craft::behavior::kurbo::Size;
-use craft::ui::canvas::ToolHost;
-use craft::ui::contract::{ShowContainer as _, SizeLimits};
-use craft::ui::shell::{DocumentWindow, Wrapped};
+use craft::host::target::WindowState;
+use craft::ui::canvas::{ToolHost, ViewCommands, ViewRequest};
+use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
+use craft::ui::runtime::commands::{CommandChain, take_around};
+use craft::ui::runtime::windows::{WindowAction, WindowHost, WindowLevel};
+use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
+use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+use craft::window::policy::Frame;
 use egui::{Rect, Vec2, vec2};
 use photocraft_doc::DocId;
 
 use super::canvas_view;
 use super::document_display::CanvasHost;
+use super::tabs::DocTab;
 use crate::PhotocraftApp;
-use crate::state::View;
+use crate::state::{View, ViewKey};
 
-/// The smallest a document window gets: the Zoom Resizes Windows wrap never shrinks it below this.
+/// The smallest size that leaves room for the document window's controls.
 const MIN_SIZE: Vec2 = vec2(240.0, 160.0);
 
-/// Whether a zoom edit in a window asks the window to wrap the image (Preferences › General › Zoom
-/// Resizes Windows): the preference is on, the zoom differs between `before` and `after` (compared
-/// bitwise, so a NaN never asks again and again), and neither view is waiting for a Fit or Fill
-/// Screen, which size the image to the window and not the window to the image.
-fn wants_wrap(preference: bool, before: &View, after: &View) -> bool {
-    let sizing = |v: &View| v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) || v.asks(craft::ui::canvas::ViewCommands::FillScreen);
-    preference && after.zoom.to_bits() != before.zoom.to_bits() && !sizing(before) && !sizing(after)
+/// The document's size at 100% in screen points, scaled uniformly to fit the available window area or to make room
+/// for the controls. Extreme aspect ratios may need extra room on their shorter side to meet the window minimum.
+pub(crate) fn initial_size(size: photocraft_geom::Size, available: Vec2, pixels_per_point: f32) -> Vec2 {
+    let image = vec2(size.width.max(1) as f32, size.height.max(1) as f32) / pixels_per_point;
+    let available = available.max(MIN_SIZE);
+    let minimum_scale = (MIN_SIZE.x / image.x).max(MIN_SIZE.y / image.y);
+    let maximum_scale = (available.x / image.x).min(available.y / image.y);
+    (image * 1.0_f32.max(minimum_scale).min(maximum_scale)).ceil().clamp(MIN_SIZE, available)
 }
 
-/// Closes the floating window `id`: its own view goes, and its documents return to the docked tabs.
+#[derive(Clone, Copy)]
+struct RaiseRequest {
+    view: ViewKey,
+    restore_minimized: bool,
+}
+
+fn raise_request_key() -> egui::Id {
+    egui::Id::unique("raise floating document window")
+}
+
+/// Bring the floating window of the active document's front view forward on the next root pass.
+pub(crate) fn request_raise(app: &PhotocraftApp, ctx: &egui::Context, restore_minimized: bool) {
+    if let Some(view) = active_key(app) {
+        ctx.data_mut(|data| data.insert_temp(raise_request_key(), RaiseRequest { view, restore_minimized }));
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
+/// A Standard-mode return keeps its view while the OS reopens the two floating windows.
+#[derive(Clone, Copy)]
+struct ScreenModeReturn {
+    view: ViewKey,
+    eligible: bool,
+    opening_frame: Option<u64>,
+    requested_frame: Option<u64>,
+}
+
+/// Each phase waits for one native host update, not a timer or an unbounded focus retry loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReturnFocus {
+    Request,
+    Wait,
+    Release,
+}
+
+impl ScreenModeReturn {
+    fn retarget(&mut self, view: ViewKey) {
+        if self.view != view {
+            self.view = view;
+            self.opening_frame = None;
+            self.requested_frame = None;
+        }
+    }
+
+    fn focus_step(&mut self, frame: u64, ready: bool, target_exists: bool, target_focused: bool, other_focused: bool) -> ReturnFocus {
+        let opened = *self.opening_frame.get_or_insert(frame);
+        if let Some(requested) = self.requested_frame {
+            // One completed root frame gives the host its opportunity to deliver the queued focus/attention request.
+            // A denied request must release focus-follow as well (native Wayland can only ask for attention).
+            if (ready && target_focused && !other_focused) || frame > requested { ReturnFocus::Release } else { ReturnFocus::Wait }
+        } else if ready && target_exists {
+            self.requested_frame = Some(frame);
+            ReturnFocus::Request
+        } else if frame > opened {
+            // Both window bodies have had a host update to publish facts; missing facts cannot hold focus forever.
+            ReturnFocus::Release
+        } else {
+            ReturnFocus::Wait
+        }
+    }
+}
+
+/// The native facts collected while both returning document windows draw.
+#[derive(Default)]
+struct ReturnWindowFacts {
+    target_viewport: Option<egui::ViewportId>,
+    target_focused: bool,
+    other_focused: bool,
+    windows_ready: bool,
+    focused_view: Option<ViewKey>,
+    /// The floating window that holds the keyboard, whose view a release follows once this pass's closes ran.
+    focused_window: Option<u64>,
+    ambiguous_focus: bool,
+}
+
+/// Finalize the bounded return after window bodies and minimized-document selection have run.
+fn finish_screen_mode_return(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    returning: Option<ScreenModeReturn>,
+    return_key: egui::Id,
+    facts: ReturnWindowFacts,
+) {
+    let ReturnWindowFacts { target_viewport, target_focused, other_focused, windows_ready, focused_view: _, focused_window, ambiguous_focus } = facts;
+    if let Some(mut returning) = returning {
+        let host = WindowHost::of(ctx);
+        let still_floating = app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&returning.view));
+        let active = active_key(app);
+        let mut release = !still_floating || !host.viewports_available() || active.is_none();
+        let mut follow_focused = false;
+        if !release {
+            if let Some(active) = active.filter(|active| *active != returning.view) {
+                // An explicit activation inside a window body also wins; collect the new target's facts next pass.
+                returning.retarget(active);
+                ctx.data_mut(|data| data.insert_temp(return_key, returning));
+                ctx.request_repaint();
+            } else {
+                let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+                match returning.focus_step(frame, windows_ready, target_viewport.is_some(), target_focused, other_focused) {
+                    ReturnFocus::Release => {
+                        release = true;
+                        follow_focused = true;
+                    }
+                    ReturnFocus::Request => {
+                        // Ask once, after both bodies, so a window opened later cannot steal the requested focus.
+                        let queued = target_viewport.is_some_and(|viewport| host.act(viewport, WindowAction::Focus));
+                        if queued {
+                            ctx.data_mut(|data| data.insert_temp(return_key, returning));
+                            ctx.request_repaint();
+                        } else {
+                            release = true;
+                            follow_focused = true;
+                        }
+                    }
+                    ReturnFocus::Wait => {
+                        ctx.data_mut(|data| data.insert_temp(return_key, returning));
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+        if release {
+            ctx.data_mut(|data| data.remove::<ScreenModeReturn>(return_key));
+            // A denied focus request may leave another window focused without a new focus-gained edge.
+            // Reconcile once on release, then future native focus gains use the ordinary path again.
+            // The view the focused window shows now: a second view closed in this pass leaves its window showing
+            // another tab (#16893).
+            if follow_focused
+                && !ambiguous_focus
+                && let Some(view) = focused_window.and_then(|window| window_shows(app, window))
+                && active_key(app) != Some(view)
+            {
+                activate_view(app, view);
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+/// Whether a zoom edit in a window asks the window to wrap the image (Preferences › General › Zoom
+/// Resizes Windows): the preference is on, the zoom differs from `seen`, the zoom the window last
+/// drew (compared bitwise, so a NaN never asks again and again), and neither view is waiting for a
+/// Fit or Fill Screen: those size the window to their own result whatever the preference says
+/// ([`size_window_to`]), and where the window is unknown they size the image to the window.
+pub(crate) fn wants_wrap(preference: bool, seen: f32, before: &View, after: &View) -> bool {
+    preference && after.zoom.is_finite() && after.zoom.to_bits() != seen.to_bits() && !sizes_to_window(before) && !sizes_to_window(after)
+}
+
+/// Whether `view` is waiting for Fit or Fill Screen, which size the image to the window and not the
+/// window to the image. This counts the first fit a new view is placed with (`ViewRequest::Place`) too: a new window
+/// records its zoom on its first pass and is not wrapped, since Float in Window sized it (#16892).
+pub(crate) fn sizes_to_window(view: &View) -> bool {
+    view.asks(craft::ui::canvas::ViewCommands::FitOnScreen) || view.asks(craft::ui::canvas::ViewCommands::FillScreen)
+}
+
+/// Whether the window records `zoom` as the one it drew: the pass that drew the document once the
+/// camera is the view's, or a pass whose Fit or Fill it consumed. That request is gone by the pass an
+/// animated Fit or Fill lands, so recording it now keeps the window's size then (#18194).
+pub(crate) fn records_zoom(settled: bool, start: &View, after: &View) -> bool {
+    settled || sizes_to_window(start) || sizes_to_window(after)
+}
+
+/// Whether a pass of a floating window can wrap it: there are no OS windows (nothing to size), or the
+/// OS has reported the window's geometry. A window the OS reopens, as every floating one is when Standard
+/// Screen Mode returns from a full-screen mode, reports it only a pass or two later; until then its zoom
+/// change stays pending, so the zoom set in full screen still fits the window (#18198).
+pub(crate) fn reported(viewports_available: bool, has_geometry: bool) -> bool {
+    !viewports_available || has_geometry
+}
+
+/// Whether a floating window's zoom moved while a full-screen mode hid it: `already`, or a hidden pass whose `zoom`
+/// differs from `seen`, the zoom the window last drew. The zoom may come back to `seen` before Standard Screen Mode
+/// returns (200 % and back to 100 %), so the window's last drawn zoom alone cannot tell (#18198).
+pub(crate) fn zoomed_while_hidden(already: bool, seen: f32, zoom: f32) -> bool {
+    already || zoom.to_bits() != seen.to_bits()
+}
+
+/// The zoom a floating window's wrap compares with: `seen`, unless `refit`, the active window coming back from a
+/// full-screen mode in which its zoom moved. That window fits the zoom it has now whatever zoom it last drew, so the
+/// baseline is NaN, which no zoom equals (#18198).
+pub(crate) fn wrap_baseline(seen: f32, refit: bool) -> f32 {
+    if refit { f32::NAN } else { seen }
+}
+
+/// Whether a floating window coming back from a full-screen mode fits its zoom: it is the active window (`focused`)
+/// and `noted`, the view (or document) whose zoom moved in it while hidden, is the one it shows. A tab chosen in full
+/// screen whose own zoom did not move keeps the window's size (#18198).
+pub(crate) fn refits<K: PartialEq>(focused: bool, noted: Option<K>, shown: K) -> bool {
+    focused && noted == Some(shown)
+}
+
+/// Whether the floating window whose note is at `key` refits on this pass ([`refits`]); a note that does not refit
+/// it goes.
+fn take_refit(ctx: &egui::Context, key: egui::Id, focused: bool, shown: ViewKey) -> bool {
+    let noted = ctx.data(|d| d.get_temp::<ViewKey>(key));
+    let refit = refits(focused, noted, shown);
+    if noted.is_some() && !refit {
+        ctx.data_mut(|d| d.remove::<ViewKey>(key));
+    }
+    refit
+}
+
+/// The zoom a floating window last drew, with the view it drew it for.
+fn zoom_key(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document zoom", window))
+}
+
+/// The view whose zoom moved in a floating window while a full-screen mode hid it ([`zoomed_while_hidden`]).
+fn refit_key(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document zoomed in full screen", window))
+}
+
+/// Notes, while a full-screen mode hides the floating windows, each one whose zoom moved since it last drew
+/// ([`zoomed_while_hidden`]): back in Standard Screen Mode the active one fits its zoom (#18198).
+fn note_hidden_zooms(app: &PhotocraftApp, ctx: &egui::Context) {
+    for (group, _) in &app.ui.document_windows.floating {
+        let Some(shown) = group.shown.or_else(|| group.documents.first().copied()) else { continue };
+        let Some(zoom) = view_of(app, shown).map(|view| view.zoom) else { continue };
+        let Some((seen_key, seen)) = ctx.data(|d| d.get_temp::<(ViewKey, f32)>(zoom_key(group.id))) else { continue };
+        let already = ctx.data(|d| d.get_temp::<ViewKey>(refit_key(group.id))) == Some(shown);
+        if seen_key == shown && zoomed_while_hidden(already, seen, zoom) {
+            ctx.data_mut(|d| d.insert_temp(refit_key(group.id), shown));
+        }
+    }
+}
+
+/// Whether the camera the canvas drew this pass is the zoom its view asks for: an animated zoom draws
+/// the eases in between, and a floating window fits the zoom the canvas comes to rest at (#18194).
+pub(crate) fn settled(drawn_zoom: f64, pixels_per_point: f32, view_zoom: f32) -> bool {
+    let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
+    let asked = f64::from(view_zoom);
+    view_zoom.is_finite() && (drawn_zoom * f64::from(ppp) - asked).abs() <= asked.abs() * 1e-6
+}
+
+/// The zoom a floating window's wrap compares with: the zoom it last drew, when it drew `seen_doc`
+/// (a view, or a document) then too, else the zoom it starts this pass with. A window whose shown
+/// view was removed shows its group's next one, and that view's zoom is no change of this one's (#18194).
+pub(crate) fn baseline<K: PartialEq>(seen_doc: K, shown_doc: K, seen_zoom: f32, start_zoom: f32) -> f32 {
+    if seen_doc == shown_doc { seen_zoom } else { start_zoom }
+}
+
+/// The Fit Screen or Fill Screen the user asked of `view` (a menu row, the options bar, an action step), if one waits and
+/// nothing later undoes it. The canvas runs the queued requests in order, so the last one decides: Fit Screen then Fill
+/// Screen is Fill Screen, and either followed by Actual Pixels is neither. A view a new window places fitted
+/// (`ViewRequest::Place`) is not asked: that window is sized by Float in Window (#16892).
+fn asked_fit_or_fill(view: &View) -> Option<ViewCommands> {
+    view.pending.last().and_then(|request| match request {
+        ViewRequest::Command(command @ (ViewCommands::FitOnScreen | ViewCommands::FillScreen)) => Some(*command),
+        _ => None,
+    })
+}
+
+/// The bounds used for both the zoom calculation and the native resize that follows it.
+struct FitFillWindow {
+    inner_size: Vec2,
+    outer: Rect,
+    frame: Vec2,
+    area: Rect,
+    max_inner: Vec2,
+}
+
+impl FitFillWindow {
+    /// Uses the main document area on the same monitor. A window on a different monitor, or without a measured
+    /// document area, keeps the monitor's work area. All bounds returned here are in the window's egui points.
+    fn new(ctx: &egui::Context, main_area: Option<Rect>) -> Option<Self> {
+        let host = WindowHost::of(ctx);
+        let viewport = ctx.viewport_id();
+        let facts = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal)?;
+        let outer = facts.outer?;
+        let inner_size = facts.inner.size();
+        let frame = outer.size() - inner_size;
+        let monitor = host.monitor_of(viewport)?;
+        let zoom = ctx.zoom_factor();
+        let scale = facts.scale?;
+        let monitor_area = monitor.work_points_at(scale * zoom);
+        let monitor_cap = craft::behavior::placement::capped(monitor_area.size() * zoom, &monitor, frame * zoom, MIN_SIZE * zoom) / zoom;
+        let area = main_area
+            .filter(|_| host.monitor_of(egui::ViewportId::ROOT).is_some_and(|root| root.key == monitor.key))
+            .and_then(|area| {
+                let main = host.facts(egui::ViewportId::ROOT)?;
+                (main.scale == Some(scale)).then(|| area.translate(main.inner.min.to_vec2()).intersect(monitor_area))
+            })
+            .filter(|area| (area.size() - frame).min_elem() >= 1.0)
+            .unwrap_or(monitor_area);
+        let max_inner = (area.size() - frame).min(monitor_cap).max(Vec2::splat(1.0 / zoom));
+        Some(Self { inner_size, outer, frame, area, max_inner })
+    }
+
+    fn free_canvas(&self, canvas: Rect) -> Vec2 {
+        (self.max_inner - (self.inner_size - canvas.size())).max(Vec2::splat(1.0))
+    }
+
+    /// Keeps the top-left corner while the new size fits and moves it only as far as needed otherwise.
+    fn resize(&self, ctx: &egui::Context, canvas: Rect, wanted: Vec2) -> bool {
+        let asked = self.inner_size - canvas.size() + wanted;
+        let size = asked.max(MIN_SIZE).min(self.max_inner) + self.frame;
+        let min = self.outer.min.min(self.area.max - size).max(self.area.min);
+        WindowHost::of(ctx).set_outer(ctx.viewport_id(), Rect::from_min_size(min, size))
+    }
+}
+
+/// The view a Fit Screen or Fill Screen (`command`) gives a floating window that may grow to `free`, the canvas size at
+/// the largest the available area allows: `drawn` is the view the window's canvas showed this pass at `canvas`, `start` the
+/// view it started the pass with. Fit Screen fits the image to the free area; Fill Screen covers it. The window then
+/// wraps to this view ([`wrapped_canvas`]), so Fit Screen sizes it to the fitted image and Fill Screen to the free area.
+fn fit_fill_view(
+    command: craft::ui::canvas::ViewCommands,
+    drawn: &craft::behavior::CanvasView,
+    start: &View,
+    canvas: Rect,
+    free: Vec2,
+    target: &craft::ui::canvas::ViewTarget,
+    ppp: f32,
+) -> craft::behavior::CanvasView {
+    let mut view = *drawn;
+    view.rect = Rect::from_min_size(drawn.rect.min, drawn.rect.size() + free - canvas.size());
+    view.zoom = craft::behavior::CanvasView::points_per_unit(f64::from(start.zoom), ppp);
+    view.center = craft::behavior::kurbo::Point::new(f64::from(start.center[0]), f64::from(start.center[1]));
+    command.apply(&mut view, target, None, ppp, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
+    view
+}
+
+/// A Ctrl+Alt++ / Ctrl+Alt+- press: the zoom the window had drawn and the frame of the press. It
+/// inverts Resize Windows to Fit until the pass that lands its zoom (#18196).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InvertedZoom {
+    pub(crate) from: f32,
+    pub(crate) frame: u64,
+}
+
+impl InvertedZoom {
+    /// Whether a pass at `frame` whose canvas rests at `zoom` ends the press: it landed a new zoom,
+    /// or it comes after the frame the key was dispatched in and still shows the old zoom, as a key
+    /// at the zoom limit leaves it. The pass of the press itself may not have run the key yet.
+    pub(crate) fn ends(self, frame: u64, zoom: f32) -> bool {
+        zoom.to_bits() != self.from.to_bits() || frame > self.frame.saturating_add(1)
+    }
+}
+
+/// Whether this pass's Ctrl+Alt++ / Ctrl+Alt+- should invert Resize Windows to Fit for that zoom
+/// (#18196). Only those zoom keys: Alt+wheel and Ctrl+Alt+wheel stay on the preference as-is.
+pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool {
+    input.events.iter().any(|event| match event {
+        egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.command && modifiers.alt => {
+            matches!(*key, egui::Key::Equals | egui::Key::Plus | egui::Key::Minus)
+        }
+        _ => false,
+    })
+}
+
+/// Closes the floating window `id`: its views return to the docked tabs, each keeping its own view state.
 fn close_window(app: &mut PhotocraftApp, id: u64) {
-    app.ui.window_views.remove(&id);
     app.ui.document_windows.close_window(id);
+    let key = egui::Id::unique(("floating document viewport", id));
+    app.ctx().data_mut(|d| d.remove_temp::<egui::ViewportId>(key));
+}
+
+/// The key of document `idx`'s front view: the view `app.ui.views[idx]` holds, which the Navigator, the status bar,
+/// the View menu and the tools work on. `None` with no document `idx`.
+pub(crate) fn front_key(app: &PhotocraftApp, idx: usize) -> Option<ViewKey> {
+    app.session.documents().get(idx).map(|st| app.ui.extra_views.front(st.doc.id))
+}
+
+/// The key of the active document's front view: the view the tools, the Navigator and the View menu work on.
+pub(crate) fn active_key(app: &PhotocraftApp) -> Option<ViewKey> {
+    app.session.active().map(|st| app.ui.extra_views.front(st.doc.id))
+}
+
+/// The view of `key`: its document's front view in `app.ui.views`, any other in `app.ui.extra_views`. `None` when
+/// its document is closed or the view is gone.
+pub(crate) fn view_of(app: &PhotocraftApp, key: ViewKey) -> Option<View> {
+    let idx = super::tabs::document_index(app, key.doc)?;
+    if app.ui.extra_views.front(key.doc) == key { app.ui.views.get(idx).cloned() } else { app.ui.extra_views.get(key).cloned() }
+}
+
+/// The view of `key` to edit in place, wherever it is kept ([`view_of`]).
+pub(crate) fn view_mut(app: &mut PhotocraftApp, key: ViewKey) -> Option<&mut View> {
+    if app.ui.extra_views.front(key.doc) == key {
+        let idx = super::tabs::document_index(app, key.doc)?;
+        app.ui.views.get_mut(idx)
+    } else {
+        app.ui.extra_views.get_mut(key)
+    }
+}
+
+/// Stores `view` as the view of `key`, wherever that view is kept ([`view_of`]).
+pub(crate) fn store_view(app: &mut PhotocraftApp, key: ViewKey, view: View) {
+    if let Some(slot) = view_mut(app, key) {
+        *slot = view;
+    }
+}
+
+/// Makes `key` its document's front view: its view moves into `app.ui.views` and the one there waits in
+/// `app.ui.extra_views` under its own key. Nothing changes for the front view or a view no longer kept.
+pub(crate) fn make_front(app: &mut PhotocraftApp, key: ViewKey) {
+    let front = app.ui.extra_views.front(key.doc);
+    if front == key {
+        return;
+    }
+    let Some(idx) = super::tabs::document_index(app, key.doc) else { return };
+    if app.ui.views.get(idx).is_none() {
+        return;
+    }
+    let Some(incoming) = app.ui.extra_views.remove(key) else { return };
+    let Some(slot) = app.ui.views.get_mut(idx) else { return };
+    let outgoing = std::mem::replace(slot, incoming);
+    app.ui.extra_views.insert(front, outgoing);
+    app.ui.extra_views.set_front(key);
+}
+
+/// Activates the view `key`: its document becomes the active one and the view its front view.
+pub(crate) fn activate_view(app: &mut PhotocraftApp, key: ViewKey) {
+    let Some(idx) = super::tabs::document_index(app, key.doc) else { return };
+    make_front(app, key);
+    app.session.set_active(idx);
+}
+
+/// The canvas that shows the view `key` now: the floating window that shows it, its pane while the document area is
+/// arranged, or the main window's single canvas. `None` for a view in a hidden tab, a window put away by a full-screen
+/// mode, or a closed document.
+pub(crate) fn host_of(app: &PhotocraftApp, key: ViewKey) -> Option<CanvasHost> {
+    let idx = super::tabs::document_index(app, key.doc)?;
+    let windows = &app.ui.document_windows;
+    if !full_screen_shows_active(app)
+        && let Some((group, _)) = windows.floating.iter().find(|(g, _)| g.shown.or_else(|| g.documents.first().copied()) == Some(key))
+    {
+        return Some(CanvasHost { idx, window: Some(group.id), view: key.view });
+    }
+    let main = CanvasHost { idx, window: None, view: key.view };
+    match super::document_area::pane_views(app, app.last_canvas_rect) {
+        Some(panes) => panes.iter().any(|(shown, _, _)| *shown == key).then_some(main),
+        None => (super::tabs::main_canvas_key(app) == Some(key)).then_some(main),
+    }
+}
+
+/// The views of document `doc` that a tab, pane or window shows, docked groups first.
+pub(crate) fn views_of(app: &PhotocraftApp, doc: DocId) -> Vec<ViewKey> {
+    let windows = &app.ui.document_windows;
+    windows
+        .docked
+        .iter()
+        .chain(windows.floating.iter().map(|(group, _)| group))
+        .flat_map(|group| group.documents.iter())
+        .filter(|k| k.doc == doc)
+        .copied()
+        .collect()
+}
+
+/// Closes the view `key` when its document has another one: the tab, pane or window goes, the document stays open,
+/// and when `key` was in front another view of the document takes its place. `false` (nothing changes) for a
+/// document's last view: closing that closes the document, which the caller does through the guarded close.
+pub(crate) fn close_view(app: &mut PhotocraftApp, key: ViewKey) -> bool {
+    let views = views_of(app, key.doc);
+    if !views.contains(&key) {
+        return false;
+    }
+    let Some(other) = views.iter().copied().find(|k| *k != key) else { return false };
+    if app.ui.extra_views.front(key.doc) == key {
+        make_front(app, other);
+    }
+    let windows = &mut app.ui.document_windows;
+    for group in windows.docked.iter_mut().chain(windows.floating.iter_mut().map(|(group, _)| group)) {
+        let Some(at) = group.documents.iter().position(|k| *k == key) else { continue };
+        group.documents.remove(at);
+        if group.shown == Some(key) {
+            group.shown = group.documents.get(at).or_else(|| at.checked_sub(1).and_then(|before| group.documents.get(before))).copied();
+        }
+    }
+    windows.docked.retain(|group| !group.documents.is_empty());
+    windows.floating.retain(|(group, _)| !group.documents.is_empty());
+    app.ui.extra_views.remove(key);
+    true
 }
 
 /// Puts `app.ui.document_windows` in step with the open documents: a document no group holds joins the docked
@@ -38,9 +513,10 @@ fn close_window(app: &mut PhotocraftApp, id: u64) {
 /// it. The framework keeps groups of document ids and has no add of its own, so a new document floats in a
 /// throwaway window and closing that window docks it.
 pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
+    app.ui.extra_views.retain_documents(ids);
     let windows = &mut app.ui.document_windows;
     for group in windows.docked.iter_mut().chain(windows.floating.iter_mut().map(|(group, _)| group)) {
-        group.documents.retain(|id| ids.contains(id));
+        group.documents.retain(|key| ids.contains(&key.doc));
         if group.shown.is_some_and(|shown| !group.documents.contains(&shown)) {
             group.shown = group.documents.first().copied();
         }
@@ -50,84 +526,1002 @@ pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
     for id in emptied {
         close_window(app, id);
     }
+    // A new document's first view; a document showing any view already (its first one may have closed) keeps those.
     for id in ids {
-        app.ui.document_windows.add_document(id);
+        if views_of(app, *id).is_empty() {
+            app.ui.document_windows.add_document(&ViewKey::first(*id));
+        }
     }
 }
 
+/// Whether the main window's document area shows the active document in place of the floating windows: in Full
+/// Screen Mode With Menu Bar and Full Screen Mode while every open document floats (#16846). The windows are not
+/// shown then, and they keep their places and sizes, so Standard Screen Mode floats them again where they were. A mix
+/// of docked and floating documents keeps the windows.
+pub(crate) fn full_screen_shows_active(app: &PhotocraftApp) -> bool {
+    app.ui.view.screen_mode != ScreenMode::Standard
+        && !app.ui.document_windows.floating.is_empty()
+        && app.session.active().is_some()
+        && super::tabs::docked_document_indices(app).is_empty()
+}
+
+/// With Open Documents as Tabs on, the documents in `new` that just opened join the window of `previous`, the
+/// document that was active before them, as tabs, the active one in front: as a tab next to the active document,
+/// wherever its window is (#19797). `previous`'s front view decides: when it is docked they stay in the docked tabs
+/// where [`sync_documents`] put them, and when it floats they join its window, a window showing another view of a
+/// document (New Window for Document) too. A new document a command already floated keeps its window.
+pub(crate) fn join_active_window(app: &mut PhotocraftApp, previous: DocId, new: &[DocId]) {
+    let previous = app.ui.extra_views.front(previous);
+    let windows = &app.ui.document_windows;
+    if windows.docked.iter().any(|group| group.documents.contains(&previous)) {
+        return;
+    }
+    let Some(at) = windows.floating.iter().position(|(group, _)| group.documents.contains(&previous)) else {
+        return;
+    };
+    // The first view of each new document that sits in the docked tabs.
+    let joining: Vec<ViewKey> =
+        new.iter().map(|id| ViewKey::first(*id)).filter(|key| windows.docked.iter().any(|group| group.documents.contains(key))).collect();
+    if joining.is_empty() {
+        return;
+    }
+    let active = active_key(app);
+    let windows = &mut app.ui.document_windows;
+    for group in &mut windows.docked {
+        group.documents.retain(|id| !joining.contains(id));
+        if group.shown.is_some_and(|shown| joining.contains(&shown)) {
+            group.shown = group.documents.first().copied();
+        }
+    }
+    windows.docked.retain(|group| !group.documents.is_empty());
+    let Some((group, _)) = windows.floating.get_mut(at) else { return };
+    group.shown = active.filter(|id| joining.contains(id)).or_else(|| joining.last().copied());
+    group.documents.extend(joining);
+}
+
+/// Records the last active document while its windows are hidden, and reads the pending Standard-mode return.
+fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) -> Option<ScreenModeReturn> {
+    let return_key = egui::Id::unique("screen mode floating document return");
+    if hidden {
+        // The measurement covers two ordinary floating windows. Keep other layouts and minimized windows on
+        // their existing focus path, and refresh the target when Ctrl+Tab changes it while full screen.
+        let minimized = ctx.input(|i| i.raw.viewports.iter().any(|(id, info)| *id != egui::ViewportId::ROOT && info.minimized == Some(true)));
+        // Once an unmeasured layout was observed, keep that choice while its OS windows are hidden.
+        let eligible = app.session.documents().len() == 2
+            && app.ui.document_windows.floating.len() == 2
+            && !minimized
+            && ctx.data(|data| data.get_temp::<ScreenModeReturn>(return_key).is_none_or(|pending| pending.eligible));
+        let returning = active_key(app).map(|view| ScreenModeReturn { view, eligible, opening_frame: None, requested_frame: None });
+        ctx.data_mut(|data| match returning {
+            Some(returning) => {
+                data.insert_temp(return_key, returning);
+            }
+            None => {
+                data.remove::<ScreenModeReturn>(return_key);
+            }
+        });
+        return None;
+    }
+    ctx.data_mut(|data| {
+        if app.ui.view.screen_mode == ScreenMode::Standard {
+            let returning = data
+                .get_temp::<ScreenModeReturn>(return_key)
+                // A layout changed during reopening returns to its existing native focus path.
+                .filter(|pending| pending.eligible && app.session.documents().len() == 2 && app.ui.document_windows.floating.len() == 2)
+                .and_then(|mut pending| {
+                    // Ctrl+Tab, menu and control activations own the next focus request just as a pointer choice does.
+                    pending.retarget(active_key(app)?);
+                    Some(pending)
+                });
+            if returning.is_none() {
+                data.remove::<ScreenModeReturn>(return_key);
+            }
+            returning
+        } else {
+            data.remove::<ScreenModeReturn>(return_key);
+            None
+        }
+    })
+}
+
 /// The floating document windows, each in its own OS window (or on the fallback layer where there is
-/// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent.
+/// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
+/// document area shows the active document full screen ([`full_screen_shows_active`]).
 pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let raise = ui.ctx().data_mut(|data| {
+        let key = raise_request_key();
+        let request = data.get_temp::<RaiseRequest>(key)?;
+        data.remove::<RaiseRequest>(key);
+        Some(request)
+    });
+    let hidden = full_screen_shows_active(app);
+    let mut returning = screen_mode_return(app, ui.ctx(), hidden);
+    if hidden {
+        note_hidden_zooms(app, ui.ctx());
+        return;
+    }
+    let raise = raise.and_then(|request| {
+        if active_key(app) != Some(request.view) {
+            return None;
+        }
+        let windows = &mut app.ui.document_windows;
+        if windows.docked.iter().any(|group| group.documents.contains(&request.view)) {
+            return None;
+        }
+        let (group, _) = windows.floating.iter_mut().find(|(group, _)| group.documents.contains(&request.view))?;
+        group.shown = Some(request.view);
+        Some((group.id, request.restore_minimized))
+    });
+    let return_key = egui::Id::unique("screen mode floating document return");
+    let mut return_facts = ReturnWindowFacts { windows_ready: true, ..Default::default() };
     let windows: Vec<(u64, Rect)> = app.ui.document_windows.floating.iter().map(|(g, rect)| (g.id, *rect)).collect();
     let mut closed = Vec::new();
+    // The windows whose close button closed their document's last view, and whether each held the keyboard.
+    let mut closed_documents: Vec<(u64, bool)> = Vec::new();
+    let mut docked = Vec::new();
+    let dock_target = app.dock_drop_rect;
+    // Which view each window shows and which container shows it this pass, so the window of the active view can be
+    // found afterwards, and whether a window asked for the keyboard as the app was opening it (#16891).
+    let mut shown_by_window: Vec<(ViewKey, egui::Id)> = Vec::with_capacity(windows.len());
+    let mut the_app_took_the_keyboard = false;
+    let mut minimized_active = None;
+    let mut tab_rows = Vec::new();
+    // The floating window whose focus gain activated a view this pass, if any ([`close_views`]).
+    let mut activated_by = None;
+    let main_focused = WindowHost::of(ui.ctx()).facts(egui::ViewportId::ROOT).is_some_and(|facts| facts.focused && facts.state != WindowState::Minimized);
+    if main_focused {
+        raise_in_stacking(ui.ctx(), None);
+    }
     for (id, rect) in windows {
+        // A window of tabs shows the active document's front view when it holds it, whichever way it became active
+        // (#19797).
+        if let Some(active) = active_key(app)
+            && let Some((group, _)) = app.ui.document_windows.floating.iter_mut().find(|(g, _)| g.id == id)
+            && group.documents.len() > 1
+            && group.documents.contains(&active)
+        {
+            group.shown = Some(active);
+        }
+        let tab_row = window_tabs(app, id);
+        // Grouped tabs retain their existing monitor cap.
+        let fit_fill_area = if tab_row.is_none() { app.document_arrange_area } else { None };
         let shown = app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown.or_else(|| g.documents.first().copied()));
-        let Some(doc) = shown.and_then(|d| crate::canvas::tabs::document_index(app, d)) else { continue };
+        let Some((key, doc)) = shown.and_then(|key| Some((key, crate::canvas::tabs::document_index(app, key.doc)?))) else { continue };
         let title = format!("{} — window {}", crate::canvas::tabs::titled_name(app, &app.session.documents()[doc]), id);
-        // A New Window for Document keeps its own view beside the document's; any other floating window
-        // draws the document's own view, which the Navigator, the status bar's zoom and the View commands
-        // edit (#11276). Either is read here, inside the loop: a Scroll All Windows pan in a window drawn
-        // earlier in it may have moved it since the list was taken.
-        let own = app.ui.window_views.contains_key(&id);
-        let Some(start) = (if own { app.ui.window_views.get(&id) } else { app.ui.views.get(doc) }).cloned() else { continue };
-        let preference = app.session.prefs().general.zoom_resizes_windows;
+        // The window draws the view it shows: its document's front view, which the Navigator, the status bar's zoom
+        // and the View commands edit (#11276), or another view of the document (New Window for Document), kept beside
+        // it. It is read here, inside the loop: a Scroll All Windows pan in a window drawn earlier in it may have
+        // moved it since the list was taken.
+        let Some(start) = view_of(app, key) else { continue };
+        // The zoom this window last drew, which a View › Zoom In, Zoom Out or 100 % changed while the
+        // main window ran and the floating one had not drawn yet (#18194). Remembered with the
+        // view it was drawn for: one the window begins to show starts a fresh baseline.
+        let zoom_key = zoom_key(id);
+        let seen = ui
+            .ctx()
+            .data(|d| d.get_temp::<(ViewKey, f32)>(zoom_key))
+            .map_or(start.zoom, |(seen_key, seen_zoom)| baseline(seen_key, key, seen_zoom, start.zoom));
+        let invert_key = egui::Id::unique(("floating document zoom inverts", id));
+        let frame = ui.ctx().cumulative_frame_nr();
         let size = app.session.documents()[doc].doc.size;
         let doc_size = Size::new(f64::from(size.width), f64::from(size.height));
-        let focused = app.session.active_index() == Some(doc);
+        // The active document's front view is the one the tools work on.
+        let focused = active_key(app) == Some(key);
+        // Back from a full-screen mode in which this window's zoom moved, the active window fits its zoom and the
+        // others keep their size (#18198). The note is the view's: a tab the window shows instead, unzoomed,
+        // keeps the window's size.
+        let refit_key = refit_key(id);
+        let refit = take_refit(ui.ctx(), refit_key, focused, key);
+        let bar_title = {
+            let text = crate::canvas::tabs::tab_title_at(app, doc, start.zoom * 100.0);
+            if app.session.documents()[doc].is_dirty() { Title::unsaved(text) } else { Title::new(text) }
+        };
         let mut view = start.clone();
-        let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
+        let mut fit_or_fill = asked_fit_or_fill(&start);
+        let mut dock = false;
+        let mut bar_rect = None;
+        let mut clicked = false;
+        let mut sampling_press = false;
+        let mut sampling_viewport = egui::ViewportId::ROOT;
+        let mut row_height = 0.0;
+        // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
+        // no longer sends the document behind it (#10893); it drops below a dialog the main window opens, staying
+        // shown, as a filter dialog previews its result on the document, and behind other apps' windows while the app
+        // is inactive.
+        let window = DocumentWindow::new(title).first_placed(rect).level(WindowLevel::Palette);
+        let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
+            clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
+            // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
+            // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
+            // read from this window's own input: a native window's keys never reach the main window's.
+            let pressed = ui.input(invert_resize_for_ctrl_alt_zoom).then_some(InvertedZoom { from: seen, frame });
+            let inverted = pressed.or_else(|| ui.ctx().data(|d| d.get_temp::<InvertedZoom>(invert_key)));
+            let preference = app.session.prefs().general.zoom_resizes_windows ^ inverted.is_some();
+            if let Some(pressed) = pressed {
+                ui.ctx().data_mut(|d| d.insert_temp(invert_key, pressed));
+            }
+            if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
+                if bar.close {
+                    cx.request_close();
+                }
+                dock |= dropped_on_main(ui, id, bar.rect, dock_target);
+                bar_rect = Some(bar.rect);
+            }
+            // A window holding more than one document shows a tab row under its title bar (#19797).
+            if let Some((tabs, selected)) = &tab_row {
+                let large = app.session.prefs().workspace.large_tabs;
+                let row = egui::Panel::top(egui::IdSalt::new(("floating document tabs", id)))
+                    .resizable(false)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui));
+                row_height = row.response.rect.height();
+                tab_rows.push((id, row.inner));
+            }
+            // The window's status bar along its bottom, before the canvas takes the rest; a zoom typed into it applies
+            // to the view the canvas draws this pass.
+            let host = CanvasHost { idx: doc, window: Some(id), view: key.view };
+            let viewport = ui.ctx().viewport_id();
+            if viewport != egui::ViewportId::ROOT
+                && WindowHost::of(ui.ctx())
+                    .facts(viewport)
+                    .is_some_and(|facts| facts.state == WindowState::Normal && facts.outer.is_some() && facts.scale.is_some())
+            {
+                // The commands routed here by the menu bar or a shortcut ordinarily run inside the canvas.
+                // Put them after the app's queued requests so the window can honor the same final command.
+                let chain = CommandChain::default();
+                while let Some((command, _)) = take_around::<ViewCommands>(ui.ctx(), host.canvas_id(), &chain) {
+                    view.request(command);
+                    fit_or_fill = asked_fit_or_fill(&view);
+                }
+            }
+            let shown = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view);
+            let edited = egui::Panel::bottom(egui::IdSalt::new(("floating document status", id)))
+                .resizable(false)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| crate::panels::document_window_status(app, ui, doc, shown))
+                .inner;
+            if let Some(edited) = edited {
+                // The window's own scale, which its canvas builds its view with: it may sit on another display.
+                let ppp = ui.ctx().pixels_per_point();
+                view.set_from(&edited, ppp);
+            }
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
-            let (after, canvas) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
+            let (mut after, canvas, sampled) = document_window_canvas(app, ui, host, key, view.clone(), focused);
+            sampling_press |= sampled;
+            if sampled {
+                sampling_viewport = ui.ctx().viewport_id();
+            }
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
-            let host = CanvasHost { idx: doc, window: Some(id) };
-            if wants_wrap(preference, &start, &after)
-                && let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)
+            // Fit Screen and Fill Screen in a floating window size the window to the result, with the preference on
+            // or off: Fit Screen to the image fitted to the free area, Fill Screen to the free area (#18195).
+            let sized = fit_or_fill.and_then(|command| {
+                let window = FitFillWindow::new(ui.ctx(), fit_fill_area)?;
+                let free = window.free_canvas(canvas);
+                let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)?;
+                let fitted = fit_fill_view(
+                    command,
+                    &drawn,
+                    &start,
+                    canvas,
+                    free,
+                    &super::view_target(app, doc, ui.ctx().pixels_per_point(), super::scroll_bar_thickness(app, ui)),
+                    ui.ctx().pixels_per_point(),
+                );
+                let wanted = if command == ViewCommands::FillScreen {
+                    free
+                } else {
+                    // Fit wraps the window's frame around the image at the fitted zoom.
+                    let mut framed = fitted;
+                    framed.rect = drawn.rect;
+                    wrapped_canvas(&framed, doc_size, canvas)
+                };
+                Some((window, fitted, wanted))
+            });
+            if let Some((window, fitted, wanted)) = sized
+                && window.resize(ui.ctx(), canvas, wanted)
             {
-                DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
+                after.set_from(&fitted, ui.ctx().pixels_per_point());
+                // The window now fits this zoom: no later pass wraps it again (#18194).
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(zoom_key, (key, after.zoom));
+                    d.remove::<ViewKey>(refit_key);
+                });
+            } else if let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view) {
+                // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
+                // camera the canvas comes to rest at, not the first eased frame.
+                let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
+                if settled && wants_wrap(preference, wrap_baseline(seen, refit), &start, &after) {
+                    DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
+                }
+                // Only the pass that drew the document records its zoom: one that drew nothing, as a window
+                // yet to be shown does, keeps the change pending for the pass that draws it (#18194). So does
+                // an ease still running: the wrap waits for the zoom it lands on, unless it eases a Fit or
+                // Fill, whose consumed request no later pass can see.
+                // A window the OS has not reported yet could not wrap: its change stays pending too (#18198).
+                let os = WindowHost::of(ui.ctx());
+                let has_geometry = os.facts(ui.ctx().viewport_id()).is_some_and(|facts| facts.outer.is_some() && facts.scale.is_some());
+                let settled = settled && reported(os.viewports_available(), has_geometry);
+                if records_zoom(settled, &start, &after) {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(zoom_key, (key, after.zoom));
+                        d.remove::<ViewKey>(refit_key);
+                    });
+                }
+                if settled && inverted.is_some_and(|inverted| inverted.ends(frame, after.zoom)) {
+                    ui.ctx().data_mut(|d| d.remove::<InvertedZoom>(invert_key));
+                }
             }
             view = after;
         });
         let output = inner.output;
+        dock |= os_move_dropped(app, ui.ctx(), id, output.response.id, bar_rect, dock_target);
+        if dock {
+            docked.push((id, key));
+            continue;
+        }
+        follow_os_window(app, ui.ctx(), id, output.response.id);
+        if let Some((_, restore_minimized)) = raise.filter(|(window, _)| *window == id) {
+            raise_window(ui.ctx(), output.response.id, restore_minimized);
+        }
+        // Any view of the active document: its active view may be a second one that was minimised before this one.
+        if follow_minimized(ui.ctx(), id, output.response.id) && active_key(app).is_some_and(|active| active.doc == key.doc) {
+            // By key: a later window's close in this pass may shift the document's index.
+            minimized_active = Some((id, key));
+        }
+        sync_inline_floating_rect(app, ui.ctx(), id, output.response.id, output.response.rect);
+        fit_tab_row(app, ui.ctx(), id, row_height);
         if output.close_requested.is_some() {
-            closed.push(id);
+            if views_of(app, key.doc).len() > 1 {
+                // One of two views of a document (New Window for Document): closing it leaves the document open.
+                closed.push(ClosedView { key, window: id, focused: output.focused, tab: false });
+            } else {
+                // Closing a floating document closes the document, as in the reference application, through the
+                // guarded close the tab's × takes: a document with unsaved changes asks first, and the window stays
+                // until it is answered (#16415). The window goes with the document.
+                let doc_id = app.session.documents()[doc].doc.id;
+                super::tabs::close_document(app, ui.ctx(), doc_id);
+                // A window of tabs that outlives the close shows another view, which becomes the active one after
+                // this pass's closes ([`activate_shown`]), as after the tab's × (#21700 review).
+                if super::tabs::document_index(app, doc_id).is_none() {
+                    closed_documents.push((id, output.focused));
+                }
+            }
         }
-        if output.focus_gained && app.session.active_index() != Some(doc) {
-            app.session.set_active(doc);
+        note_floating_focus(ui.ctx(), id, output.focus_gained);
+        // Whether the app has already seen this window standing without the keyboard: from then on its keyboard came
+        // from the user, whoever opened the window (#16891).
+        let picked_return = returning.is_some() && clicked;
+        if picked_return {
+            // A pointer choice ends restoration, even without native focus acknowledgement.
+            // Sampling below still defers activation rather than changing the painting target.
+            returning = None;
+            ui.ctx().data_mut(|data| data.remove::<ScreenModeReturn>(return_key));
         }
+        let brought_forward = the_user_brought_it_forward(ui.ctx(), id, output.response.id);
+        if (output.focus_gained || picked_return)
+            && returning.is_none()
+            && !app.canvas_tools.mover.dragging()
+            && crate::layer_transfer::pointer_if_armed(app, ui.ctx()).is_none()
+            && active_key(app) != Some(key)
+        {
+            if !brought_forward && !picked_return {
+                // The keyboard went to a window the app opened itself: that is not a choice of document. The
+                // document that was active when the command ran stays active, and its own window is the one to
+                // bring in front of the run the command opened (#16891). No activation is due later either, so
+                // the sampling case below does not apply to it.
+                the_app_took_the_keyboard = true;
+            } else if sampling_press && app.session.active_index() != Some(doc) {
+                // Sampling keeps the session's active document. Its next non-sampling gesture or genuine keyboard
+                // interaction promotes the sampled window in its own input pass, before commands can edit a document.
+                ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window: id, viewport: sampling_viewport }));
+            } else {
+                activate_view(app, key);
+                activated_by = Some(id);
+                ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+            }
+        }
+        // A view's × on this window's tab row closes with the window's close button's closes, which know whether the
+        // window held the keyboard (#16893).
+        for (_, row) in tab_rows.iter_mut().filter(|(window, _)| *window == id) {
+            take_view_closes(&mut row.events, id, output.focused, &mut closed);
+        }
+        if output.focused {
+            return_facts.ambiguous_focus |= return_facts.focused_view.is_some_and(|focused| focused != key);
+            return_facts.focused_view = Some(key);
+            return_facts.focused_window = Some(id);
+        }
+        if let Some(returning) = returning {
+            let host = WindowHost::of(ui.ctx());
+            let viewport = host.viewport_of(output.response.id);
+            return_facts.windows_ready &= viewport.and_then(|viewport| host.facts(viewport)).is_some();
+            if key == returning.view {
+                return_facts.target_viewport = viewport;
+                return_facts.target_focused = output.focused;
+            } else {
+                return_facts.other_focused |= output.focused;
+            }
+        }
+        shown_by_window.push((key, output.response.id));
         // A window that took the wanted size shows the whole image: centre it. One the work area capped
         // keeps the zoomed spot.
         if output.wrapped == Some(Wrapped::Fits) {
             view.center = [size.width as f32 / 2.0, size.height as f32 / 2.0];
         }
-        if own {
-            if let Some(v) = app.ui.window_views.get_mut(&id) {
-                *v = view;
-            }
-        } else if let Some(v) = app.ui.views.get_mut(doc) {
-            *v = view;
+        store_view(app, key, view);
+    }
+    // What was done on the windows' tab rows, once every window drew: a close there may shift document indices.
+    for (_, row) in tab_rows {
+        let _ = super::tabs::apply(app, ui.ctx(), row);
+    }
+    // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
+    close_views(app, ui.ctx(), closed, activated_by);
+    for (window, focused) in closed_documents {
+        activate_shown(app, window, focused, activated_by);
+    }
+    if let Some((window, minimized)) = minimized_active
+        && active_key(app).is_some_and(|active| active.doc == minimized.doc)
+        && let Some(next) = frontmost_visible(app, ui.ctx(), window)
+    {
+        activate_view(app, next);
+    }
+    finish_screen_mode_return(app, ui.ctx(), returning, return_key, return_facts);
+    // A window the app opened took the keyboard as it opened: the document that was active when the command ran is
+    // still the active one, so its own window is the one the system should hold the keyboard in (#16891). The
+    // request goes after the loop, because the window the command opened last is the one that took the keyboard.
+    if the_app_took_the_keyboard {
+        let host = WindowHost::of(ui.ctx());
+        let active = active_key(app);
+        if let Some((_, container)) = shown_by_window.iter().find(|(key, _)| Some(*key) == active)
+            && let Some(viewport) = host.viewport_of(*container)
+        {
+            host.act(viewport, WindowAction::Focus);
         }
     }
-    for id in closed {
+    // A window whose title bar was dropped on the main window's tabs goes back into them, its document in front.
+    for (id, key) in docked {
         close_window(app, id);
+        activate_view(app, key);
+        // The OS window closes in the next pass, the first that no longer shows it; nothing else may ask for one.
+        ui.ctx().request_repaint();
     }
 }
 
-/// The canvas of the document window `window` showing document `doc`, drawn in its own viewport.
+/// A view whose floating window's close button was pressed while its document has another view, or whose tab on a
+/// floating window's tab row was closed.
+#[derive(Clone, Copy, Debug)]
+struct ClosedView {
+    key: ViewKey,
+    /// The floating window that showed it.
+    window: u64,
+    /// Whether that window held the keyboard.
+    focused: bool,
+    /// Closed by its tab's × (or a middle click) rather than the window's close button.
+    tab: bool,
+}
+
+/// Moves the view closes among a floating window's tab-row `events` to `closed`, as closes in `window`, which held the
+/// keyboard when `focused`.
+fn take_view_closes(events: &mut Vec<DocumentTabsEvent<DocTab>>, window: u64, focused: bool, closed: &mut Vec<ClosedView>) {
+    events.retain(|event| match event {
+        DocumentTabsEvent::CloseRequested(DocTab::View(key)) => {
+            closed.push(ClosedView { key: *key, window, focused, tab: true });
+            false
+        }
+        _ => true,
+    });
+}
+
+/// Closes the views whose window's close button or tab was pressed this pass ([`ClosedView`]). `activated_by` is the
+/// floating window whose focus gain activated a view this pass: a later choice than any close's, which it keeps.
+fn close_views(app: &mut PhotocraftApp, ctx: &egui::Context, closed: Vec<ClosedView>, activated_by: Option<u64>) {
+    for ClosedView { key, window, focused, tab } in closed {
+        let open = super::tabs::document_index(app, key.doc).is_some();
+        let alone = if tab {
+            // The tab's close, with its guards: a document's last view closes the document through the guarded close.
+            let alone = views_of(app, key.doc).len() > 1;
+            super::tabs::close_tab(app, ctx, key);
+            alone && !views_of(app, key.doc).contains(&key)
+        } else {
+            // The window's close button keeps the tab's Perspective Crop guard.
+            !super::tabs::perspective_crop_keeps(app, key) && close_view(app, key)
+        };
+        // A document's last tab whose guarded close went through: the document is gone, and the window of tabs shows
+        // another document's view, which the document closed last may not have left active (#21700 review).
+        let removed = tab && open && super::tabs::document_index(app, key.doc).is_none();
+        if alone || removed {
+            activate_shown(app, window, focused, activated_by);
+        } else if !tab && views_of(app, key.doc) == [key] {
+            // Both views of a document closed in one pass: the second is its last view by now, and closing it closes
+            // the document through the guarded close.
+            super::tabs::close_document(app, ctx, key.doc);
+        }
+    }
+}
+
+/// After a close in the floating window `window`, which held the keyboard when `focused`: a window of tabs stays with
+/// its other tabs and keeps the keyboard, and no focus gain follows, so the view it shows now is the active one, as a
+/// focus gain on it would make it (#16893). Another window that took the keyboard in this pass (`activated_by`) keeps
+/// the view its focus gain activated; a window that is gone activates nothing.
+fn activate_shown(app: &mut PhotocraftApp, window: u64, focused: bool, activated_by: Option<u64>) {
+    if focused
+        && activated_by.is_none_or(|by| by == window)
+        && let Some(shown) = window_shows(app, window)
+        && active_key(app) != Some(shown)
+    {
+        activate_view(app, shown);
+    }
+}
+
+/// The view the floating window `window` shows, `None` once it is gone.
+fn window_shows(app: &PhotocraftApp, window: u64) -> Option<ViewKey> {
+    let (group, _) = app.ui.document_windows.floating.iter().find(|(group, _)| group.id == window)?;
+    group.shown.or_else(|| group.documents.first().copied())
+}
+
+fn raise_window(ctx: &egui::Context, container: egui::Id, restore_minimized: bool) {
+    let host = WindowHost::of(ctx);
+    if let Some(viewport) = host.viewport_of(container) {
+        let minimized = ctx.input(|input| input.raw.viewports.get(&viewport).and_then(|info| info.minimized) == Some(true));
+        if restore_minimized || !minimized {
+            host.act(viewport, WindowAction::Focus);
+        }
+    } else {
+        craft::ui::runtime::overlay::raise(ctx, container);
+    }
+}
+
+#[cfg(test)]
+#[path = "activate_raises_floating_window_tests.rs"]
+mod activate_raises_floating_window_tests;
+
+/// Whether the floating document window `window` (the container `container`) took the keyboard because the user
+/// brought it forward. The app has to have seen the window standing without the keyboard once for that: a window
+/// that arrives holding it, as every window of Float All in Windows does as it opens, was opened by the app, and
+/// its keyboard is not a choice of document (#16891).
+///
+/// Once the app has seen a window without the keyboard it reads every later focus gain of that window as the user's,
+/// because it cannot tell the user's click from a window system that hands the keyboard back to the window it opened
+/// last - which is also what a refused focus request leaves behind, on Windows among a run of windows that is still
+/// being created. That case belongs to the manual look at the window system; no test of ours can tell the two apart.
+fn the_user_brought_it_forward(ctx: &egui::Context, window: u64, container: egui::Id) -> bool {
+    let host = WindowHost::of(ctx);
+    // A window the system has told the app nothing about is not yet known to be standing without the keyboard.
+    let standing = host.viewport_of(container).and_then(|viewport| host.facts(viewport)).is_some_and(|facts| !facts.focused);
+    let key = egui::Id::unique(("document window without the keyboard", window));
+    let seen = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) || standing;
+    if seen {
+        ctx.data_mut(|d| d.insert_temp(key, true));
+    }
+    seen
+}
+
+/// The tab row of floating window `id` and its selected tab: one tab per view when the window holds more than one,
+/// `None` otherwise.
+fn window_tabs(app: &PhotocraftApp, id: u64) -> Option<(Vec<DocumentTab<DocTab>>, DocTab)> {
+    let (group, _) = app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id)?;
+    if group.documents.len() < 2 {
+        return None;
+    }
+    let docs = app.session.documents();
+    let tabs: Vec<DocumentTab<DocTab>> = group
+        .documents
+        .iter()
+        .filter_map(|&key| {
+            let i = super::tabs::document_index(app, key.doc)?;
+            let st = docs.get(i)?;
+            let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
+            Some(DocumentTab::new(DocTab::View(key), super::tabs::tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
+        })
+        .collect();
+    let selected = DocTab::View(group.shown.or_else(|| group.documents.first().copied())?);
+    Some((tabs, selected))
+}
+
+/// Whether an OS move of the floating window `window` (the container `container`) by its title bar (`bar`, in the
+/// window's points) ended this pass with the pointer on the bar over `target`, the main window's tab strip in its
+/// points. Where the platform answers the window's hit test (Windows, the app-drawn frame), the OS runs the move and
+/// the app sees neither the press nor the release: the window moving from one pass to the next starts it, the
+/// physical primary button going up (`Services::primary_down`) ends it, and the OS pointer (`Services::cursor_pos`)
+/// says where (#16415).
+fn os_move_dropped(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, container: egui::Id, bar: Option<Rect>, target: Option<Rect>) -> bool {
+    let host = WindowHost::of(ctx);
+    let Some(facts) = host.viewport_of(container).and_then(|viewport| host.facts(viewport)) else { return false };
+    let (last_key, moving_key) = (egui::Id::unique(("floating document place", window)), egui::Id::unique(("floating document moving", window)));
+    let previous = ctx.data(|d| d.get_temp::<Rect>(last_key));
+    ctx.data_mut(|d| d.insert_temp(last_key, facts.inner));
+    // A move keeps the size; a resize or a wrap to the zoom is no move.
+    let moved = previous.is_some_and(|before| before.min != facts.inner.min && (before.size() - facts.inner.size()).length() < 0.5);
+    let Some(primary_down) = app.services.primary_down.as_ref() else { return false };
+    let down = primary_down();
+    // The OS may run the whole move between two of the app's passes (Windows draws no frame of the app while it
+    // moves a window), so a move first seen with the button up ends at once.
+    let moving = ctx.data(|d| d.get_temp::<bool>(moving_key).unwrap_or(false)) || moved;
+    if down || !moving {
+        ctx.data_mut(|d| d.insert_temp(moving_key, moving));
+        // Nothing wakes the app when the OS move ends: look again soon while it lasts.
+        if moving {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        return false;
+    }
+    ctx.data_mut(|d| d.remove_temp::<bool>(moving_key));
+    let (Some(bar), Some(target), Some(main)) = (bar, target, host.facts(egui::ViewportId::ROOT)) else { return false };
+    let Some(pointer) = app.services.cursor_pos.as_mut().and_then(|cursor| cursor(ctx)) else { return false };
+    // The pointer is in the main window's points; the release on the bar is where the move held the window.
+    let on_bar = bar.translate(facts.inner.min.to_vec2()).expand(2.0).contains(main.inner.min + pointer.to_vec2());
+    on_bar && target.contains(pointer)
+}
+
+/// Whether this pass ends a move of the floating window `window` by its title bar (`bar`, in the window's points) with
+/// the pointer over `target`, the main window's tab strip in its points (`PhotocraftApp::dock_drop_rect`): the press on
+/// the bar notes where the window was, and the release, which the runtime adds once the OS move ends, docks when the
+/// window moved and the pointer is over the strip (#16415). A click on the bar, which moves nothing, docks nothing.
+fn dropped_on_main(ui: &egui::Ui, window: u64, bar: Rect, target: Option<Rect>) -> bool {
+    let ctx = ui.ctx();
+    let host = WindowHost::of(ctx);
+    let Some(facts) = host.facts(ctx.viewport_id()) else { return false };
+    let key = egui::Id::unique(("floating document press", window));
+    let (pressed, released, pos) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.interact_pos()));
+    if pressed && pos.is_some_and(|p| bar.contains(p)) {
+        ctx.data_mut(|d| d.insert_temp(key, facts.inner.min));
+        return false;
+    }
+    if !released {
+        return false;
+    }
+    let Some(start) = ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(key)) else { return false };
+    let (Some(target), Some(main), Some(pos)) = (target, host.facts(egui::ViewportId::ROOT), pos) else { return false };
+    if start == facts.inner.min {
+        return false;
+    }
+    target.translate(main.inner.min.to_vec2()).contains(facts.inner.min + pos.to_vec2())
+}
+
+/// Grows the floating window `window` by its tab row when the row appears and shrinks it by the row when the row goes,
+/// so its canvas keeps its size as the window goes from one document to two and back (#20664). `row` is the height
+/// of the tab row the window showed this pass, `0` without one; the window changes by how far it differs from the
+/// row it was last fitted to, which also follows a row that changes height (Large Tabs).
+fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f32) {
+    let key = egui::Id::unique(("floating document tab row", window));
+    // A window not yet fitted has no row in its rect: every floating window starts with one document (Float in Window,
+    // a tab torn off, Float All, New Window for Document) and gains a tab only through `join_active_window`.
+    let fitted = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    let grow = row - fitted;
+    if !grow.is_finite() || grow.abs() < 0.5 {
+        return;
+    }
+    if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
+        // Never below the window's smallest height, which the OS holds it at: a row taken off a window at that height
+        // leaves the window as it is, and the next row is added to the height it really has.
+        rect.max.y = (rect.max.y + grow).max(rect.min.y + MIN_SIZE.y);
+        ctx.data_mut(|d| d.insert_temp(key, row));
+        // The pass that drew the window is over: another places it at its new size without waiting for input.
+        ctx.request_repaint();
+    }
+}
+
+/// Keeps the rect the floating window `window` is placed at (`DocumentWindow::first_placed`, the container `container`)
+/// where its OS window is. The placed rect is the caller's: the framework puts the window back there on every pass, so
+/// without this a move by the title bar or by the OS snapped back at the next pass (#16415). A minimized or maximized
+/// window keeps the normal rect.
+fn follow_os_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, container: egui::Id) {
+    let host = WindowHost::of(ctx);
+    let viewport = host.viewport_of(container);
+    if let Some(vp) = viewport {
+        let key = egui::Id::unique(("floating document viewport", window));
+        ctx.data_mut(|d| d.insert_temp(key, vp));
+    }
+    let Some(facts) = viewport.and_then(|vp| host.facts(vp)) else { return };
+    if facts.state != WindowState::Normal {
+        return;
+    }
+    // The outer origin with the inner size, as the framework places the window: it takes the rect's size as the inner
+    // size, so the outer size of a decorated window (the system's title bar) would grow it by its frame every pass.
+    let placed = Rect::from_min_size(facts.outer.unwrap_or(facts.inner).min, facts.inner.size());
+    if !placed.is_finite() || placed.width() <= 0.0 || placed.height() <= 0.0 {
+        return;
+    }
+    // Only a place the OS reports anew is where the window went: a size the app gave the rect since (a tab row's,
+    // #20664) holds, though the facts of the passes before the OS applies it still have the window where it was. A
+    // report that moves the window but keeps a side of the size the OS last reported is a move while that side is
+    // pending: the window goes where the OS has it and keeps that side as the app gave it.
+    let key = egui::Id::unique(("floating document reported", window));
+    let last = ctx.data(|d| d.get_temp::<Rect>(key));
+    if last == Some(placed) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, placed));
+    if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
+        *rect = match last {
+            // Each side of the size on its own: a width the OS reports anew does not take a height the app gave the rect
+            // that the OS has not applied yet, nor the other way round.
+            Some(last) => {
+                let width = if last.width() == placed.width() { rect.width() } else { placed.width() };
+                let height = if last.height() == placed.height() { rect.height() } else { placed.height() };
+                Rect::from_min_size(placed.min, egui::vec2(width, height))
+            }
+            None => placed,
+        };
+    }
+}
+
+/// The floating windows from the one focused longest ago to the one focused last, the main window as `None`: the
+/// stacking order a minimized window's successor is taken from (#19794).
+fn stacking_key() -> egui::Id {
+    egui::Id::unique("floating document stacking")
+}
+
+/// Puts `window` (`None` for the main window) at the front of the stacking order.
+pub(crate) fn raise_in_stacking(ctx: &egui::Context, window: Option<u64>) {
+    ctx.data_mut(|d| {
+        let stacking = d.get_temp_mut_or_default::<Vec<Option<u64>>>(stacking_key());
+        stacking.retain(|stacked| *stacked != window);
+        stacking.push(window);
+    });
+}
+
+/// Whether the floating window `window` (the container `container`) is minimized now and was not in the last pass. A
+/// focused window that is not minimized comes to the front of the stacking order.
+fn follow_minimized(ctx: &egui::Context, window: u64, container: egui::Id) -> bool {
+    let host = WindowHost::of(ctx);
+    let Some(facts) = host.viewport_of(container).and_then(|viewport| host.facts(viewport)) else { return false };
+    let minimized = facts.state == WindowState::Minimized;
+    if facts.focused && !minimized {
+        raise_in_stacking(ctx, Some(window));
+    }
+    let key = egui::Id::unique(("floating document minimized", window));
+    let was = ctx.data_mut(|d| {
+        let was = d.get_temp::<bool>(key).unwrap_or(false);
+        d.insert_temp(key, minimized);
+        was
+    });
+    minimized && !was
+}
+
+/// The view to activate when the floating window `minimized` goes away while its view is active: `None` when another
+/// visible window still shows the active document (it stays active), otherwise the view of the frontmost visible window
+/// other than `minimized`, in the stacking order (floating windows never focused behind those that were, the main
+/// window last): a floating window that is not minimized shows its view, and the main window, while not minimized and
+/// showing a document canvas, its docked view. `None` when no other view is visible.
+fn frontmost_visible(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) -> Option<ViewKey> {
+    let active = active_key(app)?.doc;
+    let floating: Vec<u64> = app.ui.document_windows.floating.iter().map(|(group, _)| group.id).collect();
+    let stacking = ctx.data_mut(|d| {
+        let stacking = d.get_temp_mut_or_default::<Vec<Option<u64>>>(stacking_key());
+        stacking.retain(|stacked| stacked.is_none_or(|window| floating.contains(&window)));
+        stacking.clone()
+    });
+    let never_focused = floating.iter().rev().filter(|window| !stacking.contains(&Some(**window))).map(|window| Some(*window));
+    let main_unstacked = (!stacking.contains(&None)).then_some(None);
+    let visible = stacking.iter().rev().copied().chain(never_focused).chain(main_unstacked).filter_map(|window| match window {
+        Some(window) if window == minimized => None,
+        Some(window) => {
+            let hidden = ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(("floating document minimized", window)))).unwrap_or(false);
+            let (group, _) = app.ui.document_windows.floating.iter().find(|(group, _)| group.id == window)?;
+            let shown = group.shown.or_else(|| group.documents.first().copied())?;
+            if hidden || super::tabs::document_index(app, shown.doc).is_none() { None } else { Some(shown) }
+        }
+        None => {
+            let main_minimized = WindowHost::of(ctx).facts(egui::ViewportId::ROOT).is_some_and(|facts| facts.state == WindowState::Minimized);
+            // The main window can be visible while Home or a job preview occupies its document area.
+            if main_minimized || app.drop_canvas_rect.is_none() { None } else { super::tabs::main_canvas_key(app) }
+        }
+    });
+    let mut next = None;
+    for key in visible {
+        if key.doc == active {
+            return None;
+        }
+        next.get_or_insert(key);
+    }
+    next
+}
+
+/// Keeps the stored placement rectangle in sync for floating windows not backed by an OS viewport.
+fn sync_inline_floating_rect(app: &mut PhotocraftApp, ctx: &egui::Context, id: u64, container: egui::Id, rect: Rect) {
+    if let Some((_, r)) = app.ui.document_windows.floating.iter_mut().find(|(g, _)| g.id == id)
+        && WindowHost::of(ctx).viewport_of(container).is_none()
+        && rect.is_finite()
+        && rect.width() > 0.0
+    {
+        *r = rect;
+    }
+}
+
+/// Raises a floating window in the stacking order when it gains focus.
+fn note_floating_focus(ctx: &egui::Context, id: u64, focus_gained: bool) {
+    if focus_gained {
+        raise_in_stacking(ctx, Some(id));
+    }
+}
+
+/// Document windows ordered front-to-back by focus stacking: `Some(idx)` for floating window
+/// index `idx` in `app.ui.document_windows.floating`, and `None` for the main window (`ROOT`).
+/// Never-focused floating windows follow focused ones in reverse creation order, with `None` last
+/// if the main window has not been recorded in the stacking order.
+pub(crate) fn windows_front_to_back(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<Option<usize>> {
+    let floating = &app.ui.document_windows.floating;
+    let stacking = ctx.data(|d| d.get_temp::<Vec<Option<u64>>>(stacking_key())).unwrap_or_default();
+    let mut order = Vec::with_capacity(floating.len() + 1);
+    for entry in stacking.iter().rev() {
+        let mapped = match entry {
+            Some(window_id) => {
+                let Some(pos) = floating.iter().position(|(g, _)| g.id == *window_id) else { continue };
+                Some(pos)
+            }
+            None => None,
+        };
+        if !order.contains(&mapped) {
+            order.push(mapped);
+        }
+    }
+    for pos in (0..floating.len()).rev() {
+        if !order.contains(&Some(pos)) {
+            order.push(Some(pos));
+        }
+    }
+    if !order.contains(&None) {
+        order.push(None);
+    }
+    order
+}
+
+/// The viewport facts for the floating window `window`, if it is rendered in an OS window.
+pub(crate) fn viewport_facts(ctx: &egui::Context, window: u64) -> Option<craft::ui::runtime::windows::WindowFacts> {
+    let key = egui::Id::unique(("floating document viewport", window));
+    let viewport = ctx.data(|d| d.get_temp::<egui::ViewportId>(key))?;
+    let host = WindowHost::of(ctx);
+    host.facts(viewport)
+}
+
+/// Whether the floating window `window` is currently minimized in its OS window.
+pub(crate) fn is_minimized(ctx: &egui::Context, window: u64) -> bool {
+    viewport_facts(ctx, window).is_some_and(|f| f.state == WindowState::Minimized)
+}
+
+/// The title bar of a floating document window with the app-drawn frame (`Frame::Integrated`, the default on Windows
+/// and Linux): the app mark, document title, move band and caption buttons. `DocumentWindow` leaves that bar to its
+/// body there (#16415); without it the window could not be moved, minimized, maximized or closed. With the system's
+/// frame the OS draws the bar, and where OS windows are unavailable the fallback layer has its own title row, so
+/// nothing is drawn then. Returns the bar's rect and whether its Close was clicked, or `None` with no bar.
+fn window_title_bar(ui: &mut egui::Ui, title: Title) -> Option<ShownBar> {
+    let host = WindowHost::of(ui.ctx());
+    if !host.viewports_available() || matches!(host.frame(), Frame::Native) {
+        return None;
+    }
+    let out = TitleBar::new().show_titled(
+        ui,
+        title,
+        |ui, _| {
+            crate::panels::brand::mark().show(ui);
+        },
+        |_, _| {},
+    );
+    Some(ShownBar { rect: out.response.rect, close: out.close_requested })
+}
+
+#[cfg(test)]
+#[path = "floating_title_bar_icon_tests.rs"]
+mod floating_title_bar_icon_tests;
+
+/// A floating document window's title bar as this pass showed it.
+struct ShownBar {
+    /// Its rect, in the window's points.
+    rect: Rect,
+    /// Its Close was clicked.
+    close: bool,
+}
+
+/// The floating window and actual viewport whose Eyedropper sample deferred session activation.
+#[derive(Clone, Copy)]
+struct DeferredActivation {
+    window: u64,
+    viewport: egui::ViewportId,
+}
+
+/// Only the window that last gained OS focus through sampling has a deferred activation.
+fn deferred_activation_key() -> egui::Id {
+    egui::Id::unique("floating document window activation deferred")
+}
+
+fn primary_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
+    let ctx = ui.ctx();
+    let layer = ui.layer_id();
+    let rect = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
+    craft::ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| {
+        press.button == craft::behavior::PointerButton::Primary && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
+    })
+}
+
+/// The canvas `host` of a document window, showing the view `key`, drawn in its own viewport.
 /// Returns the view after this frame's input and the canvas rect.
 ///
 /// While a framework modal is open in the main viewport, the framework drops presses, keys, wheel
 /// and text in this viewport (`drop_under_modal`) and keeps moves and releases, so the canvas is as
 /// inert as the main one's; no layer of its own is needed here.
-pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, window: u64, doc: usize, view: View, focused: bool) -> (View, Rect) {
-    let mut out = (view.clone(), Rect::NOTHING);
+pub(super) fn document_window_canvas(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    host: CanvasHost,
+    key: ViewKey,
+    view: View,
+    focused: bool,
+) -> (View, Rect, bool) {
+    let mut out = (view.clone(), Rect::NOTHING, false);
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).canvas)).show(ui, |ui| {
         let rect = ui.available_rect_before_wrap();
-        let host = CanvasHost { idx: doc, window: Some(window) };
-        out = (canvas_view(app, ui, host, rect, view, focused).0, rect);
+        let doc = host.idx;
+        let window = host.window.unwrap_or_default();
+        // Only the tool's sampling callbacks use this read target; hover and a gesture owned
+        // by another canvas never sample here. Do not depend on raw egui button transitions:
+        // framework-injected pointer presses must take the same document-scoped path.
+        let held_sample = super::tools::inactive_eyedropper_owns(app, host);
+        let scoped = app.session.active_index() != Some(doc) && (super::sampling::plain_eyedropper(app, ui.ctx()) || held_sample);
+        let mods = craft::ui::runtime::pointer::mods(ui.ctx());
+        let focus_only = !scoped
+            && app.session.active_index() != Some(doc)
+            && app.ui.tool == crate::state::Tool::Eyedropper
+            && !app.dialog_open()
+            && (mods.shift || mods.cmd || mods.ctrl);
+        // The runtime strips shortcut keys before this body. `keyed` retains real press/text/clipboard input for
+        // this viewport (not release-only passes), so promotion happens at the input's origin, not a later drain
+        // whose current OS focus might belong to a different window.
+        let deferred = ui.ctx().data(|d| d.get_temp::<DeferredActivation>(deferred_activation_key()));
+        let keyed = deferred.is_some_and(|pending| {
+            pending.window == window
+                && pending.viewport == ui.ctx().viewport_id()
+                && pending.viewport != egui::ViewportId::ROOT
+                && ui.input(|i| i.viewport().focused) == Some(true)
+                && WindowHost::of(ui.ctx()).facts(pending.viewport).is_some_and(|facts| facts.focused)
+                && craft::ui::runtime::keys::keyed(ui.ctx())
+        });
+        let mut focused = focused;
+        // By view: a press on the active document's other view (New Window, #16893) makes that view the front one
+        // before its tools run, as a press on another document's window does.
+        if active_key(app) != Some(key)
+            && !app.dialog_open()
+            && ((!scoped && !focus_only) || keyed)
+            && ui.input(|i| i.viewport().focused) != Some(false)
+            && (deferred.is_some_and(|pending| pending.window == window) || primary_press_in_canvas(ui, rect))
+        {
+            // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
+            // after drawing its body, so switch the session here before a tool reads the previous document or view.
+            activate_view(app, key);
+            ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+            focused = true;
+        }
+        let document = app.session.documents().get(doc).map(|state| state.doc.id);
+        let (after, canvas) = if scoped && let Some(document) = document {
+            super::sampling::in_inactive_document(app, document, f64::from(view.zoom), |app| canvas_view(app, ui, host, rect, view, focused))
+        } else {
+            canvas_view(app, ui, host, rect, view, focused)
+        };
+        if focus_only
+            && matches!(canvas.press.phase, craft::behavior::PressPhase::Down { start, .. } | craft::behavior::PressPhase::Release { start, click: true, .. } if start.button == craft::behavior::PointerButton::Primary)
+        {
+            // The pressed window's view becomes its document's front view, as every other activation of a view does.
+            activate_view(app, key);
+            ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+        }
+        // The host releases ownership during its finishing pass. That pass still belongs to the sample.
+        let preserve_active = scoped && (held_sample || super::sampling::inactive_image_press(app, doc, &canvas));
+        out = (after, rect, preserve_active);
     });
     out
 }
+
+#[cfg(test)]
+#[path = "../zoom_fit_fill_floating_window_tests.rs"]
+mod zoom_fit_fill_floating_window_tests;
+
+#[cfg(test)]
+#[path = "../screen_mode_return_resize_window_tests.rs"]
+mod screen_mode_return_resize_window_tests;
+
+#[cfg(test)]
+#[path = "../zoom_ctrl_alt_inverts_resize_tests.rs"]
+mod zoom_ctrl_alt_inverts_resize_tests;
 
 #[cfg(test)]
 mod tests {
@@ -154,7 +1548,24 @@ mod tests {
             (true, view(f32::NAN, false, false), view(f32::NAN, false, false), false),
         ];
         for (i, (preference, before, after, asks)) in rows.iter().enumerate() {
-            assert_eq!(wants_wrap(*preference, before, after), *asks, "row {i}");
+            // A zoom edit inside the window: the window drew `before` last pass.
+            assert_eq!(wants_wrap(*preference, before.zoom, before, after), *asks, "row {i}");
         }
     }
 }
+
+#[cfg(test)]
+#[path = "floating_minimise_activates_next_tests.rs"]
+mod floating_minimise_activates_next_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_floating_window_tests.rs"]
+pub(super) mod eyedropper_floating_window_tests;
+
+#[cfg(test)]
+#[path = "new_tab_joins_floating_window_tests.rs"]
+mod new_tab_joins_floating_window_tests;
+
+#[cfg(test)]
+#[path = "screen_mode_return_active_document_tests.rs"]
+mod screen_mode_return_active_document_tests;

@@ -211,6 +211,32 @@ fn move_controls_press_zones_start_the_matching_gesture() {
     }
 }
 
+/// A single shape layer's session names its box menu (Free Transform Path) inside a scoped child `Ui`; the box keeps the
+/// id the Move tool's controls gave it, so the drag that opened the session carries on.
+#[test]
+fn move_controls_drag_on_a_single_shape_layer_carries_on_in_the_session_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [100, 100, 200, 100], "fill": "#ff0000"})).unwrap();
+    app.sync_views();
+    crate::canvas::testing::window(&mut app, egui::vec2(1400.0, 900.0));
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let ctx = crate::canvas::testing::ctx(&app);
+    accepted(&mut app, "ui.set", json!({"tool": "Move", "moveShowTransform": true, "zoom": 1.0, "center": [500, 350]}));
+    pointer(&mut app, &ctx, "down", [300.0, 200.0]);
+    pointer(&mut app, &ctx, "move", [290.0, 190.0]);
+    let t = app.ui.transform.as_ref().expect("the press on the corner opens Free Transform");
+    assert!(t.layers.is_empty() && t.path.is_none(), "a single whole shape layer");
+    let initial = quad(&app);
+    pointer(&mut app, &ctx, "move", [250.0, 170.0]);
+    pointer(&mut app, &ctx, "up", [250.0, 170.0]);
+    let preview = quad(&app);
+    assert_ne!(preview, initial, "the session's box carried the drag on");
+    assert!(preview[2][0] < 270.0 && preview[2][1] < 185.0, "the dragged corner followed the pointer: {preview:?}");
+}
+
 /// Visibility and setting gates must reject entry even when the point geometrically hits a handle.
 #[test]
 fn disabled_hidden_and_missed_controls_do_not_open_a_transform() {
@@ -475,7 +501,7 @@ fn move_corner(app: &mut PhotocraftApp, index: usize, offset: [f64; 2], end: [f6
 }
 
 fn free_transform(app: &mut PhotocraftApp, reference_point: bool) {
-    app.ui.tool_options.transform.show_reference_point = reference_point;
+    app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": reference_point})).unwrap();
     let app_ctx = app.ctx().clone();
     crate::menus::invoke(app, &app_ctx, "edit.freeTransform", json!({})).unwrap();
 }

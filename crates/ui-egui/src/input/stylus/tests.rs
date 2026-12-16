@@ -165,11 +165,11 @@ fn stroke_points_carry_tilt_only_when_present() {
     s.record_pointer(0.0, None);
     s.begin_stroke();
     s.record_point();
-    assert_eq!(s.stroke_points(&pts)[1], vec![10.0, 0.0, 0.7]);
+    assert_eq!(s.stroke_points(&pts)[1], vec![10.0, 0.0, 0.7, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
     s.record_pointer(10.0, Some(reading(PenSample { pressure: 0.7, tilt_x: 30.0, tilt_y: 10.0, rotation: 45.0, eraser: false })));
     s.record_point();
     let out = s.stroke_points(&pts);
-    assert_eq!(out[0], vec![0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(out[0], vec![0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
     // Degrees survive the radians of the runtime's reading.
     let tail = &out[2][3..6];
     assert!([30.0, 10.0, 45.0].iter().zip(tail).all(|(w, g)| (w - g).abs() < 1e-3), "{tail:?}");
@@ -181,7 +181,7 @@ fn use_pressure_off_ignores_pen_and_touch() {
     s.record_pointer(0.0, Some(reading(PenSample { pressure: 0.2, tilt_x: 40.0, ..Default::default() })));
     assert_eq!((s.sample(), s.pressure()), (None, 1.0));
     s.begin_stroke();
-    assert_eq!(s.stroke_points(&[[1.0, 2.0, 1.0]]), vec![vec![1.0, 2.0, 1.0]], "no tilt either");
+    assert_eq!(s.stroke_points(&[[1.0, 2.0, 1.0]]), vec![vec![1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]], "no tilt or pen pressure either");
 }
 
 #[test]
@@ -277,4 +277,26 @@ fn the_eraser_end_ends_the_artboard_placing_mode() {
     assert!(Stylus::sync_eraser_tool(&mut app));
     assert_eq!(app.ui.tool, Tool::Artboard);
     assert!(!app.ui.artboard_tool.adding);
+}
+
+#[test]
+fn native_mouse_and_full_pressure_pen_keep_distinct_live_and_command_samples() {
+    let mut s = Stylus::default();
+    s.record_pointer(0.0, None);
+    s.begin_stroke();
+    s.record_pointer(16.0, Some(reading(pen(1.0))));
+    s.record_point();
+    s.record_pointer(32.0, None);
+    s.record_point();
+    let points = [[10.0, 20.0, 1.0], [50.0, 20.0, 1.0], [90.0, 20.0, 1.0]];
+    let wire = s.stroke_points(&points);
+    let parsed = photocraft_engine::brush_cmds::parse_points(&serde_json::json!({"points": wire}), "paint.stroke").unwrap();
+    let live: Vec<_> = points.iter().enumerate().map(|(i, p)| s.stroke_point(i, p)).collect();
+    assert_eq!(live, parsed, "preview and commit see the same pose, time and pressure provenance");
+    assert_eq!(parsed.iter().map(|p| p.pressure_present).collect::<Vec<_>>(), vec![false, true, false]);
+    assert!(parsed.iter().all(|p| p.pressure == 1.0));
+    s.use_pressure = false;
+    s.record_pointer(48.0, Some(reading(pen(1.0))));
+    s.begin_stroke();
+    assert!(!s.stroke_point(0, &points[0]).pressure_present, "disabled tablet pressure follows the mouse path");
 }

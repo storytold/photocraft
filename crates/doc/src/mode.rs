@@ -42,7 +42,9 @@ impl ColorTable {
     /// share — "1st index as transparent" puts the auto white ahead of the forced white, so a
     /// plain nearest lookup would re-index every opaque white onto it and clear it (#7320). The
     /// transparent entry is returned only when nothing else is as close.
-    pub fn nearest_opaque(&self, c: [f32; 3]) -> usize {
+    // FIXME(#7320 merge): named `_f32` because main's ColorTable carries its own 8-bit
+    // `nearest_opaque` (used by the paint path). Unify the two at the next rebase.
+    pub fn nearest_opaque_f32(&self, c: [f32; 3]) -> usize {
         let Some(skip) = self.transparent.map(usize::from) else {
             return self.nearest(c);
         };
@@ -60,6 +62,14 @@ impl ColorTable {
             }
         }
         if self.colors.get(skip).is_some_and(|_| dist(skip) < best.0) { skip } else { best.1 }
+    }
+
+    /// Nearest entry to an 8-bit colour that is not the transparent one: plain squared RGB
+    /// distance in whole levels, so exact ties go to the lower index. `None` when no entry is
+    /// opaque.
+    pub fn nearest_opaque(&self, c: [u8; 3]) -> Option<usize> {
+        let dist = |e: &[u8; 3]| (0..3).map(|k| (i32::from(c[k]) - i32::from(e[k])).pow(2)).sum::<i32>();
+        self.colors.iter().enumerate().filter(|&(i, _)| self.transparent.map(usize::from) != Some(i)).min_by_key(|&(_, e)| dist(e)).map(|(i, _)| i)
     }
 
     /// Entry `i` as RGB in 0..=1 (black past the end).
@@ -285,20 +295,20 @@ mod tests {
     fn color_table_nearest_opaque_avoids_the_transparent_entry() {
         let dup = ColorTable { colors: vec![[255, 255, 255], [0, 0, 0], [255, 255, 255]], transparent: Some(0) };
         assert_eq!(dup.nearest([1.0, 1.0, 1.0]), 0, "the plain lookup keeps the lower index");
-        assert_eq!(dup.nearest_opaque([1.0, 1.0, 1.0]), 2, "the other white wins the tie");
-        assert_eq!(dup.nearest_opaque([0.0, 0.0, 0.0]), 1, "a strictly nearer entry still wins");
+        assert_eq!(dup.nearest_opaque_f32([1.0, 1.0, 1.0]), 2, "the other white wins the tie");
+        assert_eq!(dup.nearest_opaque_f32([0.0, 0.0, 0.0]), 1, "a strictly nearer entry still wins");
 
         // No transparent entry: unchanged.
         let plain = ColorTable { colors: vec![[255, 255, 255], [0, 0, 0], [255, 255, 255]], transparent: None };
-        assert_eq!(plain.nearest_opaque([1.0, 1.0, 1.0]), 0);
+        assert_eq!(plain.nearest_opaque_f32([1.0, 1.0, 1.0]), 0);
 
         // The transparent entry is the only entry of its colour, so it is still returned.
         let only = ColorTable { colors: vec![[255, 255, 255], [0, 0, 0]], transparent: Some(0) };
-        assert_eq!(only.nearest_opaque([1.0, 1.0, 1.0]), 0);
+        assert_eq!(only.nearest_opaque_f32([1.0, 1.0, 1.0]), 0);
 
         // A transparent index past the table (never set by the command) cannot panic.
         let past = ColorTable { colors: vec![[255, 255, 255], [0, 0, 0]], transparent: Some(9) };
-        assert_eq!(past.nearest_opaque([1.0, 1.0, 1.0]), 0);
+        assert_eq!(past.nearest_opaque_f32([1.0, 1.0, 1.0]), 0);
     }
 
     #[test]
