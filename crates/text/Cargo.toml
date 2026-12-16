@@ -22,6 +22,8 @@ craft-font-catalog = { workspace = true }
 craft-font-manager = { workspace = true }
 parley = { version = "0.11", default-features = false, features = ["std"] }
 skrifa = "0.47"
+# OpenType SVG glyphs (`svg_glyphs`): the bounded SVG parser and renderer the SVG import uses.
+craft-svg = { workspace = true }
 flate2 = { workspace = true }
 # Subresource Integrity values for served fonts.
 base64 = "0.23"
