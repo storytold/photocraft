@@ -439,4 +439,7 @@ mod ellipse_tool_history_name_tests;
 mod combine_shapes_history_names_tests;
 
 #[cfg(test)]
+mod path_transform_components_tests;
+
+#[cfg(test)]
 mod polygon_history_names_tests;
