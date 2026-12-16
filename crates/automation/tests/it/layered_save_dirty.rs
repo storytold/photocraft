@@ -56,6 +56,33 @@ fn pathless_psd_and_psb_saves_clear_dirty() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn psd_save_guard_preserves_the_original_file_and_dirty_revision() {
+    let dir = tmp("lossy");
+    for ext in ["psd", "psb"] {
+        let path = dir.join(format!("original.{ext}"));
+        let mut h = Headless::trusted_local();
+        h.handle("doc.new", json!({"width": 8, "height": 8})).unwrap();
+        h.handle("doc.save", json!({"path": path})).unwrap();
+        h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"mode": "Multiply"}})).unwrap();
+        h.handle("doc.save", json!({})).unwrap();
+        assert!(!h.session.active().unwrap().is_dirty());
+        let original = std::fs::read(&path).unwrap();
+
+        h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"mode": "Reflect"}})).unwrap();
+        let result = h.handle("doc.save", json!({}));
+        assert!(std::fs::read(&path).unwrap() == original, "the {ext} changed, dirty = {}, result = {result:?}", h.session.active().unwrap().is_dirty());
+        assert!(result.unwrap_err().to_string().contains("Reflect"));
+        let copy = dir.join(format!("copy.{ext}"));
+        let saved = h.handle("doc.save", json!({"path": copy})).unwrap();
+        assert!(copy.is_file() && saved["warnings"].to_string().contains("Reflect"));
+        let st = h.session.active().unwrap();
+        assert!(st.is_dirty());
+        assert_eq!(st.path.as_deref(), path.to_str());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The control from the issue: exporting a flat copy is not a document save, so it must neither
 /// clear `dirty` nor retarget the document's path. A `.pcraft` save sets the path on both the old
 /// and the new code, so this test isolates the flat-export behaviour.

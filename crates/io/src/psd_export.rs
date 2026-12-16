@@ -209,6 +209,36 @@ fn within_psd_limit(r: photocraft_geom::Rect) -> bool {
     r.width() <= craft_psd::header::MAX_DIMENSION && r.height() <= craft_psd::header::MAX_DIMENSION
 }
 
+fn preserved_blocks(l: &Layer) -> Vec<([u8; 4], Vec<u8>)> {
+    l.psd_blocks.iter().filter(|(k, _)| !REGENERATED.contains(&k)).map(|(k, d)| (*k, d.to_vec())).collect()
+}
+
+/// Losses of layer blends, adjustments and editable type known before a PSD or PSB save.
+/// Run the writer's block decisions without rendering pixels or opening linked files.
+pub fn losses(doc: &Document) -> Vec<String> {
+    use photocraft_doc::Adjustment;
+    let mut warnings = Vec::new();
+    let mode = doc.pixel_format().mode;
+    for (_, _, layer) in doc.walk() {
+        Ex::blend_warnings(layer, &mut warnings);
+        match &layer.content {
+            // Only these adjustments can be reshaped, omitted or lose interpolation.
+            // Other kinds always encode (see adjust_map::write). Avoid rebuilding their
+            // descriptors and LUTs just to open a save dialog.
+            LayerContent::Adjustment(
+                a @ (Adjustment::ChannelMixer { .. } | Adjustment::Unsupported { .. } | Adjustment::ColorLookup { tetrahedral: true, .. }),
+            ) => {
+                Ex::adjustment_blocks(mode, &mut warnings, layer, a, &mut preserved_blocks(layer), &mut Vec::new());
+            }
+            LayerContent::Text(t) => {
+                Ex::type_source(layer, t, doc.resolution_dpi, &mut warnings);
+            }
+            _ => {}
+        }
+    }
+    warnings
+}
+
 impl Ex<'_> {
     fn compression(&self) -> Compression {
         if self.fmt.sample == SampleType::F32 { Compression::ZipPrediction } else { Compression::Rle }
@@ -429,29 +459,7 @@ impl Ex<'_> {
         // Effects: the original lfx2 while the effects are unchanged (or
         // could not be decoded at all); otherwise regenerated.
         let fx = &l.effects;
-        for effect in &fx.items {
-            use photocraft_doc::effects::Effect;
-            let modes = match effect {
-                Effect::DropShadow(s) | Effect::InnerShadow(s) => [Some(s.common.blend), None],
-                Effect::OuterGlow(g) | Effect::InnerGlow(g) => [Some(g.common.blend), None],
-                Effect::Stroke(s) => [Some(s.common.blend), None],
-                Effect::ColorOverlay { common, .. } | Effect::GradientOverlay { common, .. } | Effect::PatternOverlay { common, .. } => {
-                    [Some(common.blend), None]
-                }
-                Effect::Satin(s) => [Some(s.common.blend), None],
-                Effect::BevelEmboss(b) => [Some(b.highlight.blend), Some(b.shadow.blend)],
-            };
-            for mode in modes.into_iter().flatten() {
-                if !mode.has_psd_equivalent() {
-                    self.warnings.push(format!(
-                        "layer \"{}\", {}: {} has no PSD equivalent and was written as Normal; save as .pcraft to preserve it",
-                        l.name,
-                        effect.label(),
-                        mode.label()
-                    ));
-                }
-            }
-        }
+        Self::blend_warnings(l, &mut self.warnings);
         let lfx2 = match effects_unchanged(l) {
             Some(true) | None if fx.psd_raw.is_some() => fx.psd_raw.as_ref().map(|r| r.to_vec()),
             _ => (!fx.items.is_empty()).then(|| crate::effects_map::write_lfx2(fx.enabled, &fx.items)),
@@ -469,13 +477,6 @@ impl Ex<'_> {
                 b.data.push(0);
             }
         }
-        if !l.blend.has_psd_equivalent() {
-            self.warnings.push(format!(
-                "layer \"{}\": {} has no PSD equivalent and was written as Normal; save as .pcraft to preserve it",
-                l.name,
-                l.blend.label()
-            ));
-        }
         LayerRecord {
             rect,
             channels,
@@ -492,12 +493,48 @@ impl Ex<'_> {
         }
     }
 
+    fn blend_warnings(l: &Layer, warnings: &mut Vec<String>) {
+        for effect in &l.effects.items {
+            use photocraft_doc::effects::Effect;
+            let modes = match effect {
+                Effect::DropShadow(s) | Effect::InnerShadow(s) => [Some(s.common.blend), None],
+                Effect::OuterGlow(g) | Effect::InnerGlow(g) => [Some(g.common.blend), None],
+                Effect::Stroke(s) => [Some(s.common.blend), None],
+                Effect::ColorOverlay { common, .. } | Effect::GradientOverlay { common, .. } | Effect::PatternOverlay { common, .. } => {
+                    [Some(common.blend), None]
+                }
+                Effect::Satin(s) => [Some(s.common.blend), None],
+                Effect::BevelEmboss(b) => [Some(b.highlight.blend), Some(b.shadow.blend)],
+            };
+            for mode in modes.into_iter().flatten() {
+                if !mode.has_psd_equivalent() {
+                    warnings.push(format!(
+                        "layer \"{}\", {}: {} has no PSD equivalent. PSD uses Normal instead. Save as .pcraft to preserve it.",
+                        l.name,
+                        effect.label(),
+                        mode.label()
+                    ));
+                }
+            }
+        }
+        if !l.blend.has_psd_equivalent() {
+            warnings.push(format!("layer \"{}\": {} has no PSD equivalent. PSD uses Normal instead. Save as .pcraft to preserve it.", l.name, l.blend.label()));
+        }
+    }
+
     /// The adjustment part of [`Self::content_blocks`] for layer `l` holding `a`: keeps a preserved
     /// block of `raw` that still decodes to `a` (or a Gradient Map retargeted in place, or the
     /// verbatim block of an unknown type); otherwise drops the stale blocks from `raw` and pushes
     /// the regenerated ones onto `regenerated`, warning about anything PSD cannot hold as it is.
-    fn adjustment_blocks(&mut self, l: &Layer, a: &photocraft_doc::Adjustment, raw: &mut Vec<([u8; 4], Vec<u8>)>, regenerated: &mut Vec<([u8; 4], Vec<u8>)>) {
-        let channels = match self.fmt.mode {
+    fn adjustment_blocks(
+        mode: ColorMode,
+        warnings: &mut Vec<String>,
+        l: &Layer,
+        a: &photocraft_doc::Adjustment,
+        raw: &mut Vec<([u8; 4], Vec<u8>)>,
+        regenerated: &mut Vec<([u8; 4], Vec<u8>)>,
+    ) {
+        let channels = match mode {
             ColorMode::Rgb => adjust_map::Channels::Rgb,
             ColorMode::Grayscale => adjust_map::Channels::Gray,
             ColorMode::Cmyk => adjust_map::Channels::Cmyk,
@@ -542,38 +579,29 @@ impl Ex<'_> {
             // above), never regenerated, whether it was a CMYK mixer or an RGB one reshaped here.
             let unconfirmed = matches!(target, photocraft_doc::Adjustment::ChannelMixer { cmyk: Some(_), monochrome: true, .. });
             if unconfirmed {
-                self.warnings
-                    .push(format!("layer \"{}\": monochrome CMYK Channel Mixer is not written to PSD (its Photoshop layout is not confirmed yet)", l.name));
+                warnings.push(format!("layer \"{}\": monochrome CMYK Channel Mixer is not written to PSD (its Photoshop layout is not confirmed yet)", l.name));
                 return;
             }
             if reshaped.is_some() {
                 let shape = if channels == adjust_map::Channels::Cmyk { "cyan, magenta, yellow and black" } else { "red, green and blue" };
-                self.warnings.push(format!("layer \"{}\": Channel Mixer saved with {shape} outputs, the document mode's own", l.name));
+                warnings.push(format!("layer \"{}\": PSD stores this Channel Mixer with {shape} outputs to match the document mode", l.name));
             }
             let w = adjust_map::write(target);
             if w.is_empty() {
-                self.warnings.push(format!("layer \"{}\": {} adjustment is not yet written to PSD", l.name, a.label()));
+                warnings.push(format!("layer \"{}\": {} adjustment is not yet written to PSD", l.name, a.label()));
             }
             // Photoshop's `clrL` descriptor has no interpolation setting, so the
             // reopened layer renders trilinear.
             if matches!(a, photocraft_doc::Adjustment::ColorLookup { tetrahedral: true, .. }) {
-                self.warnings
-                    .push(format!("layer \"{}\": Color Lookup tetrahedral interpolation is saved as trilinear (PSD has no interpolation setting)", l.name));
+                warnings.push(format!("layer \"{}\": Color Lookup tetrahedral interpolation is saved as trilinear (PSD has no interpolation setting)", l.name));
             }
             regenerated.extend(w);
         }
     }
 
-    /// Content blocks for `l`: preserved raw blocks (with `psd_raw`
-    /// overrides) plus regenerated adjustment/fill blocks. A preserved
-    /// adjustment or fill block is reused verbatim while it still decodes to
-    /// the layer's current parameters; otherwise it is regenerated.
     /// Sets the `TySh` of type layer `t` (of `l`) in its blocks `raw`, warning when the layer can
     /// only be written as pixels.
     fn type_blocks(&mut self, l: &Layer, t: &photocraft_doc::TextLayer, raw: &mut Vec<([u8; 4], Vec<u8>)>) {
-        if matches!(t.shape, photocraft_doc::text::TextShape::Area { .. }) {
-            self.warnings.push(format!("layer \"{}\": area type is saved as paragraph text over its path's bounds (PSD area type is not written yet)", l.name));
-        }
         match self.type_tysh(l, t) {
             Some(d) => match raw.iter_mut().find(|(k, _)| k == b"TySh") {
                 Some(e) => e.1 = d.to_vec(),
@@ -583,18 +611,24 @@ impl Ex<'_> {
             // one too, or the file would reopen with the text from before the edit.
             None => raw.retain(|(k, _)| k != b"TySh"),
         }
-        if !raw.iter().any(|(k, _)| k == b"TySh") {
-            self.warnings.push(format!("layer \"{}\": text layer written as pixels (no TySh data)", l.name));
-        }
     }
 
-    /// The `TySh` block to write for type layer `t` of `l`, or `None` to write it as pixels.
-    fn type_tysh(&self, l: &Layer, t: &photocraft_doc::TextLayer) -> Option<std::sync::Arc<Vec<u8>>> {
-        // Text layers without PSD data (created here) get a generated TySh.
-        let generated = t.psd_raw.is_none().then(|| photocraft_text::psd::build_tysh(t, self.dpi, None)).flatten().map(std::sync::Arc::new);
-        let src = t.psd_raw.as_ref().or(generated.as_ref())?;
+    /// Only a preserved type block or one the writer can actually build keeps text editable.
+    fn type_source(l: &Layer, t: &photocraft_doc::TextLayer, dpi: f32, warnings: &mut Vec<String>) -> Option<std::sync::Arc<Vec<u8>>> {
+        if matches!(t.shape, photocraft_doc::text::TextShape::Area { .. }) {
+            warnings.push(format!("layer \"{}\": area type is saved as paragraph text over its path's bounds (PSD area type is not written yet)", l.name));
+        }
+        let src = t.psd_raw.clone().or_else(|| photocraft_text::psd::build_tysh(t, dpi, None).map(std::sync::Arc::new));
+        if src.is_none() {
+            warnings.push(format!("layer \"{}\": PSD stores this text as pixels (no TySh data)", l.name));
+        }
+        src
+    }
+
+    fn type_tysh(&mut self, l: &Layer, t: &photocraft_doc::TextLayer) -> Option<std::sync::Arc<Vec<u8>>> {
+        let src = Self::type_source(l, t, self.dpi, &mut self.warnings)?;
         // Character/paragraph style sheets from the document's styles.
-        let styled = crate::text_styles_map::export_tysh(src, t, &self.text_styles, self.dpi).map(std::sync::Arc::new);
+        let styled = crate::text_styles_map::export_tysh(&src, t, &self.text_styles, self.dpi).map(std::sync::Arc::new);
         // `TextIndex` names the layer's object in the document's `Txt2` (where the
         // auto-kern mode lives); left at 0, every type layer would claim object 0 (#1348).
         // Keep an unchanged preserved TySh byte-for-byte (corpus_tysh_lossless).
@@ -602,13 +636,17 @@ impl Ex<'_> {
         // however, even when no style sheet needed rebuilding: otherwise two
         // layers may read the same Txt2 object and acquire the wrong kerning.
         let idx = self.text_index.get(&l.id).copied().unwrap_or(0);
-        let rewrite = styled.as_ref().or(generated.as_ref()).or_else(|| Some(src).filter(|d| photocraft_text::psd::text_index(d.as_slice()) != Some(idx)));
+        let rewrite = styled.as_ref().or_else(|| (t.psd_raw.is_none() || photocraft_text::psd::text_index(&src) != Some(idx)).then_some(&src));
         let fresh = rewrite.and_then(|d| photocraft_text::psd::set_text_index(d.as_slice(), idx)).map(std::sync::Arc::new);
-        Some(fresh.or(styled).unwrap_or_else(|| src.clone()))
+        Some(fresh.or(styled).unwrap_or(src))
     }
 
+    /// Content blocks for `l`: preserved raw blocks (with `psd_raw`
+    /// overrides) plus regenerated adjustment/fill blocks. A preserved
+    /// adjustment or fill block is reused verbatim while it still decodes to
+    /// the layer's current parameters; otherwise it is regenerated.
     fn content_blocks(&mut self, l: &Layer) -> Vec<TaggedBlock> {
-        let mut raw: Vec<([u8; 4], Vec<u8>)> = l.psd_blocks.iter().filter(|(k, _)| !REGENERATED.contains(&k)).map(|(k, d)| (*k, d.to_vec())).collect();
+        let mut raw = preserved_blocks(l);
         // A stale multi-effects block would override the regenerated lfx2.
         if effects_unchanged(l) == Some(false) {
             raw.retain(|(k, _)| k != b"lmfx");
@@ -665,7 +703,7 @@ impl Ex<'_> {
             }
         };
         match &l.content {
-            LayerContent::Adjustment(a) => self.adjustment_blocks(l, a, &mut raw, &mut regenerated),
+            LayerContent::Adjustment(a) => Self::adjustment_blocks(self.fmt.mode, &mut self.warnings, l, a, &mut raw, &mut regenerated),
             LayerContent::Fill(f) => fill_rule(&mut raw, &mut regenerated, f, blocks::pattern_phase_shift(l, self.canvas)),
             LayerContent::Shape(sh) => {
                 // A shape whose fill lives in `vscg` (every shape Photoshop CS6 and later

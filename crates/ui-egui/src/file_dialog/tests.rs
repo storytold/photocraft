@@ -1210,6 +1210,44 @@ fn an_unavailable_dialog_is_reported_and_a_cancelled_one_is_not() {
     assert!(!app.file_dialog_open(), "the pending dialog is over");
 }
 
+/// A PSD/PSB can hold Multiply, but would replace Reflect with Normal (#22567).
+#[test]
+fn psd_save_guard_offers_native_save_instead_of_overwriting() {
+    for path in ["/pics/art.psd", "/pics/art.PSB"] {
+        let (mut app, files, written) = app();
+        let ctx = egui::Context::default();
+        app.session.active_mut().unwrap().path = Some(path.into());
+        app.run("layer.new.layer", json!({"mode": "Multiply"})).unwrap();
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        assert_eq!(*written.borrow(), [path]);
+        assert!(!app.session.active().unwrap().is_dirty());
+
+        app.run("layer.new.layer", json!({"mode": "Reflect"})).unwrap();
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        assert_eq!(*written.borrow(), [path], "Save must not overwrite the original");
+        assert_eq!(asked_save(&files), "/pics/art.pcraft");
+        assert!(app.ui.notices.last().unwrap().lines.iter().any(|line| line.contains("Reflect")));
+        cancel(&files);
+        app.poll_file_dialog();
+        assert!(app.session.active().unwrap().is_dirty());
+        assert!(app.save_automation(None).is_err());
+        assert!(app.replay_save("file.save", &json!({})).is_err());
+
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/copy.psd"})).unwrap();
+        assert_eq!(*written.borrow(), [path, "/pics/copy.psd"]);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path.as_deref(), Some(path));
+        assert!(st.is_dirty());
+
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        answer(&files, chose("/pics/art.pcraft"));
+        app.poll_file_dialog();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path.as_deref(), Some("/pics/art.pcraft"));
+        assert!(!st.is_dirty());
+    }
+}
+
 /// #3806: File › Save on an OpenRaster file that can't hold the document (here an adjustment
 /// layer) doesn't overwrite it: Save As opens on a PSD with a notice saying what the .ora would
 /// drop, and the PSD becomes the document's file. A plain document still saves back to its .ora.

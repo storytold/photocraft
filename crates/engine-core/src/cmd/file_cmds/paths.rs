@@ -140,22 +140,22 @@ pub fn saves_in_place(path: &str) -> bool {
 }
 
 /// Whether the lower-case extension `ext` names a layered document format (PSD, PSB, OpenRaster,
-/// .pcraft). A save to one becomes the document's file; any other format is a copy for automation
-/// saves, desktop and headless alike (#1547, #2579).
+/// .pcraft). Automation can adopt a layered file only when it holds the document (#1547, #2579).
 pub fn layered_extension(ext: &str) -> bool {
     matches!(ext, "psd" | "psb" | "pcraft" | "ora")
 }
 
-/// Whether a file in format `ext` (lower-case) holds the whole of `doc`, so it can be the
-/// document's own file: PSD, PSB and .pcraft always; OpenRaster only when it drops nothing (no
-/// adjustment layers, styles, masks…, [`photocraft_io::ora_losses`]). A save to a format that
-/// doesn't hold the document is a copy, and File › Save goes through Save As, so an editable
-/// original is never overwritten with less than it had (#3806).
+/// Only a layered format that preserves the document can become its own file.
+/// A lossy save is a copy, and a pathless Save goes through Save As (#3806, #22567).
 pub fn holds(doc: &photocraft_doc::Document, ext: &str) -> bool {
+    layered_extension(ext) && losses(doc, ext).is_empty()
+}
+
+fn losses(doc: &photocraft_doc::Document, ext: &str) -> Vec<String> {
     match ext {
-        "psd" | "psb" | "pcraft" => true,
-        "ora" => photocraft_io::ora_losses(doc).is_empty(),
-        _ => false,
+        "psd" | "psb" => photocraft_io::psd_losses(doc),
+        "ora" => photocraft_io::ora_losses(doc),
+        _ => Vec::new(),
     }
 }
 
@@ -164,13 +164,9 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
     extension(path).is_some_and(|ext| holds(doc, &ext))
 }
 
-/// What a save of `doc` to `path` would leave out when its format can't hold it: OpenRaster's
-/// [`photocraft_io::ora_losses`]; empty for other formats.
+/// What the layered format at this path would discard.
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
-    match extension(path).as_deref() {
-        Some("ora") => photocraft_io::ora_losses(doc),
-        _ => Vec::new(),
-    }
+    extension(path).map_or_else(Vec::new, |ext| losses(doc, &ext))
 }
 
 /// Whether `path` names a document template (.psdt). A template opens as a new untitled document
