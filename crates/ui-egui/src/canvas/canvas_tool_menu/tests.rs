@@ -473,7 +473,7 @@ fn context_popup_table() {
 
 // ---- the rows ----
 
-/// Whether `id` is a row id the menu itself handles (`engine_call` maps it).
+/// Whether `id` is a row id the menu itself handles (`engine_call` maps it, or `choose_type` runs it).
 fn menu_local(id: &str) -> bool {
     [GUIDE_EDIT, GUIDE_CLEAR, FAUX_BOLD, FAUX_ITALIC, PASTEBOARD_PICK, SHOW_ALTERNATES].contains(&id)
         || ["pasteboard.", "crop.", "canvasMenu.eyedropper.size.", "colorSampler.readout."].iter().any(|p| id.starts_with(p))

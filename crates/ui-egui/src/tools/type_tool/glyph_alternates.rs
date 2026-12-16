@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use craft::behavior::{DisplayOrder, ItemSource};
 use craft::font_manager::glyphs::{GlyphCell, GlyphSource, glyph_painter};
-use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, SelectMode, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, LeadOnOpen, SelectMode, ShowCollection as _, ShowContainer as _};
 use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::popover::Popover;
 use craft::ui::runtime::focus::Initial;
@@ -118,6 +118,12 @@ pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &cr
         return;
     }
     app.canvas_tools.type_tool.glyph_flyout.flyout = Some(flyout);
+}
+
+/// What the canvas shows of the flyout: whether one is open, for which character and from where. The canvas pass that
+/// draws it is replayed while this holds, so opening or closing the flyout without input must change it.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, usize, [usize; 2], bool, bool)> {
+    app.canvas_tools.type_tool.glyph_flyout.flyout.as_ref().map(|f| (f.layer, f.at, f.range, f.from_menu, f.open))
 }
 
 /// Type edit menu ▸ Show Alternates for Selection (#19579): opens the alternates popup at once for the last character
@@ -228,7 +234,10 @@ fn show(ui: &mut egui::Ui, cells: &Cells, at: egui::Pos2, open: &mut bool, picks
     let ctx = ui.ctx().clone();
     let label = tl!("Glyph alternates");
     let mut picked = None;
-    let _ = Popover::new(label.to_owned(), Bind::bound(open)).at_point(at).initial_focus(Initial::Keep).show(ui, |ui, body| {
+    // The menu's popup takes the key focus on its first cell, so the keyboard picks (arrows move, Enter picks); the
+    // drag's flyout leaves it in the editor.
+    let initial = if picks { Initial::Control } else { Initial::Keep };
+    let _ = Popover::new(label.to_owned(), Bind::bound(open)).at_point(at).initial_focus(initial).show(ui, |ui, body| {
         let grid = TileGrid::<usize>::new(label.to_owned())
             .thumb_size(ThumbSize::Medium)
             .caption(CaptionPlace::None)
@@ -236,8 +245,8 @@ fn show(ui: &mut egui::Ui, cells: &Cells, at: egui::Pos2, open: &mut bool, picks
             .card_columns(cells.alternates.len().min(COLUMNS))
             .natural_height(true);
         // The drag's flyout keeps its cells inert: what a click writes there is not measured (#17395). The menu's
-        // popup picks on a click and leaves the key focus in the text editor, so the edit stays live.
-        let grid = if picks { grid.activate(ActivateOn::Click).focus_on_press(false) } else { grid };
+        // popup picks on a click, which leaves the key focus in the text editor, so the edit stays live.
+        let grid = if picks { grid.activate(ActivateOn::Click).focus_on_press(false).lead_on_open(LeadOnOpen::First) } else { grid };
         let events = grid
             .show_items(ui, &Indices(cells.alternates.len()), &mut |i, _| {
                 let name = crate::i18n::fmt(tl!("Alternate {n} of {count}"), &[("n", &(i + 1).to_string()), ("count", &cells.alternates.len().to_string())]);

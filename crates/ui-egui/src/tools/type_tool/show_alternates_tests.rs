@@ -191,11 +191,14 @@ fn the_row_is_live_only_for_a_selection_within_one_line() {
 #[test]
 fn choosing_it_shows_the_alternates_under_the_text_and_a_pick_sets_that_glyph() {
     let (mut h, id) = editing();
+    // One character, dragged over: the drag's flyout would arm for it, were the preference on.
+    drag_over(&mut h, id, 3, 3);
+    assert_eq!(selection(&h), (3, 4));
+    h.run_steps(120);
+    assert!(!popup(&h), "with the preference off the drag shows no flyout");
     // "1 " with its space: the popup is for the "1", as the reference showed the alternates of "o" for "Hello ".
     drag_over(&mut h, id, 3, 4);
     assert_eq!(selection(&h), (3, 5));
-    h.run_steps(120);
-    assert!(!popup(&h), "with the preference off the drag shows no flyout");
     choose_row(&mut h);
     h.run_steps(4);
     assert!(popup(&h), "the popup shows at once, preference off");
@@ -214,6 +217,21 @@ fn choosing_it_shows_the_alternates_under_the_text_and_a_pick_sets_that_glyph() 
     assert!(sets_an_alternate(&picked_after), "the picked alternate is set on the \"1\": {:?}", picked_after.features);
     assert_eq!(style_at(&h, id, 0), first_before, "the other \"1\" keeps its glyph");
     assert_eq!(text(&h, id), text_before, "the characters stay");
+    assert!(!popup(&h), "the pick closes the popup");
+    assert!(h.state().ui.text_edit.is_some(), "the edit stays live after the pick");
+}
+
+#[test]
+fn the_keyboard_picks_an_alternate_from_the_popup() {
+    let (mut h, id) = editing();
+    drag_over(&mut h, id, 3, 4);
+    choose_row(&mut h);
+    h.run_steps(4);
+    assert!(popup(&h), "the popup shows");
+    assert!(!sets_an_alternate(&style_at(&h, id, 3)));
+    key(&mut h, egui::Key::Enter, Modifiers::NONE);
+    h.run_steps(4);
+    assert!(sets_an_alternate(&style_at(&h, id, 3)), "Enter picks the focused cell: {:?}", style_at(&h, id, 3).features);
     assert!(!popup(&h), "the pick closes the popup");
     assert!(h.state().ui.text_edit.is_some(), "the edit stays live after the pick");
 }

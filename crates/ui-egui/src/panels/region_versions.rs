@@ -485,7 +485,14 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::crop_ui::pending(app),
         app.canvas_tools.crop.tool.straighten_armed(),
     );
-    let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
+    let editing = (
+        text_target(app),
+        crate::type_tool::canvas_key(app),
+        ui.pen.as_ref().map(|p| p.draft.knots.len()),
+        crate::canvas::tools::in_gesture(app),
+        crop,
+        task_bars,
+    );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
     // The open Brush Preset picker lists the presets and shows the brush.
