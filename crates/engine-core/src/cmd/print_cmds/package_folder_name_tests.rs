@@ -87,3 +87,92 @@ fn a_played_package_step_writes_the_suffixed_folder() {
     assert_eq!(played["ran"], 1, "{played}");
     assert!(std::path::Path::new(&format!("{dir}/dest/Artwork Folder/Artwork.pcraft")).is_file());
 }
+
+/// The names of the entries of `dir`, sorted.
+fn entry_names(dir: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    v
+}
+
+/// With `overwrite`, a "<name> Folder" that holds another document's package (one an older build
+/// wrote for a document named "Artwork Folder") is refused by name and left as it was.
+#[test]
+fn overwrite_refuses_a_folder_that_holds_another_documents_package() {
+    let (_root, dir) = temp_dir();
+    let dest = format!("{dir}/dest");
+    let foreign = format!("{dest}/Artwork Folder");
+    std::fs::create_dir_all(format!("{foreign}/Links")).unwrap();
+    std::fs::write(format!("{foreign}/Artwork Folder.pcraft"), b"another document").unwrap();
+    std::fs::write(format!("{foreign}/Links/photo.png"), b"its link").unwrap();
+    let mut s = saved_document(&dir, "Artwork");
+    let err = s.execute("file.package", json!({"dir": dest, "overwrite": true})).unwrap_err().to_string();
+    assert!(err.contains(&foreign) && err.contains("Artwork.pcraft"), "{err}");
+    assert_eq!(entry_names(&dest), ["Artwork Folder"], "nothing else is written next to it");
+    assert_eq!(entry_names(&foreign), ["Artwork Folder.pcraft", "Links"]);
+    assert_eq!(std::fs::read(format!("{foreign}/Artwork Folder.pcraft")).unwrap(), b"another document");
+    assert_eq!(std::fs::read(format!("{foreign}/Links/photo.png")).unwrap(), b"its link");
+}
+
+/// With `overwrite`, the document's own earlier package is replaced, in any of the formats it
+/// may have been written in.
+#[test]
+fn overwrite_replaces_the_documents_own_package() {
+    for format in ["pcraft", "psd"] {
+        let (_root, dir) = temp_dir();
+        let dest = format!("{dir}/dest");
+        let mut s = saved_document(&dir, "Artwork");
+        s.execute("file.package", json!({"dir": dest, "format": format})).unwrap();
+        std::fs::write(format!("{dest}/Artwork Folder/leftover.txt"), b"old").unwrap();
+        let r = s.execute("file.package", json!({"dir": dest, "overwrite": true})).unwrap();
+        assert_eq!(r["folder"], json!(format!("{dest}/Artwork Folder")), "{format}");
+        assert_eq!(entry_names(&format!("{dest}/Artwork Folder")), ["Artwork.pcraft"], "{format}: the old package is replaced");
+    }
+}
+
+/// The temporary folders next to the package have short names of their own: a document name
+/// whose package folder name is close to the 255-byte limit still packages, also over itself.
+#[test]
+fn a_long_document_name_still_packages() {
+    let (_root, dir) = temp_dir();
+    let dest = format!("{dir}/dest");
+    let name = "a".repeat(236);
+    let mut s = saved_document(&dir, &name);
+    let r = s.execute("file.package", json!({"dir": dest})).unwrap();
+    assert_eq!(r["folder"], json!(format!("{dest}/{name} Folder")));
+    s.execute("file.package", json!({"dir": dest, "overwrite": true})).unwrap();
+    assert_eq!(entry_names(&dest), [format!("{name} Folder")], "no temporary folder is left");
+}
+
+/// The Image Processor's Run Action plays a Package step with the name the app installed, as
+/// Batch and a played action do.
+#[test]
+fn a_package_step_in_the_image_processors_action_uses_the_installed_name() {
+    let (_root, dir) = temp_dir();
+    let mut s = saved_document(&dir, "Artwork");
+    let step = crate::actions_cmds::ActionStep::new("file.package", json!({"dir": format!("{dir}/dest")}));
+    s.actions_mut().list.push(crate::actions_cmds::Action::new("Package", vec![step])).unwrap();
+    s.package_folder_name = Some(std::sync::Arc::new(|name| format!("{name} Ordner")));
+    let r =
+        s.execute("file.scripts.imageProcessor", json!({"source": "current", "output": format!("{dir}/out"), "format": "png", "action": "Package"})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    let made = entry_names(&format!("{dir}/dest"));
+    assert!(made.len() == 1 && made[0].ends_with(" Ordner"), "{made:?}");
+}
+
+/// A translation that quotes the name keeps its quotes: only what a folder name can't hold is
+/// replaced.
+#[test]
+fn a_translation_with_quotes_keeps_them_in_the_folder_name() {
+    let (_root, dir) = temp_dir();
+    let mut s = saved_document(&dir, "Artwork");
+    for (template, expected) in [("Папка «{}»", "Папка «Artwork»"), ("「{}」フォルダ", "「Artwork」フォルダ"), ("{}: \"x\"?", "Artwork_ _x__")]
+    {
+        let template = template.to_string();
+        s.package_folder_name = Some(std::sync::Arc::new(move |name| template.replace("{}", name)));
+        let dest = format!("{dir}/dest-{}", expected.len());
+        let r = s.execute("file.package", json!({"dir": dest})).unwrap();
+        assert_eq!(r["folder"], json!(format!("{dest}/{expected}")));
+        assert!(std::path::Path::new(&format!("{dest}/{expected}/Artwork.pcraft")).is_file(), "{expected}");
+    }
+}
