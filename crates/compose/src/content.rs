@@ -109,7 +109,8 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
 
 /// The shape `layer`'s effect maps are built from over `rect` (row-major; for the GPU
 /// compositor): its content's alpha (masks applied), joined with the [`effect_outline`] of a
-/// filled shape. Zero for adjustment layers.
+/// filled shape. Zero for adjustment layers. A fill layer's shape ends at the canvas (zero past
+/// it), as does a group's fill layers' share of its shape, though they render on past it.
 ///
 /// See also [`stroke_frame`].
 pub fn layer_shape(doc: &Document, layer: &Layer, rect: Rect) -> Vec<f32> {

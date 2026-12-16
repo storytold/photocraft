@@ -115,6 +115,10 @@ pub fn effect_outline(layer: &Layer) -> Option<&photocraft_doc::vector::Path> {
 /// alpha around), the shape is `l + (1 - f) × coverage`: Photoshop's own rasterization where the
 /// fill is opaque (it can differ from ours by a fraction of a pixel: psd-tools shape-fx2), the
 /// path where the fill fades out (psd-tools stroke-effects).
+///
+/// Exception: a fill layer renders on past the canvas, but its shape ends there (zero past it),
+/// and a group holding one is rendered past the canvas with its fill layers' pixels ending at the
+/// canvas ([`fill_layer_ends_at_canvas`]).
 pub(crate) fn effect_shape(layer: &Layer, rect: Rect, cx: &Ctx) -> Vec<f32> {
     match effect_shape_with(layer, rect, cx, &InfallibleBufferAlloc) {
         Ok(shape) => shape,
@@ -130,9 +134,16 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
         return Ok(mask_vals(layer, rect, cx).unwrap_or_else(|| vec![1.0; n]));
     }
     let Some(path) = effect_outline(layer).filter(|_| n > 0) else {
-        let mut a: Vec<f32> = render_content_with(layer, rect, cx, alloc)?.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]);
+        // A group holding a fill layer is rendered once, with its fills ending at the canvas
+        // ([`FillsEndAt`]): inside the canvas that is the plain render, past it the group's shape.
+        let rendered = if matches!(layer.content, LayerContent::Group(_)) && !cx.canvas.contains_rect(&rect) && holds_fill(layer) {
+            render_content_with(layer, rect, cx, &FillsEndAt { alloc, canvas: cx.canvas })?
+        } else {
+            render_content_with(layer, rect, cx, alloc)?
+        };
+        let mut a: Vec<f32> = rendered.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]);
         fill_past_canvas(layer, rect, cx, &mut a);
-        fill_layer_ends_at_canvas(layer, rect, cx, alloc, &mut a)?;
+        fill_layer_ends_at_canvas(layer, rect, cx, &mut a);
         return Ok(a);
     };
     // Unmasked: the masks scale the shape, they aren't the fill's transparency.
@@ -214,27 +225,24 @@ fn holds_fill(layer: &Layer) -> bool {
 ///
 /// A group's shape is built from its children, so a fill layer inside it ends at the canvas too:
 /// past the canvas the group's shape is the group rendered with its fill layers' pixels ending at
-/// the canvas ([`FillsEndAt`]). Everything else stays: their effects (built from shapes that end
-/// at the canvas), the layers clipped to them (they end with their base), and the other
-/// children's pixels past the canvas (an inverted shape's fill, pixels kept after a crop).
+/// the canvas ([`FillsEndAt`], rendered in `effect_shape_with`). Everything else stays: their
+/// effects (built from shapes that end at the canvas), the layers clipped to them (they end with
+/// their base), and the other children's pixels past the canvas (an inverted shape's fill, pixels
+/// kept after a crop).
+///
+/// This zeroes a fill layer's own shape past the canvas; a group's is already made.
 #[inline(never)]
-fn fill_layer_ends_at_canvas<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A, a: &mut [f32]) -> Result<(), A::Error> {
-    if cx.canvas.contains_rect(&rect) || !holds_fill(layer) {
-        return Ok(());
+fn fill_layer_ends_at_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32]) {
+    if cx.canvas.contains_rect(&rect) || !matches!(layer.content, LayerContent::Fill(_)) {
+        return;
     }
-    // Outside the canvas: zero for a fill layer, the group's shape with its fills ending there.
-    let rest: Option<Vec<f32>> = match &layer.content {
-        LayerContent::Group(_) => render_content_with(layer, rect, cx, &FillsEndAt { alloc, canvas: cx.canvas })?.map(|b| b.px.iter().map(|p| p[3]).collect()),
-        _ => None,
-    };
     let w = rect.width() as usize;
     for (i, v) in a.iter_mut().enumerate() {
         let (x, y) = (rect.x0.saturating_add((i % w.max(1)) as i32), rect.y0.saturating_add((i / w.max(1)) as i32));
         if !(cx.canvas.x0..cx.canvas.x1).contains(&x) || !(cx.canvas.y0..cx.canvas.y1).contains(&y) {
-            *v = rest.as_ref().and_then(|r| r.get(i).copied()).unwrap_or(0.0);
+            *v = 0.0;
         }
     }
-    Ok(())
 }
 
 /// `alloc`, with fill layers' pixels ending at `canvas` ([`BufferAlloc::fills_end_at`]). It holds
