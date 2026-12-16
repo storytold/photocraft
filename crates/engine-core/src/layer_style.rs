@@ -214,7 +214,8 @@ pub type ContourPoint = (f32, f32, bool);
 /// Built-in contour presets, in the order of Photoshop's default contour picker. Each is Photoshop's
 /// own curve as measured in Photoshop 27.11 (a Satin of each preset against a Linear one, 38
 /// levels per curve, read back through Satin's mirrored lookup — see
-/// `photocraft_compose::effects::satin_lut` — and thinned to within 1 %), joined by straight
+/// `photocraft_compose::effects::satin_lut` — and thinned to within 1 %, except Ring's point at
+/// 0.914, which is adjusted to fit the measured Anti-aliased Satin column), joined by straight
 /// segments (every inner point a corner). Imported PSD contours keep their own points.
 pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
     ("Linear", &[(0.0, 0.0, false), (1.0, 1.0, false)]),
@@ -351,7 +352,10 @@ pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
             (0.836, 0.234, true),
             (0.859, 0.344, true),
             (0.891, 0.445, true),
-            (0.914, 0.547, true),
+            // 0.547 after thinning; lifted to 0.5625 so the Anti-aliased Ring Satin column of the
+            // #14984 document lands within 3 levels at y 100 (#17342). The column without
+            // Anti-aliased is within 3 levels there with either value.
+            (0.914, 0.5625, true),
             (0.945, 0.734, true),
             (0.977, 0.875, true),
             (1.0, 1.0, false),
@@ -1430,6 +1434,8 @@ mod gradient_overlay_defaults_tests;
 mod satin_defaults_tests;
 #[cfg(test)]
 mod satin_ranges_tests;
+#[cfg(test)]
+mod satin_ring_preset_tests;
 
 #[cfg(test)]
 mod outer_glow_defaults_tests;

@@ -29,11 +29,12 @@ use craft::ui::display::Divider;
 use craft::ui::popover::Popover;
 use craft::ui::runtime::env::Label;
 use photocraft_doc::{LayerContent, LayerId};
+use photocraft_engine::mask_view_cmds::{self, MaskViewMode};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::state::{TaskBarContext, Tool};
-use crate::tools::mask_task_bar::{self, View};
+use crate::tools::mask_task_bar;
 
 /// The history state Remove Background records (`layer.removeBackground`).
 const REMOVE_BACKGROUND: &str = "Remove Background";
@@ -45,7 +46,8 @@ struct Target {
     enabled: bool,
     density: f32,
     feather: f32,
-    view: View,
+    /// How the mask is shown: `None` on the layers (no mask view).
+    view: Option<MaskViewMode>,
 }
 
 fn target(app: &PhotocraftApp) -> Option<Target> {
@@ -76,7 +78,11 @@ fn target(app: &PhotocraftApp) -> Option<Target> {
         return None;
     }
     let mask = layer.mask.as_ref()?;
-    let view = mask_task_bar::view_of(st)?;
+    // A filter mask's view takes the canvas over.
+    if mask_view_cmds::current(st).is_some_and(|v| v.filter) {
+        return None;
+    }
+    let view = mask_task_bar::view_of(st, id);
     Some(Target { doc: st.doc.id.0, layer: id, enabled: mask.enabled, density: mask.density, feather: mask.feather, view })
 }
 
@@ -103,13 +109,11 @@ enum Change {
     /// Fill behind the layer, through the Color Picker.
     FillBehind,
     /// The Brush tool, with this foreground and background.
-    Paint {
-        foreground: &'static str,
-        background: &'static str,
-    },
+    Paint { foreground: &'static str, background: &'static str },
     /// `layer.layerMask.edit` params: one landed Density or Feather value.
     Property(Value),
-    View(View),
+    /// `view.layerMask`'s mode picked.
+    View(&'static str),
     /// The ⋯ menu's row of [`MORE`] at this index.
     More(usize),
 }
@@ -193,34 +197,25 @@ fn settings(ui: &mut egui::Ui, t: &Target, changes: &mut Vec<Change>) {
         open = !open;
     }
     let _ = Popover::new(name, Bind::bound(&mut open)).opened_by(&button).show(ui, |ui, _| {
-        let fields = mask_task_bar::density_feather(ui, name, "cutout-task-bar", t.doc, t.layer, t.density, t.feather);
+        let fields = mask_task_bar::density_feather(ui, "cutout-task-bar", t.doc, t.layer, t.density, t.feather);
         changes.extend(fields.into_iter().map(Change::Property));
         Divider::horizontal().show(ui);
-        let current = view_key(t.view).to_owned();
-        let group = RadioGroup::new(tl!("Overlay").to_owned(), Bind::given(current)).show(ui, |ui, _| {
-            for (key, label) in [("overlay", tl!("Show overlay")), ("blackAndWhite", tl!("Black and white")), ("onLayers", tl!("On layers"))] {
-                Radio::new(key.to_owned()).label(label.to_owned()).show(ui);
+        let current = mask_task_bar::view_mode(t.view);
+        let choices = [("overlay", tl!("Show overlay")), ("gray", tl!("Black and white")), ("off", tl!("On layers"))];
+        let group = RadioGroup::new(tl!("Overlay").to_owned(), Bind::given(current.to_owned())).show(ui, |ui, _| {
+            for (mode, label) in choices {
+                Radio::new(mode.to_owned()).label(label.to_owned()).show(ui);
             }
         });
-        if let Some(view) = group.output.value().and_then(|key| view_of_key(key.as_str())) {
-            changes.push(Change::View(view));
+        if let Some((mode, _)) = group.output.value().and_then(|picked| choices.into_iter().find(|(mode, _)| *mode == picked.as_str()))
+            && mode != current
+        {
+            changes.push(Change::View(mode));
         }
         Divider::horizontal().show(ui);
         Button::command(CommandRef::new("select.selectAndMask")).show(ui);
     });
     ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
-}
-
-fn view_key(view: View) -> &'static str {
-    match view {
-        View::Overlay => "overlay",
-        View::BlackAndWhite => "blackAndWhite",
-        View::OnLayers => "onLayers",
-    }
-}
-
-fn view_of_key(key: &str) -> Option<View> {
-    [View::Overlay, View::BlackAndWhite, View::OnLayers].into_iter().find(|v| view_key(*v) == key)
 }
 
 /// Runs each change the bar asked for on the target layer, each through its registered command.
@@ -232,7 +227,8 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, changes: Vec<
             Change::Paint { foreground, background } => crate::menus::invoke(app, ctx, "tools.select.brush", json!({}))
                 .and_then(|_| app.run("tools.setColors", json!({"foreground": foreground, "background": background}))),
             Change::Property(params) => app.run(photocraft_engine::layer_mask_props_cmds::EDIT, params),
-            Change::View(view) => mask_task_bar::set_view(app, t.layer, t.view, view),
+            // The View Layer Mask command, no history step.
+            Change::View(mode) => crate::menus::invoke(app, ctx, mask_view_cmds::ID, json!({"layer": layer, "mode": mode})),
             Change::More(index) => {
                 let (id, params) = match MORE.get(index) {
                     Some(More::Reset) => (photocraft_engine::layer_mask_props_cmds::RESET, json!({"layer": layer, "document": t.doc})),
