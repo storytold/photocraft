@@ -1,9 +1,10 @@
 """Release checks for real desktop compositing, masking, selection, and brush output."""
 
 import sys
+import time
 from pathlib import Path
 
-from craft_regression.manifest import require
+from craft_regression.manifest import Invalid, require
 
 from document_smoke import (
     check, desktop, main, observe, prepare_workspace, wait_for_document, write_json, write_marker_png,
@@ -22,6 +23,18 @@ def opaque(pixel, channel):
 
 def transparent(pixel):
     require(pixel[3] < 0.05, f"expected transparent pixels: {pixel}")
+
+
+def wait_for_mask_preview(control, refine):
+    # The workspace enqueues previews when it draws. Let a full frame run after
+    # the request so waitPreview can join the new job.
+    requested_frame = control.call("ui.inspect")["frame"]
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        if control.call("ui.inspect")["frame"] >= requested_frame + 2:
+            return refine(waitPreview=True)
+        time.sleep(0.04)
+    raise Invalid("Select and Mask did not draw a frame for the requested preview")
 
 
 def exercise(executable, fixture, work, evidence, verdict):
@@ -114,10 +127,12 @@ def exercise(executable, fixture, work, evidence, verdict):
         with check(verdict, "select-and-mask-previews-at-both-qualities"):
             control.call("ui.menu.invoke", id="select.selectAndMask")
             refine(refine={"feather": 2.0, "output": "selection"}, highQuality=False)
-            fast = refine(waitPreview=True)
+            fast = wait_for_mask_preview(control, refine)
             refine(highQuality=True)
-            detailed = refine(waitPreview=True)
+            detailed = wait_for_mask_preview(control, refine)
             write_json(evidence / "mask-previews.json", {"fast": fast, "detailed": detailed})
+            require(fast["previewError"] is None and detailed["previewError"] is None,
+                    f"Select and Mask preview error: fast={fast['previewError']!r}, detailed={detailed['previewError']!r}")
             require(fast.get("previewReady") and detailed.get("previewReady")
                     and fast["highQuality"] is False and detailed["highQuality"] is True,
                     "Select and Mask did not finish both previews")

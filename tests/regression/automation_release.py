@@ -84,6 +84,8 @@ def exercise(cli, fixture, work, evidence, verdict):
             png = base64.b64decode(preview["data"], validate=True)
             require(preview["mimeType"] == "image/png" and png[:8] == b"\x89PNG\r\n\x1a\n",
                     "MCP did not return a PNG preview")
+            require(len(png) >= 33 and png[8:16] == b"\x00\x00\x00\rIHDR",
+                    "MCP PNG preview did not contain a complete IHDR header")
             dimensions = struct.unpack(">II", png[16:24])
             require(max(dimensions) == 48 and min(dimensions) > 0, f"preview dimensions were {dimensions}")
             (evidence / "mcp-preview.png").write_bytes(png)
