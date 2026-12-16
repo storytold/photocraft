@@ -129,7 +129,8 @@ pub fn place_source_sampled(
 /// so a skew too small for the axis-aligned test still moves the box as far as it moves the
 /// placement and no pixel the placement covers is clipped. Edges within 1e-6 px of a pixel
 /// boundary stay on it, so rounding noise in the stored placement does not add a row. `None` when
-/// it is empty or not finite.
+/// it is empty, not finite, or has an edge past the `i32` range (the caller then draws the
+/// placement unclipped).
 fn snapped_box(src_rect: Rect, m: [f64; 6]) -> Option<Rect> {
     const SNAP: f64 = 1e-6;
     let [a, b, c, d, e, f] = m;

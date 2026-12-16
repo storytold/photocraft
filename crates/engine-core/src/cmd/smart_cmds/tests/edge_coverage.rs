@@ -48,8 +48,10 @@ fn a_scaled_placement_draws_nothing_past_its_snapped_box() {
             let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
             let b = surface.content_bounds();
             assert_eq!(b, Rect::new(20, 20, 43, 43), "depth {depth}, {interpolation}: drawn outside the snapped box");
-            for (x, y) in [(20, 30), (42, 30), (30, 20), (30, 42)] {
-                assert!(surface.rgba(x, y)[3] > 0.0, "depth {depth}, {interpolation}: edge pixel ({x}, {y}) of the box left empty");
+            for i in 20..=42 {
+                for (x, y) in [(20, i), (42, i), (i, 20), (i, 42)] {
+                    assert!(surface.rgba(x, y)[3] > 0.0, "depth {depth}, {interpolation}: edge pixel ({x}, {y}) of the box left empty");
+                }
             }
         }
     }
