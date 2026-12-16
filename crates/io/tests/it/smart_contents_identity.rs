@@ -685,3 +685,94 @@ fn oversized_nested_annotations_warn_before_smart_object_becomes_pixels() {
         assert_eq!(back.layers[0].surface().unwrap().pixel(0, 0), vec![1.0, 0.0, 0.0, 1.0]);
     }
 }
+
+/// Photoshop stores linked smart-object (`SoLE`) filter masks and caches in global `FELS` using
+/// the same `FilterEffects` layout as `FEid`. Import must read `FELS`, unedited round-trips must
+/// preserve it, and export must prune entries whose smart objects were deleted or replaced so
+/// Photoshop does not abort on orphaned `FELS` items.
+#[test]
+fn fels_filter_cache_loads_roundtrips_and_prunes_orphaned_entries() {
+    for extension in ["psd", "psb"] {
+        let mut source = fixture();
+        let mut second = source.layers[0].duplicate();
+        second.name = "second".into();
+        source.layers[0].name = "first".into();
+        source.layers.push(second);
+        for layer in &mut source.layers {
+            let sm = smart_mut(layer);
+            sm.smart_filters.push(gaussian(1.0));
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 1, 1), &[0.0]);
+            sm.filter_mask = Some(mask);
+        }
+        let (mut file, _) = round_trip(&source, extension);
+        // Move the filter-effects cache into `FELS` and switch both placed layers to `SoLE`,
+        // matching Photoshop's linked smart-object layout.
+        let feid_pos = file.global_blocks.iter().position(|b| &b.key == b"FEid").expect("expected FEid");
+        file.global_blocks[feid_pos].key = *b"FELS";
+        let original_fels = file.global_blocks[feid_pos].data.clone();
+        for rec in file.layers_mut() {
+            if let Some(b) = rec.blocks.iter_mut().find(|b| &b.key == b"SoLd") {
+                b.key = *b"SoLE";
+            }
+        }
+        let first_id = smart_map::parse_sold(&file.layers()[0].block(b"SoLE").unwrap().data).unwrap().placed;
+
+        // 1. Import reads the non-white filter mask from `FELS` without warnings.
+        let (doc, warnings) = photocraft_io::psd_to_document(&file);
+        assert!(!warnings.iter().any(|w| w.contains("FELS")), "{extension}: {warnings:?}");
+        for name in ["first", "second"] {
+            let mask = smart(&doc, name).filter_mask.as_ref().expect("filter mask loaded from FELS");
+            assert_eq!(mask.surface.pixel(0, 0), vec![0.0], "{extension}: {name} mask pixel should come from FELS");
+        }
+
+        // 2. Unedited re-save keeps `FELS` byte-identical.
+        let (saved_same, _) = round_trip(&doc, extension);
+        let fels_same = saved_same.global_blocks.iter().find(|b| &b.key == b"FELS").expect("FELS preserved");
+        assert_eq!(fels_same.data, original_fels, "{extension}: unedited FELS should stay byte-identical");
+
+        // 3. Deleting one smart object prunes its orphaned entry while keeping the remaining one.
+        let mut one_left = doc.clone();
+        one_left.layers.retain(|l| l.name == "first");
+        let (saved_one, _) = round_trip(&one_left, extension);
+        let fels_one = saved_one.global_blocks.iter().find(|b| &b.key == b"FELS").expect("FELS keeps remaining item");
+        let parsed = craft_psd::filter_effects::FilterEffects::parse(&fels_one.data).unwrap();
+        assert_eq!(parsed.items.len(), 1, "{extension}: orphaned FELS item must be pruned");
+        assert_eq!(parsed.items[0].id, first_id);
+
+        // 4. Adding a brand-new filtered smart object writes its new cache to `FEid`, not `FELS`.
+        let mut with_new = one_left.clone();
+        let mut added = fixture().layers.pop().unwrap();
+        added.name = "added".into();
+        smart_mut(&mut added).smart_filters.push(gaussian(2.0));
+        with_new.layers.push(added);
+        let (saved_mixed, _) = round_trip(&with_new, extension);
+        let fels_mixed = saved_mixed.global_blocks.iter().find(|b| &b.key == b"FELS").expect("FELS preserved");
+        let fels_items = craft_psd::filter_effects::FilterEffects::parse(&fels_mixed.data).unwrap().items;
+        assert_eq!(fels_items.len(), 1, "{extension}: new embedded filter cache must not be appended into FELS");
+        assert_eq!(fels_items[0].id, first_id);
+        assert!(saved_mixed.global_blocks.iter().any(|b| &b.key == b"FEid"), "{extension}: new cache belongs in FEid");
+
+        // 5. Replacing the remaining smart object's contents removes the last `FELS` reference and drops `FELS`.
+        let mut replaced = one_left;
+        let replacement = fixture().layers.pop().unwrap();
+        let LayerContent::Smart(rep_sm) = replacement.content else { panic!("expected smart object") };
+        let sm = smart_mut(&mut replaced.layers[0]);
+        sm.source = rep_sm.source;
+        sm.contents_id = SmartContentsId(999);
+        let (saved_replaced, _) = round_trip(&replaced, extension);
+        assert!(!saved_replaced.global_blocks.iter().any(|b| &b.key == b"FELS"), "{extension}: FELS must be dropped once all its entries are orphaned");
+    }
+}
+
+/// Photoshop writes a 4-byte version-only `FELS` block when a file has no linked smart-object
+/// filter caches; import should accept it without warning.
+#[test]
+fn empty_four_byte_fels_header_imports_without_warning() {
+    let (mut file, _) = round_trip(&fixture(), "psd");
+    file.global_blocks.push(TaggedBlock::new(*b"FELS", 3u32.to_be_bytes().to_vec()));
+    let (doc, warnings) = photocraft_io::psd_to_document(&file);
+    assert!(!warnings.iter().any(|w| w.contains("FELS")), "{warnings:?}");
+    let (saved, _) = round_trip(&doc, "psd");
+    assert!(saved.global_blocks.iter().any(|b| &b.key == b"FELS"));
+}

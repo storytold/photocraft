@@ -62,7 +62,7 @@ pub(crate) struct Ctx<'a> {
     pub dpi: f32,
     /// The parsed `Txt2` block (type settings EngineData lacks, e.g. optical kerning).
     pub txt2: Option<photocraft_text::engine_data::Value>,
-    /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id).
+    /// Smart-filter caches from the global `FEid`/`FXid`/`FELS` blocks (filter masks, by placed id).
     pub filter_effects: Vec<craft_psd::filter_effects::FilterEffectsItem>,
     /// Filter-mask pixels decoded once per placed id. Each layer applies its own switches to a
     /// surface clone, sharing tile storage even when its enabled/linked state differs.
@@ -1425,10 +1425,15 @@ fn psd_to_document_global(
     if let Some(error) = pattern_error {
         cx.allocation_failed(error);
     }
-    for (_, key, data) in cx.global.clone().iter().filter(|(_, key, _)| matches!(key, b"FEid" | b"FXid")) {
+    for (_, key, data) in cx.global.clone().iter().filter(|(_, key, _)| matches!(key, b"FEid" | b"FXid" | b"FELS")) {
         // Smart-filter caches can be large: a cancelled open stops between blocks.
         if ctl.cancelled() {
             return None;
+        }
+        // Photoshop writes a 4-byte version-only `FELS` block when a file has no linked
+        // smart-object filter caches; treat it as empty rather than warning.
+        if key == b"FELS" && data.len() <= 4 {
+            continue;
         }
         match craft_psd::filter_effects::FilterEffects::parse(data) {
             Ok(fx) => cx.filter_effects.extend(fx.items),
