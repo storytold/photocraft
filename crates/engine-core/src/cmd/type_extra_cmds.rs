@@ -963,8 +963,8 @@ pub fn missing_font_name(fonts: &mut photocraft_text::FontDb, style: &photocraft
         if !face_missing(fonts, style) {
             return None;
         }
-        let face =
-            if style.font_style.is_empty() { photocraft_text::fonts::fallback_style(f32::from(style.weight), style.italic) } else { style.font_style.clone() };
+        // Not `font_style`: that label is informational and can name a face that is installed.
+        let face = photocraft_text::fonts::fallback_style(f32::from(style.weight), style.italic);
         return Some(format!("{} {face}", style.font_family));
     }
     // Match layout's choice: an exact PostScript face wins over the import-time family guess;
@@ -987,9 +987,13 @@ fn face_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::tex
         return false;
     };
     let key = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-    key(&photocraft_text::fonts::guess_from_postscript(ps).family) == key(&style.font_family)
-        && !fonts.family_draws_face(&style.font_family, ps, style.weight, style.italic)
-        && !fonts.resolve_postscript(ps).exact
+    let guessed = key(&photocraft_text::fonts::guess_from_postscript(ps).family);
+    let family = key(&style.font_family);
+    // The guess drops a vendor tag that ends the name's family part ("GillSansMT-Bold" gives
+    // "Gill Sans"), while the installed family keeps it ("Gill Sans MT").
+    let of_family =
+        guessed == family || (["mt", "ps", "psmt"].iter().any(|tag| family.strip_prefix(guessed.as_str()) == Some(*tag)) && key(ps).starts_with(&family));
+    of_family && !fonts.family_draws_face(&style.font_family, ps, style.weight, style.italic) && !fonts.resolve_postscript(ps).exact
 }
 
 /// The document's type layers, inside groups too.
@@ -1047,8 +1051,8 @@ pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
     out
 }
 
-/// The type layers of `doc`, inside groups too, that use a font family the font database cannot
-/// supply; `None` while the installed-font scan still runs. Unlike [`missing_fonts`] it never waits
+/// The type layers of `doc`, inside groups too, that use a font (a family, or a face of an
+/// installed family) the font database cannot supply; `None` while the installed-font scan still runs. Unlike [`missing_fonts`] it never waits
 /// for that scan, so the UI can ask on its own thread (#18326).
 pub fn try_layers_with_missing_fonts(doc: &Document) -> Option<Vec<LayerId>> {
     let layers: Vec<(LayerId, &TextLayer)> = doc
@@ -1066,12 +1070,12 @@ pub fn try_layers_with_missing_fonts(doc: &Document) -> Option<Vec<LayerId>> {
     Some(layers.into_iter().filter(|(_, t)| t.char_runs().into_iter().any(|r| style_font_missing(&mut engine.fonts, &r.style))).map(|(id, _)| id).collect())
 }
 
-/// Warnings for missing font families in `doc`.
+/// Warnings for missing fonts (families, or faces of installed families) in `doc`.
 pub fn missing_font_warnings(doc: &Document) -> Vec<String> {
     fonts_to_warnings(missing_fonts(doc))
 }
 
-/// Warnings for missing font families in `layer`.
+/// Warnings for missing fonts (families, or faces of installed families) in `layer`.
 pub fn missing_font_warnings_for_layer(t: &TextLayer) -> Vec<String> {
     fonts_to_warnings(missing_fonts_in_layer(t))
 }
@@ -1080,7 +1084,8 @@ fn fonts_to_warnings(fonts: Vec<String>) -> Vec<String> {
     fonts.into_iter().map(|font| format!("font '{font}' is not installed; text may render using a fallback face")).collect()
 }
 
-/// Replace missing families per `map` (missing → installed; unmapped ones → the default family).
+/// Replace missing fonts per `map` (the name [`missing_font_name`] reports → installed family;
+/// with `all`, unmapped ones → the default family).
 fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let missing = missing_fonts(&d.doc);
@@ -1329,7 +1334,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.resolveMissingFonts",
             "Resolve Missing Fonts…",
             &["Type"],
-            r##"{"map":{"Missing Family":"Installed Family"}?} (no map: list the missing families)"##,
+            r##"{"map":{"Missing Font":"Installed Family"}?} (no map: list the missing fonts, each a family or a family and face; map keys are the listed names)"##,
             has_doc,
             resolve_missing
         ),

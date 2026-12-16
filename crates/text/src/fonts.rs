@@ -219,6 +219,9 @@ pub struct FontDb {
     /// [`Self::fallback_stack`] (#1909). Off, only the default family shapes the text.
     missing_glyph_protection: bool,
     face_cache: HashMap<String, Vec<FaceInfo>>,
+    /// Answers of [`Self::family_draws_face`] by (family, PostScript name, weight, italic): the
+    /// type controls ask on every frame. Cleared with `face_cache`.
+    draws_cache: HashMap<(String, String, u16, bool), bool>,
     pub(crate) match_cache: Option<Box<crate::match_font::MatchCache>>,
     /// Each family's [`crate::FamilyTraits`] (font menu filters), filled lazily; `None` for a
     /// family whose fonts can't be read.
@@ -293,6 +296,7 @@ impl FontDb {
             fallbacks: Vec::new(),
             missing_glyph_protection: true,
             face_cache: HashMap::new(),
+            draws_cache: HashMap::new(),
             match_cache: None,
             traits_cache: HashMap::new(),
             face_aliases: HashMap::new(),
@@ -365,6 +369,7 @@ impl FontDb {
         self.register_unfiled(catalog, faces.iter().filter(|f| is_installed_face(f) && f.path.is_none()));
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
     }
@@ -461,6 +466,7 @@ impl FontDb {
         self.register_unfiled(catalog, update.unfiled.iter());
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
         GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -520,6 +526,7 @@ impl FontDb {
         names.sort_by_key(|n| (is_hidden_family(n), n.to_lowercase()));
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
         GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -772,6 +779,16 @@ impl FontDb {
     /// name, or a face of that weight and slant (a variable face whose weight axis spans it
     /// counts). A family with only other faces draws such text in a different face (#10142).
     pub fn family_draws_face(&mut self, family: &str, ps: &str, weight: u16, italic: bool) -> bool {
+        let key = (family.to_string(), ps.to_string(), weight, italic);
+        if let Some(&draws) = self.draws_cache.get(&key) {
+            return draws;
+        }
+        let draws = self.family_draws_face_uncached(family, ps, weight, italic);
+        self.draws_cache.insert(key, draws);
+        draws
+    }
+
+    fn family_draws_face_uncached(&mut self, family: &str, ps: &str, weight: u16, italic: bool) -> bool {
         let faces = self.faces(family);
         if faces.iter().any(|f| f.postscript_name.as_deref() == Some(ps)) {
             return true;

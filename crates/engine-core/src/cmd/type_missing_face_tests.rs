@@ -50,6 +50,29 @@ fn an_installed_family_without_the_stored_face_is_missing() {
     }
 }
 
+/// The style label is informational (a PDF import labels every heavy weight "Bold"), so it must
+/// not name the missing face.
+#[test]
+fn a_missing_face_is_not_named_by_its_style_label() {
+    let mut fonts = photocraft_text::FontDb::new();
+    fonts.register_font_data(renamed_face(&photocraft_text::fonts::INTER_REGULAR, FAMILY, REGULAR));
+    let labelled = CharStyle { font_style: "Bold".into(), ..style(Some(BLACK), 900) };
+    let name = missing_font_name(&mut fonts, &labelled).unwrap();
+    assert!(name.contains("Black") && !name.contains("Bold"), "{name}");
+}
+
+#[test]
+fn a_family_named_with_a_vendor_tag_can_miss_a_face() {
+    let family = "Face Gap Probe MT";
+    let mut fonts = photocraft_text::FontDb::new();
+    fonts.register_font_data(renamed_face(&photocraft_text::fonts::INTER_REGULAR, family, "FaceGapProbeMT"));
+    assert!(fonts.has_family(family));
+    let run = |ps, weight| CharStyle { font_family: family.into(), ..style(Some(ps), weight) };
+    assert!(style_font_missing(&mut fonts, &run("FaceGapProbeMT-Bold", 700)));
+    assert!(!style_font_missing(&mut fonts, &run("FaceGapProbeMT", 400)));
+    assert!(!style_font_missing(&mut fonts, &run("FaceGapProbe-Bold", 700)), "the name of the family without the tag");
+}
+
 #[test]
 fn the_type_commands_report_and_replace_a_missing_face() {
     install_regular_only();
