@@ -1224,3 +1224,24 @@ fn apply_box_clamps_sizes_to_a_finite_minimum_and_maximum() {
     apply_box(&mut t, [0.0, 0.0, -20.0, 0.25]);
     assert_eq!(box_size(&t), (1.0, 1.0));
 }
+
+/// #6685: the `digits` key takes the Arabic-script digit styles; the layer text keeps the digits as typed.
+#[test]
+fn digits_take_the_arabic_script_styles_and_keep_the_typed_text() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 5, "y": 50, "text": "Room 42, 7", "size": 30, "digits": "persian"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.setStyle", json!({"layer": id, "range": [5, 7], "digits": "arabicIndic"})).unwrap();
+    let t = text_layer(&s, id);
+    assert_eq!(t.text, "Room 42, 7", "the typed digits stay");
+    let mut drawn = Vec::new();
+    let mut at = 0;
+    for r in t.char_runs() {
+        drawn.extend(std::iter::repeat_n(r.style.digits, t.text[at..at + r.len].chars().count()));
+        at += r.len;
+    }
+    let (p, a) = (Digits::Persian, Digits::ArabicIndic);
+    assert_eq!(drawn, [p, p, p, p, p, a, a, p, p, p], "the range takes Arabic-Indic, the rest keeps Persian");
+    for bad in ["arabic", "ArabicIndic", "farsi"] {
+        assert!(s.execute("type.setStyle", json!({"layer": id, "digits": bad})).is_err(), "{bad}");
+    }
+}
