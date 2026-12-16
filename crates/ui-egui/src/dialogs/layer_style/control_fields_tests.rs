@@ -229,6 +229,56 @@ fn gradient_overlay_values_are_checked_and_each_half_of_the_gradient_keeps_the_o
     assert_eq!(listed["opacityStops"], faded, "the colour stops alone keep the transparency stops");
 }
 
+/// The colour midpoints the listed `params` carry are part of the gradient (#14911): echoing the listing back is
+/// accepted, a stop colour edit of the same count keeps the recorded midpoints through OK, new stops of another count
+/// start halfway, and a midpoint list that does not fit the stops is refused.
+#[test]
+fn the_listed_midpoints_are_taken_and_a_stop_edit_keeps_them() {
+    let mut app = app_with_layer(32);
+    let recorded = json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "method": "classic", "smoothness": 100, "midpoints": [0.25]});
+    app.run("layer.layerStyle.gradientOverlay", recorded).unwrap();
+    let dialog = open(&mut app, "gradientOverlay");
+    let before = fields(&mut app, &dialog);
+    let listed = effect(&before, "gradientOverlay");
+    let page = format!("p:{}", listed["id"].as_str().unwrap());
+    assert_eq!(listed["params"]["midpoints"], json!([0.25]), "the listing carries the recorded midpoints: {listed}");
+
+    let echoed = set(&mut app, &dialog, &page, listed["params"].clone());
+    assert_eq!(echoed["ok"], true, "the listed params are taken back whole: {echoed}");
+    assert_eq!(fields(&mut app, &dialog), before, "and change nothing");
+
+    for value in
+        [json!({"midpoints": [0.3, 0.4]}), json!({"midpoints": []}), json!({"midpoints": [0.99]}), json!({"midpoints": [0.01]}), json!({"midpoints": 0.3})]
+    {
+        let reply = set(&mut app, &dialog, &page, value.clone());
+        assert_eq!(reply["ok"], false, "{value} is refused: {reply}");
+    }
+    let three = json!([[0, "#000000"], [0.5, "#808080"], [1, "#ffffff"]]);
+    let reply = set(&mut app, &dialog, &page, json!({"stops": three, "midpoints": [0.3]}));
+    assert_eq!(reply["ok"], false, "one midpoint for three stops is refused: {reply}");
+    assert_eq!(fields(&mut app, &dialog), before, "a refused request leaves the dialog as it was");
+
+    let recoloured = json!([[0.0, "#ff0000"], [1.0, "#0000ff"]]);
+    assert_eq!(set(&mut app, &dialog, &page, json!({"stops": recoloured}))["ok"], true);
+    let after = effect(&fields(&mut app, &dialog), "gradientOverlay")["params"].clone();
+    assert_eq!(after["stops"], recoloured);
+    assert_eq!(after["midpoints"], json!([0.25]), "a colour edit of the same stop count keeps the midpoints: {after}");
+    confirm(&mut app, &dialog);
+    let kept = super::tests::layer_effects(&app.session).into_iter().find_map(|e| match e {
+        photocraft_doc::Effect::GradientOverlay { interpolation, .. } => interpolation,
+        _ => None,
+    });
+    assert_eq!(kept.map(|record| record.midpoints), Some(vec![0.25]), "OK stores the recorded midpoint");
+
+    let dialog = open(&mut app, "gradientOverlay");
+    let page = format!("p:{}", effect(&fields(&mut app, &dialog), "gradientOverlay")["id"].as_str().unwrap());
+    assert_eq!(set(&mut app, &dialog, &page, json!({"stops": three}))["ok"], true);
+    let after = effect(&fields(&mut app, &dialog), "gradientOverlay")["params"].clone();
+    assert_eq!(after["midpoints"], json!([0.5, 0.5]), "new stops of another count start halfway: {after}");
+    assert_eq!(set(&mut app, &dialog, &page, json!({"stops": three, "midpoints": [0.25, 0.75]}))["ok"], true);
+    assert_eq!(effect(&fields(&mut app, &dialog), "gradientOverlay")["params"]["midpoints"], json!([0.25, 0.75]));
+}
+
 #[test]
 fn a_gradient_method_the_page_does_not_offer_is_refused() {
     let mut app = app_with_layer(32);
