@@ -4607,6 +4607,45 @@ fn tysh_rebuild_writes_the_paragraph_composer_from_the_model() {
     assert_eq!(composer(1), Some(false), "the file's every-line composer was kept over the model's");
 }
 
+/// #13403: a paragraph loaded without a stored composer takes it from the kept data only when
+/// that data holds the key. Builds that filled each line wrote none (in the paragraph or the
+/// sheets), so their text stays single-line; a stored value is kept either way.
+#[test]
+fn an_unstored_paragraph_takes_the_kept_composer_only_when_the_kept_data_has_one() {
+    use crate::engine_data::Value as E;
+    fn strip(v: &mut E) {
+        match v {
+            E::Dict(items) => {
+                items.retain(|(k, _)| k != "EveryLineComposer");
+                items.iter_mut().for_each(|(_, v)| strip(v));
+            }
+            E::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let source = TextLayer { paragraphs: vec![ParagraphRun { len: 3, style: ParagraphStyle::default() }], ..point("One", 20.0) };
+    let resolved = |kept: TextLayer| {
+        let mut layer = TextLayer { paragraphs: vec![ParagraphRun { len: 3, style: ParagraphStyle::default() }], composer_unstored: vec![true], ..kept };
+        crate::psd::resolve_unstored_composers(&mut layer);
+        assert!(layer.composer_unstored.is_empty());
+        layer.paragraphs[0].style.every_line_composer
+    };
+    let without = with_engine_data(&source, strip);
+    assert!(!resolved(without), "kept data without the key took the every-line default");
+    for stored in [true, false] {
+        let with = with_engine_data(&source, |e| {
+            strip(e);
+            let Some(E::Array(runs)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("ParagraphRun")).and_then(|r| r.get_mut("RunArray")) else {
+                panic!("paragraph runs")
+            };
+            for r in runs {
+                r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap().set("EveryLineComposer", E::Bool(stored));
+            }
+        });
+        assert_eq!(resolved(with), stored, "the kept data's stored composer was not used");
+    }
+}
+
 /// #6129: the kept keys follow their text when an edit changes its length, not the offset where
 /// the paragraph or style run now starts.
 #[test]
