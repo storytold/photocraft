@@ -69,6 +69,9 @@ pub(crate) struct TypeState {
     /// The glyph alternates flyout of a one-character mouse selection (`glyph_alternates`), from the drag that made
     /// the selection until the selection changes or the flyout closes.
     pub(super) glyph_flyout: super::glyph_alternates::FlyoutState,
+    /// Spell check as you type (`spell_underline`): the misspelled words of the edited text, the words Ignore All
+    /// took this run, and the notice for languages without a dictionary.
+    pub(super) spell: super::spell_underline::SpellState,
     /// The text editor last shown over the open edit: the keypad Enter commits only while it has the keyboard
     /// (`editing::keypad_enter_commits`, #15084).
     pub(super) editor: Option<egui::Id>,
