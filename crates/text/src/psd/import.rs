@@ -350,6 +350,17 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
     Some(layer)
 }
 
+/// Gives a layer that has no layout the one its saved `TySh` record stores. A `.pcraft` saved
+/// before the layout was kept has no `dynamic` on its type layers, though their record still holds
+/// the keys; rebuilding that record from the layer as it is would turn the layout off. Call it
+/// before rebuilding a record from a layer that was loaded, not when the layout is being turned
+/// off.
+pub fn restore_dynamic_text(layer: &mut TextLayer) {
+    if layer.dynamic.is_none() {
+        layer.dynamic = layer.psd_raw.as_deref().and_then(|raw| dynamic_text(&parse_tysh(raw)?.text));
+    }
+}
+
 /// The prefix of every Dynamic Text key of a type descriptor.
 pub(super) const DYNAMIC_PREFIX: &str = "textDynamic";
 /// `textDynamicConvert`'s value for each layout.

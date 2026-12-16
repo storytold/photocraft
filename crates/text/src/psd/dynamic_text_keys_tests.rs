@@ -7,7 +7,7 @@ use std::sync::Arc;
 use photocraft_doc::TextLayer;
 use photocraft_doc::text::{DynamicLayout, DynamicPosition, DynamicText};
 
-use super::{D, Id, UnicodeString, build_tysh, enumv, parse_tysh, text_layer_from_tysh, write_tysh};
+use super::{D, Id, UnicodeString, build_tysh, enumv, parse_tysh, restore_dynamic_text, text_layer_from_tysh, write_tysh};
 
 type Keys = Vec<(&'static str, D)>;
 
@@ -265,4 +265,24 @@ fn malformed_keys_open_as_plain_type_and_are_kept() {
         assert_eq!(layer.dynamic, None, "{name}: opens as ordinary type");
         assert_eq!(dynamic_items(&save(&layer)), dynamic_items(&tysh), "{name}: keys kept");
     }
+}
+
+#[test]
+fn a_layer_loaded_without_its_layout_gets_it_back_before_its_record_is_rebuilt() {
+    // A `.pcraft` from before the layout was stored: the record has the keys, the layer has none.
+    let mut layer = open(&arch_record());
+    let want = layer.dynamic;
+    assert!(want.is_some());
+    layer.dynamic = None;
+    restore_dynamic_text(&mut layer);
+    assert_eq!(layer.dynamic, want);
+    assert_eq!(dynamic_items(&save(&layer)), dynamic_items(&arch_record()));
+    // Ordinary type stays ordinary.
+    let mut plain = open(&tysh_with(&[]));
+    restore_dynamic_text(&mut plain);
+    assert_eq!(plain.dynamic, None);
+}
+
+fn arch_record() -> Vec<u8> {
+    tysh_with(&arch())
 }

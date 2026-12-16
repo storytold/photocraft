@@ -519,6 +519,21 @@ impl Ctx<'_> {
         l.mask = self.record_mask(rec, &name);
     }
 
+    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn` says
+    /// whether the layer shows the file's pixels (else it is drawn as ordinary type).
+    fn warn_dynamic_layout(&mut self, name: &str, layout: photocraft_doc::text::DynamicLayout, drawn: bool) {
+        use photocraft_doc::text::DynamicLayout;
+        let layout = match layout {
+            DynamicLayout::Block => "block",
+            DynamicLayout::Circle => "circle",
+            DynamicLayout::Arch => "arch",
+            DynamicLayout::Bow => "bow",
+        };
+        let shown =
+            if drawn { "the text shows the file's pixels until it is edited" } else { "the file has no pixels for it, so it is drawn as ordinary type" };
+        self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but not drawn yet; {shown}"));
+    }
+
     fn layer_from_record(&mut self, rec: &LayerRecord) -> Layer {
         let name = rec.name();
         let fill_key = [b"SoCo", b"GdFl", b"PtFl"].into_iter().find(|k| rec.block(k).is_some());
@@ -594,16 +609,14 @@ impl Ctx<'_> {
                     let shape = if matches!(t.shape, photocraft_doc::text::TextShape::Box { .. }) { "paragraph" } else { "point" };
                     self.warn(format!("layer \"{name}\": its type path could not be read ({e}); it opens as {shape} text"));
                 }
-                if t.dynamic.is_some() {
-                    self.warn(format!(
-                        "layer \"{name}\": its fitted layout (block or circle) is kept and saved, but not drawn yet; the text shows the file's pixels until it is edited"
-                    ));
-                }
                 // Photoshop's pixels stay until edited. Writers without type pixels are
                 // rendered by text_import::prepare instead of retaining an empty cache.
                 let cache = self.record_surface(rec, &name);
                 let drawn = !cache.content_bounds().is_empty() || photocraft_text::psd::engine_text_is_blank(&block.data);
                 t.cache = drawn.then_some(cache);
+                if let Some(d) = t.dynamic {
+                    self.warn_dynamic_layout(&name, d.layout, drawn);
+                }
                 t.cache_from_file = Some(drawn);
                 t.psd_raw = principal(b"TySh");
                 LayerContent::Text(t)

@@ -354,7 +354,7 @@ pub enum DynamicPosition {
 /// Dynamic Text settings of a type layer, as a PSD stores them in its type descriptor. The
 /// spacings are the fractions the file holds (1 = 100 %), so they survive a save unchanged.
 /// Nothing lays Circle, Arch or Bow type out yet: a layer keeps the pixels its file has until
-/// it is edited.
+/// it is edited, and one the file has no pixels for is drawn as ordinary type.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
 pub struct DynamicText {
