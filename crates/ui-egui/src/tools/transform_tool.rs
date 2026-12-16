@@ -31,6 +31,7 @@ mod commit;
 mod draw;
 mod options_bar;
 mod preview;
+mod sharp_type;
 mod warp;
 
 pub(crate) use begin::moving_layers;
@@ -56,6 +57,7 @@ use preview::{Above, composite_image, show_only};
 #[cfg(test)]
 use preview::{covering, preview_image};
 pub(crate) use preview::{poll_preview, read_surface};
+pub(crate) use sharp_type::sharpen_type;
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
@@ -474,6 +476,9 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sharp_type_tests;
 
 #[cfg(test)]
 mod reference_point_pref_tests;

@@ -855,6 +855,9 @@ mod multi_channel_ui_tests {
 }
 
 #[cfg(test)]
+#[path = "direct_selection_cursor_tests.rs"]
+mod direct_selection_cursor_tests;
+#[cfg(test)]
 #[path = "pen_gesture_owner_tests.rs"]
 mod pen_gesture_owner_tests;
 

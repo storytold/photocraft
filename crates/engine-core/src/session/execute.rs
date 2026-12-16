@@ -206,6 +206,11 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
+        // An explicit `rect` defines a pattern directly without reading the active selection.
+        if spec.id == "edit.definePattern" && params.get("rect").and_then(Value::as_array).is_some_and(|a| a.len() == 4) {
+            self.active().ok_or_else(|| "no document open".to_string())?;
+            return if crate::pattern_cmds::layer_mask_targeted(self) { Err("a layer mask is the target".into()) } else { Ok(()) };
+        }
         // Scale Effects naming its layer (a script or agent) is not refused for a
         // multi-selection; only the menu entry and a call without `layer` are (#14993).
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
@@ -446,6 +451,7 @@ impl Session {
         st.last_damage = damage;
         st.record_damage();
         self.samplers_removed += samplers_removed;
+        // An `Arc` clone (history keeps the same document); dropped when the command ends.
         #[cfg(any(test, debug_assertions))]
         {
             self.hint_before = Some(hint_before);

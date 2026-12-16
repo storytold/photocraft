@@ -118,12 +118,18 @@ fn path_string(path: &Path) -> String {
 /// The chosen paths of an answer as text; empty for an answer that has none. A browser's file
 /// names ([`Picked::Contents`]) are not paths, so a command that writes or reads a path refuses
 /// them.
-fn path_strings(picked: &Picked) -> Vec<String> {
+pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
     match picked {
         Picked::Paths(paths) => paths.iter().map(|p| path_string(p)).collect(),
         Picked::Saved { path, .. } => vec![path_string(path)],
         Picked::Contents(_) | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => Vec::new(),
     }
+}
+
+enum SaveKind {
+    Document,
+    Unnamed,
+    Export,
 }
 
 impl PhotocraftApp {
@@ -266,7 +272,16 @@ impl PhotocraftApp {
     /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, None, Listed::All, None, then)
+        self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
+    }
+
+    /// Use the download name for the file type and web downloads, but ask for a name on desktop.
+    pub(crate) fn pick_save_unnamed(
+        &mut self,
+        download: &str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(download, SaveKind::Unnamed, None, Listed::All, None, then)
     }
 
     /// [`Self::pick_save`] for File › Save As: with `listed`, only the types Edit › Customize Save
@@ -281,7 +296,7 @@ impl PhotocraftApp {
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, None, if listed { Listed::KeepingLayers } else { Listed::All }, title, then)
+        self.pick_save_in(suggested, SaveKind::Document, None, if listed { Listed::KeepingLayers } else { Listed::All }, title, then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
@@ -293,14 +308,21 @@ impl PhotocraftApp {
         depth: SampleType,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), Listed::Enabled, Some(tl!("Save a Copy").to_string()), then)
+        self.pick_save_in(
+            suggested,
+            SaveKind::Document,
+            SaveCopyFormats::for_document(mode, depth),
+            Listed::Enabled,
+            Some(tl!("Save a Copy").to_string()),
+            then,
+        )
     }
 
     /// [`Self::pick_save`] for the export flows (Export As, Quick Export, Save for Web, ...): starts in
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, true, None, Listed::All, None, then)
+        self.pick_save_in(suggested, SaveKind::Export, None, Listed::All, None, then)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -334,12 +356,13 @@ impl PhotocraftApp {
     fn pick_save_in(
         &mut self,
         suggested: &str,
-        export: bool,
+        kind: SaveKind,
         copy: Option<SaveCopyFormats>,
         listed: Listed,
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
+        let export = matches!(kind, SaveKind::Export);
         let mut suggested = PathBuf::from(suggested);
         let doc = self.session.active().map(|d| d.doc.id);
         // Closed documents' folders are no longer needed.
@@ -358,6 +381,9 @@ impl PhotocraftApp {
         }
         let formats = self.listed_formats(listed);
         let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref());
+        if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
+            request.file_name = None;
+        }
         if let Some(title) = title
             && cfg!(not(target_arch = "wasm32"))
             && craft::ui::runtime::windows::os_of(self.ctx()) == craft::host::target::Os::Mac

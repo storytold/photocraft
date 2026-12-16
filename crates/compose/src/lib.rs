@@ -34,6 +34,7 @@ pub mod pattern;
 pub mod proxy;
 pub mod psblend;
 pub mod scripted_pattern;
+pub mod shape_paint;
 pub mod shape_split;
 pub mod smart_mix;
 mod uniform;
@@ -66,7 +67,8 @@ use content::render_content;
 #[cfg(test)]
 use content::render_fill;
 pub use content::{
-    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, render_fill_content, render_fill_content_in, stroke_frame, surface_to_buffer,
+    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_in,
+    stroke_frame, surface_to_buffer,
 };
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]

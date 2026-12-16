@@ -1053,22 +1053,39 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+fn hdr_toning_curve(p: &Value) -> Result<Vec<HdrCurvePoint>> {
+    const CMD: &str = "image.adjustments.hdrToning";
+    // One point per 8-bit input level is enough even for a fully sampled curve.
+    // Fractional coordinates and the caller's point order are still accepted.
+    const MAX_CURVE_POINTS: usize = 256;
+    let Some(curve) = p.get("curve") else { return Ok(Vec::new()) };
+    let points = curve.as_array().ok_or_else(|| bad(CMD, "curve must be an array of [input, output] pairs"))?;
+    if points.len() > MAX_CURVE_POINTS {
+        return Err(bad(CMD, format!("curve must have at most {MAX_CURVE_POINTS} points")));
+    }
+    points
+        .iter()
+        .enumerate()
+        .map(|(index, point)| {
+            let (input, output) = match point.as_array().map(Vec::as_slice) {
+                Some([input, output]) => (input, output),
+                _ => return Err(bad(CMD, format!("curve[{index}] must be an [input, output] pair"))),
+            };
+            let coordinate = |v: &Value, axis: &str| {
+                v.as_f64()
+                    .filter(|v| (0.0..=255.0).contains(v))
+                    .map(|v| v as f32 / 255.0)
+                    .ok_or_else(|| bad(CMD, format!("curve[{index}] {axis} must be a finite number in 0..=255")))
+            };
+            // This command's pairs retain their existing straight-line interpolation.
+            Ok(HdrCurvePoint { input: coordinate(input, "input")?, output: coordinate(output, "output")?, corner: true })
+        })
+        .collect()
+}
+
 fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
     let d = HdrToning::default();
-    // HDR Toning's separate 0–255 curve parameter retains its existing straight-line interpolation.
-    let curve = p
-        .get("curve")
-        .and_then(Value::as_array)
-        .map(|points| {
-            points
-                .iter()
-                .filter_map(|point| {
-                    Some(HdrCurvePoint { input: point.get(0)?.as_f64()? as f32 / 255.0, output: point.get(1)?.as_f64()? as f32 / 255.0, corner: true })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let h = HdrToning {
+    let mut h = HdrToning {
         radius: num(p, "radius", d.radius).clamp(1.0, 500.0),
         strength: num(p, "strength", d.strength).clamp(0.1, 4.0),
         gamma: num(p, "gamma", d.gamma).clamp(0.01, 9.99),
@@ -1078,14 +1095,20 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
         highlight: num(p, "highlight", d.highlight).clamp(-100.0, 100.0),
         vibrance: num(p, "vibrance", d.vibrance).clamp(-100.0, 100.0),
         saturation: num(p, "saturation", d.saturation).clamp(-100.0, 100.0),
-        curve,
+        curve: Vec::new(),
     };
     // The Method menu (#14725): Local Adaptation uses every control above, Exposure and Gamma
     // only those two, the other two none.
     let method = match given(p, "method") {
-        None => ToneMethod::LocalAdaptation(h),
+        None => {
+            h.curve = hdr_toning_curve(p)?;
+            ToneMethod::LocalAdaptation(h)
+        }
         Some(v) => match v.as_str() {
-            Some("localAdaptation") => ToneMethod::LocalAdaptation(h),
+            Some("localAdaptation") => {
+                h.curve = hdr_toning_curve(p)?;
+                ToneMethod::LocalAdaptation(h)
+            }
             Some("exposureGamma") => ToneMethod::ExposureGamma { exposure: h.exposure, gamma: h.gamma },
             Some("highlightCompression") => ToneMethod::HighlightCompression,
             Some("equalizeHistogram") => ToneMethod::EqualizeHistogram,
@@ -1158,7 +1181,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.adjustments.hdrToning",
             "HDR Toning…",
             ["Image", "Adjustments"],
-            r##"{"method":"exposureGamma|highlightCompression|equalizeHistogram|localAdaptation"="localAdaptation","radius":1..500=7.68,"strength":0.1..4=0.5296,"gamma":0.01..9.99=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image; exposureGamma uses only exposure and gamma, highlightCompression and equalizeHistogram no options)"##,
+            r##"{"method":"exposureGamma|highlightCompression|equalizeHistogram|localAdaptation"="localAdaptation","radius":1..500=7.68,"strength":0.1..4=0.5296,"gamma":0.01..9.99=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image; exposureGamma uses only exposure and gamma, highlightCompression and equalizeHistogram no options; Local Adaptation accepts up to 256 curve pairs; `shadow` is accepted and has no effect yet, #14724)"##,
             hdr_toning_enabled,
             hdr_toning
         ),
@@ -1331,3 +1354,6 @@ mod hdr_toning_methods_tests;
 #[cfg(test)]
 #[path = "color_lookup_layer_order_tests.rs"]
 mod color_lookup_layer_order_tests;
+
+#[cfg(test)]
+mod hdr_toning_curve_validation_tests;

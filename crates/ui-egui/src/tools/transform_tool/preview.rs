@@ -147,15 +147,30 @@ pub(super) fn open_preview(
     doc: Arc<Document>,
     prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult + Send + 'static,
 ) -> Result<(), String> {
+    if entry == Entry::Controls {
+        return open_pending_preview(app, ctx, transform, doc, prepare);
+    }
     let revision = app.session.active().ok_or("no document")?.revision;
     let selected = if transform.target.is_none() || crate::frame_tool::frame_transform(&transform) { selected_now(app) } else { None };
     let session = transform.id;
-    if entry != Entry::Controls {
-        let prepared = prepare(&|| false)?;
-        app.ui.transform = Some(transform);
-        prepared.install(app, session, revision, selected);
-        return Ok(());
-    }
+    let prepared = prepare(&|| false)?;
+    app.ui.transform = Some(transform);
+    prepared.install(app, session, revision, selected);
+    Ok(())
+}
+
+/// Open the box while its preview is prepared in the background. The Frame tool uses this only
+/// for large or uncertain press-started transforms, so geometry and drag can respond before compositing.
+pub(super) fn open_pending_preview(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    transform: FreeTransform,
+    doc: Arc<Document>,
+    prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult + Send + 'static,
+) -> Result<(), String> {
+    let revision = app.session.active().ok_or("no document")?.revision;
+    let selected = if transform.target.is_none() || crate::frame_tool::frame_transform(&transform) { selected_now(app) } else { None };
+    let session = transform.id;
     let pending = PendingPreview::new(app, ctx, revision, prepare);
     let textures = PreviewTextures::new(
         &mut app.texture_serials,
@@ -637,6 +652,14 @@ fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, image: egui::
     egui::ColorImage::new([tw, th], px)
 }
 
+/// Whether [`adjusted`] changes the moving texels of layer `id`: an adjustment over it in an RGB
+/// document.
+pub(super) fn adjusts(doc: &Document, id: LayerId) -> bool {
+    let mut adjustments = Vec::new();
+    adjustments_over(&doc.layers, id, doc.mode, &mut adjustments);
+    !adjustments.is_empty() && doc.mode == photocraft_color::ColorMode::Rgb
+}
+
 /// Layer `l` (an adjustment, or a Pass Through group of them) and its children unclipped, with
 /// their masks read at texel scale ([`texel_mask`]); an artboard's board becomes part of its mask.
 fn at_texels(l: &mut photocraft_doc::Layer, canvas: photocraft_geom::Rect, b: photocraft_geom::Rect, k: usize, texels: [usize; 2]) {
@@ -1060,6 +1083,6 @@ pub(crate) fn solo_layer(layers: &mut [photocraft_doc::Layer], id: LayerId) {
     }
 }
 
-fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
+pub(super) fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
     l.id == id || matches!(&l.content, LayerContent::Group(g) if g.children.iter().any(|c| contains(c, id)))
 }

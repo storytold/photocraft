@@ -83,16 +83,22 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
 /// the commit would have made (with a vector mask targeted, only the drawn path, and the mask
 /// stays), see [`super::pen::make_shape_from_draft`]. A shape layer's own path or vector mask
 /// isn't copied. The Work Path becomes the shape's path, so it is no longer selected in the Paths
-/// panel.
+/// panel. With the Freeform Pen in an Indexed Color document Photoshop refuses with an alert and
+/// changes nothing (#12840); the Pen and the Curvature Pen there weren't measured.
 pub fn make_shape(app: &mut PhotocraftApp) -> Result<Value, String> {
     // #12910 measured: with the Pen in an Indexed Color document the reference application shows this
     // alert with OK and changes nothing, so return before the draft is touched or any command runs.
-    // The alert names the tool: #12840 measures the Freeform Pen with different wording, and the
-    // other tools that share this button were not measured and keep today's behaviour. The engine's
+    // The alert names the tool; #12840 measures the Freeform Pen with its own wording. The Curvature
+    // Pen, which shares this button, was not measured and keeps today's behaviour. The engine's
     // `path.toShape` is left alone, as the issue's alert is the button's.
     if app.ui.tool == Tool::Pen && indexed_document(app) {
         let message = crate::i18n::fmt(tl!(crate::tools::brush_refusal::INDEXED), &[("tool", tl!("pen tool"))]);
         crate::dialogs::alerts::alert(app, message);
+        return Ok(Value::Null);
+    }
+    if app.ui.tool == Tool::FreeformPen && indexed_document(app) {
+        const INDEXED: &str = "Could not fill because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
+        crate::dialogs::alerts::alert(app, tl!(INDEXED));
         return Ok(Value::Null);
     }
     super::cancel_stale_pen(app);
@@ -801,10 +807,22 @@ pub(crate) struct PathSelectionDrag {
     pub last: [f64; 2],
     /// The modifiers held at the press; the cursor keeps them for the drag.
     pub mods: craft::keymap::Mods,
+    /// Whether Shift is held now, during the drag.
+    pub shift: bool,
+    /// Whether the press landed on a component selected before it; only that drag ⇧ constrains.
+    pub on_selected: bool,
     /// What the press targeted; a drag whose owner is no longer valid shows and commits nothing.
     pub owner: Option<super::VectorOwner>,
     /// How far View › Snap To pulls the path at `last`, added to the pointer's travel (#19817).
     pub snap: [f64; 2],
+}
+
+impl PathSelectionDrag {
+    /// Whether ⇧ locks the move ([`path_selection_end`]). A locked move takes no View › Snap To
+    /// pull (#19817), which would take it off its axis or 45° line.
+    fn locked(&self) -> bool {
+        self.shift && !self.mods.shift && self.on_selected
+    }
 }
 
 /// The state of the Path Selection tool (A), kept across passes: the drag in progress and the
@@ -827,6 +845,14 @@ impl PathSelectionTool {
     pub(crate) fn owned_by(&mut self, owner: super::VectorOwner) {
         if let Some(d) = &mut self.drag {
             d.owner = Some(owner);
+        }
+    }
+
+    /// Records whether the press landed on a component selected before it. The Vector family's
+    /// `drain` calls it after a `Press` event, with what `path_components::press` returned.
+    pub(crate) fn pressed_on_selected(&mut self, yes: bool) {
+        if let Some(d) = &mut self.drag {
+            d.on_selected = yes;
         }
     }
 
@@ -854,7 +880,7 @@ impl PathSelectionPass<'_> {
     /// ([`outline_snap`], which also hands the host its smart guides). Nothing for a click, an outline that does not
     /// snap or a drag whose owner changed.
     fn snap_at(&self, drag: &PathSelectionDrag, end: [f64; 2], cx: &mut craft::ui::canvas::ToolContext<'_>) -> [f64; 2] {
-        if path_selection_offset(drag.start, end).is_none() {
+        if drag.locked() || path_selection_offset(drag.start, end).is_none() {
             return [0.0; 2];
         }
         let travel = craft::behavior::kurbo::Vec2::new(end[0] - drag.start[0], end[1] - drag.start[1]);
@@ -889,6 +915,10 @@ impl PathSelectionPass<'_> {
 
 impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     fn each_pass(&mut self, cx: &mut craft::ui::canvas::ToolContext<'_>) {
+        // ⇧ pressed or let go with the pointer still changes the constrained move (#13285).
+        if let Some(d) = &mut self.tool.drag {
+            d.shift = cx.mods.shift;
+        }
         if cx.gesture_id().is_some()
             && let Some(owner) = self.tool.drag.as_ref().and_then(|drag| drag.owner.as_ref())
             && !self.scope.with_app(|app| owner.valid(app))
@@ -900,7 +930,8 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 
     fn press(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) -> craft::ui::canvas::ToolAction {
         let Some(at) = doc_point(pointer, cx) else { return craft::ui::canvas::ToolAction::Ignored };
-        self.tool.drag = Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, owner: None, snap: [0.0; 2] });
+        self.tool.drag =
+            Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, shift: pointer.mods.shift, on_selected: false, owner: None, snap: [0.0; 2] });
         self.tool.events.push(PathSelectionEvent::Press { at, shift: pointer.mods.shift });
         craft::ui::canvas::ToolAction::Claimed
     }
@@ -908,6 +939,7 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     fn drag(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) {
         if let (Some(d), Some(at)) = (&mut self.tool.drag, doc_point(pointer, cx)) {
             d.last = at;
+            d.shift = pointer.mods.shift;
         }
         if let Some(d) = &self.tool.drag {
             let snap = self.snap_at(d, d.last, cx);
@@ -921,8 +953,9 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     }
 
     fn release(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) {
-        let Some(d) = self.tool.drag.take() else { return };
-        let end = doc_point(pointer, cx).unwrap_or(d.last);
+        let Some(mut d) = self.tool.drag.take() else { return };
+        d.shift = pointer.mods.shift;
+        let end = path_selection_end(&d, doc_point(pointer, cx).unwrap_or(d.last));
         let snap = self.snap_at(&d, end, cx);
         self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, shift: d.mods.shift, owner: d.owner, duplicate: duplicates(d.mods) });
     }
@@ -968,6 +1001,30 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     }
 }
 
+/// Where Path Selection drag `d` ends for the pointer at `end`, for its live outline and its
+/// release alike. ⇧ pressed after the press locks the move to the nearer of the axis point, which
+/// keeps the longer leg, and the 45° point, which keeps the shorter one: the reference application
+/// moves (+60,+25) by (60,0) and (+60,+50) by (50,50) (#13285). Where it switches between them is
+/// not measured, nor is ⇧ let go again (the drag then moves freely, as before). ⇧ held at the
+/// press keeps adding or removing components (`path_components::press`) and its drag moves freely
+/// as before, although the reference application moves nothing then. A drag that did not start on
+/// a component selected before the press is not measured either and moves freely, as before.
+pub(crate) fn path_selection_end(d: &PathSelectionDrag, end: [f64; 2]) -> [f64; 2] {
+    if !d.locked() {
+        return end;
+    }
+    let (dx, dy) = (end[0] - d.start[0], end[1] - d.start[1]);
+    let (long, short) = (dx.abs().max(dy.abs()), dx.abs().min(dy.abs()));
+    let [dx, dy] = if long < 2.0 * short {
+        [short.copysign(dx), short.copysign(dy)]
+    } else if dx.abs() >= dy.abs() {
+        [dx, 0.0]
+    } else {
+        [0.0, dy]
+    };
+    [d.start[0] + dx, d.start[1] + dy]
+}
+
 /// The path a Path Selection drag in progress shows moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MovedPath {
@@ -989,7 +1046,8 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     if app.session.active().is_none_or(|st| st.doc.id != doc.id) {
         return None;
     }
-    let [dx, dy] = snapped_offset(d.start, d.last, d.snap).filter(|o| o.iter().all(|v| v.is_finite()))?;
+    let snap = if d.locked() { [0.0; 2] } else { d.snap };
+    let [dx, dy] = snapped_offset(d.start, path_selection_end(d, d.last), snap).filter(|o| o.iter().all(|v| v.is_finite()))?;
     if duplicates(d.mods)
         && let Some((r, path)) = crate::path_components::duplicated_selected(app, [dx, dy])
     {
@@ -1114,8 +1172,11 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
         return;
     }
     let Some((target, path)) = target_path(app) else { return };
+    // All its components selected: the move keeps them selected, so the next drag acts alike.
+    let kept = crate::path_components::selected(app).is_some() && !matches!(target, PathRef::TypePath(_) | PathRef::Pen);
+    let selection = kept.then(|| std::mem::take(&mut app.ui.direct_selection));
     let moved_json = || photocraft_engine::vector_cmds::path_json(&path.transform(&Affine::translate(dx, dy)));
-    let _ = match target {
+    let moved = match target {
         // The targeted vector mask's pixels move through its own command; a shape layer's through the shape's.
         PathRef::Layer(id) if targeted_vector_mask(app).is_some_and(|(mask, _)| mask == id) => {
             app.run("layer.vectorMask.edit", json!({"layer": id, "path": moved_json()}))
@@ -1137,4 +1198,11 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
         }
         PathRef::TypePath(_) | PathRef::Pen => return,
     };
+    if let Some(selection) = selection {
+        crate::path_components::keep_selection_after_move(app, selection, moved.is_ok());
+    }
 }
+
+#[cfg(test)]
+#[path = "../path_selection_shift_constrain_tests.rs"]
+mod path_selection_shift_constrain_tests;

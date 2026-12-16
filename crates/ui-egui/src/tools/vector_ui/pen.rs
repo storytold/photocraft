@@ -412,11 +412,18 @@ fn starts_live_shape(app: &PhotocraftApp, pen: &PenPath) -> bool {
 
 /// Run `id` on the live draft's layer with the draft set aside: after every command `PhotocraftApp::run` reconciles
 /// the Pen draft with the document (`sync_views`), and would cancel one whose document just changed as stale. The
-/// draft comes back as it was; callers rebind it.
+/// draft comes back as it was; callers rebind it. The anchors picked on the draft stay picked across the write: it is
+/// the live path's own, not an edit of the document that ends their selection.
 fn run_beside_draft(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
     let pen = app.ui.pen.take();
+    let ds = &app.ui.direct_selection;
+    let picked = (ds.target == Some(crate::direct_select::PathRef::Pen) && crate::direct_select::still_valid(app, ds))
+        .then(|| std::mem::take(&mut app.ui.direct_selection));
     let r = app.run(id, params);
     app.ui.pen = pen;
+    if let Some(picked) = picked {
+        crate::direct_select::keep_after_command(app, picked);
+    }
     r
 }
 
@@ -705,9 +712,11 @@ pub(super) fn pick_up_live_path(app: &mut PhotocraftApp) {
 
 /// The History name of one click's change to the live Work Path (#12890), from what the path holds and what the draft
 /// has now: its close, a new anchor at its end, a retracted handle (the press on the last smooth anchor, which the
-/// reference names "Pick-up Path") or an anchor the pointer dragged. `None` for a change the issue did not measure —
-/// a handle dragged alone, an anchor removed or one inserted between others: that stays in the draft until the finish
-/// takes it with the command's own name.
+/// reference names "Pick-up Path"), an anchor the pointer dragged, a handle dragged alone (⌘ on a handle of the path
+/// being drawn), an anchor removed (Backspace, or the Pen's click on an anchor) or one inserted between others (its
+/// click on a segment). The last three names were not measured in the reference: they follow its "Drag Anchor Point"
+/// and the anchor tools' names. Each is a step of its own, so ⌘Z takes back exactly that edit; a change kept in the
+/// draft instead left the path and the draft apart, and ⌘Z then took back a click the edit came after.
 fn live_step_name(path: &photocraft_doc::vector::Subpath, drawing: &photocraft_doc::vector::Subpath) -> Option<&'static str> {
     if drawing.closed && !path.closed {
         return Some("Close Path");
@@ -715,7 +724,16 @@ fn live_step_name(path: &photocraft_doc::vector::Subpath, drawing: &photocraft_d
     if drawing.knots.len() > path.knots.len() && drawing.knots[..path.knots.len()] == path.knots[..] {
         return Some("New Anchor Point");
     }
-    if drawing.knots.len() != path.knots.len() || drawing.closed != path.closed {
+    if drawing.closed != path.closed {
+        return None;
+    }
+    if drawing.knots.len() + 1 == path.knots.len() {
+        return Some("Delete Anchor Point");
+    }
+    if drawing.knots.len() == path.knots.len() + 1 {
+        return Some("Add Anchor Point");
+    }
+    if drawing.knots.len() != path.knots.len() {
         return None;
     }
     if drawing.knots.iter().zip(&path.knots).any(|(a, b)| a.anchor != b.anchor) {
@@ -723,7 +741,10 @@ fn live_step_name(path: &photocraft_doc::vector::Subpath, drawing: &photocraft_d
     }
     // ⌥-click on the last smooth anchor: its outgoing handle is gone, and that press is "Pick-up Path" too.
     let retracted = |k: &photocraft_doc::Knot| !k.smooth && k.out_ctrl == k.anchor;
-    (path.knots.last().is_some_and(|k| !retracted(k)) && drawing.knots.last().is_some_and(retracted)).then_some("Pick-up Path")
+    if path.knots.last().is_some_and(|k| !retracted(k)) && drawing.knots.last().is_some_and(retracted) {
+        return Some("Pick-up Path");
+    }
+    (drawing.knots != path.knots).then_some("Drag Direction Point")
 }
 
 /// The live Work Path takes the draft's anchors as one step, when a click changed them and the change has a measured

@@ -502,6 +502,8 @@ impl Ctx<'_> {
         // Blend If lives in the layer record's blending ranges.
         l.blend_if = crate::blocks::blend_if_from_ranges(&rec.blending_ranges);
         l.psd_id = rec.layer_id();
+        let r = rec.rect;
+        l.psd_rect = (!r.is_empty()).then(|| Rect::new(r.left, r.top, r.right, r.bottom));
         // The layer's XMP packet (`shmd` › `cust` › `layerXMP`) becomes the field; the rest of
         // `shmd` stays in `psd_blocks`, where export puts the packet back.
         if let Some(i) = l.psd_blocks.iter().position(|(k, _)| k == b"shmd")
@@ -673,7 +675,24 @@ impl Ctx<'_> {
         if !matches!(l.content, LayerContent::Shape(_)) {
             self.apply_vector_mask(&mut l, rec);
         }
+        self.pattern_phase_from_mask(&mut l);
         l
+    }
+
+    /// The file measures a pattern fill's phase from the document origin; the layer from the
+    /// corner of its hide-all mask, so this runs once the masks are in place (#19990). The stored
+    /// pixels stay the rendering of the fill they were read with.
+    fn pattern_phase_from_mask(&self, l: &mut Layer) {
+        let canvas = Rect::new(0, 0, self.file.header.width as i32, self.file.header.height as i32);
+        if let Some((dx, dy)) = blocks::pattern_phase_shift(l, canvas)
+            && let LayerContent::Fill(f) = &mut l.content
+        {
+            let read = f.clone();
+            blocks::shift_pattern_phase(f, (-dx, -dy));
+            if let Some(cache) = l.fill_cache.as_mut().filter(|c| c.fill == read) {
+                cache.fill = f.clone();
+            }
+        }
     }
 
     fn smart_content(&mut self, rec: &LayerRecord, name: &str, k: &[u8; 4], principal: &impl Fn(&[u8; 4]) -> Option<Arc<Vec<u8>>>) -> LayerContent {
