@@ -241,11 +241,34 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     }
 }
 
-/// Apply only the supplied properties to the text-edit scope or selected type layers; without
-/// a type target, prepare the defaults for the next layer instead. `coalesce` is the gesture's history key
-/// (`history_keys::coalesce`); a running type session's key wins.
+/// Whether `key` is a character setting new type keeps when the user gives it to a type target
+/// (#12463). The text colour is not one: new type takes the foreground colour. A relative step
+/// (`trackingBy`, ...) is no setting of its own, and paragraph keys stay with their paragraphs.
+fn kept_for_new_type(key: &str, value: &serde_json::Value) -> bool {
+    !matches!(key, "color" | "metricsAsShown" | "leadingBy" | "baselineShiftBy" | "trackingBy")
+        && !photocraft_engine::type_cmds::apply_para_props(&mut photocraft_doc::text::ParagraphStyle::default(), &json!({ (key): value }))
+}
+
+/// The character settings a change gave a type target also become the Type tool's, so the next
+/// new type starts in them (#12463): the weight axis, tracking, faux styles and the rest, as the
+/// font family, style and size already did.
+fn remember_character_settings(app: &mut PhotocraftApp, props: &serde_json::Value) {
+    let Some(props) = props.as_object() else { return };
+    let kept: serde_json::Map<String, serde_json::Value> =
+        props.iter().filter(|(key, value)| kept_for_new_type(key.as_str(), value)).map(|(key, value)| (key.clone(), value.clone())).collect();
+    if !kept.is_empty() {
+        apply_defaults(app, &serde_json::Value::Object(kept));
+    }
+}
+
+/// Apply only the supplied properties to the text-edit scope or selected type layers, and keep
+/// their character settings for new type; without a type target, prepare the defaults for the
+/// next layer instead. `coalesce` is the gesture's history key (`history_keys::coalesce`); a
+/// running type session's key wins.
 pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>) {
+    // A font chosen at a bare caret is for the letters typed next there, and for new type.
     if insertion_style::set_font(app, &props) {
+        remember_character_settings(app, &props);
         return;
     }
     // A font chosen at the caret and not yet typed outlives another character change there (#10996).
@@ -267,6 +290,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
         if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
             super::options_bar::remember_size_choice(app, size as f32);
         }
+        remember_character_settings(app, &props);
         if let Some(kept) = kept {
             insertion_style::rebase(app, kept, &props);
         }
