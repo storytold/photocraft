@@ -225,7 +225,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     let draft = ui.ctx().data(|d| d.get_temp::<Option<f64>>(draft_id));
     let mut display = draft.unwrap_or(Some(f64::from(size * unit)));
     let size_field = NumberField::new(label(tl!("Size")), Bind::bound(&mut display))
-        .range(TYPE_SIZE_MIN_PT * f64::from(unit)..=TYPE_SIZE_MAX_PT * f64::from(unit))
+        .range(TYPE_SIZE_MIN_PT * f64::from(scale) * f64::from(unit)..=TYPE_SIZE_MAX_PT * f64::from(scale) * f64::from(unit))
         .unit(unit_label)
         .show(ui);
     let mut next = draft;
@@ -307,6 +307,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         tracking: current.as_ref().map(|c| f64::from(c.tracking)),
         toggles: current.as_ref().map_or([false; 3], |c| [c.faux_bold, c.faux_italic, c.underline]),
         unit,
+        scale,
         unit_label,
     };
     let mut changes: Vec<Value> = Vec::new();
@@ -337,6 +338,8 @@ struct MoreValues {
     toggles: [bool; 3],
     /// How many shown units make one point.
     unit: f32,
+    /// The layer's shown scale: the engine's limits apply to the stored size and leading, which the field shows times this.
+    scale: f32,
     unit_label: &'static str,
 }
 
@@ -349,6 +352,7 @@ fn more_options(ui: &mut egui::Ui, v: &MoreValues, open: &mut bool, changes: &mu
         *open = !*open;
     }
     let unit = f64::from(v.unit);
+    let scale = f64::from(v.scale);
     let mut alert = None;
     let _ = Popover::new(name.clone(), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
         FieldGroup::new(name.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
@@ -358,7 +362,7 @@ fn more_options(ui: &mut egui::Ui, v: &MoreValues, open: &mut bool, changes: &mu
                 NumberField::new(caption.clone(), Bind::given(v.leading))
                     .automatic(true)
                     .commit_typed(true)
-                    .range(f64::from(LEADING_MIN_PT) * unit..=f64::from(LEADING_MAX_PT) * unit)
+                    .range(f64::from(LEADING_MIN_PT) * scale * unit..=f64::from(LEADING_MAX_PT) * scale * unit)
                     .unit(v.unit_label)
                     .show(ui)
             });
@@ -449,6 +453,24 @@ mod tests {
 
         // 5. Window -> Contextual Task Bar toggle off: not eligible.
         app.ui.panels.context_task_bar = false;
+        assert!(!eligible(&app));
+    }
+
+    /// With no text edit, the bar is for the one selected type layer under any tool but Crop.
+    #[test]
+    fn bar_shows_for_a_selected_type_layer_under_any_tool_but_crop() {
+        let mut app = app_with_doc();
+        app.ui.panels.context_task_bar = true;
+        app.ui.text_edit = None;
+        let created = app.run("type.create", json!({"text": "Selected", "size": 32, "x": 50, "y": 50})).unwrap();
+        let layer = created["layer"].as_u64().unwrap();
+        app.run("layer.select", json!({"layer": layer})).unwrap();
+        app.sync_views();
+        for tool in [Tool::Type, Tool::Move, Tool::Brush] {
+            app.ui.tool = tool;
+            assert!(eligible(&app), "must show for the selected type layer with {tool:?}");
+        }
+        app.ui.tool = Tool::Crop;
         assert!(!eligible(&app));
     }
 
