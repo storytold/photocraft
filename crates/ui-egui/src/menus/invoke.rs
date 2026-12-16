@@ -166,6 +166,79 @@ fn whole_frame_size(fields: &mut craft::ui::patterns::form_dialogs::DialogFields
     }
 }
 
+/// The Width and Height Add Frame to Layer opens with: the whole pixels of the outline the engine
+/// sizes the frame from, not the layer's content bounds (#19453), which a selection or stroke widens.
+fn frame_convert_size(doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> (i64, i64) {
+    let (w, h) = photocraft_engine::frame_cmds::convert_size(doc, layer).unwrap_or_else(|| {
+        let b = photocraft_engine::transform_cmds::content_frame(doc, layer);
+        (f64::from(b.width()), f64::from(b.height()))
+    });
+    // The fields take whole pixels from 1 to 300000; a float would not seed them.
+    let whole = |v: f64| v.round().clamp(1.0, 300_000.0) as i64;
+    (whole(w), whole(h))
+}
+
+/// The key of the per-open state holding the Width and Height Add Frame to Layer filled in itself:
+/// from the menu without params, or on a recorded step that kept no size. A value the step recorded
+/// is not held (`null`).
+const FRAME_OPENED_SIZE: &str = "frameOpenedSize";
+
+/// Holds `opened`, the `[width, height]` the dialog filled in, with what opening it captured (the
+/// opening document).
+pub(crate) fn keep_frame_opened_size(app: &mut PhotocraftApp, command: &str, opened: Value) {
+    let captured = app.framework.captured.entry(command.to_owned()).or_insert_with(|| json!({}));
+    if let Some(map) = captured.as_object_mut() {
+        map.insert(FRAME_OPENED_SIZE.into(), opened);
+    }
+}
+
+/// OK in Add Frame to Layer sends a Width or Height the dialog filled in itself only when it differs
+/// from the one it opened with, so OK with the defaults converts exactly as no size would (#19453):
+/// the fields hold whole pixels, and the outline need not. Recorded values are sent as they are.
+pub(crate) fn drop_unchanged_frame_size(command: &str, captured: &Value, params: &mut Value) {
+    if command != "layer.frame.convert" {
+        return;
+    }
+    let Some(opened) = captured.get(FRAME_OPENED_SIZE) else { return };
+    let Some(map) = params.as_object_mut() else { return };
+    for (at, key) in ["width", "height"].into_iter().enumerate() {
+        let default = opened.get(at).and_then(Value::as_f64);
+        if default.is_some() && map.get(key).and_then(Value::as_f64) == default {
+            map.remove(key);
+        }
+    }
+}
+
+/// A recorded Convert to Frame step that kept no Width or Height (OK on the defaults drops them) is
+/// opened on the layer's own size, as the menu's dialog opens, not on the generic fields' 100 × 100.
+/// Returns what it filled in, for [`keep_frame_opened_size`] once the editor is open.
+pub(crate) fn seed_frame_size(app: &PhotocraftApp, command: &str, values: &mut Value) -> Option<Value> {
+    if command != "layer.frame.convert" {
+        return None;
+    }
+    let map = values.as_object_mut()?;
+    if map.contains_key("width") && map.contains_key("height") {
+        return None;
+    }
+    let st = app.session.active()?;
+    let id = match map.get("layer").and_then(Value::as_u64) {
+        Some(id) => Some(photocraft_doc::LayerId(id)),
+        None => st.active_layer,
+    };
+    let layer = id.and_then(|id| st.doc.layer(id))?;
+    let (width, height) = frame_convert_size(&st.doc, layer);
+    let seeded = [("width", width), ("height", height)].map(|(key, v)| {
+        if map.contains_key(key) {
+            return None;
+        }
+        // A whole number: the fields ignore a float seed.
+        let v = v.clamp(*FRAME_SIZE.start() as i64, *FRAME_SIZE.end() as i64);
+        map.insert(key.into(), json!(v));
+        Some(v)
+    });
+    Some(json!(seeded))
+}
+
 /// Layer › New › Convert to Frame without params: asks for the frame's name and size first.
 fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> EngineResult<Value> {
     use craft::ui::contract::Bind;
@@ -173,22 +246,25 @@ fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> EngineResult<Value
     use craft::ui::runtime::env::{Env, Label};
     let st = app.session.active().ok_or_else(|| no_document("no document"))?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or_else(|| EngineError::Other("select a shape or type layer".into()))?;
-    let b = photocraft_engine::transform_cmds::content_frame(&st.doc, layer);
-    let (w, h) = (f64::from(b.width().max(1)), f64::from(b.height().max(1)));
+    let (width, height) = frame_convert_size(&st.doc, layer);
+    let (w, h) = (width as f64, height as f64);
     let ppi = f64::from(st.doc.resolution_dpi);
     let ppi = if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 };
+    // The size the fields take: what OK is compared with, so it must be what they show (#19453).
+    let (field_w, field_h) = (w.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end()), h.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end()));
     let mut fields = DialogFields::new();
     fields.set("layer", FieldValue::Json(json!(layer.id.0)));
     // The layer's own name (#17323); an empty name falls back to it on OK.
     fields.set("name", FieldValue::Text(layer.name.clone()));
     // The layer's own size, within the range the fields take.
-    fields.set("width", FieldValue::Number(w.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end())));
-    fields.set("height", FieldValue::Number(h.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end())));
+    fields.set("width", FieldValue::Number(field_w));
+    fields.set("height", FieldValue::Number(field_h));
     let rows = frame_convert_rows(&Env::of_root(app.ctx()).units(), (w, h), ppi);
     let (key, title) = (id.to_owned(), Label::from(tl!("Add Frame to Layer")));
     let dialog = crate::dialogs::params::open_param_unsaved(app, id, fields, Value::Null, move |fields| {
         ParamDialog::command(key.clone(), title.clone(), rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked).alert_title(tl!("PhotoCraft"))
     });
+    keep_frame_opened_size(app, id, json!([field_w, field_h]));
     Ok(dialog_reply(dialog))
 }
 

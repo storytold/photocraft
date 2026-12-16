@@ -28,7 +28,9 @@ pub mod workspace_ui;
 pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
-pub(crate) use invoke::{invoke_typed, invoke_unguarded, panel_alias, paste_clipboard_text_into_type_edit};
+pub(crate) use invoke::{
+    drop_unchanged_frame_size, invoke_typed, invoke_unguarded, keep_frame_opened_size, panel_alias, paste_clipboard_text_into_type_edit, seed_frame_size,
+};
 pub(crate) use items::holdings;
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 #[cfg(test)]
