@@ -58,6 +58,11 @@ pub enum Place {
     /// Directly above the anchor, never inside it: a layer made from another layer, or the second
     /// and later of several new layers.
     Above,
+    /// [`Place::Above`] for the second and later of several new layers (Paste, copied layers,
+    /// video frames): directly above the anchor, but content centred off the board the anchor is
+    /// on goes above that board, or onto a higher board it is centred on, as [`Place::AutoEditable`]
+    /// puts it, where the board would otherwise clip it away or hide it.
+    AboveNew,
     /// Directly below the anchor (⌘-click on the Layers panel's New Layer or New Group button). Never
     /// under the Background, where it goes above instead.
     Below,
@@ -98,11 +103,13 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
     let path = if layer.artboard().is_some() { path.get(..1).map(<[usize]>::to_vec).unwrap_or_default() } else { path };
     let (Some((&k, parent)), Some(target)) = (path.split_last(), doc.layer_at(&path)) else { return root_top };
     // Beside a layer on an artboard, content placed off that board (Paste, Place, a Type or Shape
-    // click: centred off it) goes above the board at the top level, as it does with the board
-    // itself as the anchor ([`takes_new_layers`]): inside, the board would clip it away (a layer
-    // copied off every board, pasted with a layer on a board selected). The other new layers
-    // ([`Place::Auto`]) are empty or cover the canvas (a neutral fill), and stay on the board.
-    let editable_new = place == Place::AutoEditable;
+    // click: centred off it) goes above the board, as it does with the board itself as the anchor
+    // ([`takes_new_layers`]): inside, the board would clip it away (a layer copied off every
+    // board, pasted with a layer on a board selected). When a higher visible board holds its
+    // centre it joins that board, or goes directly above it ([`above_board`]), where the layer
+    // would otherwise sit hidden behind it. The other new layers ([`Place::Auto`]) are empty or
+    // cover the canvas (a neutral fill), and stay on the board.
+    let editable_new = matches!(place, Place::AutoEditable | Place::AboveNew);
     if editable_new && let Some(board) = off_board(doc, &path, layer) {
         return above_board(doc, board, layer);
     }
@@ -138,7 +145,10 @@ pub fn insert_new(doc: &mut Document, anchor: Option<LayerId>, mut layer: Layer,
                 index += 1;
             }
             layer.clipped = false;
-        } else if place == Place::AutoEditable && index > 0 && sib.get(index - 1).is_some_and(|below| below.artboard().is_some()) {
+        } else if matches!(place, Place::AutoEditable | Place::AboveNew)
+            && index > 0
+            && sib.get(index - 1).is_some_and(|below| below.artboard().is_some() && (place == Place::AutoEditable || Some(below.id) != anchor))
+        {
             // New content placed directly above an artboard (pasted off its board, or beside a
             // board that doesn't take it): never clipped to it, where the board would clip it
             // away, and past the clipped layers above the slot so their clipping mask stays
@@ -237,7 +247,7 @@ fn above_board(doc: &Document, board: usize, layer: &Layer) -> (LayerPath, usize
     let cover = doc.layers.iter().enumerate().skip(board + 1).rev().find(|(_, l)| l.visible && l.artboard().is_some_and(|b| b.rect.contains(cx, cy)));
     let Some((i, cover)) = cover else { return above };
     let locks = &cover.locks;
-    let editable = !(locks.all || locks.pixels || locks.transparency || locks.position);
+    let editable = !(locks.all || locks.pixels || locks.transparency || locks.position || locks.artboard);
     if editable && takes_new_layers(cover, 1, layer, false) { (vec![i], cover.children().map_or(0, <[Layer]>::len)) } else { (Vec::new(), i + 1) }
 }
 

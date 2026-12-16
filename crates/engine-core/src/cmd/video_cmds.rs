@@ -657,7 +657,7 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
                 *surf = f;
             }
             above = Some(crate::layer_place::insert_new(doc, above, l, place));
-            place = crate::layer_place::Place::Above;
+            place = crate::layer_place::Place::AboveNew;
         }
         *active = above;
         Ok(())

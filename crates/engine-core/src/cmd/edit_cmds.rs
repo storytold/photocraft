@@ -790,7 +790,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
             let id = crate::layer_place::insert_new(doc, *active, l, place);
             pasted.push((id, clipped));
             *active = Some(id);
-            place = crate::layer_place::Place::Above;
+            place = crate::layer_place::Place::AboveNew;
         }
         // Bottom to top, so they keep their order on the board.
         if let Some(b) = board {
