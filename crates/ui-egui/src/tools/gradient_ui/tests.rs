@@ -107,7 +107,12 @@ fn sidebar_transparent_preset_reaches_classic_canvas_over_existing_art() {
     app.ui.tool_options.gradient_dither = false;
     // Classic's straight ramp (Smooth, the default since #12004, has its own measured curve).
     app.ui.tool_options.gradient_method = "classic".into();
-    let mut h = Harness::builder().with_size(egui::vec2(420.0, 600.0)).build_ui_state(|ui, app| crate::preset_panels::gradients_panel(app, ui), app);
+    // On the app's own context, which carries the runtime the panel's browser takes its input through.
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(420.0, 600.0))
+        .build_ui_state(|ui, app| crate::preset_panels::gradients_panel(app, ui), app);
+    h.run_steps(4);
     // A pointer click on the preset's tile, as a user gives it.
     let at = h.get_by_label("Foreground to Transparent").rect().center();
     h.event(egui::Event::PointerMoved(at));
@@ -118,6 +123,11 @@ fn sidebar_transparent_preset_reaches_classic_canvas_over_existing_art() {
     }
     h.run();
     assert_eq!(h.state().session.presets().gradient.name, "Foreground to Transparent");
+    // With a pixel layer active the click also adds a clipped Gradient Fill layer above it (#17722, measured after this
+    // test was written); undoing that layer keeps the chosen gradient for the Classic drag into the pixel layer.
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("New Gradient Fill Layer"));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.presets().gradient.name, "Foreground to Transparent", "undo keeps the chosen gradient");
     drag(h.state_mut(), [20.0, 60.0], [180.0, 60.0]);
     let st = h.state().session.active().unwrap();
     assert_eq!(st.doc.layers.len(), 2);
