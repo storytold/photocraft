@@ -38,10 +38,17 @@ fn opened(id: DialogId) -> Value {
 const SCRIPT_EXTENSIONS: &[&str] = &["psjs", "ccjs", "jsx", "js", "jsxbin", "json", "txt", "pcdroplet"];
 
 /// The folder File › Package writes for the document `name`: "{name} Folder" in the interface
-/// language (#13098). The app installs it as the session's `package_folder_name`, so a played
-/// Package step gets the same name.
-pub(crate) fn package_folder_name(name: &str) -> String {
+/// language (#13098), as drawn on this thread. The app installs it as the session's
+/// `package_folder_name`, so a played Package step gets the same name.
+pub(crate) fn package_folder_name_now(name: &str) -> String {
     crate::i18n::fmt(tl!("{name} Folder"), &[("name", name)])
+}
+
+/// [`package_folder_name_now`] in the language current now, whatever thread calls it: a Batch run
+/// plays its steps on a background thread, whose own current language is English.
+pub(crate) fn package_folder_name() -> photocraft_engine::PackageFolderName {
+    let lang = crate::i18n::current();
+    std::sync::Arc::new(move |name| crate::i18n::with_language(lang, || package_folder_name_now(name)))
 }
 
 /// File › Package (#14074): the platform folder picker, titled "Choose package destination" and starting in the

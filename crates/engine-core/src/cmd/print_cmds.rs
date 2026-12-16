@@ -1719,7 +1719,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     // "<name> Folder", in the interface language when the app installed it (#13098). `sanitize`
     // gives one plain name (no separator, no `.` or `..`), so the package folder is always a child
     // of `dir`: replacing it never touches `dir` or anything else in it.
-    let folder_name = s.package_folder_name.map_or_else(|| format!("{name} Folder"), |named| named(&name));
+    let folder_name = s.package_folder_name.as_ref().map_or_else(|| format!("{name} Folder"), |named| named(&name));
     let folder = join(&dir, &crate::file_cmds::sanitize(&folder_name));
     let existed = check_package_folder(cmd, &folder, overwrite)?;
     // The package is built next to `folder` and moved there when done: an earlier package in

@@ -1192,7 +1192,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // Scratch sessions know automation's gate too, so an action the steps play (`actions.play`)
     // that automation wrote keeps it there as in this session (#11578).
     let automation_gate = s.automation_gate;
-    let package_folder_name = s.package_folder_name;
+    // The hook carries the caller's interface language: the job runs on a worker thread.
+    let package_folder_name = s.package_folder_name.clone();
     let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
     // An empty recorded Content-Aware Fill step plays with the remembered workspace settings.
@@ -1342,7 +1343,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 scratch.authorize = authorize;
                 scratch.automation_gate = automation_gate;
-                scratch.package_folder_name = package_folder_name;
+                scratch.package_folder_name = package_folder_name.clone();
                 *scratch.actions_mut() = actions.clone();
                 scratch.recording = run.clone();
                 scratch.recording.playback_steps = carried.get();

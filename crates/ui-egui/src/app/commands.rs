@@ -139,6 +139,11 @@ impl PhotocraftApp {
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
         let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
         let selected = crate::tool_feedback::has_selection(self);
+        // Package names its folder in the interface language (#13098). The name is made for the
+        // language now, so a Batch run's worker thread writes it too.
+        if self.run_depth == 0 {
+            self.session.package_folder_name = Some(crate::dialogs::file_ui::package_folder_name());
+        }
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
