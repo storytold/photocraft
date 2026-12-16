@@ -53,15 +53,24 @@ struct MenuGateInputs {
     workspace: bool,
     pending_crop: bool,
     perspective_document: Option<usize>,
+    toggle_adjust_cmd: Option<String>,
 }
 
 impl MenuGateInputs {
     fn of(app: &PhotocraftApp) -> Self {
+        let toggle_adjust_cmd = app
+            .session
+            .prefs()
+            .general
+            .toggle_adjustment_dialogs_with_shortcut
+            .then(|| crate::adjust_dialog::top_open(app).map(|(_, cmd)| cmd.to_owned()))
+            .flatten();
         Self {
             gate: Gate::default().modal(app.dialog_open() || crate::prefs_ui::shortcuts_open(app)).recording_shortcut(crate::prefs_ui::recording(app)),
             workspace: app.smart_svg.modal_open() || crate::distort_ui::modal_workspace(app).is_some(),
             pending_crop: crate::crop_ui::pending(app),
             perspective_document: crate::perspective_crop_ui::menu_document(app),
+            toggle_adjust_cmd,
         }
     }
 
@@ -75,8 +84,18 @@ impl MenuGateInputs {
             }) as PendingRule
         });
         // The active document's Window entry stays available during Perspective Crop.
-        let revision = u64::from(self.workspace) | u64::from(pending) << 1 | perspective.map_or(0, |active| (active as u64 + 1) << 2);
-        ModalRules::default().in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied()).workspace(self.workspace).pending(rule).with_revision(revision)
+        let mut revision = u64::from(self.workspace) | u64::from(pending) << 1 | perspective.map_or(0, |active| (active as u64 + 1) << 2);
+        if let Some(cmd) = &self.toggle_adjust_cmd {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            cmd.hash(&mut h);
+            revision ^= h.finish() & !0xff;
+        }
+        ModalRules::default()
+            .in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied().chain(self.toggle_adjust_cmd.as_deref()))
+            .workspace(self.workspace)
+            .pending(rule)
+            .with_revision(revision)
     }
 }
 

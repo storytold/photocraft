@@ -338,6 +338,9 @@ pub struct General {
     pub animated_zoom: bool,
     pub zoom_resizes_windows: bool,
     pub use_legacy_free_transform: bool,
+    /// Repeating an Image ▸ Adjustments shortcut cancels that open adjustment dialog (#3331).
+    /// Off by default to match Photoshop, where repeating the shortcut leaves the dialog open.
+    pub toggle_adjustment_dialogs_with_shortcut: bool,
     pub auto_show_home_screen: bool,
     /// Desktop: check published stable releases once in the background at launch.
     pub automatically_check_updates: bool,
@@ -357,6 +360,7 @@ impl Default for General {
             animated_zoom: true,
             zoom_resizes_windows: false,
             use_legacy_free_transform: false,
+            toggle_adjustment_dialogs_with_shortcut: false,
             auto_show_home_screen: true,
             automatically_check_updates: true,
         }

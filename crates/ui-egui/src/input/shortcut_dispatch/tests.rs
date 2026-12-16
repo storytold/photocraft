@@ -1221,6 +1221,87 @@ fn keyboard_zoom_works_with_a_dialog_open() {
     h.state_mut().framework.dialogs.cancel_by_id(&ctx, dialog);
 }
 
+#[test]
+fn repeated_adjustment_shortcut_is_ignored_by_default() {
+    for (key, command) in [
+        (Key::L, "image.adjustments.levels"),
+        (Key::M, "image.adjustments.curves"),
+        (Key::U, "image.adjustments.hueSaturation"),
+        (Key::B, "image.adjustments.colorBalance"),
+    ] {
+        let mut h = harness();
+        h.key_press_modifiers(Modifiers::COMMAND, key);
+        h.run_steps(3);
+        assert_eq!(h.state().dialog_count(), 1, "{command} opens");
+        assert_eq!(crate::adjust_dialog::top_open(h.state()).map(|(_, c)| c), Some(command));
+        // Default off: repeating the shortcut leaves the adjustment dialog open.
+        h.key_press_modifiers(Modifiers::COMMAND, key);
+        h.run_steps(3);
+        assert_eq!(h.state().dialog_count(), 1, "default keeps {command} open on repeat");
+        let ctx = h.ctx.clone();
+        if let Some((id, _)) = crate::adjust_dialog::top_open(h.state()) {
+            h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
+        }
+    }
+}
+
+#[test]
+fn repeated_adjustment_shortcut_cancels_when_opted_in_and_respects_focus() {
+    let mut h = harness();
+    h.state_mut().session.execute("prefs.set", serde_json::json!({"values": {"general.toggleAdjustmentDialogsWithShortcut": true}})).unwrap();
+    let original = h.state().session.active().unwrap().doc.clone();
+    let history = h.state().session.active().unwrap().history.past_len();
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog_count(), 1);
+    assert_eq!(crate::adjust_dialog::top_open(h.state()).map(|(_, c)| c), Some("image.adjustments.levels"));
+
+    // Another adjustment's shortcut does not dismiss Levels.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog_count(), 1, "different shortcut keeps Levels open");
+
+    // With no text-field/popup focus, repeating Cmd+L cancels Levels without editing or adding history.
+    assert!(
+        crate::menus::allows(h.state(), &craft::menu::CommandRef::new("image.adjustments.levels")),
+        "menus::allows should permit image.adjustments.levels when opted in"
+    );
+    assert!(crate::menus::is_enabled(h.state(), "image.adjustments.levels"), "menus::is_enabled should be true for image.adjustments.levels");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog_count(), 0, "opted-in repeat cancels its own dialog");
+    let st = h.state().session.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&original, &st.doc), "cancelling cannot apply a preview");
+    assert_eq!(st.history.past_len(), history, "cancelling cannot add a history step");
+
+    // Reopen Levels and verify that while a popup is open, repeating Cmd+L does not dismiss it.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog_count(), 1);
+    let ctx = h.ctx.clone();
+    let popup_id = egui::Id::unique("test_adjust_popup");
+    let fired = [craft::ui::runtime::commands::Fired::new(
+        craft::menu::CommandRef::new("image.adjustments.levels"),
+        craft::ui::runtime::commands::FireSource::Key,
+        craft::ui::runtime::commands::FirePhase::Press,
+        0.0,
+    )];
+    let _ = ctx.run_ui(Default::default(), |ui| {
+        let resp = ui.button("p");
+        egui::Popup::open_id(ui.ctx(), popup_id);
+        egui::Popup::from_response(&resp).id(popup_id).show(|ui| {
+            ui.label("popup");
+        });
+        assert!(ui.ctx().any_popup_open(), "opened popup is active");
+        super::run_fired(h.state_mut(), ui.ctx(), &fired);
+    });
+    assert_eq!(h.state().dialog_count(), 1, "open popup keeps Levels open on Cmd+L");
+    if let Some((id, _)) = crate::adjust_dialog::top_open(h.state()) {
+        h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
+    }
+}
+
 /// A frame can run two passes. The fired commands are taken by the first pass that runs them, so a second pass in the
 /// same frame runs only what its own input fired: ⌘J duplicates the layer once.
 #[test]
