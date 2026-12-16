@@ -170,3 +170,77 @@ fn malformed_params_missing_masks_and_stale_documents_do_not_edit() {
     assert!(!empty.is_enabled(EDIT));
     assert!(empty.execute(EDIT, json!({"density": 50})).is_err());
 }
+
+/// #16753: an edit that changes one property takes the reference application's name for it; one that changes both
+/// keeps the command's name.
+#[test]
+fn an_edit_of_one_property_is_named_after_it() {
+    let (mut s, id, _) = session(SampleType::U8, false);
+    let label = |s: &Session| s.active().unwrap().history.undo_label().map(str::to_owned);
+    s.execute(EDIT, json!({"layer": id.0, "density": 40})).unwrap();
+    assert_eq!(label(&s).as_deref(), Some("Layer Mask Density Change"));
+    s.execute(EDIT, json!({"layer": id.0, "feather": 12})).unwrap();
+    assert_eq!(label(&s).as_deref(), Some("Layer Mask Feather Change"));
+    // Both given, only Density differs from the mask: a Density change.
+    s.execute(EDIT, json!({"layer": id.0, "density": 60, "feather": 12})).unwrap();
+    assert_eq!(label(&s).as_deref(), Some("Layer Mask Density Change"));
+    s.execute(EDIT, json!({"layer": id.0, "density": 70, "feather": 3})).unwrap();
+    assert_eq!(label(&s).as_deref(), Some("Edit Layer Mask"));
+}
+
+/// #16753: Reset layer mask makes the whole mask white in one "Reset mask" step, at every depth, and keeps the
+/// mask's depth, density, feather and enabled and linked states; Undo brings the painted mask back.
+#[test]
+fn reset_fills_the_mask_white_in_one_step_and_keeps_its_properties() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let (mut s, id, background) = session(depth, false);
+        s.execute(EDIT, json!({"layer": id.0, "density": 40, "feather": 6})).unwrap();
+        // Another layer active: the named layer's mask is the one reset.
+        s.select_layer(background).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let old = before.layer(id).unwrap().mask.clone().unwrap();
+        assert!(old.surface.sample_channel(2, 3, 0) < 0.5, "the mask hides part of the layer before the reset");
+        let count = s.active().unwrap().history.entries().len();
+        assert_eq!(s.execute(RESET, json!({"layer": id.0})).unwrap(), json!({"layer": id.0}));
+        let st = s.active().unwrap();
+        let mask = st.doc.layer(id).unwrap().mask.clone().unwrap();
+        for (x, y) in [(0, 0), (2, 3), (4, 5), (7, 7)] {
+            let v = mask.surface.sample_channel(x, y, 0);
+            assert!((v - 1.0).abs() < 1e-6, "the mask reveals ({x}, {y}): {v}");
+        }
+        assert!(mask.surface.format() == old.surface.format(), "the mask keeps its depth");
+        assert_eq!((mask.enabled, mask.linked, mask.density, mask.feather), (old.enabled, old.linked, old.density, old.feather));
+        assert_eq!(st.history.entries().len(), count + 1, "one step");
+        assert_eq!(st.history.undo_label(), Some("Reset mask"));
+        assert_eq!(st.active_layer, Some(background), "the active layer stays");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.active().unwrap().doc, *before, "Undo restores the painted mask");
+    }
+}
+
+#[test]
+fn reset_refuses_a_layer_without_a_mask_and_a_stale_document() {
+    let (mut s, _, background) = session(SampleType::U8, false);
+    let before = s.active().unwrap().doc.clone();
+    let count = s.active().unwrap().history.entries().len();
+    for params in [json!([]), json!({"layer": background.0}), json!({"layer": "bad"}), json!({"layer": u64::MAX}), json!({"document": u64::MAX})] {
+        assert!(s.execute(RESET, params.clone()).is_err(), "{params}");
+        let st = s.active().unwrap();
+        assert!(Arc::ptr_eq(&before, &st.doc), "{params}");
+        assert_eq!(st.history.entries().len(), count, "{params}");
+    }
+}
+
+/// #16753: Lock All on the layer, or on a group around it, refuses Reset layer mask, as the other mask commands do.
+#[test]
+fn reset_refuses_a_layer_under_lock_all() {
+    let (mut s, id, _) = session(SampleType::U8, false);
+    s.select_layer(id).unwrap();
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let count = s.active().unwrap().history.entries().len();
+    assert!(s.execute(RESET, json!({"layer": id.0})).is_err(), "a locked layer's mask is not reset");
+    let st = s.active().unwrap();
+    assert_eq!(*st.doc, *before, "the mask keeps its pixels");
+    assert_eq!(st.history.entries().len(), count, "no step");
+}

@@ -115,13 +115,17 @@ pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: 
         if dx == 0 && dy == 0 {
             continue;
         }
-        let locks = move_locks(doc, id);
+        let locked = position_locked(doc, id);
+        let free_background = background_moves_freely(doc, id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if locks.position || locks.all {
+        if locked {
             return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
         }
         crate::commands::translate_layer_wrapped(before, l, dx, dy, wrap);
         crate::vector_cmds::translate_vectors_wrapped(before, l, dx as f64, dy as f64, wrap);
+        if free_background && wrap.is_none() {
+            fill_uncovered_white(l, before.bounds(), dx, dy);
+        }
     }
     Ok(())
 }
@@ -250,9 +254,9 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         // The layers whose pixels moved: a mask moved alone leaves its layer's pixels where they are.
         let moved_whole = ids.clone();
         for id in alone {
-            let locks = move_locks(doc, id);
+            let locked = position_locked(doc, id);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-            if locks.position || locks.all {
+            if locked {
                 return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
             }
             shift_mask_alone(l, aim, dx, dy, tile);
@@ -509,9 +513,8 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
     let aim = aim.into();
     let mut out = doc.clone();
     for &id in ids {
-        let locks = move_locks(doc, id);
         let l = out.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if locks.position || locks.all {
+        if position_locked(doc, id) {
             return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
         }
         if moves_mask_alone(l, aim) {
@@ -519,6 +522,9 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
             continue;
         }
         shift_shown(doc, l, dx, dy, wrap);
+        if wrap.is_none() && background_moves_freely(doc, id) {
+            fill_uncovered_white(l, doc.bounds(), dx, dy);
+        }
     }
     refresh_moved_mockups(&mut out, ids, false)?;
     Ok(out)
@@ -603,6 +609,52 @@ fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool
         return Err(EngineError::Other("Mockup layers cannot have cyclic dependencies.".into()));
     }
     Ok(ordered)
+}
+
+/// In Indexed Color and Bitmap documents the Move tool moves the Background, as the reference application does
+/// (#19857): its position lock doesn't hold it there. Lock all still does.
+fn background_moves_freely(doc: &Document, id: LayerId) -> bool {
+    matches!(doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap) && doc.is_background(id)
+}
+
+/// The layer `id` can't move: its own lock or one on a group around it, except the Background that
+/// [`background_moves_freely`].
+fn position_locked(doc: &Document, id: LayerId) -> bool {
+    let locks = move_locks(doc, id);
+    locks.all || locks.position && !background_moves_freely(doc, id)
+}
+
+/// The canvas the Background of `l` uncovered by a move of `dx`/`dy` is filled white (#19857). The Background covered
+/// the canvas before the move, so only the strips the shifted canvas no longer covers can be uncovered; inside them a
+/// pixel is uncovered when it is transparent (pixels that were beyond the canvas edge come back in). A surface without
+/// alpha takes the whole strips.
+fn fill_uncovered_white(l: &mut Layer, canvas: photocraft_geom::Rect, dx: i32, dy: i32) {
+    let LayerContent::Raster(s) = &mut l.content else { return };
+    let format = s.format();
+    let white = vec![1.0f32; s.channels()];
+    for strip in rect_minus(canvas, canvas.translate(dx, dy)) {
+        if !format.alpha {
+            s.fill_rect(strip, &white);
+            continue;
+        }
+        for tc in strip.tiles() {
+            let r = tc.rect().intersect(&strip);
+            if r.is_empty() {
+                continue;
+            }
+            let mut px = s.read_region(r);
+            let mut changed = false;
+            for p in px.chunks_exact_mut(white.len()) {
+                if p.last().is_some_and(|a| *a <= 0.0) {
+                    p.copy_from_slice(&white);
+                    changed = true;
+                }
+            }
+            if changed {
+                s.write_region(r, &px);
+            }
+        }
+    }
 }
 
 /// `dx` and `dy` folded into one `tile`. A tile with no extent leaves the delta unchanged.

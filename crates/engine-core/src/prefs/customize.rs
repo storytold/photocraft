@@ -7,10 +7,10 @@ use craft::keymap::{ForeignSet, ImportOptions, NoneDefined, Platform, Scope};
 use super::cmds::bad;
 use super::files::{file_target, read_text_file, rename_path, writable, write_files_atomically};
 use super::shortcuts::{
-    BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, alternate_keys, bindable, bindable_items, conflicts, default_alternates, is_default_key, is_menu_command,
-    is_tool, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed,
+    BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, alternate_keys, bindable, bindable_items, conflicts, default_alternates, drop_invalid_tool_keys,
+    is_default_key, is_menu_command, is_tool, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed, tool_key_stored,
 };
-use super::{MenuCustomization, Preferences, Result, Session, Value, json};
+use super::{MenuCustomization, PANEL_ITEM_PREFIX, Preferences, Result, Session, Value, json};
 use crate::keymap_defs;
 
 /// The `shortcuts` / `alternateShortcuts` changes a `.kys` import makes to `prefs` (`null` restores
@@ -20,6 +20,10 @@ fn plan_kys(prefs: &Preferences, foreign: &ForeignSet, platform: Platform) -> (s
     let keymap = keymap_defs::keymap(prefs, platform);
     // A row without a key leaves its command alone, as imports always did here.
     let options = ImportOptions { none_defined: NoneDefined::Keep, ..ImportOptions::default() };
+    // A tool's key that is not a letter A-Z is left out, and the reply names it (#14308).
+    let mut foreign = foreign.clone();
+    let invalid_tool_keys = drop_invalid_tool_keys(&mut foreign, &keymap, &options);
+    let foreign = &foreign;
     let plan = craft::keymap::plan(foreign, &keymap, &options);
     let mut applied = keymap.clone();
     let report = plan.apply(&mut applied);
@@ -58,6 +62,7 @@ fn plan_kys(prefs: &Preferences, foreign: &ForeignSet, platform: Platform) -> (s
         "tools": tools,
         "unknownTools": names(unmatched, true),
         "reserved": reserved,
+        "invalidToolKeys": invalid_tool_keys,
     });
     (changes(&set_before, &set_after), changes(&alternates_before, &alternates_after), import)
 }
@@ -157,7 +162,15 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => &empty,
         Some(v) => v.as_object().ok_or_else(|| bad(cmd, "`alternates` maps command ids to lists of shortcuts"))?,
     };
-    changed |= apply_shortcut_changes(&mut next, p, set, alts, cmd)?;
+    // A tool given Shift with a letter stores the letter alone (#14308).
+    let set: serde_json::Map<String, Value> = set
+        .iter()
+        .map(|(id, v)| {
+            let stored = v.as_str().filter(|_| is_tool(id)).and_then(tool_key_stored);
+            (id.clone(), stored.map_or_else(|| v.clone(), Value::String))
+        })
+        .collect();
+    changed |= apply_shortcut_changes(&mut next, p, &set, alts, cmd)?;
     // Then the sets are saved, deleted or switched, from the bindings as they now stand.
     changed |= crate::shortcut_sets::store(&mut next, p).map_err(|e| bad(cmd, e))?;
     // The reply and the exports read the bindings as they will be; they are committed only once
@@ -367,44 +380,68 @@ fn apply_shortcut_changes(
 /// colours. Stored lower-case, as preferences saved with the first eight still are.
 pub const MENU_COLORS: [&str; 12] = ["none", "red", "orange", "yellow", "green", "seafoam", "blue", "indigo", "magenta", "fuchsia", "violet", "gray"];
 
-/// Edit › Menus: hide/show items and give them colours.
+/// Edit › Menus: hide/show items and give them colours, and the named menu sets around them
+/// (`crate::menu_sets`: load one, save the menus as one, delete one, switch the one in use).
 pub(super) fn menus(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "edit.menus";
     let ids = |k: &str| -> Vec<String> {
         p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
     };
     if let Some(m) = p.get("color").and_then(Value::as_object) {
         for v in m.values() {
             if let Some(c) = v.as_str().filter(|c| !MENU_COLORS.contains(c)) {
-                return Err(bad("edit.menus", format!("unknown colour `{c}` ({})", MENU_COLORS.join("|"))));
+                return Err(bad(cmd, format!("unknown colour `{c}` ({})", MENU_COLORS.join("|"))));
             }
         }
     }
     let (hide, show) = (ids("hide"), ids("show"));
-    if let Some(id) = hide.iter().find(|id| !MenuCustomization::hideable(id)) {
-        return Err(bad("edit.menus", format!("`{id}` can't be hidden")));
+    // A submenu id is the submenu's titles joined by " > " (#14338); one with an empty title cannot
+    // name a submenu, and storing it would hide nothing.
+    let colored = p.get("color").and_then(Value::as_object).map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    // A panel flyout item is `panel:<panel>/<command>` (#14447); its command key may hold any text.
+    let mut named = hide.iter().chain(&show).chain(&colored);
+    if let Some(id) = named.clone().find(|id| id.starts_with(PANEL_ITEM_PREFIX) && MenuCustomization::panel_item(id).is_none()) {
+        return Err(bad(cmd, format!("`{id}` is not a panel menu item id (\"panel:<panel>/<command>\")")));
     }
-    s.edit_prefs(|pr| {
-        if p.get("reset").and_then(Value::as_bool) == Some(true) {
-            pr.menus = MenuCustomization::default();
+    if let Some(id) = named.find(|id| !id.starts_with(PANEL_ITEM_PREFIX) && id.contains('>') && MenuCustomization::submenu_path(id).is_none()) {
+        return Err(bad(cmd, format!("`{id}` is not a submenu id (\"Menu > Submenu\")")));
+    }
+    if let Some(id) = hide.iter().find(|id| !MenuCustomization::hideable(id)) {
+        return Err(bad(cmd, format!("`{id}` can't be hidden")));
+    }
+    // Every change lands at once, after all of it has been validated: a bad set name leaves the
+    // menus and the saved sets as they were.
+    let mut next = s.prefs().clone();
+    // A set loads first, so the call's own hide / show / colour changes apply on top of it.
+    crate::menu_sets::load(&mut next, p).map_err(|e| bad(cmd, e))?;
+    if p.get("reset").and_then(Value::as_bool) == Some(true) {
+        next.menus = MenuCustomization::default();
+    }
+    for id in hide {
+        if !next.menus.hidden.contains(&id) {
+            next.menus.hidden.push(id);
         }
-        for id in hide {
-            if !pr.menus.hidden.contains(&id) {
-                pr.menus.hidden.push(id);
-            }
-        }
-        pr.menus.hidden.retain(|h| !show.contains(h));
-        if let Some(m) = p.get("color").and_then(Value::as_object) {
-            for (id, v) in m {
-                match v.as_str() {
-                    Some(c) if c != "none" => {
-                        pr.menus.colors.insert(id.clone(), c.to_string());
-                    }
-                    _ => {
-                        pr.menus.colors.remove(id);
-                    }
+    }
+    next.menus.hidden.retain(|h| !show.contains(h));
+    if let Some(m) = p.get("color").and_then(Value::as_object) {
+        for (id, v) in m {
+            match v.as_str() {
+                Some(c) if c != "none" => {
+                    next.menus.colors.insert(id.clone(), c.to_string());
+                }
+                _ => {
+                    next.menus.colors.remove(id);
                 }
             }
         }
-    });
-    Ok(serde_json::to_value(&s.prefs().menus).unwrap_or_default())
+    }
+    // Then the sets are saved, deleted or switched, from the menus as they now stand.
+    crate::menu_sets::store(&mut next, p).map_err(|e| bad(cmd, e))?;
+    s.edit_prefs(|pr| *pr = next);
+    let prefs = s.prefs();
+    let mut out = serde_json::to_value(&prefs.menus).unwrap_or_default();
+    if let (Some(o), Value::Object(sets)) = (out.as_object_mut(), crate::menu_sets::describe(prefs)) {
+        o.extend(sets);
+    }
+    Ok(out)
 }
