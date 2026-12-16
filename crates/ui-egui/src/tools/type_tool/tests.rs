@@ -341,6 +341,142 @@ fn a_first_commit_rename_refused_by_a_lock_reaches_the_status_bar() {
     assert!(app.ui.status.contains("locked"), "with the engine's own message: {}", app.ui.status);
 }
 
+/// The layer's name in the active document.
+fn name_of(app: &PhotocraftApp, id: LayerId) -> String {
+    app.session.active().unwrap().doc.layer(id).unwrap().name.clone()
+}
+
+/// A character toggle is a history state of its own, so the first commit's rename is one too.
+/// Undoing back to the provisional "Layer N" must not strand the layer there: its text names it
+/// again at the next edit (#12047).
+#[test]
+fn undoing_the_first_commits_rename_leaves_a_name_that_follows_the_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (0, 2);
+    toggle_char_style(&mut app, CharToggle::FauxBold);
+    commit(&mut app);
+    assert_eq!(name_of(&app, id), "Hi");
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(name_of(&app, id), "Layer 1", "the states before the commit still hold the provisional name");
+    app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, id), "Bye", "the name follows the text again");
+}
+
+/// Cancel after a character toggle keeps the typed layer (its latest state is not the session's
+/// own), and that layer is named from its text, not left as the provisional "Layer N" (#12047).
+#[test]
+fn cancel_after_a_character_toggle_names_the_kept_layer_from_its_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (0, 2);
+    toggle_char_style(&mut app, CharToggle::FauxBold);
+    cancel(&mut app);
+    assert_eq!(name_of(&app, id), "Hi");
+    app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, id), "Bye", "and it follows its text from then on");
+}
+
+/// The same after typing on past the toggle: the last state carries the session's key, cancel
+/// undoes only that one, and the layer that remains is named from its text too (#12047).
+#[test]
+fn cancel_after_typing_past_a_character_toggle_names_the_kept_layer_from_its_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (0, 2);
+    toggle_char_style(&mut app, CharToggle::FauxBold);
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (2, 2);
+    insert(&mut app, "!");
+    cancel(&mut app);
+    assert_eq!(name_of(&app, id), "Hi");
+    app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, id), "Bye");
+}
+
+/// Save a Copy, an automation save and Duplicate Layer's dialog read the layer too: each commits
+/// the open edit first (#12047).
+#[test]
+fn copies_automation_saves_and_the_duplicate_dialog_see_the_committed_name() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let mut app = app();
+    app.services.export = Some(Box::new(move |doc, _, _| {
+        *log.lock().unwrap() = doc.walk().iter().map(|(_, _, l)| l.name.clone()).collect();
+        Ok((vec![1], Vec::new()))
+    }));
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    app.services.automation_write = Some(Box::new(|_, _| Ok(())));
+    let names = || seen.lock().unwrap().clone();
+    let open_edit = |app: &mut PhotocraftApp| {
+        app.ui.text_edit = None;
+        seen.lock().unwrap().clear();
+        click(app, 50.0, 100.0, Modifiers::NONE);
+        insert(app, "Hi");
+        LayerId(app.ui.text_edit.as_ref().unwrap().layer)
+    };
+    open_edit(&mut app);
+    app.save_automation(Some("auto.psd".into())).unwrap();
+    assert!(app.ui.text_edit.is_none() && names().iter().any(|n| n == "Hi"), "automation save: {:?}", names());
+    app.run("layer.delete", json!({})).unwrap();
+    open_edit(&mut app);
+    app.replay_save("file.saveACopy", &json!({"path": "copy.psd"})).unwrap();
+    assert!(app.ui.text_edit.is_none() && names().iter().any(|n| n == "Hi"), "save a copy: {:?}", names());
+    app.run("layer.delete", json!({})).unwrap();
+    let id = open_edit(&mut app);
+    crate::duplicate_layer_ui::open(&mut app).unwrap();
+    assert!(app.ui.text_edit.is_none(), "the dialog ended the edit");
+    assert_eq!(name_of(&app, id), "Hi");
+}
+
+/// Saving while the new text is still being edited commits it first, so the file holds the layer
+/// under its text's name, not the provisional "Layer N" (#12047).
+#[test]
+fn saving_while_editing_a_new_type_layer_writes_its_text_name() {
+    let mut app = app();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    app.services.export = Some(Box::new(move |doc, _, _| {
+        *log.lock().unwrap() = doc.walk().iter().map(|(_, _, l)| l.name.clone()).collect();
+        Ok((vec![1], Vec::new()))
+    }));
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    insert(&mut app, "Hi");
+    app.save_as(Some("saved.psd".into())).unwrap();
+    assert!(app.ui.text_edit.is_none(), "the save ended the edit");
+    let names = seen.lock().unwrap().clone();
+    assert!(names.iter().any(|n| n == "Hi"), "the file holds the layer named after its text: {names:?}");
+    assert!(!names.iter().any(|n| n == "Layer 1"), "and not under the provisional name: {names:?}");
+}
+
+/// Duplicate Layer on a new layer still being edited commits the edit first, so the copy is named
+/// after the text ("Hi copy") and follows it (#12047).
+#[test]
+fn duplicating_a_new_type_layer_while_editing_names_the_copy_from_its_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    app.run("layer.duplicate", json!({})).unwrap();
+    assert_eq!(name_of(&app, id), "Hi");
+    let copy = app.session.active().unwrap().active_layer.unwrap();
+    assert_ne!(copy, id, "the copy is the active layer");
+    assert_eq!(name_of(&app, copy), "Hi copy");
+    app.run("type.edit", json!({"layer": copy.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, copy), "Bye", "the copy's name follows its text");
+}
+
 /// Dragging the text frame's corner in a full app frame resizes the paragraph box in one history
 /// step, and the edit session survives it.
 #[test]
@@ -436,6 +572,28 @@ fn closed_path_aligned_selection_highlights_every_visible_cluster() {
         assert_eq!(visible, l.clusters.len(), "{align}: every cluster is visible on the path");
         let quads = LayerHost::new(&mut app, id).selection_quads(0..l.clusters.len()).len();
         assert_eq!(quads, visible, "{align}: the selection highlights every visible cluster");
+    }
+}
+
+/// A selected line break, or a selected empty line, shows as a sliver past the line end; warped type draws it too.
+#[test]
+fn warped_selection_highlights_a_line_break_and_an_empty_line() {
+    use craft::text::ui::editor::TextEditorHost as _;
+    for warp in [false, true] {
+        let mut app = app();
+        let id = LayerId(app.run("type.create", json!({"text": "AB\n\nCD", "size": 40, "x": 50, "y": 100})).unwrap()["layer"].as_u64().unwrap());
+        if warp {
+            app.run("type.warpText", json!({"style": "arc", "bend": 50})).unwrap();
+        }
+        let mut host = LayerHost::new(&mut app, id);
+        // "AB" and its break, only the break, and only the empty line's break.
+        let with_glyphs = host.selection_quads(0..3).len();
+        let break_only = host.selection_quads(2..3).len();
+        let empty_line = host.selection_quads(3..4).len();
+        // Unwarped, a line's selection is one quad; warped, each glyph bends alone and the break is one more.
+        assert_eq!(with_glyphs, if warp { 3 } else { 1 }, "warp {warp}: the glyphs and the break are highlighted");
+        assert_eq!(break_only, 1, "warp {warp}: a selected break is highlighted");
+        assert_eq!(empty_line, 1, "warp {warp}: a selected empty line is highlighted");
     }
 }
 

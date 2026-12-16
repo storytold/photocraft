@@ -877,10 +877,24 @@ differences that do not change what a step does.
 - A loaded Gradient Fill Make or Set (`gradientLayer`) saves back as the recorded descriptor until
   it is edited. Otherwise it is written from the params: `#rrggbb` stops on 1/4096 locations and
   whole-percent midpoints; a Set also needs its transparency stops, as the event replaces the whole
-  gradient. Midpoint k is the `Mdpn` of stop k + 1 (the first stop's is 50). A Noise gradient,
-  smoothness below 100 %, a non-classic interpolation, a transparency midpoint, a midpoint outside
+  gradient. Midpoint k is the `Mdpn` of stop k + 1 (the first stop's is 50). On a gradient
+  recorded as Linear (`Type` Linear) `Intr` 4096 loads as Classic at `smoothness` 100 and is
+  written from it with `Type` Linear (a Set also needs its style, its midpoints and `method`
+  classic, as the command keeps the layer's own where they are missing). A Linear step without
+  `smoothness` or `method` is written without `Intr` and loads back as its stops as they are; how
+  the reference application reads a gradient without `Intr` is not measured. Other `smoothness`
+  values are not written. On other shapes, and on a step without `Type`, `Intr` 4096 loads as the
+  stops as they are, and is written for other shapes. A Noise gradient, any other
+  smoothness, a non-classic interpolation, a transparency midpoint, a midpoint outside
   5..95 %, transparency stops out of range or out of order, and a Set without transparency stops stay
   Photoshop steps.
+- A recorded New Fill Layer > Gradient keeps the colours it used, as the application records them
+  (#24779): the default Foreground to Transparent becomes two stops of the foreground colour with
+  transparency 100 % to 0 % (the application writes both as `UsrS` stops with that colour), and a
+  missing `from` or `to` becomes the toolbox colour it used. The step then plays the same fill
+  whatever the toolbox colours are when it plays. Each colour is kept at the precision it was used
+  with (`#rrggbb` when that is exact, else `[r, g, b, a]`); Save writes an opaque one as 8-bit
+  values and refuses a translucent one, as a stop of the event has no alpha.
 - Blend If (`Blnd` in a layer Set) loads as `layer.layerStyle.blendingOptions`. With only the
   Blending Options dialog's keys (`Opct`, `fillOpacity`, `Md  `, `Blnd`, the Advanced checkboxes, and
   the `Lefx` = {`Scl `} its OK records on a layer without effects) the Set is one step and saves back

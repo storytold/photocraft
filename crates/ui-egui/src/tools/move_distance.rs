@@ -95,7 +95,7 @@ fn canvas_edge_heads(measure: Measure, canvas: Rect) -> Measure {
 /// (`command`) and no button down (`pressed`), the selection and what's under the pointer `at`.
 /// `None` when Smart Guides are off or another tool is current.
 pub(crate) fn current(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: bool, pressed: bool) -> Option<(Rect, Rect)> {
-    if app.ui.tool != Tool::Move || !app.ui.view.shows(app.ui.view.show.smart_guides) || app.ui.transform.is_some() {
+    if app.ui.tool != Tool::Move || !app.ui.view.shows(app.active_show().smart_guides) || app.ui.transform.is_some() {
         return None;
     }
     if let Some(pair) = duplicate_drag(app) {
@@ -121,7 +121,7 @@ fn duplicate_drag(app: &PhotocraftApp) -> Option<(Rect, Rect)> {
 /// Bounds of the single selected layer at actual size, independent of the hover measurement's target.
 fn selected_outline_bounds(app: &PhotocraftApp, space: CanvasSpace, canvas: egui::Id, hover: egui::Pos2) -> Option<egui::Rect> {
     if app.ui.tool != Tool::Move
-        || !app.ui.view.shows(app.ui.view.show.smart_guides)
+        || !app.ui.view.shows(app.active_show().smart_guides)
         || app.ui.transform.is_some()
         || duplicate_drag(app).is_some()
         || !space.view.rect.contains(hover)
