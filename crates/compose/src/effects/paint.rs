@@ -112,8 +112,8 @@ fn softer_edge_floor(size: f32) -> f32 {
 /// - Precise: a fixed coverage, [`PRECISE_FULL_COVERAGE`]. The falloff is linear in distance, so
 ///   at Spread 0 the band fades over its last `0.24 · (size + 1)` px: about one soft pixel at
 ///   Size 4, two to three at Size 10, as Photoshop's flat-contour band.
-/// - Softer from the Edge with Spread 0 and the flat contour, one that paints in full at every
-///   coverage (#15006): a coverage set by the Size, [`softer_flat_full_coverage`], over the coverage past
+/// - Softer from the Edge with Spread 0 and a flat contour, one that paints the same level above
+///   0 at every coverage (#15006): a coverage set by the Size, [`softer_flat_full_coverage`], over the coverage past
 ///   [`softer_edge_floor`] (the even-width tent's last tap, which paints nothing, as for the
 ///   Linear contour in [`softer_edge_lut`]). The `u` of `max(edge, u)` is taken past the floor as
 ///   well; `contour(u)` is still read at the unshifted coverage. A straight edge then fades over
@@ -266,13 +266,18 @@ fn glow_edge(g: &Glow, lut: &[f32]) -> (f32, usize) {
 }
 
 /// Whether an outer glow takes the measured Softer flat-contour edge (#15006): Softer from the
-/// Edge with Spread 0, the case [`softer_edge_lut`] covers for the Linear contour, with the flat
-/// contour the knee was measured on: one that paints in full at every coverage (`lut` is 1
-/// throughout). Every other contour keeps [`softer_full_coverage`], those that start at 0
-/// (Gaussian, Cone, a straight line) and those that start high but fall or rise steeply (Cone -
-/// Inverted, Rolling Slope - Descending), whose bright outer band the measured fade would cut.
+/// Edge with Spread 0, the case [`softer_edge_lut`] covers for the Linear contour, with a flat
+/// contour: one that paints the same level above 0 at every coverage (`lut`'s smallest and largest
+/// entries equal within a small tolerance), whatever the level (100 %, 50 %, 99 %). Every other
+/// contour keeps [`softer_full_coverage`], those that start at 0 (Gaussian, Cone, a straight line)
+/// and those that start high but fall or rise steeply (Cone - Inverted, Rolling Slope -
+/// Descending), whose bright outer band the measured fade would cut.
 fn softer_flat_edge(g: &Glow, lut: &[f32]) -> bool {
-    g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge && g.spread == 0.0 && !lut.is_empty() && lut.iter().all(|c| *c >= 0.999)
+    if g.technique != GlowTechnique::Softer || g.source != GlowSource::Edge || g.spread != 0.0 {
+        return false;
+    }
+    let (lo, hi) = lut.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), c| (lo.min(*c), hi.max(*c)));
+    lo > 0.0 && hi - lo <= 0.001
 }
 
 /// The coverage the Softer blur of width `bw` (the tent `blur` runs, of radius `R` taps) gives

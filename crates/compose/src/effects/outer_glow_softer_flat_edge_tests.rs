@@ -102,3 +102,18 @@ fn steep_high_start_contour_keeps_its_outer_band() {
         assert!(steep > flat + 100, "size {size}, {d} px out: steep contour {steep} should stay well above the flat contour's {flat}");
     }
 }
+
+/// A flat contour below 100 % takes the same fade (#15001): Size 10, Range 50 %, a flat 50 %
+/// contour reads `21, 64, 127, 128, 128` from 9 px out inwards and nothing at 10 px out. Without
+/// the fade the band is solid through the whole reach, 10 px out included.
+#[test]
+fn flat_half_contour_fades_as_measured() {
+    let half =
+        Contour::Custom { name: "Flat".into(), points: vec![CurvePoint { input: 0.0, output: 0.5 }, CurvePoint { input: 1.0, output: 0.5 }], corners: vec![] };
+    let alpha = alphas(Rect::new(SQ0, SQ0, SQ1, SQ1), Glow { contour: half, ..outer_glow(10.0) });
+    assert_eq!(alpha(SQ0 - 10, ROW), 0, "nothing paints at Size px out");
+    for (d, want) in (5..=9).rev().zip([21u8, 64, 127, 128, 128]) {
+        let got = alpha(SQ0 - d, ROW);
+        assert!(got.abs_diff(want) <= 2, "{d} px out: expected {want}, got {got}");
+    }
+}
