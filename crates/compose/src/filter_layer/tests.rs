@@ -41,3 +41,20 @@ fn a_filter_hidden_by_blend_if_keeps_a_32_bit_backdrop_past_white() {
     let with = crate::render(&d, d.bounds()).get(8, 8);
     assert_eq!(with, without, "a filter that Blend If hides changes nothing");
 }
+
+/// A filter layer above spreads what changes in a layer beneath it: the hover preview's area is
+/// not bounded to the layer's own pixels then.
+#[test]
+fn a_filter_layer_above_unbounds_what_a_layer_changes() {
+    let mut d = Document::with_background("bounds", Size::new(16, 16), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut dot = Layer::raster("Dot", d.pixel_format());
+    if let Some(s) = dot.surface_mut() {
+        s.fill_rect(Rect::new(2, 2, 4, 4), &photocraft_raster::from_rgba(&d.pixel_format(), [1.0, 0.0, 0.0, 1.0]));
+    }
+    let id = dot.id;
+    d.layers.push(dot);
+    let own = crate::layer_change_bounds(&d, id).expect("bounded without a filter layer");
+    assert!(!own.is_empty() && own.width() < 16);
+    d.layers.push(Layer::new("Blur", LayerContent::Filter(FilterLayer { command: "filter.blur.gaussianBlur".into(), params: Default::default() })));
+    assert_eq!(crate::layer_change_bounds(&d, id), None);
+}

@@ -76,3 +76,37 @@ fn psd_export_keeps_a_release_through_a_clipped_filter_layer() {
     let on = imported.document.layers.iter().find(|l| l.name == "On Filter").map(|l| l.clipped);
     assert_eq!(on, Some(false), "{:?}", r.warnings);
 }
+
+/// Link Layers stores one group id per saved record, by position: a filter layer left out has no
+/// entry, so the linked layers around it keep their links, in a group too.
+#[test]
+fn psd_export_keeps_links_around_a_filter_layer() {
+    let mut d = Document::new("filters", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let filter = || {
+        Layer::new("Soft Focus", LayerContent::Filter(FilterLayer { command: "filter.blur.gaussianBlur".into(), params: serde_json::json!({"radius": 2.0}) }))
+    };
+    let linked = |name: &str, group: u64| {
+        let mut l = Layer::raster(name, d.pixel_format());
+        l.surface_mut().unwrap().write_pixel(1, 1, &[1.0, 0.0, 0.0, 1.0]);
+        l.link_group = Some(group);
+        l
+    };
+    let (a, b, c, e) = (linked("A", 1), linked("B", 1), linked("C", 2), linked("E", 2));
+    d.layers.extend([a, filter(), b, Layer::group("Group", vec![c, filter(), e])]);
+    let r = export(&d, "x.psd", &ExportOptions::default()).expect("export");
+    let imported = import("x.psd", &r.bytes).expect("import");
+    let mut links = Vec::new();
+    fn walk(layers: &[Layer], out: &mut Vec<(String, Option<u64>)>) {
+        for l in layers {
+            out.push((l.name.clone(), l.link_group));
+            if let Some(children) = l.children() {
+                walk(children, out);
+            }
+        }
+    }
+    walk(&imported.document.layers, &mut links);
+    let link = |name: &str| links.iter().find(|(n, _)| n == name).and_then(|(_, g)| *g);
+    assert!(link("A").is_some() && link("A") == link("B"), "{links:?}");
+    assert!(link("C").is_some() && link("C") == link("E") && link("C") != link("A"), "{links:?}");
+    assert_eq!(link("Group"), None, "{links:?}");
+}

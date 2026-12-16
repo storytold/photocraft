@@ -197,12 +197,22 @@ fn rendered_bounds(doc: &Document, l: &Layer) -> Rect {
     out
 }
 
-/// Take the filter layers out of `l`'s groups, to `MAX_DEPTH`.
+/// Take the filter layers out of `l`'s groups, to `MAX_DEPTH`. The layers clipped to a filter
+/// layer taken out are released: the SVG writes them whole, so they must not clip to the layer
+/// below instead.
 fn drop_filters(l: &mut Layer, depth: usize) {
     if depth >= MAX_DEPTH {
         return;
     }
     if let Some(children) = l.children_mut() {
+        let mut base_is_filter = false;
+        for c in children.iter_mut() {
+            if !c.clipped {
+                base_is_filter = matches!(c.content, LayerContent::Filter(_));
+            } else if base_is_filter {
+                c.clipped = false;
+            }
+        }
         children.retain(|c| !matches!(c.content, LayerContent::Filter(_)));
         for c in children {
             drop_filters(c, depth + 1);

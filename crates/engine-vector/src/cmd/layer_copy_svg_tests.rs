@@ -439,3 +439,30 @@ fn a_groups_filter_layer_is_left_out_of_its_bounds_and_reported() {
     let plain = s.execute(ID, json!({"layer": rect})).unwrap();
     assert!(plain["warnings"].as_array().unwrap().is_empty(), "a layer without filter layers copies whole: {plain}");
 }
+
+/// A shape clipped to a filter layer is written whole, so the bounds of a masked group holding it
+/// measure it whole too: without the filter layer it is not clipped to the shape below instead.
+#[test]
+fn a_shape_clipped_to_a_left_out_filter_layer_is_measured_whole() {
+    let mut s = document();
+    let base = shape(&mut s, json!({"rect": [20, 20, 10, 10], "fill": "#ff0000"}));
+    let over = shape(&mut s, json!({"rect": [18, 20, 14, 10], "fill": "#0000ff"}));
+    let group = s
+        .edit("group", |doc, _| {
+            let mut take = |id: u64| {
+                let at = doc.layers.iter().position(|l| l.id == LayerId(id)).unwrap();
+                doc.layers.remove(at)
+            };
+            let (base, mut over) = (take(base), take(over));
+            over.clipped = true;
+            let blur = photocraft_doc::FilterLayer { command: "filter.blur.gaussianBlur".into(), params: json!({"radius": 1.0}) };
+            let mut group = Layer::group("Group 1", vec![base, Layer::new("Blur", LayerContent::Filter(blur)), over]);
+            group.mask = Some(LayerMask::reveal_all());
+            let id = group.id;
+            doc.layers.push(group);
+            Ok(id.0)
+        })
+        .unwrap();
+    let svg = copy_layer(&mut s, group);
+    assert_eq!(size(&svg), (14, 10), "both shapes, the wider one whole: {svg}");
+}

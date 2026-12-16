@@ -396,3 +396,24 @@ fn a_filter_layer_moved_into_a_clipping_group_goes_above_it() {
     assert!(!doc.layer(id).unwrap().clipped, "the filter layer is not clipped");
     assert!(doc.layer(clip).unwrap().clipped && at(edge) < at(clip) && at(clip) < at(id), "the clipping group keeps its base: {order:?}");
 }
+
+/// A filter layer moved into a clipping group with the layer above it keeps that layer above it:
+/// the moved block goes above the clipping group in its own order, and the group keeps its base.
+#[test]
+fn a_filter_layer_moved_into_a_clipping_group_keeps_the_layers_above_it() {
+    let (mut s, edge) = edge_session();
+    s.execute("layer.new.layer", json!({"name": "Clip"})).unwrap();
+    let clip = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.createClippingMask", json!({"layer": clip.0})).unwrap();
+    let id = new_blur_layer(&mut s, 3.0);
+    s.execute("layer.new.layer", json!({"name": "Over"})).unwrap();
+    let over = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.moveTo", json!({"layers": [id.0, over.0], "target": clip.0, "position": "below"})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let order: Vec<_> = doc.layers.iter().map(|l| l.id).collect();
+    let at = |id: LayerId| order.iter().position(|&l| l == id).unwrap();
+    assert!(at(id) < at(over), "the filter stays below the layer moved with it: {order:?}");
+    assert!(!doc.layer(id).unwrap().clipped, "the filter layer is not clipped");
+    assert!(!doc.layer(over).unwrap().clipped, "the layer above the filter does not clip to it");
+    assert!(doc.layer(clip).unwrap().clipped && at(edge) < at(clip) && at(clip) < at(id), "the clipping group keeps its base: {order:?}");
+}
