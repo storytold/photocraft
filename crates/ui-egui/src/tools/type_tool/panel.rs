@@ -9,6 +9,7 @@ use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
+use craft::ui::text::RangeAlert;
 
 use super::defaults::{apply_defaults, formatting_params, target, target_text};
 use super::{PhotocraftApp, fonts, json, values};
@@ -88,6 +89,9 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     let mut out = controls.show(ui);
     fonts::finish_font_state(app, font_state);
     values::apply_character_events(app, &out.edits);
+    if let Some(alert) = &out.invalid_size {
+        invalid_size_alert(app, ui, alert);
+    }
     values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
@@ -95,6 +99,23 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     if anti_alias {
         anti_alias_select(app, ui);
     }
+}
+
+/// The alert for text the size field does not take (#17865): no number, or under a decimal comma a number written with
+/// a dot ("12.345", "0.004"). The field keeps the size; the alert names its range in the unit and decimal mark the
+/// field shows. One alert per message, so the report of a second pass adds none.
+fn invalid_size_alert(app: &mut PhotocraftApp, ui: &egui::Ui, alert: &RangeAlert) {
+    let env = Env::of(ui);
+    let units = env.units();
+    let end = |n: f64| match alert.unit_kind {
+        Some(kind) => units.text(kind, n, alert.decimals.clone()),
+        None => units.number(n, alert.decimals.clone()),
+    };
+    let message = crate::i18n::fmt(
+        tl!("Invalid numeric entry. A value between {low} and {high} is required. Restored last valid value."),
+        &[("low", end(*alert.range.start()).as_str()), ("high", end(*alert.range.end()).as_str())],
+    );
+    crate::dialogs::alerts::alert(app, message);
 }
 
 /// The Character panel's anti-aliasing select under an "aa" mark: the Type Options methods, the Windows ones after a
@@ -164,3 +185,7 @@ mod character_panel_language_tests;
 #[cfg(test)]
 #[path = "character_panel_axes_tests.rs"]
 mod character_panel_axes_tests;
+
+#[cfg(test)]
+#[path = "character_panel_invalid_entry_tests.rs"]
+mod character_panel_invalid_entry_tests;
