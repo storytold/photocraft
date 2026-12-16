@@ -863,8 +863,21 @@ fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
         s.paint = FxPaint::Gradient(g);
     } else if let Some(c) = color_of(p, "color") {
         s.paint = FxPaint::Color(c);
-    } else if let (FxPaint::Gradient(g), Some(style)) = (&mut s.paint, style) {
-        g.style = style;
+    } else if let FxPaint::Gradient(g) = &mut s.paint {
+        // Without new stops the gradient is edited in place, not rebuilt: an edited snapshot keeps what no
+        // parameter names, such as its offset, Align with Layer or more stops than a command takes (#22230).
+        if let Some(style) = style {
+            g.style = style;
+        }
+        if let Some(x) = f_of(p, "angle") {
+            g.angle = x;
+        }
+        if let Some(x) = f_of(p, "scale") {
+            g.scale = (x / 100.0).clamp(0.1, 1.5);
+        }
+        if let Some(x) = b_of(p, "reverse") {
+            g.reverse = x;
+        }
     }
 }
 

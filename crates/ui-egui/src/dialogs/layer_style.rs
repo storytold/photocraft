@@ -4,7 +4,7 @@
 //!
 //! The effect parameters keep the command grammar (`layer.layerStyle.replace`): a parameter the
 //! dialog's field tables do not name, and the `fx` snapshot of each loaded effect, travel in the
-//! draft as `StyleValue::Other` so everything the dialog doesn't model (gradient strokes, imported
+//! draft as `StyleValue::Other` so everything the dialog doesn't model (pattern strokes, imported
 //! contours, PSD data) survives an apply.
 
 use photocraft_engine::presets::PresetsExt;
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use craft::color_ui::gradient::GradientStops;
 use craft::color_ui::ui::ColorPickerDialog;
 use craft::imaging::layer_style::{
-    BlendIf, BlendIfRange, Blending, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, Knockout, LayerStyle,
+    BlendIf, BlendIfRange, Blending, ChoiceOption, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, Knockout, LayerStyle,
     LayerStyleDraft, LayerStylePage, StyleParams, StyleValue,
 };
 use craft::imaging::ui::layer_style::{ContourEditorDialog, HostedLayerStyle, LayerStyleAsk};
@@ -33,7 +33,7 @@ use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::memory::{SaveKey, run_value, set_run_value};
 use egui::{ColorImage, Pos2, Rect, pos2};
 use photocraft_doc::effects::{FxPaint, GlowSource, GlowTechnique, StrokePosition};
-use photocraft_doc::{Document, Effect, Layer, LayerId};
+use photocraft_doc::{Document, Effect, Layer, LayerId, StrokeFx};
 use photocraft_engine::Session;
 use photocraft_engine::pattern_cmds::PatternLibrary;
 use photocraft_engine::presets::styles::StylePreset;
@@ -77,6 +77,8 @@ mod satin_canvas_drag_tests;
 mod satin_ranges_tests;
 #[cfg(test)]
 mod saved_pattern_preview_tests;
+#[cfg(test)]
+mod stroke_fill_type_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -120,6 +122,55 @@ fn drop_from_to(p: &mut Value) {
     }
 }
 
+/// The Stroke page's Fill Type (#22230): which paint's rows the page shows and which paint an apply sends. Only the
+/// dialog reads it; the stroke command takes its paint from the keys it gets ([`command_params`]).
+const FILL_TYPE: &str = "fillType";
+
+/// The keys of a stroke's gradient, as `layer.layerStyle.stroke` takes them.
+const STROKE_GRADIENT_KEYS: [&str; 6] = ["stops", "opacityStops", "reverse", "style", "angle", "scale"];
+
+/// The gradient rows of a stroke that is not a gradient yet, in the command's units: black to white, Linear, 90°,
+/// 100 %, not reversed.
+fn stroke_gradient_defaults() -> Value {
+    json!({"stops": [[0.0, "#000000"], [1.0, "#ffffff"]], "reverse": false, "style": "linear", "angle": 90, "scale": 100})
+}
+
+/// A gradient stroke's Style key, as the command and the Style row name it.
+fn stroke_style_key(style: photocraft_doc::effects::GradientStyle) -> &'static str {
+    use photocraft_doc::effects::GradientStyle as S;
+    match style {
+        S::Linear => "linear",
+        S::Radial => "radial",
+        S::Angle => "angle",
+        S::Reflected => "reflected",
+        S::Diamond => "diamond",
+        S::ShapeBurst => "shapeburst",
+    }
+}
+
+/// The command parameters of instance `e`: [`style_params_json`], with only the paint a stroke's Fill Type picks
+/// (#22230). The page keeps both paints' values, so switching Fill Type back shows what was there, but the command
+/// paints a gradient whenever `stops` comes, so the other paint's keys stay out. A stroke with no Fill Type (an
+/// imported pattern stroke) sends no paint key, and its snapshot keeps the paint.
+fn command_params(e: &EffectInstance) -> Value {
+    let mut params = style_params_json(&e.params);
+    if e.kind == EffectKind::Stroke
+        && let Some(o) = params.as_object_mut()
+    {
+        let fill = o.remove(FILL_TYPE);
+        let fill = fill.as_ref().and_then(Value::as_str);
+        if fill != Some("gradient") {
+            for key in STROKE_GRADIENT_KEYS {
+                o.remove(key);
+            }
+        }
+        if fill != Some("color") {
+            o.remove("color");
+        }
+    }
+    params
+}
+
 /// `params` over the factory defaults of `kind`.
 fn with_defaults(kind: &str, params: &Value) -> Value {
     let mut p = defaults(kind);
@@ -147,7 +198,7 @@ fn hex(c: &photocraft_doc::Color) -> String {
 }
 
 /// Current values of an existing effect, in the command's parameter units —
-/// only the keys this dialog models. Everything else (gradient strokes, multi-stop
+/// only the keys this dialog models. Everything else (pattern strokes, multi-stop
 /// gradients, imported contours) is left out so the apply overlay can't clobber it.
 /// `light` is the document's global light angle: an effect that uses it shows that angle.
 fn values_of(e: &Effect, light: f32) -> Value {
@@ -215,12 +266,38 @@ fn values_of(e: &Effect, light: f32) -> Value {
                 }),
             );
             set(&mut v, "overprint", json!(s.overprint));
-            if let FxPaint::Color(c) = &s.paint {
-                set(&mut v, "color", json!(hex(c)));
-            } else {
-                // A gradient/pattern stroke: the dialog's colour field doesn't model
-                // the paint, so the key is left out and the snapshot carries it.
-                drop_keys(&mut v, &["color"]);
+            // Both paints' rows hold a value, so picking the other Fill Type applies what its rows show;
+            // [`command_params`] sends only the chosen paint's keys (#22230).
+            match &s.paint {
+                FxPaint::Color(c) => {
+                    set(&mut v, FILL_TYPE, json!("color"));
+                    set(&mut v, "color", json!(hex(c)));
+                }
+                FxPaint::Gradient(g) => {
+                    set(&mut v, FILL_TYPE, json!("gradient"));
+                    // A gradient of fewer than two colour stops is no value of the Gradient row: the row
+                    // shows its default and the snapshot keeps the stops until the row is edited.
+                    if g.stops.len() >= 2 {
+                        let (stops, opacity) = gradient_field::stops_to_json(&gradient_field::stops_of_doc(&g.stops, &g.opacity_stops));
+                        set(&mut v, gradient_field::KEY, stops);
+                        set(&mut v, gradient_field::OPACITY_KEY, opacity);
+                    }
+                    set(&mut v, "reverse", json!(g.reverse));
+                    set(&mut v, "style", json!(stroke_style_key(g.style)));
+                    set(&mut v, "angle", json!(g.angle));
+                    set(&mut v, "scale", json!((g.scale * 100.0).round()));
+                }
+                // A pattern stroke: no Fill Type models it, so none is set and [`command_params`] sends no
+                // paint key until one is picked; the snapshot carries the pattern.
+                FxPaint::Pattern { .. } => {}
+            }
+            let gradient = stroke_gradient_defaults();
+            if !matches!(s.paint, FxPaint::Gradient(_))
+                && let (Some(o), Some(gradient)) = (v.as_object_mut(), gradient.as_object())
+            {
+                for (k, x) in gradient {
+                    o.entry(k.clone()).or_insert_with(|| x.clone());
+                }
             }
         }
         Effect::ColorOverlay { common, color } => {
@@ -354,7 +431,7 @@ fn json_value(v: &Value) -> StyleValue {
 /// the spec's field kind, the rest by their JSON type. `fx` is the effect snapshot, kept as `Other`
 /// under `"fx"`.
 fn style_params(kind: EffectKind, values: &Value, fx: Option<&Value>) -> StyleParams {
-    let spec = EffectSpec::photoshop(kind);
+    let spec = page_spec(kind);
     let mut params = BTreeMap::new();
     for (key, v) in values.as_object().into_iter().flatten() {
         // The transparency stops are part of the Gradient value.
@@ -709,6 +786,62 @@ fn keep_outer_glow(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
 /// The Drop Shadow page's longest Distance, in px (#14893).
 const DROP_SHADOW_MAX_DISTANCE: f64 = 30_000.0;
 
+/// The framework's page for `kind` with the rows this app adds that depend on no setting: the Stroke page's Fill
+/// Type and gradient rows (#22230). [`style_params`] types a parameter by this page's rows.
+fn page_spec(kind: EffectKind) -> EffectSpec {
+    let spec = EffectSpec::photoshop(kind);
+    if kind == EffectKind::Stroke { stroke_fill_rows(spec) } else { spec }
+}
+
+/// #22230: the reference application's Stroke page picks the paint with Fill Type. Color shows the colour well;
+/// Gradient shows Gradient, Reverse, Style, Angle and Scale in its place, Style with Shape Burst after the overlay's
+/// five. Fill Type stands above the paint rows. Pattern and the gradient's Align with Layer, Dither and Method rows
+/// are not here (#14998, #16766).
+fn stroke_fill_rows(mut spec: EffectSpec) -> EffectSpec {
+    let option = |value: &'static str, label: &str| ChoiceOption { value: value.into(), label: label.to_string().into() };
+    let row = |key: &'static str, label: &str, kind: FieldKind| EffectField { key: key.into(), label: label.to_string().into(), kind };
+    let fill = row(FILL_TYPE, tl!("Fill Type"), FieldKind::Choice(vec![option("color", tl!("Color")), option("gradient", tl!("Gradient"))].into()));
+    let styles = vec![
+        option("linear", tl!("Linear")),
+        option("radial", tl!("Radial")),
+        option("angle", tl!("Angle")),
+        option("reflected", tl!("Reflected")),
+        option("diamond", tl!("Diamond")),
+        option("shapeburst", tl!("Shape Burst")),
+    ];
+    let gradient = [
+        row(gradient_field::KEY, tl!("Gradient"), FieldKind::Gradient),
+        row("reverse", tl!("Reverse"), FieldKind::Check),
+        row("style", tl!("Style"), FieldKind::Choice(styles.into())),
+        row("angle", tl!("Angle"), FieldKind::Angle),
+        row("scale", tl!("Scale"), FieldKind::Slider { min: 10.0, max: 150.0, unit: FieldUnit::Percent }),
+    ];
+    let at = spec.fields.iter().position(|f| f.key == "color").unwrap_or(spec.fields.len());
+    spec.fields.insert(at, fill);
+    let after = spec.fields.iter().position(|f| f.key == "color").map_or(spec.fields.len(), |i| i + 1);
+    for (i, field) in gradient.into_iter().enumerate() {
+        spec.fields.insert(after + i, field);
+    }
+
+    spec.defaults.set(FILL_TYPE, StyleValue::Text("color".into()));
+    let values = stroke_gradient_defaults();
+    if let Some(stops) = gradient_field::stops_from_json(&values) {
+        spec.defaults.set(gradient_field::KEY, StyleValue::Gradient(stops));
+    }
+    for key in ["reverse", "style", "angle", "scale"] {
+        if let Some(v) = values.get(key) {
+            spec.defaults.set(key, json_value(v));
+        }
+    }
+
+    let only = |fill: &str| vec![StyleValue::Text(fill.to_owned())];
+    let mut spec = spec.show_when("color", FILL_TYPE, only("color"));
+    for key in [gradient_field::KEY, "reverse", "style", "angle", "scale"] {
+        spec = spec.show_when(key, FILL_TYPE, only("gradient"));
+    }
+    spec
+}
+
 /// The effect pages with the user's defaults (Make Default) over the factory ones.
 /// Outer Glow starts at factory values after a restart; Reset still uses the saved default.
 fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) -> Vec<EffectSpec> {
@@ -716,7 +849,7 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
         .iter()
         .filter_map(|(key, _)| {
             let kind = EffectKind::from_key(key)?;
-            let mut spec = EffectSpec::photoshop(kind).with_blend_keys(keys);
+            let mut spec = page_spec(kind).with_blend_keys(keys);
             if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
                 // #14944, #14917: Photoshop groups the glow rows Structure / Elements / Quality and
                 // puts Noise right under Opacity. The hosted page draws the spec's rows in order,
@@ -1033,6 +1166,27 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                     }
                 }
             }
+            if kind == "stroke"
+                && let Ok(original @ Effect::Stroke(StrokeFx { paint: FxPaint::Gradient(_), .. })) = serde_json::from_value::<Effect>(fx.clone())
+                && let Some(edits) = params.as_object_mut()
+            {
+                // Unedited stops are not sent, so the engine edits the loaded gradient in place instead of rebuilding
+                // it from the rows: the rebuild would drop its offset and Align with Layer and refuse more stops than
+                // a command takes. Unedited rows stay out with them, so an unchanged OK rounds nothing (#22230).
+                let shown = values_of(&original, initial_light_angle.unwrap_or(120.0) as f32);
+                let unchanged = gradient_field::stops_from_json(&Value::Object(edits.clone()))
+                    .zip(gradient_field::stops_from_json(&shown))
+                    .is_some_and(|(edited, opened)| gradient_field::same(&edited, &opened));
+                if unchanged || (shown.get(gradient_field::KEY).is_none() && edits.get(gradient_field::KEY).is_none()) {
+                    edits.remove(gradient_field::KEY);
+                    edits.remove(gradient_field::OPACITY_KEY);
+                    for key in ["reverse", "style", "angle", "scale"] {
+                        if edits.get(key) == shown.get(key) {
+                            edits.remove(key);
+                        }
+                    }
+                }
+            }
             json!({"kind": kind, "fx": fx, "params": params})
         }
         // A new instance: the page shows the factory defaults merged with the edits, and the engine
@@ -1099,7 +1253,7 @@ pub(crate) fn apply(style: &LayerStyle, layer: LayerId, light: Option<f64>, run:
         .effects
         .iter()
         .map(|e| {
-            let mut params = style_params_json(&e.params);
+            let mut params = command_params(e);
             params["enabled"] = json!(e.on);
             effect_entry(fx_of(&e.params).as_ref(), e.kind.key(), params, light)
         })
@@ -1272,8 +1426,7 @@ fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
         Some(anchor) => relinked(&style, anchor),
         None => style,
     };
-    let entries: Vec<Value> =
-        style.effects.iter().filter(|e| e.on).map(|e| json!([e.kind.key(), with_defaults(e.kind.key(), &style_params_json(&e.params))])).collect();
+    let entries: Vec<Value> = style.effects.iter().filter(|e| e.on).map(|e| json!([e.kind.key(), with_defaults(e.kind.key(), &command_params(e))])).collect();
     let b = &style.blending;
     let params = json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity});
     if let Ok(v) = app.run("style.presets.new", params) {
@@ -1348,8 +1501,13 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         // A new instance of this kind may start from the last OK, so a key the stored default leaves out goes back to
         // the page's factory value instead of keeping the last OK's (#14899): the engine's factory values over the
         // framework's, as a new page gets them in `specs` (#14900 made them differ for Gradient Overlay).
-        let factory = style_params(kind, &fresh_params(kind.key(), light as f32, None), None).over(&EffectSpec::photoshop(kind).defaults);
+        let factory = style_params(kind, &fresh_params(kind.key(), light as f32, None), None).over(&page_spec(kind).defaults);
         params = params.over(&factory);
+    }
+    if kind == EffectKind::Stroke {
+        // A stored default from before Fill Type, and the factory one, name no Fill Type or gradient: the stroke goes
+        // back to the page's Color fill and its gradient rows to their start (#22230).
+        params = params.over(&page_spec(kind).defaults);
     }
     if kind == EffectKind::GradientOverlay && !params.0.contains_key("smoothness") {
         // Set, not left out: a loaded overlay's recorded interpolation keeps its Smoothness for a missing key, so a

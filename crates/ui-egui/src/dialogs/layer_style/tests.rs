@@ -29,7 +29,7 @@ pub(super) fn kind(key: &str) -> EffectKind {
 pub(super) fn defaults(kind: EffectKind) -> StyleParams {
     // The page's factory values as `specs` seeds them: the engine's over the framework spec's (#14878 moved the
     // Drop Shadow's engine values away from the spec's).
-    style_params(kind, &super::defaults(kind.key()), None).over(&EffectSpec::photoshop(kind).defaults)
+    style_params(kind, &super::defaults(kind.key()), None).over(&page_spec(kind).defaults)
 }
 
 /// An app with a `size` square document and one empty layer.
@@ -336,8 +336,9 @@ fn gradient_strokes_survive_the_dialog() {
     let style = drafted(&s);
     let stroke = style.instances(EffectKind::Stroke).next().unwrap();
     let params = &style.effect(stroke).unwrap().params;
-    assert!(params.get("color").is_none(), "the dialog doesn't model the gradient, so no colour is stored for it");
-    assert!(params.0.values().any(|v| matches!(v, StyleValue::Other(_))), "the gradient travels as unmodelled data");
+    assert_eq!(params.get("fillType"), Some(&StyleValue::Text("gradient".into())), "the page opens on the gradient rows");
+    assert!(matches!(params.get("stops"), Some(StyleValue::Gradient(g)) if g.color.len() == 2), "the Gradient row shows the stops");
+    assert!(params.0.values().any(|v| matches!(v, StyleValue::Other(_))), "the snapshot travels with the instance");
     reapply(&mut s);
     let strokes = strokes_of(&s);
     assert_eq!(strokes.len(), 1);

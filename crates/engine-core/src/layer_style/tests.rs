@@ -220,6 +220,28 @@ fn params_are_applied_and_replace_or_add() {
     assert!(matches!(&effects(&s)[2], Effect::DropShadow(sh) if sh.common.blend == BlendMode::Normal && sh.distance == 12.0));
 }
 
+/// #22230: a gradient stroke's snapshot edited without new stops takes Style, Angle, Scale and Reverse on its own
+/// gradient instead of being rebuilt, so its stops and what no parameter names (the offset) stay.
+#[test]
+fn a_stroke_snapshot_takes_gradient_rows_without_rebuilding_its_gradient() {
+    let mut s = session();
+    s.execute("layer.layerStyle.stroke", json!({"size": 4, "stops": [[0, "#ff0000"], [0.5, "#00ff00"], [1, "#0000ff"]], "angle": 30})).unwrap();
+    let Effect::Stroke(mut stroke) = effects(&s)[0].clone() else { panic!("a stroke") };
+    let FxPaint::Gradient(g) = &mut stroke.paint else { panic!("a gradient stroke") };
+    g.offset = (0.25, -0.1);
+    let before = g.clone();
+    let snapshot = serde_json::to_value(Effect::Stroke(stroke)).unwrap();
+    let edits = json!({"style": "shapeburst", "angle": 75, "scale": 60, "reverse": true});
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot, "params": edits}]})).unwrap();
+    let Effect::Stroke(after) = &effects(&s)[0] else { panic!("a stroke") };
+    let FxPaint::Gradient(g) = &after.paint else { panic!("still a gradient stroke: {:?}", after.paint) };
+    assert_eq!(g.style, GradientStyle::ShapeBurst);
+    assert_ne!(g.angle, before.angle, "the angle is edited");
+    assert!(g.scale < before.scale, "the scale is edited");
+    assert_ne!(g.reverse, before.reverse, "Reverse is edited");
+    assert_eq!((&g.stops, g.offset), (&before.stops, before.offset), "the gradient is not rebuilt");
+}
+
 /// The gradient overlay and the gradient stroke keep their scale in Photoshop's 10-150 %.
 #[test]
 fn gradient_overlay_and_stroke_scale_stay_in_range() {

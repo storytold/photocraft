@@ -3,7 +3,7 @@
 //! a gradient).
 
 use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult};
-use craft::imaging::layer_style::{EffectId, EffectKind, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, StyleValue};
+use craft::imaging::layer_style::{EffectId, EffectKind, FieldKind, LayerStyle, LayerStyleDraft, StyleValue};
 use craft::imaging::ui::layer_style::{HostedLayerStyle, LayerStyleDialog};
 use craft::theme::Srgba;
 use craft::ui::dialog::{DialogId, DialogResult};
@@ -32,7 +32,8 @@ fn color_at(app: &PhotocraftApp, parent: DialogId, key: &str) -> Result<(Srgba, 
     let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(parent).ok_or("no Layer Style dialog")?;
     let id = EffectId::from_key(effect).ok_or("Layer Style effect no longer exists")?;
     let instance = dialog.draft().style.effect(id).ok_or("Layer Style effect no longer exists")?;
-    let spec = EffectSpec::photoshop(instance.kind);
+    // The page's own rows: a Stroke's gradient stops are a row only the app adds (#22230).
+    let spec = super::page_spec(instance.kind);
     let kind = &spec.field(field).ok_or("unknown Layer Style field")?.kind;
     let shown = instance.params.over(&spec.defaults);
     let color: Result<Srgba, String> = match (stop, kind, shown.get(field)) {
