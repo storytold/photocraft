@@ -64,7 +64,7 @@ pub(crate) fn placement_store(settings: Option<&std::path::Path>) -> Option<Arc<
 /// Installs the runtime on `ctx` with `fonts`, the root window's decided `frame` (`None` where
 /// the platform decides none) and the window placement store of the settings folder `settings`
 /// ([`placement_store`]), unless it is there already (`setup_window` again for the same context).
-/// Only `theme::install_runtime` calls it.
+/// Only a window (`frame` set) watches the desktop's appearance. Only `theme::install_runtime` calls it.
 pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>, settings: Option<&std::path::Path>) {
     // The wheel zooms with the canvas's own keys and scrolls sideways with Shift or Command, as
     // PhotoCraft's input always has.

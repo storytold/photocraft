@@ -337,9 +337,10 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
                 }
             };
             let path = photocraft_engine::vector_cmds::path_json(&outline);
-            if let Err(e) =
-                app.run("shape.create", json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "useAlignedRendering": app.ui.tool_options.align_edges}))
-            {
+            if let Err(e) = app.run(
+                "shape.create",
+                json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": history}),
+            ) {
                 report(app, e);
             }
             return;
@@ -431,7 +432,7 @@ fn path_op_of(op: &str) -> photocraft_doc::vector::PathOp {
     }
 }
 
-/// The tool's History label for a new shape layer or a Work Path edit, when defined.
+/// The tool's History label for a new shape layer, an addition to one or a Work Path edit, when defined.
 /// The callers retain the unmeasured Polygon Pixels-mode label (#13300).
 pub(crate) fn tool_history_name(kind: ShapeKind) -> Option<&'static str> {
     match kind {
@@ -439,6 +440,7 @@ pub(crate) fn tool_history_name(kind: ShapeKind) -> Option<&'static str> {
         ShapeKind::Triangle => Some("Triangle Tool"),
         ShapeKind::Ellipse => Some("Ellipse Tool"),
         ShapeKind::Polygon => Some("Polygon Tool"),
+        ShapeKind::Custom => Some("Custom Shape Tool"),
         _ => None,
     }
 }
@@ -576,8 +578,11 @@ pub fn show_preview(app: &PhotocraftApp, ui: &egui::Ui, at: egui::Rect, view: &C
 
 /// A click of a Shape tool: the Create Shape dialog for the clicked kind, none in Path mode.
 pub fn click(app: &mut PhotocraftApp, kind: ShapeKind, at: [f64; 2]) -> Option<craft::ui::dialog::DialogId> {
-    // A Rectangle click inside the active live rectangle leaves it alone (#13340).
-    if draws_path(&app.ui.tool_options) || crate::dialogs::shape_dialog::click_inside_active_rectangle(app, kind, at) {
+    // A Rectangle or Ellipse click inside the active live shape leaves it alone (#13340, #13231).
+    if draws_path(&app.ui.tool_options)
+        || crate::dialogs::shape_dialog::click_inside_active_rectangle(app, kind, at)
+        || crate::dialogs::shape_dialog::click_inside_active_ellipse(app, kind, at)
+    {
         return None;
     }
     crate::dialogs::shape_dialog::open(app, kind, Point::new(at[0], at[1]))

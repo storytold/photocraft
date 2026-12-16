@@ -303,3 +303,7 @@ mod no_document_tests;
 #[cfg(test)]
 #[path = "layers_chain_icon_tests.rs"]
 mod chain_icon_tests;
+
+#[cfg(test)]
+#[path = "layers_long_name_row_tests.rs"]
+mod long_name_row_tests;

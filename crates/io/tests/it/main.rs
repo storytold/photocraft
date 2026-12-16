@@ -47,6 +47,7 @@ mod multichannel;
 mod native_vector_preview;
 mod orientation;
 mod pattern_fill_psd;
+mod pattern_fill_psd_phase;
 mod pcraft_full_composite;
 mod pcraft_manifest_name;
 mod pdf_import;

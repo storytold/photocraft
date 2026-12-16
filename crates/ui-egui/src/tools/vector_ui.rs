@@ -296,6 +296,9 @@ mod rectangle_click_in_shape_tests;
 mod custom_shape_live_box_tests;
 
 #[cfg(test)]
+mod ellipse_click_in_shape_tests;
+
+#[cfg(test)]
 mod freeform_indexed_shape_tests;
 
 #[cfg(test)]

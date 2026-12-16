@@ -102,7 +102,13 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // a command).
     let set = &app.workspaces.set;
     let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
-    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar()))
+    // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
+    // one, or the Satin one. A page change runs no command, so each hint is in the version.
+    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
+    version(
+        app,
+        (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint),
+    )
 }
 
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's

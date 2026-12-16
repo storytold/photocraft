@@ -14,6 +14,7 @@
 //! Close, Print and Export itself; the app shell fires Start, Open and Save.
 
 use crate::actions_cmds::{Action, ActionList, ActionsExt, ActionsFile};
+use crate::color_cmds::ColorExt;
 use crate::preset_store::PresetStoreExt;
 use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
@@ -1043,9 +1044,6 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let cols = finite("columns", 5.0).round().clamp(grid_lo, grid_hi) as u32;
     let rows = finite("rows", 6.0).round().clamp(grid_lo, grid_hi) as u32;
     let auto = p.get("autoSpacing").and_then(Value::as_bool).unwrap_or(true);
-    let gap = (f64::from(pw.min(ph)) * 0.014).max(2.0);
-    let hs = if auto { gap } else { p.get("horizontal").and_then(Value::as_f64).map_or(gap, |v| units_px(v, unit, res)) };
-    let vs = if auto { gap } else { p.get("vertical").and_then(Value::as_f64).map_or(gap, |v| units_px(v, unit, res)) };
     let across = p.get("placeAcrossFirst").and_then(Value::as_bool).unwrap_or(true);
     let rotate = p.get("rotateForBestFit").and_then(Value::as_bool).unwrap_or(false);
     let caption = p.get("caption").and_then(Value::as_bool).unwrap_or(true);
@@ -1059,13 +1057,31 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(style)) => Some(style.clone()),
         Some(_) => return Err(bad(cmd, "\"fontStyle\" must be a style name")),
     };
-    let flatten = p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
+    let flatten = p.get("flatten").and_then(Value::as_bool).unwrap_or(true);
     let mode = p.get("mode").and_then(Value::as_str).unwrap_or("rgb").to_string();
     let depth = crate::commands::int(p, "depth").unwrap_or(8);
-    let caption_px = if caption { font_pt * res / 72.0 * 1.5 } else { 0.0 };
-    let cell_w = ((f64::from(pw) - f64::from(cols + 1) * hs) / f64::from(cols)).max(1.0);
-    let cell_h = ((f64::from(ph) - f64::from(rows + 1) * vs) / f64::from(rows)).max(1.0);
-    let box_h = (cell_h - caption_px).max(1.0);
+    let caption_px = if caption { font_pt * res / 72.0 * 1.1 } else { 0.0 };
+    // Cells split the page with no outer margin, in whole points: the reference's 2400 px / 5 columns
+    // at 300 ppi (115.2 pt) is measured as a 479 px (115 pt) pitch (#13699). Exact cells are used
+    // when whole points would drift the last image box's centre out of its exact page / n cell; the
+    // box is centred in the cell above `below` (the caption strip).
+    let pt = res / 72.0;
+    let cell = |len: u32, n: u32, below: f64| {
+        let exact = f64::from(len) / f64::from(n);
+        let whole = (exact / pt + 1e-6).floor() * pt;
+        (if f64::from(n - 1) * (exact - whole) < (whole - below) / 2.0 { whole } else { exact }).max(1.0)
+    };
+    let (cell_w, cell_h) = (cell(pw, cols, 0.0), cell(ph, rows, caption_px));
+    // Each image box is inset by half the spacing on every side; auto-spacing uses 1 % of the shorter cell side.
+    let auto_inset = cell_w.min(cell_h) * 0.01;
+    // The inset leaves the box at least 1 px above `below`, so a wide spacing cannot push the caption out of the cell.
+    let inset = |key: &str, cell: f64, below: f64| {
+        let manual = if auto { None } else { p.get(key).and_then(Value::as_f64).map(|v| units_px(v, unit, res) / 2.0) };
+        manual.unwrap_or(auto_inset).clamp(0.0, ((cell - below - 1.0) / 2.0).max(0.0))
+    };
+    let (ix, iy) = (inset("horizontal", cell_w, 0.0), inset("vertical", cell_h, caption_px));
+    let box_w = (cell_w - 2.0 * ix).max(1.0);
+    let box_h = (cell_h - 2.0 * iy - caption_px).max(1.0);
     let per_page = (cols * rows) as usize;
     let mut docs = Vec::new();
     let mut placed = 0usize;
@@ -1078,35 +1094,75 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(st) = s.active_mut() {
             std::sync::Arc::make_mut(st.doc_mut()).resolution_dpi = res as f32;
         }
-        let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+        let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let fmt = sheet.pixel_format();
+        // Thumbnails go into the profile the sheet is read in (#13703).
+        let to = s.color().document_profile(sheet);
+        let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
         for (k, path) in chunk.iter().enumerate() {
             let k = k as u32;
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
-            let x0 = hs + f64::from(c) * (cell_w + hs);
-            let y0 = vs + f64::from(r) * (cell_h + vs);
+            let x0 = f64::from(c) * cell_w + ix;
+            let y0 = f64::from(r) * cell_h + iy;
             let thumb = (|| -> Result<photocraft_doc::Surface> {
                 let bytes = read_file(path)?;
-                let src = import(&file_name(path), &bytes)?;
+                let mut src = import(&file_name(path), &bytes)?;
+                // As File › Open: an untagged file is in the working space of its mode. The
+                // built-in profile is the fallback when the file's own profile cannot be linked.
+                let embedded = src.icc_profile.take();
+                let builtin = crate::color_cmds::composite_profile(&src);
+                src.icc_profile = embedded;
+                // As File › Open: an untagged RGB file whose EXIF ColorSpace says sRGB is sRGB,
+                // unless Ignore EXIF Profile Tag is set.
+                let exif_srgb = crate::color_cmds::mode_space(src.mode) == craft_cms::ColorSpace::Rgb
+                    && !s.prefs().file_handling.ignore_exif_profile_tag
+                    && src.icc_profile.is_none()
+                    && src.metadata.exif.as_deref().and_then(|e| photocraft_codecs::exif_color_space(e)) == Some(photocraft_codecs::EXIF_COLOR_SPACE_SRGB);
+                if exif_srgb {
+                    src.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
+                }
+                let own = src
+                    .icc_profile
+                    .as_ref()
+                    .and_then(|b| crate::color_cmds::profile_from_bytes(b).ok())
+                    .filter(|p| p.color_space == crate::color_cmds::mode_space(src.mode));
+                let off = s.color().settings.policy(src.mode) == crate::color_cmds::Policy::Off;
+                let working = s.color().working(src.mode);
+                match own {
+                    // Off discards a profile other than the working one; 32-bit linear files keep theirs.
+                    Some(own) if off && !own.same_colors(&working) => {
+                        let linear = src.depth == photocraft_color::SampleType::F32
+                            && (own.same_colors(craft_cms::Builtin::LinearSrgb.profile()) || own.same_colors(craft_cms::builtin::linear_gray()));
+                        if !linear {
+                            src.icc_profile = None;
+                        }
+                    }
+                    None if !off => src.icc_profile = Some(working.to_bytes()),
+                    _ => {}
+                }
                 let mut t = Session::new();
                 t.add_document(src, None);
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
-                let fit = |w: f64, h: f64| (cell_w / w).min(box_h / h);
+                let fit = |w: f64, h: f64| (box_w / w).min(box_h / h);
                 if rotate && fit(h, w) > fit(w, h) * 1.001 {
                     t.execute("image.imageRotation.90cw", json!({}))?;
                 }
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
                 let k = fit(w, h);
-                let (tw, th) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
+                let (tw, th) = ((w * k).round().min(box_w.floor()).max(1.0), (h * k).round().min(box_h.floor()).max(1.0));
                 t.execute("image.imageSize", json!({"width": tw, "height": th, "resample": "bicubic"}))?;
                 let d = &t.active().ok_or(EngineError::NoDocument)?.doc;
                 let buf = photocraft_compose::flatten(d);
-                let ox = (x0 + (cell_w - tw) / 2.0).round() as i32;
+                let ox = (x0 + (box_w - tw) / 2.0).round() as i32;
                 let oy = (y0 + (box_h - th) / 2.0).round() as i32;
                 let n = fmt.channels();
-                let mut data = vec![0.0f32; buf.px.len() * n];
-                for (px, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-                    photocraft_raster::from_rgba_into(&fmt, *px, out);
-                }
+                let convert = |from: &craft_cms::Profile| -> Result<Vec<f32>> {
+                    let t = craft_cms::cached(from, &to, opts).map_err(crate::color_cmds::cms_err)?;
+                    let mut data = vec![0.0f32; buf.px.len() * n];
+                    t.convert_f32(buf.px.as_flattened(), 4, &mut data, n, true).map_err(crate::color_cmds::cms_err)?;
+                    Ok(data)
+                };
+                let data = convert(&s.color().composite_profile(d)).or_else(|_| convert(&builtin))?;
                 let mut surf = photocraft_doc::Surface::new(fmt);
                 surf.write_region(photocraft_geom::Rect::new(ox, oy, ox + tw as i32, oy + th as i32), &data);
                 Ok(surf)
@@ -1128,8 +1184,8 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             placed += 1;
             if caption {
                 let size_pt = font_pt;
-                let baseline = y0 + box_h + caption_px * 0.72;
-                let mut text = json!({"x": x0 + cell_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label});
+                let baseline = y0 + box_h + caption_px * 0.75;
+                let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label});
                 if let Some(style) = &font_style {
                     text["fontStyle"] = json!(style);
                 }
@@ -1164,7 +1220,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face unless Save Default Type Styles saved another),"fontSize":4..72 pt=12,"flatten":bool=false,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
+            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face unless Save Default Type Styles saved another),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
             native,
             contact_sheet
         ),
@@ -1237,6 +1293,14 @@ mod contact_sheet_subfolders_tests;
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_flatten_tests.rs"]
 mod contact_sheet_flatten_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_geometry_tests.rs"]
+mod contact_sheet_geometry_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_gray_tests.rs"]
+mod contact_sheet_gray_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_ranges_tests.rs"]
