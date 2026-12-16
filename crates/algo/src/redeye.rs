@@ -161,6 +161,41 @@ fn is_pupil_shaped(mask: &[bool], w: usize, h: usize, origin: (i32, i32), click:
     long <= 3.0 * short && n as f64 >= 0.25 * long * short
 }
 
+/// How red a pixel is: `(R − max(G, B)) / R`, 0..=1.
+fn redness(p: [f32; 4]) -> f32 {
+    let (r, g, b) = (p[0], p[1], p[2]);
+    if r > 1.0e-6 { ((r - g.max(b)) / r).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// Redness bars tried after the plain red mask, from the weakest. Pinkish skin under a flash
+/// (225,160,150) is about 0.29.
+const REDNESS_BARS: [f32; 11] = [0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80];
+
+/// The pupil region the click finds in the red mask `red`: the red pixels flood-filled from the
+/// one nearest the click, if shaped like a pupil. Flash-lit skin passes the red test too, and a
+/// pupil that touches it (an eyelid over the pupil, no white around the iris) floods into the skin
+/// and runs out of the search box (#25049). The reference still corrects that pupil, so the red
+/// mask is narrowed to ever redder pixels until the region is shaped like a pupil.
+fn find_pupil(
+    px: &[[f32; 4]],
+    red: &[bool],
+    (w, h): (usize, usize),
+    origin: (i32, i32),
+    click: (i32, i32),
+    (radius, context): (f32, f32),
+) -> Option<Vec<bool>> {
+    let bars = std::iter::once(None).chain(REDNESS_BARS.iter().copied().map(Some));
+    for bar in bars {
+        let mut mask: Vec<bool> = red.iter().zip(px).map(|(&on, &p)| on && bar.is_none_or(|bar| redness(p) >= bar)).collect();
+        let seed = nearest_seed(&mask, w, h, origin, click, radius)?;
+        flood_keep(&mut mask, w, h, seed);
+        if is_pupil_shaped(&mask, w, h, origin, click, context) {
+            return Some(mask);
+        }
+    }
+    None
+}
+
 /// Darkening at the core for a Darken Amount fraction `t` in 0..=1 (before the redness weight).
 fn depth(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
@@ -187,10 +222,7 @@ fn measure(px: &[[f32; 4]], mask: &[bool], w: usize) -> Option<Pupil> {
         n += 1.0;
         sx += (i % w) as f64 + 0.5;
         sy += (i / w) as f64 + 0.5;
-        let (r, g, b) = (p[0], p[1], p[2]);
-        if r > 1.0e-6 {
-            red += f64::from(((r - g.max(b)) / r).clamp(0.0, 1.0));
-        }
+        red += f64::from(redness(*p));
     }
     if n < 1.0 {
         return None;
@@ -300,13 +332,9 @@ pub fn apply_in_window(px: &mut [[f32; 4]], (w, h): (usize, usize), click: (i32,
     if plain_skin {
         return soften_skin(px, w, origin, click, radius);
     }
-    let Some(seed) = nearest_seed(&hard, w, h, origin, click, radius) else {
+    let Some(hard) = find_pupil(px, &hard, (w, h), origin, click, (radius, context)) else {
         return 0;
     };
-    flood_keep(&mut hard, w, h, seed);
-    if !is_pupil_shaped(&hard, w, h, origin, click, context) {
-        return 0;
-    }
     let Some(pupil) = measure(px, &hard, w) else {
         return 0;
     };
@@ -501,3 +529,7 @@ mod neutral_result_tests;
 #[cfg(test)]
 #[path = "redeye_search_area_tests.rs"]
 mod search_area_tests;
+
+#[cfg(test)]
+#[path = "redeye_flash_skin_tests.rs"]
+mod flash_skin_tests;
