@@ -21,7 +21,7 @@ use craft::ui::value_drag::AngleDial;
 use photocraft_doc::Layer;
 use serde_json::json;
 
-use super::live_overlay::{bind_document, held_selection, set_shared_selection};
+use super::live_overlay::{bind_document, held_selection, rebase_on_document, rebase_shared_selection, set_held_selection};
 use super::{cmds, edit_stop_color, edited_fill, fill_of, stops};
 use crate::PhotocraftApp;
 
@@ -132,7 +132,9 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
             });
         },
     );
-    set_shared_selection(layer.id, selection);
+    set_held_selection(layer.id, selection, &value.stops);
+    // The panel's own edits move the stops the shared index is read against: its preview, its commit, the end of its
+    // preview.
     for event in &events {
         match event {
             EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
@@ -142,9 +144,16 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
                     params["layer"] = json!(layer.id.0);
                     let _ = app.run(cmds::SET, params);
                 }
+                rebase_on_document(app, layer.id);
             }
-            EditEvent::Update { value, .. } => app.gradient.panel = Some((layer.id, stops::value_params(&committed, value))),
-            EditEvent::Cancel { .. } => app.gradient.panel = None,
+            EditEvent::Update { value, .. } => {
+                app.gradient.panel = Some((layer.id, stops::value_params(&committed, value)));
+                rebase_shared_selection(layer.id, &value.stops);
+            }
+            EditEvent::Cancel { .. } => {
+                app.gradient.panel = None;
+                rebase_on_document(app, layer.id);
+            }
             _ => {}
         }
     }
