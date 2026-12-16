@@ -346,6 +346,8 @@ impl eframe::App for PhotocraftApp {
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
         shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
+        // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
+        crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
         // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).
