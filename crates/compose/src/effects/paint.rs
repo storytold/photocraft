@@ -969,11 +969,11 @@ pub fn glow_gradient_gain(range: f32) -> f32 {
 /// measured: black to white Source Edge ends on the right stop at the centre). Glows have no
 /// gradient angle, style or Reverse.
 ///
-/// The glow's `jitter` (`0..=1`, Outer Glow's Jitter, in its measured case only:
-/// [`measured_glow_jitter`]; Inner Glow's callers zero it until it is measured) moves each
-/// pixel's gradient colour position by up to ± `jitter` ([`glow_jitter`]);
-/// the gradient's opacity stays at the unmoved position, so the coverage stays the same and a
-/// solid colour and the area beyond the glow's reach do not change (#14949).
+/// The glow's `jitter` (`0..=1`, Outer and Inner Glow's Jitter, in their measured case only:
+/// [`measured_glow_jitter`]) moves each pixel's gradient colour position by up to ± `jitter`
+/// ([`glow_jitter`]) inside the glow's reach; the gradient's opacity stays at the unmoved
+/// position, so the coverage stays the same, and a solid colour, the area beyond an outer glow's
+/// reach and an inner glow's interior (the right stop) do not change (#14949, #14925).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_glow(
     dst: &mut Buffer,
@@ -996,7 +996,7 @@ pub(super) fn paint_glow(
             Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() }
         }
     };
-    let jitter = measured_glow_jitter(g);
+    let jitter = measured_glow_jitter(g, whole_shape.is_some());
     let w = m.w.max(1);
     paint(
         dst,
@@ -1013,21 +1013,28 @@ pub(super) fn paint_glow(
     );
 }
 
-/// The Jitter a glow paints with: its `jitter` with the Normal blend mode, no Spread, no Noise and
-/// the Linear contour, the only case the reference application was measured in; any other
-/// combination keeps painting without scatter until it is measured (#14949). The GPU planner
-/// sends the same value.
-pub fn measured_glow_jitter(g: &Glow) -> f32 {
-    let measured = g.common.blend == BlendMode::Normal && g.spread <= 0.0 && g.noise <= 0.0 && matches!(g.contour, Contour::Linear);
+/// The Jitter a glow paints with: its `jitter` with the Normal blend mode, no Spread (Choke for an
+/// Inner Glow), no Noise and the Linear contour, and for an `inner` glow also the Softer technique
+/// and the Edge source (Precise and Center were not measured); any other combination keeps
+/// painting without scatter until it is measured (#14949, #14925). The GPU planner sends the same
+/// value.
+pub fn measured_glow_jitter(g: &Glow, inner: bool) -> f32 {
+    let measured = g.common.blend == BlendMode::Normal
+        && g.spread <= 0.0
+        && g.noise <= 0.0
+        && matches!(g.contour, Contour::Linear)
+        && (!inner || (g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge));
     if measured && g.jitter.is_finite() { g.jitter.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// A glow's gradient position `t` at document pixel `(x, y)` moved by Jitter `amount` (`0..=1`):
 /// `t + amount × (2n − 1)`, clamped to the gradient, with `n` the pixel's [`hash_noise`] taken
 /// with the axes swapped so the scatter does not follow Dissolve's speckle. The same pixel
-/// always moves the same way, so a render repeats. The GPU's `glow_jitter` is the same rule.
+/// always moves the same way, so a render repeats. Nothing moves at the gradient's end
+/// (`t >= 1`, which may lie past the last colour stop), so the interior of a measured inner glow
+/// keeps the right stop (#14925). The GPU's `glow_jitter` is the same rule.
 fn glow_jitter(t: f32, amount: f32, x: i64, y: i64) -> f32 {
-    if !amount.is_finite() || amount <= 0.0 {
+    if !amount.is_finite() || amount <= 0.0 || t >= 1.0 {
         return t;
     }
     (t + amount.min(1.0) * (2.0 * hash_noise(y, x) - 1.0)).clamp(0.0, 1.0)

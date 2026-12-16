@@ -6918,6 +6918,7 @@ version = "0.24.6"
 dependencies = [
  "craft-tracked",
  "craft-ui-macros",
+ "log",
  "photocraft-color",
  "photocraft-geom",
  "photocraft-raster",
@@ -6969,6 +6970,7 @@ dependencies = [
  "craft-cms",
  "craft-develop-model",
  "craft-file-formats",
+ "craft-font-manager",
  "craft-image-codecs",
  "craft-pcraft-format",
  "craft-print",

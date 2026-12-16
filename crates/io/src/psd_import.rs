@@ -1456,6 +1456,7 @@ fn finish_import(mut doc: Document, mut cx: Ctx<'_>, ctl: &photocraft_raster::In
     cx.warnings.extend(warnings);
     crate::slices_map::import(&mut doc);
     cx.warnings.extend(crate::text_styles_map::import(&mut doc));
+    cx.warnings.extend(crate::timeline_map::import(&mut doc));
     if ctl.cancelled() {
         return None;
     }
@@ -1794,3 +1795,7 @@ mod tests;
 #[cfg(test)]
 #[path = "psd_import_embedded_smart_source_tests.rs"]
 mod embedded_smart_source_tests;
+
+#[cfg(test)]
+#[path = "psd_import_library_link_tests.rs"]
+mod library_link_tests;

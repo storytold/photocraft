@@ -329,6 +329,7 @@ impl PhotocraftApp {
         } else {
             None
         };
+        let before_paste = self.active_layer_before_paste(id);
         let r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
@@ -338,6 +339,7 @@ impl PhotocraftApp {
         } else {
             jobs_ui::run_typed(self, id, params)
         };
+        self.target_pasted_layer(before_paste, &r);
         if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
             self.ui.tool_options.set_bucket_normal();
         }
@@ -394,9 +396,10 @@ impl PhotocraftApp {
 
     /// Keep one view per document, in tab order: a view and its windows stay with their document
     /// when tabs move (`document.move`) or close.
-    /// Selects the newly attached type path on composite channel target so the path becomes immediately editable.
+    /// Selects the newly attached type path on composite channel target so the path becomes immediately editable:
+    /// type on a path's, and area type's (#12313), in front of the path it was made from.
     fn select_attached_type_path(&mut self, command: &str, result: &EngineResult<Value>) {
-        if command != "type.attachToPath" {
+        if !matches!(command, "type.attachToPath" | "type.fillPath") {
             return;
         }
         let attached = result.as_ref().ok().and_then(|value| value.get("layer")).and_then(Value::as_u64);

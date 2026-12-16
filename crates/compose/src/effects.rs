@@ -421,6 +421,8 @@ mod outer_glow_precise_alpha_tests;
 mod inner_shadow_noise_tests;
 
 #[cfg(test)]
+mod inner_glow_jitter_tests;
+#[cfg(test)]
 mod outer_glow_jitter_tests;
 #[cfg(test)]
 mod outer_glow_noise_tests;
@@ -464,3 +466,6 @@ mod stroke_shape_burst_tests;
 
 #[cfg(test)]
 mod inner_glow_gradient_render_tests;
+
+#[cfg(test)]
+mod pattern_overlay_resampling_tests;
