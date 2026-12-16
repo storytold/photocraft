@@ -684,6 +684,11 @@ impl Ex<'_> {
                 crate::vector_map::shape_blocks(sh, &mut raw, w, h, self.dpi);
             }
             LayerContent::Text(t) => self.type_blocks(l, t, &mut raw),
+            LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.params["__mockupSurface"] == true) => {
+                // PSD has no live surface projection. Preserve the rendered pixels as a raster layer.
+                raw.retain(|(k, _)| !RASTER_STALE_KEYS.contains(&k));
+                self.warnings.push(format!("layer \"{}\": mockup written as pixels because PSD cannot store editable surface projection", l.name));
+            }
             LayerContent::Smart(sm) => {
                 if sm.svgz_as_vector {
                     raw.push((crate::svg::PSD_VECTOR_SVGZ, crate::svg::PSD_VECTOR_SVGZ_V1.to_vec()));

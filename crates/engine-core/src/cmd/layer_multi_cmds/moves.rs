@@ -103,7 +103,9 @@ pub fn move_locks(doc: &Document, id: LayerId) -> Locks {
 /// vector content (shapes, linked vector masks) all move together. `before` is `doc` as it was
 /// before any of the moves (the edit's starting document), read when type and shapes re-render.
 pub(crate) fn move_layers(doc: &mut Document, before: &Document, moves: &[(LayerId, i32, i32)]) -> Result<()> {
-    move_layers_wrapped(doc, before, moves, None)
+    move_layers_wrapped(doc, before, moves, None)?;
+    let ids: Vec<_> = moves.iter().filter(|(_, dx, dy)| (*dx, *dy) != (0, 0)).map(|(id, _, _)| *id).collect();
+    refresh_moved_mockups(doc, &ids, false)
 }
 
 /// [`move_layers`]. `wrap` is the canvas when View › Pattern Preview is on: raster pixels and
@@ -277,6 +279,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         // isn't cut off (#23473).
         let (lx, ly) = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &moved_whole);
         shift = (shift.0.saturating_add(lx), shift.1.saturating_add(ly));
+        refresh_moved_mockups(doc, &ids, doc.bounds() != before.bounds() || shift != (0, 0))?;
         Ok(nested)
     })?;
     crate::artboard_cmds::follow_shift(s, shift);
@@ -523,7 +526,89 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
             fill_uncovered_white(l, doc.bounds(), dx, dy);
         }
     }
+    refresh_moved_mockups(&mut out, ids, false)?;
     Ok(out)
+}
+
+/// Mockup displacement is anchored to the canvas. Re-render at the new placement
+/// for both the live drag and the committed move.
+fn refresh_moved_mockups(doc: &mut Document, ids: &[LayerId], canvas_changed: bool) -> Result<()> {
+    for id in mockup_dependency_order(doc, ids, canvas_changed, false)? {
+        if !crate::smart_cmds::refresh(doc, id)? {
+            return Err(EngineError::Other("A mockup could not be refreshed because its Smart Object contents are unavailable.".into()));
+        }
+    }
+    Ok(())
+}
+
+/// Mockups affected by moving the artwork, one of its inputs, or an enclosing group.
+pub fn affected_mockups(doc: &Document, ids: &[LayerId], canvas_changed: bool) -> Vec<LayerId> {
+    mockup_dependency_order(doc, ids, canvas_changed, false).unwrap_or_default()
+}
+
+pub(crate) fn validate_mockup_dependencies(doc: &Document, id: LayerId) -> Result<()> {
+    mockup_dependency_order(doc, &[id], false, true).map(|_| ())
+}
+
+fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+    let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();
+    let mut pending = VecDeque::new();
+    let mut inputs = BTreeMap::<LayerId, BTreeSet<LayerId>>::new();
+    let mut consumers = BTreeMap::<LayerId, Vec<LayerId>>::new();
+    for (path, _, layer) in doc.walk() {
+        if paths.iter().any(|root| path.starts_with(root)) {
+            pending.push_back(layer.id);
+        }
+        let LayerContent::Smart(sm) = &layer.content else { continue };
+        let mut filters =
+            sm.smart_filters.iter().filter(|f| (include_inactive || (sm.filters_enabled && f.visible)) && f.params["__mockupSurface"] == true).peekable();
+        if filters.peek().is_none() {
+            continue;
+        }
+        if canvas_changed {
+            pending.push_back(layer.id);
+        }
+        let sources = inputs.entry(layer.id).or_default();
+        for filter in filters {
+            for key in ["__mockupBaseLayer", "__mockupDepthLayer"] {
+                if let Some(source) = filter.params[key].as_u64().map(LayerId)
+                    && sources.insert(source)
+                {
+                    consumers.entry(source).or_default().push(layer.id);
+                }
+            }
+        }
+    }
+    let mut visited = BTreeSet::new();
+    while let Some(id) = pending.pop_front() {
+        if visited.insert(id) {
+            pending.extend(consumers.get(&id).into_iter().flatten().copied());
+        }
+    }
+    visited.retain(|id| inputs.contains_key(id));
+    inputs.retain(|id, sources| {
+        sources.retain(|source| visited.contains(source));
+        visited.contains(id)
+    });
+    let mut ready: VecDeque<_> = inputs.iter().filter(|(_, sources)| sources.is_empty()).map(|(&id, _)| id).collect();
+    let mut ordered = Vec::new();
+    while let Some(id) = ready.pop_front() {
+        ordered.push(id);
+        for consumer in consumers.get(&id).into_iter().flatten() {
+            if let Some(sources) = inputs.get_mut(consumer)
+                && sources.remove(&id)
+                && sources.is_empty()
+            {
+                ready.push_back(*consumer);
+            }
+        }
+    }
+    if ordered.len() != inputs.len() {
+        return Err(EngineError::Other("Mockup layers cannot have cyclic dependencies.".into()));
+    }
+    Ok(ordered)
 }
 
 /// In Indexed Color and Bitmap documents the Move tool moves the Background, as the reference application does
