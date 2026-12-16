@@ -331,8 +331,13 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 // press latch in `state` carries them, so the framework's shape drag need not report them.
                 super::shapes::finish_drag_pressed(app, state.shapes.kind(), &after, mods, state.press_mods);
             }
-            ShapeDragEvent::Click { at, kind, .. } => {
-                super::shapes::click(app, kind, [at.x, at.y]);
+            ShapeDragEvent::Click { at, kind, moved, .. } => {
+                if let Some(id) = super::shapes::click(app, kind, [at.x, at.y]) {
+                    // A short moved drag keeps the dialog's old defaults, just like a full drag.
+                    if !moved {
+                        super::options::prefill_star_click(app, kind, id);
+                    }
+                }
             }
             _ => {}
         }
