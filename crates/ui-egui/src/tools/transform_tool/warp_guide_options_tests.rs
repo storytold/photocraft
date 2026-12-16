@@ -311,18 +311,22 @@ fn the_guide_options_reach_nothing_on_a_cylinder_warp_canvas() {
 
 /// How many shapes one pass of [`show_warp`] over `app`'s open Warp paints.
 fn shapes_painted(app: &PhotocraftApp) -> usize {
+    use craft::behavior::CanvasView;
+    use craft::behavior::kurbo::{Point, Size};
+    use craft::ui::canvas::Canvas;
+    use craft::ui::contract::ShowContainer as _;
     let (Some(t), Some(pv)) = (app.ui.transform.as_ref(), app.transform_preview.as_ref()) else { panic!("Warp is open") };
     let w = t.session.warp().expect("the Warp phase");
     let mut out = Shown::default();
-    // A screen to paint on: without one the pass has no area and paints nothing at all.
-    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 640.0))), ..Default::default() };
-    let mut output = egui::Context::default().run_ui(input, |ui| {
-        let rect = ui.max_rect();
-        show_warp(app, t, pv, w, ui, rect, &mut out);
+    // The grid draws in the canvas's space (`canvas_space`), as the app's canvas body hands it: the 640 px document at
+    // 100 % in a 640 px window, on frames with the runtime installed.
+    let mut frames = craft::ui::testing::Frames::new();
+    frames.window(egui::vec2(640.0, 640.0));
+    let shapes = frames.frame_shapes(|ui| {
+        let view = CanvasView::new(ui.max_rect(), Point::new(320.0, 320.0), 1.0);
+        let _ = Canvas::new("Document").document(Size::new(640.0, 640.0)).view(view).show(ui, |ui, body| show_warp(app, t, pv, w, ui, body.rect, &mut out));
     });
-    // This fixture counts paint shapes without rendering their textures.
-    output.textures_delta.clear();
-    output.shapes.len()
+    shapes.len()
 }
 
 /// The canvas hands the grid the stored guide options: with Never Show Guides the thin lines are
