@@ -279,20 +279,29 @@ fn place_with_svg(
     // A vector source is rendered at the placement's scale, and the placement is divided by
     // that scale so the rendered pixels land where the source units would.
     if sm.stack_mode.is_none() && sm.warp.is_none() && is_svg {
-        let k = vector_scale(sm);
+        // The `Sz` stretch is part of the placement's scale; the source's own unit bounds are
+        // what it's measured against (same bounded read `source_box` uses).
+        let bounds = photocraft_io::svg::bounded_canvas_bounds(bytes, 24_000_000).ok();
+        let k = vector_scale(sm, bounds);
         let img = svg(bytes, k)?;
+        // `placed_size` is in the transform's units; the rasterised source and the transforms
+        // here are in `k` of those, so scale the placed box to match (#10207).
+        let placed_size = sm.placed_size.map(|(w, h)| (w * k, h * k));
+        // As below, the budget check measures the same placement the render applies: the `Sz`
+        // stretch composed before the transform.
+        let s = photocraft_algo::warp::placed_stretch(img.bounds, placed_size);
         return Ok(match &sm.perspective {
             Some(p) => {
                 let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = *p;
                 let h = Homography([h0 / k, h1 / k, h2, h3 / k, h4 / k, h5, h6 / k, h7 / k, h8]);
-                crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
-                photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, None, sm.sampling())?
+                crate::transform_cmds::check_budget(img.bounds, &h.mul(&affine_homography(&s)), "smart object", fmt)?;
+                photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, None, placed_size, sm.sampling())?
             }
             None => {
                 let [a, b, c, d, e, f] = sm.transform.m;
                 let t = Affine { m: [a / k, b / k, c / k, d / k, e, f] };
-                crate::transform_cmds::check_budget(img.bounds, &affine_homography(&t), "smart object", fmt)?;
-                photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &t, None, sm.sampling())?
+                crate::transform_cmds::check_budget(img.bounds, &affine_homography(&t.mul(&s)), "smart object", fmt)?;
+                photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &t, None, placed_size, sm.sampling())?
             }
         });
     }
@@ -303,13 +312,16 @@ fn place_with_svg(
         None => super::source::source_image_classified(name, bytes, fmt, is_svg)?,
     };
     // The placed stage is unclipped: a large enough placement (an image scaled to fill a huge
-    // frame) would otherwise fill memory before any allocation could fail.
-    let h = placement(sm);
+    // frame) would otherwise fill memory before any allocation could fail. The check measures
+    // the same composed placement the render applies — a source that shrinks into a smaller
+    // `Sz` frame fits when that output fits (#10207).
+    let s = photocraft_algo::warp::placed_stretch(img.bounds, sm.placed_size);
+    let h = placement(sm).mul(&affine_homography(&s));
     crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
     // Through the warp (source space) and the transform in one pass; whole-pixel moves are exact.
     Ok(match &sm.perspective {
-        Some(_) => photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, sm.warp.as_ref(), sm.sampling())?,
-        None => photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref(), sm.sampling())?,
+        Some(_) => photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, sm.warp.as_ref(), sm.placed_size, sm.sampling())?,
+        None => photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref(), sm.placed_size, sm.sampling())?,
     })
 }
 
@@ -421,14 +433,18 @@ pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<
         .map_or_else(|| bytes.clone(), |preview| preview.svg.clone())
 }
 
-/// The box of a smart object's source in source pixels (what its warp's `us`/`vs` span), or `None`
-/// when the source can't be read.
+/// The box a smart object's warp and transform are defined over (what its warp's `us`/`vs`
+/// span), or `None` when the source can't be read. With a stored `Sz` that is the placed box in
+/// the transform's units; without it, the source's own pixels.
 ///
 /// A plain SVG (or a native source's SVG preview) without Stack Mode is rendered by the bounded
 /// whole-drawing path, so its box only needs the canvas bounds: no editable layer caches are
 /// built, and a drawing whose layer caches exceed the budget still gets a warp frame. For other
 /// sources, including SVGZ, use the same import admission as the existing object's render.
 pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    if let Some((w, h)) = sm.placed_size.filter(|&(w, h)| w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Some([0.0, 0.0, w, h]);
+    }
     let (name, bytes) = source_bytes(&doc.metadata, &sm.source)?;
     let bytes = display_source(sm, &bytes);
     let fmt = doc.pixel_format();

@@ -867,7 +867,10 @@ impl Ex<'_> {
             }
             return;
         }
-        let size = same_source.and_then(|t| crate::smart_map::stored_size(&t.descriptor)).unwrap_or(src.size);
+        // `Sz  ` is in the descriptor's own units (`sm.placed_size`, #10207), not necessarily
+        // the source's pixels; the stored value is the fallback for a document that predates
+        // the field, and a re-authored object has neither and writes its source size.
+        let size = sm.placed_size.or_else(|| same_source.and_then(|t| crate::smart_map::stored_size(&t.descriptor))).unwrap_or(src.size);
         let size = if size.0 > 0.0 && size.1 > 0.0 { size } else { size_from_layer(sm) };
         let mut warnings = Vec::new();
         // Rebuilding the sampled pixels does not edit an unchanged filter stack. Keep its
@@ -918,9 +921,12 @@ impl Ex<'_> {
                                 img_bounds,
                                 &photocraft_algo::transform::Homography(*p),
                                 sm.warp.as_ref(),
+                                sm.placed_size,
                                 sm.sampling(),
                             ),
-                            None => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.sampling()),
+                            None => {
+                                photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.placed_size, sm.sampling())
+                            }
                         };
                         match unfiltered {
                             Ok(unfiltered) => {
@@ -981,10 +987,12 @@ impl Ex<'_> {
         blocks::plld_transform(&corners, size, warp.as_ref()) != (sm.transform, sm.perspective)
     }
 
-    /// Whether an imported placed layer still says what the smart object is: transform, warp,
-    /// filter stack and filter mask as stored.
+    /// Whether an imported placed layer still says what the smart object is: transform, placed
+    /// size (`Sz  `), warp, filter stack and filter mask as stored.
     fn placed_unchanged(&self, t: &crate::smart_map::Placed, data: &[u8], sm: &photocraft_doc::SmartObject, stack: &crate::smart_map::FilterStack) -> bool {
-        if t.transform != sm.transform
+        let resized = sm.placed_size.is_some_and(|sz| crate::smart_map::stored_size(&t.descriptor) != Some(sz));
+        if resized
+            || t.transform != sm.transform
             || blocks::parse_smart_perspective(b"SoLd", data) != sm.perspective
             || blocks::parse_placed_warp(b"SoLd", data) != sm.warp
             || t.stack.clone().unwrap_or_default() != *stack

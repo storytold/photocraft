@@ -660,6 +660,49 @@ fn plld_only_spilled_custom_warp_places_like_sold_and_round_trips_verbatim() {
     assert_eq!(c.warp.as_ref(), Some(&warp));
 }
 
+/// A named-preset warp on a placement whose `Sz` isn't the source's pixels: corners, `Sz` and
+/// warp all come back through one save, and a second write reproduces the `SoLd` verbatim — the
+/// reader (`parse_smart`/`parse_placed_size`) and writer (`sold_bytes`) stay inverses for the
+/// framing a named preset uses, in placed units (#15315's shape).
+#[test]
+fn a_named_preset_warp_in_placed_units_round_trips_the_sold() {
+    use photocraft_geom::warp::{Warp, WarpStyle};
+    let mut doc = fixture();
+    let sm = smart_mut(&mut doc.layers[0]);
+    sm.placed_size = Some((1.0, 1.0));
+    sm.warp = Some(Warp::preset(WarpStyle::Arc, 30.0, [0.0, 0.0, 1.0, 1.0]));
+
+    let (before, back) = round_trip(&doc, "psd");
+    let sm = smart(&back, "original");
+    assert_eq!(sm.placed_size, Some((1.0, 1.0)));
+    assert_eq!(sm.warp.as_ref().map(|w| w.style), Some(WarpStyle::Arc));
+
+    let (again, _) = round_trip(&back, "psd");
+    let bytes = |f: &PsdFile| f.layers().iter().find(|l| l.name() == "original").unwrap().block(b"SoLd").unwrap().data.clone();
+    assert_eq!(bytes(&again), bytes(&before), "the written corners and `Sz` were not read back as they mean");
+}
+
+/// A `placed_size` that no longer matches the stored `Sz` (a `.pcraft` round trip carries both,
+/// and a contents resize can leave the record behind): the block is regenerated with the current
+/// size, not copied verbatim with the stale `Sz`.
+#[test]
+fn a_changed_placed_size_rewrites_the_sold_sz() {
+    let (before, mut doc) = round_trip(&fixture(), "psd");
+    let old = sold(&before, "original");
+    assert_eq!(smart_map::stored_size(&old.descriptor), Some((2.0, 2.0)));
+    let sm = smart_mut(&mut doc.layers[0]);
+    assert_eq!(sm.placed_size, Some((2.0, 2.0)));
+    let original_raw = sm.psd_raw.clone().unwrap();
+    sm.placed_size = Some((4.0, 4.0));
+
+    let (after, back) = round_trip(&doc, "psd");
+    let now = sold(&after, "original");
+    assert_eq!(smart_map::stored_size(&now.descriptor), Some((4.0, 4.0)));
+    let rec = after.layers().iter().find(|l| l.name() == "original").unwrap();
+    assert_ne!(rec.block(b"SoLd").unwrap().data, *original_raw, "a stale `Sz` was copied verbatim");
+    assert_eq!(smart(&back, "original").placed_size, Some((4.0, 4.0)));
+}
+
 /// Shared annotation refusal preserves the established smart-source fallback policy:
 /// the cached pixels survive and the warning explains loss of editable nested contents.
 #[test]

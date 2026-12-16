@@ -206,6 +206,8 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             interpolation: Some(photocraft_geom::Interpolation::Nearest),
             // Distort / Perspective placement, so the round trip covers it.
             perspective: Some([1.0, 0.1, 2.0, 0.05, 1.0, 3.0, 0.001, 0.0005, 1.0]),
+            // A `SoLd` size that need not equal the source's pixels (#10207).
+            placed_size: Some((32.0, 16.0)),
         }),
     );
     let linked = Layer::new(
@@ -225,6 +227,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             stack_mode: None,
             interpolation: Default::default(),
             perspective: None,
+            placed_size: None,
         }),
     );
     d.layers.extend([paint, group, fill, grad, text, shape, smart, linked]);

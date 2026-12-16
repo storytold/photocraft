@@ -199,6 +199,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             stack_mode: s.stack_mode,
             interpolation: s.interpolation,
             perspective: s.perspective,
+            placed_size: s.placed_size,
         },
     };
     LayerM {
@@ -581,6 +582,7 @@ impl Loader<'_> {
                 stack_mode,
                 interpolation,
                 perspective,
+                placed_size,
             } => LayerContent::Smart(SmartObject {
                 contents_id: self.contents_id(*contents_id, source),
                 source: match source {
@@ -615,6 +617,7 @@ impl Loader<'_> {
                 stack_mode: *stack_mode,
                 interpolation: *interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
+                placed_size: placed_size.filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0),
             }),
         };
         let mask = match &m.mask {

@@ -22,6 +22,7 @@ fn a_linked_smart_object_is_not_read_into_the_bytes() {
         interpolation: Default::default(),
         perspective: None,
         vector_preview: None,
+        placed_size: None,
         svgz_as_vector: false,
     };
     doc.layers.push(Layer::new("Linked", LayerContent::Smart(smart)));

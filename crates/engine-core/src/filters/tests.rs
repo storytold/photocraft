@@ -547,6 +547,7 @@ fn smart_object_records_smart_filter() {
                 stack_mode: None,
                 interpolation: Default::default(),
                 perspective: None,
+                placed_size: None,
             }),
         );
         *active = Some(doc.insert_above(*active, l));
