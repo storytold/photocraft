@@ -110,7 +110,7 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let mut state = (*app.ui.brush_picker_state).clone();
     let mut state_changed = false;
     if first_observation || changed {
-        let mut entries_by_name = std::collections::HashMap::<String, Vec<(u64, BrushPreset)>>::new();
+        let mut entries_by_name = std::collections::HashMap::<String, crate::state::BrushPickerDuplicateGroup>::new();
         for preset in tools.presets.iter() {
             entries_by_name.entry(preset.name.to_ascii_lowercase()).or_default().push((preset.brush.tip.source(), preset.clone()));
         }

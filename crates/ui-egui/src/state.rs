@@ -19,12 +19,15 @@ use craft::imaging::ui::scopes::ScopePanelState;
 use craft::layers::ui::filter::LayerFilter;
 use craft::layers::ui::options::LayersSettings;
 use craft::ui::canvas::{SplitAt, ViewCommands, ViewRequest};
-use craft::ui::contract::Tracked;
+use craft::ui::contract::{Revision, Tracked};
 use craft::ui::patterns::presets::{DefaultOpen, PresetRow, PresetState, PresetView};
 use photocraft_doc::DocId;
 use photocraft_engine::paint::BrushPreset;
 
 use crate::panels::brush_panel::brushes::BrushKey;
+
+pub(crate) type BrushPickerDuplicateGroup = Vec<(u64, BrushPreset)>;
+pub(crate) type BrushPickerDuplicateEntries = Vec<(String, BrushPickerDuplicateGroup)>;
 
 pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
@@ -512,10 +515,10 @@ pub struct UiState {
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
     /// Last preset-list revision observed by the picker, for dropping ambiguous duplicate-name recents after edits.
     #[serde(skip)]
-    pub(crate) brush_picker_presets_revision: Option<u64>,
+    pub(crate) brush_picker_presets_revision: Option<Revision>,
     /// Ordered identities and values for duplicate-name groups at the last observed revision.
     #[serde(skip)]
-    pub(crate) brush_picker_duplicate_entries: Vec<(String, Vec<(u64, BrushPreset)>)>,
+    pub(crate) brush_picker_duplicate_entries: BrushPickerDuplicateEntries,
     /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
     #[serde(skip)]
     pub tool_preset_picker: bool,
