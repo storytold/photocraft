@@ -25,6 +25,8 @@ pub use photocraft_engine_vector::{
     smart_svg_cmds, trap_cmds, type_area_cmds, type_caret_cmds, type_mask_cmds, type_styles_cmds,
 };
 
+#[cfg(test)]
+mod channels_multichannel_slot_keys_tests;
 mod install;
 
 pub use install::install;
