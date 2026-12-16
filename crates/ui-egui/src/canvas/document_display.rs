@@ -617,7 +617,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         // Pattern Preview's tile bounds mark the document itself among its copies.
-        if app.ui.view.shows_tile_bounds(doc.id) {
+        if crate::view_cmds::doc_instance(app, doc.id).is_some_and(|instance| app.ui.view.shows_tile_bounds(instance)) {
             space.paint_picture(ctx, tile_bounds_shapes(&space.view, ppp, doc.size.width, doc.size.height));
         }
     });

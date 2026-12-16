@@ -105,6 +105,15 @@ impl Default for SnapTo {
 /// one of the Show flags Show Extras Options lists.
 pub(crate) const TILE_BOUNDS: &str = "view.show.patternPreviewTileBounds";
 
+/// An open document as Pattern Preview Tile Bounds keeps its choice: its id and its tracked source. A document opened
+/// under a closed one's persisted id is another source, so it doesn't inherit that document's choice.
+pub(crate) type DocInstance = (photocraft_doc::DocId, u64);
+
+/// Document `doc` as Pattern Preview Tile Bounds keeps it; `None` when it isn't open.
+pub(crate) fn doc_instance(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<DocInstance> {
+    Some((doc, app.session.tracked(doc)?.source()))
+}
+
 /// View-, window- and type-preference state of the shell.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]
@@ -124,9 +133,10 @@ pub struct ViewOptions {
     pub pixel_aspect_correction: bool,
     pub pattern_preview: bool,
     /// The documents whose View › Show › Pattern Preview Tile Bounds is unchecked; every other document shows it
-    /// while Pattern Preview is on. Turning Pattern Preview on checks it for every document again (#18315).
+    /// while Pattern Preview is on. Turning Pattern Preview on checks it for every document again (#18315). A closed
+    /// document's entry goes in `sync_views`.
     #[memo_props(hash = "plain model ids")]
-    pub tile_bounds_hidden: Vec<photocraft_doc::DocId>,
+    pub tile_bounds_hidden: Vec<DocInstance>,
     pub pixel_art_preview: bool,
     /// Type › Language Options: "defaultFeatures" | "eastAsianFeatures" | "middleEasternFeatures",
     /// and the Middle Eastern & South Asian composer.
@@ -175,7 +185,7 @@ impl ViewOptions {
     }
     /// Whether document `doc` outlines its original tile among the Pattern Preview copies: Pattern Preview on, View ›
     /// Show › Pattern Preview Tile Bounds checked for it, and Extras on.
-    pub fn shows_tile_bounds(&self, doc: photocraft_doc::DocId) -> bool {
+    pub(crate) fn shows_tile_bounds(&self, doc: DocInstance) -> bool {
         self.pattern_preview && self.shows(!self.tile_bounds_hidden.contains(&doc))
     }
     /// Whether the screen mode shows the body only.

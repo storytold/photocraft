@@ -181,7 +181,8 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(o.show.canvas_guides || (o.show.artboard_guides && !super::document_has_guides(app)));
     }
     if id == TILE_BOUNDS {
-        return Some(app.session.active().is_some_and(|d| !o.tile_bounds_hidden.contains(&d.doc.id)));
+        let active = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id));
+        return Some(active.is_some_and(|d| !o.tile_bounds_hidden.contains(&d)));
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
@@ -387,7 +388,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         app.ui.panels.options_bar = show;
         return Ok(json!(show));
     }
-    let active = app.session.active().map(|d| d.doc.id);
+    let active = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id));
     let o = &mut app.ui.view;
     if id == TILE_BOUNDS {
         let doc = active.ok_or("no document open")?;
