@@ -2076,6 +2076,37 @@ fn move_tool_double_click_on_arc_warped_type_edits_the_glyph_drawn_there() {
     }
 }
 
+/// #9701: with warped type open for editing, a press on any glyph is the editor's, also where the warp draws it
+/// outside the unbent text box and its move reach: the edit stays open and the caret goes to that glyph.
+#[test]
+fn clicks_on_arc_warped_glyphs_move_the_caret_while_the_edit_is_open() {
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text": "ABCDEFGHIJKL", "size": 100, "x": 200, "y": 450})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    let mut h = fast_harness(app);
+    let (l, _, text) = layout(h.state_mut(), id).unwrap();
+    let points: Vec<Point> = text
+        .char_indices()
+        .map(|(b, _)| {
+            let c = l.clusters.iter().find(|c| c.range.start == b).unwrap();
+            let ln = &l.lines[c.line];
+            drawn(h.state_mut(), id, c.x + c.advance * 0.2, ln.baseline - ln.ascent * 0.35)
+        })
+        .collect();
+    let p = canvas_at(h.state(), points[5].x, points[5].y);
+    double_click(&mut h, p);
+    assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0), "the double-click opens the edit");
+    for (k, at) in points.iter().enumerate() {
+        // Past egui's double-click delay, so each press is a single click.
+        h.run_steps(30);
+        let p = canvas_at(h.state(), at.x, at.y);
+        click(&mut h, p);
+        assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0), "glyph {k}: the edit stays open");
+        assert_eq!(selection(&h), (k, k), "the caret sits on the clicked glyph {k}");
+    }
+}
+
 fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
     app.session.active().unwrap().doc.selection.as_ref().map(|m| m.content_bounds())
 }

@@ -26,7 +26,7 @@ use serde_json::json;
 
 use super::editing::{cancel, commit_with, edit_home, end_if_left};
 use super::host::LayerHost;
-use super::layout::{deform, doc_point, layout};
+use super::layout::{deform, doc_point, drawn_frame, layout};
 use super::{Affine, LayerId, PhotocraftApp, text_layer};
 
 /// The document key of the text editor. One editing session is open at a time, so one key is enough; the session
@@ -192,9 +192,10 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
 }
 
 /// The screen rect the editor takes presses in: a paragraph box's own rect, so a press inside it off the glyphs
-/// places the caret (#7606); for other text its laid-out bounds, grown by `EDITOR_SLOP_PT`.
+/// places the caret (#7606); for other text its laid-out bounds, grown by `EDITOR_SLOP_PT`. Warped type adds the area
+/// its glyphs are drawn in, so a press on a bent glyph is the editor's and not the move reach's (#9701).
 fn editor_rect(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, id: LayerId) -> Option<egui::Rect> {
-    let (rect, aff) = crate::type_transform::source_rect(app, id)?;
+    let (rect, aff) = drawn_frame(app, id)?;
     let quad = crate::type_transform::quad_of(rect, &aff)?;
     let mut bounds = egui::Rect::NOTHING;
     for corner in quad {
