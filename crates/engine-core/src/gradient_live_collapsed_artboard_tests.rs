@@ -59,6 +59,15 @@ fn gradient_placement_still_nests_for_other_layer_targets() {
 
     let (mut child_selected, board, [bottom, top]) = board_scene(96, false);
     select(&mut child_selected, bottom);
+    // One selected empty pixel layer becomes the fill in place (#12015): give it pixels, so the fill nests above it.
+    child_selected
+        .edit("pixels", |doc, _| {
+            let fmt = doc.pixel_format();
+            let surface = doc.layer_mut(bottom).and_then(|l| l.surface_mut()).expect("a raster layer");
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]));
+            Ok(())
+        })
+        .unwrap();
     let fill = gradient(&mut child_selected);
     assert_eq!(children(&child_selected, board), [bottom, fill, top]);
 
