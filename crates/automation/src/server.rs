@@ -1496,21 +1496,29 @@ mod tests {
         let layered: SaveParams = serde_json::from_value(json!({"tiffLayers": true})).unwrap();
         assert!(serde_json::from_value::<SaveParams>(json!({"tiffLayers": null})).is_err());
 
-        let mut app_save = json!({"path": "art.tif"});
-        apply_tiff_layers_choice(&mut app_save, omitted.tiff_layers, is_tiff_path("art.tif"));
-        assert_eq!(app_save["tiffLayers"], json!(false), "omission keeps the documented flat TIFF default");
+        let mut omitted_tiff = json!({"path": "art.tif"});
+        apply_tiff_layers_choice(&mut omitted_tiff, omitted.tiff_layers, is_tiff_path("art.tif"));
+        assert_eq!(omitted_tiff["tiffLayers"], json!(false), "omission keeps the documented flat TIFF default");
 
-        apply_tiff_layers_choice(&mut app_save, flat.tiff_layers, is_tiff_path("art.TIFF"));
-        assert_eq!(app_save["tiffLayers"], json!(false), "explicit false requests a flat TIFF");
+        let mut explicit_flat_tiff = json!({"path": "art.TIFF"});
+        apply_tiff_layers_choice(&mut explicit_flat_tiff, flat.tiff_layers, is_tiff_path("art.TIFF"));
+        assert_eq!(explicit_flat_tiff["tiffLayers"], json!(false), "explicit false requests a flat TIFF");
 
-        apply_tiff_layers_choice(&mut app_save, layered.tiff_layers, is_tiff_path("art.tif"));
-        assert_eq!(app_save["tiffLayers"], json!(true), "explicit true requests a layered TIFF");
+        let mut explicit_layered_tiff = json!({"path": "art.tif"});
+        apply_tiff_layers_choice(&mut explicit_layered_tiff, layered.tiff_layers, is_tiff_path("art.tif"));
+        assert_eq!(explicit_layered_tiff["tiffLayers"], json!(true), "explicit true requests a layered TIFF");
 
-        let mut non_tiff = json!({"path": "art.png"});
-        apply_tiff_layers_choice(&mut non_tiff, omitted.tiff_layers, is_tiff_path("art.png"));
-        assert!(non_tiff.get("tiffLayers").is_none(), "omission does not add TIFF options to another format");
-        apply_tiff_layers_choice(&mut non_tiff, layered.tiff_layers, is_tiff_path("art.png"));
-        assert_eq!(non_tiff["tiffLayers"], json!(true), "existing explicit option forwarding is preserved");
+        let mut omitted_non_tiff = json!({"path": "art.png"});
+        apply_tiff_layers_choice(&mut omitted_non_tiff, omitted.tiff_layers, is_tiff_path("art.png"));
+        assert!(omitted_non_tiff.get("tiffLayers").is_none(), "omission does not add TIFF options to another format");
+
+        let mut explicit_non_tiff = json!({"path": "art.png"});
+        apply_tiff_layers_choice(&mut explicit_non_tiff, layered.tiff_layers, is_tiff_path("art.png"));
+        assert_eq!(explicit_non_tiff["tiffLayers"], json!(true), "existing explicit option forwarding is preserved");
+
+        let mut implicit_native_save = json!({});
+        apply_tiff_layers_choice(&mut implicit_native_save, omitted.tiff_layers, false);
+        assert!(implicit_native_save.get("tiffLayers").is_none(), "an implicit native save leaves TIFF options untouched");
     }
 
     #[test]
