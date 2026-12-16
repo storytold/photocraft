@@ -284,8 +284,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
                 ui.ctx().input(|input| (input.pointer.interact_pos(), input.pointer.button_down(egui::PointerButton::Primary), input.modifiers));
             let preview_stops = app
                 .gradient
-                .panel
-                .as_ref()
+                .panel_in_document(document)
                 .filter(|(id, _)| *id == layer.id)
                 .and_then(|(_, params)| params.get("stops"))
                 .and_then(serde_json::Value::as_array)
@@ -315,10 +314,9 @@ fn displayed_stops(
     let Some(committed) = fill_of(current_layer) else { return fallback.clone() };
     let fill = app
         .gradient
-        .panel
-        .clone()
+        .panel_in_document(state.doc.id)
         .filter(|(id, _)| *id == layer.id)
-        .and_then(|(_, params)| edited_fill(app, current_layer, state.doc.bounds(), cmds::SET, &params))
+        .and_then(|(_, params)| edited_fill(app, current_layer, state.doc.bounds(), cmds::SET, params))
         .unwrap_or_else(|| committed.clone());
     stops::of_fill(&fill)
 }
