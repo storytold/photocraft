@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton, PointerKind};
 use craft::keymap::{Chord, Key, Mods};
-use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
+use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 
 use super::cursor_policy::{alt_loads_mixer, alt_samples, click_tool_cursor, paint_cursor_blocked, sample_target};
@@ -153,12 +153,12 @@ pub(crate) fn stroking(app: &PhotocraftApp) -> Option<&PaintStroke> {
 /// Feeds the live stroke the points the pass's moves added, once per pass and after the host ran,
 /// so the stroke shows them in the same pass. Only the points not yet fed are fed, so a second
 /// pass of the same frame (which sees only its own moves) never repeats the first one's.
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PaintState, _response: &ToolHostResponse) {
+pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PaintState, primary: bool) {
     let Some(stroke) = state.stroke.as_mut() else { return };
     let ctx = app.ctx().clone();
     // Erase to History clocks stationary dabs only. Wait until this pass's moves have been
     // delivered, so a move does not get a repeat at the old position first.
-    if stroke.tool == Tool::HistoryBrush {
+    if primary && stroke.tool == Tool::HistoryBrush {
         repeat_held_point(app, stroke, ctx.input(|i| i.time) * 1000.0);
     }
     feed_live_stroke(app, stroke);
@@ -168,7 +168,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PaintState, _response: 
     }
     // A held pen keeps the clock running for airbrush build-up and smoothing catch-up (asked
     // after the feed, which brings in what the stroke's thread last painted).
-    if stroke_wants_time(app) {
+    if wants_time(app, stroke.tool) {
         craft::ui::runtime::frame::request_repaint_after(&ctx, Duration::from_millis(HOLD_REPEAT_MS as u64).as_secs_f64());
     }
 }
@@ -210,15 +210,22 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     crate::selection_brush_preview::clear(app);
 }
 
-/// Is a held pen's repeat point due at `now_ms`, so the stroke's time keeps advancing? Only a
-/// stroke that changes while the pointer is still (airbrush, smoothing catching up) repeats. The
-/// last point's time is the pass's after it repeats, so a second pass of a frame repeats nothing.
-fn hold_due(app: &PhotocraftApp, now_ms: f64) -> bool {
-    app.stylus.last_point_ms().is_some_and(|t| now_ms - t >= HOLD_REPEAT_MS) && stroke_wants_time(app)
+/// Does a `tool` stroke change while the pointer is held still: a live stroke's airbrush or
+/// smoothing catching up, or an Art History Brush press, which keeps starting new strokes while
+/// held (`retouch_ui::art_history_points`, #12625)?
+fn wants_time(app: &PhotocraftApp, tool: Tool) -> bool {
+    stroke_wants_time(app) || tool == Tool::ArtHistoryBrush
+}
+
+/// Is a held pen's repeat point due at `now_ms` for a `tool` stroke, so the stroke's time keeps
+/// advancing? Only a stroke that [`wants_time`] repeats. The last point's time is the pass's after
+/// it repeats, so a second pass of a frame repeats nothing.
+fn hold_due(app: &PhotocraftApp, tool: Tool, now_ms: f64) -> bool {
+    app.stylus.last_point_ms().is_some_and(|t| now_ms - t >= HOLD_REPEAT_MS) && wants_time(app, tool)
 }
 
 fn repeat_held_point(app: &mut PhotocraftApp, stroke: &mut PaintStroke, now_ms: f64) {
-    if hold_due(app, now_ms) {
+    if hold_due(app, stroke.tool, now_ms) {
         let at = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
         app.stylus.repeat_point(now_ms);
         stroke.points.push([at[0], at[1], f64::from(app.stylus.pressure())]);
@@ -585,7 +592,7 @@ impl CanvasTool for PaintTool<'_> {
                     (p[0] - x).abs() + (p[1] - y).abs() > 0.25
                 }
             });
-            if moved || (stroke.tool != Tool::HistoryBrush && hold_due(app, now_ms)) {
+            if moved || (stroke.tool != Tool::HistoryBrush && hold_due(app, stroke.tool, now_ms)) {
                 push_point(app, stroke, [x, y]);
             }
             // A "Choose an object" drag shows its rectangle and W/H instead of a trail (#17620).

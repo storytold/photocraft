@@ -776,6 +776,7 @@ impl Ctx<'_> {
             // The uuid of the file in the linked-layer blocks, embedded (`liFD`) or not: the bytes stay
             // in the preserved block, and `linked::is_embedded` tells the two kinds apart.
             source: SmartSource::Linked { path: id },
+            source_size: None,
             vector_preview,
             // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
             svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
@@ -1240,6 +1241,9 @@ fn read_initial_metadata(
     let header = &file.header;
     // An unusable resolution is reported after the loop, once no later resource can set one.
     let (mut resolution_set, mut unusable_resolution) = (false, None);
+    // Each opened saved path's position among the file's saved path resources: the `pths` block
+    // lists them in that order.
+    let (mut saved_paths, mut path_ordinals) = (0usize, Vec::new());
     for resource in &file.resources {
         match resource.id {
             ids::RESOLUTION_INFO => {
@@ -1271,15 +1275,21 @@ fn read_initial_metadata(
                     }
                 }
             }
-            id if crate::vector_map::SAVED_PATHS.contains(&id) => match crate::vector_map::path_from_resource(&resource.data, header.width, header.height) {
-                Some(path) => doc.paths.push(photocraft_doc::NamedPath {
-                    name: String::from_utf8_lossy(&resource.name).into_owned(),
-                    path,
-                    psd_raw: Some(Arc::new(resource.data.clone())),
-                    symmetry: None,
-                }),
-                None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
-            },
+            id if crate::vector_map::SAVED_PATHS.contains(&id) => {
+                match crate::vector_map::path_from_resource(&resource.data, header.width, header.height) {
+                    Some(path) => {
+                        path_ordinals.push(saved_paths);
+                        doc.paths.push(photocraft_doc::NamedPath {
+                            name: String::from_utf8_lossy(&resource.name).into_owned(),
+                            path,
+                            psd_raw: Some(Arc::new(resource.data.clone())),
+                            symmetry: None,
+                        });
+                    }
+                    None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
+                }
+                saved_paths += 1;
+            }
             crate::vector_map::WORK_PATH => doc.work_path = crate::vector_map::path_from_resource(&resource.data, header.width, header.height),
             crate::vector_map::CLIPPING_PATH => {
                 let name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(&resource.data).unwrap_or_default()).into_owned();
@@ -1298,6 +1308,10 @@ fn read_initial_metadata(
         ));
     }
     crate::guides_map::apply_colors(doc);
+    let first_path = doc.paths.len().saturating_sub(path_ordinals.len());
+    if let Some(opened) = doc.paths.get_mut(first_path..) {
+        crate::path_symmetry_map::apply(global, &path_ordinals, opened);
+    }
     doc.metadata.psd_global_blocks.extend(global.iter().cloned());
     // A 16/32-bit file whose layer block can't be parsed would otherwise open as a flattened
     // file without a word (#2700). The raw block is kept, but a PSD save writes the document's

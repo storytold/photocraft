@@ -57,6 +57,8 @@ pub mod patch_preview;
 pub mod quick_pick;
 mod raster_source;
 pub(crate) mod rectangle_classifier;
+#[cfg(test)]
+mod rotate_all_windows_tests;
 pub mod rulers;
 #[cfg(test)]
 mod rulers_corner_menu_tests;
@@ -107,7 +109,6 @@ use filter_preview::filter_preview_display_doc;
 pub(crate) use filter_preview::filter_preview_factor;
 pub(crate) use navigator::NavigatorCache;
 pub use navigator::{NAVIGATOR_SIDE, navigator_gpu_view, navigator_texture, navigator_waits_for_gpu};
-#[cfg(test)]
 pub(crate) use raster_source::CompositePrep;
 pub(crate) use raster_source::SourceLogs;
 pub(crate) use sampling::composite_color;
@@ -294,6 +295,10 @@ mod layer_edges_tests;
 mod move_readout_arrows_tests;
 
 #[cfg(test)]
+#[path = "canvas/transformation_values_position_tests.rs"]
+mod transformation_values_position_tests;
+
+#[cfg(test)]
 #[path = "canvas/move_autonest_option_tests.rs"]
 mod move_autonest_option_tests;
 
@@ -310,6 +315,9 @@ mod art_history_shift_click_tests;
 
 #[cfg(test)]
 mod brush_leash_pref_tests;
+
+#[cfg(test)]
+mod warp_context_menu_tests;
 
 #[cfg(test)]
 mod rotation_preview_isolation_tests {

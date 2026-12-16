@@ -422,7 +422,7 @@ fn adjustments() -> Vec<CommandSpec> {
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
                 Some(LayerContent::Adjustment(adj)) if reset => format!("Reset {}", adj.label()),
-                Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.label()),
+                Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.layer_label()),
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
             };
@@ -506,10 +506,19 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         // write, which invalidates the document's layer index.
         let targets = ids.iter().map(|&id| doc.path_of(id).map(|path| (id, path)).ok_or(EngineError::NoLayer(id))).collect::<Result<Vec<_>>>()?;
         let background = doc.background().map(|layer| layer.id);
+        let index_layer = doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
         for (id, path) in targets {
+            if index_layer && background == Some(id) && p.get("visible").and_then(Value::as_bool) == Some(false) {
+                return Err(bad("layer.setProps", "the Index layer cannot be hidden"));
+            }
             let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
             if background == Some(id) && (num("opacity") || num("fill") || blends) {
                 crate::extra_cmds::unlock_background(l);
+                // As `background_to_layer`: the transparent Exact Index layer's Prevent
+                // Auto-Nesting lock is an Indexed-only Background trait and goes with them.
+                if index_layer {
+                    l.locks.artboard = false;
+                }
             }
             apply_props(l, p, opacity, fill)?;
         }

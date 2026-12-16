@@ -923,12 +923,13 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "swatches.import"
         | "style.presets.importAsl"
         | "layer.layerStyle.contours.load"
-        | "curves.presets.load" => {
+        | "curves.presets.load"
+        | "tool.presets.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" => {
+        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" | "tool.presets.save" => {
             params.get("path").is_some()
         }
         // GRD treats a null path as a request for data, just like an omitted path.
