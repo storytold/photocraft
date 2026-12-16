@@ -3,6 +3,7 @@ use super::{
     Affine, AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, Point, TextAlign,
     TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
 };
+use photocraft_doc::text::{DynamicLayout, DynamicPosition, DynamicText};
 
 /// Parses the document's `Txt2` block (Photoshop's text engine data for all type layers).
 pub fn parse_txt2(data: &[u8]) -> Option<E> {
@@ -241,11 +242,53 @@ pub fn apply_txt2_frame(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     if inside(origin) || !inside(to_text.apply(origin)) {
         return;
     }
-    {
-        // From the file's own transform: the frame's anchor is exact, so it replaces the
-        // ink-box estimate `legacy_point_origin` made for such point text (#1469), which put
-        // the baseline at the ink's top and the anchor at the ink's left whatever the alignment.
-        layer.transform = t.transform.mul(&to_text);
+    // From the file's own transform: the frame's anchor is exact, so it replaces the
+    // ink-box estimate `legacy_point_origin` made for such point text (#1469), which put
+    // the baseline at the ink's top and the anchor at the ink's left whatever the alignment.
+    let (to_text, shape) = unscaled_frame(&layer.shape, &to_text, matrix.determinant().abs().sqrt()).unwrap_or((to_text, None));
+    layer.transform = t.transform.mul(&to_text);
+    if let Some(shape) = shape {
+        layer.shape = shape;
+    }
+}
+
+/// `to_text` (a `Txt2` frame's placement in the `TySh` text space) without its uniform scale
+/// `scale`, and for box text the box that keeps the extent the scaled frame gave it. The frame's
+/// scale places the frame; it is no scale of the type (#1431, #8314): the reference application
+/// shows and draws the size EngineData holds. Folded into the layer transform, the scale showed
+/// the type 3% small in a frame scaled 0.97, and drew it larger in a frame scaled up, as soon as
+/// an edit redrew it.
+/// The frame's origin still lands where the whole matrix puts it. `None` when there is no scale
+/// to take out (or the shape is not point or box text, which keep the whole matrix).
+fn unscaled_frame(shape: &TextShape, to_text: &Affine, scale: f64) -> Option<(Affine, Option<TextShape>)> {
+    if !scale.is_finite() || scale <= 1e-9 || (scale - 1.0).abs() <= 1e-9 {
+        return None;
+    }
+    let [a, b, c, d, e, f] = to_text.m;
+    // Only a uniform scale (both axes of the linear part as long as `scale`, so no stretch and
+    // no skew) is the frame's placement; any other matrix keeps the whole of it.
+    let uniform = |len: f64| (len - scale).abs() <= 1e-6 * scale;
+    if !uniform(a.hypot(b)) || !uniform(c.hypot(d)) {
+        return None;
+    }
+    let (a, b, c, d) = (a / scale, b / scale, c / scale, d / scale);
+    match *shape {
+        // Point text: the anchor is the layer origin; it stays at the frame's anchor.
+        TextShape::Point => {
+            let o = to_text.apply(Point::new(0.0, 0.0));
+            let m = [a, b, c, d, o.x, o.y];
+            m.iter().all(|v| v.is_finite()).then_some((Affine { m }, None))
+        }
+        // Box text: `BoxBounds` are in the frame's space; scaled into the unscaled frame they keep
+        // the box's text-space corner and size.
+        TextShape::Box { x, y, width, height } => {
+            let s = |v: f32| (f64::from(v) * scale) as f32;
+            let (x, y, width, height) = (s(x), s(y), s(width), s(height));
+            let m = [a, b, c, d, e, f];
+            (m.iter().all(|v| v.is_finite()) && [x, y, width, height].iter().all(|v| v.is_finite()))
+                .then_some((Affine { m }, Some(TextShape::Box { x, y, width, height })))
+        }
+        TextShape::Area { .. } | TextShape::Path { .. } => None,
     }
 }
 
@@ -323,6 +366,7 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
             });
         }
     }
+    layer.dynamic = dynamic_text(&t.text);
     let k = 72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 };
     if let Some(e) = engine_data(&t.text) {
         // Without an `Ornt` key, the engine data's writing direction says it (2 = vertical).
@@ -346,6 +390,96 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
     }
     layer.sync_summary();
     Some(layer)
+}
+
+/// Gives a layer that has no layout the one its saved `TySh` record stores. A `.pcraft` saved
+/// before the layout was kept has no `dynamic` on its type layers, though their record still holds
+/// the keys; rebuilding that record from the layer as it is would turn the layout off. Call it
+/// before rebuilding a record from a layer that was loaded, not when the layout is being turned
+/// off.
+pub fn restore_dynamic_text(layer: &mut TextLayer) {
+    if layer.dynamic.is_none() {
+        layer.dynamic = layer.psd_raw.as_deref().and_then(|raw| dynamic_text(&parse_tysh(raw)?.text));
+    }
+}
+
+/// The prefix of every Dynamic Text key of a type descriptor.
+pub(super) const DYNAMIC_PREFIX: &str = "textDynamic";
+/// `textDynamicConvert`'s value for each layout.
+pub(super) const DYNAMIC_LAYOUTS: [(DynamicLayout, &str); 4] = [
+    (DynamicLayout::Block, "textDynamicToBlockType"),
+    (DynamicLayout::Circle, "textDynamicToCircle"),
+    (DynamicLayout::Arch, "textDynamicToSemiCircleUp"),
+    (DynamicLayout::Bow, "textDynamicToSemiCircleDown"),
+];
+/// The prefix of `textDynamicPathAlignment`'s values.
+const DYNAMIC_ALIGNMENT: &str = "textDynamicPathAlignment";
+/// `textDynamicPathAlignment` and `textDynamicPathAlignTo` for each position.
+pub(super) const DYNAMIC_POSITIONS: [(DynamicPosition, &str, &str); 3] = [
+    (DynamicPosition::Above, "textDynamicPathAlignmentHorizontalOrCenter", "Top"),
+    (DynamicPosition::Centered, "textDynamicPathAlignmentEmboxCenter", "Center"),
+    (DynamicPosition::Below, "textDynamicPathAlignmentCapHeight", "Bottom"),
+];
+
+/// The Dynamic Text layout a type descriptor's `textDynamic*` keys store. `None` for ordinary
+/// type, for Dynamic Text turned off (`textDynamicMagicPath` false), and for keys that are
+/// malformed (a value of another type, an unknown value, a spacing out of range): such a layer
+/// opens as ordinary type, and `build_tysh` keeps its keys as they were read.
+pub(super) fn dynamic_text(text: &Descriptor) -> Option<DynamicText> {
+    let convert = dynamic_enum(text, "textDynamicConvert")??;
+    let layout = DYNAMIC_LAYOUTS.iter().find(|(_, v)| *v == convert)?.0;
+    match text.get("textDynamicMagicPath") {
+        None | Some(D::Boolean(true)) => {}
+        Some(_) => return None,
+    }
+    let d = DynamicText::new(layout);
+    if layout.is_path() {
+        return dynamic_path(text, d);
+    }
+    let word_spacing = dynamic_spacing(text, "textDynamicWordGapV2", d.word_spacing, DynamicText::WORD_SPACING_MIN, DynamicText::WORD_SPACING_MAX)?;
+    let line_spacing = dynamic_spacing(text, "textDynamicLineGap", d.line_spacing, DynamicText::LINE_SPACING_MIN, DynamicText::LINE_SPACING_MAX)?;
+    Some(DynamicText { word_spacing, line_spacing, ..d })
+}
+
+/// `d` (Circle, Arch or Bow) with the position and direction the path keys store; a missing key
+/// keeps `d`'s value. `None` when a key is malformed.
+fn dynamic_path(text: &Descriptor, d: DynamicText) -> Option<DynamicText> {
+    let position = match (dynamic_enum(text, "textDynamicPathAlignment")?, dynamic_enum(text, "textDynamicPathAlignTo")?) {
+        (None, None) => d.position,
+        (Some(alignment), Some(to)) => {
+            // Read the alignment with or without its prefix; it is written with it.
+            DYNAMIC_POSITIONS.iter().find(|(_, a, t)| (*a == alignment || a.strip_prefix(DYNAMIC_ALIGNMENT) == Some(alignment.as_str())) && *t == to)?.0
+        }
+        _ => return None,
+    };
+    let reverse = match dynamic_enum(text, "textDynamicPathDirection")?.as_deref() {
+        None | Some("Clockwise") => false,
+        Some("CounterClockwise") => true,
+        Some(_) => return None,
+    };
+    // The offsets are not part of the model (what they do is not known); a layer whose layout is
+    // unchanged keeps them as read. Only their type is checked.
+    let offsets_ok = ["textDynamicPathStartOffset", "textDynamicPathEndOffset"].iter().all(|k| text.get(k).is_none() || dnum(text.get(k)).is_some());
+    offsets_ok.then_some(DynamicText { position, reverse, ..d })
+}
+
+/// A Dynamic Text spacing: `default` when `key` is missing, `None` when it is not a number in
+/// `min..=max`.
+fn dynamic_spacing(text: &Descriptor, key: &str, default: f32, min: f32, max: f32) -> Option<f32> {
+    match text.get(key) {
+        None => Some(default),
+        v => dnum(v).filter(|g| (f64::from(min)..=f64::from(max)).contains(g)).map(|g| g as f32),
+    }
+}
+
+/// `Some(None)` when `key` is missing, `Some(Some(value))` for an enumerated value, `None` for a
+/// value of another type.
+fn dynamic_enum(text: &Descriptor, key: &str) -> Option<Option<String>> {
+    match text.get(key) {
+        None => Some(None),
+        Some(D::Enumerated { value, .. }) => Some(Some(String::from_utf8_lossy(value.as_bytes()).into_owned())),
+        Some(_) => None,
+    }
 }
 
 /// Refines a legacy point-text estimate after imported fonts and styles have been resolved.

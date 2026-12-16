@@ -13,6 +13,10 @@
 //! Object / Rasterize / Cancel: the layer is converted or rasterized, then the filter is chosen
 //! again from the menu (its dialog, window or mode opens, or it runs), a smart filter on the Smart
 //! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion.
+//!
+//! The Classic gradient asks nothing on a type layer or a Smart Object: it shows the reference's
+//! alert and paints nothing (#12016). The Smart Object's alert also has Learn More, which opens the
+//! user guide's page about painting on a Smart Object (#12584).
 
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use std::sync::Mutex;
@@ -109,10 +113,17 @@ pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     Some((kind, id))
 }
 
+/// The tag of the Classic gradient's Smart Object alert: its Learn More opens the help page about
+/// painting on a Smart Object (#12584).
+pub(crate) struct GradientSmartObjectAlert;
+
 /// A tool's pointer press: when it would paint a layer that must be rasterized first, open the
 /// prompt, or drop the press (the Remove tool on a type layer), and return true (the tool must not
 /// see the press). The Remove tool on a Smart Object layer is the one press that goes on without an
 /// answer: its fill lands on a new layer above the smart object, which keeps its content (#12555).
+/// The Classic gradient (the only Gradient mode that gets here, see [`paints_pixels`]) does not
+/// offer to rasterize a type layer or a Smart Object: it says why it cannot paint and changes
+/// nothing, as the reference does (#12016). Shape and fill layers were not measured and still ask.
 pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: f32) -> bool {
     if !paints_pixels(app, tool) {
         return false;
@@ -122,10 +133,37 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
         // The reference's Remove tool ignores a type layer: no prompt and no stroke (#12553).
         (Tool::Remove, Kind::Type) => return true,
         (Tool::Remove, Kind::SmartObject) => return false,
+        // OK only (#12584): the same message again while it is up adds nothing (`alerts::show`).
+        (Tool::Gradient, Kind::Type) => {
+            // The reference application's wording, as measured (#12016).
+            let _ = alerts::alert(
+                app,
+                tl!("Could not use the gradient tool because the pixels in a type layer cannot be edited without first rasterizing the layer."),
+            );
+            return true;
+        }
+        (Tool::Gradient, Kind::SmartObject) => {
+            gradient_smart_object_alert(app);
+            return true;
+        }
         _ => {}
     }
     open(app, kind, layer, tool, [x, y, f64::from(pressure)]);
     true
+}
+
+/// The Classic gradient's Smart Object alert: OK, then Learn More, which opens PhotoCraft's own
+/// help page about painting on a Smart Object and closes the alert (#12584). Escape answers OK. A
+/// prompt already open (this one, on a second press) keeps the input and nothing else opens.
+fn gradient_smart_object_alert(app: &mut PhotocraftApp) {
+    // The reference application's wording, as measured (#12016).
+    let prompt = StandardPrompt::custom(tl!("Could not use the gradient tool because the smart object is not directly editable.").to_owned())
+        .title(tl!("PhotoCraft").to_owned())
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Alternate, tl!("Learn More").to_owned())
+        .escape(PromptChoice::Proceed)
+        .tag(GradientSmartObjectAlert);
+    let _ = alerts::open_prompt(app, prompt);
 }
 
 /// The document a prompt is opened for, as the id of the active document. The tag carries numbers,
@@ -265,8 +303,16 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
 /// only), Cancel does nothing. The filter of a filter prompt runs at once, as the menu would, now
 /// that the layer can take it. A patch prompt's Proceed runs `paint.patch` on the layer it just
 /// rasterized (#12121). Every answer that writes first refuses when the active document is not the
-/// one the question was opened for ([`stale_document`]). `false` for another family's answer.
+/// one the question was opened for ([`stale_document`]). The Classic gradient's Smart Object alert
+/// changes nothing on OK, and its Learn More only opens the help page (#12584). `false` for another
+/// family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if answer.take_tag::<GradientSmartObjectAlert>().is_some() {
+        if answer.choice == PromptChoice::Alternate {
+            let _ = crate::links::open(app, ctx, crate::links::SMART_OBJECT_HELP);
+        }
+        return true;
+    }
     let Some(Rasterize { kind, doc, layer, filter, patch, cam }) = answer.take_tag::<Rasterize>() else { return false };
     let result = match (answer.choice, filter, patch) {
         (PromptChoice::Proceed, None, None) => match cam {
@@ -380,6 +426,9 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
 }
 
 #[cfg(test)]
+#[path = "gradient_rasterize_alert_tests.rs"]
+mod gradient_rasterize_alert_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -399,9 +448,17 @@ mod rasterize_prompt_fill_text_tests;
 mod rasterize_prompt_history_name_tests;
 
 #[cfg(test)]
+#[path = "../fill_layer_mask_rasterize_prompt_tests.rs"]
+mod fill_layer_mask_rasterize_prompt_tests;
+
+#[cfg(test)]
 #[path = "../tools/remove_type_layer_tests.rs"]
 mod remove_type_layer_tests;
 
 #[cfg(test)]
 #[path = "../tools/remove_smart_object_tests.rs"]
 mod remove_smart_object_tests;
+
+#[cfg(test)]
+#[path = "gradient_smart_object_learn_more_tests.rs"]
+mod gradient_smart_object_learn_more_tests;

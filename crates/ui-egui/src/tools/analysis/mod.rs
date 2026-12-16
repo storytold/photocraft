@@ -135,6 +135,15 @@ pub struct AnalysisUi {
     pub(crate) hide_color_samplers: bool,
 }
 
+impl AnalysisUi {
+    fn restore_note_defaults(&mut self) {
+        self.note_author.clone_from(&self.note_default_author);
+        self.note_color = self.note_default_color;
+        self.note_shown = None;
+        self.note_loaded = None;
+    }
+}
+
 impl Default for AnalysisUi {
     fn default() -> Self {
         Self {
@@ -349,6 +358,10 @@ pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Res
 /// After `notes.add` succeeds, select the note and open the Notes panel. Enable Show Notes
 /// while leaving the master Extras switch alone.
 pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Value, String> {
+    // With Window > Options hidden, the bar never gets a chance to drop a deselected note's values (#13164).
+    if app.ui.analysis.note_shown.is_some() && selected_note(app).is_none() {
+        app.ui.analysis.restore_note_defaults();
+    }
     let a = &app.ui.analysis;
     let params = json!({"x": x.round(), "y": y.round(), "author": a.note_author, "color": a.note_color});
     let result = app.run("notes.add", params)?;

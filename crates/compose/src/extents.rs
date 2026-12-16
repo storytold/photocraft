@@ -15,7 +15,10 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
         }
         let b = f.bounds();
         let n = f.stroke.as_ref().map_or(0, |s| s.width.ceil() as i32);
-        return Rect::new(b.x0.saturating_sub(n), b.y0.saturating_sub(n), b.x1.saturating_add(n), b.y1.saturating_add(n));
+        let grown = Rect::new(b.x0.saturating_sub(n), b.y0.saturating_sub(n), b.x1.saturating_add(n), b.y1.saturating_add(n));
+        // A mitered corner of the stroke reaches past the width: where the compiled stroke draws counts too.
+        let stroke = frame_stroke_bounds(layer, canvas);
+        return if stroke.is_empty() { grown } else { grown.union(&stroke) };
     }
     // Transparency Shapes Layer off: effects and knockout cover the whole layer (the canvas).
     if advanced::shapeless(layer) {
@@ -115,6 +118,10 @@ pub fn effect_outline(layer: &Layer) -> Option<&photocraft_doc::vector::Path> {
 /// alpha around), the shape is `l + (1 - f) × coverage`: Photoshop's own rasterization where the
 /// fill is opaque (it can differ from ours by a fraction of a pixel: psd-tools shape-fx2), the
 /// path where the fill fades out (psd-tools stroke-effects).
+///
+/// Exception: a fill layer renders on past the canvas, but its shape ends there (zero past it),
+/// and a group holding one is rendered past the canvas with its fill layers' pixels ending at the
+/// canvas ([`fill_layer_ends_at_canvas`]).
 pub(crate) fn effect_shape(layer: &Layer, rect: Rect, cx: &Ctx) -> Vec<f32> {
     match effect_shape_with(layer, rect, cx, &InfallibleBufferAlloc) {
         Ok(shape) => shape,
@@ -130,8 +137,16 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
         return Ok(mask_vals(layer, rect, cx).unwrap_or_else(|| vec![1.0; n]));
     }
     let Some(path) = effect_outline(layer).filter(|_| n > 0) else {
-        let mut a: Vec<f32> = render_content_with(layer, rect, cx, alloc)?.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]);
+        // A group holding a fill layer is rendered once, with its fills ending at the canvas
+        // ([`FillsEndAt`]): inside the canvas that is the plain render, past it the group's shape.
+        let rendered = if matches!(layer.content, LayerContent::Group(_)) && !cx.canvas.contains_rect(&rect) && holds_fill(layer) {
+            render_content_with(layer, rect, cx, &FillsEndAt { alloc, canvas: cx.canvas })?
+        } else {
+            render_content_with(layer, rect, cx, alloc)?
+        };
+        let mut a: Vec<f32> = rendered.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]);
         fill_past_canvas(layer, rect, cx, &mut a);
+        fill_layer_ends_at_canvas(layer, rect, cx, &mut a);
         return Ok(a);
     };
     // Unmasked: the masks scale the shape, they aren't the fill's transparency.
@@ -190,6 +205,85 @@ fn fill_past_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32]) {
         }
     }
     recycle_mask(mv);
+}
+
+/// Whether `layer`'s effect shape ends at the canvas though its content renders on past it: a
+/// fill layer, or a group holding one ([`fill_layer_ends_at_canvas`]).
+pub(crate) fn shape_ends_at_canvas(layer: &Layer) -> bool {
+    holds_fill(layer)
+}
+
+/// Whether `layer` is a fill layer or a group holding one (at any depth).
+fn holds_fill(layer: &Layer) -> bool {
+    match &layer.content {
+        LayerContent::Fill(_) => true,
+        LayerContent::Group(g) => g.children.iter().any(holds_fill),
+        _ => false,
+    }
+}
+
+/// A fill layer's shape ends at the canvas, as its cached pixels (the reference application's own
+/// rendering) do, though its fill renders on past it: the canvas border is an edge of the shape,
+/// so an Inside stroke frames a fill layer that covers the canvas (#16209).
+///
+/// A group's shape is built from its children, so a fill layer inside it ends at the canvas too:
+/// past the canvas the group's shape is the group rendered with its fill layers' pixels ending at
+/// the canvas ([`FillsEndAt`], rendered in `effect_shape_with`). Everything else stays: their
+/// effects (built from shapes that end at the canvas), the layers clipped to them (they end with
+/// their base), and the other children's pixels past the canvas (an inverted shape's fill, pixels
+/// kept after a crop).
+///
+/// This zeroes a fill layer's own shape past the canvas; a group's is already made.
+#[inline(never)]
+fn fill_layer_ends_at_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32]) {
+    if cx.canvas.contains_rect(&rect) || !matches!(layer.content, LayerContent::Fill(_)) {
+        return;
+    }
+    let w = rect.width() as usize;
+    for (i, v) in a.iter_mut().enumerate() {
+        let (x, y) = (rect.x0.saturating_add((i % w.max(1)) as i32), rect.y0.saturating_add((i / w.max(1)) as i32));
+        if !(cx.canvas.x0..cx.canvas.x1).contains(&x) || !(cx.canvas.y0..cx.canvas.y1).contains(&y) {
+            *v = 0.0;
+        }
+    }
+}
+
+/// `alloc`, with fill layers' pixels ending at `canvas` ([`BufferAlloc::fills_end_at`]). It holds
+/// `alloc` as a trait object, so wrapping it again (a group in the group) gives the same type.
+struct FillsEndAt<'a, E> {
+    alloc: &'a dyn BufferAlloc<Error = E>,
+    canvas: Rect,
+}
+
+impl<E: Send> BufferAlloc for FillsEndAt<'_, E> {
+    type Error = E;
+    fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
+        self.alloc.render_mode()
+    }
+    fn surface(&self, surface: &photocraft_raster::Surface, rect: Rect) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface(surface, rect)
+    }
+    fn surface_with_coverage(&self, surface: &photocraft_raster::Surface, rect: Rect, coverage: Option<&[f32]>) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface_with_coverage(surface, rect, coverage)
+    }
+    fn fill(&self, fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
+        self.alloc.fill(fill)
+    }
+    fn gradient(&self, layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &super::gradient_fill::Ramp, bool)> {
+        self.alloc.gradient(layer)
+    }
+    fn fills_end_at(&self) -> Option<Rect> {
+        Some(self.canvas)
+    }
+    fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<super::Buffer, Self::Error> {
+        self.alloc.filled(rect, color)
+    }
+    fn clone(&self, buffer: &super::Buffer) -> Result<super::Buffer, Self::Error> {
+        self.alloc.clone(buffer)
+    }
+    fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error> {
+        self.alloc.scalar_filled(rect, value)
+    }
 }
 
 /// The frame layer-effect gradients and linked patterns are laid out in, when it isn't the
