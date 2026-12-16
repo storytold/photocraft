@@ -1670,6 +1670,13 @@ fn arrowhead_dimensions_take_the_field_ranges() {
     let doc = &s.active().unwrap().doc;
     let Some(LayerContent::Shape(sh)) = doc.layer(LayerId(id)).map(|l| &l.content) else { panic!("expected a shape layer") };
     assert!(matches!(sh.live, Some(LiveShape::ArrowLine { width, length, .. }) if width < 1.0 && length < 1.0), "{:?}", sh.live);
+    // A Weight of 0 (the field's minimum) is the shaft's width: the arrow stays live when moved.
+    let created = s.execute("shape.create", json!({"kind": "line", "from": [10, 20], "to": [120, 20], "weight": 0, "arrowEnd": true})).unwrap();
+    let id = created["layer"].as_u64().unwrap();
+    s.execute("shape.edit", json!({"layer": id, "transform": [1, 0, 0, 1, 5, 5]})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let Some(LayerContent::Shape(sh)) = doc.layer(LayerId(id)).map(|l| &l.content) else { panic!("expected a shape layer") };
+    assert!(matches!(sh.live, Some(LiveShape::ArrowLine { weight, .. }) if weight == 0.0), "{:?}", sh.live);
 }
 
 /// Concavity takes -50..50 % (#13258); a shape saved with the old 0..100 range still edits.

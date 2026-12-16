@@ -317,7 +317,8 @@ pub fn arrow_line(a: (f64, f64), b: (f64, f64), weight: f64, start: bool, end: b
     let half = (if width.is_finite() { width.max(0.1) } else { 1.0 }) / 2.0;
     // The rear edge's bend toward the tip as a fraction of `size` (negative: away from the tip).
     let notch = if concavity.is_finite() { concavity.clamp(-50.0, 50.0) / 100.0 } else { 0.0 };
-    let hw = weight.max(0.1) / 2.0;
+    // The shaft is as wide as the weight, down to 0 (a shaft only its stroke shows), as `line` draws it.
+    let hw = weight.max(0.0) / 2.0;
     // The rear edge runs straight from each outer corner to its bent middle, so where it crosses
     // the shaft's edge it is bent by `notch` times how far that edge is from the corner; a head no
     // wider than the shaft meets it at its base. A head bent away from its tip reaches past its
