@@ -191,11 +191,21 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
 }
 
 /// The character values at the target: equal values shown, differing ones mixed. Sizes show as the layer appears
-/// (a 12 pt layer scaled 200 % reads 24 pt).
+/// (a 12 pt layer scaled 200 % reads 24 pt). Several type layers whose styles differ leave the family blank too, as
+/// the reference application does (#17900); one layer, or a selection inside one, keeps its family.
 pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
     let missing = fonts_missing(app, &chars);
-    shown_character_values(app, &chars, missing)
+    let mut v = shown_character_values(app, &chars, missing);
+    if v.style.is_none() && several_type_layers(app) {
+        v.family = None;
+    }
+    v
+}
+
+/// Several type layers are selected and no text is being edited: the controls describe every one of them.
+fn several_type_layers(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.is_none() && target_doc(app).is_some_and(|st| st.selected_layers().iter().filter(|&&id| text_layer(&st.doc, id).is_some()).count() > 1)
 }
 
 fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
@@ -659,3 +669,7 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, rgb: Option<[f32; 3]>) {
 #[cfg(test)]
 #[path = "character_panel_super_sub_tests.rs"]
 mod character_panel_super_sub_tests;
+
+#[cfg(test)]
+#[path = "character_mixed_fields_tests.rs"]
+mod character_mixed_fields_tests;
