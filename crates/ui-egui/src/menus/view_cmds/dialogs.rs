@@ -2298,19 +2298,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             };
             let linked = id == "file.placeLinked";
             let (ctx, queue_ctx) = (ctx.clone(), ctx.clone());
-            let place = move |app: &mut PhotocraftApp, name: String, bytes: Vec<u8>| {
-                if app.ui.transform.is_some() {
-                    return Err("Commit or cancel the transform first".into());
-                }
-                app.refocus(doc)?;
-                let linked = linked.then(|| name.clone());
-                let result = app.place_bytes(&name, bytes, linked)?;
-                // In the background, Free Transform starts when the layer has landed.
-                if result.get("frame").and_then(Value::as_u64).is_none() && !crate::jobs_ui::track_place(app, &name, &result) {
-                    crate::transform_tool::begin_placed(app, &ctx)?;
-                }
-                Ok(result)
-            };
+            let place = move |app: &mut PhotocraftApp, name: String, bytes: Vec<u8>| place_file(app, &ctx, doc, name, bytes, linked, None);
             if linked {
                 return Some(app.pick_file_bytes(place));
             }
@@ -2319,7 +2307,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 match <[crate::file_dialog::PickedFile; 1]>::try_from(files) {
                     Ok([file]) => {
                         let (name, bytes) = file.read()?;
-                        place(app, name, bytes)
+                        // A PDF of two or more pages asks which page to place first (#14109).
+                        match crate::dialogs::pdf_page_ui::pages_to_choose(&name, &bytes) {
+                            Some(pages) => crate::dialogs::pdf_page_ui::open(app, doc, name, bytes, pages),
+                            None => place(app, name, bytes),
+                        }
                     }
                     Err(files) => {
                         if app.ui.transform.is_some() {
@@ -2520,6 +2512,31 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     let what = crate::i18n::fmt(tl!(template), &[("path", &crate::file_open::display_name(path))]);
     crate::notices::io_warnings(app, &what, &warnings);
     Ok(json!({"path": path, "warnings": warnings}))
+}
+
+/// File › Place Embedded (or Place Linked, `linked`) of the picked file `name` into `doc`; `page`
+/// places only that page of a PDF (#14109). Free Transform starts once the layer is in, at once
+/// or when a background place lands.
+pub(crate) fn place_file(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    doc: photocraft_doc::DocId,
+    name: String,
+    bytes: Vec<u8>,
+    linked: bool,
+    page: Option<u32>,
+) -> Result<Value, String> {
+    if app.ui.transform.is_some() {
+        return Err("Commit or cancel the transform first".into());
+    }
+    app.refocus(doc)?;
+    let linked = linked.then(|| name.clone());
+    let result = app.place_bytes(&name, bytes, linked, page)?;
+    // In the background, Free Transform starts when the layer has landed.
+    if result.get("frame").and_then(Value::as_u64).is_none() && !crate::jobs_ui::track_place(app, &name, &result) {
+        crate::transform_tool::begin_placed(app, ctx)?;
+    }
+    Ok(result)
 }
 
 /// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default.

@@ -658,6 +658,8 @@ pub struct PhotocraftApp {
     pub(crate) after_transform_commit: Option<(String, serde_json::Value)>,
     /// The file Raw Options waits to have checked for a camera raw before it opens.
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
+    /// The PDF File › Place Embedded asks a page of (#14109), held until its dialog answers.
+    pub(crate) pdf_page_place: Option<crate::dialogs::pdf_page_ui::Pending>,
     /// Last mirrored or imported OS image; this can predate the current internal copy.
     os_clip_sig: Option<u64>,
     /// Last observed SVG bytes, to distinguish an unchanged OS source from a newer internal copy.

@@ -108,6 +108,8 @@ pub use flat::{
 pub use png_steps::PngImport;
 // How many pages a PDF has, without rendering them: a multi-page PDF dropped on the canvas is placed page by page.
 pub use pdf_import::page_count as pdf_page_count;
+// Each page rendered small: File › Place Embedded asks which page of a multi-page PDF to place (#14109).
+pub use pdf_import::{PageThumbnail as PdfPageThumbnail, page_thumbnails as pdf_page_thumbnails};
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
 #[doc(hidden)]
 pub use flat::image_to_document;

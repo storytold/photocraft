@@ -927,10 +927,14 @@ impl PhotocraftApp {
     ///
     /// As in the reference application, Place Embedded centres the file on a selection, removing
     /// it (#14102); otherwise a place centres it on the part of the canvas in view (#14103).
-    pub(crate) fn place_bytes(&mut self, name: &str, bytes: Vec<u8>, linked: Option<String>) -> Result<serde_json::Value, String> {
+    /// `page` places only that page (from 1) of a PDF (#14109).
+    pub(crate) fn place_bytes(&mut self, name: &str, bytes: Vec<u8>, linked: Option<String>, page: Option<u32>) -> Result<serde_json::Value, String> {
         let mut params = serde_json::json!({"centerOnSelection": linked.is_none()});
         if let Some(centre) = visible_canvas_centre(self) {
             params["center"] = serde_json::json!(centre);
+        }
+        if let Some(page) = page {
+            params["page"] = serde_json::json!(page);
         }
         self.place_bytes_with(name, bytes, linked, &params)
     }

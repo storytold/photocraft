@@ -220,6 +220,7 @@ impl PhotocraftApp {
             color_picker_live: Vec::new(),
             after_transform_commit: None,
             raw_options_check: None,
+            pdf_page_place: None,
             tone_hist: None,
             doc_hist: None,
             doc_hist_preview: None,
