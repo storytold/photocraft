@@ -261,8 +261,9 @@ fn spawn_if_idle(app: &mut PhotocraftApp) {
 }
 
 /// Lay out and rasterize `layer` like `TextEngine::render`, but holding the shared engine only
-/// for the layout: the UI thread locks it every frame, and the rasterizing is most of the time.
-fn render(layer: &TextLayer, dpi: f32, format: PixelFormat) -> Surface {
+/// for the layout: the UI thread locks it every frame, and the rasterizing is most of the time. The font hover
+/// preview renders with it too.
+pub(crate) fn render(layer: &TextLayer, dpi: f32, format: PixelFormat) -> Surface {
     let layout = {
         let mut engine = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner);
         engine.layout(layer, dpi)
