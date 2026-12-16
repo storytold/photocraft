@@ -251,8 +251,8 @@ fn editing_an_earlier_sibling_tracks_the_active_entry_and_allows_reselection() {
     note_recent(&mut app);
     assert_eq!(
         app.ui.brush_picker_state.recent.first(),
-        Some(&BrushKey::PresetOccurrence { name: "Same name".into(), occurrence: 0 }),
-        "the active entry is re-noted under its new exact occurrence"
+        Some(&BrushKey::Preset("Same name".into())),
+        "the active first occurrence uses the canonical preset key"
     );
 
     app.run("tools.setBrush", json!({"preset": "Same name", "presetOccurrence": 1})).unwrap();
@@ -277,14 +277,18 @@ fn moving_distinct_tip_duplicates_drops_the_old_recent_occurrence() {
     note_recent(&mut app);
     app.run("tools.setBrush", json!({"preset": original_presets[1].name})).unwrap();
     note_recent(&mut app);
-    assert!(app.ui.brush_picker_state.recent.contains(&BrushKey::PresetOccurrence { name: "Same name".into(), occurrence: 0 }));
+    assert!(app.ui.brush_picker_state.recent.contains(&BrushKey::Preset("Same name".into())));
 
     app.run("brush.presets.move", json!({"name": "Same name", "occurrence": 1, "before": "Same name"})).unwrap();
     assert_eq!(app.session.tools.presets[0].brush.size, 22.0, "the moved occurrence changes the key-to-brush mapping");
     assert_eq!(app.session.tools.presets[1].brush.size, 11.0);
     note_recent(&mut app);
     assert!(
-        !app.ui.brush_picker_state.recent.iter().any(|key| matches!(key, BrushKey::PresetOccurrence { name, .. } if name == "Same name")),
+        !app.ui
+            .brush_picker_state
+            .recent
+            .iter()
+            .any(|key| matches!(key, BrushKey::Preset(name) | BrushKey::PresetOccurrence { name, .. } if name == "Same name")),
         "the old occurrence is removed when the distinct tip rows move"
     );
 }
