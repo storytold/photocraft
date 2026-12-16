@@ -1104,7 +1104,30 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
             let x0 = f64::from(c) * cell_w + ix;
             let y0 = f64::from(r) * cell_h + iy;
-            let thumb = (|| -> Result<photocraft_doc::Surface> {
+            let label = stem(path);
+            let caption_layout = if caption {
+                let size_pt = font_pt;
+                let baseline = y0 + box_h + caption_px * 0.75;
+                let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label});
+                if let Some(style) = &font_style {
+                    text["fontStyle"] = json!(style);
+                }
+                let layer = crate::type_cmds::new_text_layer(s, &text, "type.create")?;
+                let ink = {
+                    let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    photocraft_text::render::ink_bounds(&engine.layout(&layer, res as f32))
+                };
+                Some((text, baseline, ink))
+            } else {
+                None
+            };
+            let row_top = (f64::from(r) * cell_h).ceil() as i32;
+            let row_bottom = (f64::from(r + 1) * cell_h).floor();
+            let ink_limit = caption_layout.as_ref().and_then(|(_, _, ink)| {
+                let [_, top, _, bottom] = (*ink)?;
+                Some((row_bottom - (bottom - top)).floor() as i32)
+            });
+            let thumb = (|| -> Result<(photocraft_doc::Surface, i32)> {
                 let bytes = read_file(path)?;
                 let mut src = import(&file_name(path), &bytes)?;
                 // As File › Open: an untagged file is in the working space of its mode. The
@@ -1149,12 +1172,22 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
                 let k = fit(w, h);
-                let (tw, th) = ((w * k).round().min(box_w.floor()).max(1.0), (h * k).round().min(box_h.floor()).max(1.0));
+                let size = |scale: f64, height: f64| ((w * scale).round().min(box_w.floor()).max(1.0), (h * scale).round().min(height.floor()).max(1.0));
+                let (mut tw, mut th) = size(k, box_h);
+                let mut oy = (y0 + (box_h - th) / 2.0).round() as i32;
+                if let Some(limit) = ink_limit.filter(|limit| oy + th as i32 > *limit) {
+                    // Only re-fit when the caption needs more room, starting inside the row.
+                    let first = (y0.round() as i32).max(row_top);
+                    let room = f64::from(limit - first).min(box_h);
+                    if room >= 1.0 {
+                        (tw, th) = size((box_w / w).min(room / h), room);
+                        oy = first + ((room - th) / 2.0).floor() as i32;
+                    }
+                }
                 t.execute("image.imageSize", json!({"width": tw, "height": th, "resample": "bicubic"}))?;
                 let d = &t.active().ok_or(EngineError::NoDocument)?.doc;
                 let buf = photocraft_compose::flatten(d);
                 let ox = (x0 + (box_w - tw) / 2.0).round() as i32;
-                let oy = (y0 + (box_h - th) / 2.0).round() as i32;
                 let n = fmt.channels();
                 let convert = |from: &craft_cms::Profile| -> Result<Vec<f32>> {
                     let t = craft_cms::cached(from, &to, opts).map_err(crate::color_cmds::cms_err)?;
@@ -1165,16 +1198,15 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 let data = convert(&s.color().composite_profile(d)).or_else(|_| convert(&builtin))?;
                 let mut surf = photocraft_doc::Surface::new(fmt);
                 surf.write_region(photocraft_geom::Rect::new(ox, oy, ox + tw as i32, oy + th as i32), &data);
-                Ok(surf)
+                Ok((surf, oy + th as i32))
             })();
-            let surf = match thumb {
+            let (surf, image_bottom) = match thumb {
                 Ok(s) => s,
                 Err(e) => {
                     errors.push(json!({"file": path, "error": e.to_string()}));
                     continue;
                 }
             };
-            let label = stem(path);
             s.edit("Contact Sheet", |doc, active| {
                 let l = Layer::new(label.clone(), LayerContent::Raster(surf));
                 *active = Some(l.id);
@@ -1182,12 +1214,13 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok(())
             })?;
             placed += 1;
-            if caption {
-                let size_pt = font_pt;
-                let baseline = y0 + box_h + caption_px * 0.75;
-                let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label});
-                if let Some(style) = &font_style {
-                    text["fontStyle"] = json!(style);
+            if let Some((mut text, baseline, ink)) = caption_layout {
+                if let Some([_, top, _, bottom]) = ink {
+                    let lowest = f64::from(image_bottom) - top;
+                    let highest = row_bottom - bottom;
+                    if lowest <= highest {
+                        text["y"] = json!(baseline.clamp(lowest, highest));
+                    }
                 }
                 s.execute("type.create", text)?;
             }
