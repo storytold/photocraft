@@ -21,7 +21,7 @@ use crate::budgets::{BatchReplyBudget, MAX_PREVIEW_SIDE, check_png, json_bytes};
 use crate::headless::Headless;
 use crate::live::{Live, LiveConfig, Target};
 use crate::security::MAX_BATCH_STEPS;
-use crate::{AuthorizedWorkspace, AutomationError, files};
+use crate::{AuthorizedWorkspace, AutomationError, AutomationErrorCode, files};
 
 const HEADLESS_FILE_TOOL_ERROR: &str = "This tool is only available in headless mode. Start MCP with --headless to use it.";
 
@@ -162,6 +162,15 @@ pub struct ImportDataSetsParams {
     /// Field delimiter (default `,`).
     #[serde(default)]
     pub delimiter: Option<String>,
+    /// Text encoding: `auto` (default), `latin1`, `macRoman`, `utf8` or `utf16` (little-endian).
+    #[serde(default, deserialize_with = "present_string")]
+    pub encoding: Option<String>,
+}
+
+/// An optional string that, once given, is a string: an explicit `null` is refused, as `file.import.variableDataSets`
+/// refuses it, instead of reading as left out.
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -180,6 +189,10 @@ pub struct NewParams {
     /// white | black | transparent | #rrggbb
     #[serde(default)]
     pub background: Option<String>,
+    /// Pixels per inch, 1 to 30000 (default 72). Sets the print size and the ppi written to
+    /// exported files; the pixel dimensions stay as given.
+    #[serde(default)]
+    pub resolution: Option<f64>,
     #[serde(default)]
     pub name: Option<String>,
 }
@@ -410,7 +423,8 @@ pub struct UiSetParams {
     /// combine, subtract, intersect or exclude: how the next Pen path joins the selected shape
     /// layer or path), shapeStroke (an object patching width, align, cap, join, miterLimit,
     /// dashes, dashOffset and opacity; null disables the stroke). Shape stroke fields use
-    /// `shape.edit` names and units; colour comes from `tools.setColors`. useAlignedRendering
+    /// `shape.edit` names and units; the shape tools' own Fill and Stroke colours have no setter
+    /// (`tools.setColors` sets only the foreground and background). useAlignedRendering
     /// (boolean, the shape and Pen tools' Align Edges preference). frameShape (rectangle,
     /// ellipse, triangle, polygon or custom: the Frame tool's shape), frameSides (3..100, the
     /// polygon's sides), frameTarget (frame, content or both: what the selected frame's handles
@@ -439,7 +453,8 @@ pub struct UiSetParams {
     /// actionsPanel (an object patching buttonMode and collapsed for the Actions panel),
     /// presetBrowsers (an object keyed by preset panel, each patching view ("grid" or "list") and
     /// zoom of its browser), toolbarColumns (1 up to the toolbar's cells, its width in tool columns), recentView
-    /// ("grid" or "list", the Home screen's recent files) and toolPresetPicker (true opens the tool preset picker under
+    /// ("grid" or "list", the Home screen's recent files), pathSelectLayers ("active" or "all", the Path
+    /// Selection tool's Select: choice) and toolPresetPicker (true opens the tool preset picker under
     /// the options bar's tool icon, false closes it; `ui.inspect` reports it). Other fields are an error.
     pub fields: Value,
 }
@@ -527,7 +542,7 @@ fn into_command_rows(mut reply: Value) -> Vec<Value> {
 fn ok_json(v: &Value) -> CallToolResult {
     let text = match json_bytes(v).and_then(|bytes| String::from_utf8(bytes).map_err(|error| AutomationError::Other(error.to_string()))) {
         Ok(text) => text,
-        Err(error) => return fail(format!("{error}; operation may have completed")),
+        Err(error) => return fail_coded(format!("{error}; operation may have completed"), error.code()),
     };
     bounded_tool_result(CallToolResult::success(vec![Content::text(text)]))
 }
@@ -535,15 +550,42 @@ fn ok_json(v: &Value) -> CallToolResult {
 fn bounded_tool_result(result: CallToolResult) -> CallToolResult {
     match json_bytes(&result) {
         Ok(_) => result,
-        Err(error) => fail(format!("{error}; operation may have completed")),
+        Err(error) => fail_coded(format!("{error}; operation may have completed"), error.code()),
     }
 }
 
 fn fail(e: impl std::fmt::Display) -> CallToolResult {
-    let result = CallToolResult::error(vec![Content::text(e.to_string())]);
-    if json_bytes(&result).is_err() {
-        return CallToolResult::error(vec![Content::text("response budget exceeded; operation may have completed")]);
+    fail_coded(e, AutomationErrorCode::InternalError)
+}
+
+fn invalid_parameters(error: impl std::fmt::Display) -> CallToolResult {
+    fail_coded(error, AutomationErrorCode::InvalidParameters)
+}
+
+fn disabled_tool(reason: String) -> CallToolResult {
+    let code = AutomationErrorCode::CommandDisabled;
+    bounded_coded_error(reason.clone(), json!({"code": code, "error": reason, "reason": reason}), code)
+}
+
+fn fail_coded(error: impl std::fmt::Display, code: AutomationErrorCode) -> CallToolResult {
+    let error = error.to_string();
+    bounded_coded_error(error.clone(), json!({"code": code, "error": error}), code)
+}
+
+fn bounded_coded_error(text: String, structured: Value, code: AutomationErrorCode) -> CallToolResult {
+    let mut result = CallToolResult::error(vec![Content::text(text)]);
+    result.structured_content = Some(structured);
+    if json_bytes(&result).is_ok() {
+        return result;
     }
+    // The text still contains the full legacy details if only the structured copy was too large.
+    result.structured_content = Some(json!({"code": code}));
+    if json_bytes(&result).is_ok() {
+        return result;
+    }
+    let error = "response budget exceeded; operation may have completed";
+    let mut result = CallToolResult::error(vec![Content::text(error)]);
+    result.structured_content = Some(json!({"code": crate::AutomationErrorCode::BudgetExceeded, "error": error}));
     result
 }
 
@@ -555,7 +597,7 @@ fn no_backend() -> CallToolResult {
 
 fn png_result(png: &[u8], note: String) -> CallToolResult {
     if let Err(error) = check_png(png.len()) {
-        return fail(error);
+        return fail_coded(&error, error.code());
     }
     let b64 = base64::engine::general_purpose::STANDARD.encode(png);
     bounded_tool_result(CallToolResult::success(vec![Content::image(b64, "image/png"), Content::text(note)]))
@@ -566,31 +608,8 @@ fn png_result(png: &[u8], note: String) -> CallToolResult {
 /// hard amounts, because no approval can raise that ceiling, and adds the free memory when
 /// measured memory set the limit.
 fn attach_memory_error_details(obj: &mut Value, err: &AutomationError) {
-    let Some(obj) = obj.as_object_mut() else { return };
-    match err {
-        AutomationError::Import(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram })
-        | AutomationError::Engine(photocraft_engine::EngineError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram, .. }) => {
-            obj.insert("required".into(), json!(required));
-            obj.insert("soft".into(), json!(soft_limit));
-            obj.insert("softLimit".into(), json!(soft_limit));
-            obj.insert("hard".into(), json!(hard_limit));
-            obj.insert("hardLimit".into(), json!(hard_limit));
-            if let Some(avail) = available_ram {
-                obj.insert("available".into(), json!(avail));
-                obj.insert("availableRam".into(), json!(avail));
-            }
-        }
-        AutomationError::Import(photocraft_io::IoError::PsdImportBudget { required, limit, free_memory })
-        | AutomationError::Engine(photocraft_engine::EngineError::PsdHardBudget { required, limit, free_memory, .. }) => {
-            obj.insert("required".into(), json!(required));
-            obj.insert("hard".into(), json!(limit));
-            obj.insert("hardLimit".into(), json!(limit));
-            if let Some(free) = free_memory {
-                obj.insert("available".into(), json!(free));
-                obj.insert("availableRam".into(), json!(free));
-            }
-        }
-        _ => {}
+    if let Some(memory) = err.memory_details() {
+        memory.insert_into(obj);
     }
 }
 
@@ -601,9 +620,23 @@ fn to_result(r: Result<Value, AutomationError>) -> Result<CallToolResult, McpErr
             let mut obj = json!({"error": e.to_string()});
             attach_memory_error_details(&mut obj, &e);
             let text = serde_json::to_string(&obj).unwrap_or_else(|_| e.to_string());
-            CallToolResult::error(vec![Content::text(text)])
+            append_error_code_and_result(&mut obj, &e);
+            bounded_coded_error(text, obj, e.code())
         }
     })
+}
+
+fn append_error_code_and_result(obj: &mut Value, error: &AutomationError) {
+    obj["code"] = json!(error.code());
+    if let Some(reason) = error.disabled_reason() {
+        obj["reason"] = json!(reason);
+    }
+    if let AutomationError::CancelledWithPartial(partial)
+    | AutomationError::PathNotAuthorizedWithPartial { partial_result: partial, .. }
+    | AutomationError::ReportedApp { partial_result: Some(partial), .. } = error
+    {
+        obj["partialResult"] = partial.clone();
+    }
 }
 
 /// A `doc_place` call's command options, including the explicit high-memory approval.
@@ -722,7 +755,7 @@ impl PhotocraftMcp {
                  `photocraft-cli mcp --bridge 127.0.0.1:<port> --control-token-file <path>`"
             )
         };
-        Ok(fail(message))
+        Ok(disabled_tool(message))
     }
 
     /// Where calls go now: the backend's session or app, or the live mode's last resolve.
@@ -745,11 +778,11 @@ impl PhotocraftMcp {
 
     async fn screenshot(&self, b: &BridgeClient, max_side: Option<u32>) -> Result<CallToolResult, McpError> {
         if max_side.is_some_and(|side| side > MAX_PREVIEW_SIDE) {
-            return Ok(fail(format!("automation preview side exceeds {MAX_PREVIEW_SIDE} pixels")));
+            return Ok(fail_coded(format!("automation preview side exceeds {MAX_PREVIEW_SIDE} pixels"), crate::AutomationErrorCode::BudgetExceeded));
         }
         let response = match b.call_read("ui.screenshot", json!({})).await {
             Ok(response) => response,
-            Err(error) => return Ok(fail(error)),
+            Err(error) => return Ok(fail_coded(&error, error.code())),
         };
         let Some(encoded) = response.get("base64").and_then(Value::as_str) else {
             return Ok(fail("app screenshot response did not contain PNG data"));
@@ -761,10 +794,10 @@ impl PhotocraftMcp {
         let bytes = match downscale_png(&bytes, max_side.unwrap_or(0)) {
             Ok(Some(small)) => small,
             Ok(None) => bytes,
-            Err(error) => return Ok(fail(error)),
+            Err(error) => return Ok(fail_coded(&error, error.code())),
         };
         if let Err(error) = check_png(bytes.len()) {
-            return Ok(fail(error));
+            return Ok(fail_coded(&error, error.code()));
         }
         Ok(png_result(&bytes, "screenshot of the live app window".into()))
     }
@@ -840,7 +873,9 @@ impl PhotocraftMcp {
         }
     }
 
-    #[tool(description = "Open an image or document file and make it active. Returns index, size and import warnings.")]
+    #[tool(
+        description = "Open an image or document file and make it active. Returns index, size and import warnings. A file that is already open is not read again: its document, unsaved edits included, is made active and returned with alreadyOpen: true. The only open option, approve_high_memory, has nothing left to approve for such a file and is ignored. After Save As to a layered file, the document counts as that new file and the original path opens afresh. This reuse is the headless server's; with a bridge to the desktop app, the app opens the file as its own Open does."
+    )]
     async fn doc_open(&self, Parameters(p): Parameters<OpenParams>) -> Result<CallToolResult, McpError> {
         let path = PathBuf::from(&p.path);
         let approve = p.approve_high_memory;
@@ -863,7 +898,7 @@ impl PhotocraftMcp {
     async fn doc_place(&self, Parameters(p): Parameters<PlaceParams>) -> Result<CallToolResult, McpError> {
         let opts = place_options(&p);
         let (path, index) = (p.path, p.index);
-        self.headless_op(move |h| h.place(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
+        self.headless_op(move |h| h.place(index, &path, &opts)).await.map_or_else(|| Ok(disabled_tool(HEADLESS_FILE_TOOL_ERROR.into())), to_result)
     }
 
     #[tool(
@@ -876,7 +911,9 @@ impl PhotocraftMcp {
         }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);
-        self.headless_op(move |h| h.replace_smart_object(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
+        self.headless_op(move |h| h.replace_smart_object(index, &path, &opts))
+            .await
+            .map_or_else(|| Ok(disabled_tool(HEADLESS_FILE_TOOL_ERROR.into())), to_result)
     }
 
     #[tool(
@@ -901,7 +938,7 @@ impl PhotocraftMcp {
         }
         let opts = Value::Object(opts);
         let (dir, index) = (p.dir, p.index);
-        self.headless_op(move |h| h.export_layers(index, &dir, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
+        self.headless_op(move |h| h.export_layers(index, &dir, &opts)).await.map_or_else(|| Ok(disabled_tool(HEADLESS_FILE_TOOL_ERROR.into())), to_result)
     }
 
     #[tool(
@@ -923,7 +960,7 @@ impl PhotocraftMcp {
         }
         let opts = Value::Object(opts);
         let (dir, index) = (p.dir, p.index);
-        self.headless_op(move |h| h.export_data_sets(index, &dir, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
+        self.headless_op(move |h| h.export_data_sets(index, &dir, &opts)).await.map_or_else(|| Ok(disabled_tool(HEADLESS_FILE_TOOL_ERROR.into())), to_result)
     }
 
     #[tool(description = "Import a data set CSV from the read root into the document (the capability-scoped Import Variable Data Sets).")]
@@ -932,12 +969,15 @@ impl PhotocraftMcp {
         if let Some(v) = p.delimiter {
             opts.insert("delimiter".into(), json!(v));
         }
+        if let Some(v) = p.encoding {
+            opts.insert("encoding".into(), json!(v));
+        }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);
-        self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
+        self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await.map_or_else(|| Ok(disabled_tool(HEADLESS_FILE_TOOL_ERROR.into())), to_result)
     }
 
-    #[tool(description = "Create a new document (defaults: 1920x1080 RGB 8-bit white).")]
+    #[tool(description = "Create a new document (defaults: 1920x1080 RGB 8-bit white, 72 ppi).")]
     async fn doc_new(&self, Parameters(p): Parameters<NewParams>) -> Result<CallToolResult, McpError> {
         let mut params = serde_json::Map::new();
         if let Some(v) = p.width {
@@ -955,6 +995,9 @@ impl PhotocraftMcp {
         if let Some(v) = p.background {
             params.insert("background".into(), v.into());
         }
+        if let Some(v) = p.resolution {
+            params.insert("resolution".into(), v.into());
+        }
         if let Some(v) = p.name {
             params.insert("name".into(), v.into());
         }
@@ -962,15 +1005,18 @@ impl PhotocraftMcp {
     }
 
     #[tool(description = "Save the document. `.pcraft` is the lossless native format (incremental); other extensions \
-        (psd, png, jpg, tif, webp, exr, …) export. Without `path` only a PSD, PSB or .pcraft document is written back to its own file. `pcraftFullComposite` requests `composite/full.png`, which may be omitted; check the manifest's `full_composite` member. Returns warnings about anything the format cannot hold.")]
+        (psd, png, jpg, tif, webp, exr, …) export. Without `path` only a PSD, PSB or .pcraft document is written back to its own file. \
+        The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode. \
+        `pcraftFullComposite` requests `composite/full.png`, which may be omitted; check the manifest's `full_composite` member. Returns warnings about anything the format cannot hold.")]
     async fn doc_save(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         self.save_impl(p).await
     }
 
-    #[tool(description = "Export the document to another format (same as doc_save with an explicit path/format).")]
+    #[tool(description = "Export the document to another format (same as doc_save with an explicit path). \
+        The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode.")]
     async fn doc_export(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         if p.path.is_none() {
-            return Ok(fail("doc_export needs `path`"));
+            return Ok(invalid_parameters("doc_export needs `path`"));
         }
         self.save_impl(p).await
     }
@@ -997,7 +1043,7 @@ impl PhotocraftMcp {
     }
 
     #[tool(description = "Render the flattened document and return it as a PNG image (bridge mode: window screenshot).")]
-    async fn doc_render_preview(&self, Parameters(p): Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
+    async fn render_preview(&self, Parameters(p): Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
         let max = p.max_side.unwrap_or(1024);
         if let Some(r) = self
             .headless_op(move |h| {
@@ -1012,37 +1058,34 @@ impl PhotocraftMcp {
         {
             return Ok(match r {
                 Ok(png) => png_result(&png, format!("flattened preview (max side {max})")),
-                Err(e) => fail(e),
+                Err(e) => fail_coded(&e, e.code()),
             });
         }
         let Some(b) = self.bridge_client() else {
             return Ok(no_backend());
         };
         if p.index.is_some() {
-            return Ok(fail("`index` is only supported in headless mode; bridge previews capture the app window"));
+            return Ok(invalid_parameters("`index` is only supported in headless mode; bridge previews capture the app window"));
         }
         self.screenshot(&b, Some(max)).await
     }
 
-    #[tool(description = "Render a bounded flattened PNG preview (bridge mode: app window screenshot).")]
-    async fn render_preview(&self, p: Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
-        self.doc_render_preview(p).await
-    }
-
     #[tool(description = "Make the document at `index` active.")]
     async fn doc_select(&self, Parameters(p): Parameters<SelectParams>) -> Result<CallToolResult, McpError> {
-        match self.headless_op(move |h| h.select(p.index)).await {
-            Some(r) => to_result(r),
-            None => bridge_only_headless("doc_select"),
+        if let Some(r) = self.headless_op(move |h| h.select(p.index)).await {
+            return to_result(r);
         }
+        let Some(b) = self.bridge_client() else { return Ok(no_backend()) };
+        to_result(b.call("engine.execute", json!({"command": "document.activate", "params": {"document": p.index}})).await)
     }
 
     #[tool(description = "Close a document (default: the active one) without saving.")]
     async fn doc_close(&self, Parameters(p): Parameters<DocIndex>) -> Result<CallToolResult, McpError> {
-        match self.headless_op(move |h| h.close(p.index)).await {
-            Some(r) => to_result(r),
-            None => bridge_only_headless("doc_close"),
+        if let Some(r) = self.headless_op(move |h| h.close(p.index)).await {
+            return to_result(r);
         }
+        let Some(b) = self.bridge_client() else { return Ok(no_backend()) };
+        to_result(b.call("engine.execute", json!({"command": "file.close", "params": {"document": p.index, "save": "discard"}})).await)
     }
 
     #[tool(description = "Discover engine commands with {\"compact\": true} for rows with id, label and enabled. \
@@ -1061,7 +1104,7 @@ impl PhotocraftMcp {
         };
         let all = match all {
             Ok(v) => v,
-            Err(e) => return Ok(fail(e)),
+            Err(e) => return Ok(fail_coded(&e, e.code())),
         };
         let needle = p.filter.map(|f| f.to_lowercase());
         let enabled_only = p.enabled_only.unwrap_or(false);
@@ -1208,10 +1251,6 @@ fn same_target(a: Option<&Target>, b: Option<&Target>) -> bool {
     }
 }
 
-fn bridge_only_headless(name: &str) -> Result<CallToolResult, McpError> {
-    Ok(fail(format!("`{name}` is only available in headless mode (in the GUI use the window/tab UI or control_call)")))
-}
-
 impl PhotocraftMcp {
     async fn run_command(&self, id: String, params: Value, wait: bool) -> Result<CallToolResult, McpError> {
         to_result(self.step(id, params, wait, &mut Waiter::new(None), (0, 1)).await)
@@ -1220,19 +1259,31 @@ impl PhotocraftMcp {
     /// Run one command in either backend; `at` is its place in a batch, for progress.
     async fn step(&self, id: String, params: Value, wait: bool, waiter: &mut Waiter, at: (usize, usize)) -> Result<Value, AutomationError> {
         let none = || Err(AutomationError::Other("internal error: no headless session or app bridge".into()));
+        let reports_partial_cancellation = id == "file.automate.batch";
+        let reports_action_refusal = matches!(id.as_str(), "actions.play" | "actions.conditional");
         // Live mode goes wherever its last resolve pointed: the app, or a headless session.
-        match (self.headless_session(), self.bridge_client()) {
+        let result = match (self.headless_session(), self.bridge_client()) {
             (Some(_), _) if wait => self.headless_wait(id, params, waiter, at).await.unwrap_or_else(none),
             (Some(_), _) => self.headless_op(move |h| h.command_start(&id, params, false)).await.unwrap_or_else(none),
             (None, Some(b)) if wait => self.bridge_wait(&b, id, params, waiter, at).await,
             (None, Some(b)) => b.call("engine.execute", json!({"command": id, "params": params, "wait": false})).await,
             (None, None) => none(),
-        }
+        };
+        result.and_then(|value| {
+            if reports_partial_cancellation && value.get("cancelled").and_then(Value::as_bool) == Some(true) {
+                return Err(AutomationError::CancelledWithPartial(value));
+            }
+            if reports_action_refusal && photocraft_engine::actions_cmds::action_path_refused(&value) {
+                let message = value["failed"]["error"].as_str().unwrap_or("action step was denied").to_owned();
+                return Err(AutomationError::PathNotAuthorizedWithPartial { message, partial_result: value });
+            }
+            Ok(value)
+        })
     }
 
     async fn batch(&self, p: BatchParams, mut waiter: Waiter) -> Result<CallToolResult, McpError> {
         if p.steps.len() > MAX_BATCH_STEPS {
-            return Ok(fail(format!("batch contains {} steps; maximum is {MAX_BATCH_STEPS}", p.steps.len())));
+            return Ok(fail_coded(format!("batch contains {} steps; maximum is {MAX_BATCH_STEPS}", p.steps.len()), crate::AutomationErrorCode::BudgetExceeded));
         }
         let stop = p.stop_on_error.unwrap_or(true);
         let total = p.steps.len();
@@ -1250,7 +1301,11 @@ impl PhotocraftMcp {
             }
             if !same_target(pinned.as_ref(), self.target().as_ref()) {
                 failed += 1;
-                results.push(json!({"ok": false, "error": "PhotoCraft restarted (or the session changed) during the batch; this step and the ones after it did not run"}));
+                results.push(json!({
+                    "ok": false,
+                    "error": "PhotoCraft restarted (or the session changed) during the batch; this step and the ones after it did not run",
+                    "code": crate::AutomationErrorCode::InternalError,
+                }));
                 break;
             }
             let response = self.step(s.id, s.params.unwrap_or_else(|| json!({})), s.wait.unwrap_or(true), &mut waiter, (i, total)).await;
@@ -1260,12 +1315,17 @@ impl PhotocraftMcp {
                 Err(error) => {
                     let mut obj = json!({"ok": false, "error": error.to_string()});
                     attach_memory_error_details(&mut obj, &error);
+                    append_error_code_and_result(&mut obj, &error);
                     obj
                 }
             };
             if let Err(error) = reply_budget.charge(&result) {
                 failed += 1;
-                results.push(json!({"ok": false, "error": format!("batch response budget exceeded; current step may have completed: {error}")}));
+                results.push(json!({
+                    "ok": false,
+                    "error": format!("batch response budget exceeded; current step may have completed: {error}"),
+                    "code": error.code(),
+                }));
                 break;
             }
             results.push(result);
@@ -1296,36 +1356,30 @@ impl PhotocraftMcp {
         let tga_bits = match p.tga_bits.map(|b| (b, photocraft_io::TgaBits::from_bits(u64::from(b)))) {
             None => None,
             Some((_, Some(bits))) => Some(bits),
-            Some((b, None)) => return Ok(fail(format!("`tgaBits` must be 24 or 32, got {b}"))),
+            Some((b, None)) => return Ok(invalid_parameters(format!("`tgaBits` must be 24 or 32, got {b}"))),
         };
         let dpx_bits = match p.dpx_bits.map(|b| (b, photocraft_io::DpxBits::from_bits(u64::from(b)))) {
             None => None,
             Some((_, Some(bits))) => Some(bits),
-            Some((b, None)) => return Ok(fail(format!("`dpxBits` must be 8, 10, 12 or 16, got {b}"))),
+            Some((b, None)) => return Ok(invalid_parameters(format!("`dpxBits` must be 8, 10, 12 or 16, got {b}"))),
         };
         let tiff_compression = match photocraft_engine::file_cmds::tiff_compression_param(&json!({"tiffCompression": p.tiff_compression}), "save") {
             Ok(c) => c,
-            Err(e) => return Ok(fail(e.to_string())),
+            Err(e) => return Ok(fail_coded(&e, e.automation_code())),
         };
         if let Some(q) = p.quality.filter(|q| !(1..=100).contains(q)) {
-            return Ok(fail(format!("`quality` must be a whole number from 1 to 100, got {q}")));
+            return Ok(invalid_parameters(format!("`quality` must be a whole number from 1 to 100, got {q}")));
         }
         let dds_compression = match p.dds_compression.as_deref().map(|c| (c, photocraft_io::dds_compression(c))) {
             None => None,
             Some((_, Some(c))) => Some(c),
-            Some((c, None)) => return Ok(fail(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),
+            Some((c, None)) => return Ok(invalid_parameters(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),
         };
         if let Some(b) = self.bridge_client() {
-            // The bridge forwards to the running app's `app.save`, which takes only an optional
-            // path (without one it writes back to the document's own layered file, as headless
-            // does), the Targa bits, the DDS options, the TIFF compression, transparency and
-            // pyramid, and Maximize Compatibility, so the other options are headless-only. Saying
-            // so beats saving with defaults while the caller believes their quality or format was
-            // applied.
+            // The desktop save takes the active document and the format from the path. Refuse
+            // options it cannot apply instead of silently exporting a different result.
             let unsupported: Vec<&str> = [
                 p.format.is_some().then_some("format"),
-                p.quality.is_some().then_some("quality"),
-                p.tiff_layers.then_some("tiffLayers"),
                 p.pcraft_full_composite.is_some().then_some("pcraftFullComposite"),
                 dpx_bits.is_some().then_some("dpxBits"),
                 p.pdf_spot_plates.is_some().then_some("pdfSpotPlates"),
@@ -1335,11 +1389,14 @@ impl PhotocraftMcp {
             .flatten()
             .collect();
             if !unsupported.is_empty() {
-                return Ok(fail(format!("bridge mode saves with the app's current settings; `{}` need headless mode", unsupported.join("`, `"))));
+                return Ok(invalid_parameters(format!("bridge mode saves with the app's current settings; `{}` need headless mode", unsupported.join("`, `"))));
             }
             let mut params = json!({});
             if let Some(path) = p.path {
                 params["path"] = json!(path);
+            }
+            if let Some(quality) = p.quality {
+                params["qualityPercent"] = json!(quality);
             }
             if let Some(bits) = tga_bits {
                 params["tgaBits"] = json!(bits.bits());
@@ -1359,6 +1416,9 @@ impl PhotocraftMcp {
             }
             if p.tiff_pyramid {
                 params["tiffPyramid"] = json!(true);
+            }
+            if p.tiff_layers {
+                params["tiffLayers"] = json!(true);
             }
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);
@@ -1476,6 +1536,32 @@ mod tests {
         let error = fail("x".repeat(crate::budgets::MAX_RESPONSE_BYTES));
         assert_eq!(error.is_error, Some(true));
         assert!(json_bytes(&error).is_ok());
+    }
+
+    #[test]
+    fn mcp_typed_errors_keep_the_existing_text_and_engine_details() {
+        use photocraft_engine::EngineError;
+
+        let error = EngineError::Disabled("filter.example".into(), "Select a layer first".into());
+        let message = error.to_string();
+        let result = to_result(Err(error.into())).unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(serde_json::to_value(&result.content).unwrap()[0]["text"], json!({"error": message}).to_string());
+        assert_eq!(
+            result.structured_content,
+            Some(json!({
+                "code": "command_disabled", "error": message, "reason": "Select a layer first",
+            }))
+        );
+
+        let memory = EngineError::PsdApprovalRequired { name: "large.psd".into(), required: 300, soft_limit: 200, hard_limit: 400, available_ram: None };
+        let result = to_result(Err(memory.into())).unwrap();
+        let structured = result.structured_content.unwrap();
+        assert_eq!(structured["code"], "budget_exceeded");
+        assert_eq!(structured["required"], 300);
+        assert_eq!(structured["softLimit"], 200);
+        assert_eq!(structured["hardLimit"], 400);
+        assert!(structured.get("availableRam").is_none());
     }
 
     #[test]

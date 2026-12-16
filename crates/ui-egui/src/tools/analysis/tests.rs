@@ -128,6 +128,41 @@ fn note_tool_and_panel_state() {
     assert_eq!(app.session.active().unwrap().doc.notes[0].position, [60.0, 50.0]);
 }
 
+/// #13164: selecting a note loads its values even when no options bar will draw to restore the defaults.
+#[test]
+fn hidden_note_options_restore_defaults_after_delete_or_deselect() {
+    for delete in [true, false] {
+        let (mut app, ctx) = app();
+        app.ui.tool = Tool::Note;
+        crate::menus::invoke(&mut app, &ctx, "window.panel.options", json!({"show": false})).unwrap();
+        assert!(!app.ui.panels.options_bar);
+        let default_color = [0.25, 0.5, 1.0];
+        app.ui.analysis.note_default_author = "Editor".into();
+        app.ui.analysis.note_default_color = default_color;
+        app.run("notes.add", json!({"x": 20, "y": 20, "author": "Reviewer", "color": [1.0, 0.5, 0.75]})).unwrap();
+        down(&mut app, 22.0, 22.0, egui::Modifiers::NONE);
+        up(&mut app, 22.0, 22.0);
+        assert_eq!(app.ui.analysis.note_selected, Some(0));
+        if delete {
+            super::note_alerts::ask_delete_note(&mut app, 0);
+            let id = crate::dialogs::alerts::prompt_tagged::<super::note_alerts::NoteQuestion>(&app).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            assert!(app.session.active().unwrap().doc.notes.is_empty());
+        } else {
+            app.ui.analysis.note_selected = None;
+        }
+        for x in [90.0, 160.0] {
+            down(&mut app, x, 60.0, egui::Modifiers::NONE);
+            up(&mut app, x, 60.0);
+            let notes = &app.session.active().unwrap().doc.notes;
+            let added = notes.last().unwrap();
+            assert_eq!(added.position, [x, 60.0]);
+            assert_eq!(added.author, "Editor");
+            assert_eq!(added.color.to_rgb(), default_color);
+        }
+    }
+}
+
 /// Clicking a note with the Note tool shows its author and colour in the options bar (#7940),
 /// so a note from a PSD reads as itself, not as the next note's defaults.
 #[test]
@@ -256,8 +291,9 @@ fn a_denied_synthetic_click_reports_the_refusal_instead_of_saying_nothing() {
     on_a_layer(&mut app);
     rule(&mut app);
     app.automation_input = true;
-    app.services.automation_command =
-        Some(Box::new(|id, _| if id == "image.analysis.straightenLayer" { Err("straightening is denied".into()) } else { Ok(()) }));
+    app.services.automation_command = Some(Box::new(|id, _| {
+        if id == "image.analysis.straightenLayer" { Err(photocraft_engine::EngineError::Other("straightening is denied".into())) } else { Ok(()) }
+    }));
     let mut h = ruler_bar(app);
     assert!(!h.get_by_label("Straighten Layer").accesskit_node().is_disabled(), "the layer is a valid target");
     let steps = h.state().session.active().unwrap().history.past_len();
@@ -293,6 +329,24 @@ fn a_hidden_layer_keeps_the_button_and_the_click_shows_the_alert() {
     assert!(std::sync::Arc::ptr_eq(&before, &now.doc), "the document was not touched");
     assert_eq!(now.history.past_len(), steps, "no History step");
     assert!(ruler(st).is_some(), "the ruler line is still there");
+}
+
+/// #11989: the Ruler bar writes its readouts in the Preferences › Units & Rulers unit, as the canvas's rulers do, not
+/// always in pixels: in percent X is a share of the width.
+#[test]
+fn the_ruler_readouts_follow_the_units_preference() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let x_in = |unit: &str| {
+        let (mut app, _) = app();
+        app.run("image.analysis.rulerTool", json!({"start": [50, 10], "end": [150, 10]})).unwrap();
+        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit})).unwrap();
+        let h = ruler_bar(app);
+        // The readout is the labelled group; its caption is a Label of the same name.
+        h.get_by_role_and_label(egui::accesskit::Role::Group, "X").accesskit_node().value().unwrap_or_default().to_string()
+    };
+    let (pixels, percent) = (x_in("pixels"), x_in("percent"));
+    assert!(!pixels.is_empty() && !pixels.contains('%'), "pixels: {pixels:?}");
+    assert!(percent.contains('%') && percent != pixels, "percent of the width: {percent:?} (pixels {pixels:?})");
 }
 
 /// The messages of the alerts open on the host.

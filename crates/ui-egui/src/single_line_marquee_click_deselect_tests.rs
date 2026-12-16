@@ -169,3 +169,25 @@ fn a_drag_away_and_back_keeps_the_selection() {
         assert_eq!(history(&app), before, "{tool:?}: no History step");
     }
 }
+
+/// A click on a lone selected line that snaps to a guide a few pixels away selects the guide's
+/// line instead of deselecting: only a commit on the selected line itself deselects.
+#[test]
+fn a_click_that_snaps_to_another_line_selects_that_line() {
+    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        let mut snapped = app(tool);
+        snapped.run("select.rect", line(tool, 70, "replace")).unwrap();
+        let orientation = if tool == Tool::SingleRowMarquee { "horizontal" } else { "vertical" };
+        snapped.run("view.newGuide", json!({"orientation": orientation, "position": 73})).unwrap();
+        snapped.ui.extras.snap = true;
+        crate::canvas::testing::shown(&mut snapped);
+        let i = snapped.session.active_index().unwrap();
+        snapped.ui.views[i].zoom = 1.0;
+        crate::canvas::testing::shown(&mut snapped);
+        click(&mut snapped, tool, 70.5, Modifiers::NONE);
+        let mut on_70 = app(tool);
+        on_70.run("select.rect", line(tool, 70, "replace")).unwrap();
+        assert!(snapped.session.active().unwrap().doc.selection.is_some(), "{tool:?}: the snapped line is selected, not deselected");
+        assert_ne!(mask(&snapped), mask(&on_70), "{tool:?}: the selection moved to the guide's line");
+    }
+}

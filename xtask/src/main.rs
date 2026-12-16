@@ -126,6 +126,14 @@ fn main() -> ExitCode {
 
 /// Workspace root (parent of the xtask crate).
 pub fn root() -> PathBuf {
+    // A cached xtask can contain the checkout path of a different CI runner.
+    if let Some(workspace) = std::env::var_os("GITHUB_WORKSPACE").map(PathBuf::from)
+        && workspace.is_absolute()
+        && workspace.join("Cargo.toml").is_file()
+        && workspace.join("xtask/Cargo.toml").is_file()
+    {
+        return workspace;
+    }
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     manifest_dir.parent().expect("xtask has a parent dir").to_path_buf()
 }
