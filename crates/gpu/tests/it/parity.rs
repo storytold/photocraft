@@ -1676,6 +1676,42 @@ fn gradient_overlay_centre_gpu_matches_cpu() {
     }
 }
 
+/// #14961: an unlinked, unrotated Pattern Overlay reads a magnified tile at pixel indices and
+/// rounds a half-pixel phase on the GPU as on the CPU; linked, rotated and minified overlays keep
+/// today's sampling on both.
+#[test]
+fn pattern_overlay_resampling_gpu_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let pat = checker_pattern();
+    let cases: [(f32, f32, bool, (f32, f32)); 8] = [
+        (2.0, 0.0, false, (0.0, 0.0)),
+        (1.5, 0.0, false, (0.0, 0.0)),
+        (2.0, 0.0, false, (10.0, 0.0)),
+        (1.0, 0.0, false, (25.5, -3.5)),
+        (3.25, 0.0, false, (2.5, 1.0)),
+        (0.5, 0.0, false, (0.5, 0.0)),
+        (2.0, 45.0, false, (0.0, 0.0)),
+        (2.0, 0.0, true, (0.5, 0.0)),
+    ];
+    for (scale, angle, link, phase) in cases {
+        let mut doc = Document::with_background("Pattern overlay resampling", Size::new(160, 120), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        doc.patterns.push(pat.clone());
+        let mut layer = Layer::raster("Shape", PixelFormat::RGBA8);
+        layer.surface_mut().unwrap().fill_rect(Rect::new(20, 15, 140, 105), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+        layer.effects.items.push(Effect::PatternOverlay {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            name: pat.name.clone(),
+            id: pat.id.clone(),
+            scale,
+            angle,
+            link,
+            phase,
+        });
+        doc.layers.push(layer);
+        diff_rect(&mut g, &doc, doc.bounds(), &format!("pattern overlay scale {scale} angle {angle} link {link} phase {phase:?}")).unwrap();
+    }
+}
+
 /// #14910: with Align with Layer on, the GPU lays a Gradient Overlay out over the 8-bit layer's
 /// half-opaque pixels like the CPU (squares at 100 % and N %, the box grows only from N = 50 on),
 /// at 16 bit the same way (#16805), and at 32 bit over every visible pixel as before.
@@ -2683,6 +2719,44 @@ fn layer_effects_move_with_a_layer_overhanging_the_canvas() {
         let moved = s.translated(dx, dy, s.content_bounds());
         *d.layers[1].surface_mut().unwrap() = moved;
         let s = fx_check(&mut g, &d, &format!("moved by ({dx}, {dy})"));
+        assert_eq!(s.fx_programs, 0, "moved by ({dx}, {dy}): {s:?}");
+    }
+}
+
+#[test]
+fn layer_effects_move_with_a_layer_much_larger_than_the_canvas() {
+    // A pasted photo far larger than the canvas, with layer effects, dragged with the Move tool
+    // (#11236): its effect region is cut to the canvas window, so it keeps its place while every
+    // tile of the layer changes. Only where the effect shape really changed is rebuilt, and the
+    // result still matches the CPU.
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(160, 120, SampleType::U8);
+    let mut l = noise_layer("photo", PixelFormat::RGBA8, Rect::new(-220, -160, 380, 280), 5, 1.0);
+    // A hole inside the canvas, and one far outside the effect window.
+    l.surface_mut().unwrap().fill_rect(Rect::new(60, 40, 90, 70), &[0.0, 0.0, 0.0, 0.0]);
+    l.surface_mut().unwrap().fill_rect(Rect::new(300, 200, 340, 240), &[0.0, 0.0, 0.0, 0.0]);
+    l.effects.items = vec![
+        Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 120.0, 6.0, 5.0, 0.0)),
+        Effect::InnerGlow(glow(FxPaint::Color(Color::rgb(1.0, 0.9, 0.2)), GlowTechnique::Softer, 7.0, 0.1, GlowSource::Edge)),
+        Effect::Stroke(stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0)))),
+    ];
+    d.layers.push(l);
+    let first = fx_check(&mut g, &d, "initial");
+    assert!(first.fx_programs > 0 && first.fx_shapes == 1, "{first:?}");
+    let drag = |g: &mut Gpu, d: &mut Document, dx: i32, dy: i32, what: &str| {
+        let s = d.layers[1].surface().unwrap();
+        let moved = s.translated(dx, dy, s.content_bounds());
+        *d.layers[1].surface_mut().unwrap() = moved;
+        fx_check(g, d, what)
+    };
+    // The canvas hole moves: maps are redone around it only.
+    let s = drag(&mut g, &mut d, 3, 2, "moved with the hole in view");
+    assert!(s.fx_pixels < first.fx_pixels / 2, "partial {} vs full {}: {s:?}", s.fx_pixels, first.fx_pixels);
+    // Fill the canvas hole: from now on the window sees opaque pixels only, however it moves.
+    d.layers[1].surface_mut().unwrap().fill_rect(Rect::new(60, 40, 95, 75), &[0.3, 0.6, 0.9, 1.0]);
+    fx_check(&mut g, &d, "hole filled");
+    for (dx, dy) in [(5, -4), (-9, 7), (2, 3)] {
+        let s = drag(&mut g, &mut d, dx, dy, &format!("moved by ({dx}, {dy})"));
         assert_eq!(s.fx_programs, 0, "moved by ({dx}, {dy}): {s:?}");
     }
 }

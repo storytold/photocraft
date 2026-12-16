@@ -698,6 +698,7 @@ Running out of memory in the browser: a failed allocation aborts the WebAssembly
 To build and serve the web app entirely in Docker, run from the repository root:
 
 ```sh
+docker login dhi.io   # the base images are Docker Hardened Images
 docker build --load -t photocraft-web:local .
 docker run --rm -p 8080:8080 photocraft-web:local
 ```
