@@ -68,6 +68,12 @@ fn has_motion(d: &Descriptor) -> bool {
 
 /// The timeline the resource's settings describe, ignoring `hasMotion`; Err names what is wrong.
 fn settings(d: &Descriptor) -> Result<Timeline, String> {
+    settings_noted(d).map(|(t, _)| t)
+}
+
+/// [`settings`], and a note for each playhead or work-area time that was missing, negative or out
+/// of range and so was defaulted or moved.
+fn settings_noted(d: &Descriptor) -> Result<(Timeline, Vec<String>), String> {
     let fps = num(d.get("frameRate")).ok_or("it has no frame rate")?;
     if !(fps.is_finite() && fps > 0.0 && fps <= MAX_FPS) {
         return Err(format!("its frame rate {fps} is not above 0 and at most {MAX_FPS}"));
@@ -79,12 +85,27 @@ fn settings(d: &Descriptor) -> Result<Timeline, String> {
         return Err(format!("its duration of {duration} frames is above the {MAX_DURATION} frames supported"));
     }
     let duration = duration as usize;
+    let mut notes = Vec::new();
+    let mut at = |key: &str, what: &str, default: usize| match seconds(d, key) {
+        Some(s) => frames(s, fps),
+        None => {
+            notes.push(format!("the {what} ({key}) is missing, negative or not a time; it is set to frame {default}"));
+            default
+        }
+    };
     let mut t = Timeline::new(duration, fps);
-    t.current = seconds(d, "time").map_or(0, |s| frames(s, fps));
-    t.work_start = seconds(d, "workInTime").map_or(0, |s| frames(s, fps));
-    t.work_end = seconds(d, "workOutTime").map_or(duration, |s| frames(s, fps));
+    t.current = at("time", "playhead", 0);
+    t.work_start = at("workInTime", "work area start", 0);
+    t.work_end = at("workOutTime", "work area end", duration);
+    let read = (t.current, t.work_start, t.work_end);
     t.clamp();
-    Ok(t)
+    if read != (t.current, t.work_start, t.work_end) {
+        notes.push(format!(
+            "the playhead {} and work area {}..{} are outside the {duration} frames or empty; they are moved to {} and {}..{}",
+            read.0, read.1, read.2, t.current, t.work_start, t.work_end
+        ));
+    }
+    Ok((t, notes))
 }
 
 /// Every `tmln` item of a layer's preserved `shmd` blocks, in order (a layer may carry more than
@@ -97,6 +118,12 @@ fn layer_timelines(l: &Layer) -> impl Iterator<Item = Vec<u8>> + '_ {
 /// happens to use the key is someone else's data and stays as it is.
 fn is_layer_timeline(it: &MetadataItem) -> bool {
     it.key == LAYER_TIMELINE && it.signature == *b"8BIM"
+}
+
+/// Whether a layer has a `shmd` block that does not parse (so [`layer_timelines`] skips it) and
+/// whose bytes mention a `tmln` item: timeline data that cannot be read.
+fn unparsable_timeline_block(l: &Layer) -> bool {
+    l.psd_blocks.iter().filter(|(k, _)| k == b"shmd").any(|(_, shmd)| parse_shmd(shmd).is_err() && shmd.windows(4).any(|w| w == LAYER_TIMELINE))
 }
 
 fn any_layer_timeline(doc: &Document) -> bool {
@@ -121,7 +148,8 @@ fn layer_warnings(doc: &Document) -> Vec<String> {
         if l.psd_blocks.iter().any(|(k, _)| k == b"PxSc") {
             warnings.push(format!("layer \"{}\": its video footage was not imported; the layer shows the frame saved in the file", l.name));
         }
-        let (mut unreadable, mut time_range) = (false, false);
+        // A `shmd` block that does not parse is skipped by `layer_timelines`; it may hold a `tmln` item.
+        let (mut unreadable, mut time_range) = (unparsable_timeline_block(l), false);
         let mut keyed: Vec<String> = Vec::new();
         for data in layer_timelines(l) {
             let Ok(vd) = parse_descriptor(&data) else {
@@ -129,10 +157,24 @@ fn layer_warnings(doc: &Document) -> Vec<String> {
                 continue;
             };
             time_range |= vd.descriptor.get("timeScope").is_some();
-            let Some(Value::List(tracks)) = vd.descriptor.get("trackList") else { continue };
+            let tracks = match vd.descriptor.get("trackList") {
+                None => continue,
+                Some(Value::List(tracks)) => tracks,
+                Some(_) => {
+                    unreadable = true;
+                    continue;
+                }
+            };
             for t in tracks {
                 let (Value::Descriptor(t) | Value::GlobalObject(t)) = t else { continue };
-                let has_keys = matches!(t.get("keyList"), Some(Value::List(keys)) if !keys.is_empty());
+                let has_keys = match t.get("keyList") {
+                    None => false,
+                    Some(Value::List(keys)) => !keys.is_empty(),
+                    Some(_) => {
+                        unreadable = true;
+                        false
+                    }
+                };
                 let name = track_name(t);
                 if has_keys && !keyed.contains(&name) {
                     keyed.push(name);
@@ -164,8 +206,11 @@ pub(crate) fn import(doc: &mut Document) -> Vec<String> {
         None if layered => warnings.push("timeline: layers carry timeline data, but the file has no timeline settings; no timeline was created".to_owned()),
         None => {}
         Some(Err(e)) => warnings.push(format!("timeline: the timeline settings could not be read and were not imported: {e}")),
-        Some(Ok(vd)) if has_motion(&vd.descriptor) || layered => match settings(&vd.descriptor) {
-            Ok(t) => doc.timeline = Some(t),
+        Some(Ok(vd)) if has_motion(&vd.descriptor) || layered => match settings_noted(&vd.descriptor) {
+            Ok((t, notes)) => {
+                doc.timeline = Some(t);
+                warnings.extend(notes.into_iter().map(|n| format!("timeline: {n}")));
+            }
             Err(why) => warnings.push(format!("timeline: the timeline settings were not imported: {why}")),
         },
         Some(Ok(_)) => {}
@@ -239,15 +284,16 @@ fn file_timeline(doc: &Document) -> Option<Timeline> {
     if has_motion(&d) || any_layer_timeline(doc) { settings(&d).ok() } else { None }
 }
 
-/// Whether the file opened with a timeline that was deleted since. Only then do the resource and
-/// the layers' timeline data change on export: data that made no timeline on import (no or
-/// unusable settings) is kept as it is.
+/// Whether the file opened with a timeline that was deleted since. Only then do the layers lose
+/// their `tmln` items on export, and the resource is kept with `hasMotion` cleared; data that made
+/// no timeline on import (no or unusable settings) is kept as it is. (An existing timeline that
+/// differs from the file's rewrites the resource too, see [`export_resource`].)
 pub(crate) fn deleted(doc: &Document) -> bool {
     doc.timeline.is_none() && file_timeline(doc).is_some()
 }
 
-/// The resource to write: `None` keeps the preserved one, `Some(None)` writes none, `Some(Some)`
-/// is new resource data.
+/// The resource to write: `None` keeps the preserved one, `Some(Some)` is new resource data. It
+/// is never `Some(None)`: a deleted timeline is written as the resource with `hasMotion` cleared.
 pub(crate) fn export_resource(doc: &Document) -> Option<Option<Vec<u8>>> {
     let Some(t) = &doc.timeline else {
         // Deleted: the preserved resource with `hasMotion` cleared. It is clear already when only

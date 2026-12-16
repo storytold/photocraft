@@ -192,7 +192,7 @@ pub(crate) fn layerless_file(
         resources.push(ImageResource::new(ids::EXIF, photocraft_codecs::export_exif(e, ppi).into_owned()));
     }
     // The timeline: the preserved resource while it still reads as the document's, else
-    // regenerated (or dropped), as in the layered export.
+    // regenerated (a deleted timeline is written with `hasMotion` cleared), as in the layered export.
     let timeline = crate::timeline_map::export_resource(doc);
     let timeline_regenerated = timeline.is_some();
     resources.extend(timeline.flatten().map(|data| ImageResource::new(crate::timeline_map::TIMELINE, data)));
