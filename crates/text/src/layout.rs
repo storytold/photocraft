@@ -120,6 +120,9 @@ pub struct LineInfo {
     /// Visual extent along the baseline.
     pub x0: f32,
     pub x1: f32,
+    /// Where the line's list marker ends, after the space it hangs; `None` for a line without a marker. The caret of an
+    /// empty list item is there.
+    pub marker_end: Option<f32>,
     pub ascent: f32,
     pub descent: f32,
     pub paragraph: usize,
@@ -268,13 +271,9 @@ impl TextLayout {
         let li = self.lines.iter().position(|l| offset >= l.range.start && offset <= l.range.end).unwrap_or(self.lines.len().saturating_sub(1));
         match self.lines.get(li) {
             Some(l) => {
-                let x = self
-                    .clusters
-                    .iter()
-                    .filter(|c| c.line == li && c.range.end == offset)
-                    .map(|c| if c.rtl { c.x } else { c.x + c.advance })
-                    .next()
-                    .unwrap_or(l.x1);
+                let after = self.clusters.iter().filter(|c| c.line == li && c.range.end == offset).map(|c| if c.rtl { c.x } else { c.x + c.advance }).next();
+                let empty_item = || self.clusters.iter().all(|c| c.line != li).then_some(l.marker_end).flatten();
+                let x = after.or_else(empty_item).unwrap_or(l.x1);
                 let (top, bottom) = span(l);
                 (x, top, bottom)
             }

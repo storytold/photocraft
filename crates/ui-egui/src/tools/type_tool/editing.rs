@@ -283,20 +283,31 @@ pub(super) fn start_list(app: &mut PhotocraftApp, caret: usize) -> Option<usize>
         return None;
     }
     let bullet = typed.chars().next()?.to_string();
+    // A style chosen at the caret is for the item's text, which starts where the removed characters did.
+    let pending = super::insertion_style::pending(app).cloned();
     let first = caret.checked_sub(typed.chars().count())?;
-    let params = json!({"layer": ed.layer, "replace": {"start": first, "end": caret, "text": ""}, "coalesce": ed.session});
+    // One command, so the session gets one undo step: none shows the paragraph without both the characters and the list.
+    let params = json!({
+        "layer": ed.layer,
+        "replace": {"start": first, "end": caret, "text": ""},
+        "paragraph": {"list": list, "listBullet": bullet},
+        "coalesce": ed.session,
+    });
+    crate::type_transform::finish(app);
     if let Err(e) = app.run("type.edit", params) {
         app.ui.status = e;
         app.ui.status_error = true;
         return None;
     }
-    set_style(app, &ed, (first, first), json!({ "list": list, "listBullet": bullet }), false);
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.caret = first;
         ed.anchor = first;
     }
-    // The pending typing style was for the removed characters' caret.
-    app.ui.type_insertion_style = None;
+    app.ui.type_insertion_style = pending.and_then(|mut p| {
+        p.caret = first;
+        p.revision = app.session.active()?.revision;
+        Some(p)
+    });
     Some(first)
 }
 

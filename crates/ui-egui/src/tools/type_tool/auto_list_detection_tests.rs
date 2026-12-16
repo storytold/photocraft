@@ -71,3 +71,24 @@ fn list_triggers_stay_text_with_the_preference_off() {
         assert_eq!(paragraphs(&app, id), (typed.to_string(), vec![None, None]), "{typed:?}: no list, the characters stay");
     }
 }
+
+#[test]
+fn a_style_chosen_at_the_caret_before_the_trigger_applies_to_the_item_text() {
+    let (mut app, id) = new_layer(true);
+    type_chars(&mut app, "1.");
+    assert!(super::super::insertion_style::step_baseline_shift(&mut app, 5.0), "a pending baseline shift at the caret");
+    type_chars(&mut app, " x");
+    assert_eq!(paragraphs(&app, id), ("x".to_string(), vec![Some(ParagraphList { kind: ListKind::Numbered, tier: 0 })]));
+    let t = super::text_layer(&app.session.active().unwrap().doc, id).expect("a type layer");
+    assert!(t.char_runs().iter().all(|r| r.len == 0 || r.style.baseline_shift_pt > 4.0), "the item's text keeps the chosen shift");
+}
+
+#[test]
+fn one_step_back_in_the_session_undoes_the_conversion_to_the_typed_characters() {
+    let (mut app, id) = new_layer(true);
+    type_chars(&mut app, "1. ");
+    assert_eq!(paragraphs(&app, id), (String::new(), vec![Some(ParagraphList { kind: ListKind::Numbered, tier: 0 })]));
+    let session = app.ui.text_edit.as_ref().expect("editing").session.clone();
+    app.run("type.editStep", json!({"session": session, "direction": "back"})).unwrap();
+    assert_eq!(paragraphs(&app, id), ("1. ".to_string(), vec![None]), "the list and its characters swap in one step");
+}
