@@ -1,7 +1,8 @@
 //! Writes photocraft-cli's shell completions ([`clap_complete`]: bash, zsh, fish, elvish,
 //! PowerShell) and man pages ([`clap_mangen`]: `photocraft-cli.1` and one per subcommand, such as
-//! `photocraft-cli-convert.1`) into a directory. The Linux and FreeBSD packages ship them
-//! (`packaging/linux/package.sh`, `packaging/freebsd/package.sh`):
+//! `photocraft-cli-convert.1`) into a directory. The Linux and FreeBSD packages and the macOS CLI
+//! zip ship them (`packaging/linux/package.sh`, `packaging/freebsd/package.sh`,
+//! `packaging/macos/package.sh`):
 //!
 //! ```sh
 //! cargo run -p photocraft-cli --example man-and-completions -- <out-dir>
