@@ -1227,13 +1227,19 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
                     "actions.conditional" => &["then", "else"],
                     _ => return,
                 };
-                let set = matches!(id, "file.automate.batch" | "file.automate.createDroplet").then(|| params.get("set").filter(|set| !set.is_null())).flatten();
-                let deleted_name_in_scope = match set {
-                    None => !name_survives,
-                    Some(set) => !scoped_name_survives && set.as_str().is_some_and(|set| Some(set) == deleted.set.as_deref()),
-                };
-                let unqualified = set.is_none();
+                let unqualified = !matches!(id, "file.automate.batch" | "file.automate.createDroplet") || params.get("set").is_none_or(Value::is_null);
                 for &key in keys {
+                    // Each call names its own set: a Conditional branch its `thenSet`/`elseSet` (or the
+                    // older shared `set`), every other call `set`. Only a call into the deleted
+                    // action's set, or one by name alone, reached the deleted action.
+                    let scope = match id {
+                        "actions.conditional" => super::actions_edit_cmds::conditional_scope(params, key),
+                        _ => params.get("set").filter(|set| !set.is_null()),
+                    };
+                    let deleted_name_in_scope = match scope {
+                        None => !name_survives,
+                        Some(set) => !scoped_name_survives && set.as_str().is_some_and(|set| Some(set) == deleted.set.as_deref()),
+                    };
                     let Some(target) = params.get(key) else { continue };
                     if deleted_flag(params, key) {
                         continue;
@@ -1673,6 +1679,9 @@ mod tests;
 
 #[cfg(test)]
 mod playback_tests;
+
+#[cfg(test)]
+mod delete_scoped_calls_tests;
 
 #[cfg(test)]
 mod security_tests {
