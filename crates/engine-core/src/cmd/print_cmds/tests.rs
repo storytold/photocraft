@@ -1274,6 +1274,24 @@ mod cups {
         }
     }
 
+    /// The shared client refuses a reply whose IPP version or request id differs from its request,
+    /// so a job is only accepted when the fake echoes both.
+    #[test]
+    fn fake_reply_preserves_shared_ipp_version_and_request_id() {
+        let (server, rx) = fake_cups(&["Office"], &[], None);
+        let job = PrintJob {
+            pdf: b"%PDF-1.4\n".to_vec(),
+            printer: Some("Office".into()),
+            copies: 1,
+            title: "Echo test".into(),
+            server: Some(server),
+            paper: (612., 792.),
+            landscape: false,
+        };
+        assert_eq!(cups_spool(&job).ok().as_deref(), Some("job 42 on Office"));
+        assert!(rx.try_iter().any(|(op, _, _)| op == OP_PRINT_JOB));
+    }
+
     #[test]
     fn a_named_server_is_printed_to_over_ipp() {
         if !in_child("cmd::print_cmds::tests::cups::a_named_server_is_printed_to_over_ipp", &[]) {
@@ -1649,7 +1667,11 @@ fn postscript_comment_text_cannot_end_its_line() {
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[test]
 fn local_cups_routes_keep_ipv4_fallback_after_localhost() {
-    assert_eq!(LOCAL_CUPS_CANDIDATES, ["/run/cups/cups.sock", "/var/run/cups/cups.sock", "/private/var/run/cupsd", "localhost:631", "127.0.0.1:631"]);
-    let endpoint = craft_print::cups::Server::parse(LOCAL_CUPS_CANDIDATES[4]).unwrap();
-    assert_eq!(cups_server_name(&endpoint), "127.0.0.1:631");
+    let name = |server: Option<craft_print::cups::Server>| server.map(|s| cups_server_name(&s));
+    // Only the IPv4 loopback answers: the route list still reaches it after `localhost`.
+    assert_eq!(name(first_local_cups(|s| cups_server_name(s) == "127.0.0.1:631")).as_deref(), Some("127.0.0.1:631"));
+    // `localhost` is preferred over the IPv4 address when both answer.
+    let both = name(first_local_cups(|s| matches!(cups_server_name(s).as_str(), "localhost:631" | "127.0.0.1:631")));
+    assert_eq!(both.as_deref(), Some("localhost:631"));
+    assert!(first_local_cups(|_| false).is_none());
 }

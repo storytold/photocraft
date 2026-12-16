@@ -455,11 +455,14 @@ fn cups_server(named: Option<&str>) -> std::result::Result<craft_print::cups::Se
         return Ok(ep);
     }
     // Keep PhotoCraft's local route preference; the shared transport owns connection and wire IO.
-    LOCAL_CUPS_CANDIDATES
-        .into_iter()
-        .filter_map(|candidate| Server::parse(candidate).ok())
-        .find(reachable)
+    first_local_cups(reachable)
         .ok_or_else(|| SpoolError::NoRoute("no print server: CUPS is not running, or not reachable from this sandbox; print to PDF instead".into()))
+}
+
+/// The first local CUPS route, in PhotoCraft's preference order, that `is_reachable` accepts.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+fn first_local_cups(is_reachable: impl Fn(&craft_print::cups::Server) -> bool) -> Option<craft_print::cups::Server> {
+    LOCAL_CUPS_CANDIDATES.into_iter().filter_map(|candidate| craft_print::cups::Server::parse(candidate).ok()).find(|server| is_reachable(server))
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]

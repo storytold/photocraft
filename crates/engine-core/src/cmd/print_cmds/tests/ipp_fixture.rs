@@ -110,9 +110,3 @@ pub fn parse_request(bytes: &[u8]) -> Option<(u16, Vec<Attribute>, Vec<u8>)> {
         }
     }
 }
-
-#[test]
-fn fake_reply_preserves_shared_ipp_version_and_request_id() {
-    let reply = Request::new(0, 0x12345678).end();
-    assert_eq!(&reply[..8], &[1, 1, 0, 0, 0x12, 0x34, 0x56, 0x78]);
-}
