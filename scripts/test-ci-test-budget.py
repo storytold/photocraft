@@ -27,10 +27,11 @@ JUNIT_SAMPLE = """\
 """
 
 JSON_SAMPLE = "\n".join([
-    json.dumps({"type": "suite", "event": "started", "test_count": 2}),
+    json.dumps({"type": "suite", "event": "started", "test_count": 3}),
     json.dumps({"type": "test", "event": "ok", "name": "photocraft-engine-paint$slow_one", "exec_time": 15.2}),
     json.dumps({"type": "test", "event": "ok", "name": "photocraft-geom$quick_one", "exec_time": 0.4}),
     json.dumps({"type": "test", "event": "ignored", "name": "photocraft-engine$ignored_one", "exec_time": 0.0}),
+    json.dumps({"type": "suite", "event": "ok", "passed": 2, "failed": 0, "ignored": 1}),
 ])
 
 
@@ -246,7 +247,8 @@ class TestCiTestBudget(unittest.TestCase):
     def test_empty_reports_fail_an_enforced_budget(self):
         empty_inputs = [
             ("junit", "<testsuites/>"),
-            ("json", json.dumps({"type": "suite", "event": "started", "test_count": 0})),
+            ("json", "\n".join([json.dumps({"type": "suite", "event": "started", "test_count": 0}),
+                                json.dumps({"type": "suite", "event": "ok", "passed": 0, "failed": 0})])),
             ("json", JUNIT_SAMPLE),  # wrong --format: nothing parses
         ]
         for fmt, content in empty_inputs:
@@ -308,6 +310,60 @@ class TestCiTestBudget(unittest.TestCase):
                 rc, out, _, _ = self._run_main([], raw=raw)
                 self.assertEqual(rc, 0)
                 self.assertIn("Tests: 3", out)
+
+    def test_json_report_cut_short_fails_an_enforced_run(self):
+        lines = [
+            json.dumps({"type": "suite", "event": "started", "test_count": 3}),
+            json.dumps({"type": "test", "event": "ok", "name": "s$a", "exec_time": 0.1}),
+        ]
+        content = "\n".join(lines) + "\n"
+        for flag in (["--enforce"], ["--max-total-secs", "100"]):
+            with self.subTest(flag=flag):
+                rc, _, err, _ = self._run_main(flag, content=content)
+                self.assertEqual(rc, 1)
+                self.assertIn("announced", err)
+                self.assertIn("never finished", err)
+        rc, _, _, _ = self._run_main([], content=content)
+        self.assertEqual(rc, 0)
+
+        complete = content + json.dumps({"type": "test", "event": "ok", "name": "s$b", "exec_time": 0.1}) + "\n"
+        complete += json.dumps({"type": "test", "event": "ok", "name": "s$c", "exec_time": 0.1}) + "\n"
+        complete += json.dumps({"type": "suite", "event": "ok", "passed": 3, "failed": 0}) + "\n"
+        rc, _, _, _ = self._run_main(["--enforce"], content=complete)
+        self.assertEqual(rc, 0)
+
+    def test_junit_root_declaring_more_tests_than_reported_fails_an_enforced_run(self):
+        xml = """\
+<testsuites tests="5">
+  <testsuite name="suite">
+    <testcase name="only_one" classname="suite" time="0.5"/>
+  </testsuite>
+</testsuites>
+"""
+        for flag in (["--enforce"], ["--max-total-secs", "100"]):
+            with self.subTest(flag=flag):
+                rc, _, err, _ = self._run_main(flag, content=xml)
+                self.assertEqual(rc, 1)
+                self.assertIn("declared by the report", err)
+        rc, _, _, _ = self._run_main([], content=xml)
+        self.assertEqual(rc, 0)
+
+    def test_an_empty_shard_cannot_hide_behind_other_shards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good, empty = Path(tmp) / "good.xml", Path(tmp) / "empty.xml"
+            good.write_text(JUNIT_SAMPLE, encoding="utf-8")
+            empty.write_text("<testsuites/>", encoding="utf-8")
+            for flag in (["--enforce", "--fail-secs", "1000"], ["--max-total-secs", "1000"]):
+                with self.subTest(flag=flag):
+                    out, err = io.StringIO(), io.StringIO()
+                    with mock.patch.dict(os.environ, _without_github_actions(), clear=True):
+                        with redirect_stdout(out), redirect_stderr(err):
+                            rc = budget.main([*flag, str(good), str(empty)])
+                    self.assertEqual(rc, 1)
+                    self.assertIn("empty.xml", err.getvalue())
+            with mock.patch.dict(os.environ, _without_github_actions(), clear=True):
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(budget.main(["--enforce", "--fail-secs", "1000", str(good), str(good)]), 0)
 
     def test_unreadable_reports_name_the_file_instead_of_a_traceback(self):
         for raw in (b"", b"not a report\n", b"<testsuites>"):

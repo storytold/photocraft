@@ -57,6 +57,7 @@ def parse_junit_xml(text: str) -> list[TestCase]:
     root = ET.fromstring(text)
     cases: list[TestCase] = []
     suites = [root] if root.tag == "testsuite" else list(root.findall(".//testsuite"))
+    accounted = 0  # testcases reported plus tests already flagged as missing by their own suite
     for suite_el in suites:
         suite_name = suite_el.attrib.get("name", "")
         suite_cases = suite_el.findall("testcase")
@@ -64,6 +65,7 @@ def parse_junit_xml(text: str) -> list[TestCase]:
             declared = int(suite_el.attrib.get("tests", ""))
         except ValueError:
             declared = None
+        accounted += max(len(suite_cases), declared or 0)
         if declared is not None and declared > len(suite_cases):
             # The suite promised more tests than it reported: they started or were expected, but
             # have no result, so their timing cannot be measured.
@@ -82,6 +84,17 @@ def parse_junit_xml(text: str) -> list[TestCase]:
                 status = "skipped"
             cases.append(TestCase(suite=suite, name=name, seconds=seconds, status=status,
                                   timing=timing or status == "skipped"))
+    if root.tag != "testsuite":
+        try:
+            declared_total = int(root.attrib.get("tests", ""))
+        except ValueError:
+            declared_total = None
+        if declared_total is not None and declared_total > accounted:
+            # The root promised more tests than its suites account for (for example a suite cut off
+            # or dropped from the report).
+            cases.append(TestCase(suite="",
+                                  name=f"<{declared_total - accounted} test(s) declared by the report but not reported>",
+                                  seconds=0.0, status="missing", timing=False))
     return cases
 
 
@@ -90,6 +103,7 @@ def parse_nextest_json(text: str) -> list[TestCase]:
     cases: list[TestCase] = []
     started: dict[str, None] = {}
     finished: set[str] = set()
+    suites_started = suites_closed = announced = 0
 
     def split_name(raw_name: str) -> tuple[str, str]:
         if "$" in raw_name:
@@ -110,6 +124,16 @@ def parse_nextest_json(text: str) -> list[TestCase]:
             # A cut-off or corrupt line may have been a test result: surface it as unmeasured.
             cases.append(TestCase(suite="", name=f"<malformed libtest-json on line {line_no}>",
                                   seconds=0.0, status="malformed", timing=False))
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "suite":
+            if obj.get("event") == "started":
+                suites_started += 1
+                try:
+                    announced += max(0, int(obj.get("test_count", 0)))
+                except (TypeError, ValueError):
+                    pass
+            elif obj.get("event") in ("ok", "failed"):
+                suites_closed += 1
             continue
         if not isinstance(obj, dict) or obj.get("type") != "test":
             continue
@@ -133,7 +157,22 @@ def parse_nextest_json(text: str) -> list[TestCase]:
         if raw_name not in finished:
             suite, name = split_name(raw_name)
             cases.append(TestCase(suite=suite, name=name, seconds=0.0, status="unfinished", timing=False))
+    # A suite announces its test count when it starts and reports a closing event when it ends. Fewer
+    # results than announced, or a suite that never closed, means the report was cut short.
+    missing = announced - len(cases_with_result(cases)) - sum(1 for c in cases if c.status == "unfinished")
+    if missing > 0:
+        cases.append(TestCase(suite="", name=f"<{missing} test(s) announced by the report but not reported>",
+                              seconds=0.0, status="missing", timing=False))
+    if suites_closed < suites_started:
+        cases.append(TestCase(suite="",
+                              name=f"<{suites_started - suites_closed} suite(s) started but never finished>",
+                              seconds=0.0, status="truncated", timing=False))
     return cases
+
+
+def cases_with_result(cases: list[TestCase]) -> list[TestCase]:
+    """The cases that came from a test result event or a testcase element (not synthetic markers)."""
+    return [c for c in cases if c.status in ("passed", "failed", "skipped")]
 
 
 def parse_report(text: str, fmt: str = "auto") -> list[TestCase]:
@@ -288,7 +327,12 @@ def main(argv: list[str] | None = None) -> int:
         label = "<stdin>" if raw_path == "-" else raw_path
         try:
             text = sys.stdin.read() if raw_path == "-" else Path(raw_path).read_text(encoding="utf-8-sig")
-            cases.extend(parse_report(text, fmt=args.format))
+            parsed = parse_report(text, fmt=args.format)
+            if not parsed and len(args.inputs) > 1:
+                # With several shards an empty one would hide behind the others' tests.
+                parsed = [TestCase(suite="", name=f"<no test cases in {label}>", seconds=0.0,
+                                   status="empty", timing=False)]
+            cases.extend(parsed)
         except (OSError, ValueError, ET.ParseError) as err:
             print(f"error: cannot read test report {label}: {err}", file=sys.stderr)
             return 2
