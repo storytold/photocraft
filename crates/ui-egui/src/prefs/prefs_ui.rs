@@ -33,6 +33,10 @@ pub struct Runtime {
     /// The Shortcuts For category the keyboard shortcuts dialog last showed; the next opening
     /// starts on it, Cancel and OK alike (#14315).
     pub(crate) shortcuts_area: Option<String>,
+    /// The Menus tab's open nodes and selected row as the last OK left them; Cancel clears them (#14338).
+    pub(crate) menus_tree: shortcuts::MenusTree,
+    /// The Menus tab's Menu For choice, kept between openings, Cancel and OK alike (#14447).
+    pub(crate) menus_for: shortcuts::MenusFor,
     /// Style last sent to the GPU canvas.
     pub(crate) gpu_style: Option<crate::gpu_canvas::CanvasStyle>,
     /// `unitsAndRulers.showRulers` as last applied to View › Rulers.
@@ -73,6 +77,9 @@ pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_them
 #[cfg(test)]
 pub(crate) use customize_toolbar::CustomizeToolbarDialog;
 pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
+// The Hover layer bounds rows (#18994) are driven from their own test module.
+#[cfg(test)]
+pub(crate) use custom_rows::{HOVER_WIDTH_PRESETS, hover_color_entries};
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
 pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window};
 #[cfg(test)]
@@ -93,10 +100,16 @@ mod agents_tests;
 #[cfg(test)]
 mod cursors_tooltips_tests;
 #[cfg(test)]
+mod menus_panel_menus_tests;
+#[cfg(test)]
 mod menus_search_tests;
+#[cfg(test)]
+mod menus_tree_tests;
 #[cfg(test)]
 mod recovery_tests;
 
+#[cfg(test)]
+mod menu_set_tests;
 #[cfg(test)]
 mod shortcut_capture_tests;
 #[cfg(test)]
@@ -113,6 +126,8 @@ mod shortcut_summarize_tests;
 mod shortcut_tool_key_rules_tests;
 #[cfg(test)]
 mod shortcut_undo_tests;
+#[cfg(test)]
+mod shortcut_use_default_tests;
 
 #[cfg(test)]
 mod tests;
@@ -123,3 +138,16 @@ mod tooltips_off_tests;
 mod export_page_tests;
 #[cfg(test)]
 mod grid_unit_conversion_tests;
+
+#[cfg(test)]
+mod prev_next_search_tests;
+
+#[cfg(test)]
+mod prev_next_alt_keys_tests;
+
+#[cfg(test)]
+mod search_escape_tests;
+#[cfg(test)]
+mod search_field_place_tests;
+#[cfg(test)]
+mod search_suggestion_keys_tests;
