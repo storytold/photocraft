@@ -143,8 +143,9 @@ fn a_file_opened_with_an_already_open_one_takes_the_targets_of_the_one_it_activa
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    let dir = std::env::temp_dir().join(format!("photocraft-snap-to-open-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // An owned folder: removed when the test ends, also when an assertion fails.
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let paths: Vec<String> = ["first.png", "third.png"]
         .iter()
         .map(|name| {
@@ -170,7 +171,6 @@ fn a_file_opened_with_an_already_open_one_takes_the_targets_of_the_one_it_activa
     app.sync_views();
     activate(&mut app, 1);
     assert_eq!(checked(&app), second, "the document active before the open keeps its targets");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `ui.inspect` reports the active document's Snap To targets right after `document.activate`, also within one batch
