@@ -112,3 +112,23 @@ fn with_no_board_active_every_guide_is_a_canvas_guide() {
     guide(&mut app, true, 350.0);
     assert_eq!(click(&mut app, 350.0, 150.0), Some((true, 350.0)), "a guide just placed on a board shows too");
 }
+
+#[test]
+fn a_selected_guide_that_a_board_switch_hides_is_no_longer_selected() {
+    let (mut app, a, b) = app();
+    guide(&mut app, true, 100.0);
+    assert_eq!(click_on(&mut app, a, 100.0, 150.0), Some((true, 100.0)));
+    app.run("layer.select", json!({"layer": b.0})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    assert_eq!(guide_select::selected(&app), None, "the guide is hidden with its board inactive");
+    assert_eq!(guide_select::delete_selected(&mut app), Ok(false));
+    assert_eq!(app.session.active().unwrap().doc.guides.vertical, vec![100.0], "the hidden guide is not deleted");
+    app.run("layer.select", json!({"layer": a.0})).unwrap();
+    assert_eq!(guide_select::selected(&app), Some((true, 0)), "it is selected again once its board is active");
+
+    show_inactive(&mut app, true);
+    app.run("layer.select", json!({"layer": b.0})).unwrap();
+    assert_eq!(guide_select::selected(&app), Some((true, 0)), "a shown inactive guide stays selected");
+    show_inactive(&mut app, false);
+    assert_eq!(guide_select::selected(&app), None, "turning the preference off hides it and its selection");
+}

@@ -165,6 +165,16 @@ fn guides_of(list: &photocraft_doc::Guides, looks: &Looks, boards: &[(bool, DocR
     out
 }
 
+/// Whether the active document's guide of an orientation at `position` is drawn, as [`show`] places it: a guide on an
+/// inactive board is not drawn while Show Inactive Artboard Guides is off, and a guide that is not drawn cannot stay
+/// selected.
+pub(crate) fn is_drawn(app: &PhotocraftApp, vertical: bool, position: f64) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let g = &app.session.prefs().guides_grid_and_slices;
+    let looks = Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_line(g.guide_style)));
+    place(&boards_of(&st.doc, st.active_layer), &looks, vertical, position).is_some()
+}
+
 /// The artboards of `doc` as (active, rect): the board of `active_layer` is the active one, as the canvas's page frames
 /// mark it (`artboard_ui::pages`).
 fn boards_of(doc: &photocraft_doc::Document, active_layer: Option<photocraft_doc::LayerId>) -> Vec<(bool, DocRect)> {
