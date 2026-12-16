@@ -75,6 +75,10 @@ pub(crate) fn open_from_footer(app: &mut PhotocraftApp, request: &Value) -> Resu
     open_with_origin(app, request.clone())
 }
 
+/// The character of "Use previous layer to create clipping mask" its access key P underlines: the first "p" of
+/// "clipping", as in the reference application (#18168).
+const CLIPPING_P: usize = 32;
+
 fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, String> {
     let doc = &app.session.active().ok_or("no document open")?.doc;
     if let Some(reason) = photocraft_engine::new_layer::mode_refusal(doc.mode) {
@@ -86,15 +90,21 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
         // The rows of the reference application: Name and Color, the clipping check box, Mode and Opacity, then the
-        // neutral fill and its swatch; OK and Cancel stand in a column on the right.
+        // neutral fill and its swatch; OK and Cancel stand in a column on the right. Each row has the reference
+        // application's Alt+letter access key (#18168); Name and the neutral fill share N, and a press reaches the
+        // next enabled one after the focused row.
         let rows = vec![
             // Layer names are not limited to the single-line field's default 1024 characters.
-            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next(),
-            color_param(),
-            Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)),
-            mode_row.clone(),
-            layer_opacity_param(),
-            Param::new("fillNeutral", tl!("Fill with neutral color"), ParamKind::bool(false)).enabled_when_in("mode", neutral_modes).beside_next(),
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next().access_key('N'),
+            color_param().access_key('C'),
+            // The underline sits on the first "p" of "clipping", not on the "p" of "previous".
+            Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)).access_key_at('P', CLIPPING_P),
+            mode_row.clone().access_key('M'),
+            layer_opacity_param().access_key('O'),
+            Param::new("fillNeutral", tl!("Fill with neutral color"), ParamKind::bool(false))
+                .enabled_when_in("mode", neutral_modes)
+                .beside_next()
+                .access_key('N'),
             neutral_swatch(),
         ];
         ParamDialog::command(COMMAND, tl!("New Layer"), rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
@@ -200,6 +210,10 @@ mod new_layer_layout_tests;
 #[cfg(test)]
 #[path = "new_layer_greyed_modes_tests.rs"]
 mod new_layer_greyed_modes_tests;
+
+#[cfg(test)]
+#[path = "new_layer_access_keys_tests.rs"]
+mod new_layer_access_keys_tests;
 
 #[cfg(test)]
 mod tests {
