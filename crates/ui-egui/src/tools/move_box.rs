@@ -40,6 +40,15 @@ pub(crate) fn empty_at(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "list": true})).is_ok_and(|v| v["layers"].as_array().is_some_and(Vec::is_empty))
 }
 
+/// [`empty_at`], or an empty spot of an artboard: the topmost layer with pixels at document point `p` (locked ones
+/// included) is a board, which is hit anywhere on it but never picked (#18150) and covers the layers below it.
+pub(crate) fn empty_or_board_at(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
+    let Ok(hits) = app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "list": true})) else { return false };
+    let Some(st) = app.session.active() else { return false };
+    let Some(hits) = hits["layers"].as_array() else { return false };
+    hits.first().is_none_or(|top| top["layer"].as_u64().and_then(|id| st.doc.layer(photocraft_doc::LayerId(id))).is_some_and(|l| l.artboard().is_some()))
+}
+
 /// The pointer moved to document point `p` while a marquee is dragged (unsnapped, unconstrained):
 /// true when a marquee is running.
 pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {

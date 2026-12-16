@@ -4,7 +4,9 @@
 use std::collections::HashSet;
 use std::convert::Infallible;
 
-use photocraft_algo::resample::{Resample, crop_surface, largest_resize_rect, resize_surface_in_canvas, scaled_rect, translate_surface};
+use photocraft_algo::resample::{
+    Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_surface_in_canvas, scaled_rect, translate_surface,
+};
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Adjustment, Document, Effect, Effects, FxPaint, Layer, LayerContent, LayerId, Size};
 use photocraft_geom::Rect;
@@ -86,13 +88,19 @@ pub(crate) fn convert_layers_depth(layers: &mut [Layer], depth: SampleType) {
     });
 }
 
-pub(crate) fn for_each_layer(layers: &mut [Layer], f: &mut dyn FnMut(&mut Layer)) {
+pub fn for_each_layer(layers: &mut [Layer], f: &mut dyn FnMut(&mut Layer)) {
     for l in layers {
         f(l);
         if let Some(ch) = l.children_mut() {
             for_each_layer(ch, f);
         }
     }
+}
+
+/// Forgets the PSD layer-record rects of a layer tree: a change that moves or rescales the pixels
+/// other than by a plain shift leaves them in a coordinate system the document no longer uses.
+pub(crate) fn clear_psd_rects(layers: &mut [Layer]) {
+    for_each_layer(layers, &mut |l| l.psd_rect = None);
 }
 
 /// Assign new layer ids to a copied document and update every saved layer reference.
@@ -431,10 +439,15 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     let canvas = Rect::from_xywh(0, 0, ow, oh);
     let taken = crate::smart_cmds::take_caches(&mut doc.layers);
     for_each_surface(&mut doc.layers, true, &mut |surf, is_mask| {
-        *surf = resize_surface_in_canvas(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas);
+        *surf = if cmd == "image.imageSize" && !is_mask {
+            resize_image_layer_in_canvas(surf, sx, sy, filter, canvas)
+        } else {
+            resize_surface_in_canvas(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas)
+        };
     });
     let k = ((sx + sy) / 2.0) as f32;
     for_each_layer(&mut doc.layers, &mut |l| {
+        l.psd_rect = None;
         if scale_styles {
             scale_effects(&mut l.effects, k);
         }
@@ -562,7 +575,7 @@ pub(crate) fn flatten_whole(doc: &Document, cmd: &str) -> Result<photocraft_comp
 /// Fails, before moving anything, when some pixels would land outside the i32 coordinate
 /// range: the surface copy saturates its target rectangle there, which no longer matches
 /// the pixel data and panics (#959).
-pub(crate) fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<()> {
+pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<()> {
     if dx == 0 && dy == 0 {
         return Ok(());
     }
@@ -578,6 +591,8 @@ pub(crate) fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> 
         return Err(bad(cmd, format!("moving the document by ({dx}, {dy}) would push its pixels outside the 32-bit coordinate range")));
     }
     for_each_surface(&mut doc.layers, true, &mut |surf, _| *surf = translate_surface(surf, dx, dy));
+    // The stored PSD rects move with the pixels they were read around.
+    for_each_layer(&mut doc.layers, &mut |l| l.psd_rect = l.psd_rect.map(|r| r.translate(dx, dy)));
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = translate_surface(&ch.surface, dx, dy);
     }
@@ -675,7 +690,7 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
 /// canvas, and any gap there) with `px`, under the pixels the Background already holds there:
 /// those a crop with Delete Cropped Pixels off hid show again instead of being painted over (#7086).
 /// Only the added strips are touched, so the cost follows the added area, not the canvas.
-fn fill_background_extension(surf: &mut Surface, canvas: Rect, old: Rect, px: &[f32]) {
+pub fn fill_background_extension(surf: &mut Surface, canvas: Rect, old: Rect, px: &[f32]) {
     let keep = surf.content_bounds().intersect(&old).intersect(&canvas);
     let strips = if keep.is_empty() {
         vec![canvas]
@@ -859,6 +874,18 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
         let canvas = doc.bounds();
         let old = Rect::from_xywh(dx, dy, ow as u32, oh as u32);
+        // A shrink cuts the Background to the new canvas, as the reference application does
+        // (#14538), so a later grow fills the whole new area with the extension colour instead of
+        // bringing the cut pixels back. Normal layers keep their pixels past the canvas. Artboard
+        // and Indexed Color documents were not measured and keep today's behaviour.
+        if (nw < ow as u32 || nh < oh as u32)
+            && doc.mode != ColorMode::Indexed
+            && doc.artboards().is_empty()
+            && let Some(bg) = doc.background_mut()
+            && let LayerContent::Raster(surf) = &mut bg.content
+        {
+            *surf = crop_surface(surf, canvas);
+        }
         // A Background cannot contain transparent pixels. When a transparent
         // extension adds canvas area, make it a normal paintable layer first.
         // A shrink or no-op resize must not silently convert the Background.
@@ -1767,7 +1794,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),
-        spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":str,"mergedOnly":bool=false}"##, has_doc, duplicate_with_source),
+        spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":text,"mergedOnly":bool=false}"##, has_doc, duplicate_with_source),
     ]
 }
 
@@ -1821,3 +1848,7 @@ mod crop_indexed_palette_tests;
 #[cfg(test)]
 #[path = "crop_bitmap_turn_tests.rs"]
 mod crop_bitmap_turn_tests;
+
+#[cfg(test)]
+#[path = "image_size_layer_edge_tests.rs"]
+mod image_size_layer_edge_tests;
