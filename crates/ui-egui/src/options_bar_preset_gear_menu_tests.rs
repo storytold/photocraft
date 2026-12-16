@@ -21,10 +21,11 @@ const GEAR: &str = "Tool Preset Options";
 
 /// The reference application's gear rows that the Tool Presets panel menu has today, in its order: #17820 (later)
 /// added the preset set rows after Preset Manager….
-const ROWS: [&str; 18] = [
+const ROWS: [&str; 19] = [
     "New Tool Preset…",
     "Rename Tool Preset…",
     "Delete Tool Preset",
+    "Sort by Tool",
     "Show All Tool Presets",
     "Show Current Tool Presets",
     "Text Only",
