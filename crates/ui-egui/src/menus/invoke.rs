@@ -1022,6 +1022,13 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.run(id, params.clone())
         })()),
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
+        // Type > Match Font... opens its window; with params (the control channel, an action) it runs, and an applied font
+        // becomes the Type tool's default as the window's OK makes it (#17510).
+        photocraft_engine::type_match_font_cmds::COMMAND => Some(if params.as_object().is_none_or(|object| object.is_empty()) {
+            crate::dialogs::match_font_ui::open(app)
+        } else {
+            crate::dialogs::match_font_ui::run(app, params.clone())
+        }),
         "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore"
             if params.as_object().is_none_or(|object| object.is_empty()) =>
         {

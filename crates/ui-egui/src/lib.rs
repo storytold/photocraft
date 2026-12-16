@@ -719,6 +719,8 @@ pub struct PhotocraftApp {
     pub(crate) type_box_preview: Option<type_box_preview::TypeBoxPreview>,
     /// A font hovered in the Type tool's font picker, shown live (`type_font_preview`).
     pub(crate) type_font_preview: Option<type_font_preview::TypeFontPreview>,
+    /// The open Type › Match Font… window, with its search (`dialogs::match_font_ui`).
+    pub(crate) match_font: Option<dialogs::match_font_ui::MatchFont>,
     /// The colour under a text or gradient stop Color Picker, shown live before OK (`color_picker_preview`).
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,
     /// The brush tip last drawn for the cursor, with the key it was built for (`brush_cursor`).

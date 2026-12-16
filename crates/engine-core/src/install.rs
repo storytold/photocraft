@@ -87,6 +87,7 @@ const TABLES: &[Table] = &[
     ("distort_cmds", crate::distort_cmds::specs),
     ("analysis_cmds", crate::analysis_cmds::specs),
     ("font_library_cmds", crate::font_library_cmds::specs),
+    ("type_match_font_cmds", crate::type_match_font_cmds::specs),
     ("history_cmds", crate::history_cmds::specs),
     ("history_options_cmds", crate::history_options_cmds::specs),
     ("history_menu_cmds", crate::history_menu_cmds::specs),
