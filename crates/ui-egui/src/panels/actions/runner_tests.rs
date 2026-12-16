@@ -1273,6 +1273,34 @@ fn a_dialog_toggled_step_pauses_playback_and_resumes_on_ok() {
     assert!(v.get("paused").is_none());
 }
 
+/// Image Size and Canvas Size steps with the dialog toggle on stop at their dialog, filled with the recorded size (#24997).
+#[test]
+fn a_dialog_toggled_sizing_step_shows_its_dialog() {
+    for command in ["image.imageSize", "image.canvasSize"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+        let size = |app: &PhotocraftApp| app.session.active().unwrap().doc.size;
+        let before = size(&app);
+        let mut a = new_action("Size", vec![(command.into(), json!({"width": 20, "height": 15})), ("select.all".into(), json!({}))]);
+        a.dialogs.insert(0);
+        add_action(&mut app, a);
+        let v = play(&mut app, &json!({"action": "Size"})).unwrap();
+        let id = v["paused"]["dialog"].as_u64().unwrap_or_else(|| panic!("{command}: {v}"));
+        assert_eq!(dialog_fields(&app, id)["width"], 20, "{command}: the dialog opens on the recorded size");
+        assert_eq!(size(&app), before, "{command}: nothing is resized before OK");
+        answer_ok(&mut app, id).unwrap();
+        assert!(size(&app).width < before.width, "{command}: OK applies the dialog's size");
+        assert!(app.session.active().unwrap().doc.selection.is_some(), "{command}: the step after the dialog ran");
+        // Cancel stops the action there.
+        app.run("select.deselect", json!({})).unwrap();
+        let resized = size(&app);
+        let v = play(&mut app, &json!({"action": "Size"})).unwrap();
+        answer_cancel(&mut app, v["paused"]["dialog"].as_u64().unwrap()).unwrap();
+        assert_eq!(size(&app), resized, "{command}");
+        assert!(app.session.active().unwrap().doc.selection.is_none(), "{command}: Cancel stopped the action");
+    }
+}
+
 #[test]
 fn equalize_step_with_a_selection_opens_its_choices() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

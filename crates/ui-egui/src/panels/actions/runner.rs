@@ -535,6 +535,7 @@ impl ActionRunner for ShellRunner<'_> {
         if show_dialog
             && interactive
             && (id == "image.duplicate"
+                || crate::sizing::is_sizing(id)
                 || crate::filter_dialog::has_dialog(id)
                 || crate::adjust_dialog::has_dialog(id)
                 || (id == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(self.app)))
