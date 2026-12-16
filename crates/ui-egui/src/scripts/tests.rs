@@ -1168,6 +1168,7 @@ fn automation_clicks_a_scriptui_dialog_unless_its_policy_refuses_scripts() {
         take(&mut app, &egui::Context::default());
         if refused {
             assert_ne!(reply["ok"], true, "{reply}");
+            assert!(reply["errorCode"].is_string(), "the refusal carries its code: {reply}");
             assert!(log.answers.borrow().is_empty());
         } else {
             assert_eq!(reply["ok"], true, "{reply}");
