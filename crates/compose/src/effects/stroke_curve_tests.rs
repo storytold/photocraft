@@ -142,6 +142,26 @@ mod corners {
         }
     }
 
+    /// The straight top side of a translucent rectangle measures the same all along, up to its
+    /// anti-aliased left and right sides: fully and partly covered seeds take the same alpha
+    /// correction.
+    #[test]
+    fn a_translucent_rectangle_has_no_step_beside_its_anti_aliased_sides() {
+        for alpha in [0.5, 0.25] {
+            let map = Map { w: N, h: N, v: rect(60.1, 60.0, 140.5, 140.0, alpha) };
+            for (m, name) in [(Metric::Chamfer, "chamfer"), (Metric::Euclidean, "exact")] {
+                let field = stroke_dist_outside(&map, m);
+                for y in 35..60 {
+                    let middle = field[y * N + 100];
+                    for x in 61..140 {
+                        let d = field[y * N + x];
+                        assert!((d - middle).abs() < 0.05, "{name}, alpha {alpha} at ({x}, {y}): {d}, {middle} in the middle of the side");
+                    }
+                }
+            }
+        }
+    }
+
     /// A full seed of a translucent hard-edged shape keeps its alpha correction when a partly
     /// covered pixel is near: a quarter-alpha square with two faint pixels two rows above it.
     #[test]

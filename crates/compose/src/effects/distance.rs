@@ -400,7 +400,10 @@ pub(super) fn stroke_dist_outside(s: &Map, m: Metric) -> Vec<f32> {
                         metric_len(m, dx, dy) - (a.min(1.0) - 0.5)
                     } else {
                         partial = true;
-                        sharp.get(j).and_then(|e| e.straight(dx, dy, false)).unwrap_or_else(|| len - edge_offset([dx / len, dy / len], c))
+                        // The same alpha correction for the shape's opacity, which the local
+                        // coverage leaves out: `a / c` is the neighbourhood's maximum alpha.
+                        let shortfall = 1.0 - (a / c).min(1.0);
+                        sharp.get(j).and_then(|e| e.straight(dx, dy, false)).unwrap_or_else(|| len - edge_offset([dx / len, dy / len], c)) + shortfall
                     });
                 }
             }
