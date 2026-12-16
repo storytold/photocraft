@@ -4,21 +4,27 @@
 
 use craft::behavior::EditEvents;
 use craft::behavior::geometry::SnapLine;
+use craft::behavior::geometry::quad::{BoxPart, TransformMode};
 use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
-use craft::draw::ui::transform::{ApplyBy, Interpolation, TransformEdit, TransformOverlay, TransformPhase, TransformRequest};
+use craft::draw::ui::transform::{
+    ApplyBy, BoundsReach, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
+};
 use craft::imaging::ui::selection::PointMap;
-use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, TransformPreview};
-use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpEdit, WarpGrid, WarpMesh};
-use craft::ui::canvas::RasterDisplay;
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, StyledSource, TransformPreview};
+use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpBend, WarpEdit, WarpGrid, WarpGuides, WarpGuidesShow, WarpMesh};
+use craft::ui::canvas::{RasterDisplay, canvas_space};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::ui::menu::Menu;
 use craft::ui::primitives::PaintSlot;
-use photocraft_doc::DocId;
-use photocraft_geom::warp::WarpStyle;
+use craft::ui::runtime::env::{Env, Word, WordRows, WordsOverride, with_env};
+use craft::ui::style::DataColor;
+use photocraft_doc::{DocId, LayerContent, LayerId};
+use photocraft_geom::warp::{Warp, WarpStyle};
 
-use super::{OpenPreview, begin, cancel, commit, warp};
+use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
-use crate::state::{FreeTransform, SessionWarp};
+use crate::state::{FreeTransform, SessionWarp, WarpGuideOptions, WarpGuideShow};
 use crate::transform_fx::LayerStyleSource;
 
 /// The host key of the transformed path outline in its `EditPath`.
@@ -28,20 +34,25 @@ const OUTLINE_STEPS: usize = 24;
 
 /// What one pass of the controls reported, to apply once the session is no longer borrowed.
 #[derive(Default)]
-struct Shown {
+pub(super) struct Shown {
     edits: Vec<TransformEdit<SessionWarp>>,
     /// The box's snap lines, for the session's canvas tool to hand to the host.
     snapped: Vec<SnapLine>,
     apply: Option<ApplyBy>,
+    far_press: Option<Point>,
     discard: bool,
     /// The warp grid's events and whether it placed a split this pass.
     mesh: Option<(EditEvents<WarpMesh>, bool)>,
     picked: Option<usize>,
     cylinder: Option<EditEvents<CylinderValues>>,
+    /// A preset style's bend handle's events.
+    bend: Option<EditEvents<f64>>,
     /// A warp control has the pointer button down on it.
     busy: bool,
     /// The preview's shapes, for the canvas's picture slot after the document ([`SessionShown::picture`]).
     picture: Vec<egui::Shape>,
+    /// The command picked in Warp's right-click menu ([`warp_menu`]), run once the pass's edits are applied.
+    menu_command: Option<&'static str>,
 }
 
 /// Shows the open Free Transform in the canvas body at `rect`, and applies what its controls
@@ -57,25 +68,26 @@ struct Shown {
 /// Returns whether the session's box was shown in this pass, even if an edit then ended the session (the Move tool's
 /// transform controls share its id and must not open a second box in the same pass), and the box's snap lines, which
 /// the session's canvas tool hands to the host in this frame's pass ([`super::canvas_tool`]).
-pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, now: f64) -> SessionShown {
+pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, now: f64, doc: DocId) -> SessionShown {
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.sync(app.ui.transform.as_ref().and_then(|t| t.session.warp()));
     }
     let shown = {
         let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return SessionShown::default() };
+        // A tab can switch after the frame's `end_if_left` check, while the old box still exists: the
+        // document the box belongs to is the only one that shows its preview.
+        if pv.doc.id != doc {
+            return SessionShown::default();
+        }
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, apply, discard, mesh, picked, cylinder, busy, picture } = shown;
+    let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
     }
     let mut need_warp = false;
     if let Some(t) = app.ui.transform.as_mut() {
-        for edit in edits.iter().cloned() {
-            if matches!(t.session.apply(edit, now), Some(TransformRequest::NeedWarp { .. })) {
-                need_warp = true;
-            }
-        }
+        need_warp = apply_edits(t, &edits, now);
     }
     if need_warp {
         begin::enter_warp(app, ui.ctx());
@@ -86,15 +98,27 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     if let Some(events) = &cylinder {
         warp::cylinder_edit(app, events);
     }
+    if let Some(events) = &bend {
+        warp::bend_edit(app, events);
+    }
     match apply {
-        Some(ApplyBy::Key | ApplyBy::DoubleClick) => commit(app),
+        // The placement menu's Place (#16732) applies as Enter does.
+        Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::Menu | ApplyBy::SecondaryClickOutside { .. }) => commit(app),
         Some(ApplyBy::ClickOutside { at, .. }) => commit::apply_click(app, at),
+        _ if let Some(at) = far_press => commit::apply_click(app, at),
         _ => {}
     }
     if discard {
         cancel(app);
     }
     commit::auto_commit(app, &edits);
+    // Warp's right-click menu: the picked row runs as Edit › Transform runs it (#12493).
+    if let Some(id) = menu_command
+        && let Err(error) = crate::menus::invoke(app, ui.ctx(), id, serde_json::json!({}))
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
     if let Some(t) = app.ui.transform.as_mut() {
         t.session.settle(now, busy);
     }
@@ -103,6 +127,22 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     // with it the picture.
     let picture = if app.transform_preview.is_some() { picture } else { Vec::new() };
     SessionShown { shown: true, snapped, picture }
+}
+
+/// Applies the edits the box's controls reported, in order, and whether one asked for the warp. The right-click
+/// menu's flips come as presets: they mirror the box as it lies on screen, like the task bar's (#19621).
+pub(super) fn apply_edits(t: &mut FreeTransform, edits: &[TransformEdit<SessionWarp>], now: f64) -> bool {
+    let mut need_warp = false;
+    for edit in edits.iter().cloned() {
+        let edit = match edit {
+            TransformEdit::Preset(preset) => TransformEdit::Preset(commit::on_screen(preset, t.session.state())),
+            other => other,
+        };
+        if matches!(t.session.apply(edit, now), Some(TransformRequest::NeedWarp { .. })) {
+            need_warp = true;
+        }
+    }
+    need_warp
 }
 
 /// The pass's shows, in paint order.
@@ -121,17 +161,80 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
             .show_at(ui, rect);
     }
     match t.session.warp() {
-        Some(w) => show_warp(t, pv, w, ui, rect, &mut out),
+        Some(w) => show_warp(app, t, pv, w, ui, rect, &mut out),
         None => {
             let settings = super::settings(app);
-            let shown = TransformOverlay::new("Free Transform", &t.session, &settings).id_salt(super::BOX_ID_SALT).show_at(ui, rect);
-            out.edits = shown.edits;
-            out.snapped = shown.snapped;
-            out.apply = shown.apply;
-            out.discard = shown.discard;
+            // Content-Aware Scale: same box, but every right-click menu entry greyed (#16733).
+            if t.content_aware.is_some() {
+                let shown = crate::cas_transform::show_overlay(&t.session, &settings, ui, rect);
+                out.edits = shown.edits;
+                out.snapped = shown.snapped;
+                out.apply = shown.apply;
+                out.discard = shown.discard;
+            } else {
+                // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
+                let id = super::box_id(ui);
+                // Content-Aware Scale and Puppet Warp, greyed in their own group (#16728). The placement menu of an
+                // embedded smart object lists neither (#16732).
+                let app_rows = crate::canvas_tool_menu::transform_app_rows();
+                let rows: &[_] = if t.session.has_placement_menu() { &[] } else { &app_rows };
+                let show = |ui: &mut egui::Ui| {
+                    let overlay = TransformOverlay::new("Free Transform", &t.session, &settings);
+                    // Frame geometry uses this overlay too; keep its existing context-menu reach and rotate pointer.
+                    // Free Transform's rotate pointer shows within 200 points of the box's upright screen
+                    // bounds, at any distance with Ctrl or Shift held, and the arrow beyond (#19616).
+                    let overlay = if crate::frame_tool::frame_transform(t) {
+                        overlay
+                    } else {
+                        overlay.context_menu_reach(200.0).rotate_pointer_reach(Some(BoundsReach::new(OUTSIDE_ROTATION_REACH)))
+                    };
+                    overlay.reference_point_pointer(!crate::frame_tool::frame_transform(t)).id(id).menu_rows(rows).show_at(ui, rect)
+                };
+                let shown = match box_menu_words(t, pv) {
+                    Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
+                    None => show(ui),
+                };
+                out.far_press = far_plain_press(ui, t, shown.held);
+                out.edits = shown.edits;
+                out.snapped = shown.snapped;
+                out.apply = shown.apply;
+                out.discard = shown.discard;
+            }
         }
     }
     out
+}
+
+/// Free Transform's zone around the box's upright screen bounds, in screen points: the rotate pointer shows within it
+/// (#19616) and a plain press past it is an outside click.
+const OUTSIDE_ROTATION_REACH: f32 = 200.0;
+
+/// Use the initial press and the box's own hit result so a covered press or a drag that starts
+/// nearby and crosses the boundary cannot apply the transform.
+fn far_plain_press(ui: &egui::Ui, t: &FreeTransform, held: Option<BoxPart>) -> Option<Point> {
+    if held != Some(BoxPart::Outside) || t.session.current_mode() != TransformMode::Free || crate::frame_tool::frame_transform(t) {
+        return None;
+    }
+    let pointer = craft::ui::runtime::pointer::frame(ui.ctx());
+    let press = pointer.press.filter(|_| pointer.press_mods.unwrap_or(pointer.mods).is_none())?;
+    let view = canvas_space(&Env::of(ui).view())?.view;
+    let corners = t.session.quad().map(|corner| view.to_screen(corner));
+    let rotation_area = egui::Rect::from_points(&corners).expand(OUTSIDE_ROTATION_REACH);
+    (!rotation_area.contains(press.origin)).then(|| view.to_doc(press.origin))
+}
+
+/// The menu names the resolved session target, independently of the current tool or active layer.
+fn box_menu_words(t: &FreeTransform, pv: &OpenPreview) -> Option<WordRows> {
+    // An anchor-only box keeps the inherited label rather than naming the entire path.
+    if pv.path_points.is_some() {
+        return None;
+    }
+    let shape = t.layers.is_empty()
+        && !t.selection
+        && t.target.is_none()
+        && t.content_aware.is_none()
+        && pv.doc.layer(LayerId(t.layer)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)));
+    (t.path.is_some() || shape).then(|| WordRows::new().row(Word::keyed("transformMenu.freeTransform", "Free Transform"), tl!("Free Transform Path")))
 }
 
 /// What [`show_in_canvas`] showed in one pass.
@@ -149,15 +252,16 @@ pub struct SessionShown {
 /// The moving pixels as the session maps them (warped, skewed or styled), then the layers above
 /// them, both in the canvas's picture, under the grid, guides and controls. Nothing is shown for the Frame tool's transform.
 fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect) -> Vec<egui::Shape> {
-    if crate::frame_tool::frame_transform(t) {
+    if !pv.ready() || crate::frame_tool::frame_transform(t) {
         return Vec::new();
     }
     // Painted in place after this mark, then taken out for the picture slot.
     let mark = PaintSlot::reserve(ui.painter());
     let display = preview_display(app, ui.ctx());
     let boxed = t.session.phase() == TransformPhase::Box;
-    // The layers that get the styled preview stay PhotoCraft's: a visible layer with a style.
-    let source = LayerStyleSource::new(app).filter(|_| boxed && pv.styled.is_some());
+    // The layers that get the styled preview stay PhotoCraft's: a visible layer with a style or
+    // in a clipping group.
+    let source = composited(app).filter(|_| boxed && pv.styled.is_some());
     let (map, textures) = match t.session.warp() {
         Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
         None => {
@@ -176,7 +280,7 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         preview = preview.display(display);
     }
     if let (Some(styled), Some(source)) = (&pv.styled, &source) {
-        preview = preview.styled(styled, source);
+        preview = preview.styled(styled, source.as_ref());
     }
     preview.show_at(ui, rect);
     if let Some(above) = &pv.above
@@ -187,19 +291,32 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     mark.take_after(ui.ctx())
 }
 
-/// What the box draws for the styled layer at `zoom`, as the framework's styled preview builds it: the composite and its
-/// plan, or `None` when the box draws the bare pixels (no style, a warp, a part of the layer, the Frame tool). Tests
-/// read the pixels here; the preview keeps them as a texture.
+/// What composites the moving layer in place of its bare pixels: its clipping group (#6700),
+/// which takes its style along, else its style.
+/// A box over several layers composites only their stack, with a shown layer between them (#17842).
+fn composited(app: &PhotocraftApp) -> Option<Box<dyn StyledSource + '_>> {
+    if app.transform_preview.as_ref().is_some_and(|pv| pv.several.is_some()) {
+        return super::preview::StackSource::new(app).map(|s| Box::new(s) as Box<dyn StyledSource + '_>);
+    }
+    match ClipSource::new(app) {
+        Some(clip) => Some(Box::new(clip)),
+        None => LayerStyleSource::new(app).map(|s| Box::new(s) as Box<dyn StyledSource + '_>),
+    }
+}
+
+/// What the box draws for the styled or clipped layer at `zoom`, as the framework's styled preview builds it: the
+/// composite and its plan, or `None` when the box draws the bare pixels (no style and no clipping group, a warp, a
+/// part of the layer, the Frame tool). Tests read the pixels here; the preview keeps them as a texture.
 #[cfg(test)]
 pub(crate) fn styled_composite(app: &PhotocraftApp, zoom: f32) -> Option<(egui::ColorImage, craft::imaging::ui::transform_preview::StylePlan)> {
     use craft::behavior::geometry::Homography;
-    use craft::imaging::ui::transform_preview::{PreviewTextures, StyledFrame, StyledSource as _, resample};
+    use craft::imaging::ui::transform_preview::{PreviewTextures, StyledFrame, resample};
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
     if crate::frame_tool::frame_transform(t) || t.session.phase() != TransformPhase::Box || t.session.warp().is_some() {
         return None;
     }
     pv.styled.as_ref()?;
-    let source = LayerStyleSource::new(app)?;
+    let source = composited(app)?;
     let frame = StyledFrame::new(&pv.textures, texture_quad(t, pv), [pv.doc.size.width, pv.doc.size.height], zoom);
     let plan = craft::imaging::ui::transform_preview::StylePlan::new(
         frame.quad,
@@ -217,8 +334,27 @@ pub(crate) fn styled_composite(app: &PhotocraftApp, zoom: f32) -> Option<(egui::
     Some((source.compose(&plan, &content)?, plan))
 }
 
+/// The grid's guide lines as the framework takes them, from the remembered options (#12501, values
+/// as measured by the maintainers on 2026-11-26): the picked colour entry - Classic keeps the theme's
+/// own overlay line - Opacity scales the line's alpha, Density is the number of thin lines inside
+/// every cell each way on every patch, and the Show Guides row says when they draw: Auto only while a
+/// drag of the grid runs, Never not at all, leaving the patch boundaries.
+pub(super) fn guide_look(options: &WarpGuideOptions) -> WarpGuides {
+    let mut guides = WarpGuides::default();
+    guides.line = options.color.rgb().map(|[r, g, b]| DataColor::new(egui::Color32::from_rgb(r, g, b)));
+    guides.share = if options.opacity.is_finite() { (options.opacity / 100.0).clamp(0.0, 1.0) } else { 1.0 };
+    let lines = if options.density.is_finite() { options.density.round() } else { WarpGuideOptions::default().density };
+    guides.density = Some(lines.clamp(1.0, 10.0) as usize);
+    guides.show = match options.show {
+        WarpGuideShow::Auto => WarpGuidesShow::WhileDragging,
+        WarpGuideShow::Always => WarpGuidesShow::Always,
+        WarpGuideShow::Never => WarpGuidesShow::Never,
+    };
+    guides
+}
+
 /// The warp grid, or the cylinder editor for a cylinder, with its events for the caller to apply.
-fn show_warp(t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui::Ui, rect: egui::Rect, out: &mut Shown) {
+pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui::Ui, rect: egui::Rect, out: &mut Shown) {
     if w.warp.style == WarpStyle::Cylinder {
         if let Some(values) = warp::cylinder_values(&w.warp) {
             let shown = CylinderWarp::new("Warp cylinder", Bind::given(values), &w.mesh).show_at(ui, rect);
@@ -227,25 +363,105 @@ fn show_warp(t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui
         }
         return;
     }
+    // No mesh over type (#12499): Warp Text takes only the styles, so nothing is drawn over it.
+    if w.on_type {
+        return;
+    }
     // A preset style fitted as one patch: a split cuts it as it is.
     let one_patch = w.mesh.us.len() == 2 && w.mesh.vs.len() == 2;
     let preset = one_patch && !matches!(w.warp.style, WarpStyle::None | WarpStyle::Custom);
-    // No splits on type (#3004).
-    let split = pv.split.filter(|_| !w.on_type);
+    let split = pv.split;
     let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation));
     if preset {
         grid = grid.preset();
     }
-    if w.on_type {
-        grid = grid.lines_only();
-    }
     if let Some(split) = split {
         grid = grid.split(split);
     }
+    grid = grid.guides(guide_look(&app.ui.tool_options.warp_guides));
     let shown = grid.show_at(ui, rect);
     out.busy |= gesture_open(&shown.mesh.events);
     out.picked = shown.picked;
+    // A right-click over the grid opens the transform menu in its Warp form, not the tool's own menu (#12493).
+    let words = Env::of(ui).words::<TransformMenuWords>();
+    let entries = warp_menu(app, t, &words);
+    if let Some(choice) = Menu::context(tl!("Free Transform").to_owned(), &shown.mesh.response).pick(ui, &entries).picked {
+        out.menu_command = warp_menu_command(&choice);
+    }
     out.mesh = Some((shown.mesh.events, matches!(shown.edit, Some(WarpEdit::Split { .. }))));
+    // A preset style's one square, over the grid so it takes the press first (#22370).
+    if let Some((at, per_unit)) = warp::bend_handle(&w.warp) {
+        // The handle stays under the pointer: the bend whose handle lies nearest to where the drag took it.
+        let pressed = w.warp.clone();
+        let rule = move |bend: f64, to: Point| Warp { bend, ..pressed.clone() }.bend_for_handle([to.x, to.y]);
+        let shown = WarpBend::new("Bend", Bind::given(w.warp.bend), at, per_unit).rule(rule).show_at(ui, rect);
+        out.busy |= gesture_open(&shown.bend.events);
+        out.bend = Some(shown.bend.events);
+    }
+}
+
+/// Whether the canvas shows the warp grid, whose right-click opens [`warp_menu`] in place of the tool's own menu
+/// (#12493): Warp is open and not committing, not a cylinder (its own editor) and not over type (no grid, #12499).
+pub(crate) fn warp_grid_menu(app: &PhotocraftApp) -> bool {
+    let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return false };
+    pv.committing.is_none() && t.session.warp().is_some_and(|w| w.warp.style != WarpStyle::Cylinder && !w.on_type)
+}
+
+/// Warp's right-click menu, as the reference lists it in Warp (#12493): the session's menu (Free Transform / the box
+/// modes / Warp, the three Split Warp rows, Remove Warp Split / Convert Warp Anchor Point / Toggle Guides / Rotate
+/// Object / the rotations / the flips) with Content-Aware Scale and Puppet Warp as their own group before Rotate
+/// Object, as the box's menu has them. The Split Warp rows and Remove Warp Split are enabled as Edit › Transform enables
+/// them (Remove Warp Split only with a point on a split line picked); Toggle Guides has no command yet and is greyed.
+pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
+    let mut entries: Vec<Entry<TransformChoice>> = t
+        .session
+        .menu(words)
+        .into_iter()
+        .map(|entry| match entry.value() {
+            Some(
+                choice @ (TransformChoice::SplitWarpHorizontally
+                | TransformChoice::SplitWarpVertically
+                | TransformChoice::SplitWarpCrosswise
+                | TransformChoice::RemoveWarpSplit),
+            ) => {
+                // The session greys Remove Warp Split always; Edit › Transform's rules enable it with a split-line point picked.
+                let enabled = warp_menu_command(choice).is_some_and(|id| !crate::menus::enable_rules::disabled(app, id));
+                entry.enabled(enabled)
+            }
+            Some(TransformChoice::ToggleGuides) => entry.enabled(false),
+            _ => entry,
+        })
+        .collect();
+    let app_rows = crate::canvas_tool_menu::transform_app_rows()
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| Entry::new(TransformChoice::Row(i), row.label().clone()).enabled(false))
+        .chain(std::iter::once(Entry::separator()));
+    let at = entries.iter().position(|entry| entry.value() == Some(&TransformChoice::RotateObject)).unwrap_or(entries.len());
+    entries.splice(at..at, app_rows);
+    entries
+}
+
+/// The Edit › Transform command a pick in [`warp_menu`] runs, as the Edit menu runs it: a box mode sets the session's
+/// mode, the Split Warp rows cut the grid. Warp (already open) and the greyed rows run nothing.
+fn warp_menu_command(choice: &TransformChoice) -> Option<&'static str> {
+    match choice {
+        TransformChoice::Mode(mode) => [
+            "edit.freeTransform",
+            "edit.transform.scale",
+            "edit.transform.rotate",
+            "edit.transform.skew",
+            "edit.transform.distort",
+            "edit.transform.perspective",
+        ]
+        .into_iter()
+        .find(|id| super::mode_for_command(id) == *mode),
+        TransformChoice::SplitWarpHorizontally => Some("edit.transform.splitWarpHorizontally"),
+        TransformChoice::SplitWarpVertically => Some("edit.transform.splitWarpVertically"),
+        TransformChoice::SplitWarpCrosswise => Some("edit.transform.splitWarpCrosswise"),
+        TransformChoice::RemoveWarpSplit => Some("edit.transform.removeWarpSplit"),
+        _ => None,
+    }
 }
 
 /// Whether a control's events of this pass leave an edit gesture open: its latest event is a
@@ -255,14 +471,24 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 }
 
 /// Where the box puts the moving texture's corners: the box's own, or, when the texture covers
-/// more than the frame (the styles of a box over several layers reach past it), where the frame's
+/// more than the frame (the styles of a box over several layers, a paragraph's letters outside
+/// its text box, or point type's ink outside its text box, reach past it), where the frame's
 /// transform takes the texture's rect.
 pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
     let quad = t.session.quad();
-    let Some(sv) = pv.several.as_ref().filter(|sv| sv.rect != sv.frame) else { return quad };
+    // A smart object's box is over its source: the texture is the layer's pixels over the document
+    // rect it opened on, carried by what the box did since.
+    if let (Some(p), Some(m)) = (t.placed, t.doc_map()) {
+        let b = p.frame;
+        return [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| m.apply(Point::new(x, y)));
+    }
+    let bounds = pv.texture_frame.or_else(|| {
+        let r = pv.several.as_ref().filter(|sv| sv.rect != sv.frame).map(|sv| sv.rect).or(pv.texture_rect)?;
+        Some(Rect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)))
+    });
+    let Some(r) = bounds else { return quad };
     let Some(h) = t.session.homography() else { return quad };
-    let r = sv.rect;
-    [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(f64::from(x), f64::from(y))))
+    [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(x, y)))
 }
 
 /// The monitor conversion of the preview, or `None` when the display is the identity. Selection
@@ -315,14 +541,43 @@ fn path_outline(t: &FreeTransform, pv: &OpenPreview) -> Option<EditPath> {
             }),
             true,
         ),
-        None => {
-            let h = t.session.homography()?;
-            let rect: Rect = t.session.rect();
-            (Box::new(move |p| h.apply_in_front(p, rect)), false)
-        }
+        None => match t.doc_map() {
+            Some(m) => (Box::new(move |p| m.apply_in_front(p)), false),
+            None => {
+                let h = t.session.homography()?;
+                let rect: Rect = t.session.rect();
+                (Box::new(move |p| h.apply_in_front(p, rect)), false)
+            }
+        },
+    };
+    // Free Transform Points (#13209): the box carries only the anchors it was opened on, so those
+    // points go through its map here and the outline of the whole path is drawn where it then stands.
+    let (source, map, bends) = match pv.path_points.as_deref() {
+        Some(anchors) => (points_through_box(source, anchors, &*map), Box::new(stays_where_it_is) as Box<dyn Fn(Point) -> Option<Point>>, false),
+        None => (source, map, bends),
     };
     let subpaths = source.subpaths.iter().flat_map(|sub| mapped_runs(&flatten(sub, bends), sub.closed, &*map)).collect();
     Some(EditPath::new(source.key, subpaths).colored(source.color))
+}
+
+/// The map of a point transform's outline: the points it leaves alone keep their place.
+fn stays_where_it_is(p: Point) -> Option<Point> {
+    Some(p)
+}
+
+/// Free Transform Points (#13209): `source` with the knots `anchors` names put where the box puts
+/// them — each named knot's anchor and its own handles follow the map, every other point of the path
+/// stays exactly where it is. A point the map sends behind a Distort's horizon keeps its place.
+fn points_through_box(mut source: EditPath, anchors: &[[usize; 2]], map: &dyn Fn(Point) -> Option<Point>) -> EditPath {
+    for &[sub, knot] in anchors {
+        let Some(node) = source.subpaths.get_mut(sub).and_then(|sub| sub.knots.get_mut(knot)) else { continue };
+        for p in [&mut node.anchor, &mut node.in_ctrl, &mut node.out_ctrl] {
+            if let Some(q) = map(*p) {
+                *p = q;
+            }
+        }
+    }
+    source
 }
 
 /// `sub`'s outline as points: each segment's start, and for a curved segment (or any segment when
@@ -373,13 +628,31 @@ fn mapped_runs(points: &[Point], closed: bool, map: &dyn Fn(Point) -> Option<Poi
 
 /// Applying the open box moves the selection outline with it: `edit.transform` and
 /// `edit.transform.warp` map it like the pixels. Not Transform Selection (its ants are hidden), a
-/// path, Content-Aware Scale or a type layer's Warp Text, which leave the selection alone.
+/// path, Content-Aware Scale, a type layer's Warp Text or layers that all move whole (a shape,
+/// #21860), which leave the selection alone.
 fn carries_selection(app: &PhotocraftApp, t: &FreeTransform) -> bool {
     !t.selection
         && !crate::frame_tool::frame_transform(t)
         && t.path.is_none()
         && t.content_aware.is_none()
         && !(t.session.warp().is_some() && super::warps_type(app))
+        && (t.target.is_some() || carries_layers_selection(app, t))
+}
+
+/// Do the layers the box moves take the selection along (`transform_cmds::carries_selection`)? The
+/// layers `edit.transform` gets: those listed, or the active one with its links; a warp moves the
+/// active layer alone.
+fn carries_layers_selection(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    use photocraft_engine::transform_cmds::{box_targets, carries_selection};
+    let Some(st) = app.session.active() else { return false };
+    let ids: Vec<LayerId> = if t.session.warp().is_some() {
+        vec![LayerId(t.layer)]
+    } else if t.layers.is_empty() {
+        box_targets(&st.doc, &[LayerId(t.layer)])
+    } else {
+        t.layers.iter().map(|&id| LayerId(id)).collect()
+    };
+    carries_selection(&st.doc, &ids)
 }
 
 /// Applying the open box moves the selection outline: Transform Selection's own box, or a box
@@ -414,8 +687,34 @@ pub(crate) fn selection_map(app: &PhotocraftApp, document: DocId) -> Option<Poin
         );
     }
     let rect = t.session.rect();
+    if t.placed.is_some() {
+        return Some(match t.doc_map() {
+            Some(m) => PointMap::new(move |p| m.apply_in_front(p)).bends(),
+            None => PointMap::new(|_| None),
+        });
+    }
     Some(match t.session.homography() {
         Some(h) => PointMap::new(move |p| h.apply_in_front(p, rect)).bends(),
         None => PointMap::new(|_| None),
     })
 }
+
+#[cfg(test)]
+#[path = "warp_grid_type_tests.rs"]
+mod warp_grid_type_tests;
+
+#[cfg(test)]
+#[path = "context_menu_path_label_tests.rs"]
+mod context_menu_path_label_tests;
+
+#[cfg(test)]
+#[path = "context_menu_entries_tests.rs"]
+mod context_menu_entries_tests;
+
+#[cfg(test)]
+#[path = "smart_object_menu_tests.rs"]
+mod smart_object_menu_tests;
+
+#[cfg(test)]
+#[path = "../../free_transform_far_drag_tests.rs"]
+mod free_transform_far_drag_tests;

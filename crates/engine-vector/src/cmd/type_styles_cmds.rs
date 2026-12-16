@@ -84,7 +84,7 @@ fn id_param(cmd: &str, p: &Value) -> Result<Option<u32>> {
 /// A character style with every field changed from the default, to see which fields a set of
 /// Character-panel keys touches.
 fn perturbed_char() -> CharStyle {
-    use photocraft_doc::text::{Caps, FontBaseline, FontFeature, FontVariation, Kerning};
+    use photocraft_doc::text::{Caps, Digits, FontBaseline, FontFeature, FontVariation, Kerning};
     CharStyle {
         font_family: "\u{1}".into(),
         font_style: "\u{1}".into(),
@@ -111,6 +111,7 @@ fn perturbed_char() -> CharStyle {
         features: vec![FontFeature { tag: "\u{1}".into(), value: 9 }],
         variations: vec![FontVariation { axis: "\u{1}".into(), value: -1.0 }],
         language: Some("\u{1}".into()),
+        digits: Digits::Malayalam,
         rotate_roman: true,
         style_sheet: None,
     }
@@ -170,9 +171,21 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     }
     if !friendly.is_empty() {
         let f = Value::Object(friendly.clone());
-        let fc = touched(perturbed_char(), |st| {
+        let mut fc = touched(perturbed_char(), |st| {
             apply_char_props(st, &f);
         });
+        let family = f.get("font").or_else(|| f.get("family")).and_then(Value::as_str);
+        if let Some(family) = family
+            && fc.get("font_family").and_then(Value::as_str) == Some(family)
+            && f.get("fontStyle").and_then(Value::as_str).is_none()
+            && f.get("postscriptName").and_then(Value::as_str).is_none()
+        {
+            // Choosing a family for text can resolve or clear its face. A sparse style stores
+            // only the chosen family. An exact PostScript alias is a face choice and is
+            // normalized to its actual family. Model fields already in `c` stay authored.
+            fc.remove("font_style");
+            fc.remove("postscript_name");
+        }
         let fp = touched(perturbed_para(), |st| {
             apply_para_props(st, &f);
         });
