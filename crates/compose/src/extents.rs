@@ -1,6 +1,6 @@
 use photocraft_doc::{Fill, GlobalLight};
 
-use super::content::{render_content_with, surface_to_buffer_with};
+use super::content::{render_content_with, surface_to_buffer_with, valid_fill_cache};
 use super::ctx::Ctx;
 use super::{
     BlendMode, BufferAlloc, Document, InfallibleBufferAlloc, Layer, LayerContent, Rect, adjustment_quantum, advanced, bounds, effects, masks, shape_split,
@@ -120,9 +120,9 @@ pub fn effect_outline(layer: &Layer) -> Option<&photocraft_doc::vector::Path> {
 /// fill is opaque (it can differ from ours by a fraction of a pixel: psd-tools shape-fx2), the
 /// path where the fill fades out (psd-tools stroke-effects).
 ///
-/// Exception: a fill layer renders on past the canvas, but its shape ends there (zero past it),
-/// and a group holding one is rendered past the canvas with its fill layers' pixels ending at the
-/// canvas ([`fill_layer_ends_at_canvas`]).
+/// Exception: a fill layer without a valid fill cache renders on past the canvas, but its shape
+/// ends there (zero past it), and a group holding one is rendered past the canvas with those fill
+/// layers' pixels ending at the canvas ([`fill_layer_ends_at_canvas`]).
 pub(crate) fn effect_shape(layer: &Layer, rect: Rect, cx: &Ctx) -> Vec<f32> {
     match effect_shape_with(layer, rect, cx, &InfallibleBufferAlloc) {
         Ok(shape) => shape,
@@ -148,7 +148,7 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
         };
         let mut a: Vec<f32> = rendered.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]);
         fill_past_canvas(layer, rect, cx, &mut a);
-        fill_layer_ends_at_canvas(layer, rect, cx, &mut a);
+        fill_layer_ends_at_canvas(layer, rect, cx, &shape_alloc, &mut a);
         return Ok(a);
     };
     // Unmasked: the masks scale the shape, they aren't the fill's transparency.
@@ -226,7 +226,9 @@ fn holds_fill(layer: &Layer) -> bool {
 
 /// A fill layer's shape ends at the canvas, as its cached pixels (the reference application's own
 /// rendering) do, though its fill renders on past it: the canvas border is an edge of the shape,
-/// so an Inside stroke frames a fill layer that covers the canvas (#16209).
+/// so an Inside stroke frames a fill layer that covers the canvas (#16209). A fill whose cache is
+/// valid is left as the cache gives it, past the canvas too: an artboard's file keeps a loose
+/// fill's layout as such a cache, so the board's edge is no edge of the fill (#22400).
 ///
 /// A group's shape is built from its children, so a fill layer inside it ends at the canvas too:
 /// past the canvas the group's shape is the group rendered with its fill layers' pixels ending at
@@ -237,8 +239,13 @@ fn holds_fill(layer: &Layer) -> bool {
 ///
 /// This zeroes a fill layer's own shape past the canvas; a group's is already made.
 #[inline(never)]
-fn fill_layer_ends_at_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32]) {
-    if cx.canvas.contains_rect(&rect) || !matches!(layer.content, LayerContent::Fill(_)) {
+fn fill_layer_ends_at_canvas<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A, a: &mut [f32]) {
+    let LayerContent::Fill(original) = &layer.content else { return };
+    if cx.canvas.contains_rect(&rect) {
+        return;
+    }
+    let projected = alloc.fill(original);
+    if valid_fill_cache(layer, projected.as_ref().unwrap_or(original), alloc).is_some() {
         return;
     }
     let w = rect.width() as usize;
