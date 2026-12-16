@@ -291,7 +291,10 @@ fn finish(app: &mut PhotocraftApp, document: Option<DocId>, layer: LayerId, made
 }
 
 fn saves_document(id: &str) -> bool {
-    matches!(id, "file.save" | "file.saveAs" | "file.saveACopy")
+    matches!(
+        id,
+        "file.save" | "file.saveAs" | "file.saveACopy" | "file.export.exportAs" | "file.export.quickExportAsPng" | "layer.exportAs" | "layer.quickExportAsPng"
+    )
 }
 
 fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
@@ -330,7 +333,9 @@ pub(crate) fn before_save(app: &mut PhotocraftApp, id: &str, params: &serde_json
     if !saves_document(id) || transform_document(app).is_none_or(|doc| app.active_doc_id().ok() != Some(doc)) {
         return None;
     }
-    if let Err(error) = crate::FormatChoices::from_params(params, id) {
+    // Only the save commands take format choices.
+    let bad_choices = if id.starts_with("file.save") { crate::FormatChoices::from_params(params, id).err() } else { None };
+    if let Some(error) = bad_choices {
         return Some(Err(error));
     }
     match commit_for_save(app, false) {
