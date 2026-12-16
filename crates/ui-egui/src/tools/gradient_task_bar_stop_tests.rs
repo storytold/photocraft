@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::app::framework::BuildApp as _;
-use crate::gradient_ui::live_overlay::{set_shared_selection, shared_selection};
+use crate::gradient_ui::live_overlay::{keep_selection, selected_stop};
 use crate::state::Tool;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
@@ -40,7 +40,7 @@ fn harness() -> (AppHarness, LayerId) {
     v.clear_pending();
     h.run_steps(4);
     let id = LayerId(id);
-    set_shared_selection(id, None);
+    keep_selection(h.state(), id, None);
     h.run_steps(2);
     (h, id)
 }
@@ -48,7 +48,7 @@ fn harness() -> (AppHarness, LayerId) {
 /// Selects `selection` on `layer` as a click on the canvas or in Properties does, and lets the next frames show it: the
 /// shared selection is no app state, so a pointer move makes the frame run again.
 fn select(h: &mut AppHarness, layer: LayerId, selection: Option<StopRef>) {
-    set_shared_selection(layer, selection);
+    keep_selection(h.state(), layer, selection);
     h.ctx.request_repaint();
     h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
     h.run_steps(3);
@@ -169,7 +169,7 @@ fn the_toggle_switches_to_opacity_stops_without_a_step_and_stays_on_across_tools
     click_at(&mut h, "Opacity stops");
     assert!(h.state().ui.gradient_opacity_stops, "the toggle is on");
     assert_eq!(history(&h), before, "no history step");
-    assert_eq!(shared_selection(id), Some(StopRef::Opacity(1)), "the end stop stays selected, as an opacity stop");
+    assert_eq!(selected_stop(h.state(), id), Some(StopRef::Opacity(1)), "the end stop stays selected, as an opacity stop");
     assert!(h.query_by_label("Stop color").is_none());
     let value = h.get_by_label("Stop opacity").accesskit_node().value().unwrap_or_default().to_ascii_lowercase();
     assert!(value.contains("000000"), "an opaque stop shows black: {value:?}");
@@ -184,7 +184,7 @@ fn the_toggle_switches_to_opacity_stops_without_a_step_and_stays_on_across_tools
 
     click_at(&mut h, "Opacity stops");
     assert!(!h.state().ui.gradient_opacity_stops, "a second click turns it off");
-    assert_eq!(shared_selection(id), Some(StopRef::Color(1)), "back to the colour stop there");
+    assert_eq!(selected_stop(h.state(), id), Some(StopRef::Color(1)), "back to the colour stop there");
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn with_opacity_stops_on_a_click_on_the_canvas_line_adds_an_opacity_stop() {
     let (colors, opacities) = stops(&h, id);
     assert_eq!((colors.len(), opacities.len()), (2, 3), "an opacity stop is added, no colour stop: {colors:?} {opacities:?}");
     assert!((opacities[1].1 - 1.0).abs() < 1e-3, "it takes the opacity there, opaque between opaque ends: {opacities:?}");
-    assert_eq!(shared_selection(id), Some(StopRef::Opacity(1)), "the new opacity stop is selected");
+    assert_eq!(selected_stop(h.state(), id), Some(StopRef::Opacity(1)), "the new opacity stop is selected");
     assert!(h.query_by_label("Stop opacity").is_some(), "the circle shows it");
 }
 

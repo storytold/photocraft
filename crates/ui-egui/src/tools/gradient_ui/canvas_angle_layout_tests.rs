@@ -7,7 +7,7 @@
 use egui::Modifiers;
 use serde_json::{Value, json};
 
-use super::shared_selection;
+use super::selected_stop;
 use crate::PhotocraftApp;
 use crate::canvas::testing::{frame, move_to, press, release, window};
 use crate::state::Tool;
@@ -85,7 +85,7 @@ fn the_end_handle_sits_fifty_px_beyond_the_circle_and_selects_the_last_stop() {
     let (before, count) = (get(&mut app), states(&app));
     click(&mut app, [650.0, 300.0]);
     let last = stops(&mut app).len() - 1;
-    assert_eq!(shared_selection(layer), Some(StopRef::Color(last)), "a click on the outer disc selects the 100 % stop");
+    assert_eq!(selected_stop(&app, layer), Some(StopRef::Color(last)), "a click on the outer disc selects the 100 % stop");
     assert_eq!(get(&mut app), before, "the click changes nothing");
     assert_eq!(states(&app), count, "and records nothing");
 }
@@ -118,7 +118,7 @@ fn a_click_at_the_bottom_or_top_of_the_circle_adds_a_stop_at_25_or_75_percent() 
         assert_eq!(after.len(), 3, "{at:?}: the click added a stop: {after:?}");
         let added = after.iter().position(|(t, _)| (t - location).abs() < 1e-3).unwrap_or_else(|| panic!("a stop at {location}: {after:?}"));
         assert_eq!(after[added].1, "#ff0000", "{at:?}: in the foreground colour: {after:?}");
-        assert_eq!(shared_selection(layer), Some(StopRef::Color(added)), "{at:?}: the new stop is selected");
+        assert_eq!(selected_stop(&app, layer), Some(StopRef::Color(added)), "{at:?}: the new stop is selected");
         assert_eq!(states(&app), count + 1, "{at:?}: one History state");
         assert_eq!(label(&app).as_deref(), Some("New color stop"), "{at:?}");
     }

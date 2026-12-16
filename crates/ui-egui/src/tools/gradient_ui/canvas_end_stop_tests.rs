@@ -7,7 +7,7 @@
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
 
-use super::shared_selection;
+use super::selected_stop;
 use crate::PhotocraftApp;
 use crate::canvas::testing::{frame, key, move_to, press, release, window};
 use crate::state::Tool;
@@ -66,7 +66,7 @@ fn a_click_on_an_end_selects_its_stop_and_delete_then_deletes_the_layer() {
         let (mut app, layer) = reference_document();
         let (before, count) = (layers(&app), states(&app));
         click(&mut app, end);
-        assert_eq!(shared_selection(layer), Some(StopRef::Color(stop)), "a click on {end:?} selects the stop there");
+        assert_eq!(selected_stop(&app, layer), Some(StopRef::Color(stop)), "a click on {end:?} selects the stop there");
         assert_eq!(states(&app), count, "the click records nothing");
         key(&mut app, pressed, Modifiers::NONE);
         assert!(!layers(&app).contains(&layer), "{pressed:?} with the end's stop selected deletes the layer");
@@ -81,7 +81,7 @@ fn a_click_on_an_end_selects_its_stop_and_delete_then_deletes_the_layer() {
 fn delete_with_a_middle_stop_selected_removes_only_that_stop() {
     let (mut app, layer) = reference_document();
     click(&mut app, [400.0, 300.0]);
-    assert_eq!(shared_selection(layer), Some(StopRef::Color(1)));
+    assert_eq!(selected_stop(&app, layer), Some(StopRef::Color(1)));
     key(&mut app, Key::Delete, Modifiers::NONE);
     assert!(layers(&app).contains(&layer), "the layer stays");
     assert_eq!(get(&mut app)["stops"].as_array().unwrap().len(), 2, "the middle stop is removed");

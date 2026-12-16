@@ -6,7 +6,7 @@
 use egui::Modifiers;
 use serde_json::{Value, json};
 
-use super::live_overlay::shared_selection;
+use super::live_overlay::selected_stop;
 use crate::PhotocraftApp;
 use crate::canvas::testing::{frame, move_to, press, release, window};
 use crate::state::Tool;
@@ -69,7 +69,7 @@ fn a_click_beside_the_line_adds_a_stop_in_the_foreground_colour_at_its_projectio
     assert_eq!(after.len(), 3, "the click added a stop: {after:?}");
     let added = after.iter().position(|(t, _)| (t - 0.255).abs() < 1e-4).unwrap_or_else(|| panic!("a stop at 25.5 %: {after:?}"));
     assert_eq!(after[added].1, "#ff0000", "in the foreground colour: {after:?}");
-    assert_eq!(shared_selection(layer), Some(StopRef::Color(added)), "the new stop is selected");
+    assert_eq!(selected_stop(&app, layer), Some(StopRef::Color(added)), "the new stop is selected");
     assert_eq!(states(&app), count + 1, "one History state");
     assert_eq!(label(&app).as_deref(), Some("New color stop"));
 

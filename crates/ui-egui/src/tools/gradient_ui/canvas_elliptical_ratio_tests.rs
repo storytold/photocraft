@@ -7,7 +7,7 @@ use craft::color_ui::ui::gradient::StopRef;
 use egui::Modifiers;
 use serde_json::{Value, json};
 
-use super::shared_selection;
+use super::selected_stop;
 use crate::PhotocraftApp;
 use crate::canvas::testing::{frame, move_to, press, release};
 use crate::state::Tool;
@@ -110,10 +110,10 @@ fn the_handle_follows_the_ratio_and_its_drag_deselects_the_stop() {
     press(&mut app, [600.0, 300.0], Modifiers::NONE);
     release(&mut app, [600.0, 300.0], Modifiers::NONE);
     settle(&mut app);
-    assert!(matches!(shared_selection(layer), Some(StopRef::Color(_))), "the end's stop is selected");
+    assert!(matches!(selected_stop(&app, layer), Some(StopRef::Color(_))), "the end's stop is selected");
     drag(&mut app, [400.0, 200.0], [400.0, 149.0]);
     assert!((ratio(&mut app) - 200.0 / 151.0).abs() < 0.002, "the moved handle took the drag");
-    assert_eq!(shared_selection(layer), None, "the ratio drag deselects the stop");
+    assert_eq!(selected_stop(&app, layer), None, "the ratio drag deselects the stop");
 }
 
 #[test]

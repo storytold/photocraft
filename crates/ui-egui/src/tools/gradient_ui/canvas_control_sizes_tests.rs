@@ -6,7 +6,7 @@ use craft::color_ui::ui::gradient::StopRef;
 use egui::{Color32, Modifiers, Pos2, Rect};
 use serde_json::{Value, json};
 
-use super::shared_selection;
+use super::selected_stop;
 use crate::PhotocraftApp;
 use crate::canvas::testing::{frame, press, release, to_screen, window};
 use crate::state::Tool;
@@ -113,7 +113,7 @@ fn stops_are_small_discs_in_their_colour_and_the_selected_one_is_about_23_px() {
     assert!(start_black && end_white, "each stop is filled with its own colour");
     // A click on the end selects its colour stop (#17499).
     click(&mut app, [700.0, 300.0]);
-    assert_eq!(shared_selection(layer), Some(StopRef::Color(1)), "the click selected the end's stop");
+    assert_eq!(selected_stop(&app, layer), Some(StopRef::Color(1)), "the click selected the end's stop");
     let (selected, _) = control_at(&mut app, [700.0, 300.0], Color32::WHITE);
     assert!((21.0..=25.0).contains(&selected), "the selected stop draws about 23 px across, got {selected}");
     let (other, _) = control_at(&mut app, [100.0, 300.0], Color32::BLACK);
@@ -141,10 +141,10 @@ fn a_click_on_a_midpoint_selects_no_stop_draws_it_unchanged_and_records_nothing(
     let drawn_before = near_mid(small_shapes(&mut app));
     assert!(!drawn_before.is_empty(), "the midpoint diamond is drawn");
     click(&mut app, [700.0, 300.0]);
-    assert_eq!(shared_selection(layer), Some(StopRef::Color(1)), "the end's stop is selected first");
+    assert_eq!(selected_stop(&app, layer), Some(StopRef::Color(1)), "the end's stop is selected first");
     let (gradient, count) = (get(&mut app), states(&app));
     click(&mut app, mid);
-    assert!(!matches!(shared_selection(layer), Some(StopRef::Color(_))), "no colour stop stays selected: {:?}", shared_selection(layer));
+    assert!(!matches!(selected_stop(&app, layer), Some(StopRef::Color(_))), "no colour stop stays selected: {:?}", selected_stop(&app, layer));
     let (end, _) = control_at(&mut app, [700.0, 300.0], Color32::WHITE);
     assert!((9.0..=13.0).contains(&end), "the end's stop is drawn unselected again, got {end}");
     assert_eq!(near_mid(small_shapes(&mut app)), drawn_before, "the clicked midpoint is drawn as it was");

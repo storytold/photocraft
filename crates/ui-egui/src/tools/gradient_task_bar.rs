@@ -46,7 +46,7 @@ use photocraft_engine::presets::PresetsExt as _;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::gradient_ui::live_overlay::{bind_document, held_selection, opacity_grey, set_held_selection};
+use crate::gradient_ui::live_overlay::{current_selection, keep_selection, opacity_grey, peek_selection};
 use crate::gradient_ui::stops;
 use crate::panels::preset_browser::{FillPicker, GradientPickerFor, gradient_picker_at};
 use crate::state::{TaskBarContext, Tool};
@@ -212,9 +212,9 @@ struct Circle {
     opacity: Option<f32>,
 }
 
-/// The circle for the stop selected on `layer`'s `stops`, when it is of the kind the toggle edits (`opacity`).
-fn circle(layer: LayerId, stops: &GradientStops, opacity: bool) -> Option<Circle> {
-    let stop = held_selection(layer, stops)?;
+/// The circle for the stop `held` selected on `stops`, when it is of the kind the toggle edits (`opacity`).
+fn circle(held: Option<StopRef>, stops: &GradientStops, opacity: bool) -> Option<Circle> {
+    let stop = held?;
     match (stop, opacity) {
         (StopRef::Color(i), false) => {
             let c = stops.color.get(i)?.color;
@@ -305,9 +305,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect) -> bool {
     let sample = stops::sampler(fg, bg);
     // The swatch shows the gradient as the canvas does: reversed when Reverse is on.
     let sampler = move |stops: &GradientStops, at: f32| -> Srgba { sample(stops, if reverse { 1.0 - at } else { at }) };
-    bind_document(app.session.active().map(|st| st.doc.id));
+    let held = app.session.active().and_then(|st| peek_selection(&ctx, st.doc.id, t.layer, &value.stops, st.revision));
     let opacity_mode = app.ui.gradient_opacity_stops;
-    let circle = circle(t.layer, &value.stops, opacity_mode);
+    let circle = circle(held, &value.stops, opacity_mode);
     let mut slider_open = circle.is_some_and(|c| c.opacity.is_some()) && ctx.data(|data| data.get_temp::<bool>(slider_id(t.layer))).unwrap_or(false);
     let words = Env::of(ui).words::<GradientFillWords>();
     let styles: Vec<Entry<GradientStyle>> = GradientStyle::ALL.iter().map(|s| Entry::new(*s, s.label(&words)).icon(s.icon()).checked(*s == style)).collect();
@@ -498,16 +498,18 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, reverse: bool
                 if let Some(key) = coalesce {
                     params["coalesce"] = json!(key);
                 }
+                // The slider's own edit keeps the selected stop: an opaque gradient's first opacity edit gives it its
+                // opacity stops.
+                let selected = current_selection(app, t.layer);
                 let result = app.run(cmds::STOP, params).map(|_| ());
                 report(app, result);
-                // The slider's own edit: an opaque gradient's first opacity edit gives it its opacity stops.
-                crate::gradient_ui::live_overlay::rebase_on_document(app, t.layer);
+                keep_selection(app, t.layer, selected);
                 continue;
             }
             Change::OpacityToggle => {
                 let on = !app.ui.gradient_opacity_stops;
                 let stops = stops::of_fill(&t.fill);
-                set_held_selection(t.layer, toggled_selection(&stops, held_selection(t.layer, &stops), on), &stops);
+                keep_selection(app, t.layer, toggled_selection(&stops, current_selection(app, t.layer), on));
                 app.ui.gradient_opacity_stops = on;
                 continue;
             }
