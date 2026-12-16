@@ -62,6 +62,7 @@ pub mod memory;
 mod multichannel_map;
 mod ora;
 mod palette_map;
+mod path_symmetry_map;
 pub use ora::losses as ora_losses;
 mod eps_import;
 pub mod pattern_map;

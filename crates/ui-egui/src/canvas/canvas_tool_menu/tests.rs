@@ -366,6 +366,7 @@ fn kind_name(kind: &MenuKind) -> &'static str {
         MenuKind::TypeLayer { .. } => "TypeLayer",
         MenuKind::Layers { .. } => "Layers",
         MenuKind::BrushMode { .. } => "BrushMode",
+        MenuKind::PerspectiveCrop => "PerspectiveCrop",
     }
 }
 
@@ -475,7 +476,7 @@ fn context_popup_table() {
 
 /// Whether `id` is a row id the menu itself handles (`engine_call` maps it).
 fn menu_local(id: &str) -> bool {
-    [GUIDE_EDIT, GUIDE_CLEAR, FAUX_BOLD, FAUX_ITALIC, PASTEBOARD_PICK].contains(&id)
+    [GUIDE_EDIT, GUIDE_CLEAR, FAUX_BOLD, FAUX_ITALIC, PASTEBOARD_PICK, SHOW_ALTERNATES].contains(&id)
         || ["pasteboard.", "crop.", "canvasMenu.eyedropper.size.", "colorSampler.readout."].iter().any(|p| id.starts_with(p))
         || id.starts_with(SPELLING_REPLACE)
         || id == SPELLING_ADD
@@ -866,5 +867,7 @@ fn crop_menu_rows_act_like_the_options_bar() {
     assert_eq!(app.session.active().unwrap().doc.size, size);
 }
 
+#[path = "../canvas_selection_menu_layer_greying_tests.rs"]
+mod canvas_selection_menu_layer_greying_tests;
 #[path = "../pasteboard_menu_screen_mode_tests.rs"]
 mod pasteboard_menu_screen_mode_tests;

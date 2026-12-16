@@ -1,33 +1,52 @@
+//! `gradient.presets.exportGrd` (#17725) and the folder and midpoint side of `gradient.presets.importGrd`.
+//! Builds on yoriswind's tests from #20678, ported to the library's subgroups.
+
 use crate::presets::{
     Group, PresetsExt,
-    gradients::{GradientPreset, StopColor},
+    gradients::{GradientPreset, STOP, StopColor},
 };
 use craft_psd::grd::GrdColor;
 use serde_json::json;
 
 use super::EXPORT_GRD;
 
+fn preset(name: &str, folder: &[&str], stops: Vec<(f32, StopColor)>, opacity: Vec<(f32, f32)>) -> GradientPreset {
+    GradientPreset {
+        name: name.into(),
+        folder: folder.iter().map(|part| (*part).into()).collect(),
+        stops,
+        opacity,
+        color_midpoints: Vec::new(),
+        opacity_midpoints: Vec::new(),
+    }
+}
+
+fn plain(name: &str, folder: &[&str]) -> GradientPreset {
+    preset(name, folder, vec![(0.0, StopColor::Foreground), (1.0, StopColor::Background)], Vec::new())
+}
+
+fn decode(result: &serde_json::Value) -> craft_psd::grd::GrdFile {
+    let data = photocraft_paint::tile::b64_decode(result["data"].as_str().unwrap()).unwrap();
+    craft_psd::grd::parse_with_folders(&data).unwrap()
+}
+
+fn names(file: &craft_psd::grd::GrdFile) -> Vec<&str> {
+    file.gradients.iter().map(|gradient| gradient.name.as_str()).collect()
+}
+
 #[test]
 fn selected_gradient_presets_export_in_library_order_with_folder_paths() {
     let mut session = crate::session();
-    let item = |name: &str, gray| GradientPreset {
-        name: name.into(),
-        folder: Vec::new(),
-        stops: vec![(0.0, StopColor::Foreground), (0.5, StopColor::Rgb([gray; 3])), (1.0, StopColor::Background)],
-        opacity: vec![(0.0, 0.25), (1.0, 1.0)],
-        color_midpoints: Vec::new(),
-        opacity_midpoints: Vec::new(),
+    let item = |name: &str, gray| {
+        preset(name, &[], vec![(0.0, StopColor::Foreground), (0.5, StopColor::Rgb([gray; 3])), (1.0, StopColor::Background)], vec![(0.0, 0.25), (1.0, 1.0)])
     };
     session.presets_mut().gradients =
         vec![Group::new("One", vec![item("Skip", 0.75), item("Keep", 0.25)]), Group::new("Two", vec![item("First", 0.5), item("Second", 0.75)])];
     let result = session.execute(EXPORT_GRD, json!({"groups":["Two"],"presets":["Second","Keep"]})).unwrap();
     assert_eq!(result["count"], 3);
-    let data = photocraft_paint::tile::b64_decode(result["data"].as_str().unwrap()).unwrap();
-    let decoded = craft_psd::grd::parse_with_folders(&data).unwrap();
-    let names: Vec<_> = decoded.gradients.iter().map(|gradient| gradient.name.as_str()).collect();
-    assert_eq!(names, ["Keep", "First", "Second"]);
-    let folders = vec![vec![String::from("One")], vec![String::from("Two")], vec![String::from("Two")]];
-    assert_eq!(decoded.folders, folders);
+    let decoded = decode(&result);
+    assert_eq!(names(&decoded), ["Keep", "First", "Second"]);
+    assert_eq!(decoded.folders, [vec!["One"], vec!["Two"], vec!["Two"]]);
     let keep = &decoded.gradients[0];
     assert_eq!(keep.stops[0].color, GrdColor::Foreground);
     assert_eq!(keep.stops[1].color, GrdColor::Rgb([0.25; 3]));
@@ -36,43 +55,40 @@ fn selected_gradient_presets_export_in_library_order_with_folder_paths() {
 }
 
 #[test]
-fn selected_nested_gradient_groups_exclude_sibling_folders_and_deduplicate_presets() {
+fn a_selected_subgroup_exports_its_presets_and_deeper_folders_but_not_its_siblings() {
     let mut session = crate::session();
-    let item = |name: &str, path: &[&str]| GradientPreset {
-        name: name.into(),
-        folder: path.iter().map(|part| (*part).into()).collect(),
-        stops: vec![(0.0, StopColor::Foreground), (1.0, StopColor::Background)],
-        opacity: Vec::new(),
-        color_midpoints: Vec::new(),
-        opacity_midpoints: Vec::new(),
-    };
-    session.presets_mut().gradients = vec![
-        Group::new("Imported", vec![item("Root", &[]), item("Dawn preset", &["Dawn"]), item("Rose", &["Dawn", "Soft"]), item("Skip", &["Dawn RGB"])]),
-        Group::new("Other", vec![item("Skip other", &["Dawn"])]),
-    ];
+    let mut imported = Group::new("Imported", vec![plain("Root", &[])]);
+    imported.subgroups = vec![Group::new("Dawn", vec![plain("Dawn preset", &[]), plain("Rose", &["Soft"])]), Group::new("Dawn RGB", vec![plain("Skip", &[])])];
+    let mut other = Group::new("Other", Vec::new());
+    other.subgroups = vec![Group::new("Dawn", vec![plain("Skip other", &[])])];
+    session.presets_mut().gradients = vec![imported, other];
+
     let params = json!({ "groups": [["Imported", "Dawn"], ["Imported", "Dawn", "Soft"]], "presets": ["Rose"] });
-    let result = session.execute(EXPORT_GRD, params).unwrap();
-    assert_eq!(result["count"], 2);
-    let data = photocraft_paint::tile::b64_decode(result["data"].as_str().unwrap()).unwrap();
-    let decoded = craft_psd::grd::parse_with_folders(&data).unwrap();
-    let names: Vec<_> = decoded.gradients.iter().map(|gradient| gradient.name.as_str()).collect();
-    assert_eq!(names, ["Dawn preset", "Rose"]);
+    let decoded = decode(&session.execute(EXPORT_GRD, params).unwrap());
+    assert_eq!(names(&decoded), ["Dawn preset", "Rose"]);
     assert_eq!(decoded.folders, [vec!["Imported", "Dawn"], vec!["Imported", "Dawn", "Soft"]]);
+
+    // A whole group: its subgroups first (the order the panel draws them in), then its own presets.
+    let decoded = decode(&session.execute(EXPORT_GRD, json!({"groups": ["Imported"]})).unwrap());
+    assert_eq!(names(&decoded), ["Dawn preset", "Rose", "Skip", "Root"]);
+    assert_eq!(decoded.folders, [vec!["Imported", "Dawn"], vec!["Imported", "Dawn", "Soft"], vec!["Imported", "Dawn RGB"], vec!["Imported"]]);
 }
 
 #[test]
 fn export_refuses_empty_or_unknown_selections() {
     let mut session = crate::session();
+    session.presets_mut().gradients.push(Group::new("Empty", Vec::new()));
     for params in [
         json!({}),
         json!({"groups":[],"presets":[]}),
+        json!({"groups":["Empty"]}),
         json!({"groups":["No such group"]}),
         json!({"presets":["No such preset"]}),
         json!({"groups":"not an array"}),
         json!({"groups":[[]]}),
-        json!({"groups":[["Default", 1]]}),
-        json!({"groups":[["Default", " "]]}),
-        json!({"groups":[["Default", "Missing folder"]]}),
+        json!({"groups":[["Basics", 1]]}),
+        json!({"groups":[["Basics", " "]]}),
+        json!({"groups":[["Basics", "Missing folder"]]}),
     ] {
         assert!(session.execute(EXPORT_GRD, params.clone()).is_err(), "{params}");
     }
@@ -93,7 +109,6 @@ fn export_refuses_invalid_paths_with_a_valid_preset_selected() {
     assert!(null_result["data"].as_str().is_some_and(|data| !data.is_empty()));
     assert!(null_result.get("path").is_none());
 
-    // The overlong whitespace name cannot be created as a file if validation regresses.
     for path in [json!(false), json!(""), json!(" ".repeat(1024))] {
         let mut params = selection.clone();
         params["path"] = path;
@@ -104,7 +119,7 @@ fn export_refuses_invalid_paths_with_a_valid_preset_selected() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn native_export_writes_the_valid_selection_without_changing_history_or_damaging_an_existing_file() {
+fn native_export_writes_the_selection_without_a_history_state_or_damaging_an_existing_file() {
     let mut session = crate::session();
     session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
     let before = session.active().unwrap().history.past_len();
@@ -119,7 +134,7 @@ fn native_export_writes_the_valid_selection_without_changing_history_or_damaging
     assert_eq!(session.active().unwrap().history.past_len(), before);
 
     assert!(session.execute(EXPORT_GRD, json!({"path": path_arg, "groups": ["Missing group"]})).is_err());
-    assert_eq!(std::fs::read(&path).unwrap(), bytes, "invalid selection leaves the destination intact");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "an invalid selection leaves the destination intact");
 
     let blocked = path.join("export.grd");
     assert!(session.execute(EXPORT_GRD, json!({"path": blocked, "presets": [name]})).is_err());
@@ -128,8 +143,8 @@ fn native_export_writes_the_valid_selection_without_changing_history_or_damaging
 }
 
 #[test]
-fn grouped_import_keeps_nested_paths_through_preferences_and_reexport() {
-    use craft_psd::grd::{GrdGradient, GrdStop, parse, parse_with_folders, write_with_folders};
+fn grouped_import_makes_subgroups_and_keeps_deeper_paths_through_preferences_and_reexport() {
+    use craft_psd::grd::{GrdGradient, GrdStop, parse, write_with_folders};
 
     let gradient = |name: &str| GrdGradient {
         name: name.into(),
@@ -147,75 +162,69 @@ fn grouped_import_keeps_nested_paths_through_preferences_and_reexport() {
     let folders = vec![vec!["Labels".into()], vec!["Sky".into(), "Dawn".into()], vec![]];
     let bytes = write_with_folders(&source, &folders).unwrap();
 
-    // The chart and the foreground have no opacity stops in the source. GRD needs opaque
-    // endpoints on the wire, while the sunset keeps its explicitly authored midpoints.
+    // The chart and the foreground have no opacity stops: the file carries two opaque ones (an empty list makes
+    // the reference application refuse the whole file); the sunset keeps its own midpoints.
     let opaque = [(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)];
     let mut expected = source.clone();
     expected[0].opacity = opaque.to_vec();
     expected[2].opacity = opaque.to_vec();
     assert_eq!(parse(&bytes).unwrap(), expected);
+
     let mut session = crate::session();
-    let imported = session
-        .execute(
-            "gradient.presets.importGrd",
-            json!({
-                "data": photocraft_paint::tile::b64_encode(&bytes),
-                "group": "Imported"
-            }),
-        )
-        .unwrap();
+    let data = photocraft_paint::tile::b64_encode(&bytes);
+    let imported = session.execute("gradient.presets.importGrd", json!({"data": data, "group": "Imported"})).unwrap();
     assert_eq!(imported["count"], 3);
-    let saved = session.presets().to_json(&session);
     let mut reopened = crate::session();
-    reopened.load_presets_json(saved);
+    reopened.load_presets_json(session.presets().to_json(&session));
     let group = reopened.presets().gradients.iter().find(|g| g.name == "Imported").unwrap();
-    assert_eq!(group.items.len(), folders.len());
-    for (preset, path) in group.items.iter().zip(&folders) {
-        assert_eq!(&preset.folder, path);
-    }
-    let exported = reopened.execute(EXPORT_GRD, json!({"groups": ["Imported"]})).unwrap();
-    let bytes = photocraft_paint::tile::b64_decode(exported["data"].as_str().unwrap()).unwrap();
-    let decoded = parse_with_folders(&bytes).unwrap();
+    // One group named for the import, holding the file's top folders as subgroups.
+    assert_eq!(group.items.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["A foreground"]);
+    let subs: Vec<_> =
+        group.subgroups.iter().map(|g| (g.name.as_str(), g.items.iter().map(|p| (p.name.as_str(), p.folder.clone())).collect::<Vec<_>>())).collect();
+    assert_eq!(subs, [("Labels", vec![("A chart", vec![])]), ("Sky", vec![("A sunset", vec!["Dawn".to_string()])])]);
+
+    let decoded = decode(&reopened.execute(EXPORT_GRD, json!({"groups": ["Imported"]})).unwrap());
     assert_eq!(decoded.gradients, expected);
     let paths: Vec<Vec<String>> = folders.into_iter().map(|path| std::iter::once("Imported".into()).chain(path).collect()).collect();
     assert_eq!(decoded.folders, paths);
 }
 
 #[test]
-fn exporting_all_default_gradients_round_trips_the_photo_library() {
+fn exporting_all_default_gradients_and_importing_them_again_keeps_names_stops_and_groups() {
     let mut source = crate::session();
     let defaults = source.presets().gradients.clone();
     let groups: Vec<_> = defaults.iter().map(|group| group.name.as_str()).collect();
-    let expected = defaults.iter().flat_map(|group| group.items.iter().map(move |preset| (group, preset)));
-    let count = expected.clone().count();
-    assert!(count > 0);
+    let expected: Vec<_> = defaults.iter().flat_map(|group| group.all_items().into_iter().map(move |preset| (group.name.as_str(), preset))).collect();
+    assert!(!expected.is_empty());
 
     let exported = source.execute(EXPORT_GRD, json!({ "groups": groups })).unwrap();
-    assert_eq!(exported["count"], count);
+    assert_eq!(exported["count"], expected.len());
     let data = exported["data"].as_str().unwrap();
-    let bytes = photocraft_paint::tile::b64_decode(data).unwrap();
-    let decoded = craft_psd::grd::parse_with_folders(&bytes).unwrap();
-    assert_eq!(decoded.gradients.len(), count);
+    let decoded = decode(&exported);
+    assert_eq!(decoded.gradients.len(), expected.len());
     for gradient in &decoded.gradients {
         assert!(gradient.stops.iter().all(|stop| stop.midpoint == 0.5), "{}", gradient.name);
+        assert!(!gradient.opacity.is_empty(), "{} has no opacity stops", gradient.name);
         assert!(gradient.opacity.iter().all(|stop| stop.2 == 0.5), "{}", gradient.name);
     }
 
-    // With no existing presets the import can retain the original names.
+    // With no presets in the library the import keeps the original names.
     let mut reopened = crate::session();
     reopened.presets_mut().gradients.clear();
     let imported = reopened.execute("gradient.presets.importGrd", json!({ "data": data, "group": "Defaults" })).unwrap();
-    assert_eq!(imported["count"], count);
+    assert_eq!(imported["count"], expected.len());
     let library = &reopened.presets().gradients;
     assert_eq!(library.len(), 1);
     assert_eq!(library[0].name, "Defaults");
-    assert_eq!(library[0].items.len(), count);
+    assert!(library[0].items.is_empty());
+    assert_eq!(library[0].subgroups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), groups);
+    let actual: Vec<_> = library[0].subgroups.iter().flat_map(|sub| sub.items.iter().map(move |preset| (sub.name.as_str(), preset))).collect();
+    assert_eq!(actual.len(), expected.len());
     // GRD stores stop positions as integers from 0 through 4096.
     let position_matches = |original: f32, round_tripped: f32| (original - round_tripped).abs() <= 0.5 / 4096.0 + f32::EPSILON;
-    for ((group, original), actual) in expected.zip(&library[0].items) {
+    for ((group, original), (sub, actual)) in expected.into_iter().zip(actual) {
         assert_eq!(actual.name, original.name);
-        let path: Vec<_> = std::iter::once(&group.name).chain(&original.folder).cloned().collect();
-        assert_eq!(actual.folder, path, "{}", actual.name);
+        assert_eq!(sub, group, "{}", actual.name);
         assert_eq!(actual.stops.len(), original.stops.len(), "{}", actual.name);
         for (&(original_pos, original_color), &(actual_pos, actual_color)) in original.stops.iter().zip(&actual.stops) {
             assert!(position_matches(original_pos, actual_pos), "{}", actual.name);
@@ -230,7 +239,7 @@ fn exporting_all_default_gradients_round_trips_the_photo_library() {
 }
 
 #[test]
-fn a_truncated_grd_hierarchy_warns_and_retains_the_flat_presets() {
+fn a_truncated_grd_hierarchy_warns_and_keeps_the_flat_presets() {
     use craft_psd::grd::{GrdGradient, GrdStop, write};
 
     let gradient = GrdGradient {
@@ -249,23 +258,23 @@ fn a_truncated_grd_hierarchy_warns_and_retains_the_flat_presets() {
     let import = |bytes: &[u8]| {
         let mut session = crate::session();
         let result = session.execute("gradient.presets.importGrd", json!({ "data": photocraft_paint::tile::b64_encode(bytes), "group": "Fallback" })).unwrap();
-        let items = session.presets().gradients.iter().find(|group| group.name == "Fallback").unwrap().items.clone();
-        (result, items)
+        let group = session.presets().gradients.iter().find(|group| group.name == "Fallback").unwrap().clone();
+        (result, group)
     };
-    let (flat_result, flat_items) = import(&flat);
-    let (damaged_result, damaged_items) = import(&damaged);
+    let (flat_result, flat_group) = import(&flat);
+    let (damaged_result, damaged_group) = import(&damaged);
     assert_eq!(flat_result["warnings"], json!([]));
     assert_eq!(damaged_result["count"], 1);
     let warnings = damaged_result["warnings"].as_array().unwrap();
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].as_str().unwrap().contains("folder information"));
-    assert_eq!(damaged_items, flat_items);
-    assert!(damaged_items[0].folder.is_empty());
+    assert_eq!(damaged_group, flat_group);
+    assert!(damaged_group.subgroups.is_empty());
 }
 
 #[test]
 fn imported_color_and_opacity_midpoints_survive_preferences_and_reexport() {
-    use craft_psd::grd::{GrdGradient, GrdStop, parse_with_folders, write};
+    use craft_psd::grd::{GrdGradient, GrdStop, write};
 
     let original = GrdGradient {
         name: "Off-center ramp".into(),
@@ -284,9 +293,7 @@ fn imported_color_and_opacity_midpoints_survive_preferences_and_reexport() {
 
     let mut reopened = crate::session();
     reopened.load_presets_json(source.presets().to_json(&source));
-    let result = reopened.execute(EXPORT_GRD, json!({"groups": ["Midpoints"]})).unwrap();
-    let bytes = photocraft_paint::tile::b64_decode(result["data"].as_str().unwrap()).unwrap();
-    let decoded = parse_with_folders(&bytes).unwrap();
+    let decoded = decode(&reopened.execute(EXPORT_GRD, json!({"groups": ["Midpoints"]})).unwrap());
     assert_eq!(decoded.gradients, [original]);
 }
 
@@ -301,4 +308,119 @@ fn older_gradient_json_still_loads_a_top_level_preset() {
     assert!(preset.color_midpoints.is_empty());
     assert!(preset.opacity_midpoints.is_empty());
     assert!(serde_json::to_value(preset).unwrap().get("folder").is_none());
+}
+
+// ------------------------------------------------------------------ editing keeps imported midpoints (#20678)
+
+fn imported_gradient() -> GradientPreset {
+    let mut gradient = GradientPreset::new("Imported", &["#aa0000", "#00bb00", "#0000cc"]);
+    gradient.opacity = vec![(0.0, 0.25), (0.5, 0.625), (1.0, 1.0)];
+    gradient.color_midpoints = vec![0.25, 0.75, 0.5];
+    gradient.opacity_midpoints = vec![0.375, 0.625, 0.5];
+    gradient
+}
+
+#[test]
+fn individual_stop_edits_keep_imported_midpoints_until_their_stop_layout_changes() {
+    let imported = imported_gradient();
+    let mut session = crate::session();
+    for (kind, value, is_color) in [
+        ("color", json!({"action": "color", "kind": "color", "index": 1, "color": "#6699cc"}), true),
+        ("opacity", json!({"action": "opacity", "kind": "opacity", "index": 1, "opacity": 50}), false),
+    ] {
+        session.presets_mut().gradient = imported.clone();
+        session.execute(STOP, json!({"action": "move", "kind": kind, "index": 1, "location": 0.5})).unwrap();
+        assert_eq!(session.presets().gradient, imported, "{kind}");
+        session.execute(STOP, value).unwrap();
+        let edited = &session.presets().gradient;
+        assert_ne!(edited, &imported);
+        assert_eq!(edited.color_midpoints, imported.color_midpoints);
+        assert_eq!(edited.opacity_midpoints, imported.opacity_midpoints);
+
+        for changed in [
+            json!({"action": "move", "kind": kind, "index": 1, "location": 0.75}),
+            json!({"action": "add", "kind": kind, "location": 0.75}),
+            json!({"action": "delete", "kind": kind, "index": 1}),
+        ] {
+            session.presets_mut().gradient = imported.clone();
+            session.execute(STOP, changed).unwrap();
+            let edited = &session.presets().gradient;
+            if is_color {
+                assert!(edited.color_midpoints.is_empty());
+                assert_eq!(edited.opacity_midpoints, imported.opacity_midpoints);
+            } else {
+                assert!(edited.opacity_midpoints.is_empty());
+                assert_eq!(edited.color_midpoints, imported.color_midpoints);
+            }
+        }
+    }
+
+    let mut opaque = imported.clone();
+    opaque.opacity.iter_mut().for_each(|stop| stop.1 = 1.0);
+    session.presets_mut().gradient = opaque.clone();
+    session.execute(STOP, json!({"action": "move", "kind": "opacity", "index": 1, "location": 0.5})).unwrap();
+    assert_eq!(session.presets().gradient, opaque);
+
+    let mut partly_transparent = opaque.clone();
+    partly_transparent.opacity[1].1 = 0.625;
+    let make_opaque = json!({"action": "opacity", "kind": "opacity", "index": 1, "opacity": 100});
+    session.presets_mut().gradient = partly_transparent.clone();
+    session.execute(STOP, make_opaque.clone()).unwrap();
+    assert_eq!(session.presets().gradient, opaque, "a value edit keeps explicit imported stops and their midpoints");
+
+    let mut collapsed = opaque.clone();
+    collapsed.opacity.clear();
+    collapsed.opacity_midpoints.clear();
+    partly_transparent.opacity_midpoints.clear();
+    session.presets_mut().gradient = partly_transparent;
+    session.execute(STOP, make_opaque).unwrap();
+    assert_eq!(session.presets().gradient, collapsed, "ordinary fully opaque stops collapse");
+
+    session.presets_mut().gradient = opaque;
+    session.execute(STOP, json!({"action": "move", "kind": "opacity", "index": 1, "location": 0.75})).unwrap();
+    assert_eq!(session.presets().gradient, collapsed, "changing stop positions discards their midpoint mapping");
+}
+
+#[test]
+fn editor_set_keeps_midpoints_for_each_unchanged_sorted_stop_layout() {
+    let mut session = crate::session();
+    let mut imported = imported_gradient();
+    imported.stops.insert(2, (0.5, imported.stops[0].1));
+    imported.color_midpoints.insert(2, 0.375);
+    for (color_location, opacity_location, keep_color, keep_opacity) in [(0.5, 0.5, true, true), (0.75, 0.5, false, true), (0.5, 0.75, true, false)] {
+        session.presets_mut().gradient = imported.clone();
+        let result = session
+            .execute(
+                STOP,
+                json!({
+                    "action": "set",
+                    "stops": [[1.0, "#0000cc"], [0.0, "#aa0000"], [0.5, "#6699cc"], [color_location, "#cc8844"]],
+                    "transparency": [[1.0, 100], [0.0, 25], [opacity_location, 50]]
+                }),
+            )
+            .unwrap();
+        assert_eq!(result["current"]["stops"][1], json!([0.5, "#6699cc"]));
+        assert_eq!(result["current"]["stops"][2], json!([color_location, "#cc8844"]));
+        assert_eq!(result["current"]["transparency"][1][1], 50.0);
+        let edited = &session.presets().gradient;
+        assert_eq!(edited.color_midpoints.as_slice(), if keep_color { imported.color_midpoints.as_slice() } else { &[] });
+        assert_eq!(edited.opacity_midpoints.as_slice(), if keep_opacity { imported.opacity_midpoints.as_slice() } else { &[] });
+    }
+}
+
+#[test]
+fn editor_set_keeps_hidden_opaque_opacity_stops_and_midpoints() {
+    let mut session = crate::session();
+    let mut imported = imported_gradient();
+    imported.opacity.iter_mut().for_each(|stop| stop.1 = 1.0);
+    session.presets_mut().gradient = imported.clone();
+    let stops = json!({
+        "action": "set",
+        "stops": [[0.0, "#112233"], [0.5, "#445566"], [1.0, "#778899"]],
+        "transparency": [[0.0, 100], [0.5, 100], [1.0, 100]]
+    });
+    session.execute(STOP, stops).unwrap();
+    let edited = &session.presets().gradient;
+    assert_eq!(edited.opacity, imported.opacity);
+    assert_eq!(edited.opacity_midpoints, imported.opacity_midpoints);
 }

@@ -291,6 +291,7 @@ pub enum Paint {
         /// Opacity stops `(location, opacity)` sorted by location; empty = each stop's alpha.
         opacity_stops: Vec<(f32, f32)>,
         style: GradientStyle,
+        aspect_ratio: f32,
         /// Effective `(angle, scale, offset)` after whole-pixel snapping ([`gradient_layout`]).
         layout: (f32, f32, (f32, f32)),
         reverse: bool,
@@ -320,7 +321,7 @@ impl Paint {
             // No `..` here on purpose: a new gradient field must fail to compile until the
             // shape renderer honours it (the same sentinel the document/compositor pair uses).
             // `interpolation` is Photoshop's own gradient, already baked into `stops` (#13557).
-            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ } => {
+            Fill::Gradient { aspect_ratio, stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ } => {
                 let frame = if *align { bounds } else { canvas };
                 let mut stops: Vec<(f32, [f32; 4])> = stops.iter().map(|(p, c)| (*p, rgba(c))).collect();
                 stops.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -331,6 +332,7 @@ impl Paint {
                     midpoints: midpoints.clone(),
                     opacity_stops: opacity,
                     style: *style,
+                    aspect_ratio: *aspect_ratio,
                     layout: gradient_layout(*style, *angle, *scale, *offset, frame),
                     reverse: *reverse,
                     dither: *dither,
@@ -351,8 +353,8 @@ impl Paint {
                 let [r, g, b] = photocraft_color::convert::cmyk_to_rgb(*inks);
                 [r, g, b, *alpha]
             }
-            Paint::Gradient { stops, midpoints, opacity_stops, style, layout, reverse, dither: dith, frame } => {
-                let t = gradient_t(*style, layout.0, layout.1, *reverse, layout.2, *frame, x, y);
+            Paint::Gradient { stops, midpoints, opacity_stops, style, aspect_ratio, layout, reverse, dither: dith, frame } => {
+                let t = gradient_t(*style, layout.0, layout.1, *reverse, layout.2, *frame, x, y, *aspect_ratio);
                 let mut c = sample_stops(stops, midpoints, opacity_stops, t);
                 if *dith {
                     dither(&mut c, x.floor() as i32, y.floor() as i32);
@@ -448,7 +450,17 @@ fn gradient_layout(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f
 /// `effects::gradient_t` (which the parity tests keep in step); unlike the compositor, the
 /// frame stays exact fractional shape bounds.
 #[allow(clippy::too_many_arguments)]
-fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), frame: (f64, f64, f64, f64), x: f64, y: f64) -> f32 {
+fn gradient_t(
+    style: GradientStyle,
+    angle: f32,
+    scale: f32,
+    reverse: bool,
+    offset: (f32, f32),
+    frame: (f64, f64, f64, f64),
+    x: f64,
+    y: f64,
+    aspect_ratio: f32,
+) -> f32 {
     let w = (frame.2 - frame.0).max(1.0);
     let h = (frame.3 - frame.1).max(1.0);
     let cx = frame.0 + w / 2.0 + f64::from(offset.0) * w;
@@ -458,14 +470,16 @@ fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offse
     let (dx, dy) = (x - cx, y - cy);
     let along = dx * c - dy * s;
     let across = dx * s + dy * c;
+    let ratio = if aspect_ratio.is_finite() { f64::from(aspect_ratio.clamp(1.0, 20.0)) } else { 1.0 };
     let (chord, len) = gradient_units(a, w, h);
     let (chord, len) = (chord * f64::from(scale.max(1e-3)), len * f64::from(scale.max(1e-3)));
     let corner = 0.5 * (c - s);
     let mut t = match style {
         GradientStyle::Linear | GradientStyle::ShapeBurst => (along - corner) / chord + 0.5,
         GradientStyle::Reflected => ((along - corner) / (chord / 2.0)).abs(),
+        GradientStyle::Radial if ratio != 1.0 => along.hypot(across * ratio) / (len / 2.0),
         GradientStyle::Radial => dx.hypot(dy) / (len / 2.0),
-        GradientStyle::Diamond => (along.abs() + across.abs()) / (len / 2.0),
+        GradientStyle::Diamond => (along.abs() + across.abs() * ratio) / (len / 2.0),
         // Clockwise sweep starting at the gradient angle.
         GradientStyle::Angle => ((a - (-dy).atan2(dx)) / std::f64::consts::TAU).rem_euclid(1.0),
     };

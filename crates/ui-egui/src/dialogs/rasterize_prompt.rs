@@ -426,6 +426,9 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
 }
 
 #[cfg(test)]
+#[path = "gradient_rasterize_alert_tests.rs"]
+mod gradient_rasterize_alert_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -443,6 +446,10 @@ mod rasterize_prompt_fill_text_tests;
 #[cfg(test)]
 #[path = "../rasterize_prompt_history_name_tests.rs"]
 mod rasterize_prompt_history_name_tests;
+
+#[cfg(test)]
+#[path = "../fill_layer_mask_rasterize_prompt_tests.rs"]
+mod fill_layer_mask_rasterize_prompt_tests;
 
 #[cfg(test)]
 #[path = "../tools/remove_type_layer_tests.rs"]

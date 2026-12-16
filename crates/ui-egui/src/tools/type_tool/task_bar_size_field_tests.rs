@@ -96,3 +96,7 @@ fn a_new_edit_session_shows_the_layer_size_not_an_old_draft() {
     }
     assert_eq!(size(&h), before, "the dropped edit changed nothing");
 }
+
+/// The type layer's task bar (selected and edited layer) has its own test file.
+#[path = "../../task_bar_type_layer_tests.rs"]
+mod task_bar_type_layer_tests;
