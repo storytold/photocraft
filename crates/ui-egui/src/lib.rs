@@ -418,6 +418,8 @@ pub struct PhotocraftApp {
     /// The unreadable-tile message the status bar last showed, until a healthy frame clears it.
     blocked_scratch_status: Option<String>,
     pub services: Services,
+    /// One dialog-owned discovery ticket; closing/reopening never queues another blocked resolver.
+    printer_discovery: Option<(std::sync::mpsc::Sender<Vec<craft_print::ui::Printer>>, file_ui::PrinterDiscovery)>,
     /// Canvas caches per (document, display): CPU textures hold monitor values; the GPU
     /// canvas state is shared (`canvas::GPU_OUTPUT`).
     canvases: HashMap<(DocId, u32), canvas::CanvasCache>,

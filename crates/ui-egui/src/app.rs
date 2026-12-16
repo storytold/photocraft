@@ -57,6 +57,7 @@ impl PhotocraftApp {
             shown_scratch_error: None,
             blocked_scratch_status: None,
             services,
+            printer_discovery: None,
             canvases: HashMap::new(),
             raster_logs: HashMap::new(),
             navigator_textures: HashMap::new(),
