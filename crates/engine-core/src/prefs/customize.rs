@@ -403,13 +403,23 @@ fn catalog_ids() -> &'static HashSet<&'static str> {
 /// undo shortcuts are on.
 const STATE_ROWS: [&str; 4] = ["file.clearRecent", "image.analysis.setMeasurementScale.default", "history.stepForward", "history.stepBackward"];
 
-/// Prefixes of the menu rows the shell makes from what the user has: recent files, saved
-/// workspaces, pixel aspect ratios, open documents and plug-in filters.
-const STATE_ROW_PREFIXES: [&str; 5] = ["file.openRecent.", "window.workspace.", "view.pixelAspectRatio.", "window.document.", "plugin.filter."];
+/// Whether `id` is a menu row the shell makes from what the user has. Recent files and open
+/// documents are numbered by position (`file.openRecent.0`, `window.document.2`); saved workspaces,
+/// saved pixel aspect ratios and plug-in filters carry a name or id, which may be any text. The
+/// factory pixel aspect ratios are catalog rows.
+fn is_state_row(id: &str) -> bool {
+    let numbered = |prefix: &str| id.strip_prefix(prefix).is_some_and(|i| i.parse::<usize>().is_ok_and(|n| n.to_string() == i));
+    let named = |prefix: &str| id.strip_prefix(prefix).is_some_and(|name| !name.is_empty());
+    numbered("file.openRecent.")
+        || numbered("window.document.")
+        || named("window.workspace.")
+        || named("view.pixelAspectRatio.saved.")
+        || named("plugin.filter.")
+}
 
 /// Whether `id` is a row the Menus tab lists: a submenu or panel menu item id (checked above), or a
 /// plain id of the catalog, of a command or shell command placed in the menus, or of a row the shell
-/// adds ([`STATE_ROWS`], [`STATE_ROW_PREFIXES`]).
+/// adds ([`STATE_ROWS`], [`is_state_row`]).
 fn is_menu_row(id: &str) -> bool {
     id.starts_with(PANEL_ITEM_PREFIX)
         || id.contains('>')
@@ -417,7 +427,7 @@ fn is_menu_row(id: &str) -> bool {
         || crate::registry::find(id).is_some_and(|c| !c.menu.is_empty())
         || crate::shell_commands::SHELL_COMMANDS.iter().any(|c| c.0 == id && !c.2.is_empty())
         || STATE_ROWS.contains(&id)
-        || STATE_ROW_PREFIXES.iter().any(|prefix| id.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty()))
+        || is_state_row(id)
 }
 
 /// Edit › Menus: hide/show items and give them colours, and the named menu sets around them

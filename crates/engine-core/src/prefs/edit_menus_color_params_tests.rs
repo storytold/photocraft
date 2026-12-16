@@ -24,6 +24,16 @@ fn a_colour_for_an_id_that_is_no_menu_row_is_refused_and_nothing_is_stored() {
 }
 
 #[test]
+fn a_numbered_row_with_no_number_is_refused() {
+    // Recent files and open documents are numbered by position; any other suffix names no row.
+    for id in ["file.openRecent.not-a-number", "file.openRecent.+1", "window.document.first", "view.pixelAspectRatio.saved."] {
+        let mut s = crate::session();
+        assert!(s.execute("edit.menus", json!({"color": {id: "red"}})).is_err(), "{id}");
+        assert!(s.prefs().menus.colors.is_empty(), "{id}: nothing stored");
+    }
+}
+
+#[test]
 fn a_refused_id_leaves_the_rest_of_the_call_undone() {
     let mut s = crate::session();
     let call = json!({"color": {"file.new": "red", "no.such.id": "blue"}, "hide": ["file.open"]});
@@ -49,7 +59,10 @@ fn menu_rows_still_take_a_colour() {
         "panel:info/info.colorSamplers",
         // Rows the menus make from the user's files and workspaces.
         "file.openRecent.0",
+        "window.document.12",
         "window.workspace.mine",
+        "view.pixelAspectRatio.saved.My Ratio",
+        "plugin.filter.org.example.invert",
     ];
     let mut s = crate::session();
     for id in rows {
