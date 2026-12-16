@@ -296,7 +296,7 @@ pub fn has_dialog(command: &str) -> bool {
 /// Whether a result of the dialog `key` is this family's: any engine command is run with the
 /// dialog's values. The family is listed after every family with its own handler.
 pub(crate) fn owns(key: &str) -> bool {
-    photocraft_engine::commands::find(key).is_some()
+    key == "filter.mockup.settings" || photocraft_engine::commands::find(key).is_some()
 }
 
 /// The byte offsets of the `:doc` markers of `spec`: parameters that name an open document.

@@ -387,7 +387,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
 /// Refuses to nest a smart object whose Edit Contents document is open: saving that document writes back into
 /// the parent's instances ([`super::commit_child`]), which would then sit inside the new smart object's contents
 /// and no longer be found, so the edits could only be lost.
-fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
+pub(super) fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
     fn holds(l: &Layer, open: &[SmartContentsId]) -> bool {
         matches!(&l.content, LayerContent::Smart(sm) if open.contains(&sm.contents_id)) || l.children().is_some_and(|c| c.iter().any(|l| holds(l, open)))
     }
@@ -400,7 +400,7 @@ fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
     if roots.iter().filter_map(|id| st.doc.layer(*id)).any(|l| holds(l, &open)) { Err(other(super::SMART_CONTENTS_OPEN)) } else { Ok(()) }
 }
 
-fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
+pub(super) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
     let Some((fill_opacity, effects)) = doc.layer(to).map(|l| (l.fill_opacity, l.effects.clone())) else { return };
     for comp in doc.layer_comps.iter_mut().chain(doc.last_document_state.as_mut()) {
         for state in comp.states.iter_mut().filter(|state| state.layer == from) {

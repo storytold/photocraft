@@ -1101,6 +1101,9 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 name_layer.then_some(l),
             );
             // Every entry shows its command's key, as the Layer menu does (#18478).
+            if target.on_selection && crate::menus::is_enabled(app, "layer.convertToMockup") {
+                out.push(Entry::new("layer.convertToMockup".to_string(), tl!("Convert to Mockup").to_string()));
+            }
             if crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group) {
                 // The group menus carry Rename in their own place.
                 return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();

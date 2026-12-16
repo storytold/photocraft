@@ -120,6 +120,7 @@ pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: 
         }
         crate::commands::translate_layer_wrapped(before, l, dx, dy, wrap);
         crate::vector_cmds::translate_vectors_wrapped(before, l, dx as f64, dy as f64, wrap);
+        refresh_moved_mockups(before, l)?;
     }
     Ok(())
 }
@@ -516,8 +517,26 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
             continue;
         }
         shift_shown(doc, l, dx, dy, wrap);
+        refresh_moved_mockups(doc, l)?;
     }
     Ok(out)
+}
+
+/// Mockup displacement is anchored to the canvas. Re-render at the new placement
+/// for both the live drag and the committed move.
+fn refresh_moved_mockups(doc: &Document, layer: &mut Layer) -> Result<()> {
+    match &mut layer.content {
+        LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible && f.params["__mockupSurface"] == true) => {
+            crate::smart_cmds::refresh_layer(doc, layer)?;
+        }
+        LayerContent::Group(group) => {
+            for child in &mut group.children {
+                refresh_moved_mockups(doc, child)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// `dx` and `dy` folded into one `tile`. A tile with no extent leaves the delta unchanged.
