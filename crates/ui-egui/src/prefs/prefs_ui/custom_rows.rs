@@ -732,14 +732,25 @@ fn hover_width_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i1
     let units = env.units();
     let presets: Vec<Entry<craft::ui::text::NumberPick>> =
         HOVER_WIDTH_PRESETS.iter().map(|n| Entry::new(craft::ui::text::NumberPick::Number(*n), format!("{n} px"))).collect();
-    let shown = NumberField::new(tl!("width"), Bind::given(Some(stored)))
+    // Enter over text that is no number stays the field's, which refuses it with the alert below (#20995); over a
+    // number it commits and goes on to OK, as in any field of the window.
+    let unparsed_id = egui::Id::new("photocraft.prefs.hover_width_unparsed");
+    let holds_text = ui.data(|data| data.get_temp::<bool>(unparsed_id)).unwrap_or(false);
+    let mut field = NumberField::new(tl!("width"), Bind::given(Some(stored)))
         .range(lo..=hi)
         .step(0.25)
         .presets(&presets)
         .codec(NumberCodec::new(units.reader(None), 2))
         .unit(tl!("px"))
-        .cancel_rejected_submit()
-        .show(ui);
+        .cancel_rejected_submit();
+    if holds_text {
+        field = field.submits();
+    }
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let shown = field.show(ui);
+    ui.data_mut(|data| data.insert_temp(unparsed_id, shown.edit.unparsed));
+    // That Enter lets the text go (`cancel_rejected_submit`): the field shows the stored value again.
+    let refused_enter = holds_text && enter && !shown.edit.unparsed && !shown.edit.text_lost_focus;
     if let Some(next) = shown.edit.events.landed().cloned().flatten() {
         draft.set(HOVER_WIDTH, &next.clamp(lo, hi));
     }
@@ -756,7 +767,7 @@ fn hover_width_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i1
         // A refused Enter has said so already: the focus loss its cancel brings says nothing more.
         ui.data_mut(|data| data.insert_temp(id, shown.edit.unparsed && !shown.rejected));
         // Enter on such text is refused (`rejected`): the field cancels the edit and shows the stored value again.
-        if (was_unparsed && shown.edit.text_lost_focus) || (shown.edit.unparsed && shown.edit.submitted) || shown.rejected {
+        if (was_unparsed && shown.edit.text_lost_focus) || (shown.edit.unparsed && shown.edit.submitted) || shown.rejected || refused_enter {
             let (low, high) = ends();
             let message = crate::i18n::fmt(
                 tl!("Invalid numeric entry. A number between {low} and {high} is required. Restored last valid value."),

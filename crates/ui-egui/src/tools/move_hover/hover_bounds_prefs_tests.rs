@@ -367,7 +367,10 @@ fn type_number(h: &mut H, label: &str, text: &str) {
 
 /// Types `text` over the width field's value, then presses `key`.
 fn type_number_then(h: &mut H, label: &str, text: &str, key: egui::Key) {
-    // A pointer click, as a user gives it: the page's search box keeps the keyboard focus against a click action.
+    // A pointer click, as a user gives it: the page's search box keeps the keyboard focus against a click action. The
+    // rows sit below the window's fold on the page, so the field is scrolled to first, as a user scrolls to it.
+    field(h, label).unwrap_or_else(|| panic!("missing number field {label}")).scroll_to_me();
+    h.run_steps(30);
     let at = field(h, label).unwrap_or_else(|| panic!("missing number field {label}")).rect().center();
     h.event(egui::Event::PointerMoved(at));
     h.run_steps(1);
