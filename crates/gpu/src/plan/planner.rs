@@ -1,6 +1,6 @@
 use super::lower::{
-    Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, gradient_rows, placement, shapeless_blend,
-    single_content_pass, stroke_widths, style_index,
+    Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, gradient_rows, overlay_placement, placement,
+    shapeless_blend, single_content_pass, stroke_widths, style_index,
 };
 use super::types::{Checkpoint, DocCtx, FxLayer, Kernel, MapRef, MaskUse, Pass, Role, SurfaceRef, TexUse, Unsupported};
 use crate::textures::TexKind;
@@ -1492,7 +1492,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::OuterGlow(g) = e {
-                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g), anchor, false);
+                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g, false), anchor, false);
                 // Match CPU exterior knockout: a see-through fill must not reveal the
                 // glow through its own shape. The shader applies m × (1 − alpha × k).
                 let see_through = 1.0 - layer.fill_opacity.clamp(0.0, 1.0);
@@ -1570,7 +1570,7 @@ impl<'a> Planner<'a> {
             if let Effect::PatternOverlay { common, name, id, scale, angle, link, phase } = e
                 && let Some(pat) = photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable())
             {
-                let paint = Paint::Pattern(pat, placement(anchor, *link, *phase, *scale, *angle));
+                let paint = Paint::Pattern(pat, overlay_placement(anchor, *link, *phase, *scale, *angle));
                 l = self.paint(l, content, Cov::One, &paint, common.blend, common.opacity, F_GATE, clip, sb);
             }
         }
@@ -1601,7 +1601,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::InnerGlow(g) = e {
-                let paint = self.glow_paint(g, 0.0, anchor, true);
+                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g, true), anchor, true);
                 l = self.paint(l, content, Cov::Map(map(i, 0), 0.0), &paint, g.common.blend, g.common.opacity, F_REL, clip, sb);
             }
         }
@@ -1909,7 +1909,7 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// A glow's paint; `jitter` is Outer Glow's Jitter (0 for Inner Glow, as `effects::paint_glow`) and
+    /// A glow's paint; `jitter` is the glow's measured Jitter (`effects::measured_glow_jitter`) and
     /// `inner` makes the gradient colour the whole shape.
     fn glow_paint(&self, g: &'a Glow, jitter: f32, anchor: (f64, f64), inner: bool) -> Paint<'a> {
         match &g.paint {

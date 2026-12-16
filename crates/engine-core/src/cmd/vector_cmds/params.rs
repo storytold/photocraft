@@ -407,8 +407,8 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
                     weight,
                     start: flag("arrowStart", ps)?,
                     end: flag("arrowEnd", pe)?,
-                    width: dim("arrowWidth", pwidth, 1.0, 4096.0)?,
-                    length: dim("arrowLength", plen, 1.0, 4096.0)?,
+                    width: dim("arrowWidth", pwidth, 0.1, 10_000.0)?,
+                    length: dim("arrowLength", plen, 0.1, 50_000.0)?,
                     // A whole -50..50 % as in Photoshop (#13258); a shape saved with the old 0..100
                     // range keeps working when another property is edited.
                     concavity: dim("arrowConcavity", if pc.is_finite() { pc.clamp(-50.0, 50.0) } else { 0.0 }, -50.0, 50.0)?.round(),

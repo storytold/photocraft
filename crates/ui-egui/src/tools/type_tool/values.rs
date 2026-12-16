@@ -64,16 +64,31 @@ fn covering<S>(runs: impl Iterator<Item = (usize, S)>, a: usize, b: usize) -> Ve
 /// The character and paragraph styles the controls describe: the selected characters, the caret's style, every run
 /// of the selected type layers, else the tool defaults. Neither list is empty.
 fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
+    let (chars, paras, _) = target_styles_and_roman(app);
+    (chars, paras)
+}
+
+/// The target's character and paragraph styles, and whether the vertical type among them turns its roman text along
+/// the column; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
+type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<bool>);
+
+fn target_styles_and_roman(app: &PhotocraftApp) -> TargetStyles {
     runs_at_target(app).unwrap_or_else(|| {
         let (mut c, p) = default_styles(app);
         if let Some(size) = super::options_bar::new_type_size(app) {
             c.size_pt = size;
         }
-        (vec![c], vec![p])
+        let roman = roman_at_target(app, std::slice::from_ref(&c));
+        (vec![c], vec![p], roman)
     })
 }
 
-fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphStyle>)> {
+/// Whether all of `chars` turn their roman text, for a target of one orientation; `None` for horizontal type.
+fn roman_at_target(app: &PhotocraftApp, chars: &[CharStyle]) -> Option<bool> {
+    target_text(app).is_none_or(|t| t.orientation == photocraft_doc::text::Orientation::Vertical).then(|| chars.iter().all(|style| style.rotate_roman))
+}
+
+fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
     let (layer, range) = target(app)?;
     let st = target_doc(app)?;
     if app.ui.text_edit.is_some() {
@@ -82,7 +97,8 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
             let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
             let paras = covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b);
-            return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras));
+            let roman = roman_at_target(app, &chars);
+            return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
         let (mut c, p) = styles_at(app)?;
         // At a caret the kerning is the pair before it.
@@ -90,16 +106,26 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
             c.kerning = mode;
             c.kern = kern;
         }
-        return Some((vec![c], vec![p]));
+        let roman = roman_at_target(app, std::slice::from_ref(&c));
+        return Some((vec![c], vec![p], roman));
     }
     let texts: Vec<_> = st.selected_layers().iter().copied().filter_map(|id| text_layer(&st.doc, id)).collect();
     if texts.is_empty() {
         let (c, p) = styles_at(app)?;
-        return Some((vec![c], vec![p]));
+        let roman = roman_at_target(app, std::slice::from_ref(&c));
+        return Some((vec![c], vec![p], roman));
     }
-    let chars: Vec<CharStyle> = texts.iter().flat_map(|t| t.char_runs().into_iter().map(|r| r.style)).collect();
+    let mut chars: Vec<CharStyle> = Vec::new();
+    let mut roman = None;
+    for t in &texts {
+        let runs = t.char_runs();
+        if t.orientation == photocraft_doc::text::Orientation::Vertical {
+            roman = Some(roman.unwrap_or(true) && runs.iter().all(|r| r.style.rotate_roman));
+        }
+        chars.extend(runs.into_iter().map(|r| r.style));
+    }
     let paras: Vec<ParagraphStyle> = texts.iter().flat_map(|t| t.paragraph_runs().into_iter().map(|r| r.style)).collect();
-    (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras))
+    (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman))
 }
 
 /// The Character panel's Digits choices: the engine's `digits` name of each style and its label.
@@ -117,6 +143,8 @@ pub(crate) fn digit_entries() -> Vec<(String, String)> {
         (Digits::Telugu, tl!("Telugu")),
         (Digits::Kannada, tl!("Kannada")),
         (Digits::Malayalam, tl!("Malayalam")),
+        (Digits::ArabicIndic, tl!("Arabic-Indic")),
+        (Digits::Persian, tl!("Persian")),
     ]
     .into_iter()
     .map(|(d, label)| (digit_name(d).to_string(), label.to_string()))
@@ -195,6 +223,14 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
     let mut entries: Vec<(String, String)> = languages().into_iter().map(|(tag, name)| (tag.to_string(), name.to_string())).collect();
     entries.sort_by_cached_key(|(_, name)| name.to_lowercase());
     entries
+}
+
+/// [`character_values`], with the state of the Character panel menu's Standard Vertical Roman Alignment (#16375) from
+/// the same styles: whether the targeted vertical type's roman text is turned, `None` where no vertical type is targeted.
+pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<bool>) {
+    let (chars, _, roman) = target_styles_and_roman(app);
+    let missing = fonts_missing(app, &chars);
+    (shown_character_values(app, &chars, missing), roman)
 }
 
 /// The language new text takes when the interface is in `code` (an `interface.language` code such as `en`, `pt-br` or

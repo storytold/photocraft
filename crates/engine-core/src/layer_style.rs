@@ -188,7 +188,7 @@ pub fn effect_defaults(kind: &str) -> Value {
             json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "spread": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "innerGlow" => {
-            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
+            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "stroke" => json!({"size": 1, "position": "inside", "blend": "Normal", "opacity": 100, "overprint": false, "color": "#000000"}),
         "colorOverlay" => json!({"blend": "Normal", "color": "#ff0000", "opacity": 100}),
@@ -214,7 +214,8 @@ pub type ContourPoint = (f32, f32, bool);
 /// Built-in contour presets, in the order of Photoshop's default contour picker. Each is Photoshop's
 /// own curve as measured in Photoshop 27.11 (a Satin of each preset against a Linear one, 38
 /// levels per curve, read back through Satin's mirrored lookup — see
-/// `photocraft_compose::effects::satin_lut` — and thinned to within 1 %), joined by straight
+/// `photocraft_compose::effects::satin_lut` — and thinned to within 1 %, except Ring's point at
+/// 0.914, which is adjusted to fit the measured Anti-aliased Satin column), joined by straight
 /// segments (every inner point a corner). Imported PSD contours keep their own points.
 pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
     ("Linear", &[(0.0, 0.0, false), (1.0, 1.0, false)]),
@@ -351,7 +352,10 @@ pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
             (0.836, 0.234, true),
             (0.859, 0.344, true),
             (0.891, 0.445, true),
-            (0.914, 0.547, true),
+            // 0.547 after thinning; lifted to 0.5625 so the Anti-aliased Ring Satin column of the
+            // #14984 document lands within 3 levels at y 100 (#17342). The column without
+            // Anti-aliased is within 3 levels there with either value.
+            (0.914, 0.5625, true),
             (0.945, 0.734, true),
             (0.977, 0.875, true),
             (1.0, 1.0, false),
@@ -831,8 +835,8 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     if let Some(x) = f_of(p, "range") {
         g.range = (x / 100.0).clamp(0.01, 1.0);
     }
-    // Jitter is Outer Glow's (#14949); Inner Glow's is not measured yet (#14925).
-    if !inner && let Some(x) = f_of(p, "jitter") {
+    // Jitter: Outer Glow's (#14949) and Inner Glow's (#14925).
+    if let Some(x) = f_of(p, "jitter") {
         g.jitter = (x / 100.0).clamp(0.0, 1.0);
     }
     if let Some(x) = f_of(p, "noise") {
@@ -1312,7 +1316,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
@@ -1430,11 +1434,16 @@ mod gradient_overlay_defaults_tests;
 mod satin_defaults_tests;
 #[cfg(test)]
 mod satin_ranges_tests;
+#[cfg(test)]
+mod satin_ring_preset_tests;
 
 #[cfg(test)]
 mod outer_glow_defaults_tests;
 #[cfg(test)]
 mod outer_glow_jitter_tests;
+
+#[cfg(test)]
+mod inner_glow_jitter_tests;
 
 #[cfg(test)]
 mod drop_shadow_ranges_tests;

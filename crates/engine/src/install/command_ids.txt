@@ -35,6 +35,7 @@ layer.setAdjustment
 layer.replaceAdjustment
 layer.moveTo
 layer.translate
+layer.setPosition
 image.imageRotation.flipCanvasHorizontal
 image.imageRotation.flipCanvasVertical
 image.imageRotation.180
@@ -1040,6 +1041,7 @@ layer.setEffectsVisible
 view.layerMask
 layer.toggleMaskOverlay
 layer.layerMask.edit
+layer.layerMask.reset
 actions.setHistory
 actions.setPlayback
 actions.move

@@ -81,6 +81,8 @@ fn controls_visible(app: &PhotocraftApp, pressed: bool) -> bool {
         && app.ui.transform.is_none()
         && !app.canvas_tools.mover.dragging()
         && (pressed || !crate::shape_controls::editing(app))
+        // A Blur Gallery dialog's canvas presses are its pins': the box would sit above them and transform the layer.
+        && !crate::blur_pins::gallery_open(app)
 }
 
 fn quick_mask_frame(app: &PhotocraftApp, idx: usize, layer: Option<&BoxState>) -> Option<kurbo::Rect> {

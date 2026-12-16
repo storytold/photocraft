@@ -303,7 +303,6 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     let mut groups = TransformGroups::NONE;
     groups.position = true;
     groups.size = true;
-    groups.angle = line.is_some();
     let (rect, row) = match &line {
         Some((rect, row, _)) => (*rect, *row),
         None => {
@@ -341,6 +340,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
                     fields = fields.length_decimals(|unit| (*unit.decimals().end()).max(2));
                 }
                 let out = fields.show(ui);
+                if is_line {
+                    angle_field(ui, row, rect);
+                }
                 let flip = if is_line { flip_buttons(ui) } else { None };
                 (out, flip)
             },
@@ -378,6 +380,21 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     if let Some(id) = flip {
         run(app, id, json!({"target": "pixels"}));
     }
+}
+
+/// A live line's angle (#13265), shown read-only (#24702): what a typed angle does to a line was not
+/// measured, so the field only shows it. The fields' read-only state covers all of them, so the
+/// angle is fields of its own under W, H, X and Y, the way the section shows it beside them.
+fn angle_field(ui: &mut egui::Ui, row: TransformRow, rect: Rect) {
+    let mut groups = TransformGroups::NONE;
+    groups.angle = true;
+    craft::ui::runtime::env::with_env(
+        ui,
+        |set| set.read_only = Some(true),
+        |ui| {
+            let _ = TransformFields::new(tl!("Angle"), Bind::given(row), rect, Bind::given(false)).groups(groups).show(ui);
+        },
+    );
 }
 
 /// A live line's Flip Horizontal and Flip Vertical buttons (#13265); the command id of the one

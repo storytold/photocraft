@@ -472,7 +472,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
-        guides = super::rulers::show(app, ui, host, ruler_guide(&body.env));
+        let ruler = ruler_guide(&body.env);
+        super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
+        guides = super::rulers::show(app, ui, host, ruler);
         if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
             // The ordinary Type selection stays visible over the tint. The glyphs are the shown
             // document's, so a type preview moves them before it is applied (#20797).
@@ -623,6 +625,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     }
     if let Some(rulers) = &shown.output.rulers {
         super::rulers::run_rulers(app, rulers);
+        if app.session.active_index() == Some(idx) {
+            super::rulers::zero_pointer(ctx, rect, rulers);
+        }
     }
     let canvas_output = shown.output;
     // The active canvas now has a current keyboard stop. Take it once, after a layer box was shown.
@@ -873,6 +878,8 @@ fn canvas_controls(
             drawn |= crate::shape_task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
+            // A targeted layer mask's bar replaces the image bar on a masked pixel layer (#16753).
+            drawn |= crate::tools::mask_task_bar::show(app, ui, bar_area);
         }
         drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
         // The image bar is the fallback: a pass where another bar drew (one that ended in it, say) shows none.
