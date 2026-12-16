@@ -404,6 +404,47 @@ pub fn find_object(doc: &Document, layer: Option<LayerId>, all_layers: bool, x: 
     with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_at(smp, doc.bounds(), x, y, grabcut::OBJECT_AT_WORK_PX))
 }
 
+/// The Adjustment Brush's "Choose an object" (#17619, #20044): the object at document point
+/// `(x, y)` on the composite (visible layers only, whatever layer is active), by
+/// [`grabcut::choose_object_at`]: an object inside another counts as part of it, a textured area
+/// is one object and a flat composite is one object covering the canvas. Pure, for the hover's
+/// worker thread and the click alike; Object Selection keeps [`find_object`]. A 32-bit RGB or
+/// Grayscale document's linear samples are read through the sRGB curve first, so its objects are
+/// the ones the same picture gives at 8 and 16 bits; other modes' composites are already encoded.
+pub fn find_choose_object(doc: &Document, x: f32, y: f32) -> Option<Region> {
+    with_doc_sampler(doc, None, true, |smp, doc| {
+        use photocraft_color::{ColorMode, SampleType};
+        let encoded = ToneEncoded(smp);
+        let linear = doc.depth == SampleType::F32 && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale);
+        let smp: &dyn Sampler = if linear { &encoded } else { smp };
+        grabcut::choose_object_at(smp, doc.bounds(), x, y, grabcut::OBJECT_AT_WORK_PX)
+    })
+}
+
+/// Linear-light samples (a 32-bit composite) through the sRGB curve, alpha as it is.
+struct ToneEncoded<'a>(&'a dyn Sampler);
+
+impl Sampler for ToneEncoded<'_> {
+    fn rgba(&self, r: Rect) -> Vec<[f32; 4]> {
+        let mut px = self.0.rgba(r);
+        for p in &mut px {
+            for c in &mut p[..3] {
+                *c = photocraft_color::convert::linear_to_srgb(c.max(0.0));
+            }
+        }
+        px
+    }
+}
+
+/// Whether "Choose an object" can start at `(x, y)`: the composite there is opaque enough. Its
+/// hover checks a remembered object with it, as [`ObjectFinderCache::lookup`] does for Object
+/// Selection, so it tints only where a click would find something.
+pub fn choose_object_can_seed(doc: &Document, x: f32, y: f32) -> bool {
+    x.is_finite()
+        && y.is_finite()
+        && with_doc_sampler(doc, None, true, |smp, doc| grabcut::can_seed_object(smp, doc.bounds(), x.floor() as i32, y.floor() as i32))
+}
+
 /// Seeds per side of the grid [`find_all_objects`] looks objects up from.
 pub const ALL_OBJECTS_GRID: i32 = 12;
 
@@ -1395,7 +1436,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.object",
             "Object Selection",
             [],
-            r##"{"rect":[x,y,w,h] | "point":[x,y],"mode":"replace|add|subtract|intersect"="replace","sampleAllLayers":bool=false,"hardEdge":bool=true,"recordEmptyArea":bool=false} (point: the Object Finder's object under the point, as hovering previews it; hardEdge off: a softer rim, up to one pixel further out on the left and top and two on the right and bottom; recordEmptyArea: a rect where the sampled layer has no pixels answers changed: false and records an "Object Selection" History step that leaves the selection as it is instead of the error, as the tool's drag does)"##,
+            r##"{"rect":[x,y,w,h]? (takes precedence),"point":[x,y]? (supply a point or a rect),"mode":"replace|add|subtract|intersect"="replace","sampleAllLayers":bool=false,"hardEdge":bool=true,"recordEmptyArea":bool=false} (point: the Object Finder's object under the point, as hovering previews it; hardEdge off: a softer rim, up to one pixel further out on the left and top and two on the right and bottom; recordEmptyArea: a rect where the sampled layer has no pixels answers changed: false and records an "Object Selection" History step that leaves the selection as it is instead of the error, as the tool's drag does)"##,
             has_doc,
             object_selection
         ),
@@ -1432,6 +1473,8 @@ mod object_hard_edge_tests;
 mod object_transparent_layer_tests;
 #[cfg(test)]
 mod object_uniform_target_tests;
+#[cfg(test)]
+mod refine_edge_workspace_selection_tests;
 #[cfg(test)]
 mod tests;
 

@@ -105,18 +105,18 @@ fn startup_and_unmeasured_reenable_behavior_are_preserved() {
 #[test]
 fn the_visible_auto_home_latch_is_not_saved_as_a_startup_override() {
     let mut chrome = ChromeState::default();
-    assert!(chrome.shows_home(0, true));
-    assert!(chrome.shows_home(0, false), "#19554 already-visible Home remains after preference off");
+    assert!(chrome.shows_home(0, 0, true));
+    assert!(chrome.shows_home(0, 0, false), "#19554 already-visible Home remains after preference off");
     let saved = serde_json::to_value(&chrome).unwrap();
     assert!(saved.get("emptyAutoHomeVisible").is_none());
     assert_eq!(saved["home"], serde_json::Value::Null, "automatic Home does not become an explicit saved overlay");
     let mut loaded: ChromeState = serde_json::from_value(saved).unwrap();
-    assert!(!loaded.shows_home(0, false), "a fresh session with auto off still starts at the workspace");
-    assert!(loaded.shows_home(0, true));
+    assert!(!loaded.shows_home(0, 0, false), "a fresh session with auto off still starts at the workspace");
+    assert!(loaded.shows_home(0, 0, true));
     loaded.dismiss_home(0);
-    assert!(!loaded.shows_home(0, true));
+    assert!(!loaded.shows_home(0, 0, true));
     loaded.reveal_home(0);
-    assert!(loaded.shows_home(0, false));
-    assert!(!loaded.shows_home(1, false));
-    assert!(!loaded.shows_home(0, false));
+    assert!(loaded.shows_home(0, 0, false));
+    assert!(!loaded.shows_home(1, 0, false));
+    assert!(!loaded.shows_home(0, 0, false));
 }

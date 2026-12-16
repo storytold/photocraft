@@ -238,7 +238,7 @@ fn invalid_explicit_type_targets_leave_the_whole_batch_unchanged() {
 }
 
 /// Shown sizes on a layer scaled unevenly (#5858) are at its vertical scale: 100% wide and 50% high,
-/// a typed 30 pt or a 10 pt step is 60 or 20 pt in the layer's own space; 50% wide and 100% high, as typed.
+/// a typed 30 pt or a 5 pt step is 60 or 10 pt in the layer's own space; 50% wide and 100% high, as typed.
 #[test]
 fn shown_type_metrics_on_an_unevenly_scaled_layer_use_its_vertical_scale() {
     let (mut s, ids, _) = fixture();
@@ -246,7 +246,8 @@ fn shown_type_metrics_on_an_unevenly_scaled_layer_use_its_vertical_scale() {
         s.execute("type.edit", json!({"layer": ids[0].0, "transform": [m[0], m[1], m[2], m[3], 20, 80]})).unwrap();
         s.execute("type.setStyle", json!({"layer": ids[0].0, "metricsAsShown": true, "size": 30, "leading": 40})).unwrap();
         assert!(text(&s, ids[0]).runs.iter().all(|r| r.style.size_pt == 30.0 * own && r.style.leading_pt == Some(40.0 * own)), "{m:?}");
+        // The ⌥ size key steps by 5 shown points since the batch's size-key change.
         s.execute("type.increaseSizeMore", json!({"layer": ids[0].0})).unwrap();
-        assert!(text(&s, ids[0]).runs.iter().all(|r| r.style.size_pt == 40.0 * own), "{m:?}");
+        assert!(text(&s, ids[0]).runs.iter().all(|r| r.style.size_pt == 35.0 * own), "{m:?}");
     }
 }
