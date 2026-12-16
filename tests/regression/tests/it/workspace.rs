@@ -1,3 +1,6 @@
+use std::thread;
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 
 use crate::TestResult;
@@ -128,12 +131,10 @@ fn editable_text(case: &Case, report: &mut Report, desktop: &mut Desktop) -> Tes
     report.check("inline-point-type-commits-entered-text", || {
         desktop.engine("type.editText", json!({"layer": layer}))?;
         desktop.call("ui.type", json!({"text": edited}))?;
+        // Input is queued for the next UI frame. Wait for typing before sending the commit key.
+        wait_for_inline_text(case, desktop, &layer, edited, true)?;
         desktop.call("ui.key", json!({"key": "Enter", "command": true}))?;
-        let state = desktop.call("ui.inspect", json!({}))?;
-        ensure(
-            state.get("textEdit") == Some(&Value::Null) && desktop.engine("type.info", json!({"layer": layer}))?["text"] == edited,
-            "committing inline Type lost the edited text",
-        )
+        wait_for_inline_text(case, desktop, &layer, edited, false)
     })?;
 
     report.check("undo-redo-keeps-the-point-type-edit", || {
@@ -159,4 +160,21 @@ fn editable_text(case: &Case, report: &mut Report, desktop: &mut Desktop) -> Tes
         case.save_json("paragraph-reopened.json", &reopened)?;
         ensure(reopened["text"] == text && reopened["shape"] == expected["shape"], "PSD changed paragraph text or its editable text box")
     })
+}
+
+fn wait_for_inline_text(case: &Case, desktop: &mut Desktop, layer: &Value, expected: &str, editing: bool) -> TestResult<()> {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let state = desktop.call("ui.inspect", json!({}))?;
+        let text_edit = state.get("textEdit").ok_or("desktop did not report inline Type state")?;
+        let text = desktop.engine("type.info", json!({"layer": layer}))?;
+        let editor_ready = if editing { text_edit["layer"] == *layer } else { text_edit.is_null() };
+        let ready = editor_ready && text["text"] == expected;
+        if ready || Instant::now() >= deadline {
+            let evidence = if editing { "inline-type-entered.json" } else { "inline-type-committed.json" };
+            case.save_json(evidence, &json!({"text": text["text"], "text_edit": text_edit}))?;
+            return ensure(ready, format!("inline Type did not {} the expected text: {}", if editing { "show" } else { "commit" }, text["text"]));
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
 }
