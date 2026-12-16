@@ -5,7 +5,7 @@ use craft::font_manager::picker::{FamilyInfos, FontFilters, family_rows};
 use serde_json::json;
 
 const LOCALIZED_NAME: &str = "A Localized Face";
-/// The Korean family name `localized_jetbrains_mono_in` gives for #10321.
+/// The Korean family name the test writes into the font for #10321.
 const KOREAN_NAME: &str = "제트브레인스 모노";
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {
@@ -26,7 +26,7 @@ fn localized_jetbrains_mono_in(lcid: u16, name: &str) -> Vec<u8> {
     let records_start = table + 6;
     let records_end = records_start + 12 * usize::from(u16_at(&bytes, table + 2));
 
-    // Reuse the English full-name record to add a Japanese family name.
+    // Reuse the English full-name record to add a family name in the given language.
     // The English family record remains available and sorts in the opposite order.
     let record = (records_start..records_end)
         .step_by(12)
