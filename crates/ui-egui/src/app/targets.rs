@@ -29,6 +29,25 @@ pub(crate) fn mixer_refuses_adjustment_content(st: &photocraft_engine::DocState)
 }
 
 impl PhotocraftApp {
+    /// The layer that is active before command `id` runs, when `id` is a paste; for
+    /// [`Self::target_pasted_layer`].
+    pub(crate) fn active_layer_before_paste(&self, id: &str) -> Option<Option<photocraft_doc::LayerId>> {
+        PASTE_IDS.contains(&id).then(|| self.session.active().and_then(|st| st.active_layer))
+    }
+
+    /// A paste that made a layer targets that layer's pixels: the mask target belonged to the layer
+    /// that was active, and Paste Into / Outside and a copied layer bring a mask of their own. A
+    /// paste into a mask or channel keeps its layer active, so its target stays.
+    pub(crate) fn target_pasted_layer<E>(&mut self, before: Option<Option<photocraft_doc::LayerId>>, result: &Result<Value, E>) {
+        let (Some(before), Ok(reply)) = (before, result) else { return };
+        let Some(active) = self.session.active().and_then(|st| st.active_layer) else { return };
+        if Some(active) != before && reply.get("layer").and_then(Value::as_u64) == Some(active.0) {
+            self.ui.mask_target = false;
+            self.ui.vector_mask_target = false;
+            self.ui.filter_mask_target = None;
+        }
+    }
+
     /// The visible Quick Mask's document-space frame, using the live channel rather than the
     /// selection that was transferred into it on entry. Entered without a selection, the channel
     /// reads empty in Selected Areas mode until it is painted, and the frame is then the canvas;

@@ -620,6 +620,27 @@ fn paste_on_an_adjustment_layer_with_its_mask_shown_goes_into_the_mask() {
     assert!((mask.value(32, 32) - 128.0 / 255.0).abs() < 2.0 / 255.0, "the grey, in the mask: {}", mask.value(32, 32));
 }
 
+/// The layer Paste Into makes has a mask of its own; the mask target of the adjustment layer it was made from
+/// doesn't carry over to it, so strokes and the next paste don't write that mask.
+#[test]
+fn paste_into_from_an_adjustment_layer_targets_the_new_layers_pixels() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_os_clipboard(&os, &reads);
+    app.run("layer.newAdjustmentLayer.blackWhite", serde_json::json!({})).unwrap();
+    assert!(app.ui.mask_target, "a new adjustment layer targets its mask");
+    let adjustment = app.session.active().unwrap().active_layer.unwrap();
+    app.run("select.rect", serde_json::json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    *os.lock().unwrap() = Some((4, 4, [128u8, 128, 128, 255].repeat(16)));
+    app.import_os_clipboard().unwrap();
+    let app_ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &app_ctx, "edit.pasteSpecial.pasteInto", serde_json::json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let pasted = st.active_layer.unwrap();
+    assert_ne!(pasted, adjustment, "the paste made a layer");
+    assert!(st.doc.layer(pasted).unwrap().mask.is_some(), "Paste Into masks the new layer");
+    assert!(!app.ui.mask_target && !app.layer_mask_targeted(), "the new layer's pixels are targeted");
+}
+
 /// #2166, measured in Photoshop 25.1: adding a layer mask targets it with white/black, and
 /// the pixels and the mask each keep their own foreground/background pair.
 #[test]
