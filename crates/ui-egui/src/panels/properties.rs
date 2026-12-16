@@ -18,6 +18,8 @@ pub(super) mod masks_flyout;
 
 #[cfg(test)]
 mod combine_shapes_tests;
+#[cfg(test)]
+mod smart_interpolation_tests;
 
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]

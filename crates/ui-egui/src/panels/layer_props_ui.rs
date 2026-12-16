@@ -9,12 +9,15 @@ use craft::behavior::{ColumnWidth, EditEvent, EditEvents, IconId, Mixed, RulerUn
 use craft::draw::ui::{SizeUnit, TransformFields, TransformGroups, TransformRow};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{CanvasRulers, RulerText};
-use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, Entry, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::form::Field;
 use craft::ui::layout_components::{Grid, Row};
+use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::sections::Section;
 use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
 use photocraft_engine::prefs::Unit;
+use photocraft_geom::Interpolation;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -457,6 +460,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
+        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.sampling()),
         _ => {}
     }
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
@@ -552,6 +556,37 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
             app.ui.status = e;
             app.ui.status_error = true;
         }
+    }
+}
+
+/// The command that sets a smart object's interpolation.
+const SMART_INTERPOLATION: &str = "layer.smartObjects.setInterpolation";
+
+/// A smart object's interpolation choices, as (sampler, the name the command takes, label), in the Free Transform
+/// options bar's order.
+const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
+    (Interpolation::Nearest, "nearest", "Nearest Neighbor"),
+    (Interpolation::Bilinear, "bilinear", "Bilinear"),
+    (Interpolation::Bicubic, "bicubic", "Bicubic"),
+];
+
+/// The Smart Object section: the resampling the placement is rendered with (#12802). The reference application's
+/// Free Transform bar has no Interpolation menu for a smart object, so this is the one place it changes afterwards. A
+/// pick runs `layer.smartObjects.setInterpolation`, which re-renders the object from its source in one undo step;
+/// `current` is the object's sampler (Bicubic when none was chosen).
+fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Interpolation) {
+    let entries: Vec<Entry<Interpolation>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(*i, tl!(*label).to_string())).collect();
+    let enabled = app.session.is_enabled(SMART_INTERPOLATION);
+    let mut picked = current;
+    Section::new(tl!("Smart Object")).show(ui, |ui, _| {
+        Field::new(tl!("Interpolation")).enabled(enabled).show(ui, |ui, _| {
+            Select::new(tl!("Interpolation"), Bind::bound(&mut picked), &entries).enabled(enabled).show(ui);
+        });
+    });
+    if picked != current
+        && let Some((_, name, _)) = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| *i == picked)
+    {
+        run(app, SMART_INTERPOLATION, json!({"layer": id.0, "interpolation": name}));
     }
 }
 

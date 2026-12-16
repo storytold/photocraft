@@ -233,6 +233,7 @@ macro_rules! spec {
 
 mod contents;
 mod filters;
+mod interpolation;
 mod placing;
 mod rendering;
 #[cfg(test)]
@@ -308,6 +309,14 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?} (the placement returns to 100 % of the current contents' own size with rotation, skew, Distort, Perspective and the Warp cleared, centred on the average of the placement's four corners; the smart filters stay; refused with nothing changed when the object can't be re-rendered (a visible filter PhotoCraft doesn't have, or contents that can't be read); one undo step)"##,
             can_reset_transform,
             reset_transform
+        ),
+        spec!(
+            "layer.smartObjects.setInterpolation",
+            "Smart Object Interpolation",
+            &[],
+            r##"{"layer":id?,"interpolation":"nearest"|"bilinear"|"bicubic"} → {layer,interpolation} (the resampling the placement is rendered with; the object re-renders from its source in one undo step; the same value again changes nothing; refused with nothing changed when the object can't be re-rendered or is locked (Lock All); the Properties panel's Interpolation menu for a smart object; #12802)"##,
+            has_smart,
+            interpolation::set_interpolation
         ),
         spec!("layer.smartObjects.saveContents", "Save Contents", &[], "{} (in an Edit Contents document)", is_smart_child, |s, _| {
             let i = s.active_index().ok_or(EngineError::NoDocument)?;
