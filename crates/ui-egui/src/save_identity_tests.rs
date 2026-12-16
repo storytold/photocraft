@@ -105,6 +105,57 @@ fn failed_encode_or_write_keeps_the_previous_name_path_and_dirty_state() {
 }
 
 #[test]
+fn lossy_openraster_save_as_keeps_a_plain_document_unsaved() {
+    for source in [None, Some("source.png")] {
+        let mut editor = app();
+        editor.run("file.new", json!({"width": 4, "height": 4, "name": "Flat"})).unwrap();
+        let written = Rc::new(RefCell::new(Vec::<(String, Vec<u8>)>::new()));
+        let captured = written.clone();
+        editor.services.write = Some(Box::new(move |path, bytes| {
+            captured.borrow_mut().push((path.to_owned(), bytes.to_vec()));
+            Ok(())
+        }));
+        if let Some(path) = source {
+            editor.save_as(Some(path.into())).unwrap();
+        }
+        written.borrow_mut().clear();
+
+        let st = editor.session.active().unwrap();
+        assert!(crate::services::plain_raster(&st.doc).is_some(), "the source is one plain raster layer");
+        assert_eq!(st.path.as_deref(), source, "the source is untitled or a flat PNG");
+        std::sync::Arc::make_mut(editor.session.active_mut().unwrap().doc_mut()).guides.horizontal.push(2.0);
+        editor.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        assert!(editor.session.active().unwrap().is_dirty(), "the document is dirty before the save");
+        assert!(crate::services::plain_raster(&editor.session.active().unwrap().doc).is_some());
+        let before = identity(&editor);
+        let ctx = editor.ctx().clone();
+        let result = menus::invoke(&mut editor, &ctx, "file.saveAs", json!({"path": "copy.ora"})).unwrap();
+        assert!(result["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().is_some_and(|warning| warning.contains("guides"))));
+        assert_eq!(identity(&editor), before, "a lossy ORA is an export, not the document's saved file");
+        assert!(editor.session.active().unwrap().is_dirty(), "edits remain protected by the close prompt");
+        let writes = written.borrow();
+        assert_eq!(writes.len(), 1, "only the ORA output was captured");
+        let (path, bytes) = &writes[0];
+        assert_eq!(path, "copy.ora");
+        let exported = photocraft_io::import("copy.ora", bytes).unwrap();
+        assert!(exported.document.guides.horizontal.is_empty(), "the real ORA output omits the reported guide");
+    }
+
+    let mut lossless = app();
+    lossless.run("file.new", json!({"width": 4, "height": 4, "name": "Flat"})).unwrap();
+    assert!(crate::services::plain_raster(&lossless.session.active().unwrap().doc).is_some());
+    // New documents carry XMP metadata, which OpenRaster cannot preserve.
+    // Clear it so this control is genuinely lossless, like the engine fixture.
+    std::sync::Arc::make_mut(lossless.session.active_mut().unwrap().doc_mut()).metadata.xmp = None;
+    assert!(photocraft_engine::file_cmds::holds_at(&lossless.session.active().unwrap().doc, "lossless.ora"));
+    let ctx = lossless.ctx().clone();
+    menus::invoke(&mut lossless, &ctx, "file.saveAs", json!({"path": "lossless.ora"})).unwrap();
+    let st = lossless.session.active().unwrap();
+    assert_eq!(st.path.as_deref(), Some("lossless.ora"));
+    assert!(!st.is_dirty(), "a lossless ORA save remains an in-place save");
+}
+
+#[test]
 fn save_copy_and_export_keep_the_editable_document_identity() {
     let mut app = app();
     app.save_as(Some("original.psd".into())).unwrap();
