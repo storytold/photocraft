@@ -254,7 +254,11 @@ pub(super) fn prepare_layer(
             })
         });
     let whole = lifted.is_none();
-    let styled = whole && (photocraft_compose::effects::has_effects(layer) || clip.as_ref().is_some_and(super::clip::ClipPreview::grouped));
+    // A blend mode is composited against the layers under the box like a style (#19869).
+    let styled = whole
+        && (photocraft_compose::effects::has_effects(layer)
+            || crate::transform_fx::blends_with_backdrop(doc, layer)
+            || clip.as_ref().is_some_and(super::clip::ClipPreview::grouped));
     check_cancel(canceled)?;
     let above = plan.image(max_side);
     check_cancel(canceled)?;

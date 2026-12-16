@@ -131,9 +131,12 @@ pub struct OpenPreview {
     preparation: preview::Preparation,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
-    /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
-    /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
+    /// A layer with a style (#3653), in a clipping group (#6700) or in a blend mode that meets the
+    /// layers under it (#19869): its pixels composited with the style, the group or those layers,
+    /// as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
+    /// The render of `doc` under the box that `styled` blends a layer's blend mode with (#19869).
+    pub(crate) backdrop: crate::transform_fx::BackdropCache,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
     split: Option<WarpSplit>,
@@ -190,6 +193,7 @@ impl OpenPreview {
             preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
+            backdrop: Default::default(),
             split: None,
             warp_grid: warp::GridSelection::default(),
             tool,

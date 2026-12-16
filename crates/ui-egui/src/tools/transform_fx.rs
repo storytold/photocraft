@@ -10,8 +10,11 @@
 //! the style is laid over the resampled texels by the CPU compositor's `composite_with_effects`
 //! (the code that draws the layer once the transform is applied).
 //!
-//! The composite is drawn over transparency with Normal blending, like the mesh it replaces: a
-//! layer's or an effect's blend mode shows against the layers under it only after the commit.
+//! A layer whose blend mode meets the layers under it (any mode but Normal, in no group that
+//! composites its members on their own) is composited the same way, also without a style (#19869):
+//! over the layers under the box, in its mode, as the commit draws it. The canvas already shows
+//! those layers, so what is drawn is only what the layer changes ([`lift`]). Other layers are drawn
+//! over transparency with Normal blending, like the mesh they replace.
 
 use craft::imaging::ui::transform_preview::{StylePlan, StyledContent, StyledSource};
 use craft::ui::canvas::PixelRect;
@@ -22,6 +25,7 @@ use photocraft_compose::effects::{self, TextureCtx};
 use photocraft_doc::{Document, Effect, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::PhotocraftApp;
 
@@ -63,22 +67,30 @@ pub fn work_layer(layer: &Layer, scale: f64) -> Layer {
 pub struct LayerStyleSource<'a> {
     /// The document: its global light and patterns.
     doc: &'a Document,
-    /// The moving layer as it is now: its style, opacity, fill and Advanced Blending, so edits
-    /// made while the box is open show.
+    /// The moving layer as it is now: its style, opacity, fill, blend mode and Advanced Blending,
+    /// so edits made while the box is open show.
     layer: &'a Layer,
-    /// Changes whenever the document or the layer's opacity or fill does.
+    /// Changes whenever the document or the layer's opacity, fill or blend mode does.
     revision: u64,
+    /// The layers under the box, for a layer whose blend mode meets them
+    /// ([`blends_with_backdrop`]); `None` composites over transparency.
+    backdrop: Option<Backdrop<'a>>,
 }
 
 impl<'a> LayerStyleSource<'a> {
-    /// The source of the open session's moving layer. `None` for a layer without a style (also
-    /// once it is switched off while the box is open) or a hidden one: the bare pixels are drawn
-    /// instead.
+    /// The source of the open session's moving layer. `None` for a layer without a style or a
+    /// blend mode that meets the layers under it (also once that is switched off while the box is
+    /// open) or a hidden one: the bare pixels are drawn instead.
     pub fn new(app: &'a PhotocraftApp) -> Option<Self> {
         let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
-        let layer = st.doc.layer(LayerId(t.layer)).filter(|l| l.visible && effects::has_effects(l))?;
-        Some(Self { doc: &st.doc, layer, revision: revision_of(st.revision, layer) })
+        let layer = st.doc.layer(LayerId(t.layer)).filter(|l| l.visible)?;
+        let blends = blends_with_backdrop(&st.doc, layer);
+        if !blends && !effects::has_effects(layer) {
+            return None;
+        }
+        let backdrop = blends.then(|| Backdrop { doc: &pv.doc, kept: &pv.backdrop, revision: st.revision });
+        Some(Self { doc: &st.doc, layer, revision: revision_of(st.revision, layer), backdrop })
     }
 }
 
@@ -86,8 +98,117 @@ impl<'a> LayerStyleSource<'a> {
 pub(crate) fn revision_of(revision: u64, layer: &Layer) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (revision, layer.id.0, layer.opacity.to_bits(), layer.fill_opacity.to_bits()).hash(&mut hasher);
+    (revision, layer.id.0, layer.opacity.to_bits(), layer.fill_opacity.to_bits(), layer.blend).hash(&mut hasher);
     hasher.finish()
+}
+
+/// Whether `layer`'s blend mode meets the layers under it in `doc`: a mode other than Normal (or
+/// Pass Through), in no group but Pass Through ones. Any other group composites its members on
+/// their own first, so a mode inside it meets only the group's other members, which the preview
+/// does not have: those layers keep the plain preview.
+pub(crate) fn blends_with_backdrop(doc: &Document, layer: &Layer) -> bool {
+    if matches!(layer.blend, BlendMode::Normal | BlendMode::PassThrough) {
+        return false;
+    }
+    let index = doc.layers.index();
+    let mut parent = index.parent(layer.id);
+    while let Some(id) = parent {
+        if doc.layer(id).is_none_or(|group| group.blend != BlendMode::PassThrough) {
+            return false;
+        }
+        parent = index.parent(id);
+    }
+    true
+}
+
+/// The layers under the box: the session's preview document (the moving layer hidden, the layers
+/// over it left out) and where its render at the work scale is kept.
+struct Backdrop<'a> {
+    doc: &'a Arc<Document>,
+    kept: &'a BackdropCache,
+    /// The document's revision.
+    revision: u64,
+}
+
+/// The preview document's last render at a work scale, kept while the box moves, so a box turned
+/// or dragged a little does not render the layers under it again.
+#[derive(Default)]
+pub(crate) struct BackdropCache(Mutex<Option<KeptBackdrop>>);
+
+struct KeptBackdrop {
+    /// The preview document it is a render of (a weak pointer keeps the address from being reused).
+    doc: Weak<Document>,
+    /// The document's revision and the work scale's bits.
+    key: (u64, u64),
+    /// Work pixels over a rectangle round the box.
+    pixels: Buffer,
+}
+
+impl Backdrop<'_> {
+    /// The layers under the box over `plan.shown` at `plan.scale`, straight alpha. `None` when they
+    /// cannot be rendered there.
+    fn over(&self, plan: &StylePlan) -> Option<Buffer> {
+        let shown = rect(plan.shown);
+        let key = (self.revision, plan.scale.to_bits());
+        let mut kept = self.kept.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let fresh = kept.as_ref().is_some_and(|k| k.key == key && Weak::ptr_eq(&k.doc, &Arc::downgrade(self.doc)) && k.pixels.rect.contains_rect(&shown));
+        if !fresh {
+            // Half the box's size round it, inside the canvas, so a box turned about its middle stays inside.
+            let canvas = Rect::new(0, 0, work_edge(self.doc.size.width, plan.scale), work_edge(self.doc.size.height, plan.scale));
+            let reach = (shown.width().max(shown.height()) / 2).min(i32::MAX as u32) as i32;
+            let area = shown.inflate(reach).intersect(&canvas).union(&shown);
+            *kept = Some(KeptBackdrop { doc: Arc::downgrade(self.doc), key, pixels: render_at(self.doc, area, plan.scale)? });
+        }
+        kept.as_ref().map(|k| crop(&k.pixels, shown))
+    }
+}
+
+/// `pixels` document pixels in work pixels at `scale`, rounded up, as the plan's canvas is.
+fn work_edge(pixels: u32, scale: f64) -> i32 {
+    (f64::from(pixels) * scale).ceil().min(f64::from(i32::MAX)) as i32
+}
+
+/// The composite of `doc` over the work rectangle `area` at `scale` (at most 1): each work pixel
+/// the area average of the document pixels under it.
+fn render_at(doc: &Document, area: Rect, scale: f64) -> Option<Buffer> {
+    if area.is_empty() || scale.is_nan() || scale <= 0.0 || scale > 1.0 {
+        return None;
+    }
+    let edge = |v: i32, up: bool| {
+        let v = f64::from(v) / scale;
+        (if up { v.ceil() } else { v.floor() }).clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+    };
+    let source = Rect::new(edge(area.x0, false), edge(area.y0, false), edge(area.x1, true), edge(area.y1, true));
+    let mut buf = photocraft_compose::render_reduced_rect(doc, source, area.width(), area.height());
+    if buf.px.len() != area.width() as usize * area.height() as usize {
+        return None;
+    }
+    buf.rect = area;
+    Some(buf)
+}
+
+/// What to draw over `under` (straight alpha) so the canvas shows `result` there: `result` is
+/// `under` with the layer composited over it in its mode, and the canvas draws the layers under
+/// the box already. Transparent where the layer changes nothing.
+fn lift(result: [f32; 4], under: [f32; 4]) -> [f32; 4] {
+    // A little under one 8-bit step: the composite of an 8-bit document is exact to well within it.
+    const EPS: f32 = 1.0 / 1024.0;
+    let premultiplied = |p: [f32; 4]| [p[0] * p[3], p[1] * p[3], p[2] * p[3]];
+    let (r, u) = (premultiplied(result), premultiplied(under));
+    // Drawn over `under` with alpha `a`, the canvas shows `drawn + under × (1 - a)`, premultiplied:
+    // `result`'s alpha fixes `a` over a translucent backdrop, any `a` will do over an opaque one.
+    let alpha = if under[3] < 1.0 - EPS {
+        ((result[3] - under[3]) / (1.0 - under[3])).clamp(0.0, 1.0)
+    } else if (result[3] - under[3]).abs() <= EPS && r.iter().zip(u).all(|(r, u)| (r - u).abs() <= EPS) {
+        0.0
+    } else {
+        1.0
+    };
+    if alpha <= EPS {
+        return [0.0; 4];
+    }
+    let channel = |i: usize| ((r[i] - u[i] * (1.0 - alpha)) / alpha).clamp(0.0, 1.0);
+    [channel(0), channel(1), channel(2), alpha]
 }
 
 impl StyledSource for LayerStyleSource<'_> {
@@ -104,8 +225,17 @@ impl StyledSource for LayerStyleSource<'_> {
     }
 
     fn compose(&self, plan: &StylePlan, content: &StyledContent) -> Option<ColorImage> {
-        let work = work_layer(self.layer, plan.scale);
-        compose(self.doc, &work, plan, content).map(|buf| image(&buf))
+        let mut work = work_layer(self.layer, plan.scale);
+        let Some(backdrop) = &self.backdrop else {
+            return compose(self.doc, &work, plan, content).map(|buf| image(&buf));
+        };
+        work.blend = self.layer.blend;
+        let under = backdrop.over(plan)?;
+        let mut out = compose_on(self.doc, &work, plan, content, Some(&under))?;
+        for (p, u) in out.px.iter_mut().zip(&under.px) {
+            *p = lift(*p, *u);
+        }
+        Some(image(&out))
     }
 }
 
@@ -118,6 +248,11 @@ fn rect(r: PixelRect) -> Rect {
 /// `work` is [`work_layer`] at `plan.scale`; `doc` gives the global light and the patterns. `None`
 /// when `content` does not fill its rectangle.
 pub(crate) fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledContent) -> Option<Buffer> {
+    compose_on(doc, work, plan, content, None)
+}
+
+/// [`compose`] over `under` (covering `plan.shown`) in `work`'s blend mode, or over transparency.
+fn compose_on(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledContent, under: Option<&Buffer>) -> Option<Buffer> {
     let content_rect = rect(content.rect);
     if content.texels.len() != content_rect.width() as usize * content_rect.height() as usize {
         return None;
@@ -136,7 +271,7 @@ pub(crate) fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &
     bands(&mut out.px, width * BAND_ROWS, |i, px| {
         let y0 = shown.y0.saturating_add((i * BAND_ROWS) as i32);
         let band = Rect::new(shown.x0, y0, shown.x1, y0.saturating_add((px.len() / width.max(1)) as i32));
-        let mut over = Buffer::transparent(band);
+        let mut over = under.map_or_else(|| Buffer::transparent(band), |under| crop(under, band));
         effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, &doc.patterns, quantum);
         // Copied, not moved out, so `over` hands its band back to the scratch pool on drop.
         for (o, p) in px.iter_mut().zip(over.px.iter().copied()) {
@@ -282,7 +417,7 @@ mod tests {
     fn composite(layer: &Layer, w: usize, h: usize, quad: [Point; 4], zoom: f32) -> (ColorImage, StylePlan) {
         let texels = ColorImage::new([w, h], vec![BLUE; w * h]);
         let doc = doc();
-        let source = LayerStyleSource { doc: &doc, layer, revision: 0 };
+        let source = LayerStyleSource { doc: &doc, layer, revision: 0, backdrop: None };
         let (plan, content) = planned(&source, &texels, quad, zoom);
         (source.compose(&plan, &content).expect("composited"), plan)
     }
@@ -299,6 +434,31 @@ mod tests {
 
     fn is(p: Color32, rgb: [u8; 3]) -> bool {
         p.a() == 255 && p.to_array().iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 5)
+    }
+
+    /// Straight `top` over straight `under`, straight.
+    fn over(top: [f32; 4], under: [f32; 4]) -> [f32; 4] {
+        let a = top[3] + under[3] * (1.0 - top[3]);
+        if a <= 0.0 {
+            return [0.0; 4];
+        }
+        let c = |i: usize| (top[i] * top[3] + under[i] * under[3] * (1.0 - top[3])) / a;
+        [c(0), c(1), c(2), a]
+    }
+
+    /// The canvas draws [`lift`]'s pixel over the layers under the box: that shows the composite,
+    /// over opaque, translucent and transparent backdrops; where the composite is the backdrop,
+    /// nothing is drawn.
+    #[test]
+    fn a_lifted_pixel_over_its_backdrop_is_the_composite() {
+        for under in [[0.2, 0.6, 0.9, 1.0], [0.2, 0.6, 0.9, 0.4], [0.0; 4]] {
+            assert_eq!(lift(under, under)[3], 0.0, "{under:?}");
+            for layer in [[1.0, 0.0, 0.0, 1.0], [0.1, 0.9, 0.3, 0.5], [0.0, 0.0, 0.0, 0.25]] {
+                let result = over(layer, under);
+                let shown = over(lift(result, under), under);
+                assert!(shown.iter().zip(result).all(|(a, b)| (a - b).abs() < 1e-4), "{layer:?} over {under:?}: {shown:?}, not {result:?}");
+            }
+        }
     }
 
     const RED: [u8; 3] = [255, 0, 0];
@@ -338,7 +498,7 @@ mod tests {
         let quad = [Point::new(40.0, 20.0), Point::new(150.0, 40.0), Point::new(130.0, 180.0), Point::new(20.0, 150.0)];
         let texels = ColorImage::new([30, 40], (0..1200).map(|i| if i % 7 == 0 { Color32::TRANSPARENT } else { BLUE }).collect());
         let doc = doc();
-        let source = LayerStyleSource { doc: &doc, layer: &l, revision: 0 };
+        let source = LayerStyleSource { doc: &doc, layer: &l, revision: 0, backdrop: None };
         let (plan, content) = planned(&source, &texels, quad, 1.0);
         assert!(plan.shown.height() as usize > 2 * BAND_ROWS, "{:?}", plan.shown);
         let banded = source.compose(&plan, &content).expect("composited");
