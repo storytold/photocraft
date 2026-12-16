@@ -389,9 +389,11 @@ pub fn has_brush_picker(tool: Tool) -> bool {
 
 /// Tools whose canvas right-click opens the Brush Preset picker: the painting tools. The Quick
 /// Selection tool has the picker too, but its right-click opens the selection menu (#7268); the
-/// Selection Brush's right-click opens nothing (#20339).
+/// Selection Brush's right-click opens nothing (#20339), nor does the Remove tool's: its bar has
+/// no preset picker, and a preset could bring back a pen-pressure size its Pressure for size
+/// toggle would read as off (#12547).
 pub fn right_click_picker(tool: Tool) -> bool {
-    has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool) && tool != Tool::SelectionBrush
+    has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool) && !matches!(tool, Tool::SelectionBrush | Tool::Remove)
 }
 
 #[derive(Clone, Copy)]
