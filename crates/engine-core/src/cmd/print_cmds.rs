@@ -423,11 +423,12 @@ fn resolve_printer(requested: Option<&str>, default: Option<&str>, printers: &[c
         let choices = if names.is_empty() { "none".to_string() } else { names.join(", ") };
         return known(r).ok_or_else(|| SpoolError::Failed(format!("no printer called `{r}`; the print server knows: {choices}")));
     }
-    if let Some(default) = default {
-        return known(default).ok_or_else(|| SpoolError::Failed(format!("default printer `{default}` is unavailable; choose a printer explicitly")));
-    }
+    // With no printer listed there is nothing a job could be redirected to, so the app's own fallback may run.
     if printers.is_empty() {
         return Err(SpoolError::NoRoute("no printer is set up on this computer; add one in the system settings, or print to PDF".into()));
+    }
+    if let Some(default) = default {
+        return known(default).ok_or_else(|| SpoolError::Failed(format!("default printer `{default}` is unavailable; choose a printer explicitly")));
     }
     match names.as_slice() {
         [only] => Ok((*only).to_string()),

@@ -51,7 +51,7 @@
 ```text
 crates/
   geom color raster          L0 foundation (geometry, pixel formats + blend math, COW tiles); ICC colour management is craft-cms (craft-libs)
-  ipp raw                    L0 standalone crates (no workspace deps): CUPS printing client, camera-raw develop
+  raw                        L0 standalone crate (no workspace deps): camera-raw develop
   tablet                     L0 standalone pen tablet input (macOS AppKit, X11 XInput2, Wayland tablet-v2, Windows barrel button); the one isolated unsafe crate
   doc                        L1 document model (layers, masks, adjustments, effects, smart objects: pure data)
   ops paint algo text vector L2 history, brush engine, imaging algorithms, type engine, paths/shapes

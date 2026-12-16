@@ -430,7 +430,8 @@ fn take_printer_lists(app: &mut PhotocraftApp) -> Vec<Printer> {
 /// without the chosen printer replaces it (an empty list leaves no printer chosen), and the driver settings of the
 /// replaced printer are dropped. With no printer chosen (the system's default), the driver settings stay.
 fn refresh_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if photocraft_engine::print_cmds::PrintExt::printer_source(&*app.session).is_none() {
+    // The browser has no discovery worker; it takes the engine's list below, which is empty there.
+    if cfg!(not(target_arch = "wasm32")) && photocraft_engine::print_cmds::PrintExt::printer_source(&*app.session).is_none() {
         if app.printer_discovery.is_some() {
             return;
         }

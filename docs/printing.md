@@ -47,7 +47,7 @@ the preview and generated PDF continue to share `print_cmds::layout`.
 | Route | When | What the user sees |
 |---|---|---|
 | **`craft-print`** (`lp` on CUPS, the Windows spooler) | `lp` is on the path (macOS, Linux, the Flatpak, which bundles it) and CUPS lists a printer, or on Windows | `Sent to the printer (request id is Office-42)` |
-| **CUPS over IPP** (`craft_print::cups`) | No `lp` on the path and a print server answers: `CUPS_SERVER`, then `/run/cups/cups.sock`, `/var/run/cups/cups.sock`, `/private/var/run/cupsd`, then `localhost:631`; always for a `printServer` named in the request | `Sent to the printer (job 42 on Office)` |
+| **CUPS over IPP** (`craft_print::cups`) | No `lp` on the path and a print server answers: `CUPS_SERVER`, then `/run/cups/cups.sock`, `/var/run/cups/cups.sock`, `/private/var/run/cupsd`, then `localhost:631`, then `127.0.0.1:631`; always for a `printServer` named in the request | `Sent to the printer (job 42 on Office)` |
 | **Print portal** (`org.freedesktop.portal.Print`, desktop app on Linux) | Linux only (the Flatpak included): no print server reachable or no printer set up (including when `lp` is there but CUPS lists no printer and none was named), or always with `PHOTOCRAFT_PRINT_PORTAL=1`. Elsewhere a missing route is an error | The system print dialog, seeded with the copies and paper; the outcome goes to the log |
 | **Print to PDF** | `output` given (the Output field of the dialog) | The file; nothing is spooled unless `send` is true |
 
@@ -55,6 +55,12 @@ A route that exists but fails (an unknown printer, a job the queue refuses) is a
 missing route (no `lp`, no print server, no printer) moves on to the next one. With no printer
 named and no default, the only printer takes the job on the `lp` and IPP routes; Windows needs
 a named or default printer.
+
+On the IPP route a job with no printer named is also refused, not guessed, when the server's
+class list or default lookup failed (the list may be partial, so one visible printer is not proof
+that it is the only one) and when the server names a default that it does not list (the job is
+never redirected to another printer). A server that lists no printer at all is a missing route, so
+the portal takes over even if it names a default.
 
 The IPP client is in-process, pure Rust (RFC 8010/8011: `CUPS-Get-Printers`, `CUPS-Get-Classes`,
 `CUPS-Get-Default`, `Print-Job` with the PDF as the document), so no `lp` binary is needed. It
@@ -110,10 +116,8 @@ job went) and `pdf` (the page's path, only when `output` named one).
 
 ## Verification
 
-- `crates/ipp/src/tests.rs`: the client against a fake CUPS over TCP and a Unix socket:
-  printer listing with state and default, the default printer and its absence, `Print-Job`
-  with the document and the job id, chunked and content-length replies, HTTP and IPP error
-  statuses, broken replies.
+- `craft_print::cups` (craft-libs): the CUPS client's own tests, such as the wire format, HTTP
+  framing, error statuses and broken replies.
 - `crates/engine/src/print_cmds/tests.rs`: the paper sizes and their alternative names (the Japanese
   ones included) and the PDF pages they produce; printer resolution (requested, default, only one,
   several without a default, unknown, none); a complete `file.print` against a fake CUPS

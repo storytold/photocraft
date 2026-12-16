@@ -475,7 +475,7 @@ boundaries need an explicit check:
 - macOS: `apple_events`, `mac_menu`, `mac_window`, `muda`, `dispatch2`,
   `objc2*`, `photocraft-tablet::macos`, `tests/mac_menu_appkit.rs`.
 - Windows: `window_frame`, `cursor`, `photocraft-tablet::windows`,
-  `photocraft-ipp`, `winsafe`.
+  `winsafe`.
 - Linux: `portal_save`, `print_portal`, `icon_theme`, `tablet::spawn_x11`,
   `linux_libs`, `winit` x11 event-loop builder.
 - wasm32: `apps/photocraft-web/src/web.rs`, `cjk_fonts::Sources::system` (no

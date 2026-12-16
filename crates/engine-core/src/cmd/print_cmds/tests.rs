@@ -1165,7 +1165,8 @@ mod cups {
         }
         // A missing configured default must never redirect the document to another printer.
         assert!(matches!(resolve_printer(None, Some("Gone"), &two[..1]), Err(SpoolError::Failed(_))));
-        assert!(matches!(resolve_printer(None, Some("Gone"), &[]), Err(SpoolError::Failed(_))));
+        // With no printer listed there is nothing to redirect to, so the app's fallback route stays open.
+        assert!(matches!(resolve_printer(None, Some("Gone"), &[]), Err(SpoolError::NoRoute(_))));
     }
 
     /// What the fake received per request: op, attributes, document.

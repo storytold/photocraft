@@ -28,14 +28,14 @@ impl PrinterDiscovery {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            Err("Printer discovery is not available in the browser".into())
+            Err(tl!("Printer discovery is not available in the browser").into())
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn spawn(busy: &'static AtomicBool, discover: impl FnOnce() -> Answer + Send + 'static) -> Result<Self, String> {
         if busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return Err("Printer discovery is still running. Close and reopen Print after it finishes to try again.".into());
+            return Err(tl!("Printer discovery is still running. Close and reopen Print after it finishes to try again.").into());
         }
         struct Permit(&'static AtomicBool);
         impl Drop for Permit {
@@ -49,10 +49,12 @@ impl PrinterDiscovery {
         let _worker = std::thread::Builder::new()
             .name("printer-discovery".into())
             .spawn(move || {
-                let _permit = permit;
-                let _ = tx.send(discover());
+                let answer = discover();
+                // Free the process-wide slot before the answer can prompt a new discovery.
+                drop(permit);
+                let _ = tx.send(answer);
             })
-            .map_err(|e| format!("Cannot start printer discovery: {e}"))?;
+            .map_err(|e| crate::i18n::fmt(tl!("Cannot start printer discovery: {error}"), &[("error", e.to_string().as_str())]))?;
         Ok(Self { rx })
     }
 
@@ -66,7 +68,7 @@ impl PrinterDiscovery {
         match self.rx.try_recv() {
             Ok(answer) => Some(answer),
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err("Printer discovery stopped without a result".into())),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(tl!("Printer discovery stopped without a result").into())),
         }
     }
 }
