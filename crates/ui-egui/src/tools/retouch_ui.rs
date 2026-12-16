@@ -21,6 +21,15 @@ pub(crate) fn alt_flipped(tool: Tool, alt: bool) -> Tool {
     }
 }
 
+/// Marks a Dodge or Burn stroke that ⌥ swapped from the other tool (`alt_flipped`), so the engine
+/// tones it as the reference does with Protect Tones off (#12676): `p` is the stroke's
+/// `paint.dodge` / `paint.burn` params. With Protect Tones on the result stays the other tool's own.
+pub(crate) fn alt_swap(tool: Tool, alt: bool, p: &mut Value) {
+    if alt && matches!(tool, Tool::Dodge | Tool::Burn) {
+        p["altSwap"] = json!(true);
+    }
+}
+
 /// A Smudge stroke with ⌥ held at the press turns Finger Painting the other way for that one stroke, as in Photoshop
 /// (#12957): `p` is the stroke's `paint.smudge` params. The options bar keeps its value. Only measured at Strength
 /// 100 %, so a lower Strength keeps today's behaviour (the issue's "not measured" case).
@@ -415,6 +424,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
+    alt_swap(tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = crate::canvas::paint_target(app);
     p["points"] = if p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, &p, cmd) {
