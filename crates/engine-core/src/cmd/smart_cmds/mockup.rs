@@ -179,7 +179,7 @@ fn project_surface(w: usize, h: usize, height_field: &[f32]) -> Image {
             }
         }
     }
-    for (i, dst) in map.data.chunks_exact_mut(3).enumerate() {
+    for (i, dst) in map.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         let x = i % w;
         let y = i / w;
         let sample = |x: usize, y: usize| height_field[y * w + x];
