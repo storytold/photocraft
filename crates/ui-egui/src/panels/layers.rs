@@ -197,6 +197,13 @@ pub(super) fn transform_hold(app: &PhotocraftApp) -> TransformHold {
     let Some(layer) = st.doc.layer(photocraft_doc::LayerId(transform.layer)).filter(|_| layer_box) else {
         return TransformHold::default();
     };
+    // A box over several layers holds the whole header when any of them is a live shape, not only the primary one.
+    let live_shape = |id: &u64| {
+        st.doc.layer(photocraft_doc::LayerId(*id)).is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if shape.live.is_some()))
+    };
+    if transform.layers.iter().any(live_shape) {
+        return TransformHold { blend: true, fill: true, filter: true, locks: true };
+    }
     // Content-Aware Scale's box is not Free Transform's: it keeps the header as before.
     let changed = || transform.content_aware.is_none() && !transform.untouched();
     let row = TransformHold { filter: true, locks: true, ..TransformHold::default() };
