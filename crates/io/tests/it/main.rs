@@ -20,6 +20,7 @@ mod composite;
 mod comps_artboards;
 mod corpus;
 mod corpus_regressions;
+mod custom_warp_perspective;
 mod cylinder_warp;
 mod deflate_compatibility;
 mod effects_multi;

@@ -222,6 +222,9 @@ pub(crate) struct PhotoLayers {
     /// The files embedded in an opened PSD: PSD import keeps
     /// their uuids as `Linked` paths ([`photocraft_io::linked::embedded_uuids`]).
     psd_embedded: HashSet<String>,
+    /// The library graphics an opened PSD links to: PSD import keeps their uuids as `Linked` paths too
+    /// ([`photocraft_io::linked::library_uuids`]). They are neither linked locally nor missing (#18654).
+    psd_library: HashSet<String>,
     /// The type layers that use a font that is not installed; none while the installed-font scan runs.
     missing_fonts: HashSet<LayerId>,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
@@ -246,6 +249,7 @@ impl PhotoLayers {
         // would otherwise hide the PSD-embedded and missing rows (and clear their selection) until a rebuild.
         let missing = app.session.missing_links();
         let psd_embedded = photocraft_io::linked::embedded_uuids(&st.doc.metadata);
+        let psd_library = photocraft_io::linked::library_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
@@ -271,6 +275,7 @@ impl PhotoLayers {
             empty,
             missing,
             psd_embedded,
+            psd_library,
             missing_fonts,
             foreign_drag,
             picked,
@@ -482,6 +487,8 @@ impl LayerTree for PhotoLayers {
                 LayerContent::Smart(sm) => filter.smart.iter().any(|k| match (k, &sm.source) {
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Linked { path }) => self.psd_embedded.contains(path),
                     (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_embedded.contains(path) => false,
+                    // Linked to a library graphic: not linked locally, not missing, not embedded (#18654).
+                    (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_library.contains(path) => false,
                     (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path),
                     (SmartKind::Missing, photocraft_doc::SmartSource::Linked { path }) => self.missing.contains(path),
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Embedded { .. }) => true,
@@ -1105,16 +1112,15 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
                 out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
-            if target.part.is_none()
-                && !target.on_selection
-                && !background
-                && !l.is_group()
-                && let Some(css) = commands(vec![Some(("Copy CSS", photocraft_engine::layer_css_cmds::ID))], false, Some(l)).pop()
-            {
+            if target.part.is_none() && !target.on_selection && !background && !l.is_group() {
                 if out.last().is_some_and(Entry::is_item) {
                     out.push(Entry::separator());
                 }
-                out.push(css);
+                out.extend(commands(
+                    vec![Some(("Copy CSS", photocraft_engine::layer_css_cmds::ID)), Some(("Copy SVG", photocraft_engine::layer_svg_cmds::ID))],
+                    false,
+                    Some(l),
+                ));
             }
             let clipping_mask =
                 out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));

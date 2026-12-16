@@ -44,6 +44,8 @@ use crate::state::Tool;
 use crate::{PhotocraftApp, color_picker_ui};
 
 #[cfg(test)]
+mod bevel_range_alert_tests;
+#[cfg(test)]
 mod bevel_reset_angle_tests;
 #[cfg(test)]
 mod blend_mode_list_tests;
@@ -62,6 +64,8 @@ mod gradient_method_tests;
 mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod gradient_overlay_last_values_tests;
+#[cfg(test)]
+mod opacity_alert_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
