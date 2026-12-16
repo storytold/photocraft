@@ -425,21 +425,23 @@ fn a_loose_gradients_inner_shadow_stays_off_the_boards_edge() {
 
 /// Include Artboard Name moves the board's layers into the larger file: a loose shape that
 /// reaches the board's edge keeps all of its pixels on the board, not only those inside the file's
-/// old size.
+/// old size. So does one that reaches past the board.
 #[test]
 fn the_name_border_keeps_a_loose_shape_at_the_boards_edge_whole() {
-    let (mut s, [red, _]) = session();
-    let id = s.execute("shape.create", json!({"kind": "rect", "rect": [170, 60, 30, 30], "fill": "#2040e0"})).unwrap()["layer"].as_u64().unwrap();
-    lift_to_top(&mut s, id);
-    let blue = rgb(source_px(&s, 195, 75));
-    assert_ne!(blue, [255, 255, 255], "the shape shows on the board");
-    let out = Out::new("name-shape");
-    let f = export(&mut s, &out, red, json!({"includeName": true}));
-    // A border of (200 + 150) / 20 = 18 px on each side.
-    for x in [172, 185, 199] {
-        assert_eq!(rgb(px(&f, 18 + x, 18 + 75)), blue, "the shape at ({x}, 75) on the board");
+    for width in [30, 60] {
+        let (mut s, [red, _]) = session();
+        let id = s.execute("shape.create", json!({"kind": "rect", "rect": [170, 60, width, 30], "fill": "#2040e0"})).unwrap()["layer"].as_u64().unwrap();
+        lift_to_top(&mut s, id);
+        let blue = rgb(source_px(&s, 195, 75));
+        assert_ne!(blue, [255, 255, 255], "the shape shows on the board");
+        let out = Out::new("name-shape");
+        let f = export(&mut s, &out, red, json!({"includeName": true}));
+        // A border of (200 + 150) / 20 = 18 px on each side.
+        for x in [172, 185, 199] {
+            assert_eq!(rgb(px(&f, 18 + x, 18 + 75)), blue, "width {width}: the shape at ({x}, 75) on the board");
+        }
+        assert_eq!(rgb(px(&f, 18 + 200, 18 + 75)), [255, 255, 255], "width {width}: the border past the board");
     }
-    assert_eq!(rgb(px(&f, 18 + 200, 18 + 75)), [255, 255, 255], "the border past the board");
 }
 
 /// A shape across the whole canvas with a gradient laid out on the canvas: its pixels touch the

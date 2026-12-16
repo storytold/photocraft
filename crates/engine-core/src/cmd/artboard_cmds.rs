@@ -941,7 +941,7 @@ pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>
     };
     let mut group = l.clone();
     group.visible = true;
-    shift_for_export(doc, &mut group, dx, dy);
+    shift_for_export(doc, &mut group, dx, dy, Some(doc.bounds()));
     let mut one = doc.clone();
     one.name = l.name.clone();
     one.size = Size::new(r.width(), r.height());
@@ -1157,13 +1157,14 @@ fn flatten(it: impl Iterator<Item = f32>, len: usize) -> std::result::Result<Vec
 /// what the Move tool moves ([`crate::commands::translate_layer`],
 /// [`crate::vector_cmds::translate_vectors`]), and what stays put there because it is in
 /// document coordinates: masks whose link is off and fill layers' cached rendering, in groups too.
-/// Each shape keeps the pixels it had, moved with it ([`keep_shape_pixels`]).
-fn shift_for_export(doc: &Document, l: &mut Layer, dx: i32, dy: i32) {
+/// Each shape keeps the pixels it had, moved with it ([`keep_shape_pixels`], which says what
+/// `canvas` is).
+fn shift_for_export(doc: &Document, l: &mut Layer, dx: i32, dy: i32, canvas: Option<Rect>) {
     let old = l.clone();
     crate::commands::translate_layer(doc, l, dx, dy);
     crate::vector_cmds::translate_vectors(doc, l, f64::from(dx), f64::from(dy));
     shift_unmoved(l, dx, dy);
-    keep_shape_pixels(doc.bounds(), &old, l, dx, dy);
+    keep_shape_pixels(canvas, &old, l, dx, dy);
 }
 
 /// The part of [`shift_for_export`] the Move tool leaves in place.
@@ -1252,7 +1253,7 @@ fn chosen_board_documents(doc: &Document, p: &Value, overlapping: bool) -> Resul
             // `artboard_document` has checked that the board's origin negates.
             let (dx, dy) = (r.x0.saturating_neg(), r.y0.saturating_neg());
             for mut group in overlapping_layers(doc, id, r)? {
-                shift_for_export(doc, &mut group, dx, dy);
+                shift_for_export(doc, &mut group, dx, dy, Some(doc.bounds()));
                 one.layers.push(group);
             }
         }
@@ -1344,18 +1345,23 @@ fn name_border_width(w: u32, h: u32) -> u32 {
 /// shape would be cut at the file's old size, cutting off the part of a loose shape (#22400) or of
 /// the board's own shape that the larger file shows.
 ///
-/// Only a shape whose path (and stroke) lay within `canvas`, the canvas its pixels were rendered
-/// against, keeps them: they are whole. A shape reaching past it, or wholly off it (a board past
-/// the canvas edge), has a render cut at the canvas or empty, so the render the move made stays.
-fn keep_shape_pixels(canvas: Rect, old: &Layer, l: &mut Layer, dx: i32, dy: i32) {
+/// On the move out of the source document, `canvas` is the source canvas the pixels were rendered
+/// against, and only a shape whose path (and stroke) lay within it keeps them: they are whole. A
+/// shape reaching past it, or wholly off it (a board past the canvas edge), has a render cut at the
+/// canvas or empty, so the render the move made stays. On a later move within the board's file
+/// (the name border) `canvas` is `None` and every shape keeps the pixels the first move gave it:
+/// the file's old size is not what they were rendered against.
+fn keep_shape_pixels(canvas: Option<Rect>, old: &Layer, l: &mut Layer, dx: i32, dy: i32) {
     match (&old.content, &mut l.content) {
         (LayerContent::Shape(was), LayerContent::Shape(sh)) => {
             let pad = was.stroke.as_ref().filter(|s| s.opacity > 0.0).map_or(0.0, |s| f64::from(s.width.ceil()));
-            let whole = was.path.control_bounds().is_some_and(|(x0, y0, x1, y1)| {
-                (x0 - pad) >= f64::from(canvas.x0)
-                    && (y0 - pad) >= f64::from(canvas.y0)
-                    && (x1 + pad) <= f64::from(canvas.x1)
-                    && (y1 + pad) <= f64::from(canvas.y1)
+            let whole = canvas.is_none_or(|canvas| {
+                was.path.control_bounds().is_some_and(|(x0, y0, x1, y1)| {
+                    (x0 - pad) >= f64::from(canvas.x0)
+                        && (y0 - pad) >= f64::from(canvas.y0)
+                        && (x1 + pad) <= f64::from(canvas.x1)
+                        && (y1 + pad) <= f64::from(canvas.y1)
+                })
             });
             if let Some(c) = was.cache.as_ref().filter(|_| whole) {
                 sh.cache = Some(crate::layer_multi_cmds::shift_surface(c, dx, dy));
@@ -1383,7 +1389,7 @@ fn add_name_border(one: &mut Document, o: &NameBorder, cmd: &str) -> Result<()> 
     };
     let before = one.clone();
     for l in &mut one.layers {
-        shift_for_export(&before, l, bi, bi);
+        shift_for_export(&before, l, bi, bi, None);
     }
     crate::canvas_geom::transform_doc_marks(one, &Affine::translate(f64::from(bi), f64::from(bi)));
     one.size = Size::new(nw, nh);
