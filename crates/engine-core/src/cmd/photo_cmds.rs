@@ -13,7 +13,7 @@ use photocraft_algo::panorama::{self, AlignOptions, Alignment, Layout, Placement
 use photocraft_algo::scancrop;
 use photocraft_algo::tone::{HdrCurvePoint, HdrToning};
 use photocraft_algo::transform::{Homography, Interp, warp_surface};
-use photocraft_algo::warp::warp_mesh_surface;
+use photocraft_algo::warp::{Fold, Outline, warp_mesh_surface_checked};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerMask, Size};
 use photocraft_geom::{Rect, TILE_SIZE};
@@ -540,7 +540,16 @@ pub fn warp_placed(surf: &Surface, rect: Rect, origin: (f64, f64), pl: &Placemen
     if let Some(h) = plane_matrix(&pl, origin) {
         return Ok(warp_surface(surf, rect, &h, interp)?);
     }
-    Ok(warp_mesh_surface(surf, rect, &|x, y| pl.forward(x - origin.0, y - origin.1), interp))
+    warp_mesh_surface_checked(
+        surf,
+        rect,
+        &|x, y| pl.forward(x - origin.0, y - origin.1),
+        Fold::Rows,
+        interp,
+        Outline::Antialiased,
+        &photocraft_raster::Interrupt::NONE,
+    )?
+    .ok_or(EngineError::Cancelled)
 }
 
 /// The projective matrix of a planar, distortion-free placement (surface px → panorama px).
