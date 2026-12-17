@@ -661,7 +661,6 @@ pub(crate) fn group_index<T>(groups: &mut Vec<Group<T>>, group: Option<&str>) ->
 /// Generic group/item edits shared by every preset kind: `rename`, `delete`, `move`,
 /// `newGroup`, `renameGroup`, `deleteGroup`.
 pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p: &Value, cmd: &str) -> Result<Value> {
-    let group = str_param(p, "group");
     match action {
         "rename" => {
             let name = req_str(p, "preset", cmd)?;
