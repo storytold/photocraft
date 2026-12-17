@@ -7,10 +7,9 @@
 //! so the post-OK document composites exactly as before: what the measured reference shows on the
 //! canvas is not the edited document but the *result channel itself*, as a grey image over the
 //! whole document, redrawn with every field. [`preview_request`] gets that picture out of the same
-//! engine: the form's values run on a scratch session as the New Document result, whose one-layer
-//! grayscale document is the result channel's grey rendering, and the existing filter-preview
-//! pipeline draws it over the canvas (proxy factor, GPU texture and CPU path included). While the
-//! dialog stands, the document, its channels and its history stay untouched; OK runs the real
+//! engine: the form's values run on a scratch session as the New Document result, whose one channel
+//! [`preview_picture`] turns into grey pixels, and the existing filter-preview pipeline draws them
+//! over the canvas (proxy factor, GPU texture and CPU path included). While the dialog stands, the document, its channels and its history stay untouched; OK runs the real
 //! command with the chosen Result and the preview drops.
 //!
 //! Alt+P toggles the box while the dialog is open, as in the reference application (its mnemonic P).
@@ -28,6 +27,8 @@ use craft::ui::dialog::StackDialog as _;
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, Param, ParamKind};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::value_drag::SliderScale;
+use photocraft_color::ColorMode;
+use photocraft_doc::{Document, Layer};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -89,15 +90,30 @@ pub(crate) fn rows(channels: Vec<(String, Label)>, channel_default: &str, blendi
 
 /// The command and parameters the open Calculations form's canvas preview runs: the form's own
 /// values (the same map OK sends), with the Result routed to New Document. Every Result option
-/// computes the same result channel, and that run's one-layer grayscale document is exactly the
-/// grey picture the reference shows - nothing else of the dialog's answer is previewed, which keeps
-/// the New Document and Selection results at their measured behaviour.
+/// computes the same result channel, and that run's document holds it for [`preview_picture`] -
+/// nothing else of the dialog's answer is previewed, which keeps the New Document and Selection
+/// results at their measured behaviour.
 pub(crate) fn preview_request(app: &PhotocraftApp, fields: &Map<String, Value>) -> (String, Value) {
     let mut params = crate::filter_dialog::params_of(fields);
     if let Some(object) = params.as_object_mut() {
         object.insert("result".to_owned(), json!("newDocument"));
     }
     (COMMAND.to_owned(), app.with_mask_target(COMMAND, params))
+}
+
+/// The grey picture the reference shows, from the document [`preview_request`]'s run made: a
+/// one-layer grayscale document holding the values of its one channel. The Multichannel result
+/// stores them as black ink, and compositing that ink does not give the channel's own greys.
+pub(crate) fn preview_picture(result: &Document) -> Option<Document> {
+    let ink = &result.channels.first()?.surface;
+    let area = result.bounds();
+    let mut picture = Document::new(&result.name, result.size, ColorMode::Grayscale, result.depth);
+    picture.resolution_dpi = result.resolution_dpi;
+    let mut layer = Layer::raster("Background", picture.pixel_format());
+    let grey: Vec<f32> = ink.read_region(area).into_iter().flat_map(|v| [1.0 - v, 1.0]).collect();
+    layer.surface_mut()?.write_region(area, &grey);
+    picture.layers.push(layer);
+    Some(picture)
 }
 
 /// Alt+P toggles the open Calculations form's Preview check box; whether it did. The pinned

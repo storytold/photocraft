@@ -46,7 +46,13 @@ fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
     let app = PhotocraftApp::new(session, crate::Services::default());
     let tree = super::layers_tree::PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
     let footer = tree.footer();
-    let commands: Vec<_> = photocraft_engine::command_specs().iter().filter_map(|spec| spec.id.strip_prefix("layer.newAdjustmentLayer.")).collect();
+    // RAW Develop layers are made by command only until the RAW Develop window edits them (#1755): the footer offers the
+    // Adjustments panel's kinds.
+    let commands: Vec<_> = photocraft_engine::command_specs()
+        .iter()
+        .filter_map(|spec| spec.id.strip_prefix("layer.newAdjustmentLayer."))
+        .filter(|key| *key != "rawDevelop")
+        .collect();
     assert_eq!(commands.len(), AdjustmentKind::ALL.len());
     let (adjustments, rest) = footer.adjustment_menu.split_at(commands.len());
     let (separator, fills) = rest.split_first().expect("divider before the fills");

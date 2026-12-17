@@ -43,6 +43,8 @@ pub(crate) enum PickTarget {
     SolidFill { document: DocId, layer: LayerId },
     /// A Solid Color fill layer created on OK.
     NewSolidFill { document: DocId },
+    /// A Solid Color fill layer created on OK below `layer` (`layer.fillBehind`, #19674).
+    FillBehind { document: DocId, layer: LayerId },
     /// A colour row `key` of the hosted dialog `parent`; the answer waits in [`answer_for`].
     Request { parent: DialogId, key: String },
     /// The Crop shield's custom colour.
@@ -61,6 +63,8 @@ pub(crate) enum PickTarget {
     RemoveOverlayColor,
     /// A colour row `key` of `window`, which the app holds itself; the answer waits in [`answer_for_window`].
     Window { window: PickWindow, key: String },
+    /// A colour that applies to nothing, as a Type Mask edit's text colour: OK closes the picker and changes nothing (#12081).
+    Inapplicable,
 }
 
 /// The windows the app holds itself (no parent dialog) that open a Color Picker for a colour of theirs. Each one's
@@ -91,6 +95,7 @@ impl PickTarget {
             PickTarget::ShapeGradientStop(_) => "shapeGradientStop".into(),
             PickTarget::SolidFill { .. } => "solidFill".into(),
             PickTarget::NewSolidFill { .. } => "newSolidFill".into(),
+            PickTarget::FillBehind { .. } => "fillBehind".into(),
             PickTarget::Request { key, .. } | PickTarget::Window { key, .. } => key.clone(),
             PickTarget::CropShield => "cropShield".into(),
             PickTarget::ArtboardBackground => "artboardBackground".into(),
@@ -99,6 +104,7 @@ impl PickTarget {
             PickTarget::NoteColor => "noteColor".into(),
             PickTarget::Pasteboard => "pasteboard".into(),
             PickTarget::RemoveOverlayColor => "removeOverlayColor".into(),
+            PickTarget::Inapplicable => "inapplicable".into(),
         }
     }
 }
@@ -115,6 +121,7 @@ enum Identity<'a> {
     ShapeGradientStop(u64, u64, bool, usize),
     SolidFill(u64, u64),
     NewSolidFill(u64),
+    FillBehind(u64, u64),
     FrameStroke(u64, u64),
 }
 
@@ -129,6 +136,7 @@ impl PickTarget {
             PickTarget::NoteColor => Identity::Plain("noteColor"),
             PickTarget::Pasteboard => Identity::Plain("pasteboard"),
             PickTarget::RemoveOverlayColor => Identity::Plain("removeOverlayColor"),
+            PickTarget::Inapplicable => Identity::Plain("inapplicable"),
             PickTarget::Request { parent, key } => Identity::Request(*parent, key),
             PickTarget::Window { window, key } => Identity::Window(*window, key),
             PickTarget::Command { command, document, .. } => Identity::Command(command, document.map(|d| d.0)),
@@ -136,6 +144,7 @@ impl PickTarget {
             PickTarget::ShapeGradientStop(t) => Identity::ShapeGradientStop(t.document.0, t.layer.0, t.which == crate::shape_fill_ui::Paint::Stroke, t.index),
             PickTarget::SolidFill { document, layer } => Identity::SolidFill(document.0, layer.0),
             PickTarget::NewSolidFill { document } => Identity::NewSolidFill(document.0),
+            PickTarget::FillBehind { document, layer } => Identity::FillBehind(document.0, layer.0),
             PickTarget::FrameStroke { document, layer } => Identity::FrameStroke(document.0, layer.0),
         }
     }
@@ -195,10 +204,10 @@ pub(crate) fn document_converter(app: &PhotocraftApp) -> Option<CmykConverter> {
 
 /// Tool colours use the active CMYK document's profile so the picker's fields and the sampled RGB
 /// stand-in describe the same inks. Other targets and modes use the session's working CMYK.
-fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConverter {
+pub(crate) fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConverter {
     use craft::theme::ColorModel as _;
 
-    let working = || CmykConverter::new(app.session.color().working(photocraft_doc::ColorMode::Cmyk)).unwrap_or_else(|_| CmykConverter::coated().clone());
+    let working = || app.session.color().working_cmyk_converter();
     let (role, [r, g, b, _]) = match target {
         PickTarget::Foreground => (0, app.session.tools.foreground),
         PickTarget::Background => (1, app.session.tools.background),
@@ -505,6 +514,10 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
     let profile = app.tool_picker_converters.remove(&id);
     let Some(target) = app.color_targets.remove(&id) else { return };
     let Some(picked) = picked else { return };
+    // A colour that applies to nothing is not a colour used, so it stays out of the Recently Used Colors too.
+    if matches!(target, PickTarget::Inapplicable) {
+        return;
+    }
     match commit(app, profile, target, &picked) {
         // A colour picked in the Color Picker joins the Recently Used Colors, as in Photoshop.
         Ok(_) => crate::paint_picker::remember(app, picked.color.to_rgb_array()),
@@ -562,6 +575,7 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
         PickTarget::ShapeGradientStop(t) => crate::shape_fill_ui::confirm_gradient_stop(app, t, picked),
         PickTarget::SolidFill { document, layer } => crate::solid_fill_ui::confirm(app, *document, *layer, picked),
         PickTarget::NewSolidFill { document } => crate::solid_fill_ui::confirm_new(app, *document, picked),
+        PickTarget::FillBehind { document, layer } => crate::solid_fill_ui::confirm_fill_behind(app, *document, *layer, picked),
         PickTarget::Request { parent, key } => {
             if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(*parent) {
                 // The colour goes in with its inks at once, so an OK of the parent right after this one (an agent's next
@@ -622,6 +636,7 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             app.ui.tool_options.remove_overlay_color = Some(picked.color.to_rgb_array());
             Ok(json!({ "color": color }))
         }
+        PickTarget::Inapplicable => Ok(json!({})),
     }
 }
 

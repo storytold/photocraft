@@ -1,4 +1,4 @@
-use super::open::import_at_raw_ppi;
+use super::open::{import_at_raw_ppi, raw_open_resolution};
 #[cfg(not(target_arch = "wasm32"))]
 use super::paths::list_file_paths;
 use super::paths::{extension, file_name, join, list_files, list_images, read_file, sanitize, stem, write_file};
@@ -370,7 +370,7 @@ fn process_outputs<'a>(
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
     // The scratch sessions have default preferences; a raw opens at the user's Raw Defaults.
-    let raw_ppi = f64::from(s.prefs().raw_defaults.resolution);
+    let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
     let authorize = s.authorize;
     let mut files = Vec::new();
@@ -1041,6 +1041,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let mut called_name = None;
+    // A named action automation wrote keeps automation's gate here as when it plays (#11578).
+    let mut kept = None;
     let mut steps = if let Some(st) = p.get("steps") {
         parse_steps(st)?
     } else if let Some(act) = p.get("action").filter(|v| v.is_array()) {
@@ -1050,6 +1052,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let index = batch_action(s.actions().playable().actions(), p)?;
         let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index}))?;
         called_name = Some(action.name.clone());
+        kept = crate::actions_cmds::kept_gate(s, &action);
         let mut steps: Vec<_> = action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect();
         if p.get("calledActions").is_some_and(|value| !value.is_null()) {
             crate::actions_cmds::restore_embedded_indices(&mut steps);
@@ -1161,6 +1164,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             named,
             history: None,
             document_path: crate::doc_path::current(),
+            kept,
         };
         let owns_history = started.begin(s)?;
         let progress = started.drive(s, questions, owns_history);
@@ -1182,8 +1186,13 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         save.tiff_layers = save_close_tiff_layers;
         save.preserve_alpha = true;
     }
-    let authorize = s.authorize;
-    let raw_ppi = super::open::raw_open_resolution(s);
+    // Scratch sessions answer to the caller's gate, or to the kept gate of an action automation
+    // wrote: a gate can only be added here, never removed.
+    let authorize = s.authorize.or(kept);
+    // Scratch sessions know automation's gate too, so an action the steps play (`actions.play`)
+    // that automation wrote keeps it there as in this session (#11578).
+    let automation_gate = s.automation_gate;
+    let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
     // An empty recorded Content-Aware Fill step plays with the remembered workspace settings.
     let caf_workspace = s.prefs().dialogs.get(crate::atn_cmds::CAF_WORKSPACE_PREFS).cloned();
@@ -1331,12 +1340,16 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     Ok(())
                 };
                 scratch.authorize = authorize;
+                scratch.automation_gate = automation_gate;
                 *scratch.actions_mut() = actions.clone();
                 scratch.recording = run.clone();
                 scratch.recording.playback_steps = carried.get();
                 scratch.recording.script_steps = script_steps.get();
                 scratch.prefs.edit(|prefs| {
                     prefs.actions = action_prefs.clone();
+                    // Recorded commands can open another RAW with the caller's resolution.
+                    prefs.raw_defaults.resolution = raw_settings.resolution;
+                    prefs.raw_defaults.resolution_unit = raw_settings.resolution_unit;
                     // Only this entry: the scratch session keeps every other remembered dialog value at its default.
                     if let Some(workspace) = &caf_workspace {
                         prefs.dialogs.insert(crate::atn_cmds::CAF_WORKSPACE_PREFS.into(), workspace.clone());
@@ -1459,6 +1472,18 @@ fn recorded_output_guard(p: &Value) -> bool {
         || p.get("namingComponents").is_some_and(|value| !value.is_null())
 }
 
+/// Run `f` under `kept`, automation's gate for an action automation wrote
+/// ([`crate::actions_cmds::kept_gate`]), when there is one; removed again after.
+fn with_kept_gate<T>(s: &mut Session, kept: Option<fn(&str, &Value) -> Result<()>>, f: impl FnOnce(&mut Session) -> T) -> T {
+    if kept.is_none() {
+        return f(s);
+    }
+    s.authorize = kept;
+    let result = f(s);
+    s.authorize = None;
+    result
+}
+
 /// Live-document playback stays on the caller's thread. Only the desktop can retain
 /// this state after a failed document and resume it from a prompt answer.
 struct OpenedBatchRun {
@@ -1470,6 +1495,8 @@ struct OpenedBatchRun {
     named: bool,
     history: Option<crate::action_history::ActionHistoryContinuation>,
     document_path: Option<std::path::PathBuf>,
+    /// The gate of an action automation wrote, installed around the steps (#11578).
+    kept: Option<fn(&str, &Value) -> Result<()>>,
 }
 
 pub(crate) struct PausedOpenedBatch {
@@ -1499,7 +1526,7 @@ impl OpenedBatchRun {
     }
 
     fn drive(self, s: &mut Session, questions: bool, owns_history: bool) -> OpenedBatchProgress {
-        let Self { mut batch, steps, action_name, mut playback, mut called, named, history, document_path } = self;
+        let Self { mut batch, steps, action_name, mut playback, mut called, named, history, document_path, kept } = self;
         let _document = crate::doc_path::scope(document_path.as_deref());
         drop(history);
         let previous_recording = if named { s.recording.target.take() } else { None };
@@ -1510,12 +1537,15 @@ impl OpenedBatchRun {
         let previous_depth = std::mem::replace(&mut s.recording.batch_depth, playback.batch_depth);
         std::mem::swap(&mut s.actions_mut().called, &mut called);
 
-        let failure = if batch.policy.stop_on_error {
-            batch.advance_until_failure(s, &steps)
-        } else {
-            while batch.advance(s, &steps).is_some() {}
-            None
-        };
+        // The steps run in this session: install the kept gate around them, as playback does.
+        let failure = with_kept_gate(s, kept, |s| {
+            if batch.policy.stop_on_error {
+                batch.advance_until_failure(s, &steps)
+            } else {
+                while batch.advance(s, &steps).is_some() {}
+                None
+            }
+        });
         let progress = match failure {
             Some((input, message)) if questions => {
                 let history = if owns_history { crate::action_history::suspend_document_history(s) } else { None };
@@ -1543,7 +1573,7 @@ impl OpenedBatchRun {
         match progress {
             Ok(result) => OpenedBatchProgress::Done(result),
             Err((batch, input, message, history)) => {
-                let run = Self { batch, steps, action_name, playback, called, named, history, document_path };
+                let run = Self { batch, steps, action_name, playback, called, named, history, document_path, kept };
                 OpenedBatchProgress::Paused(Box::new(PausedOpenedBatch { run, input, message }))
             }
         }
@@ -1717,6 +1747,11 @@ impl OpenedBatch {
                 // A recorded Save is a step too: Batch writes the output for it.
                 charge_script_step(s)?;
                 if batch_save_point(command) {
+                    // A save point isn't executed, so the gate wouldn't see it: ask it here, as the
+                    // folder source does, before the output is written.
+                    if let Some(gate) = s.authorize {
+                        gate(command, params)?;
+                    }
                     let state = s.active_mut().ok_or(EngineError::NoDocument)?;
                     saved = Some((state.doc.clone(), state.revision));
                     // With no destination nothing is written, so the document stays changed.

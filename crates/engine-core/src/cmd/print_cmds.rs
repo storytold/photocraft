@@ -1089,6 +1089,11 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
 
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
 fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    do_print_remembering(s, p, p, cmd)
+}
+
+/// [`do_print`] that prints `p` but remembers `remembered` as the last print's settings.
+fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &str) -> Result<Value> {
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
@@ -1101,6 +1106,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let label_text = label_text(d, p);
     let params = p.clone();
     let worker_params = params.clone();
+    let remembered = remembered.clone();
     let command = cmd.to_string();
     let spooler = s.print_spooler().cloned();
     if send && !dry {
@@ -1115,7 +1121,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text)
             },
             move |s, result| {
-                remember_print(s, &params);
+                remember_print(s, &remembered);
                 // A user can switch tabs while printing. Hooks belong to the source document;
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
@@ -1131,7 +1137,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         );
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
-    remember_print(s, p);
+    remember_print(s, &remembered);
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
 }
@@ -1415,6 +1421,26 @@ pub fn last_print(s: &Session) -> Option<Value> {
     s.file_menu.last_print.clone().or_else(|| s.prefs().dialogs.get(REMEMBERED).filter(|v| v.is_object()).cloned())
 }
 
+/// The printer profile the Print dialog offers first for PhotoCraft Manages Colors.
+pub const DEFAULT_PRINTER_PROFILE: &str = "coated-cmyk";
+
+/// Separations print only a CMYK document. Remembered settings that chose them fall back to
+/// PhotoCraft Manages Colors on any other document, for Print One Copy as for the Print dialog
+/// (#23552), with the dialog's default printer profile when none (or no usable name) was
+/// remembered: separations ignore the profile, so it may have been null or empty.
+pub fn fit_color_handling(settings: &mut Value, cmyk: bool) {
+    if cmyk || settings.get("colorHandling").and_then(Value::as_str) != Some("separations") {
+        return;
+    }
+    let named = settings.get("printerProfile").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
+    if let Some(o) = settings.as_object_mut() {
+        o.insert("colorHandling".into(), json!("photocraftManages"));
+        if !named {
+            o.insert("printerProfile".into(), json!(DEFAULT_PRINTER_PROFILE));
+        }
+    }
+}
+
 /// The `printer` parameter, or the system's default printer.
 fn printer_name(p: &Value) -> Result<String> {
     if let Some(name) = p.get("printer").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) {
@@ -1632,13 +1658,30 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
         let names: Vec<&str> = listed["printers"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
         drop_vanished_printer(&mut q, &names);
     }
-    if let (Some(o), Some(extra)) = (q.as_object_mut(), p.as_object()) {
-        for (k, v) in extra {
-            o.insert(k.clone(), v.clone());
+    let cmyk = s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk);
+    // This copy prints with the fallback, but the remembered settings keep what the user chose:
+    // Print One Copy shows no UI, so a fallback they never saw must not replace their choice.
+    let mut fitted = q.clone();
+    fit_color_handling(&mut fitted, cmyk);
+    for settings in [&mut q, &mut fitted] {
+        if let (Some(o), Some(extra)) = (settings.as_object_mut(), p.as_object()) {
+            for (k, v) in extra {
+                o.insert(k.clone(), v.clone());
+            }
         }
+        settings["copies"] = json!(1);
     }
-    q["copies"] = json!(1);
-    do_print(s, &q, "file.printOneCopy")
+    // Managed colours asked for by name replace the remembered choice, so they are remembered with
+    // the profile this copy prints with: without it the next copy would have none to use.
+    let named = |v: &Value| v.get("printerProfile").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
+    if matches!(p.get("colorHandling").and_then(Value::as_str), Some("photocraftManages" | "photoshopManages"))
+        && !named(&q)
+        && named(&fitted)
+        && let Some(o) = q.as_object_mut()
+    {
+        o.insert("printerProfile".into(), fitted["printerProfile"].clone());
+    }
+    do_print_remembering(s, &fitted, &q, "file.printOneCopy")
 }
 
 // ---------- Package ----------
@@ -1724,7 +1767,15 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     // `folder` may be the document itself, its links still read from there.
     let build = package_sibling(&folder, "package-new")?;
     std::fs::create_dir_all(&dir).and_then(|()| std::fs::create_dir(&build)).map_err(|e| other(format!("cannot create {build}: {e}")))?;
-    let packaged = build_package(doc, document.as_deref(), &name, &ext, &folder, &build);
+    let gate = s.authorize;
+    let refused = |link: &str| {
+        let mut req = p.clone();
+        if let Some(o) = req.as_object_mut() {
+            o.insert("path".into(), json!(link));
+        }
+        gate.is_some_and(|gate| gate(cmd, &req).is_err() || gate("layer.smartObjects.updateModifiedContent", &json!({"path": link})).is_err())
+    };
+    let packaged = build_package(doc, document.as_deref(), &name, &ext, &folder, &build, &refused);
     let result = packaged.and_then(|r| install_package(&build, &folder, existed).map(|()| r));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&build);
@@ -1734,7 +1785,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Writes the package of `doc` into `build`, linked to the paths it will have once `build` is
 /// moved to `folder`.
-fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &str, folder: &str, build: &str) -> Result<Value> {
+fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &str, folder: &str, build: &str, refused: &dyn Fn(&str) -> bool) -> Result<Value> {
     let links_dir = join(folder, "Links");
     let build_links = join(build, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
@@ -1816,6 +1867,15 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
                     n += 1;
                 }
                 let t = join(&links_dir, &fname);
+                // The path lives in the document, not in the params: a file the session's policy
+                // refuses is packaged as missing, as smart-object renders refuse to read it. Both
+                // spellings are gated, the stored link path as well as the resolved one, and by the
+                // command the renderer reads the file with too. `file.package` sees its own params
+                // (a gate may approve it by `dir`) with the link's `path` added.
+                if refused(path.as_str()) || refused(&file.to_string_lossy()) {
+                    missing.push(path.clone());
+                    continue;
+                }
                 // Only a file PhotoCraft can place is copied; anything else is packaged as missing.
                 match read_file(&file.to_string_lossy()).ok().filter(|bytes| crate::file_cmds::import(&fname, bytes).is_ok()) {
                     Some(bytes) => {

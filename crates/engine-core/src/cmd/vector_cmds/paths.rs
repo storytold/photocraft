@@ -114,13 +114,25 @@ pub(super) fn paths_list(s: &Session) -> Result<Value> {
 }
 
 /// The tools that override these shared commands' normal History labels with their own name:
-/// Freeform Pen (#12829), Line (#13244), Triangle (#13354), Ellipse (#13223), and Polygon (#13300).
-const TOOL_HISTORY_NAMES: [&str; 5] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool"];
+/// Freeform Pen (#12829), Line (#13244), Triangle (#13354), Ellipse (#13223), Polygon (#13300), and Custom Shape
+/// (#13461).
+const TOOL_HISTORY_NAMES: [&str; 6] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool", "Custom Shape Tool"];
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label.
-pub const PEN_STEP_NAMES: [&str; 6] = ["New Work Path", "New Anchor Point", "Close Path", "New Path Component", "Pick-up Path", "Drag Anchor Point"];
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
+/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
+pub const PEN_STEP_NAMES: [&str; 9] = [
+    "New Work Path",
+    "New Anchor Point",
+    "Close Path",
+    "New Path Component",
+    "Pick-up Path",
+    "Drag Anchor Point",
+    "Drag Direction Point",
+    "Delete Anchor Point",
+    "Add Anchor Point",
+];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
 /// reference application names it. Only `path.set` and `shape.edit` accept it.
@@ -133,8 +145,9 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
         Some(v) => TOOL_HISTORY_NAMES.into_iter().chain(PEN_STEP_NAMES).find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
             bad(
                 cmd,
-                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\" or a Pen step name: \
-                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\"",
+                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\" or a Pen step name: \
+                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
             )
         }),
     }

@@ -200,13 +200,7 @@ fn note(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docume
     // bar shows, and edits, the tool's defaults for new notes.
     let selected = super::selected_note(app);
     match selected {
-        None => {
-            let a = &mut app.ui.analysis;
-            a.note_author.clone_from(&a.note_default_author);
-            a.note_color = a.note_default_color;
-            a.note_shown = None;
-            a.note_loaded = None;
-        }
+        None => app.ui.analysis.restore_note_defaults(),
         // Another document's note, or a note selected without loading it: show this one.
         Some(i) if app.ui.analysis.note_shown != app.session.active().map(|d| (d.doc.id.0, i)) => super::show_note_options(app, i),
         // The same note, changed since the bar read it (undo, redo): show what it holds now.

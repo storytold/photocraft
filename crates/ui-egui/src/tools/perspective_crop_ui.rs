@@ -14,15 +14,22 @@
 //!
 //! The quad lives in the tool, not in the document: its edits are no history steps. A pending quad belongs to the
 //! document it was drawn on, like the Crop tool's frame.
+//!
+//! A played action's Perspective Crop step with its dialog toggle on opens this session on the step's quad, W, H and
+//! resolution instead of cropping at once (#18090): ↵ crops with what the session shows and the action plays on, Esc
+//! stops it.
 
 use craft::behavior::CancelReason;
 use craft::behavior::kurbo::Size;
-use craft::draw::ui::crop::{CropDocKey, CropDocument, PerspectiveCropBar, PerspectiveCropEvent, PerspectiveCropTool, PerspectiveInput};
+use craft::draw::ui::crop::{
+    CropDocKey, CropDocument, CropLength, PerspectiveCropBar, PerspectiveCropEvent, PerspectiveCropTool, PerspectiveInput, ResolutionUnit,
+};
 use craft::ui::bars::BarOutput;
 use craft::ui::canvas::{CropShield, ToolHostResponse};
 use craft::ui::contract::bind_tracked;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::runtime::edit::cancel_all;
+use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::DialogRole;
 use photocraft_engine::perspective_crop_cmds::{BITMAP_MODE_ERROR, UNSUPPORTED_LAYERS_ERROR};
 use serde_json::{Value, json};
@@ -40,6 +47,70 @@ pub struct PerspectiveCrop {
     /// The tool whose select command the toolbar's click queued just as "Crop the image?" opened, and the frame it
     /// opened in: that command is dropped once, so the switch waits for the answer.
     held: Option<(Tool, u64)>,
+    /// The played action waiting at this session (#18090), when one opened it.
+    pub(crate) playback: Option<PlaybackSession>,
+}
+
+/// What a played action's paused result names as the dialog it waits at while its Perspective Crop session is open.
+pub(crate) const PLAYBACK_SESSION: &str = "perspectiveCropSession";
+
+/// An action paused at a Perspective Crop step whose dialog toggle is on (#18090): the paused playback's token, and the
+/// stored settings the options bar has no field for (the optical centre, an interpolation), which the commit sends again.
+pub(crate) struct PlaybackSession {
+    pub(crate) token: u64,
+    carried: serde_json::Map<String, Value>,
+}
+
+/// The settings a played Perspective Crop step crops with, as `image.perspectiveCrop` params: an imported step's
+/// recorded descriptor read at the document's resolution, as its playback reads it. `None` when the step plays as it is
+/// (no document, a document the tool refuses, settings the crop can't read or a quad it can't use): it then crops, or
+/// fails, as without its dialog.
+pub(crate) fn playback_params(app: &PhotocraftApp, params: &Value) -> Option<Value> {
+    let st = app.session.active()?;
+    if photocraft_engine::perspective_crop_cmds::refusal(&st.doc).is_some() {
+        return None;
+    }
+    let stored = if params.get(photocraft_engine::atn_cmds::CROP_SOURCE).is_some() {
+        photocraft_engine::atn_cmds::crop_playback_params(params, f64::from(st.doc.resolution_dpi))?
+    } else {
+        params.clone()
+    };
+    let corners: [[f64; 2]; 4] = serde_json::from_value(stored.get("corners")?.clone()).ok()?;
+    photocraft_algo::transform::convex_quad_any_winding(&corners).then_some(stored)
+}
+
+/// Opens the session of the playback `token` on the step's `stored` settings ([`playback_params`]): the Perspective
+/// Crop tool with the stored quad, and W, H and the resolution in the options bar (empty where the step stores none).
+pub(crate) fn open_playback(app: &mut PhotocraftApp, token: u64, stored: &Value) {
+    let Some(corners) = stored.get("corners").and_then(|c| serde_json::from_value::<[[f64; 2]; 4]>(c.clone()).ok()) else { return };
+    crate::tool_memory::select(app, Tool::PerspectiveCrop);
+    let tool = &mut app.canvas_tools.perspective.tool;
+    tool.clear();
+    tool.set(Some(corners.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+    let number = |key: &str| stored.get(key).and_then(Value::as_f64);
+    let fields = &mut app.ui.tool_options.perspective_crop;
+    fields.width = number("width").map(|px| CropLength::new(px, UnitKind::Pixels));
+    fields.height = number("height").map(|px| CropLength::new(px, UnitKind::Pixels));
+    fields.resolution = number("resolution").map(|ppi| ppi.to_string()).unwrap_or_default();
+    fields.resolution_unit = ResolutionUnit::PixelsPerInch;
+    let carried = ["center", "interpolation"].into_iter().filter_map(|key| Some((key.to_owned(), stored.get(key).filter(|v| !v.is_null())?.clone()))).collect();
+    app.canvas_tools.perspective.playback = Some(PlaybackSession { token, carried });
+}
+
+/// The paused playback's token while a played step's session is open.
+pub(crate) fn playback_token(app: &PhotocraftApp) -> Option<u64> {
+    app.canvas_tools.perspective.playback.as_ref().map(|session| session.token)
+}
+
+/// Ends a played step's session that is gone without ↵ or Esc (another document came to the front, another tool was
+/// chosen): the action stops there, as Esc stops it.
+fn end_orphaned_playback(app: &mut PhotocraftApp, state: &mut PerspectiveCrop) {
+    if state.playback.is_some()
+        && (app.ui.tool != Tool::PerspectiveCrop || !state.tool.pending())
+        && let Some(session) = state.playback.take()
+    {
+        crate::actions::stopped(app, session.token);
+    }
 }
 
 /// A quad or corners clicked: what the options bar's Commit and Cancel end.
@@ -106,9 +177,12 @@ pub(crate) fn blocks_menu(app: &PhotocraftApp, id: &str) -> bool {
     menu_document(app).is_some_and(|active| !menu_available(id, active))
 }
 
-/// Drops the quad and the clicked corners.
+/// Drops the quad and the clicked corners. A played step's session (#18090) stops its action there.
 pub fn cancel(app: &mut PhotocraftApp) {
     app.canvas_tools.perspective.tool.clear();
+    if let Some(session) = app.canvas_tools.perspective.playback.take() {
+        crate::actions::stopped(app, session.token);
+    }
 }
 
 /// What the "Crop the image before closing?" prompt asked about (#18074): the document whose quad was pending and the
@@ -303,6 +377,9 @@ fn input<'a>(app: &PhotocraftApp) -> PerspectiveInput<'a> {
     input.document = app.session.active().map(|st| CropDocKey::new(st.doc.id.0));
     input.show_grid = app.ui.tool_options.perspective_crop_grid;
     input.shield = Some(&CropShield::PERSPECTIVE);
+    // A box drag's start snaps to the artboards' edges too (#18087): while this tool draws, they are the only layer
+    // edges the canvas snap offers (`snap_ui::boards_only`).
+    input.start_snaps_to_layer_edges = true;
     input
 }
 
@@ -344,6 +421,7 @@ fn alert_text(message: &str) -> &str {
 /// A second pass of a frame has no events of the first (they are taken here), so it runs no second Deselect.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PerspectiveCrop, _response: &ToolHostResponse) {
     let events = state.tool.take_events();
+    end_orphaned_playback(app, state);
     if app.ui.tool != Tool::PerspectiveCrop {
         return;
     }
@@ -381,7 +459,34 @@ pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         apply(app);
     } else if out.discard {
         cancel(app);
+    } else if let Some(at) = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary).then(|| i.pointer.interact_pos()).flatten())
+        && commits_at(app, at)
+    {
+        apply(app);
     }
+}
+
+/// Reach, in points, of a corner handle: a double-click this close to one is the handle's, not the quad's (#11806).
+const HANDLE_REACH: f32 = 8.0;
+
+/// Whether a double-click at screen point `at` commits the pending quad (#11806): inside it (wound either way, as a
+/// quad flipped on one axis is), off its corner handles. A double-click on a handle or outside does nothing.
+fn commits_at(app: &PhotocraftApp, at: egui::Pos2) -> bool {
+    let (Some(view), Some(quad)) = (crate::canvas::document_display::active_view(app), quad(app)) else { return false };
+    if !view.rect.contains(at) {
+        return false;
+    }
+    let screen = quad.map(|[x, y]| view.to_screen(craft::behavior::kurbo::Point::new(x, y)));
+    if screen.iter().any(|c| c.distance(at) <= HANDLE_REACH) {
+        return false;
+    }
+    let sides: Vec<f32> = (0..4)
+        .map(|i| {
+            let (a, b) = (screen[i], screen[(i + 1) % 4]);
+            (b.x - a.x) * (at.y - a.y) - (b.y - a.y) * (at.x - a.x)
+        })
+        .collect();
+    sides.iter().all(|c| *c >= 0.0) || sides.iter().all(|c| *c <= 0.0)
 }
 
 /// The active document as the options fields and the crop size see it.
@@ -391,16 +496,9 @@ fn document(app: &PhotocraftApp) -> Option<CropDocument> {
     Some(CropDocument::new(CropDocKey::new(st.doc.id.0), size, f64::from(st.doc.resolution_dpi)))
 }
 
-/// ↵: crops to the pending quad. W and H come from the options fields (inches at the typed resolution; an empty side
-/// takes the perspective size), each at least 1 px. An invalid quad stays for fixing, with the engine's reason.
-pub fn apply(app: &mut PhotocraftApp) {
-    let Some(corners) = quad(app) else { return };
-    // A quad the crop can't use (its sides cross, or it has no area) gets the reference application's alert instead of
-    // the engine's reason in the status bar (#11970); the quad stays for fixing.
-    if !photocraft_algo::transform::convex_quad_any_winding(&corners) {
-        open_invalid_alert(app);
-        return;
-    }
+/// The `image.perspectiveCrop` params of the quad `corners`: the corners, and the options bar's W, H and resolution.
+/// Enter, the options bar's Commit and the canvas menu's Crop make the same call.
+pub(crate) fn crop_params(app: &PhotocraftApp, corners: [[f64; 2]; 4]) -> Value {
     let mut params = json!({"corners": corners});
     if let Some(document) = document(app) {
         let target = app.ui.tool_options.perspective_crop.target(&document, &crate::crop_ui::units(app));
@@ -414,6 +512,45 @@ pub fn apply(app: &mut PhotocraftApp) {
         if let Some(resolution) = target.resolution {
             params["resolution"] = json!(resolution);
         }
+    }
+    params
+}
+
+/// ↵: crops to the pending quad. W and H come from the options fields (inches at the typed resolution; an empty side
+/// takes the perspective size), each at least 1 px. An invalid quad stays for fixing, with the engine's reason.
+pub fn apply(app: &mut PhotocraftApp) {
+    let Some(corners) = quad(app) else { return };
+    // A quad the crop can't use (its sides cross, or it has no area) gets the reference application's alert instead of
+    // the engine's reason in the status bar (#11970); the quad stays for fixing.
+    if !photocraft_algo::transform::convex_quad_any_winding(&corners) {
+        open_invalid_alert(app);
+        return;
+    }
+    let mut params = crop_params(app, corners);
+    // A played step's session (#18090): the crop is the paused step's, under its playback's gate and in its history
+    // step, and the action plays on after it. A crop that fails ends the action there.
+    if let Some(session) = app.canvas_tools.perspective.playback.take() {
+        if let Some(object) = params.as_object_mut() {
+            object.extend(session.carried);
+        }
+        match crate::actions::run_paused(app, session.token, "image.perspectiveCrop", params) {
+            Ok(_) => {
+                app.canvas_tools.perspective.tool.clear();
+                if let Err(err) = crate::actions::resume(app, session.token) {
+                    app.ui.status = err;
+                    app.ui.status_error = true;
+                }
+            }
+            Err(err) => {
+                crate::actions::abandoned(app, session.token);
+                if let Some(message) = error_alert(&err) {
+                    refuse(app, message);
+                }
+                app.ui.status = err;
+                app.ui.status_error = true;
+            }
+        }
+        return;
     }
     match app.run("image.perspectiveCrop", params) {
         Ok(_) => cancel(app),
@@ -498,6 +635,14 @@ mod perspective_crop_snap_tests;
 mod perspective_crop_ctrl_move_tests;
 
 #[cfg(test)]
+#[path = "perspective_crop_handle_snap_tests.rs"]
+mod perspective_crop_handle_snap_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_ctrl_snap_tests.rs"]
+mod perspective_crop_ctrl_snap_tests;
+
+#[cfg(test)]
 mod tests {
     use craft::behavior::kurbo::Point;
     use craft::draw::ui::CropLength;
@@ -579,6 +724,8 @@ mod tests {
             let mut app = PhotocraftApp::new(s, crate::Services::default());
             app.sync_views();
             app.ui.tool = Tool::PerspectiveCrop;
+            // A selected type layer's contextual task bar would sit over the presses below.
+            app.ui.panels.context_task_bar = false;
             let st = app.session.active().unwrap();
             let (size, layer_kinds, steps) = (st.doc.size, kinds(&st.doc), st.history.past_len());
             // The first press-and-drag: one alert with the reference's text (message and an OK
@@ -716,3 +863,11 @@ mod tests {
         assert_eq!(app.canvas_tools.perspective.tool.placing(), 0, "the clicks are dropped too");
     }
 }
+
+#[cfg(test)]
+#[path = "perspective_crop_double_click_tests.rs"]
+mod perspective_crop_double_click_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_playback_tests.rs"]
+mod perspective_crop_playback_tests;

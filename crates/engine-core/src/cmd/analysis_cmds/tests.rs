@@ -331,14 +331,34 @@ fn ruler_protractor_and_record() {
     let r = s.execute("image.analysis.rulerTool", json!({"protractor": [10, 90]})).unwrap();
     assert!((r["info"]["angle"].as_f64().unwrap() - (180.0 - 36.8699)).abs() < 1e-3, "{r}");
     assert_eq!(r["info"]["l2"], 40.0);
-    s.execute("image.analysis.setMeasurementScale", json!({"pixelLength": 10, "logicalLength": 1, "units": "cm"})).unwrap();
+    let r = s.execute("image.analysis.recordMeasurements", json!({})).unwrap();
+    assert_eq!(r["rows"][0]["values"]["scaleFactor"], 1.0);
+    s.execute("image.analysis.setMeasurementScale", json!({"pixelLength": 20, "logicalLength": 5, "units": "mm"})).unwrap();
     let r = s.execute("image.analysis.recordMeasurements", json!({})).unwrap();
     assert_eq!(r["source"], "ruler");
-    assert_eq!(r["rows"][0]["values"]["length"], 5.0);
+    assert_eq!(r["rows"][0]["values"]["scaleFactor"], 4.0);
+    assert_eq!(r["rows"][0]["values"]["length"], 12.5);
+    s.execute("image.analysis.setMeasurementScale", json!({"pixelLength": 1e200, "logicalLength": 1e-110, "units": "mm"})).unwrap();
+    let r = s.execute("image.analysis.recordMeasurements", json!({})).unwrap();
+    assert_eq!(r["rows"][0]["values"].get("scaleFactor"), Some(&Value::Null));
     assert!(s.execute("image.analysis.rulerTool", json!({"start": [1, 1]})).is_err());
     s.execute("image.analysis.rulerTool", json!({"clear": true})).unwrap();
     assert!(d(&s).measurement.ruler.is_none());
     assert!(!s.is_enabled("image.analysis.straightenLayer"));
+}
+
+#[test]
+fn an_invalid_imported_scale_has_no_log_factor() {
+    let mut s = session(100, 100, 8);
+    s.execute("image.analysis.rulerTool", json!({"start": [10, 50], "end": [40, 10]})).unwrap();
+    // An imported document can bypass setMeasurementScale's validation.
+    for (pixels, units) in [(20.0, 0.0), (0.0, 5.0), (-20.0, 5.0), (20.0, -5.0), (-20.0, -5.0), (1e-200, 1e200)] {
+        let scale = &mut Arc::make_mut(s.active_mut().unwrap().doc_mut()).measurement.scale;
+        scale.pixel_length = pixels;
+        scale.logical_length = units;
+        let r = s.execute("image.analysis.recordMeasurements", json!({})).unwrap();
+        assert_eq!(r["rows"][0]["values"].get("scaleFactor"), Some(&Value::Null));
+    }
 }
 
 #[test]
@@ -746,7 +766,7 @@ fn geometric_features_match_full_measurements_without_gray() {
     let mask = [true, true, false, false, false, false, false, true, true];
     let gray = [0.2; 9];
     let full = measure_features(&mask, &gray, 3, 3, (4, 7), 255.0);
-    let geometric = measure_features_impl(&mask, None, None, 3, 3, (4, 7), 255.0);
+    let geometric = measure_features_impl(&mask, None, None, (3, 3), (4, 7), ColorMode::Grayscale, 255.0);
     assert_eq!(full.len(), 2);
     for (a, b) in full.iter().zip(&geometric) {
         assert_eq!(a.area, b.area);
@@ -1090,6 +1110,37 @@ fn active_faint_selection_records_count_zero_with_blank_geometry() {
         assert!(values.get("width").is_none(), "level {level}: width should be blank");
         assert!(values.get("height").is_none(), "level {level}: height should be blank");
     }
+}
+
+/// #16522: each selected patch contributes its rounded level's low byte to both histograms.
+#[test]
+fn grayscale_hdr_histograms_keep_distinct_highlights_in_features_and_summary() {
+    let samples = [0.5_f32, 1.0, 1.25, 2.0, 4.0, 10.0];
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 48, "height": 4, "mode": "grayscale", "depth": 32, "background": "white"})).unwrap();
+    s.edit("patches", |doc, _| {
+        let surface = doc.background_mut().unwrap().surface_mut().unwrap();
+        let mut selection = photocraft_raster::Surface::new(PixelFormat::GRAY8);
+        for (i, sample) in samples.into_iter().enumerate() {
+            let x = i as i32 * 8;
+            let patch = Rect::new(x, 0, x + 4, 4);
+            surface.fill_rect(patch, &[sample, 1.0]);
+            selection.fill_rect(patch, &[1.0]);
+        }
+        doc.selection = Some(selection);
+        Ok(())
+    })
+    .unwrap();
+    let result = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+    let rows = result["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), samples.len() + 1);
+    let mut summary = vec![0_u64; 256];
+    for (row, sample) in rows[1..].iter().zip(samples) {
+        let bin = (sample * 255.0).round() as usize & 0xff;
+        assert_eq!(row["values"]["histogram"][0][bin], 16, "sample {sample}, bin {bin}");
+        summary[bin] += 16;
+    }
+    assert_eq!(rows[0]["values"]["histogram"], json!([summary]));
 }
 
 /// #16517: a Grayscale/32 selection reports the median of its actual samples, which sit outside

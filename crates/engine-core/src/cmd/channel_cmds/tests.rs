@@ -2,13 +2,16 @@ use super::*;
 use crate::color_cmds::ColorExt;
 use photocraft_color::SampleType;
 
+#[path = "calculations_new_channel_view_tests.rs"]
+mod calculations_new_channel_view_tests;
+
 fn session_depth(depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 20, "depth": depth})).unwrap();
     s
 }
 
-fn session() -> Session {
+pub(super) fn session() -> Session {
     session_depth(8)
 }
 
@@ -579,8 +582,9 @@ fn calculations_results() {
         .unwrap();
     assert_eq!(r["document"], 1);
     let d = doc(&s);
-    assert_eq!(d.mode, ColorMode::Grayscale);
-    let v = d.layers[0].surface().unwrap().pixel(5, 5)[0];
+    // A Multichannel document whose one channel stores the result as ink (#14515).
+    assert_eq!(d.mode, ColorMode::Multichannel);
+    let v = 1.0 - d.channels[0].surface.pixel(5, 5)[0];
     assert!((v - 0.5).abs() < 0.01, "{v}");
     s.set_active(0);
     assert!(s.execute("image.calculations", json!({"source1": {"channel": 0}, "source2": {"channel": 1}, "result": "x"})).is_err());

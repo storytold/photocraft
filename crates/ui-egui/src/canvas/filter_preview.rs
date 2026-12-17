@@ -118,6 +118,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             crate::smart_filter_dialog::blend_command(app, &target, &dialog_fields).ok()?
         } else if crate::smart_filter_dialog::is_target(&target) {
             crate::smart_filter_dialog::params_command(app, &target, &key, crate::filter_dialog::params_of(&fields)).ok()?
+        } else if crate::filter_layer_dialog::is_target(&target) {
+            crate::filter_layer_dialog::params_command(app, &target, crate::filter_dialog::params_of(&fields)).ok()?
         } else if key == crate::dialogs::calculations_ui::COMMAND {
             // Calculations previews the result channel as a grey image over the whole canvas, not the
             // (unchanged) post-OK document: the values run as their New Document result (#14530).
@@ -409,11 +411,13 @@ pub(super) fn ensure_adjust_proxy(app: &mut PhotocraftApp, idx: usize, zoom: f32
 /// it under its own GPU key. Returns (factor, gpu key, dimensions) when the proxy should be drawn.
 /// `zoom` is the view's (physical screen pixels per document pixel).
 pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f32) -> Option<(u32, u64, [u32; 2])> {
-    let (layer, params) = app.live_adjust.clone()?;
+    app.live_adjust.as_ref()?;
     let (doc_id, revision, doc) = {
         let st = app.session.documents().get(idx)?;
         (st.doc.id, st.revision, st.doc.clone())
     };
+    // A slow drag shows what it drew last until the pointer rests (#6978); the committed document is no preview.
+    let (layer, params) = crate::adjust_preview::live_shown(app, &doc, revision)?;
     // Low-resolution previews off: k is 1 and the canvas shows `display_doc` (full size).
     let mut k = crate::proxy::app_factor(app, &doc);
     // Zoomed in, a proxy coarser than the screen showed the drag in k-pixel blocks (#5764): when
@@ -428,7 +432,10 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
     }
     let fresh = matches!(&app.proxy, Some((d, r, kk, _)) if *d == doc_id && *r == revision && *kk == k);
     if !fresh {
+        // Built once per revision: the drag's first step does it, which a slow-drag check must not count as a step.
+        let started = crate::gpu_canvas::now_ms();
         app.proxy = Some((doc_id, revision, k, std::sync::Arc::new(crate::proxy::proxy_document(&doc, k))));
+        crate::adjust_preview::live_setup(app, crate::gpu_canvas::now_ms() - started);
     }
     let proxy = app.proxy.as_ref()?.3.clone();
     let key = doc_id.0 ^ (1u64 << 62);

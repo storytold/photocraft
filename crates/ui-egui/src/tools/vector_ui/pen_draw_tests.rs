@@ -180,3 +180,32 @@ fn space_pan_keeps_the_pen_path_in_progress_visible() {
     assert_eq!(h.state().ui.tool, Tool::Pen);
     assert_eq!(knots(&h), Some(2), "the path in progress survives the pan");
 }
+
+// The mounted Pen owns arrow keys while drawing in either vector mode.
+#[test]
+fn arrow_keys_move_only_the_newest_pen_anchor_and_its_handles() {
+    use craft::draw::ui::VectorMode;
+
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        let mut h = harness();
+        h.state_mut().run("layer.new.layer", json!({})).unwrap();
+        h.state_mut().ui.tool_options.vector_mode = mode;
+        click(&mut h, [20.0, 20.0]);
+        drag(&mut h, &[[100.0, 70.0], [130.0, 90.0]], None);
+        let before = h.state().ui.pen.as_ref().unwrap().draft.clone();
+        assert_eq!(before.knots.len(), 2);
+        assert_ne!(before.knots[1].out_ctrl, before.knots[1].anchor, "the last point has a pulled handle");
+
+        h.key_press(Key::ArrowRight);
+        h.run_steps(2);
+
+        let after = &h.state().ui.pen.as_ref().unwrap().draft;
+        assert_eq!(after.knots.len(), before.knots.len());
+        assert_eq!(after.knots[0], before.knots[0], "earlier anchor stays put in {mode:?}");
+        let (old, new) = (before.knots[1], after.knots[1]);
+        let delta = new.anchor - old.anchor;
+        assert!((delta.x - 1.0).abs() < 1e-6 && delta.y.abs() < 1e-6, "the last anchor moves right in {mode:?}");
+        assert!((new.in_ctrl - old.in_ctrl - delta).hypot() < 1e-6, "the incoming handle follows");
+        assert!((new.out_ctrl - old.out_ctrl - delta).hypot() < 1e-6, "the outgoing handle follows");
+    }
+}

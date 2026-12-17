@@ -3,8 +3,8 @@
 //! Horizontal / Flip Vertical buttons, as the reference does (W 223.61, H 1, X 399.78, Y 299.56,
 //! 26.57° for a 1 px line from 400,300 to 600,400). W and H scale the line in its own rotated
 //! frame, like the Line tool's options-bar W / H (#13250): one "Scale Paths" step that keeps it a
-//! live line. The angle field only shows the angle (typed angles were not measured). Other shape
-//! layers and pixel layers keep their Transform section.
+//! live line. The angle field only shows the angle and is read-only (typed angles were not
+//! measured, #24702). Other shape layers and pixel layers keep their Transform section.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -26,7 +26,7 @@ fn panel(app: Box<PhotocraftApp>) -> H {
             let app: &mut PhotocraftApp = app;
             let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id).cloned()));
             if let Some(layer) = layer {
-                crate::layer_props_ui::properties(app, ui, &layer, false);
+                crate::layer_props_ui::properties(app, ui, &layer, false, None);
             }
         },
         app,
@@ -270,13 +270,28 @@ fn the_flip_buttons_mirror_the_line_while_the_quick_mask_is_on() {
     assert!(near(t[0] - f[0], -(to[0] - from[0]), 1e-6), "mirrored left to right: {f:?} {t:?}");
 }
 
+/// #24702: typed angles were not measured, so the Angle field only shows the line's angle. It is
+/// read-only: typing into it shows nothing, adds no step and leaves the line, while W, H, X and Y
+/// stay editable.
 #[test]
-fn a_typed_angle_changes_nothing() {
+fn the_angle_field_is_read_only() {
     let (mut h, id) = line();
     let before = (live(&h, id), steps(&h));
-    type_into(&mut h, "Angle", "45");
+    let angle = try_field(&h, "Angle").expect("the Angle field");
+    assert!(angle.accesskit_node().is_read_only(), "the Angle field is read-only");
+    for label in ["Width", "Height", "X position", "Y position"] {
+        assert!(!try_field(&h, label).unwrap_or_else(|| panic!("the {label} field")).accesskit_node().is_read_only(), "{label} stays editable");
+    }
+    try_field(&h, "Angle").unwrap().click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("45".into()));
+    h.run_steps(1);
+    assert!(near(shown(&h, "Angle"), 26.57, 0.006), "the typed text is not taken: {}", shown(&h, "Angle"));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
     assert_eq!((live(&h, id), steps(&h)), before);
-    assert!(near(shown(&h, "Angle"), 26.57, 0.006), "the field shows the line's angle again");
+    assert!(near(shown(&h, "Angle"), 26.57, 0.006), "the field shows the line's angle");
 }
 
 /// Focusing W or H and leaving it, which re-reads the field's rounded text (223.61 for 223.607), is

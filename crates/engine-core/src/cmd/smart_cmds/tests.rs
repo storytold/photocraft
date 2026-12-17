@@ -9,6 +9,131 @@ mod stack_cache;
 mod svg_profile;
 mod svg_stack_completeness;
 
+#[test]
+fn mockup_inputs_follow_moves_and_replacements_and_psd_keeps_the_appearance() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": 8})).unwrap();
+    let base = s.active().unwrap().active_layer.unwrap();
+    let art = s
+        .edit("Mockup fixture", |doc, _| {
+            let fmt = doc.pixel_format();
+            let base = doc.layer_mut(base).unwrap();
+            base.locks = Default::default();
+            base.surface_mut().unwrap().fill_rect(Rect::new(0, 0, W, H), &[0., 0., 0., 1.]);
+            let mut art = Layer::raster("Artwork", fmt);
+            art.surface_mut().unwrap().fill_rect(Rect::new(8, 12, 24, 28), &[1., 1., 1., 1.]);
+            let id = art.id;
+            doc.layers.push(art);
+            Ok(id)
+        })
+        .unwrap();
+    s.execute("layer.select", json!({"layers": [base.0, art.0]})).unwrap();
+    assert!(s.execute("layer.convertToMockup", json!({"mode": "architecture", "wallGuides": [[0, 0, 32, 0], [8, 0, 40, 0]]})).is_err());
+    let converted = s.execute("layer.convertToMockup", json!({"mode": "fabric"})).unwrap();
+    let mockup = LayerId(converted["layer"].as_u64().unwrap());
+    assert_eq!(converted["depthSource"], "luminance");
+    s.execute("layer.smartFilter.setParams", json!({"layer": mockup.0, "index": 0, "params": {"__mockupDepth": 0}})).unwrap();
+
+    let read = |doc: &Document| doc.layer(mockup).unwrap().surface().unwrap().rgba(16, 20);
+    let doc = &s.active().unwrap().doc;
+    let before = read(doc);
+    let preview = crate::layer_multi_cmds::moved(doc, &[base], 32, 0).unwrap();
+    s.execute("layer.translate", json!({"layer": base.0, "dx": 32, "dy": 0})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(read(doc)[0] > before[0]);
+    assert_eq!(read(doc), read(&preview));
+
+    let replaced = s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": base.0})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let LayerContent::Smart(sm) = &doc.layer(mockup).unwrap().content else { panic!("expected a mockup") };
+    assert_eq!(sm.smart_filters[0].params["__mockupBaseLayer"], replaced["layer"]);
+
+    assert!(!crate::file_cmds::holds_at(doc, "test.psd"));
+    assert!(crate::file_cmds::holds_at(doc, "test.pcraft"));
+    let exported = photocraft_io::export(doc, "test.psd", &Default::default()).unwrap();
+    assert!(exported.warnings.iter().any(|w| w.contains("mockup written as pixels")));
+    let reopened = photocraft_io::import("test.psd", &exported.bytes).unwrap().document;
+    let layer = reopened.layers.iter().find(|layer| layer.name == "Artwork").unwrap();
+    assert!(matches!(layer.content, LayerContent::Raster(_)));
+    assert_eq!(layer.surface().unwrap().rgba(16, 20), read(doc));
+
+    let replaced = LayerId(replaced["layer"].as_u64().unwrap());
+    s.execute("layer.translate", json!({"layer": replaced.0, "dx": -32, "dy": 0})).unwrap();
+    let before_filter = read(&s.active().unwrap().doc);
+    s.edit("Add base filter", |doc, _| {
+        super::filters::add_smart_filter(
+            doc,
+            replaced,
+            SmartFilter { command: "image.adjustments.invert".into(), params: json!({}), blend: BlendMode::Normal, opacity: 1.0, visible: true },
+            None,
+        )
+    })
+    .unwrap();
+    let after_filter = read(&s.active().unwrap().doc);
+    assert!(after_filter[0] > before_filter[0]);
+    s.execute("layer.smartFilter.setVisible", json!({"layer": replaced.0, "index": 0, "visible": false})).unwrap();
+    assert_eq!(read(&s.active().unwrap().doc), before_filter);
+}
+
+#[test]
+fn mockup_move_refreshes_reordered_dependencies_and_translates_calibration() {
+    fn mockup(doc: &Document, name: &str, base: LayerId) -> Layer {
+        let mut sm = SmartObject::new(SmartSource::Linked { path: "unread.png".into() }, Affine::IDENTITY, Some(Surface::new(doc.pixel_format())));
+        sm.smart_filters.push(SmartFilter {
+            command: "filter.distort.displace".into(),
+            params: json!({"__mockupSurface": true, "__mockupBaseLayer": base.0, "__mockupWall": {"x": -20.0, "y": 10.0, "base": [0.25, -1.0, 15.0]}}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        Layer::new(name, LayerContent::Smart(sm))
+    }
+
+    let mut doc = Document::new("mockup", Size::new(64, 48), ColorMode::Rgb, SampleType::U8);
+    let source = Layer::raster("Base", doc.pixel_format());
+    let first = mockup(&doc, "First", source.id);
+    let second = mockup(&doc, "Second", first.id);
+    let (source_id, first_id, second_id) = (source.id, first.id, second.id);
+    doc.layers = vec![source, second, first].into();
+    assert_eq!(crate::layer_multi_cmds::affected_mockups(&doc, &[source_id], false), [first_id, second_id]);
+
+    crate::image_cmds::translate_doc(&mut doc, "test", 16, 8).unwrap();
+    let sm = super::filters::smart(&doc, first_id).expect("first mockup is a smart object");
+    let p = &sm.smart_filters[0].params;
+    let wall = &p["__mockupWall"];
+    assert_eq!(wall["x"], -4.0);
+    assert_eq!(wall["y"], 18.0);
+    assert_eq!(wall["base"][2], 19.0);
+    assert_eq!(mockup::sampling_frame(p, doc.bounds()), Rect::new(16, 8, 80, 56));
+
+    let canvas = doc.bounds();
+    let first = doc.layer_mut(first_id).unwrap();
+    mockup::scale_calibration(first, canvas, 2.0, 3.0);
+    let p = &super::filters::smart(&doc, first_id).unwrap().smart_filters[0].params;
+    assert_eq!(mockup::sampling_frame(p, canvas), Rect::new(32, 24, 160, 168));
+    assert_eq!(p["__mockupWall"]["x"], -8.0);
+    assert_eq!(p["__mockupWall"]["y"], 54.0);
+    let line = &p["__mockupWall"]["base"];
+    let length = line[0].as_f64().unwrap().hypot(line[1].as_f64().unwrap());
+    assert!((length - 1.0).abs() < 1e-12);
+
+    super::filters::smart_mut(&mut doc, first_id).unwrap().smart_filters[0].params["__mockupBaseLayer"] = json!(second_id.0);
+    assert!(crate::layer_multi_cmds::validate_mockup_dependencies(&doc, first_id).is_err());
+    super::filters::smart_mut(&mut doc, first_id).unwrap().smart_filters[0].visible = false;
+    assert!(crate::layer_multi_cmds::validate_mockup_dependencies(&doc, first_id).is_err());
+}
+
+#[test]
+fn displace_requests_cannot_create_or_replace_mockup_inputs() {
+    let incoming = json!({"__mockupSurface": true, "__mockupBaseLayer": 1});
+    let settings = json!({"__mockupDepth": 40});
+    assert!(mockup::validate_filter_edit(&Value::Null, &incoming, false).is_err());
+    assert!(mockup::validate_filter_edit(&incoming, &json!({"__mockupBaseLayer": 2}), false).is_err());
+    assert!(mockup::validate_filter_edit(&incoming, &settings, true).is_err());
+    assert!(mockup::validate_filter_edit(&incoming, &Value::Null, false).is_err());
+    assert!(mockup::validate_filter_edit(&incoming, &settings, false).is_ok());
+}
+
 const DEPTHS: [u64; 3] = [8, 16, 32];
 const W: i32 = 64;
 const H: i32 = 48;
@@ -204,15 +329,18 @@ fn conversion_is_pixel_identical_at_every_depth() {
         .unwrap();
         let before = flat(&s);
         convert(&mut s);
-        assert_eq!(max_diff(&flat(&s), &before), 0.0, "depth {depth}");
+        // Opacity now lives inside the contents (#18463); Normal at 60 % inside vs outside can
+        // differ by a channel quantum when the stack applies opacity at a different stage.
+        assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "depth {depth}");
         let d = s.active().unwrap();
         let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
-        assert!((l.opacity - 0.6).abs() < 1e-6, "opacity stays on the smart layer");
+        assert!((l.opacity - 1.0).abs() < 1e-6, "smart object opacity is 100 % (#18463)");
         let sm = active_smart(&s);
         let SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!() };
         assert!(file_name.ends_with(".pcraft"));
         // The nested document is cropped to the content, including the off-canvas part.
         let inner = decode_source(file_name, bytes).unwrap();
+        assert!((inner.layers[0].opacity - 0.6).abs() < 1e-6, "contents keep the layer's opacity (#18463)");
         assert_eq!((inner.size.width, inner.size.height), (46, 33));
         assert_eq!(inner.depth, d.doc.depth);
         assert_eq!(sm.transform, Affine::translate(-6.0, 5.0));
@@ -739,6 +867,113 @@ fn reset_transform_refuses_a_stack_it_cannot_re_render() {
     assert!(cleared.warp.is_none(), "with the warp");
 }
 
+/// A filter this build can't apply (a PSD's Camera Raw Filter) shows only in the pixels the file
+/// came with. Hiding it, toggling the stack or moving it would re-render without it and lose that
+/// effect for good, also once shown again, so those edits are refused (#15448). Deleting it still
+/// re-renders from the contents.
+#[test]
+fn smart_filter_edits_keep_the_effect_of_a_filter_they_cannot_re_render() {
+    let mut s = session(8);
+    paint(&mut s);
+    let unfiltered = flat(&s);
+    convert(&mut s);
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    // As an imported PSD leaves it: the kept filter on top, its effect only in the cached pixels.
+    s.edit("imported", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        sm.smart_filters.push(SmartFilter {
+            command: UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Camera Raw Filter"}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        sm.cache.as_mut().unwrap().fill_rect(Rect::new(0, 0, W, H), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let baked = flat(&s);
+    let stack = active_smart(&s).smart_filters;
+    let states = s.active().unwrap().history.entries().len();
+    for (cmd, p) in [
+        ("layer.smartFilter.setVisible", json!({"index": 1})),
+        ("layer.smartFilter.disableSmartFilters", json!({})),
+        ("layer.smartFilter.move", json!({"index": 1, "to": 0})),
+        ("layer.smartFilter.setVisible", json!({"index": 0})),
+        ("layer.smartFilter.delete", json!({"index": 0})),
+    ] {
+        let err = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(err.contains("Camera Raw Filter"), "{cmd}: the error names the filter: {err}");
+        assert_eq!(flat(&s), baked, "{cmd}: the imported effect stays");
+        assert_eq!(active_smart(&s).smart_filters, stack, "{cmd}: the stack is left alone");
+        assert_eq!(s.active().unwrap().history.entries().len(), states, "{cmd}: no history state");
+    }
+    s.execute("layer.smartFilter.delete", json!({"index": 1})).unwrap();
+    assert_eq!(active_smart(&s).smart_filters.len(), 1, "deleting the kept filter goes through");
+    assert!(max_diff(&flat(&s), &baked) > 0.1, "and re-renders from the contents");
+    s.execute("layer.smartFilter.setVisible", json!({"index": 0})).unwrap();
+    assert_eq!(flat(&s), unfiltered, "then the stack edits as usual");
+}
+
+#[test]
+fn a_smart_filter_edit_excludes_only_the_removed_kept_entry() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    s.edit("imported", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        let visible = SmartFilter {
+            command: "filter.unregistered".into(),
+            params: json!({"name": "Imported Filter"}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        };
+        sm.smart_filters = vec![SmartFilter { visible: false, ..visible.clone() }, visible];
+        Ok(())
+    })
+    .unwrap();
+
+    assert!(s.execute("layer.smartFilter.setParams", json!({"index": 1, "params": {"radius": 3}})).is_err());
+    assert!(s.execute("layer.smartFilter.setVisible", json!({"index": 1, "visible": false})).is_err());
+    assert!(s.execute("layer.smartFilter.delete", json!({"index": 0})).is_err());
+    assert!(s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).is_err());
+    s.execute("layer.smartFilter.delete", json!({"index": 1})).unwrap();
+    assert_eq!(active_smart(&s).smart_filters.len(), 1);
+    assert!(!active_smart(&s).smart_filters[0].visible);
+}
+
+/// With two visible kept filters, deleting either would re-render without the other, so it is
+/// refused; the message must not send the user to delete the other one first (a circle).
+#[test]
+fn deleting_one_of_two_visible_kept_filters_points_to_clearing_them() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    s.edit("imported", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        let kept = SmartFilter {
+            command: UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Camera Raw Filter"}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        };
+        sm.smart_filters = vec![kept.clone(), kept];
+        Ok(())
+    })
+    .unwrap();
+    let stack = active_smart(&s).smart_filters;
+    for index in [0, 1] {
+        let err = s.execute("layer.smartFilter.delete", json!({"index": index})).unwrap_err().to_string();
+        assert!(err.contains("Camera Raw Filter") && err.contains("clear the smart filters"), "{err}");
+        assert!(!err.contains("delete it first"), "{err}");
+        assert_eq!(active_smart(&s).smart_filters, stack);
+    }
+    s.execute("layer.smartFilter.clearSmartFilters", json!({})).unwrap();
+    assert!(active_smart(&s).smart_filters.is_empty());
+}
+
 /// Enabled for a smart object only, and one undo step back (#11662).
 #[test]
 fn reset_transform_needs_a_smart_object_and_undoes_in_one_step() {
@@ -1238,7 +1473,7 @@ fn convert_to_layers_unpacks_several_layers_into_a_group_with_the_smart_layers_p
     let r = convert_to_layers(&mut s);
     assert_eq!((r["group"].as_bool(), r["discardedSmartFilters"].as_u64()), (Some(true), Some(2)));
     let g = active_layer(&s);
-    assert_eq!((g.name.as_str(), g.blend), ("Placed", BlendMode::Normal), "named after the smart object, isolated");
+    assert_eq!((g.name.as_str(), g.blend), ("Placed - Smart Object Group", BlendMode::Normal), "named after the smart object, isolated");
     assert!((g.opacity - 0.5).abs() < 1e-6);
     let names: Vec<_> = g.children().unwrap().iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names.last(), Some(&"Top"));
@@ -1248,15 +1483,15 @@ fn convert_to_layers_unpacks_several_layers_into_a_group_with_the_smart_layers_p
 }
 
 #[test]
-fn convert_to_layers_keeps_a_smart_layer_mask_on_a_group() {
+fn convert_to_layers_moves_a_smart_layer_mask_onto_its_one_layer() {
     let mut s = session(16);
     paint(&mut s);
     convert(&mut s);
     s.execute("layer.layerMask.hideAll", json!({})).unwrap();
     let before = flat(&s);
-    assert!(convert_to_layers(&mut s)["group"].as_bool().unwrap(), "the mask can't fold into the layer");
-    let g = active_layer(&s);
-    assert!(g.mask.is_some() && g.children().unwrap()[0].mask.is_none());
+    assert!(!convert_to_layers(&mut s)["group"].as_bool().unwrap(), "the mask folds into the one pixel layer (#18467)");
+    let l = active_layer(&s);
+    assert!(l.mask.is_some() && matches!(l.content, LayerContent::Raster(_)));
     assert_eq!(max_diff(&flat(&s), &before), 0.0);
 }
 
@@ -2059,4 +2294,32 @@ fn placed_box_is_the_source_rect_through_the_placement() {
     s.execute("edit.transform.warp", json!({"style": "arc", "bend": 30})).unwrap();
     let d = s.active().unwrap();
     assert!(placed_box(&d.doc, d.doc.layer(LayerId(id)).unwrap()).is_none(), "a warped object keeps the warp's own box");
+}
+
+/// #18463 keeps a layer's blend mode on both the smart object and its contents. A contents layer
+/// with a matching blend still folds, but not with a layer style: its shadow lands on
+/// transparency inside the smart object and would blend with the layers beneath once folded.
+#[test]
+fn convert_to_layers_keeps_a_matching_blend_layer_with_effects_inside_a_group() {
+    let mut s = session(8);
+    s.edit("backdrop", |doc, _| {
+        let bg = doc.layers[0].id;
+        doc.layer_mut(bg).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, W, H), &[0.8, 0.8, 0.8, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    paint(&mut s);
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("style", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        l.blend = BlendMode::Overlay;
+        l.effects.enabled = true;
+        l.effects.items.push(crate::layer_style::effect_from_params("dropShadow", &json!({"distance": 6})).unwrap());
+        Ok(())
+    })
+    .unwrap();
+    convert(&mut s);
+    let before = flat(&s);
+    assert_eq!(convert_to_layers(&mut s)["group"], true, "the styled layer can't fold");
+    assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "the look is kept");
 }

@@ -149,6 +149,8 @@ fn cancel_changes_nothing() {
 #[test]
 fn a_lasso_drag_makes_the_selection_without_asking() {
     let mut app = app("Type");
+    // The type layer's contextual task bar would sit over the lasso drag below.
+    app.ui.panels.context_task_bar = false;
     let m = Modifiers::NONE;
     // Outside the selection, so this is a lasso and not a patch drag.
     tool_event(&mut app, ToolEvent::Down { x: 120.0, y: 80.0, pressure: 1.0 }, m);
