@@ -135,6 +135,22 @@ mod average {
 /// A 10x10 square in the middle of the canvas: pixels 5..15 on each axis.
 const BOX: [[f32; 2]; 4] = [[5.0, 5.0], [15.0, 5.0], [15.0, 15.0], [5.0, 15.0]];
 
+/// Average colours the fill only: a stroke alone takes the foreground, and an empty layer inside the outline is not refused.
+#[test]
+fn a_stroke_alone_takes_the_foreground_not_the_average() {
+    let mut s = white();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let r = s
+        .execute(
+            "paint.outlineFill",
+            json!({"points": BOX, "color": "#ff0000", "antiAlias": false, "source": "average", "style": "stroke", "strokeWidth": 2, "strokeLocation": "outside"}),
+        )
+        .unwrap();
+    assert_eq!(r["filled"], true, "{r}");
+    assert!(red(&px(&s, 4, 10)), "the stroke is the foreground: {:?}", px(&s, 4, 10));
+    assert!(px(&s, 10, 10)[3] < 0.01, "the inside is not filled: {:?}", px(&s, 10, 10));
+}
+
 /// Stroke, Fill & Stroke, Feather and New Layer.
 mod stroke_feather_layer {
     use super::*;

@@ -282,11 +282,8 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => return Err(bad(&format!("unknown source {v} (foreground|average)"))),
     };
     // Average reads the layer being filled unless asked otherwise, unlike the Eyedropper's default.
-    let which = if p.get("sampleLayer").is_none_or(Value::is_null) {
-        crate::sample_cmds::SampleLayers::Current
-    } else {
-        crate::sample_cmds::layers_param(CMD, p)?
-    };
+    let which =
+        if p.get("sampleLayer").is_none_or(Value::is_null) { crate::sample_cmds::SampleLayers::Current } else { crate::sample_cmds::layers_param(CMD, p)? };
     let (fill, stroke) = match p.get("style") {
         None | Some(Value::Null) => (true, false),
         Some(Value::String(v)) if v == "fill" => (true, false),
@@ -318,8 +315,8 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other(OUTLINE_BITMAP_REFUSAL.into()));
     }
     // A foreground picked as CMYK fills a CMYK document with the picked inks, as the bucket does.
-    let inks = if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([c[0], c[1], c[2]]) }
-        .filter(|_| c[3] >= 1.0);
+    let inks =
+        if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([c[0], c[1], c[2]]) }.filter(|_| c[3] >= 1.0);
     // Fill & Stroke strokes with the background colour; Stroke alone with the fill's (`None`).
     let stroke_paint = match p.get("strokeColor") {
         Some(v) if !v.is_null() => {
@@ -332,8 +329,11 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let inside = outline_region(&pts, doc.bounds(), anti_alias);
-    let (fill_region, stroke_region) =
-        if stroke || feather > 0.0 { outline_masks(&pts, doc.bounds(), anti_alias, fill, stroke.then_some((width, location)), feather) } else { (inside.clone(), None) };
+    let (fill_region, stroke_region) = if stroke || feather > 0.0 {
+        outline_masks(&pts, doc.bounds(), anti_alias, fill, stroke.then_some((width, location)), feather)
+    } else {
+        (inside.clone(), None)
+    };
     let clip = |r: Option<Region>| r.filter(|r| doc.selection.as_ref().is_none_or(|m| overlaps(r, m)));
     let (fill_region, stroke_region) = (clip(fill_region), clip(stroke_region));
     // An outline that covers no canvas pixel, or none the selection takes in, fills nothing and
@@ -346,7 +346,8 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return Ok(json!({ "filled": false }));
     }
-    let (c, inks) = if average && mode != FillMode::Clear {
+    // Average colours the fill only: a stroke alone keeps the foreground colour, and an empty interior is no reason to refuse it.
+    let (c, inks) = if average && fill && mode != FillMode::Clear {
         // Each pixel counts as much as the outline covers it (unfeathered), clipped by the selection.
         let sel = doc.selection.as_ref();
         let avg = inside
@@ -396,7 +397,14 @@ enum StrokeAt {
 /// The fill and stroke coverage of polygon `pts` on `canvas`, each feathered by `feather` px, or
 /// `None` where it covers no canvas pixel. Worked on a window reaching past the canvas, so an
 /// outline that leaves it is stroked along its own edge, not the canvas's.
-fn outline_masks(pts: &[(f32, f32)], canvas: Rect, anti_alias: bool, fill: bool, stroke: Option<(usize, StrokeAt)>, feather: f32) -> (Option<Region>, Option<Region>) {
+fn outline_masks(
+    pts: &[(f32, f32)],
+    canvas: Rect,
+    anti_alias: bool,
+    fill: bool,
+    stroke: Option<(usize, StrokeAt)>,
+    feather: f32,
+) -> (Option<Region>, Option<Region>) {
     use photocraft_algo::selection as sel;
     // Whole-pixel bands: Center puts the odd pixel inside, as Edit › Stroke does.
     let (out_px, in_px) = match stroke {
@@ -450,14 +458,17 @@ fn outline_masks(pts: &[(f32, f32)], canvas: Rect, anti_alias: bool, fill: bool,
 }
 
 /// The Outline Fill's alert in a Bitmap document, worded as the Paint Bucket's.
-pub const OUTLINE_BITMAP_REFUSAL: &str = "Could not use the outline fill because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
+pub const OUTLINE_BITMAP_REFUSAL: &str =
+    "Could not use the outline fill because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
 /// Clear with a mask, an alpha channel or the Quick Mask targeted: they have no transparency to erase to.
-pub const OUTLINE_CLEAR_REFUSAL: &str = "Could not use the outline fill because Clear only erases a layer's pixels. Target the layer's pixels, or fill with black instead.";
+pub const OUTLINE_CLEAR_REFUSAL: &str =
+    "Could not use the outline fill because Clear only erases a layer's pixels. Target the layer's pixels, or fill with black instead.";
 
 /// Average over an outline with nothing opaque inside it (on an empty layer, say): there is no
 /// colour to fill with, so nothing changes.
-pub const OUTLINE_AVERAGE_EMPTY: &str = "Could not fill with the average color because there are no pixels inside the outline. Turn on All Layers to average what you see.";
+pub const OUTLINE_AVERAGE_EMPTY: &str =
+    "Could not fill with the average color because there are no pixels inside the outline. Turn on All Layers to average what you see.";
 
 /// The coverage of polygon `pts` over the canvas pixels its bounding box spans, or `None` when it
 /// covers none. Rasterised against the whole `canvas`, so its edges match a Lasso selection's.
