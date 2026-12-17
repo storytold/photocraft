@@ -7,10 +7,12 @@
 //! of features for each language. A run with no language set gets every feature the face lists (the font-only
 //! result).
 
-use skrifa::FontRef;
+use photocraft_doc::TextLayer;
+use photocraft_doc::text::CharStyle;
 use skrifa::raw::tables::layout::{FeatureList, ScriptList, ScriptTags};
 use skrifa::raw::types::Tag;
 use skrifa::raw::{ReadError, TableProvider};
+use skrifa::{FontRef, MetadataProvider};
 
 /// The feature tags a face offers to one run, from [`crate::FontDb::opentype_features_at`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,24 +36,48 @@ impl AvailableFeatures {
         self.by_language
     }
 
+    /// Adds the features `other` offers: what a selection that spans both runs can apply. It has a language only when
+    /// both have.
+    pub fn merge(&mut self, other: &AvailableFeatures) {
+        self.tags.extend_from_slice(&other.tags);
+        self.tags.sort_unstable();
+        self.tags.dedup();
+        self.by_language &= other.by_language;
+    }
+
     /// The feature tags, sorted, as strings (`"frac"`).
     pub fn tags(&self) -> Vec<String> {
         self.tags.iter().map(Tag::to_string).collect()
     }
 }
 
-/// The features `font` offers to text written in `text` with the BCP-47 `language` (`None`: no language set).
-pub(crate) fn features_for(font: &FontRef<'_>, text: &str, language: Option<&str>) -> AvailableFeatures {
+/// [`features_for`] for text drawn with `font`, or `None` when `font` does not draw the character that decides the
+/// script: the shaper then takes a fallback face for it, which this does not read, so what `font` offers does not
+/// describe that text. A run with no language is not checked (it keeps the font-only result).
+pub(crate) fn features_if_covered(font: &FontRef<'_>, text: &str, at: usize, language: Option<&str>) -> Option<AvailableFeatures> {
+    if language.is_some_and(|l| !l.trim().is_empty())
+        && let Some((c, _)) = script_char_at(text, at)
+        && font.charmap().map(c).is_none()
+    {
+        return None;
+    }
+    Some(features_for(font, text, at, language))
+}
+
+/// The features `font` offers to the character at byte `at` of `text`, set in the BCP-47 `language` (`None`: no
+/// language set). The script of that character picks the script table ([`script_at`]).
+pub(crate) fn features_for(font: &FontRef<'_>, text: &str, at: usize, language: Option<&str>) -> AvailableFeatures {
     let language = language.map(str::trim).filter(|l| !l.is_empty());
-    let script = text.chars().find_map(unicode_script).map(ScriptTags::from_unicode);
+    // A run with no language gets every feature the face lists, whatever the script: the text is not scanned.
+    let script = language.and_then(|_| script_at(text, at)).map(ScriptTags::from_unicode);
     let scripts: &[Tag] = script.as_deref().unwrap_or(&[]);
-    let lookup = language.map(language_system_tag);
+    let lookup = language.map(crate::opentype_language_tags::language_system_tags);
     let mut tags = Vec::new();
     if let Ok(gsub) = font.gsub() {
-        collect(gsub.script_list(), gsub.feature_list(), scripts, lookup, &mut tags);
+        collect(gsub.script_list(), gsub.feature_list(), scripts, lookup.as_deref(), &mut tags);
     }
     if let Ok(gpos) = font.gpos() {
-        collect(gpos.script_list(), gpos.feature_list(), scripts, lookup, &mut tags);
+        collect(gpos.script_list(), gpos.feature_list(), scripts, lookup.as_deref(), &mut tags);
     }
     tags.sort_unstable();
     tags.dedup();
@@ -59,13 +85,13 @@ pub(crate) fn features_for(font: &FontRef<'_>, text: &str, language: Option<&str
 }
 
 /// Adds the feature tags of one layout table to `out`. `language`: `None` for a run with no language (every
-/// feature the table lists), `Some(None)` for a language with no OpenType tag (the script's default language
-/// system), else the language system's tag.
+/// feature the table lists), else the language system tags the shaper tries in order (none: the script's default
+/// language system).
 fn collect(
     scripts: Result<ScriptList<'_>, ReadError>,
     features: Result<FeatureList<'_>, ReadError>,
     wanted: &[Tag],
-    language: Option<Option<Tag>>,
+    language: Option<&[Tag]>,
     out: &mut Vec<Tag>,
 ) {
     let Ok(features) = features else { return };
@@ -78,153 +104,99 @@ fn collect(
     // The run's script, else DFLT, dflt or latn, as a shaper picks it.
     let Some(selected) = scripts.select(wanted) else { return };
     let Ok(script) = scripts.get(selected.index) else { return };
-    let own = language.and_then(|tag| script.lang_sys_index_for_tag(tag)).and_then(|index| script.lang_sys(index).ok()).map(|found| found.element);
+    // The first tag the face has, else its `dflt` language system, else the script's default: the order the shaper uses.
+    let dflt = Tag::new(b"dflt");
+    let found = language.iter().chain([&dflt]).find_map(|tag| script.lang_sys_index_for_tag(*tag));
+    let own = found.and_then(|index| script.lang_sys(index).ok()).map(|found| found.element);
     let Some(system) = own.or_else(|| script.default_lang_sys().and_then(Result::ok)) else { return };
     let required = system.required_feature_index();
     let indices = system.feature_indices().iter().map(|index| index.get()).chain((required != 0xFFFF).then_some(required));
     out.extend(indices.filter_map(|index| records.get(usize::from(index)).map(|record| record.feature_tag())));
 }
 
-/// The ISO 15924 code of the script `c` is written in, for the scripts whose fonts carry language systems; `None`
-/// for digits, punctuation, spaces and symbols, which take the script of the text around them.
-fn unicode_script(c: char) -> Option<Tag> {
-    let code: &[u8; 4] = match c as u32 {
-        0x41..=0x5A | 0x61..=0x7A | 0xAA | 0xBA | 0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x24F | 0x1E00..=0x1EFF | 0xFF21..=0xFF3A | 0xFF41..=0xFF5A => b"Latn",
-        0x370..=0x3FF | 0x1F00..=0x1FFF => b"Grek",
-        0x400..=0x52F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => b"Cyrl",
-        0x531..=0x58F => b"Armn",
-        0x591..=0x5FF | 0xFB1D..=0xFB4F => b"Hebr",
-        0x600..=0x6FF | 0x750..=0x77F | 0x870..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => b"Arab",
-        0x700..=0x74F => b"Syrc",
-        0x780..=0x7BF => b"Thaa",
-        0x900..=0x97F | 0xA8E0..=0xA8FF => b"Deva",
-        0x980..=0x9FF => b"Beng",
-        0xA00..=0xA7F => b"Guru",
-        0xA80..=0xAFF => b"Gujr",
-        0xB00..=0xB7F => b"Orya",
-        0xB80..=0xBFF => b"Taml",
-        0xC00..=0xC7F => b"Telu",
-        0xC80..=0xCFF => b"Knda",
-        0xD00..=0xD7F => b"Mlym",
-        0xD80..=0xDFF => b"Sinh",
-        0xE00..=0xE7F => b"Thai",
-        0xE80..=0xEFF => b"Laoo",
-        0xF00..=0xFFF => b"Tibt",
-        0x1000..=0x109F => b"Mymr",
-        0x10A0..=0x10FF | 0x2D00..=0x2D2F => b"Geor",
-        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xFFA0..=0xFFDC => b"Hang",
-        0x1200..=0x139F => b"Ethi",
-        0x1780..=0x17FF | 0x19E0..=0x19FF => b"Khmr",
-        0x1800..=0x18AF => b"Mong",
-        0x3041..=0x309F => b"Hira",
-        0x30A1..=0x30FA | 0x30FD..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF6F | 0xFF71..=0xFF9D => b"Kana",
-        0x2E80..=0x2FDF | 0x3005 | 0x3007 | 0x3021..=0x3029 | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF => b"Hani",
-        _ => return None,
-    };
-    Some(Tag::new(code))
+/// The script of the character at byte `at` of `text` (floored to a character boundary; past the end, the end), as
+/// a shaper splits text into script runs: a character with no script of its own takes the script of the text before
+/// it, else of the text after it. So other text of the same style run never decides it (#18314).
+fn script_at(text: &str, at: usize) -> Option<Tag> {
+    script_char_at(text, at).map(|(_, script)| script)
 }
 
-/// The OpenType language system tag of a BCP-47 language (`en-US`, `ja`, `zh-Hant-TW`), from the OpenType
-/// language system tag registry; `None` for a language without one here (the script's default language system
-/// applies).
-pub(crate) fn language_system_tag(bcp47: &str) -> Option<Tag> {
-    let lower = bcp47.trim().to_ascii_lowercase().replace('_', "-");
-    let mut parts = lower.split('-');
-    let primary = parts.next()?;
-    // RFC 5646: a singleton starts extensions or private use; their values do not choose the language.
-    let rest: Vec<&str> = parts.take_while(|part| part.len() != 1).collect();
-    let tag: &[u8; 4] = match primary {
-        "zh" if rest.contains(&"hk") => b"ZHH ",
-        "zh" if rest.iter().any(|part| matches!(*part, "hant" | "tw" | "mo")) => b"ZHT ",
-        "zh" => b"ZHS ",
-        "af" => b"AFK ",
-        "am" => b"AMH ",
-        "ar" => b"ARA ",
-        "az" => b"AZE ",
-        "be" => b"BEL ",
-        "bg" => b"BGR ",
-        "bn" => b"BEN ",
-        "bo" => b"TIB ",
-        "bs" => b"BOS ",
-        "ca" => b"CAT ",
-        "cs" => b"CSY ",
-        "cv" => b"CHU ",
-        "cy" => b"WEL ",
-        "da" => b"DAN ",
-        "de" => b"DEU ",
-        "dz" => b"DZN ",
-        "el" => b"ELL ",
-        "en" => b"ENG ",
-        "es" => b"ESP ",
-        "et" => b"ETI ",
-        "eu" => b"EUQ ",
-        "fa" => b"FAR ",
-        "fi" => b"FIN ",
-        "fil" | "tl" => b"PIL ",
-        "fr" => b"FRA ",
-        "ga" => b"IRI ",
-        "gl" => b"GAL ",
-        "gu" => b"GUJ ",
-        "he" | "iw" => b"IWR ",
-        "hi" => b"HIN ",
-        "hr" => b"HRV ",
-        "hu" => b"HUN ",
-        "hy" => b"HYE ",
-        "id" | "in" => b"IND ",
-        "is" => b"ISL ",
-        "it" => b"ITA ",
-        "ja" => b"JAN ",
-        "ka" => b"KAT ",
-        "kk" => b"KAZ ",
-        "km" => b"KHM ",
-        "kn" => b"KAN ",
-        "ko" => b"KOR ",
-        "ku" | "ckb" => b"KUR ",
-        "ky" => b"KIR ",
-        "la" => b"LAT ",
-        "lo" => b"LAO ",
-        "lt" => b"LTH ",
-        "lv" => b"LVI ",
-        "mk" => b"MKD ",
-        "ml" => b"MAL ",
-        "mn" => b"MNG ",
-        "mo" => b"MOL ",
-        "mr" => b"MAR ",
-        "ms" => b"MLY ",
-        "mt" => b"MTS ",
-        "my" => b"BRM ",
-        "nb" | "no" => b"NOR ",
-        "ne" => b"NEP ",
-        "nl" => b"NLD ",
-        "nn" => b"NYN ",
-        "or" => b"ORI ",
-        "pa" => b"PAN ",
-        "pl" => b"PLK ",
-        "ps" => b"PAS ",
-        "pt" => b"PTG ",
-        "ro" => b"ROM ",
-        "ru" => b"RUS ",
-        "sa" => b"SAN ",
-        "sd" => b"SND ",
-        "si" => b"SNH ",
-        "sk" => b"SKY ",
-        "sl" => b"SLV ",
-        "sq" => b"SQI ",
-        "sr" => b"SRB ",
-        "sv" => b"SVE ",
-        "sw" => b"SWK ",
-        "ta" => b"TAM ",
-        "te" => b"TEL ",
-        "th" => b"THA ",
-        "tr" => b"TRK ",
-        "tt" => b"TAT ",
-        "ug" => b"UYG ",
-        "uk" => b"UKR ",
-        "ur" => b"URD ",
-        "uz" => b"UZB ",
-        "vi" => b"VIT ",
-        "yi" => b"JII ",
-        _ => return None,
+/// The runs of `layer` that a command formatting the characters `range` (character indices; `None`: the whole
+/// layer) covers, each with its style and the byte range of `layer.text` it covers there. A range with no characters
+/// (a caret, an empty layer) covers the run at its position (the last one past the end), with an empty byte range.
+pub(crate) fn covered_runs(layer: &TextLayer, range: Option<[usize; 2]>) -> Vec<(CharStyle, usize, usize)> {
+    let text = &layer.text;
+    let (from, to) = match range {
+        Some([a, b]) => (crate::byte_index(text, a.min(b)), crate::byte_index(text, a.max(b))),
+        None => (0, text.len()),
     };
-    Some(Tag::new(tag))
+    let mut covered = Vec::new();
+    let mut at_position = None;
+    let mut start = 0usize;
+    for run in layer.char_runs() {
+        let end = start.saturating_add(run.len);
+        if from < to {
+            let (lo, hi) = (start.max(from), end.min(to));
+            if lo < hi {
+                covered.push((run.style, lo, hi));
+            }
+        } else {
+            at_position = Some((run.style, from, from));
+            if from < end {
+                break;
+            }
+        }
+        start = end;
+    }
+    covered.extend(at_position);
+    covered
+}
+
+/// Whether every run of `layer` that a command formatting `range` covers has a language ([`covered_runs`]). When one
+/// has none (or the range covers no run), the rows are not judged by language and the face is not read.
+pub fn runs_have_language(layer: &TextLayer, range: Option<[usize; 2]>) -> bool {
+    let runs = covered_runs(layer, range);
+    !runs.is_empty() && runs.iter().all(|(style, _, _)| style.language.as_deref().is_some_and(|language| !language.trim().is_empty()))
+}
+
+/// The byte position of the first character of each script the characters of `text[from..to]` have of their own, in
+/// order: where a shaper reads each script table of the text there.
+pub(crate) fn script_starts(text: &str, from: usize, to: usize) -> Vec<usize> {
+    let mut seen: Vec<Tag> = Vec::new();
+    let mut starts = Vec::new();
+    for (offset, c) in text.get(from..to).unwrap_or_default().char_indices() {
+        if let Some(script) = unicode_script(c)
+            && !seen.contains(&script)
+        {
+            seen.push(script);
+            starts.push(from + offset);
+        }
+    }
+    starts
+}
+
+/// [`script_at`] with the character whose script it is: the one that decides which face the shaper reads.
+pub(crate) fn script_char_at(text: &str, at: usize) -> Option<(char, Tag)> {
+    let own = |c: char| unicode_script(c).map(|script| (c, script));
+    let (before, after) = text.split_at_checked(text.floor_char_boundary(at)).unwrap_or((text, ""));
+    let mut after = after.chars();
+    after.next().and_then(own).or_else(|| before.chars().rev().find_map(own)).or_else(|| after.find_map(own))
+}
+
+/// The ISO 15924 code of the script `c` is written in, from the Unicode Script property (Unicode 18.0): `Zzzz` (the
+/// unknown script) for a code point no script claims; `None` for the characters of the Common and Inherited scripts
+/// (digits, punctuation, spaces, symbols, shared combining marks, the Arabic comma, the Devanagari danda), which take
+/// the script of the text around them. A letter of any script has a script of its own, listed or not (N'Ko, Cherokee,
+/// Braille): it never borrows the script of the text around it, and the shaper reads the same script (#18314).
+fn unicode_script(c: char) -> Option<Tag> {
+    use crate::script_ranges::SCRIPT_RANGES;
+    let at = u32::from(c);
+    let index = SCRIPT_RANGES.partition_point(|&(_, last, _)| last < at);
+    match SCRIPT_RANGES.get(index) {
+        Some(&(first, _, code)) if first <= at => match &code {
+            b"Zyyy" | b"Zinh" => None,
+            _ => Some(Tag::new(&code)),
+        },
+        _ => Some(Tag::new(b"Zzzz")),
+    }
 }
