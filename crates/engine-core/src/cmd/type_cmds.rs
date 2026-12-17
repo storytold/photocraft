@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::text::{
-    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection,
-    TextRun, TextShape,
+    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, ListMarker, ListStyle, Numbering, Orientation, ParagraphRun,
+    ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape,
 };
 use photocraft_doc::{Affine, Document, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_geom::Rect;
@@ -602,7 +602,102 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
         s.hyphenate = v;
         any = true;
     }
+    if let Some(Ok(list)) = p.get("list").map(list_of) {
+        s.list = list;
+        any = true;
+    }
     any
+}
+
+/// Characters that end a line (Unicode's mandatory breaks, and the ETX paragraph text uses): a
+/// list marker or suffix with one would put the marker on a line of its own.
+const LINE_BREAKS: [char; 8] = ['\r', '\n', '\u{3}', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+
+const NUMBERING_NAMES: &str = "decimal, lowerAlpha, upperAlpha, lowerRoman, upperRoman";
+
+/// The list style the `list` key names (#6725): `"none"` or null (no list), `"bullet"`,
+/// `"numbered"`, or an object with `"bullet":marker` or `"numbering":name`, and `"suffix"`
+/// (after each number, default "."), `"start"` (default 1) and `"tier"` (default 0).
+fn list_of(v: &Value) -> std::result::Result<Option<ListStyle>, String> {
+    const KEYS: &str = "list must be \"none\", \"bullet\", \"numbered\" or an object with \"bullet\" or \"numbering\"";
+    let object = match v {
+        Value::Null => return Ok(None),
+        Value::String(name) => {
+            return match name.as_str() {
+                "none" => Ok(None),
+                "bullet" => Ok(Some(ListStyle::default())),
+                "numbered" => Ok(Some(ListStyle::numbered(Numbering::Decimal, "."))),
+                _ => Err(KEYS.into()),
+            };
+        }
+        Value::Object(object) => object,
+        _ => return Err(KEYS.into()),
+    };
+    if let Some(unknown) = object.keys().find(|k| !matches!(k.as_str(), "bullet" | "numbering" | "suffix" | "start" | "tier")) {
+        return Err(format!("unknown list key \"{unknown}\": use bullet, numbering, suffix, start or tier"));
+    }
+    if object.contains_key("suffix") && !object.contains_key("numbering") {
+        return Err("list suffix goes with \"numbering\", not \"bullet\"".into());
+    }
+    let count = |key: &str| match object.get(key) {
+        None => Ok(None),
+        Some(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()).map(Some).ok_or_else(|| format!("list {key} must be a whole number from 0")),
+    };
+    let mut list = match (object.get("bullet"), object.get("numbering")) {
+        (Some(Value::String(marker)), None) => ListStyle::bullet(marker),
+        (Some(_), None) => return Err(BULLET_TEXT.into()),
+        (None, Some(Value::String(name))) => {
+            let numbering = match name.as_str() {
+                "decimal" => Numbering::Decimal,
+                "lowerAlpha" => Numbering::LowerAlpha,
+                "upperAlpha" => Numbering::UpperAlpha,
+                "lowerRoman" => Numbering::LowerRoman,
+                "upperRoman" => Numbering::UpperRoman,
+                _ => return Err(format!("list numbering must be one of {NUMBERING_NAMES}")),
+            };
+            let suffix = match object.get("suffix") {
+                None => ".",
+                Some(Value::String(suffix)) => suffix.as_str(),
+                Some(_) => return Err(SUFFIX_TEXT.into()),
+            };
+            ListStyle::numbered(numbering, suffix)
+        }
+        (None, Some(_)) => return Err(format!("list numbering must be one of {NUMBERING_NAMES}")),
+        _ => return Err(KEYS.into()),
+    };
+    if let Some(start) = count("start")? {
+        list.start = start;
+    }
+    if let Some(tier) = count("tier")? {
+        list.tier = tier;
+    }
+    check_list_marker(&list)?;
+    Ok(Some(list))
+}
+
+const BULLET_ONE_LINE: &str = "list bullet must be a marker of one line";
+const SUFFIX_ONE_LINE: &str = "list suffix must be text of one line";
+const BULLET_TEXT: &str = "list bullet must be text";
+const SUFFIX_TEXT: &str = "list suffix must be text";
+const BULLET_CONTROL: &str = "list bullet must not contain control characters";
+const SUFFIX_CONTROL: &str = "list suffix must not contain control characters";
+
+/// Refuses a list style whose bullet is empty or whose bullet or number suffix has a line break or
+/// another control character (a tab, NUL, ESC: the shaper would draw it as a glyph),
+/// whichever form it came in: the `list` key of `type.setStyle` or a model-form `ListStyle`.
+pub fn check_list_marker(list: &ListStyle) -> std::result::Result<(), String> {
+    match &list.marker {
+        ListMarker::Bullet { marker } if marker.is_empty() || marker.contains(LINE_BREAKS) => Err(BULLET_ONE_LINE.into()),
+        ListMarker::Bullet { marker } if marker.contains(char::is_control) => Err(BULLET_CONTROL.into()),
+        ListMarker::Numbered { suffix, .. } if suffix.contains(LINE_BREAKS) => Err(SUFFIX_ONE_LINE.into()),
+        ListMarker::Numbered { suffix, .. } if suffix.contains(char::is_control) => Err(SUFFIX_CONTROL.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Validates the `list` key, so a typo is an error rather than no change.
+pub fn check_list(p: &Value) -> std::result::Result<(), String> {
+    p.get("list").map_or(Ok(()), |v| list_of(v).map(|_| ()))
 }
 
 fn push_merge<S: PartialEq>(out: &mut Vec<(usize, S)>, len: usize, st: S) {
@@ -1108,6 +1203,7 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     };
     check_kerning(p).map_err(|m| bad(cmd, m))?;
     check_size_tracking(p).map_err(|m| bad(cmd, m))?;
+    check_list(p).map_err(|m| bad(cmd, m))?;
     let text = norm_text(p.get("text").and_then(Value::as_str).unwrap_or(""));
     // Type › Save Default Type Styles sets the starting styles; the colour is always
     // the foreground colour, as in Photoshop.
@@ -1228,7 +1324,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1477,7 +1573,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":%,"direction":"auto|ltr|rtl","hyphenate":bool}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":%,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -1485,6 +1581,7 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| {
                 check_kerning(p).map_err(|m| bad("type.setStyle", m))?;
                 check_steps(p).map_err(|m| bad("type.setStyle", m))?;
+                check_list(p).map_err(|m| bad("type.setStyle", m))?;
                 if only_zero_vertical_scale(p) {
                     // A vertical scale of 0 % is ignored: nothing changes, so there is no state.
                     let ids = format_targets(s, p)?;

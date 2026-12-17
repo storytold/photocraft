@@ -65,6 +65,7 @@ pub(crate) mod params {
     use photocraft_doc::DocId;
     use serde_json::Value;
 
+    use super::history_copy;
     use super::{
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
         duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, layer_from_background_ui,
@@ -153,6 +154,7 @@ pub(crate) mod params {
             document: Some(super::manage_missing_fonts::document),
             ..ParamFamily::new(super::manage_missing_fonts::owns, super::manage_missing_fonts::run)
         },
+        ParamFamily { check: Some(history_copy::check), document: Some(history_copy::document), ..ParamFamily::new(history_copy::owns, history_copy::run) },
         ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run),
@@ -663,6 +665,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::mask_thumbs_ui::take_double_click_answer,
     crate::file_open::take_open_alerts,
     discard_ui::take,
+    save_all::take,
     open_prompt::take,
     credits::take,
     crate::file_info_ui::take,
@@ -740,7 +743,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     alerts::feed_restored_warning(app, ui.ctx());
     find_replace_ui::show(app, ui.ctx());
     match_font_ui::show(app, ui.ctx());
-    app.framework.dialogs.run(ui);
+    history_copy::run_host(app, ui);
     take_results(app, &ui.ctx().clone());
 }
 
@@ -1077,6 +1080,7 @@ pub(crate) mod guide_edit;
 pub mod guide_layout_ui;
 pub mod hdr_manual_ev;
 pub mod hdr_sources_dialog;
+pub(crate) mod history_copy;
 pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
 pub mod jpeg_options_ui;
@@ -1118,6 +1122,7 @@ pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;
+pub mod save_all;
 #[path = "save_formats_customize.rs"]
 pub(crate) mod save_formats_customize;
 #[cfg(test)]
