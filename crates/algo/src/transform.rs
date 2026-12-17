@@ -452,6 +452,31 @@ fn corner_bounds(corners: &[(f64, f64); 4], support: i32) -> Option<Rect> {
     Some(Rect::new(bx0, by0, bx1, by1))
 }
 
+/// The destination rectangle of a smooth rotation, skew, distort or perspective: columns from the
+/// rounded leftmost to the rounded rightmost corner, rows from the row holding the top corner to
+/// the row holding the bottom one. A sliver past the rounded column edge is dropped and the
+/// coverage of a corner never spills into the next column or row: the reference application's
+/// bounds for these transforms (measured for rotations, skews, a distort and a perspective, #17885).
+/// A result too narrow to round to a column keeps the columns it touches.
+fn rotated_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
+    if !corners.iter().all(|c| c.0.is_finite() && c.1.is_finite()) {
+        return None;
+    }
+    // A quarter turn's sine and cosine leave its corners a hair off whole pixels: that adds no row.
+    const HAIR: f64 = 1e-6;
+    let lim = f64::from(WARP_REACH);
+    let side = |v: f64| v.clamp(-lim, lim) as i32;
+    let span = |axis: fn(&(f64, f64)) -> f64| {
+        let lo = corners.iter().map(axis).fold(f64::MAX, f64::min);
+        let hi = corners.iter().map(axis).fold(f64::MIN, f64::max);
+        (lo, hi, side((lo + HAIR).floor()), side((hi - HAIR).ceil()))
+    };
+    let (x_lo, x_hi, touched_x0, touched_x1) = span(|c| c.0);
+    let (_, _, y0, y1) = span(|c| c.1);
+    let (x0, x1) = (side(x_lo.round()), side(x_hi.round()));
+    Some(if x0 < x1 { Rect::new(x0, y0, x1, y1) } else { Rect::new(touched_x0, y0, touched_x1, y1) })
+}
+
 /// A convex quad clipped against four pixel edges needs at most twelve stored vertices,
 /// including coincident boundary intersections. Keep this scratch on the stack, not per-pixel heap allocations.
 #[derive(Clone, Copy)]
@@ -856,7 +881,12 @@ fn warp(
         && h.0[0] / h.0[8] >= 1.0
         && h.0[4] / h.0[8] >= 1.0
         && (sx > 1.0 || sy > 1.0);
-    let bounds = corner_bounds(&corners, i32::from(!exact_scale_support));
+    let axis_aligned = h.0[1] == 0.0 && h.0[3] == 0.0 && h.0[6] == 0.0 && h.0[7] == 0.0;
+    let bounds = if canvas.is_none() && crop_method.is_none() && interp != Interp::Nearest && !axis_aligned {
+        rotated_bounds(&corners)
+    } else {
+        corner_bounds(&corners, i32::from(!exact_scale_support))
+    };
     let dst = match (clip, bounds) {
         // The warped corners only bound the result while the whole source is in front of the horizon.
         (Some(c), Some(b)) if side.is_some() => b.intersect(&c),
