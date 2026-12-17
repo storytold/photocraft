@@ -421,11 +421,21 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
 }
 
 /// The keymap the Keyboard Shortcuts dialog lists. It shows the Type menu's one convert toggle, not the two engine
-/// convert commands behind it (#18338): those stay in the runtime catalog and in [`draft_keymap`], which the `.kys`
-/// imports plan over, so a key saved or imported for either keeps working. The list shows one of them again while a
-/// real key is saved on it (in the preferences or a saved set), so that key can be seen and cleared.
+/// convert commands behind it (#18338). Those stay in the keymap, so the dialog's own `.kys` import still binds a set's
+/// keys for them (#25224): their menu paths move to `import_paths`, which only import matching reads, and
+/// [`listed_in_dialog`] leaves them out of the list. The list shows one of them again while a real key is saved on it
+/// (in the preferences or a saved set), so that key can be seen and cleared.
 pub(crate) fn dialog_keymap(app: &PhotocraftApp) -> Keymap {
     draft_keymap_listing(app, true)
+}
+
+/// The engine convert commands behind the Type menu's one convert toggle (#18338).
+const ENGINE_CONVERTS: [&str; 2] = ["type.convertToParagraphText", "type.convertToPointText"];
+
+/// Whether the dialog lists `def`: an engine convert command [`dialog_keymap`] took the menu path from is there for
+/// import matching only.
+pub(crate) fn listed_in_dialog(def: &CommandDef) -> bool {
+    !(ENGINE_CONVERTS.contains(&def.command.id.as_str()) && def.paths.is_empty())
 }
 
 fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Keymap {
@@ -441,7 +451,9 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
         let keyed = |overrides: craft::keymap::Overrides, id: &str| overrides.get(id).is_some_and(|keys| keys.iter().any(|k| !k.is_empty()));
         let saved =
             |id: &str| keyed(keymap_defs::prefs_overrides(prefs), id) || prefs.shortcut_sets.values().any(|set| keyed(keymap_defs::set_overrides(set), id));
-        rows.retain(|row| !matches!(row.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText") || saved(row.command.id.as_str()));
+        for row in rows.iter_mut().filter(|row| ENGINE_CONVERTS.contains(&row.command.id.as_str()) && !saved(row.command.id.as_str())) {
+            row.import_paths.append(&mut row.paths);
+        }
     }
     // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list.
     // The Menus tab reads the menu rows, which keep them, so a slot hidden earlier can be shown again.
@@ -604,6 +616,7 @@ fn options() -> Options {
         // The Shortcuts For dropdown offers PhotoCraft's four categories and nothing else, and opens
         // on the first of them. A category without rows yet stays in it, and the list says so (#14315).
         o.own_areas = true;
+        o.visible = Some(listed_in_dialog);
         o.keep_empty_areas = true;
         o.area_label = Some(tl!("Shortcuts For:").to_string());
         o.conflicts = ConflictMode::Ask;
