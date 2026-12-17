@@ -3,7 +3,7 @@
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
@@ -64,6 +64,36 @@ fn font_cycle_in_options_bar_edits_the_layer_and_can_be_undone() {
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps - 1, "one pick is one undoable step");
     h.state_mut().run("edit.redo", json!({})).unwrap();
     assert_eq!(layer_font(h.state()), "JetBrains Mono");
+}
+
+/// #2368: each Type > Font Preview Size choice draws the open family list's samples taller than the choice before
+/// it, Extra Large and Huge too.
+#[test]
+fn each_font_preview_size_draws_a_taller_sample_than_the_size_before_it() {
+    let shown: Vec<(&str, egui::Rect)> = ["small", "medium", "large", "extraLarge", "huge"]
+        .into_iter()
+        .map(|size| {
+            let mut app = app_with_layer();
+            let ctx = app.ctx().clone();
+            crate::menus::invoke(&mut app, &ctx, &format!("type.fontPreviewSize.{size}"), json!({})).unwrap();
+            let mut h = bar_harness(app);
+            h.run_steps(4);
+            field(&h).click();
+            h.run();
+            // A family row's sample is named "<family>: Sample". Rows scrolled out of the list have no area, so take
+            // the tallest sample the list shows, whichever families the machine has.
+            let sample = h
+                .query_all_by_label_contains(": Sample")
+                .filter(|n| n.accesskit_node().role() == Role::Label)
+                .map(|n| n.rect())
+                .max_by(|a, b| a.height().total_cmp(&b.height()))
+                .unwrap_or_else(|| panic!("{size}: a family's sample in the open list"));
+            (size, sample)
+        })
+        .collect();
+    for ((smaller, smaller_sample), (larger, sample)) in shown.iter().zip(&shown[1..]) {
+        assert!(sample.height() > smaller_sample.height(), "{larger}'s sample {sample:?} is taller than {smaller}'s {smaller_sample:?}");
+    }
 }
 
 #[test]
