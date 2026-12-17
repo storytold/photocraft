@@ -19,6 +19,7 @@ use crate::mask_thumbs_ui::MaskKind;
 type Action = (String, Value);
 const COMMIT_FILTERED_PROPERTIES: &str = "ui.commitFilteredLayerProperties";
 const UPDATE_FILTERED_PROPERTIES: &str = "ui.updateFilteredLayerProperties";
+const COMMIT_TYPE_BEFORE_LOCK_ALL: &str = "ui.commitTypeBeforeLockAll";
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -644,7 +645,8 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             if on && board {
                 crate::tool_memory::select(app, crate::state::Tool::Artboard);
             }
-            Some(("layer.setProps".into(), p))
+            let command = if kind == LockKind::All && on { COMMIT_TYPE_BEFORE_LOCK_ALL } else { "layer.setProps" };
+            Some((command.into(), p))
         }
         _ => None,
     }
@@ -893,6 +895,21 @@ fn run_with_field(app: &mut PhotocraftApp, id: &str, mut p: Value) -> bool {
 /// `Value::Null` params (and the fill layers that open a dialog) run as the menu item does.
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
     for (id, p) in actions {
+        if id == COMMIT_TYPE_BEFORE_LOCK_ALL {
+            // This marker comes only from the Layers panel's explicit Lock All property event.
+            // Validate the exact command before ending a Type session; automation, control and
+            // action-stack routes retain their existing authorization/ordering semantics.
+            if !app.automation_input && app.session.authorize.is_none() && !app.control_invoked && !app.programmatic_playback {
+                if let Err(error) = app.session.precheck("layer.setProps", &p) {
+                    app.ui.status = error.to_string();
+                    app.ui.status_error = true;
+                    continue;
+                }
+                crate::type_tool::commit_before_locking(app, &param_layer_ids(&p));
+            }
+            run_with_field(app, "layer.setProps", p);
+            continue;
+        }
         if id == COMMIT_FILTERED_PROPERTIES {
             commit_filtered_properties(app, p);
             continue;
