@@ -430,7 +430,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                     .unit_kind(craft::ui::runtime::env::UnitKind::Percent),
                 AdjustField::new("tint", words.tint.clone(), -100.0..=100.0, 0.0).unit_kind(craft::ui::runtime::env::UnitKind::Percent),
             ];
-            fields.extend(AdjustField::vibrance(&words));
+            fields.extend(if context.is_dialog() { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) });
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             let legacy = *use_legacy;
             let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values, use_legacy: legacy });
@@ -720,6 +720,10 @@ mod tests {
         assert_eq!(*pass.reported_clipping.lock().unwrap(), Some(LevelsClip::Shadows));
     }
 }
+
+#[cfg(test)]
+#[path = "adjust_vibrance_field_display_tests.rs"]
+mod adjust_vibrance_field_display_tests;
 
 #[cfg(test)]
 mod ui_tests;
