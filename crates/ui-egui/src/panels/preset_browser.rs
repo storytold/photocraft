@@ -750,6 +750,44 @@ pub(crate) fn style_image(session: &photocraft_engine::Session, preset: &photocr
     ColorImage::from_rgba_unmultiplied([S as usize, S as usize], &px)
 }
 
+/// A copy of `patterns` whose stored large patterns resolve from their in-memory previews instead of
+/// needing a preset store, for 64×64 style thumbnails painted inside `'static` closures.
+pub(crate) fn preview_patterns(patterns: &PatternLibrary) -> PatternLibrary {
+    let mut copy = patterns.clone();
+    copy.stored.clear();
+    copy
+}
+
+/// The 64×64 thumbnail of `preset` painted from `patterns` without a preset store: saved patterns
+/// larger than 128 px draw from the preview the library already holds, scaled by the ratio of their
+/// full size to the preview size so the pattern tiles at the same visual scale.
+pub(crate) fn preview_style_image(patterns: &PatternLibrary, preset: &StylePreset) -> ColorImage {
+    let mut scratch = photocraft_engine::Session::new();
+    scratch.patterns = preview_patterns(patterns);
+    let mut adjusted = preset.clone();
+    for fx in &mut adjusted.effects {
+        if let photocraft_doc::Effect::PatternOverlay { name, id, scale, .. } = fx {
+            let pat = if id.is_empty() && name.is_empty() {
+                patterns.items.first()
+            } else {
+                let key = if id.is_empty() { name.as_str() } else { id.as_str() };
+                photocraft_doc::pattern::find(&patterns.items, key, key)
+            };
+            if let Some(pat) = pat
+                && let Some(&(full_w, full_h)) = patterns.stored.get(&pat.id)
+                && pat.width > 0
+                && pat.height > 0
+            {
+                let factor = full_w.max(full_h) as f32 / pat.width.max(pat.height) as f32;
+                if factor.is_finite() && factor > 0.0 {
+                    *scale *= factor;
+                }
+            }
+        }
+    }
+    style_image(&scratch, &adjusted)
+}
+
 /// What the style thumbnails draw from: every style with its picture's key, and the patterns their effects use, as the
 /// app holds them when the thumbnails' presets are built.
 #[derive(PlainData)]
@@ -792,11 +830,11 @@ impl StyleLibrary {
     /// every place that shows the style, so they share the textures.
     pub(crate) fn paint(&self, cx: &ContentPainterCx, rect: Rect, name: &str) {
         let Some((stamp, style)) = self.styles.iter().find(|(_, style)| style.name == name) else { return };
-        picture(cx, rect, ("style", *stamp), || {
-            let mut scratch = photocraft_engine::Session::new();
-            scratch.patterns = self.patterns.clone();
-            style_image(&scratch, style)
-        });
+        picture(cx, rect, ("style", *stamp), || self.render_thumbnail(style));
+    }
+
+    pub(crate) fn render_thumbnail(&self, style: &StylePreset) -> ColorImage {
+        preview_style_image(&self.patterns, style)
     }
 }
 

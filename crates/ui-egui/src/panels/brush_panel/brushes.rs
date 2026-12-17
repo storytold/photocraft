@@ -333,8 +333,10 @@ fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
 }
 
 /// The Size slider's track as the reference application measures it: (track fraction, pixels), close to linear up to
-/// about 200 px at three quarters and steep only in the last quarter (#17651).
-const SIZE_TRACK: [(f64, f64); 6] = [(0.0, 1.0), (0.25, 51.0), (0.5, 100.0), (0.75, 197.0), (0.875, 437.0), (1.0, 5000.0)];
+/// about 200 px at three quarters and steep only in the last quarter (#17651). The Brush Preset picker's slider has
+/// the same track; its points at 80, 90 and 95 % (#25069) place the steep end.
+const SIZE_TRACK: [(f64, f64); 9] =
+    [(0.0, 1.0), (0.25, 51.0), (0.5, 100.0), (0.75, 197.0), (0.8, 275.0), (0.875, 437.0), (0.9, 480.0), (0.95, 2165.0), (1.0, 5000.0)];
 
 /// Whether the measured track fits `min..=max`; another range keeps a log track.
 fn measured_track(min: f64, max: f64) -> bool {
@@ -343,7 +345,7 @@ fn measured_track(min: f64, max: f64) -> bool {
 
 /// The size at `t` along the measured track: linear between its points, and evenly growing ratios in the last span so
 /// its steep end does not jump by hundreds of pixels per step.
-fn size_at_track(t: f64, min: f64, max: f64) -> f64 {
+pub(crate) fn size_at_track(t: f64, min: f64, max: f64) -> f64 {
     if !measured_track(min, max) {
         return min * (max / min).powf(t);
     }
@@ -359,7 +361,7 @@ fn size_at_track(t: f64, min: f64, max: f64) -> f64 {
 }
 
 /// Where `size` sits along the measured track: the inverse of [`size_at_track`].
-fn size_track_position(size: f64, min: f64, max: f64) -> f64 {
+pub(crate) fn size_track_position(size: f64, min: f64, max: f64) -> f64 {
     if !measured_track(min, max) {
         return (size / min).ln() / (max / min).ln();
     }
@@ -414,21 +416,30 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
 /// reorder's position counts in. Errors go to the status line.
 pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<BrushKey>>, rows: &[BrushKey]) {
     for event in events {
-        if let Some((id, params)) = command_of(app, event, rows) {
-            if id == "tools.setBrush"
-                && let Some(name) = params.get("preset").and_then(Value::as_str)
-            {
-                brush_tool_for_pick(app, name);
+        let _ = apply_event(app, event, rows);
+    }
+}
+
+/// Runs one preset event's command, as [`apply_events`] does, and says whether it failed (the error is on the status
+/// line too), for a caller whose next step needs the pick to have landed.
+pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKey]) -> Result<(), String> {
+    let Some((id, params)) = command_of(app, event, rows) else { return Ok(()) };
+    if id == "tools.setBrush"
+        && let Some(name) = params.get("preset").and_then(Value::as_str)
+    {
+        brush_tool_for_pick(app, name);
+    }
+    let moved = (id == "brush.presets.move").then(|| params["name"].as_str().map(str::to_string)).flatten();
+    match app.run(id, params) {
+        Ok(_) => {
+            if let Some(name) = moved {
+                announce_move(app, &name);
             }
-            let moved = (id == "brush.presets.move").then(|| params["name"].as_str().map(str::to_string)).flatten();
-            match app.run(id, params) {
-                Ok(_) => {
-                    if let Some(name) = moved {
-                        announce_move(app, &name);
-                    }
-                }
-                Err(e) => app.ui.status = e,
-            }
+            Ok(())
+        }
+        Err(e) => {
+            app.ui.status = e.clone();
+            Err(e)
         }
     }
 }

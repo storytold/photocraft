@@ -9,21 +9,24 @@ use std::sync::Arc;
 
 use craft::behavior::EditEvents;
 use craft::draw::ui::brush_presets::{
-    BrushCardPart, BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushPresetPickerOutput, GearSection,
+    BrushCardPart, BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushPresetPickerOutput,
+    GearSection, RecentBrush, RecentTool,
 };
 use craft::draw::ui::brush_settings::TipAngle;
+use craft::keymap::Mods;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, SaveKey, Show as _, TooltipSpec, Tracked, bind_tracked, tooltip};
-use craft::ui::patterns::presets::PresetSource;
+use craft::ui::patterns::presets::{PresetEvent, PresetSource};
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
+use craft::ui::value_drag::SliderScale;
 use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
 use photocraft_engine::{BrushSettings, RoleModel};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::brush_panel::brushes::{BrushKey, brush_source, current_key, run_picks, tip_paint};
+use crate::brush_panel::brushes::{BrushKey, apply_event, brush_source, current_key, run_picks, size_at_track, size_track_position, tip_paint};
 use crate::brush_panel::{brush_patch, commit_keyed};
 use crate::state::{Tool, ToolOptions};
 
@@ -58,8 +61,13 @@ impl<'a> PickerInput<'a> {
     /// The presets of `presets` with the card `parts`, `current` picked, and the brush's `tip` and `face`.
     fn new(presets: &'a Tracked<Arc<Vec<BrushPreset>>>, tip: &'a TipShape, face: BrushFace, current: Option<BrushKey>, parts: BrushCardParts) -> Self {
         let round = *tip == TipShape::Round;
-        let values = BrushPickerValues::new(f64::from(face.size), round.then_some(f64::from(face.hardness)))
+        let mut values = BrushPickerValues::new(f64::from(face.size), round.then_some(f64::from(face.hardness)))
             .with_tip(TipAngle::new(f64::from(face.angle), f64::from(face.roundness)));
+        // A sampled tip greys Hardness and offers its own size back (#25078): the larger side of its bitmap, as Brush
+        // Tip Shape's Size row restores.
+        if let Some((w, h)) = tip.bitmap_size() {
+            values = values.with_sampled(f64::from(w.max(h)));
+        }
         Self { source: brush_source(presets, parts), recent: brush_source(presets, tip_only()), current, values, tip, face }
     }
 
@@ -79,6 +87,9 @@ impl<'a> PickerInput<'a> {
     pub(crate) fn picker<'p>(&'p mut self, state: Bind<'p, BrushPickerState<BrushKey>>) -> BrushPresetPicker<'p, BrushKey> {
         BrushPresetPicker::new(tl!("Brush Preset"), Bind::bound(&mut self.current), &self.source, state, self.values)
             .max_diameter(f64::from(MAX_BRUSH_SIZE))
+            // The Brushes panel's measured track (#17651), so the picker's Size slider reaches 100 px at its middle
+            // too (#25069).
+            .size_scale(SliderScale::custom(size_track_position, size_at_track))
             .close_on_enter(true)
             .import()
             .gear_rows(gear_rows)
@@ -93,16 +104,45 @@ fn tip_only() -> BrushCardParts {
     BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false)
 }
 
-/// Notes the current preset in the picker's recent row, once per frame, so a preset chosen anywhere (the picker, the
-/// Brushes panel, a key, the control channel) joins it; a deleted preset leaves it. The state is written only when it
-/// changes, so the picker's views replay at rest.
+/// Notes the brush in use in the picker's recent row, once per frame, so a preset chosen anywhere (the picker, the
+/// Brushes panel, a key, the control channel) joins it with the size it is used at and the painting tool it is used
+/// in (#25077); a deleted preset leaves it. A tool without a brush picker notes nothing, nor does a tool whose brush
+/// is not loaded yet (a toolbar switch loads it later in the frame), so the outgoing tool's brush is not noted under
+/// the new tool. The size is noted as used, fractions too; the row rounds it for display. The state is written only
+/// when it changes, so the picker's views replay at rest.
 pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let tools = &app.session.tools;
-    let current = current_key(tools);
+    let tool = app.ui.tool;
+    let owns_brush = crate::paint_mouse::has_brush_picker(tool) && app.ui.brush_tool == tool;
+    let current = current_key(tools)
+        .filter(|_| owns_brush)
+        .map(|key| RecentBrush::new(key).size(f64::from(tools.brush.size)).tool(RecentTool::new(tool.id(), tl!(tool.label()), crate::icons::tool_icon(tool))));
     let exists = |key: &BrushKey| matches!(key, BrushKey::Preset(name) if tools.presets.iter().any(|p| &p.name == name));
     let mut state = (*app.ui.brush_picker_state).clone();
-    if state.note_recent(current.as_ref(), exists) {
+    if state.note_recent(current, exists) {
         *app.ui.brush_picker_state = state;
+    }
+}
+
+/// Runs a pick of the recent row (#25077): switches to the entry's tool through its select command, so the tool's own
+/// brush loads, then applies the entry's preset and the size it was used at. A preset that fails to load (a sampled tip
+/// whose file is gone) leaves the brush as it was, its size too.
+fn run_recent(app: &mut PhotocraftApp, ctx: &egui::Context, entry: RecentBrush<BrushKey>, keys: &[BrushKey]) {
+    if let Some(tool) = entry.tool.as_ref().and_then(|tool| Tool::from_id(&tool.id))
+        && tool != app.ui.tool
+        && let Err(e) = crate::menus::invoke(app, ctx, &crate::tool_shortcuts::id(tool), json!({}))
+    {
+        app.ui.status = e;
+        return;
+    }
+    if apply_event(app, PresetEvent::select(entry.key, Mods::default()), keys).is_err() {
+        return;
+    }
+    if let Some(size) = entry.size.filter(|size| size.is_finite()) {
+        let before = (*app.session.tools.brush).clone();
+        let mut after = before.clone();
+        after.size = (size as f32).clamp(1.0, MAX_BRUSH_SIZE);
+        commit_keyed(app, &before, &after, None);
     }
 }
 
@@ -132,6 +172,10 @@ impl CompactRows {
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);
             }
             (_, Some(tolerance)) => self.key = crate::bg_eraser_popup::rows(ui, &mut self.brush, tolerance),
+            (Tool::Healing, None) => {
+                let out = crate::bg_eraser_popup::healing_rows(ui, &mut self.brush);
+                (self.key, self.out_of_range) = (out.key, out.out_of_range);
+            }
             (_, None) => {
                 let out = crate::bg_eraser_popup::quick_selection_rows(ui, &mut self.brush);
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);
@@ -240,6 +284,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], o
     for pick in out.picks {
         match pick {
             BrushPick::OpenSettings => open_settings(app, ui.ctx()),
+            BrushPick::Recent { entry, .. } => run_recent(app, ui.ctx(), entry, keys),
             other => run_picks(app, vec![other], keys),
         }
     }
@@ -422,7 +467,6 @@ struct FieldProps<'a> {
     face: BrushFace,
     current: Option<BrushKey>,
     enabled: bool,
-    clone_stamp: bool,
     /// The Selection Brush's field: the compact form with Size and Hardness only (#16848).
     size_and_hardness: bool,
     state: &'a mut Tracked<BrushPickerState<BrushKey>>,
@@ -449,7 +493,6 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
         face: BrushFace::of(&tools.brush),
         current: current_key(tools),
         enabled,
-        clone_stamp: app.ui.tool == Tool::CloneStamp,
         size_and_hardness: app.ui.tool == Tool::SelectionBrush,
         state: &mut app.ui.brush_picker_state,
         compact: compact_input(app.ui.tool, &tools.brush, &app.ui.tool_options),
@@ -474,12 +517,13 @@ fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let picker = input.picker(bind_tracked!(props.state)).enabled(props.enabled);
     let picker = if props.size_and_hardness { picker.compact(true) } else { picker };
     let out = with_rows(picker, compact.as_mut()).show(ui);
-    if props.clone_stamp && !out.open {
+    // The closed chip's tooltip, for every tool that shows the chip (#25080).
+    if !out.open {
         let face = &out.response;
         let at = face.hover_pos().or_else(|| face.has_focus().then(|| face.rect.center()));
         // The picker already owns a tooltip stage for its response id.
-        let tip_id = face.id.with("clone-stamp-tip");
-        tooltip::at_pointer(ui, tip_id, Some(&TooltipSpec::new(tl!("Open the Brush Preset picker")).into()), at, face.is_pointer_button_down_on());
+        let tip_id = face.id.with("chip-tip");
+        tooltip::at_pointer(ui, tip_id, Some(&TooltipSpec::new(tl!("Click to open the Brush Preset picker")).into()), at, face.is_pointer_button_down_on());
     }
     let keys = if out.picks.is_empty() { Vec::new() } else { input.keys(ui) };
     props.out.send(FieldEvent(out, keys, compact));
@@ -557,10 +601,9 @@ fn gear_rows(ui: &mut egui::Ui, section: GearSection) {
     match section {
         GearSection::Create => pending_row(ui, "New Brush Group…", None),
         GearSection::Parts => pending_row(ui, "Show Additional Preset Info", Some(true)),
-        GearSection::Library => {
-            pending_row(ui, "Append Default Brushes…", None);
-            pending_row(ui, "Export Selected Brushes…", None);
-        }
+        // Append Default Brushes… comes before Import Brushes…, Export Selected Brushes… after it (#25082).
+        GearSection::LibraryStart => pending_row(ui, "Append Default Brushes…", None),
+        GearSection::Library => pending_row(ui, "Export Selected Brushes…", None),
         GearSection::End => {
             pending_row(ui, "Get More Brushes…", None);
             pending_row(ui, "Converted Legacy Tool Presets", None);
@@ -662,3 +705,35 @@ mod quick_selection_brush_picker_tests;
 #[cfg(test)]
 #[path = "../healing_brush_popup_tests.rs"]
 mod healing_brush_popup_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_test_rig.rs"]
+mod rig;
+
+#[cfg(test)]
+#[path = "../brush_picker_size_curve_tests.rs"]
+mod size_curve_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_recent_tool_tests.rs"]
+mod recent_tool_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_sampled_tip_tests.rs"]
+mod sampled_tip_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_tooltips_tests.rs"]
+mod tooltips_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_roundness_zero_tests.rs"]
+mod roundness_zero_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_gear_order_tests.rs"]
+mod gear_order_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_columns_tests.rs"]
+mod columns_tests;
