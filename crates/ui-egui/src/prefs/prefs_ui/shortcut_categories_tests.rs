@@ -55,7 +55,7 @@ fn dropdown(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
 }
 
 /// The categories in the order the dialog lists them, and the dropdown's own AccessKit value reads
-/// the category in use. Panel Menus and Taskspaces have no rows yet (#14447 and the taskspace rows of #14315), and
+/// the category in use. Panel Menus and Taskspaces have no rows yet (#25169 and #25170), and
 /// stay in the dropdown all the same, so it does not change shape as they arrive.
 #[test]
 fn the_shortcuts_for_dropdown_lists_the_categories_in_order() {
@@ -163,7 +163,7 @@ fn panel_toggles_and_workspace_openers_stay_under_application_menus() {
         let row = rows.iter().find(|row| row.command.id == command).expect(command);
         areas.iter().find(|area| area.id == id).is_some_and(|area| (area.rows)(row))
     };
-    assert!(!holds(PANEL_AREA, "window.panel.actions"), "Panel Menus waits for the flyout rows (#14447)");
+    assert!(!holds(PANEL_AREA, "window.panel.actions"), "Panel Menus waits for the flyout rows (#25169)");
     assert!(!holds(TASKSPACES_AREA, "select.selectAndMask"), "Taskspaces waits for the keys used inside a workspace");
 }
 
