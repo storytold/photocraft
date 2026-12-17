@@ -98,26 +98,31 @@ pub fn resolve_param(s: &Session, cmd: &str, p: &Value) -> Result<Pattern> {
 /// names, as the reference application plays such a step. The error says why: no such pattern,
 /// or a saved library pattern whose pixels can't be read.
 pub(crate) fn resolve_or_named(s: &Session, key: &str, p: &Value) -> std::result::Result<Pattern, String> {
+    match locate_named(s, key, p) {
+        Some((pat, false)) => Ok(pat.clone()),
+        Some((pat, true)) => full(s, pat),
+        None => Err(match p.get("patternName").and_then(Value::as_str).filter(|n| !n.is_empty()) {
+            Some(n) => format!("no pattern \"{n}\" (id \"{key}\"; see pattern.list)"),
+            None => format!("no pattern \"{key}\" (see pattern.list)"),
+        }),
+    }
+}
+
+/// The pattern [`resolve_or_named`] finds, without reading its pixels, and whether the library
+/// holds it (a saved pattern's pixels are then still to be read, see [`full`]).
+fn locate_named<'a>(s: &'a Session, key: &str, p: &Value) -> Option<(&'a Pattern, bool)> {
     use photocraft_doc::pattern::find;
     let name = p.get("patternName").and_then(Value::as_str).filter(|n| !n.is_empty());
     // `find` with an empty name looks up the id alone; both empty find nothing.
     let in_doc = |id: &str, name: &str| s.active().and_then(|d| find(&d.doc.patterns, id, name)).map(|p| (p, false));
     let by_key = |k: &str| in_doc(k, k).or_else(|| library_pattern(s, k).map(|p| (p, true)));
-    let found = match name {
+    match name {
         // The name is a name: another pattern whose id happens to equal it doesn't count.
         Some(n) => in_doc(key, "")
             .or_else(|| find(&s.patterns.items, key, "").map(|p| (p, true)))
             .or_else(|| in_doc("", n))
             .or_else(|| find(&s.patterns.items, "", n).map(|p| (p, true))),
         None => by_key(key),
-    };
-    match found {
-        Some((pat, false)) => Ok(pat.clone()),
-        Some((pat, true)) => full(s, pat),
-        None => Err(match name {
-            Some(n) => format!("no pattern \"{n}\" (id \"{key}\"; see pattern.list)"),
-            None => format!("no pattern \"{key}\" (see pattern.list)"),
-        }),
     }
 }
 
@@ -137,20 +142,142 @@ pub fn ensure_in_doc(doc: &mut Document, pat: &Pattern) {
     }
 }
 
-/// Resolves the pattern of a Pattern Overlay / pattern stroke built from params (its `name`
-/// holds the requested key) into a real pattern: returns the effect with name and id filled in,
-/// plus the pattern to copy into the document.
+/// `pat` with an id no different pattern of the active document holds. A library pattern can
+/// share its id with another pattern in the document (a PSD and a PAT file carry ids of their
+/// own); copied in under that id it would be skipped, and the effect would draw the document's
+/// pattern (#9805). Such a pattern takes the id of a document pattern with the same pixels, else
+/// a new one made from its name and pixels; an error when even that id is taken.
+fn own_id(s: &Session, pat: Pattern) -> std::result::Result<Pattern, String> {
+    let Some(d) = s.active() else { return Ok(pat) };
+    let same = |p: &Pattern| (p.width, p.height, &p.surface) == (pat.width, pat.height, &pat.surface);
+    if d.doc.patterns.iter().all(|p| p.id != pat.id || same(p)) {
+        return Ok(pat);
+    }
+    let id = match d.doc.patterns.iter().find(|p| same(p)) {
+        Some(p) => p.id.clone(),
+        // The library's own id is often the one its name and pixels give, so another name.
+        None => Pattern::new(format!("{}\u{0}copy", pat.name), pat.surface.clone(), pat.width, pat.height).id,
+    };
+    if d.doc.patterns.iter().any(|p| p.id == id && !same(p)) {
+        return Err(format!("pattern \"{}\" has the id of a different pattern in the document", pat.display_name()));
+    }
+    Ok(Pattern { id, ..pat })
+}
+
+/// Resolves the pattern of a Pattern Overlay built from params (its `name` holds the requested
+/// key) into a real pattern: returns the effect with name and id filled in, plus the pattern to
+/// copy into the document. A pattern stroke or a bevel texture comes back as it is, with the
+/// pattern it names (see `named_pattern`) to copy into the document.
 pub fn resolve_effect(s: &Session, fx: photocraft_doc::Effect) -> Result<(photocraft_doc::Effect, Option<Pattern>)> {
-    use photocraft_doc::Effect;
+    resolve_effect_as(s, fx, false)
+}
+
+/// [`resolve_effect`] for an effect of a recorded Set of a layer's effects (`recorded`): an
+/// enabled pattern stroke or bevel texture then finds its pattern by id before any name, as a
+/// Pattern Overlay does, and fails with the reason when the pattern it finds cannot be read or
+/// would paint nothing. A switched-off one is left as recorded (#9805).
+pub(crate) fn resolve_effect_as(s: &Session, fx: photocraft_doc::Effect, recorded: bool) -> Result<(photocraft_doc::Effect, Option<Pattern>)> {
+    use photocraft_doc::{Effect, FxPaint};
+    let enabled = fx.enabled();
     match fx {
         Effect::PatternOverlay { common, name, id, scale, angle, link, phase } => {
-            let key = if id.is_empty() { name } else { id };
-            let pat = resolve(s, &key).ok_or_else(|| bad("layer.layerStyle.patternOverlay", format!("no pattern \"{key}\" (see pattern.list)")))?;
-            let pat = paintable("layer.layerStyle.patternOverlay", pat)?;
+            const CMD: &str = "layer.layerStyle.patternOverlay";
+            let pat = if !id.is_empty() && !name.is_empty() {
+                // A loaded or recorded overlay names its pattern by both: a foreign id falls back
+                // to the name, as a recorded pattern step plays (#9805).
+                resolve_or_named(s, &id, &json!({ "patternName": name })).map_err(|e| bad(CMD, e))?
+            } else {
+                let key = if id.is_empty() { name } else { id };
+                resolve(s, &key).ok_or_else(|| bad(CMD, format!("no pattern \"{key}\" (see pattern.list)")))?
+            };
+            let pat = paintable(CMD, own_id(s, pat).map_err(|e| bad(CMD, e))?)?;
             Ok((Effect::PatternOverlay { common, name: pat.name.clone(), id: pat.id.clone(), scale, angle, link, phase }, Some(pat)))
+        }
+        Effect::Stroke(mut stroke) => {
+            let pat = match &mut stroke.paint {
+                FxPaint::Pattern { .. } if recorded && !enabled => None,
+                FxPaint::Pattern { name, id, .. } => named_pattern(s, name, id, recorded)?,
+                _ => None,
+            };
+            Ok((Effect::Stroke(stroke), pat))
+        }
+        Effect::BevelEmboss(mut bevel) => {
+            let pat = match bevel.texture.as_mut() {
+                Some(_) if recorded && !enabled => None,
+                Some(t) => named_pattern(s, &mut t.name, &mut t.id, recorded)?,
+                None => None,
+            };
+            Ok((Effect::BevelEmboss(bevel), pat))
         }
         other => Ok((other, None)),
     }
+}
+
+/// The pattern a pattern stroke or a bevel texture names by `id` and `name` (as a loaded file or
+/// an imported action records it), found as [`resolve_or_named`] finds one: the renderer reads
+/// the document's patterns only, so one that only the library holds must be copied in to draw
+/// (#9805). The reference then names the pattern found, by its id and name, so it still finds it
+/// once the copy is renamed. `Ok(None)` when it names none that is installed: the reference stays
+/// as it is and, as for the Layer Style dialog, the effect draws nothing (a caller that must not
+/// accept that checks with [`missing_effect_pattern`]). A reference the active document already
+/// resolves, by the renderer's own lookup, keeps its document binding: a library pattern with the
+/// same id never takes its place.
+///
+/// For a `recorded` Set the reference is instead resolved by id first, as a Pattern Overlay's is,
+/// so a different document pattern with the recorded name does not take the place of the pattern
+/// with the recorded id. The pattern found must also be readable and paintable: an error says why
+/// not, where the dialog's lookup leaves the reference as it is.
+fn named_pattern(s: &Session, name: &mut String, id: &mut String, recorded: bool) -> Result<Option<Pattern>> {
+    const CMD: &str = "layer.layerStyle.replace";
+    if name.is_empty() && id.is_empty() || !recorded && in_doc(s, name, id) {
+        return Ok(None);
+    }
+    let named = json!({ "patternName": name });
+    let Some((found, in_library)) = locate_named(s, id, &named) else { return Ok(None) };
+    let read = if in_library { full(s, found) } else { Ok(found.clone()) };
+    let own = read.and_then(|pat| own_id(s, pat));
+    let pat = match own {
+        Ok(pat) if recorded => paintable(CMD, pat)?,
+        Ok(pat) => pat,
+        Err(e) if recorded => return Err(bad(CMD, e)),
+        Err(_) => return Ok(None),
+    };
+    name.clone_from(&pat.name);
+    id.clone_from(&pat.id);
+    Ok(Some(pat))
+}
+
+/// Whether the active document holds the pattern `name` and `id` name, found as the renderer
+/// finds an effect's pattern.
+fn in_doc(s: &Session, name: &str, id: &str) -> bool {
+    s.active().is_some_and(|d| photocraft_doc::pattern::find(&d.doc.patterns, id, name).is_some())
+}
+
+/// The pattern a pattern stroke or a bevel texture names, as `(name, id)`; `None` for other
+/// effects and for a reference that names none.
+pub(crate) fn effect_pattern_ref(fx: &photocraft_doc::Effect) -> Option<(&str, &str)> {
+    use photocraft_doc::{Effect, FxPaint};
+    let (name, id) = match fx {
+        Effect::Stroke(stroke) => match &stroke.paint {
+            FxPaint::Pattern { name, id, .. } => (name, id),
+            _ => return None,
+        },
+        Effect::BevelEmboss(bevel) => bevel.texture.as_ref().map(|t| (&t.name, &t.id))?,
+        _ => return None,
+    };
+    (!name.is_empty() || !id.is_empty()).then_some((name.as_str(), id.as_str()))
+}
+
+/// The reason a pattern stroke or bevel texture, after [`resolve_effect`], would draw nothing: it
+/// names a pattern neither the active document nor `copied` (the pattern `resolve_effect` copies
+/// in) holds (#9805).
+pub(crate) fn missing_effect_pattern(s: &Session, fx: &photocraft_doc::Effect, copied: Option<&Pattern>) -> Option<String> {
+    let (name, id) = effect_pattern_ref(fx)?;
+    if copied.is_some() || in_doc(s, name, id) {
+        return None;
+    }
+    let shown = if name.is_empty() { id } else { name };
+    Some(format!("no pattern \"{shown}\" (id \"{id}\"; see pattern.list)"))
 }
 
 fn info(p: &Pattern, size: (u32, u32), in_doc: bool, in_library: bool) -> Value {

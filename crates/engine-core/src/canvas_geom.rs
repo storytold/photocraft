@@ -392,13 +392,24 @@ pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
 }
 
 pub fn refresh(doc: &mut Document, what: Refresh) {
-    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh) {
+    refresh_layers(doc, what, false);
+}
+
+pub(crate) fn refresh_before_mockups(doc: &mut Document) {
+    refresh_layers(doc, Refresh::All, true);
+}
+
+fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
+    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh, defer_mockups: bool) {
         for l in layers {
             match &mut l.content {
-                LayerContent::Group(g) => rec(snapshot, &mut g.children, what),
+                LayerContent::Group(g) => rec(snapshot, &mut g.children, what, defer_mockups),
                 LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(snapshot, sh),
                 LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
-                LayerContent::Smart(_) if what == Refresh::All => {
+                LayerContent::Smart(sm)
+                    if what == Refresh::All
+                        && !(defer_mockups && sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible && f.params["__mockupSurface"] == true)) =>
+                {
                     let _ = crate::smart_cmds::refresh_layer(snapshot, l);
                 }
                 _ => {}
@@ -406,7 +417,7 @@ pub fn refresh(doc: &mut Document, what: Refresh) {
         }
     }
     let snapshot = doc.clone();
-    rec(&snapshot, &mut doc.layers, what);
+    rec(&snapshot, &mut doc.layers, what, defer_mockups);
 }
 
 /// Image › Image Rotation by a right angle or a flip.
