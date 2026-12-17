@@ -331,13 +331,16 @@ fn lift_region(src: &Surface, sel: Option<&Surface>, r: Rect, n: usize) -> Resul
     Ok(px)
 }
 
-/// Merged composite of the visible document as a surface in the document's format.
-fn merged_surface(doc: &Document, what: &str) -> Result<Surface> {
+/// Merged composite of the visible document over `area` as a surface in the document's format
+/// (the rest of the surface stays empty).
+fn merged_surface(doc: &Document, area: Rect, what: &str) -> Result<Surface> {
     let fmt = doc.pixel_format();
     let fmt = PixelFormat::new(fmt.mode, fmt.sample, true);
-    // The composite is a surface the size of the canvas: one past the budget can't be held.
-    crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, what)?;
-    Ok(photocraft_compose::flatten_to_surface(doc, fmt, None))
+    // The composite holds all of `area`: one past the budget can't be held.
+    crate::allocation::check_layer(area, fmt.bytes_per_pixel() as u64, what)?;
+    // ... and every whole tile it crosses, which the render writes before it prunes.
+    crate::allocation::check_layer_tiles(area, &fmt, what)?;
+    Ok(photocraft_compose::composite_to_surface(doc, area, fmt, None))
 }
 
 /// What [`copy`] reads its pixels from, captured on the UI thread so the reading can run as a
@@ -444,6 +447,10 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
     let selection = d.doc.selection.clone();
     let raster = merged || matches!(d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Raster(_)));
     let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
+    // Copy Merged composites only what the selection covers, so a small selection on a huge
+    // canvas copies as cheaply as on a small one.
+    // Read only for Copy Merged: a plain Copy or Cut keeps the UI thread off the selection's pixels.
+    let merged_area = if merged { selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas)) } else { Rect::EMPTY };
     let (source, layers, pick) = if merged {
         let boards = d.doc.artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
         (CopySource::Merged(d.doc.clone()), None, BoardPick::Under(boards))
@@ -472,6 +479,9 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
         (source, layers, BoardPick::Known(source_board(d, false, Rect::EMPTY)))
     };
     let pixels = match (&source, &selection) {
+        // Copy Merged composites only the selection's area, but reads the whole document's
+        // tiles: it goes by the canvas, as before, so a large document's copy runs as a job,
+        // with the job's checks of the scratch storage it reads.
         (CopySource::Merged(_) | CopySource::Shown(_), _) => rect_pixels(canvas),
         (CopySource::Layer(_), Some(m)) => rect_pixels(coarse_extent(m, canvas)),
         (CopySource::Layer(surf), None) => rect_pixels(coarse_extent(surf, canvas)),
@@ -479,13 +489,13 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
     let work = move |check: &dyn Fn() -> Result<()>| {
         let clip = match source {
             CopySource::Merged(doc) => {
-                let flat = merged_surface(&doc, what)?;
+                let flat = merged_surface(&doc, merged_area, what)?;
                 check()?;
                 lift_checked(&flat, selection.as_ref(), canvas, check)?
             }
             CopySource::Layer(surf) => Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? },
             CopySource::Shown(shown) => {
-                let flat = merged_surface(&shown, what)?;
+                let flat = merged_surface(&shown, shown.bounds(), what)?;
                 check()?;
                 let clip = lift_checked(&flat, None, canvas, check)?;
                 let bounds = if clip.bounds.is_empty() { canvas } else { clip.bounds };
