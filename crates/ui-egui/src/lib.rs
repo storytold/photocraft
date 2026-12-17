@@ -869,7 +869,7 @@ mod brush_mode_greyed_tests;
 mod brush_picker_double_click_tests;
 #[cfg(test)]
 mod brush_picker_escape_preset_tests;
-
+#[cfg(test)]
 mod brush_picker_anchor_tests;
 #[cfg(test)]
 mod brush_picker_canvas_placement_tests;
