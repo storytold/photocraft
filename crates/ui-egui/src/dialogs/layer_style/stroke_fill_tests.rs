@@ -602,3 +602,54 @@ fn a_saved_default_without_a_fill_type_keeps_its_stops_whatever_its_method() {
     let (FxPaint::Gradient(g), FxPaint::Gradient(as_before)) = (the_stroke(&app).paint, the_stroke(&command).paint) else { panic!("gradient strokes") };
     assert_eq!(g.stops.len(), as_before.stops.len(), "no curve is baked between the saved stops");
 }
+
+/// Make Default after unticking Link with Layer on a loaded pattern stroke converts the phase once: the defaults the open
+/// dialog gives a stroke added later do not carry the loaded snapshot, whose link is still on, or that stroke would
+/// convert the phase a second time (#24408 review).
+#[test]
+fn make_default_after_unticking_link_hands_the_dialog_no_snapshot() {
+    let mut app = app_with_pattern_stroke(true, (5.0, 3.0));
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    let stroke = first_of(&app, id, EffectKind::Stroke);
+    edit(&mut app, id, |d| d.set_param(stroke, "link", StyleValue::Bool(false)));
+    let anchor = anchor(&app);
+    let mut h = harness(app);
+    h.get_by_role_and_label(Role::Button, "Make Default").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+
+    let made = h.state().ctx().data(|data| data.get_temp::<super::stroke_fill::MadeDefaults>(super::stroke_fill::made_key(id))).unwrap_or_default();
+    let (_, params) = made.iter().find(|(kind, _)| *kind == EffectKind::Stroke).expect("the stroke default was made");
+    assert!(params.get("fx").is_none(), "no loaded snapshot reaches a stroke added from the default");
+    assert_eq!(
+        (params.number("phaseX"), params.number("phaseY")),
+        (Some(f64::from(5.0 + anchor.0)), Some(f64::from(3.0 + anchor.1))),
+        "the default holds the canvas-space phase"
+    );
+}
+
+/// A loaded gradient stroke with no recorded method shows its stops under Custom. Choosing a Method keeps them: sent
+/// alone, the Method would rebuild the gradient from its first and last colours (#24408 review).
+#[test]
+fn choosing_a_method_on_a_loaded_multi_stop_stroke_keeps_its_middle_colours() {
+    let mut app = app_with_rect();
+    app.run("layer.layerStyle.stroke", json!({"size": 4, "fillType": "gradient", "stops": [[0, "#ff0000"], [0.5, "#00ff00"], [1, "#0000ff"]]})).unwrap();
+    let recorded = |app: &PhotocraftApp| match the_stroke(app).paint {
+        FxPaint::Gradient(g) => g.stops.len(),
+        other => panic!("a gradient stroke: {other:?}"),
+    };
+    let before = recorded(&app);
+    assert!(before >= 3, "the command keeps the three stops");
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    let stroke = first_of(&app, id, EffectKind::Stroke);
+    edit(&mut app, id, |d| d.set_param(stroke, "method", StyleValue::Text("classic".into())));
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let st = the_stroke(&app);
+    let FxPaint::Gradient(g) = &st.paint else { panic!("a gradient stroke") };
+    let middle = g.stops.iter().any(|(_, c)| {
+        let c = c.to_rgba8();
+        c[1] > 200 && c[0] < 60 && c[2] < 60
+    });
+    assert!(middle, "the green middle stop survives the Method change: {:?}", g.stops);
+}

@@ -1243,6 +1243,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                         if kind == EffectKind::OuterGlow {
                             set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
                         }
+                        if kind == EffectKind::Stroke {
+                            // The loaded snapshot still has the link the stroke was opened with: a stroke added from
+                            // these defaults would convert the phase, already converted above, a second time.
+                            params.0.remove("fx");
+                        }
                         stroke_fill::made_default(app.ctx(), id, kind, &params);
                         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
                             dialog.set_defaults(kind, params);

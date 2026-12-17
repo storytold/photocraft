@@ -131,10 +131,10 @@ fn remember(ctx: &egui::Context, id: DialogId, fill: &'static str) {
 }
 
 /// The defaults made with Make Default in an open Layer Style dialog, by kind.
-type MadeDefaults = Vec<(EffectKind, StyleParams)>;
+pub(super) type MadeDefaults = Vec<(EffectKind, StyleParams)>;
 
 /// Where the [`MadeDefaults`] of the Layer Style dialog `id` are kept.
-fn made_key(id: DialogId) -> egui::Id {
+pub(super) fn made_key(id: DialogId) -> egui::Id {
     egui::Id::unique("photocraft.layerStyle.madeDefaults").with(id.value())
 }
 
@@ -379,10 +379,17 @@ fn drop_unchanged(params: &mut Value, shown: &Value) {
             edits.remove(key);
         }
     }
+    let mut keep_stops = false;
     if !switched && let (Some(edited), Some(opened)) = (gradient_field::stops_from_json(&Value::Object(edits.clone())), gradient_field::stops_from_json(shown))
     {
         // The page's stops went through its colour type: compare them as the page holds them.
-        if gradient_field::same(&edited, &opened) {
+        // A stroke with no recorded method shows Custom with its stops; the engine rebuilds a gradient given only a
+        // new Method from its first and last colours, so a changed Method keeps the shown stops (within the
+        // command's limit).
+        let method_changed = shown.get("smoothness").is_none() && edits.get("method").is_some_and(|m| shown.get("method") != Some(m));
+        let fits = edits.get(gradient_field::KEY).and_then(Value::as_array).is_some_and(|a| a.len() <= photocraft_engine::layer_style::MAX_STOPS);
+        keep_stops = method_changed && fits;
+        if gradient_field::same(&edited, &opened) && !keep_stops {
             edits.remove(gradient_field::KEY);
         }
         if gradient_field::same_opacity(&edited, &opened) {
@@ -391,7 +398,12 @@ fn drop_unchanged(params: &mut Value, shown: &Value) {
     }
     let unchanged: Vec<String> = edits
         .iter()
-        .filter(|(key, value)| key.as_str() != KEY && shown.get(key.as_str()) == Some(*value) && (!switched || STRUCTURE.contains(&key.as_str())))
+        .filter(|(key, value)| {
+            key.as_str() != KEY
+                && !(keep_stops && key.as_str() == gradient_field::KEY)
+                && shown.get(key.as_str()) == Some(*value)
+                && (!switched || STRUCTURE.contains(&key.as_str()))
+        })
         .map(|(key, _)| key.clone())
         .collect();
     for key in unchanged {
