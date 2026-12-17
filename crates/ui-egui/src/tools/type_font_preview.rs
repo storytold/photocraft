@@ -99,7 +99,10 @@ pub(crate) fn owner_shown(app: &PhotocraftApp) -> bool {
                 && crate::perspective_ui::bar_key(app).is_none()
         }
         PreviewOwner::CharacterPanel => panel_shown(app, chrome, "character"),
-        PreviewOwner::PropertiesPanel => panel_shown(app, chrome, "properties") && crate::type_tool::target(app).is_some_and(|(layer, _)| p.layers.iter().any(|l| l.0 == layer) && !mask_shown(app, layer)),
+        PreviewOwner::PropertiesPanel => {
+            panel_shown(app, chrome, "properties")
+                && crate::type_tool::target(app).is_some_and(|(layer, _)| p.layers.iter().any(|l| l.0 == layer) && !mask_shown(app, layer))
+        }
     }
 }
 
