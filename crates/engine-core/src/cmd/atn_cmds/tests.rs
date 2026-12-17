@@ -7076,6 +7076,26 @@ fn recorded_linear_gradient_fill_set_plays_classic_smoothness() {
     assert_eq!((i.method.as_str(), i.smoothness), ("classic", 100.0));
 }
 
+/// #24795: transparency stops out of location order save in order, so the step loads back as
+/// the same gradient instead of an unsupported step; playback sorts them the same way.
+#[test]
+fn gradient_fill_step_with_unsorted_transparency_loads_back() {
+    for (id, p) in [
+        ("layer.newFillLayer.gradient", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[1, 40], [0, 100]]})),
+        ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[1, 40], [0.5, 70], [0, 100]], "midpoints": [0.5]})),
+    ] {
+        let item = export_item(id, &p, "S").unwrap_or_else(|| panic!("{id} did not export"));
+        let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap()) else { panic!("{id} did not import") };
+        assert_eq!(steps[0].0, id);
+        let mut sorted: Vec<Value> = p["transparency"].as_array().unwrap().clone();
+        sorted.reverse();
+        let (mut got, mut want) = (json!({"t": steps[0].1["transparency"]}), json!({"t": sorted}));
+        normalise(&mut got);
+        normalise(&mut want);
+        assert_eq!(got, want, "{id}");
+    }
+}
+
 /// #10771: a Noise gradient, smoothness below 100 % or a transparency midpoint stay Photoshop
 /// steps rather than playing as a different fill.
 #[test]
