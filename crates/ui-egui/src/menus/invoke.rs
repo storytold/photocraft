@@ -933,7 +933,8 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
         layer if matches!(layer, "layer.exportAs" | "layer.quickExportAsPng") && params.as_object().is_none_or(|object| object.is_empty()) => {
             let selected = app.session.active().and_then(|document| document.active_layer).ok_or("no active layer")?;
             if layer == "layer.exportAs" {
-                // Several layers (artboards, say) selected: one file each (#3629). The rows follow
+                // Several layers (artboards, say) selected: one file each (#3629), composited on a worker
+                // before the dialog opens (with background jobs). The rows follow
                 // the Layers panel, top to bottom (#14803); the session keeps its selection bottom
                 // to top, so the order is rebuilt from the layer paths: siblings top to bottom, a group
                 // before its own members.
@@ -952,11 +953,8 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
                         layers
                     })
                     .unwrap_or_default();
-                if layers.len() > 1 {
-                    Some(Ok(json!({"dialog": crate::export_dialog::open_layers(app, &layers)?.value()})))
-                } else {
-                    Some(Ok(json!({"dialog": crate::export_dialog::open_layer(app, selected)?.value()})))
-                }
+                let layers = if layers.len() > 1 { layers } else { vec![selected] };
+                Some(crate::export_dialog::open_selected_layers(app, layers))
             } else {
                 Some(crate::export_dialog::quick_export_selected_layers_png(app))
             }
