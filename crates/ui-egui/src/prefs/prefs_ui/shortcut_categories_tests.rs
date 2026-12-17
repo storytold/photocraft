@@ -76,6 +76,9 @@ fn the_dialog_opens_on_application_menus() {
     let mut h = harness();
     open(&mut h);
     assert_eq!(area(h.state()), MENU_AREA);
+    // The menus open closed (#25167): File shows its commands once opened.
+    h.query_all(by().role(Role::Heading)).find(|n| label(n) == "File").expect("the File menu row").click();
+    h.run_steps(3);
     let shown = rows(&mut h);
     assert!(shown.iter().any(|row| row == "Close"), "the menu commands are listed: {shown:?}");
     assert!(!shown.iter().any(|row| row.starts_with("Move Tool")), "the tool rows wait for their own category: {shown:?}");
