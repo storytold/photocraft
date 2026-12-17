@@ -625,6 +625,19 @@ impl Ex<'_> {
         if matches!(t.shape, photocraft_doc::text::TextShape::Area { .. }) {
             self.warnings.push(format!("layer \"{}\": area type is saved as paragraph text over its path's bounds (PSD area type is not written yet)", l.name));
         }
+        // PSD has no setting for it (#19136): the lines after the first reopen on the path's upper run.
+        // Only horizontal text with something after its first line break (a paragraph or a forced line break) has
+        // lines on the lower half to lose.
+        let breaks = ['\n', '\r', '\u{3}'];
+        if matches!(&t.shape, photocraft_doc::text::TextShape::Path { path, lower_half: true, .. } if path.closed)
+            && t.orientation != photocraft_doc::text::Orientation::Vertical
+            && t.text.split_once(breaks).is_some_and(|(_, rest)| rest.chars().any(|c| !c.is_whitespace() && !breaks.contains(&c)))
+        {
+            self.warnings.push(format!(
+                "layer \"{}\": path text with its lower lines on the lower half is saved as ordinary path text (PSD has no such setting)",
+                l.name
+            ));
+        }
         if t.paragraphs.iter().any(|p| p.style.list.is_some()) {
             self.warnings.push(format!("layer \"{}\": list markers are not saved (PSD lists are not written yet); the paragraphs keep their text", l.name));
         }

@@ -12,7 +12,7 @@ use photocraft_engine::type_cmds::leading_step_base;
 use photocraft_text::warp::{Placement, Warp};
 
 use super::editing::{kern_pair, selected_styles, step_char_metric, toggle_char_style, toggle_hyphenate};
-use super::layout::{deform, doc_point, hit_at, is_vertical, layout};
+use super::layout::{deform, doc_point, doc_point_on_line, hit_at, is_vertical, layout};
 use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
 /// A type layer's text, layout and formatting for one editing session. Geometry is in document units.
@@ -61,10 +61,10 @@ impl<'a> LayerHost<'a> {
             let n = if g.warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
             for i in 0..n {
                 let (p, q) = (x0 + (x1 - x0) * i as f32 / n as f32, x0 + (x1 - x0) * (i + 1) as f32 / n as f32);
-                if g.warp.as_ref().is_some_and(|w| w.place_glyph(f64::from(p + q) / 2.0) == Placement::Hidden) {
+                if g.warp.as_ref().is_some_and(|w| w.place_glyph_at(f64::from(p + q) / 2.0, f64::from(ln.baseline)) == Placement::Hidden) {
                     continue;
                 }
-                out[index].push([g.at(p, y), g.at(q, y)]);
+                out[index].push([g.at_on_line(p, y, ln.baseline), g.at_on_line(q, y, ln.baseline)]);
             }
         }
         out
@@ -159,6 +159,12 @@ impl Laid {
         let p = doc_point(&self.l, &self.aff, self.warp.as_ref(), x, y);
         Point::new(p.x, p.y)
     }
+
+    /// [`Laid::at`] for a point of the line whose baseline is at `baseline` (line space).
+    fn at_on_line(&self, x: f32, y: f32, baseline: f32) -> Point {
+        let p = doc_point_on_line(&self.l, &self.aff, self.warp.as_ref(), x, y, baseline);
+        Point::new(p.x, p.y)
+    }
 }
 
 /// The chars before byte `byte` of `text`.
@@ -250,17 +256,20 @@ impl TextEditorHost for LayerHost<'_> {
             .filter(|p| p.layer == self.layer.0 && p.caret == offset && p.baseline_shift_explicit)
             .map(|p| g.l.typing_shift(byte, p.style.baseline_shift_pt, p.size_explicit.then_some(p.style.size_pt)));
         let shift = || pending_shift.unwrap_or_else(|| g.l.caret_shift(byte));
-        let (x, top, bot) = if g.l.lines.is_empty() {
+        let (x, top, bot, line) = if g.l.lines.is_empty() {
             let shift = pending_shift.unwrap_or(0.0);
-            (0.0, -(12.0 * g.l.px_per_pt.max(1.0)) - shift, 3.0 - shift)
+            (0.0, -(12.0 * g.l.px_per_pt.max(1.0)) - shift, 3.0 - shift, None)
         } else if let Some(ln) = upstream.and_then(|i| g.l.lines.get(i)) {
             // At a soft wrap the offset ends this line and starts the next: an upstream caret is at this one's end.
             let baseline = ln.baseline - shift();
-            (ln.x1, baseline - ln.ascent, baseline + ln.descent)
+            (ln.x1, baseline - ln.ascent, baseline + ln.descent, upstream)
         } else {
-            g.l.caret_with_shift(byte, shift())
+            let (x, top, bot) = g.l.caret_with_shift(byte, shift());
+            (x, top, bot, g.l.caret_line(byte))
         };
-        Some(CaretLine::new(g.at(x, top), g.at(x, bot)))
+        // The caret's ends go on the half of a path its line is on, as the line's glyphs do.
+        let baseline = line.and_then(|i| g.l.lines.get(i)).map_or(top, |ln| ln.baseline);
+        Some(CaretLine::new(g.at_on_line(x, top, baseline), g.at_on_line(x, bot, baseline)))
     }
 
     fn selection_quads(&mut self, range: Range<usize>) -> Vec<[Point; 4]> {
@@ -284,14 +293,16 @@ impl TextEditorHost for LayerHost<'_> {
             }
             let baseline = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end));
             let (top, bot) = (baseline - ln.ascent, baseline + ln.descent);
-            let quad = |p: f32, q: f32| [g.at(p, top), g.at(q, top), g.at(q, bot), g.at(p, bot)];
+            let quad = |p: f32, q: f32| {
+                [g.at_on_line(p, top, ln.baseline), g.at_on_line(q, top, ln.baseline), g.at_on_line(q, bot, ln.baseline), g.at_on_line(p, bot, ln.baseline)]
+            };
             if let Some(w) = &g.warp {
                 // On a path or warped each glyph bends on its own; glyphs past the path's end are not drawn, so neither is their highlight.
-                for (p, q) in xs.into_iter().filter(|&(p, q)| w.place_glyph(f64::from(p + q) / 2.0) != Placement::Hidden) {
+                for (p, q) in xs.into_iter().filter(|&(p, q)| w.place_glyph_at(f64::from(p + q) / 2.0, f64::from(ln.baseline)) != Placement::Hidden) {
                     out.push(quad(p, q));
                 }
                 // The break has no glyph of its own: its sliver bends with the line, so a selected break or empty line shows.
-                if let Some((p, q)) = sliver.filter(|&(p, q)| w.place_glyph(f64::from(p + q) / 2.0) != Placement::Hidden) {
+                if let Some((p, q)) = sliver.filter(|&(p, q)| w.place_glyph_at(f64::from(p + q) / 2.0, f64::from(ln.baseline)) != Placement::Hidden) {
                     out.push(quad(p, q));
                 }
             } else if x0 < x1 {
@@ -311,7 +322,12 @@ impl TextEditorHost for LayerHost<'_> {
         for (li, ln) in g.l.lines.iter().enumerate() {
             let (line_text, chars) = line_chars(&g.text, &ln.range);
             let (top, bot) = (ln.baseline - ln.ascent, ln.baseline + ln.descent);
-            let corners = [g.at(ln.x0, top), g.at(ln.x1, top), g.at(ln.x1, bot), g.at(ln.x0, bot)];
+            let corners = [
+                g.at_on_line(ln.x0, top, ln.baseline),
+                g.at_on_line(ln.x1, top, ln.baseline),
+                g.at_on_line(ln.x1, bot, ln.baseline),
+                g.at_on_line(ln.x0, bot, ln.baseline),
+            ];
             // `HostLine::rect` is an `egui::Rect` in document units.
             let rect = egui::Rect::from_min_max(
                 egui::pos2(corners.iter().map(|p| p.x).fold(f64::MAX, f64::min) as f32, corners.iter().map(|p| p.y).fold(f64::MAX, f64::min) as f32),
