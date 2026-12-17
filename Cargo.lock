@@ -6962,6 +6962,7 @@ dependencies = [
  "craft-cms",
  "criterion",
  "flate2",
+ "photocraft-algo",
  "photocraft-color",
  "photocraft-doc",
  "photocraft-geom",
@@ -6976,6 +6977,7 @@ dependencies = [
 name = "photocraft-doc"
 version = "0.24.6"
 dependencies = [
+ "craft",
  "craft-tracked",
  "craft-ui-macros",
  "log",
