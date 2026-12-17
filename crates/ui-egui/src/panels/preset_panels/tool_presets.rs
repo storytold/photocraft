@@ -181,8 +181,18 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         .filter(|_| keys.is_none_or(|keys| keys.contains(&"transform")));
     let sets_type_size = stored.get("type_size").is_some() && keys.is_none_or(|keys| keys.contains(&"type_size"));
     let auto_erase_before = app.ui.tool_options.pencil_auto_erase;
+    // A pen preset saved before Path mode had its own operation holds `pen_path_op` only: it used to
+    // set the Path-mode operation too, so clear the current Path-mode pick and let it fall back to the
+    // preset's value (#23962). A preset storing both keys keeps the stored pick, and other tools'
+    // presets never touch the pen Path-mode pick.
+    let old_pen_preset = matches!(tool, Some(Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen))
+        && stored.get("pen_path_op").is_some()
+        && stored.get("pen_path_mode_op").is_none();
     let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
     if let (Some(c), Value::Object(o)) = (cur.as_object_mut(), stored) {
+        if old_pen_preset {
+            c.remove("pen_path_mode_op");
+        }
         let sample_all = tool.and_then(crate::tool_reset::sample_all_key);
         for (key, mut value) in o {
             let field = key.as_str();
@@ -306,6 +316,31 @@ mod tests {
         assert_eq!(Tool::CloneStamp.id(), "cloneStamp");
         assert_eq!(Tool::PatternStamp.id(), "patternStamp");
         assert_eq!(Tool::from_name(Tool::CustomShape.id()), Some(Tool::CustomShape));
+    }
+
+    /// #23962: a Pen preset saved before Path mode had its own operation stores `pen_path_op` only;
+    /// applying it sets the Path-mode operation from that value instead of keeping the current pick.
+    /// A preset storing both keys keeps its stored Path-mode pick.
+    #[test]
+    fn an_old_pen_preset_sets_the_path_mode_operation_from_pen_path_op() {
+        let mut app = app();
+        app.run("tool.presets.new", json!({"name": "Old Pen", "tool": Tool::Pen.id(), "options": {"toolOptions": {"pen_path_op": "combine"}}})).unwrap();
+        app.ui.tool_options.pen_path_mode_op = Some("intersect".into());
+        select(&mut app, "Old Pen");
+        assert_eq!(crate::tools::vector_ui::pen_path_mode_op(&app.ui.tool_options), "combine", "the preset's operation reaches Path mode");
+        app.run(
+            "tool.presets.new",
+            json!({"name": "New Pen", "tool": Tool::Pen.id(), "options": {"toolOptions": {"pen_path_op": "combine", "pen_path_mode_op": "subtract"}}}),
+        )
+        .unwrap();
+        select(&mut app, "New Pen");
+        assert_eq!(crate::tools::vector_ui::pen_path_mode_op(&app.ui.tool_options), "subtract", "a stored Path-mode pick is kept");
+        // A preset of another tool that happens to carry `pen_path_op` (an old full-options Brush
+        // preset) must not reset the current Path-mode pick (#24037 review).
+        app.ui.tool_options.pen_path_mode_op = Some("exclude".into());
+        app.run("tool.presets.new", json!({"name": "Old Brush", "tool": Tool::Brush.id(), "options": {"toolOptions": {"pen_path_op": "combine"}}})).unwrap();
+        select(&mut app, "Old Brush");
+        assert_eq!(crate::tools::vector_ui::pen_path_mode_op(&app.ui.tool_options), "exclude", "a non-pen preset leaves the Path-mode pick alone");
     }
 
     /// A crop preset picked in Tool Presets fits the frame to its ratio at once, as the options
