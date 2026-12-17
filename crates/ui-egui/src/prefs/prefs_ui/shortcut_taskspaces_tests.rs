@@ -283,6 +283,24 @@ fn headless_keyboard_shortcuts_sets_workspace_keys_and_applies_to_all() {
     assert!(reply.get("changedInUse").is_none(), "Black & White gets its own key: {reply}");
     assert_eq!(s.prefs().shortcuts.get("maskView.black_and_white").map(String::as_str), Some("Q"));
 
+    // As in the dialog, only the change goes to the workspaces: a workspace Hand on Q keeps Q and gets G beside it,
+    // and a key added as a further key goes along too, taken from the workspace command that held it.
+    let mut s = photocraft_engine::Session::new();
+    s.execute("edit.keyboardShortcuts", json!({"set": {"selectMask.hand": "Q"}})).expect("the workspace Hand on Q");
+    s.execute("edit.keyboardShortcuts", json!({"set": {"tools.select.hand": "G"}, "applyToAll": true})).expect("G for the Hand Tool");
+    let effective = |s: &photocraft_engine::Session, id: &str, default: &str| {
+        let prefs = s.prefs();
+        let main = prefs.shortcut(id, Some(default)).map(str::to_owned);
+        let further = prefs.alternates(id, main.as_deref());
+        (main, further)
+    };
+    assert_eq!(effective(&s, "selectMask.hand", "H"), (Some("Q".to_owned()), vec!["G".to_owned()]), "Q stays, G comes in");
+    assert_eq!(effective(&s, "fill.hand", "H"), (Some("G".to_owned()), vec![]), "H leaves, G comes in");
+    let reply = s.execute("edit.keyboardShortcuts", json!({"alternates": {"tools.select.hand": ["Y"]}, "applyToAll": true})).expect("a further key");
+    assert_eq!(reply["changedInUse"], json!(["Taskspaces > Select and Mask > On Layers"]));
+    assert_eq!(effective(&s, "selectMask.hand", "H"), (Some("Q".to_owned()), vec!["G".to_owned(), "Y".to_owned()]));
+    assert_eq!(effective(&s, "maskView.on_layers", "Y"), (None, vec![]), "On Layers lost Y");
+
     let mut s = photocraft_engine::Session::new();
     let reply = s.execute("edit.keyboardShortcuts", json!({"set": {"tools.select.hand": "K"}})).expect("without the tick");
     assert!(reply.get("changedInUse").is_none());

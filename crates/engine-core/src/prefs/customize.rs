@@ -173,9 +173,9 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
         .collect();
     // Apply to All Commands (#25170): a key given to a tool goes to the same tool in every workspace, and the keys it
     // takes there from the workspace's other commands are named in the reply.
-    let (set, changed_in_use) =
-        if p.get("applyToAll").and_then(Value::as_bool).unwrap_or(false) { apply_to_all(&next, set, alts, p) } else { (set, Vec::new()) };
-    changed |= apply_shortcut_changes(&mut next, p, &set, alts, cmd)?;
+    let (set, alts, changed_in_use) =
+        if p.get("applyToAll").and_then(Value::as_bool).unwrap_or(false) { apply_to_all(&next, set, alts.clone(), p) } else { (set, alts.clone(), Vec::new()) };
+    changed |= apply_shortcut_changes(&mut next, p, &set, &alts, cmd)?;
     // Then the sets are saved, deleted or switched, from the bindings as they now stand.
     changed |= crate::shortcut_sets::store(&mut next, p).map_err(|e| bad(cmd, e))?;
     // The reply and the exports read the bindings as they will be; they are committed only once
@@ -409,37 +409,68 @@ fn apply_shortcut_changes(
     Ok(true)
 }
 
-/// Apply to All Commands (#25170): `set` with each tool's key also given to the same tool in every workspace (unless
-/// the call gives that one a key itself), and the workspace commands the key will be taken from, as the dialog's
-/// warning names them ("Taskspaces > Select and Mask > Black & White"). Only keys the call really takes are named: none
-/// with `removeConflicts: false`, and none from a command the call gives keys itself.
+/// A command's keys in effect, main key first, in our notation.
+fn keys_in_effect(prefs: &Preferences, id: &str, default: Option<&str>) -> Vec<String> {
+    let main = prefs.shortcut(id, default);
+    main.and_then(normalize_shortcut).into_iter().chain(prefs.alternates(id, main)).collect()
+}
+
+/// Apply to All Commands (#25170), as the dialog applies it: the change the call makes to a toolbar tool's keys is made
+/// to the same tool in every workspace too. The keys the call gives the tool go to the workspace's tool, the keys it
+/// takes from the tool leave it, and the workspace tool's other keys stay; a workspace tool the call gives keys itself
+/// is left to the call. Returns `set` and `alts` with those changes, and the workspace commands the added keys will be
+/// taken from ("Taskspaces > Select and Mask > Black & White"): only keys the call really takes, so none with
+/// `removeConflicts: false` and none from a command the call gives keys itself.
 fn apply_to_all(
     prefs: &Preferences,
-    set: serde_json::Map<String, Value>,
-    alts: &serde_json::Map<String, Value>,
+    mut set: serde_json::Map<String, Value>,
+    mut alts: serde_json::Map<String, Value>,
     p: &Value,
-) -> (serde_json::Map<String, Value>, Vec<String>) {
+) -> (serde_json::Map<String, Value>, serde_json::Map<String, Value>, Vec<String>) {
     let removes = p.get("removeConflicts").and_then(Value::as_bool).unwrap_or(true);
-    let mut out = set.clone();
+    let given: Vec<String> = set.keys().chain(alts.keys()).cloned().collect();
+    let kept = |id: &str| given.iter().any(|g| g == id);
     let mut in_use = Vec::new();
-    for (id, v) in &set {
-        let Some(key) = v.as_str() else { continue };
-        let Some(&(_, label, _)) = crate::shell_commands::TOOLS.iter().find(|t| t.0 == id.as_str()) else { continue };
-        let wanted = normalize_shortcut(key);
-        for twin in same_tool(label).filter(|t| !set.contains_key(t.id)) {
-            out.insert(twin.id.to_owned(), v.clone());
-            let Some(wanted) = wanted.as_deref().filter(|_| removes) else { continue };
-            let kept = |id: &str| set.contains_key(id) || alts.contains_key(id);
+    for &(id, label, default) in crate::shell_commands::TOOLS.iter().filter(|t| kept(t.0)) {
+        let before = keys_in_effect(prefs, id, default);
+        let main = match set.get(id) {
+            Some(Value::String(key)) => normalize_shortcut(key),
+            Some(Value::Null) => default.and_then(normalize_shortcut),
+            _ => before.first().cloned().filter(|_| !set.contains_key(id)),
+        };
+        let further: Vec<String> = match alts.get(id).map(alternate_keys) {
+            Some(Ok(keys)) => keys.iter().filter_map(|k| normalize_shortcut(k)).collect(),
+            Some(Err(_)) => continue,
+            None => prefs.alternates(id, main.as_deref()),
+        };
+        let after: Vec<String> = main.into_iter().chain(further).collect();
+        let added: Vec<&String> = after.iter().filter(|k| !before.contains(k)).collect();
+        let removed: Vec<&String> = before.iter().filter(|k| !after.contains(k)).collect();
+        if added.is_empty() && removed.is_empty() {
+            continue;
+        }
+        for twin in same_tool(label).filter(|t| !kept(t.id)) {
+            let mut keys: Vec<String> = keys_in_effect(prefs, twin.id, twin.defaults.first().copied()).into_iter().filter(|k| !removed.contains(&k)).collect();
+            for key in &added {
+                if !keys.contains(key) {
+                    keys.push((*key).clone());
+                }
+            }
+            let mut keys = keys.into_iter();
+            set.insert(twin.id.to_owned(), json!(keys.next().unwrap_or_default()));
+            alts.insert(twin.id.to_owned(), json!(keys.collect::<Vec<_>>()));
+            if !removes {
+                continue;
+            }
             for other in TASKSPACE_KEYS.iter().filter(|o| o.scope == twin.scope && !o.is_tool() && !kept(o.id)) {
-                let main = prefs.shortcut(other.id, other.defaults.first().copied());
-                let held = main.and_then(normalize_shortcut).as_deref() == Some(wanted) || prefs.alternates(other.id, main).iter().any(|k| k == wanted);
-                if held && !in_use.contains(&other.place()) {
+                let held = keys_in_effect(prefs, other.id, other.defaults.first().copied());
+                if added.iter().any(|k| held.contains(k)) && !in_use.contains(&other.place()) {
                     in_use.push(other.place());
                 }
             }
         }
     }
-    (out, in_use)
+    (set, alts, in_use)
 }
 
 /// Edit › Menus colour ids, in the reference application's order (#14336): none, then the eleven
