@@ -55,8 +55,13 @@ pub const MASK_MODES: [(MaskMode, &str); 10] = [
     (MaskMode::Height, "Height"),
 ];
 
-const PATTERNS: [(PatternStyle, &str); 4] =
-    [(PatternStyle::Paper, "Paper"), (PatternStyle::Canvas, "Canvas"), (PatternStyle::Noise, "Noise"), (PatternStyle::Dots, "Dots")];
+const PATTERNS: [(PatternStyle, &str); 5] = [
+    (PatternStyle::Paper, "Paper"),
+    (PatternStyle::Canvas, "Canvas"),
+    (PatternStyle::Noise, "Noise"),
+    (PatternStyle::Dots, "Dots"),
+    (PatternStyle::Wash, "Wash"),
+];
 
 /// The largest dual brush tip, in pixels.
 const MAX_DUAL_SIZE: f64 = 2500.0;

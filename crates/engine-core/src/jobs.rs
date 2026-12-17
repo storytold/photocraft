@@ -1971,7 +1971,9 @@ impl Session {
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
-            self.docs[index] = state;
+            // In place, so the document keeps its identity (`Tracked::source`): a clone would be a new one, and the
+            // UI state keyed by it (Tile Bounds, type sizes, the Type convert label) would be lost.
+            *self.docs[index] = state.into_inner();
             self.action_history = action_history;
         }
         self.sync_mask_overlays();
@@ -2220,7 +2222,8 @@ impl Session {
             }
             Err(e) => {
                 if let Some(slot) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
-                    *slot = checkpoint;
+                    // In place: the document keeps its identity (`Tracked::source`), as in `dispatch`'s rollback.
+                    **slot = checkpoint.into_inner();
                     self.action_history = action_history;
                 }
                 // A plate that was kept before another failed is not a step of the recording.

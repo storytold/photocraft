@@ -53,7 +53,7 @@ pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
 pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::show_only;
-use preview::{Above, composite_image};
+use preview::{Above, composite_image, detach_unkept_clips};
 #[cfg(test)]
 use preview::{covering, preview_image};
 pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
@@ -137,6 +137,10 @@ pub struct OpenPreview {
     /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
     /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
+    /// The moving texels are read without the layer's style, opacity, fill and the adjustments over
+    /// it, for a composite that lays those on itself. A layer composited only for its unlinked mask
+    /// (#4560) is `styled` with texels that still hold the adjustments over it.
+    bare: bool,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
     split: Option<WarpSplit>,
@@ -196,6 +200,7 @@ impl OpenPreview {
             preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
+            bare: false,
             split: None,
             warp_grid: warp::GridSelection::default(),
             tool,
@@ -250,23 +255,21 @@ fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::Automat
 
 impl Several {
     /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers'.
-    /// Unclipped: a clipping base that isn't moving would clip them away (#5239).
+    /// Clipped layers whose clipping base is not moving are detached so the hidden base does not
+    /// clip them away (#5239); clipping groups whose base moves with them stay clipped (#22617), except those
+    /// moving whole over a base that lifts only its selected pixels: the rest of that base stays on
+    /// the canvas, so clipped to the lifted part they would vanish over it.
     fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)]) -> Document {
         let mut d = live.clone();
+        // Before `show_only`: whether a group base moves whole reads its children's own visibility.
+        let lifted_ids: Vec<LayerId> = lifted.iter().map(|(id, _)| *id).collect();
+        detach_unkept_clips(&mut d.layers, ids, &lifted_ids);
         show_only(&mut d.layers, ids);
         for id in ids {
-            if let Some(path) = d.path_of(*id) {
-                for n in 1..path.len() {
-                    if let Some(ancestor) = path.get(..n).and_then(|p| d.layer_at_mut(p)) {
-                        ancestor.clipped = false;
-                    }
-                }
-            }
-            if let Some(l) = d.layer_mut(*id) {
-                l.clipped = false;
-                if l.visible {
-                    let _ = preview::use_unfiltered_smart_pixels(live, l);
-                }
+            if let Some(l) = d.layer_mut(*id)
+                && l.visible
+            {
+                let _ = preview::use_unfiltered_smart_pixels(live, l);
             }
         }
         for (id, surf) in lifted {
@@ -348,6 +351,10 @@ struct OtherTexels {
     texture: PreviewTextures,
     /// The document area `texture` covers when it is more than the frame ([`OpenPreview::texture_rect`]).
     texture_rect: Option<photocraft_geom::Rect>,
+    /// The pair is a stored smart-object warp's: the source without the warp and the render with
+    /// it (`preview_without_smart_warp` in begin.rs). Texels kept for an ordinary Warp (an unlinked
+    /// mask applied, a type layer read again) are not an unwarped source for the stored warp.
+    stored_warp: bool,
 }
 
 /// Swaps the session's texels with the other mode's, when there are any: the stored warp's edit

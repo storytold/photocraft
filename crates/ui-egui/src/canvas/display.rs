@@ -236,7 +236,8 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     let st = &app.session.documents()[idx];
     let revision = st.revision;
     let snapshot = st.doc.clone();
-    if let Some((layer, params)) = app.live_adjust.clone()
+    // A slow drag shows what it drew last until the pointer rests (#6978).
+    if let Some((layer, params)) = crate::adjust_preview::live_shown(app, &snapshot, revision)
         && let Some(l) = snapshot.layer(layer)
         && let LayerContent::Adjustment(a) = &l.content
     {
