@@ -983,3 +983,36 @@ fn an_applied_style_preset_lands_in_canonical_order() {
     let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
     assert_eq!(l.effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
 }
+
+/// A style preset saved with a pattern stroke that has no pattern yet (a stroke just switched to Pattern) applies
+/// with the first library pattern, as `layer.layerStyle.stroke` does, copied into the document (#16766, #24408
+/// review): the stroke paints instead of naming no pattern.
+#[test]
+fn an_applied_style_preset_gives_a_pattern_stroke_without_a_pattern_the_library_one() {
+    use photocraft_doc::{Effect, FxPaint};
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("style.presets.new", json!({"name": "Patterned", "effects": [["stroke", {"size": 4, "fillType": "pattern"}]]})).unwrap();
+    s.execute("style.presets.apply", json!({"preset": "Patterned"})).unwrap();
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    let [Effect::Stroke(st)] = l.effects.items.as_slice() else { panic!("one stroke: {:?}", l.effects.items) };
+    let FxPaint::Pattern { id, .. } = &st.paint else { panic!("a pattern stroke: {:?}", st.paint) };
+    assert!(!id.is_empty(), "the stroke names a pattern");
+    assert!(d.doc.patterns.iter().any(|p| &p.id == id), "the pattern goes into the document");
+}
+
+/// With no usable pattern to give it, such a preset still applies, with a stroke that paints nothing (#24408 review).
+#[test]
+fn an_applied_style_preset_with_a_pattern_stroke_applies_without_any_pattern() {
+    use photocraft_doc::{Effect, FxPaint};
+    let mut s = session(8);
+    s.patterns.items.clear();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("style.presets.new", json!({"name": "Patterned", "effects": [["stroke", {"size": 4, "fillType": "pattern"}]]})).unwrap();
+    s.execute("style.presets.apply", json!({"preset": "Patterned"})).unwrap();
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    let [Effect::Stroke(st)] = l.effects.items.as_slice() else { panic!("one stroke: {:?}", l.effects.items) };
+    assert!(matches!(&st.paint, FxPaint::Pattern { name, id, .. } if name.is_empty() && id.is_empty()), "the stroke keeps its paint: {:?}", st.paint);
+}

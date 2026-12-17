@@ -65,6 +65,7 @@ mod psd_damaged_merged;
 mod psd_empty_channels;
 mod psd_flat_spot_channels;
 mod psd_font_identity;
+mod psd_fractional_widths;
 mod psd_frame_stroke;
 mod psd_import_file;
 mod psd_kerning;

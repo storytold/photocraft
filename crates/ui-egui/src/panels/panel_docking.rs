@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use craft::ui::contract::{Bind, BodyCx, PlainData, SizeLimits, Tracked};
 use craft::ui::docking::{
-    DockCommands, DockConfig, DockEvent, DockGrid, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, GroupAt, HidePanels, PanelKey, PanelSpec,
-    PanelSpecs, actions, move_actions, request_actions,
+    ColumnArrow, DockCommands, DockConfig, DockEvent, DockGrid, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, GroupAt, HidePanels, PanelKey,
+    PanelSpec, PanelSpecs, actions, move_actions, request_actions,
 };
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
@@ -249,7 +249,7 @@ fn stop_closed_timeline(app: &mut PhotocraftApp, closed: &[String]) {
 }
 
 /// What of the panels' specs changes while the app runs: the labels, in the interface language, the toolbar's cell
-/// count, and the Layers panel's measured minimum width. The rest of a spec comes from the registry. The dock holds it
+/// count and wrapped grid, and the Layers panel's measured minimum width. The rest of a spec comes from the registry. The dock holds it
 /// in a `Tracked` and reads specs only when its revision moves.
 #[derive(Clone, Debug, Default, PartialEq, PlainData)]
 pub(crate) struct DockSpecs {
@@ -261,6 +261,9 @@ pub(crate) struct DockSpecs {
     documents: String,
     /// The toolbar's cells ([`super::toolbar::cells`]).
     toolbar_cells: usize,
+    /// The toolbar's grid while it is wrapped ([`toolbar_wrapped`]).
+    #[plain_data(assume = "craft-ui grid: plain widths and a count")]
+    toolbar_wrapped: Option<DockGrid>,
     /// A standalone Tool Presets window can be narrower than a docked or shared group.
     tool_presets_floating_alone: bool,
     /// Whether egui's fonts have initialized for text measurement.
@@ -283,6 +286,7 @@ impl DockSpecs {
             labels,
             documents: tl!("Documents").to_string(),
             toolbar_cells: super::toolbar::cells(app),
+            toolbar_wrapped: toolbar_wrapped(app),
             tool_presets_floating_alone: tool_presets_floating_alone(app),
             fonts_ready,
             density,
@@ -302,13 +306,15 @@ impl PanelSpecs<String> for DockSpecs {
     }
 }
 
-/// What the dock keeps of the app's panels: the specs, and the panels that stay while Shift+Tab hides the rest.
+/// What the dock keeps of the app's panels: the specs, the panels that stay while Shift+Tab hides the rest, and the
+/// tool columns the docked toolbar adds to its own while those do not fit the window ([`fit_toolbar`]).
 pub(crate) struct DockModel {
     specs: Arc<Tracked<DockSpecs>>,
     keeps_toolbar: Arc<Tracked<BTreeSet<PanelKey>>>,
     /// A panel command changed the flyout while the dock was drawing. The same press can dismiss the old flyout.
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
+    toolbar_extra: u16,
 }
 
 impl Default for DockModel {
@@ -318,7 +324,85 @@ impl Default for DockModel {
             keeps_toolbar: Arc::new(Tracked::new(BTreeSet::from([PanelKey::of(TOOLBAR)]))),
             flyout_requested: false,
             flyout_focus: None,
+            toolbar_extra: 0,
         }
+    }
+}
+
+/// Notes the tool columns the docked toolbar needs in its group, `room` tall, beyond its column's own, as the pass
+/// showed it (#13426): some while one column (or the user's chosen count) does not hold every slot and the footer, so
+/// every tool stays on screen and one click away. A floating toolbar sizes its own window, and a toolbar collapsed to
+/// an icon shows no rail. The next pass shows the column that many wider ([`toolbar_wrapped`]); the workspace keeps the
+/// user's width.
+fn fit_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui, room: f32) {
+    let layout = app.ui.docking.layout();
+    let place = layout.place(&TOOLBAR.to_owned());
+    let docked = place.as_ref().filter(|place| matches!(place, PanelPlace::Dock { .. })).and_then(|place| layout.column(place));
+    let steps = docked.filter(|column| !column.iconic).and_then(|column| column.steps);
+    let extra = steps.and_then(|steps| super::toolbar::fit_steps(app, ui, room, steps).map(|fit| fit.saturating_sub(steps))).unwrap_or(0);
+    if app.dock_model.toolbar_extra != extra {
+        app.dock_model.toolbar_extra = extra;
+        // The pass is shown again with the new width at once, so the toolbar and the document area never show a
+        // frame at the old one.
+        ui.ctx().request_discard("the toolbar's columns changed to fit the window");
+    }
+}
+
+/// The grid of the toolbar's column while [`fit_toolbar`] finds it must be wider than the user's steps: the tool rail's
+/// grid with that many columns added to every width, and that many fewer columns to choose from. It is still a rail
+/// grid, so a drag over the column keeps its name off the icons. The column keeps the user's steps, so its double arrow
+/// names and switches the chosen width while the toolbar is wrapped. An edge drag counts its steps in this grid, so
+/// [`wrapped_edge_steps`] adds the columns back.
+fn toolbar_wrapped(app: &PhotocraftApp) -> Option<DockGrid> {
+    let extra = app.dock_model.toolbar_extra;
+    if extra == 0 {
+        return None;
+    }
+    let mut sizes = DockSizes::of(app.ctx());
+    sizes.rail_first += f32::from(extra) * sizes.rail_step;
+    let mut grid = DockGrid::rail(super::toolbar::cells(app)).resolved(&sizes);
+    grid.most = grid.most.saturating_sub(extra).max(1);
+    Some(grid)
+}
+
+/// Turns the steps an edge drag of the toolbar asks for, counted in its grid `extra` columns wrapped
+/// ([`toolbar_wrapped`]), into the chosen width: wider than shown chooses the width dragged to, which ends the wrap, and
+/// narrower never widens the chosen width. A column's edge reports no gesture, so its steps are told from the double
+/// arrow's by what asked: the arrow asks for its switched steps, on a click or an activation key, and those are
+/// already the chosen width.
+fn wrapped_edge_steps(app: &mut PhotocraftApp, ctx: &egui::Context, extra: u16, actions: &mut Vec<Action<String>>) {
+    let layout = app.ui.docking.layout();
+    let Some(chosen) = layout.place(&TOOLBAR.to_owned()).and_then(|place| layout.column(&place)).and_then(|column| column.steps) else { return };
+    let activated = ctx.input(|input| {
+        // Not `primary_clicked`, which ends after `max_click_duration`: the dock activates the arrow on a release
+        // within the click distance however long the press was. After a release egui checks only that distance.
+        (input.pointer.primary_released() && input.pointer.could_any_button_be_click())
+            || input.key_pressed(egui::Key::Enter)
+            || input.key_pressed(egui::Key::Space)
+            || input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::Click))
+    });
+    let switched = ColumnArrow::Steps(chosen).switched_steps();
+    let mut wider = false;
+    actions.retain_mut(|action| {
+        let Action::SetColumnSteps { panel, steps, .. } = action else { return true };
+        if panel.as_str() != TOOLBAR || (activated && Some(*steps) == switched) {
+            return true;
+        }
+        let dragged = steps.saturating_add(extra);
+        if *steps > chosen {
+            *steps = dragged;
+            wider = true;
+            return true;
+        }
+        *steps = dragged.min(chosen);
+        *steps != chosen
+    });
+    if wider {
+        // What fits at the shown width fits wider: the next pass counts the drag from the chosen width itself.
+        app.dock_model.toolbar_extra = 0;
     }
 }
 
@@ -410,10 +494,12 @@ fn layers_min_width(app: &PhotocraftApp, fonts_ready: bool) -> f32 {
 fn dock_specs(app: &mut PhotocraftApp) -> Arc<Tracked<DockSpecs>> {
     let lang = crate::i18n::current().code();
     let toolbar_cells = super::toolbar::cells(app);
+    let toolbar_wrapped = toolbar_wrapped(app);
     let (fonts_ready, density, font_scale_bits) = layers_width_key(app);
     let held = &app.dock_model.specs;
     if held.lang != lang
         || held.toolbar_cells != toolbar_cells
+        || held.toolbar_wrapped != toolbar_wrapped
         || held.tool_presets_floating_alone != tool_presets_floating_alone(app)
         || held.fonts_ready != fonts_ready
         || held.density != density
@@ -451,7 +537,8 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     if panel == TOOLBAR {
         // The toolbar floats in the main window, as production's: its tooltips and tool flyouts
         // open beside the one-button-wide rail, which its own OS window would clip.
-        spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false).allow_float_resize(false);
+        let grid = specs.toolbar_wrapped.unwrap_or_else(|| DockGrid::rail(specs.toolbar_cells));
+        spec = spec.grid(grid).allow_native(false).allow_float_resize(false);
     }
     spec
 }
@@ -500,6 +587,7 @@ impl DockPanels<String> for Panels<'_> {
                 GroupAt::Show(rect) => {
                     // The rail is a memoized view of the framework: it replays while nothing it reads changed.
                     super::toolbar::toolbar(self.app, ui);
+                    fit_toolbar(self.app, ui, rect.height());
                     rect.height()
                 }
             });
@@ -636,6 +724,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let flyout = app.ui.flyout.clone();
     app.dock_model.flyout_requested = false;
     let specs = dock_specs(app);
+    // The columns the specs add to the toolbar's grid: the pass's fit may change them while it runs.
+    let toolbar_extra = app.dock_model.toolbar_extra;
     let keeps_toolbar = Arc::clone(&app.dock_model.keeps_toolbar);
     let layout = workspace.layout();
     let hide_toolbar = panels_hidden
@@ -683,7 +773,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         probe::record_windows(&ctx, app.ui.docking.layout(), &output.windows);
         probe::record_columns(&ctx, &output.columns);
     }
-    let DockAreaOutput { actions, requested, events, error, edit, window_files, .. } = output;
+    let DockAreaOutput { mut actions, requested, events, error, edit, window_files, .. } = output;
+    if toolbar_extra > 0 {
+        wrapped_edge_steps(app, &ctx, toolbar_extra, &mut actions);
+    }
     if let Some(error) = error {
         app.ui.status = format!("{}: {}", tl!("Invalid panel layout"), error.error);
     }
@@ -736,7 +829,8 @@ pub(crate) fn width_actions(app: &PhotocraftApp, ctx: &egui::Context, total: f32
     if !total.is_finite() || total <= 0.0 {
         return Vec::new();
     }
-    let specs = DockSpecs::of(app);
+    // `dockWidth` is a model width: plan it with the toolbar's own grid, not the wider one a short window shows.
+    let specs = DockSpecs { toolbar_wrapped: None, ..DockSpecs::of(app) };
     DockSizes::of(ctx).resize_side(app.ui.docking.layout(), DockEdge::End, &|panel: &String| spec(&specs, panel), total)
 }
 
@@ -1448,7 +1542,7 @@ pub(crate) mod probe {
         ctx.data_mut(|data| data.insert_temp(dock_columns_id(), columns.iter().map(|(_, rect)| *rect).collect::<Vec<_>>()));
     }
 
-    pub(super) fn dock_columns(ctx: &egui::Context) -> Vec<Rect> {
+    pub(crate) fn dock_columns(ctx: &egui::Context) -> Vec<Rect> {
         ctx.data(|data| data.get_temp(dock_columns_id()).unwrap_or_default())
     }
 
