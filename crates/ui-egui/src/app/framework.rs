@@ -19,6 +19,7 @@ use craft::i18n::Direction;
 use craft::keymap::Overrides;
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ModeChoice, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
 use craft::theme_store::{SelectionChange, SuiteClient};
+use craft::ui::canvas::ReadoutCorner;
 use craft::ui::contract::{MemoProps, Tracked};
 use craft::ui::dialog::DialogHost;
 use craft::ui::fonts::UiFonts;
@@ -38,7 +39,7 @@ use craft::window::system::NoWindows as Desktop;
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, UiDensity};
+use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -62,10 +63,17 @@ pub(crate) fn placement_store(settings: Option<&std::path::Path>) -> Option<Arc<
 }
 
 /// Installs the runtime on `ctx` with `fonts`, the root window's decided `frame` (`None` where
-/// the platform decides none) and the window placement store of the settings folder `settings`
-/// ([`placement_store`]), unless it is there already (`setup_window` again for the same context).
+/// the platform decides none), the window placement store of the settings folder `settings`
+/// ([`placement_store`]) and the window system `windows` (`None`: the platform's own, which lists
+/// no monitors), unless it is there already (`setup_window` again for the same context).
 /// Only a window (`frame` set) watches the desktop's appearance. Only `theme::install_runtime` calls it.
-pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>, settings: Option<&std::path::Path>) {
+pub(crate) fn install(
+    ctx: &egui::Context,
+    fonts: &UiFonts<'_>,
+    frame: Option<Decision>,
+    settings: Option<&std::path::Path>,
+    windows: Option<Arc<dyn WindowSystem>>,
+) {
     // The wheel zooms with the canvas's own keys and scrolls sideways with Shift or Command, as
     // PhotoCraft's input always has.
     let wheel = WheelModifiers::new(egui::Modifiers::NONE, egui::Modifiers::SHIFT | egui::Modifiers::COMMAND);
@@ -73,7 +81,8 @@ pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<De
     // Only a window the platform decided a frame for has a desktop behind it. A headless context (integration tests,
     // benches, the web) gets none: otherwise the held buttons Windows reports (no real button is down) end every
     // scripted press as a lost release.
-    let desktop: Arc<dyn WindowSystem> = if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) };
+    // A window system the caller gives (the desktop app's lists the connected monitors, #13599) is used as given.
+    let desktop: Arc<dyn WindowSystem> = windows.unwrap_or_else(|| if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) });
     // The same goes for the OS's appearance: a headless context starts no desktop watcher. Each watcher has a worker
     // thread, and a test binary that runs every test in one process (plain `cargo test` on FreeBSD and Windows) would
     // otherwise keep one per context until it can spawn no more threads.
@@ -267,6 +276,18 @@ fn suite_size(density: UiDensity) -> Size {
     }
 }
 
+/// Whether value readouts show, and at which corner of the pointer, for Show Transformation Values (#18999). Never
+/// keeps the corner's library default; nothing paints at it.
+fn readout_corner(values: TransformationValues) -> (bool, ReadoutCorner) {
+    match values {
+        TransformationValues::Never => (false, ReadoutCorner::default()),
+        TransformationValues::TopLeft => (true, ReadoutCorner::TopLeft),
+        TransformationValues::TopRight => (true, ReadoutCorner::TopRight),
+        TransformationValues::BottomLeft => (true, ReadoutCorner::BottomLeft),
+        TransformationValues::BottomRight => (true, ReadoutCorner::BottomRight),
+    }
+}
+
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
 const DEFAULT_DARK: &str = "craft.artcraft";
 /// PhotoCraft's theme in the light mode when nobody chose one: Pro (Light).
@@ -434,9 +455,16 @@ impl Framework {
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
         root.shortcuts_repeat = shortcuts_repeat;
-        // Framework tooltips do not consult the egui style delay used by legacy controls.
-        root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
-        root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
+        // Framework tooltips do not consult the egui style delay used by legacy controls. The one
+        // Notifications page switch (#17388) is the merged value, not either older key.
+        root.tooltips = session.prefs().tooltips_on();
+        // Alt with a top-row digit is the app's (Brush Smoothing, `tools.smoothing.N`); only the keypad's digits type an
+        // Alt code, the ones Windows composes codes from.
+        root.alt_code_keys = craft::ui::runtime::env::AltCodeKeys::Keypad;
+        // Show Transformation Values (#18999): Never silences the value readouts, a corner places them.
+        let (shown, corner) = readout_corner(session.prefs().tools.show_transformation_values);
+        root.values.set(craft::ui::canvas::ShowReadouts(shown));
+        root.values.set(corner);
         // Length fields read the Point/Pica size from the root; each passes its document's pixels
         // per inch in its own `LengthUnits`.
         root.values.set(match session.prefs().units_and_rulers.point_size {
@@ -687,6 +715,8 @@ pub(crate) const COMMAND_SOURCES: &[CommandSource] = &[
     CommandSource { name: "canvasColor", states: no_states, run: crate::canvas_tool_menu::run_canvas_color },
     // The options bar's engine-command buttons: their commands run through `shortcuts::handle`.
     CommandSource { name: "selection", states: crate::panels::options_bar::selection::source_states, run: |_, _, _| false },
+    // The dock's tab menu: its Auto-Show Hidden Panels row's check (#11405); the row runs `prefs.set`.
+    CommandSource { name: "dockTab", states: crate::panels::panel_docking::source_states, run: |_, _, _| false },
 ];
 
 /// Every source by its name, with its states: the command sources, then the panels, each under its panel id. A later
@@ -925,7 +955,7 @@ impl SectionStore for PrefSections {
 #[cfg(test)]
 pub(crate) fn close_path_frame(app: &mut PhotocraftApp, input: egui::RawInput) -> egui::FullOutput {
     let ctx = app.ctx().clone();
-    install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None, None);
+    install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None, None, None);
     ctx.run_ui(input, |ui| embed::logic(ui.ctx(), || crate::discard_ui::close_decision(app)))
 }
 

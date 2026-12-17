@@ -607,6 +607,7 @@ fn writer(doc: &Document) -> Ex<'static> {
         warnings: Vec::new(),
         guides: Default::default(),
         comps: None,
+        timeline_deleted: false,
         smart: SmartOut::new(doc, 8),
         patterns: Vec::new(),
         pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
@@ -770,6 +771,7 @@ fn a_linked_fifo_is_not_read() {
     let smart = photocraft_doc::SmartObject {
         contents_id: SmartContentsId::fresh(),
         source: photocraft_doc::SmartSource::Linked { path: fifo.to_string_lossy().into_owned() },
+        source_size: None,
         transform: photocraft_geom::Affine::IDENTITY,
         smart_filters: vec![],
         cache: Some(Surface::new(doc.pixel_format())),

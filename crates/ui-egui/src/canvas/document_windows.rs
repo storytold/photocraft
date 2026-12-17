@@ -6,10 +6,11 @@ use craft::behavior::canvas::zoom::wrapped_canvas;
 use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::{ToolHost, ViewCommands, ViewRequest};
-use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, SizeLimits};
 use craft::ui::runtime::commands::{CommandChain, take_around};
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::windows::{WindowAction, WindowHost, WindowLevel};
-use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
+use craft::ui::shell::{DocumentWindow, ScreenMode, ShellWords, Title, TitleBar, Wrapped};
 use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use craft::window::policy::Frame;
 use egui::{Rect, Vec2, vec2};
@@ -239,6 +240,18 @@ fn take_refit(ctx: &egui::Context, key: egui::Id, focused: bool, shown: ViewKey)
 /// The zoom a floating window last drew, with the view it drew it for.
 fn zoom_key(window: u64) -> egui::Id {
     egui::Id::unique(("floating document zoom", window))
+}
+
+/// The id of the floating window `window`, which its OS window is named after: given, so the window keeps its OS
+/// window whatever its title says and wherever it stands in the list.
+pub(crate) fn window_id(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document window", window))
+}
+
+/// The floating window whose OS window is `viewport`, for tests on a stand-in window system, which sees only viewports.
+#[cfg(test)]
+pub(crate) fn window_of_viewport(viewport: egui::ViewportId) -> Option<u64> {
+    (0..10_000).find(|window| egui::ViewportId::from_hash_of(window_id(*window)) == viewport)
 }
 
 /// The view whose zoom moved in a floating window while a full-screen mode hid it ([`zoomed_while_hidden`]).
@@ -687,7 +700,6 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let fit_fill_area = if tab_row.is_none() { app.document_arrange_area } else { None };
         let shown = app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown.or_else(|| g.documents.first().copied()));
         let Some((key, doc)) = shown.and_then(|key| Some((key, crate::canvas::tabs::document_index(app, key.doc)?))) else { continue };
-        let title = format!("{} — window {}", crate::canvas::tabs::titled_name(app, &app.session.documents()[doc]), id);
         // The window draws the view it shows: its document's front view, which the Navigator, the status bar's zoom
         // and the View commands edit (#11276), or another view of the document (New Window for Document), kept beside
         // it. It is read here, inside the loop: a Scroll All Windows pan in a window drawn earlier in it may have
@@ -728,7 +740,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // no longer sends the document behind it (#10893); it drops below a dialog the main window opens, staying
         // shown, as a filter dialog previews its result on the document, and behind other apps' windows while the app
         // is inactive.
-        let window = DocumentWindow::new(title).first_placed(rect).level(WindowLevel::Palette);
+        // The OS title (taskbar, window switcher, screen readers) is the text the window's title bar shows (#24803).
+        let title = bar_title.shown(&Env::of(ui).words::<ShellWords>());
+        let window = DocumentWindow::new(title).id(window_id(id)).first_placed(rect).level(WindowLevel::Palette);
         let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
@@ -778,7 +792,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let edited = egui::Panel::bottom(egui::IdSalt::new(("floating document status", id)))
                 .resizable(false)
                 .frame(egui::Frame::NONE)
-                .show(ui, |ui| crate::panels::document_window_status(app, ui, doc, shown))
+                .show(ui, |ui| crate::panels::document_window_status(app, ui, host, shown))
                 .inner;
             if let Some(edited) = edited {
                 // The window's own scale, which its canvas builds its view with: it may sit on another display.
@@ -1259,6 +1273,24 @@ pub(crate) fn raise_in_stacking(ctx: &egui::Context, window: Option<u64>) {
         stacking.retain(|stacked| *stacked != window);
         stacking.push(window);
     });
+}
+
+/// The floating windows from back to front: the windows never focused at the back in the order they stand in, then
+/// the focused ones from the one focused longest ago to the one focused last, and the window of the active document
+/// at the very front, since making a window's document active brings that window forward.
+pub(crate) fn floating_back_to_front(app: &PhotocraftApp) -> Vec<u64> {
+    let floating = &app.ui.document_windows.floating;
+    let ids: Vec<u64> = floating.iter().map(|(group, _)| group.id).collect();
+    let stacking = app.ctx().data(|d| d.get_temp::<Vec<Option<u64>>>(stacking_key())).unwrap_or_default();
+    let focused: Vec<u64> = stacking.into_iter().flatten().filter(|window| ids.contains(window)).collect();
+    let mut order: Vec<u64> = ids.into_iter().filter(|window| !focused.contains(window)).collect();
+    order.extend(focused);
+    let active = active_key(app);
+    if let Some(front) = floating.iter().find(|(group, _)| active.is_some_and(|key| group.documents.contains(&key))).map(|(group, _)| group.id) {
+        order.retain(|window| *window != front);
+        order.push(front);
+    }
+    order
 }
 
 /// Whether the floating window `window` (the container `container`) is minimized now and was not in the last pass. A

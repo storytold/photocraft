@@ -10,6 +10,10 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
+/// #19792: the options bar's grip, floating and docking, beside this file.
+#[path = "options_bar_float_tests.rs"]
+mod options_bar_float_tests;
+
 /// The button's name and tooltip, as in the reference application.
 const SEARCH: &str = "Search for tools, help, and more";
 
