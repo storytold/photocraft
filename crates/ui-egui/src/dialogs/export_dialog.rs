@@ -279,6 +279,9 @@ pub(crate) struct ExportOpen {
     picking: bool,
     /// The newest preview the dialog asked for that is not fully answered yet.
     work: Option<PreviewWork>,
+    /// Owns one full export request and drops its result slot when the dialog closes.
+    #[cfg(not(target_arch = "wasm32"))]
+    exact: Option<PendingExactPreview>,
     /// The newest request made, with the working profile and the scratch read-error generation it was made under: a
     /// change of the working profile alters the preview of an untagged document without changing the settings, and a
     /// tile that fails to read and recovers alters the pixels without a new revision (`crate::scratch_reads`).
@@ -417,6 +420,8 @@ fn open_sized(app: &mut PhotocraftApp, stem: String, source: PixelSize, layers: 
         texture: None,
         picking: false,
         work: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        exact: None,
         last: None,
     });
     Ok(id)
@@ -917,6 +922,7 @@ struct PreviewPixels {
     width: usize,
     height: usize,
     rgba: Vec<u8>,
+    output_pixels: bool,
 }
 
 /// The preview picture of `proxy`. Nearest Neighbor shows the proxy's own pixels: area-averaging
@@ -924,7 +930,7 @@ struct PreviewPixels {
 fn preview_pixels(proxy: &Document, f: &Map<String, Value>, estimate: Option<u64>) -> PreviewPixels {
     let side = if nearest(f) { proxy.size.width.max(proxy.size.height) } else { 360 };
     let img = photocraft_compose::thumbnail(proxy, side);
-    PreviewPixels { estimate, width: img.width as usize, height: img.height as usize, rgba: img.pixels }
+    PreviewPixels { estimate, width: img.width as usize, height: img.height as usize, rgba: img.pixels, output_pixels: false }
 }
 
 /// Reuses the size estimate's encoded proxy so lossy WebP displays the pixels the selected quality actually writes.
@@ -940,15 +946,21 @@ fn preview_from_proxy(
     if options.webp_quality.is_none() {
         return Ok(preview_pixels(proxy, fields, estimate));
     }
-    let max_pixels = u64::from(PREVIEW_PROXY_SIDE).pow(2);
-    let limits = photocraft_codecs::Limits { max_width: PREVIEW_PROXY_SIDE, max_height: PREVIEW_PROXY_SIDE, max_pixels, max_alloc: max_pixels * 8 };
+    let (width, height) = (proxy.size.width, proxy.size.height);
+    let output = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), fields, None)?;
+    decoded_webp_preview(&encoded?, width, height, estimate, output == (f64::from(width), f64::from(height)))
+}
+
+fn decoded_webp_preview(encoded: &[u8], width: u32, height: u32, estimate: Option<u64>, output_pixels: bool) -> Result<PreviewPixels, String> {
+    let max_pixels = u64::from(width) * u64::from(height);
+    let limits = photocraft_codecs::Limits { max_width: width, max_height: height, max_pixels, max_alloc: max_pixels * 8 };
     let image =
-        photocraft_codecs::decode_with(&encoded?, &photocraft_codecs::DecodeOptions { limits, ..Default::default() }).map_err(|error| error.to_string())?;
-    if image.width() != proxy.size.width || image.height() != proxy.size.height {
-        return Err("export preview size does not match the proxy".into());
+        photocraft_codecs::decode_with(encoded, &photocraft_codecs::DecodeOptions { limits, ..Default::default() }).map_err(|error| error.to_string())?;
+    if image.width() != width || image.height() != height {
+        return Err("export preview size does not match the encoded result".into());
     }
     let rgba = image.convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
-    Ok(PreviewPixels { estimate, width: rgba.width() as usize, height: rgba.height() as usize, rgba: rgba.into_data() })
+    Ok(PreviewPixels { estimate, width: rgba.width() as usize, height: rgba.height() as usize, rgba: rgba.into_data(), output_pixels })
 }
 
 fn preview_sync(app: &PhotocraftApp, doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Result<PreviewPixels, String> {
@@ -1028,10 +1040,19 @@ fn encode_preview_native(proxy: &Document, path: &str, settings: &ExportSettings
 #[cfg(not(target_arch = "wasm32"))]
 const EXACT_ESTIMATE_PX: f64 = 40_000_000.0;
 
-/// The exported file's size in bytes, from encoding the full export, or `None` when it is too
-/// large to encode for an estimate or can't be encoded.
+/// The maximum full WebP preview upload, in pixels. Larger exports keep the proxy and byte estimate.
 #[cfg(not(target_arch = "wasm32"))]
-fn exact_estimate(doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Option<u64> {
+const ACTUAL_WEBP_PREVIEW_PIXELS: u64 = 12_000_000;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ExactPreview {
+    bytes: u64,
+    output: Option<PreviewPixels>,
+}
+
+/// Encodes the full export once for its byte size and, when it fits, the actual WebP preview.
+#[cfg(not(target_arch = "wasm32"))]
+fn exact_preview(doc: &Document, f: &Map<String, Value>, source_profile: &Profile, texture_side: u32) -> Option<ExactPreview> {
     // The size `export_document` will make: exact pixels only in pixel mode, else the scale.
     let (w, h) = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), f, None).ok()?;
     let px = w * h;
@@ -1039,58 +1060,82 @@ fn exact_estimate(doc: &Document, f: &Map<String, Value>, source_profile: &Profi
         return None;
     }
     let full = export_for_encoding(doc, f, None, source_profile).ok()?;
-    let bytes = photocraft_io::export(&full, &format!("estimate.{}", s_fmt(f)), &source_scoped_settings(doc, f).io_options()).ok()?.bytes;
-    u64::try_from(bytes.len()).ok()
+    let format = s_fmt(f);
+    let options = source_scoped_settings(doc, f);
+    let encoded = photocraft_io::export(&full, &format!("estimate.{format}"), &options.io_options()).ok()?.bytes;
+    let bytes = u64::try_from(encoded.len()).ok()?;
+    let (w, h) = (full.size.width, full.size.height);
+    let fitted_proxy_already_exact = options.webp_quality.is_some() && w.max(h) <= PREVIEW_PROXY_SIDE;
+    let output = (format == "webp" && !fitted_proxy_already_exact && w.max(h) <= texture_side && u64::from(w) * u64::from(h) <= ACTUAL_WEBP_PREVIEW_PIXELS)
+        .then(|| decoded_webp_preview(&encoded, w, h, Some(bytes), true).ok())
+        .flatten();
+    Some(ExactPreview { bytes, output })
 }
 
-/// The exact size for `signature`, worked out off the UI thread: `None` until it is ready (the
-/// proxy estimate shows meanwhile), then `Some(None)` when there is no exact size.
+// A closed dialog can leave an encode running. Admit only one full encode at a time,
+// including across dialog lifetimes, to bound peak memory.
 #[cfg(not(target_arch = "wasm32"))]
-fn poll_or_start_exact_estimate(
+static EXACT_PREVIEW_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ExactPreviewPermit;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for ExactPreviewPermit {
+    fn drop(&mut self) {
+        EXACT_PREVIEW_BUSY.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PendingExactPreview {
+    key: egui::Id,
+    signature: String,
+    result: Arc<Mutex<Option<Option<ExactPreview>>>>,
+}
+
+/// Supplies the estimate and optional full output once. A newer request waits for the existing job and discards its
+/// answer if the document or export settings changed.
+#[cfg(not(target_arch = "wasm32"))]
+fn poll_or_start_exact_preview(
     ctx: &egui::Context,
+    pending: &mut Option<PendingExactPreview>,
     key: egui::Id,
     signature: &str,
     doc: Arc<Document>,
     fields: &Map<String, Value>,
     source_profile: Arc<Profile>,
-) -> Option<Option<u64>> {
-    type Done = Arc<Mutex<Option<Option<u64>>>>;
-    let done_key = key.with("exact-estimate");
-    if let Some((sig, size)) = ctx.data(|d| d.get_temp::<(String, Option<u64>)>(done_key))
-        && sig == signature
-    {
-        return Some(size);
-    }
-    let pending_key = key.with("exact-estimate-pending");
-    if let Some((sig, result)) = ctx.data(|d| d.get_temp::<(String, Done)>(pending_key)) {
-        if sig == signature {
-            let size = result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()?;
-            ctx.data_mut(|d| {
-                d.remove::<(String, Done)>(pending_key);
-                d.insert_temp(done_key, (sig, size));
-            });
-            return Some(size);
-        }
-        // Settings changed meanwhile: that worker's answer is for other settings.
-        if result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none() {
-            return None;
+) -> Option<Option<ExactPreview>> {
+    if let Some(job) = pending.as_ref() {
+        let result = job.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()?;
+        let current = job.key == key && job.signature == signature;
+        *pending = None;
+        if current {
+            return Some(result);
         }
     }
-    let result: Done = Arc::new(Mutex::new(None));
+    if EXACT_PREVIEW_BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::Acquire, std::sync::atomic::Ordering::Relaxed).is_err() {
+        return None;
+    }
+    let permit = ExactPreviewPermit;
+    let result = Arc::new(Mutex::new(None));
     let shared = result.clone();
     let repaint = ctx.clone();
     let fields = fields.clone();
+    let texture_side = ctx.input(|input| input.max_texture_side).min(4096) as u32;
     let started = std::thread::Builder::new().name("export-estimate".into()).spawn(move || {
+        let permit = permit;
         let size = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let source = source_document_from(doc.clone(), &fields).unwrap_or(doc);
-            exact_estimate(&source, &fields, &source_profile)
+            exact_preview(&source, &fields, &source_profile, texture_side)
         }))
         .unwrap_or(None);
         *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(size);
+        drop(permit);
         repaint.request_repaint();
     });
     if started.is_ok() {
-        ctx.data_mut(|d| d.insert_temp(pending_key, (signature.to_string(), result)));
+        *pending = Some(PendingExactPreview { key, signature: signature.to_string(), result });
         None
     } else {
         Some(None)
@@ -1276,9 +1321,13 @@ fn answer_preview(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Expor
     let mut done = false;
     if let Some(answered) = &work.answered {
         #[cfg(not(target_arch = "wasm32"))]
-        match poll_or_start_exact_estimate(ctx, work.key, &work.signature, work.doc.clone(), &work.settings, work.profile.clone()) {
-            Some(Some(bytes)) => {
-                give = Some(answered.clone().estimate(SizeEstimate::Exact(bytes)));
+        match poll_or_start_exact_preview(ctx, &mut open.exact, work.key, &work.signature, work.doc.clone(), &work.settings, work.profile.clone()) {
+            Some(Some(exact)) => {
+                let preview = match exact.output {
+                    Some(pixels) => preview_of(ctx, open, &work, Ok(pixels)),
+                    None => answered.clone(),
+                };
+                give = Some(preview.estimate(SizeEstimate::Exact(exact.bytes)));
                 done = true;
             }
             Some(None) => done = true,
@@ -1316,6 +1365,7 @@ fn preview_of(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, re
             let state = PreviewState::Ready(egui::load::SizedTexture::from_handle(&texture));
             open.texture = Some(texture);
             let preview = ExportPreview::new(work.revision, state);
+            let preview = if pixels.output_pixels { preview.output_pixels() } else { preview };
             match pixels.estimate {
                 Some(bytes) => preview.estimate(SizeEstimate::Proxy(bytes)),
                 None => preview,

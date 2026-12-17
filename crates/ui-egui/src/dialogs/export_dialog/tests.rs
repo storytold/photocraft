@@ -106,7 +106,7 @@ fn default_preview_proxy(doc: &Document, f: &Map<String, Value>) -> Result<Docum
 
 #[cfg(not(target_arch = "wasm32"))]
 fn default_exact_estimate(doc: &Document, f: &Map<String, Value>) -> Option<u64> {
-    super::exact_estimate(doc, f, &photocraft_engine::color_cmds::document_profile(doc))
+    super::exact_preview(doc, f, &photocraft_engine::color_cmds::document_profile(doc), 0).map(|exact| exact.bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -514,12 +514,13 @@ fn the_estimate_is_the_exported_files_size() {
 
     let ctx = egui::Context::default();
     let key = egui::Id::unique("exact-estimate-test");
+    let mut job = None;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let size = loop {
         let mut size = None;
         let mut output = ctx.run_ui(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                size = poll_or_start_exact_estimate(ui.ctx(), key, "jpg32", doc.clone(), &f, photocraft_engine::color_cmds::document_profile(&doc))
+                size = poll_or_start_exact_preview(ui.ctx(), &mut job, key, "jpg32", doc.clone(), &f, photocraft_engine::color_cmds::document_profile(&doc))
             });
         });
         output.textures_delta.clear();
@@ -529,7 +530,8 @@ fn the_estimate_is_the_exported_files_size() {
         assert!(std::time::Instant::now() < deadline, "the exact estimate did not arrive");
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
-    assert_eq!(size, Some(actual));
+    assert_eq!(size.map(|exact| exact.bytes), Some(actual));
+    assert!(job.is_none(), "a completed job releases the result slot");
     // Over the limit there is no exact size; the proxy estimate stays.
     let huge = Map::from_iter([
         ("format".into(), json!("jpg")),
@@ -845,6 +847,23 @@ fn lossy_webp_preview_displays_the_decoded_estimate_once_per_quality() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn full_webp_preview_is_available_only_within_the_texture_limit() {
+    let doc =
+        Document::with_background("detail", photocraft_doc::Size::new(600, 420), ColorMode::Rgb, photocraft_doc::SampleType::U8, photocraft_doc::Color::WHITE);
+    let fields = json!({"format": "webp", "quality": 80, "lossless": false}).as_object().unwrap().clone();
+    let profile = photocraft_engine::color_cmds::document_profile(&doc);
+    let fit = exact_preview(&doc, &fields, &profile, 512).unwrap();
+    assert!(fit.output.is_none());
+    let exact = exact_preview(&doc, &fields, &profile, 1024).unwrap();
+    let detail = exact.output.unwrap();
+    assert!(detail.output_pixels);
+    assert_eq!((detail.width, detail.height), (600, 420));
+    assert_eq!(detail.rgba.len(), 600 * 420 * 4);
+    assert_eq!(fit.bytes, exact.bytes, "preview limits never change the estimate");
+}
+
 /// Picking a format in the dialog's list gives it the quality its Export preference holds, JPEG
 /// and WebP each their own. JPEG's preference carries the old 1..100 scale, so it opens on the
 /// nearest step of the 1..7 Quality scale and writes that step's encoder quality (#13722).
@@ -1069,9 +1088,10 @@ fn preview_workers_keep_the_captured_source_profile() {
     let profile = effective_source_profile(&app, &doc);
     let fields = json!({"format": "png", "profile": "srgb", "transparency": true}).as_object().unwrap().clone();
     let expected = preview_sync(&app, &doc, &fields, &profile).unwrap();
-    let expected_size = super::exact_estimate(&doc, &fields, &profile).unwrap();
+    let expected_size = super::exact_preview(&doc, &fields, &profile, 0).unwrap().bytes;
     let ctx = app.ctx().clone();
     let key = egui::Id::unique("captured-profile-worker");
+    let mut job = None;
     let mut preview = None;
     let mut size = None;
     let mut poll = || {
@@ -1080,7 +1100,7 @@ fn preview_workers_keep_the_captured_source_profile() {
                 preview = super::poll_or_start_preview(ui.ctx(), key, "p3", doc.clone(), &fields, profile.clone());
             }
             if size.is_none() {
-                size = poll_or_start_exact_estimate(ui.ctx(), key, "p3", doc.clone(), &fields, profile.clone());
+                size = poll_or_start_exact_preview(ui.ctx(), &mut job, key, "p3", doc.clone(), &fields, profile.clone());
             }
         });
         output.textures_delta.clear();
@@ -1094,7 +1114,7 @@ fn preview_workers_keep_the_captured_source_profile() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(preview.unwrap().unwrap().rgba, expected.rgba);
-    assert_eq!(size.unwrap(), Some(expected_size));
+    assert_eq!(size.unwrap().map(|exact| exact.bytes), Some(expected_size));
 }
 
 #[test]
