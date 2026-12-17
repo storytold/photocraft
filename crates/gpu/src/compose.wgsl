@@ -66,6 +66,7 @@ const F_TEXT_GAMMA: u32 = 8192u; // blend / atop / fx merge: type layer, mix cov
 const F_LAYER_SHAPE: u32 = 1048576u; // fx merge: B is the shape; layer = its colour at fill p0.x inside it × its alpha
 const F_SHAPELESS: u32 = 8388608u;   // blend / layer blend: Transparency Shapes Layer off, special eight (content alpha joins Fill; coverage = opacity × mask)
 const F_COVER: u32 = 16777216u;      // content: coverage record, k = alpha × mask × opacity (r: k >= 1, g: k <= 0, b: (1 − k) × 1024, a: k × 1024)
+const F_ESTIMATE_EDGE: u32 = 33554432u; // outside strokes: unfilled shape, estimate edge coverage (effects::estimates_edge)
 
 @group(0) @binding(0) var<uniform> chunk: Chunk;
 @group(0) @binding(1) var<uniform> op: Op;
@@ -898,7 +899,14 @@ fn gradient_t(d: vec2<i32>) -> f32 {
         case 1: { t = sqrt(dx * dx + dy * dy) / (len / 2.0); }                  // Radial
         // Angle; the centre pixel (an overlay's, or any on an odd-sized frame) samples (0, 0)
         // exactly, where Rust's atan2 is 0 and Metal's is not.
-        case 2: { t = rem_euclid((a - select(atan2(-dy, dx), 0.0, dx == 0.0 && dy == 0.0)) / 6.28318530718, 1.0); }
+        // A point on the start ray (and the centre) takes the start colour, as effects::gradient_t has it (#13061).
+        case 2: {
+            if (!overlay && along >= 0.0 && abs(across) <= 1e-5 * (abs(dx) + abs(dy))) {
+                t = 0.0;
+            } else {
+                t = rem_euclid((a - select(atan2(-dy, dx), 0.0, dx == 0.0 && dy == 0.0)) / 6.28318530718, 1.0);
+            }
+        }
         case 3: { t = abs((along - corner) / (chord / 2.0)); }                  // Reflected
         case 4: { t = (abs(along) + abs(across)) / select(len / 2.0, max(len / 2.0 - 1.0, 0.5), overlay); } // Diamond
         default: { t = (along - corner) / chord + 0.5; }                        // Linear
@@ -906,6 +914,31 @@ fn gradient_t(d: vec2<i32>) -> f32 {
     t = clamp(t, 0.0, 1.0);
     if (op.p0.z > 0.5) { t = 1.0 - t; }
     return t;
+}
+
+// Only genuine elliptical fills need perpendicular scaling. Keep the shared gradient
+// function for circular fills, other styles, and overlays.
+fn ellipse_fill_t(d: vec2<i32>, style: i32, ratio: f32) -> f32 {
+    let w = max(op.p1.z, 1.0);
+    let h = max(op.p1.w, 1.0);
+    let cx = op.p1.x + w / 2.0 + op.p2.x * w;
+    let cy = op.p1.y + h / 2.0 + op.p2.y * h;
+    let a = radians(op.p0.x);
+    let s = sin(a);
+    let c = cos(a);
+    let dx = f32(d.x) + 0.5 - cx;
+    let dy = f32(d.y) + 0.5 - cy;
+    let along = dx * c - dy * s;
+    let across = (dx * s + dy * c) * ratio;
+    let len = max(sqrt((c * w) * (c * w) + (s * h) * (s * h)), 1.0) * max(op.p0.y, 1e-3);
+    var reach: f32;
+    if (style == 1) {
+        reach = sqrt(along * along + across * across);
+    } else {
+        reach = abs(along) + abs(across);
+    }
+    let t = clamp(reach / (len / 2.0), 0.0, 1.0);
+    return select(t, 1.0 - t, op.p0.z > 0.5);
 }
 
 // photocraft_color::dither_noise: the gradient dither's position hash, in [0, 1).
@@ -919,7 +952,14 @@ fn dither_noise(d: vec2<i32>) -> f32 {
 
 fn layer_texel(d: vec2<i32>) -> vec4<f32> {
     if ((op.flags & F_GRADIENT) != 0u) {
-        let t = gradient_t(d);
+        let style = i32(op.p0.w);
+        let ratio = clamp(op.p3.x, 1.0, 20.0);
+        var t: f32;
+        if (ratio > 1.0 && (style == 1 || style == 4)) {
+            t = ellipse_fill_t(d, style, ratio);
+        } else {
+            t = gradient_t(d);
+        }
         var c = vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t));
         // p2.w: dither (gradient fills), rounded to p2.z levels on integer documents.
         if (op.p2.w > 0.5) {
@@ -1335,9 +1375,10 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
 }
 
 // effects::glow_jitter: the gradient position `t` moved by up to ± `amount`, from the pixel's
-// noise with the axes swapped (not Dissolve's speckle).
+// noise with the axes swapped (not Dissolve's speckle); nothing moves at the gradient's end
+// (t >= 1, which may lie past the last colour stop), where a measured inner glow's interior is.
 fn glow_jitter(t: f32, amount: f32, d: vec2<i32>) -> f32 {
-    if (amount <= 0.0) { return t; }
+    if (amount <= 0.0 || t >= 1.0) { return t; }
     return clamp(t + min(amount, 1.0) * (2.0 * dissolve_noise(d.yx) - 1.0), 0.0, 1.0);
 }
 
@@ -1476,22 +1517,33 @@ fn fs_fxstroke(in: VOut) -> @location(0) vec4<f32> {
     var cover = 0.0;
     var lay_a = 0.0;
     let vector = (op.flags & F_VECTOR) != 0u;
-    if (!first || outline || !vector) {
-        let cv = textureLoad(tex_c, p, 0);
-        cover = cv.r;
-        lay_a = cv.g;
-    }
+    let cv = textureLoad(tex_c, p, 0);
+    cover = cv.r;
+    lay_a = cv.g;
     var k = map_value(d, 0.0);
     if (outline) {
         k = k * outline_share(a, lay_a);
     } else if (a > INSIDE_EPS) {
         // Pixel layers: the stroke shows beneath only through the part the shape leaves
         // (`effects.rs`): (1 - a) / (1 - layer alpha), none beneath a fully covered pixel.
-        if (vector) {
-            k = 0.0;
-        } else {
-            k = k * outline_share(a, lay_a);
+        // Unfilled shape layers: the same, with the edge pixel's coverage estimated as its alpha
+        // relative to the largest around it (`effects::local_coverage`). Other shape layers
+        // without an outline count as fully covered.
+        var edge = select(a, 1.0, vector);
+        if (vector && (op.flags & F_ESTIMATE_EDGE) != 0u) {
+            let dims = vec2<i32>(textureDimensions(tex_b));
+            var mx = a;
+            for (var dy = -1; dy <= 1; dy++) {
+                for (var dx = -1; dx <= 1; dx++) {
+                    let q = p + vec2<i32>(dx, dy);
+                    if (q.x >= 0 && q.y >= 0 && q.x < dims.x && q.y < dims.y) {
+                        mx = max(mx, textureLoad(tex_b, q, 0).a);
+                    }
+                }
+            }
+            edge = min(a / mx, 1.0);
         }
+        k = k * outline_share(edge, lay_a);
     }
     var cov = k * op.opacity;
     if (op.mode == M_DISSOLVE) {

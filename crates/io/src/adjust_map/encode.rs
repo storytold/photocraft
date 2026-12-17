@@ -95,16 +95,31 @@ pub(super) fn curves(master: &[CurvePoint], per_channel: &[Vec<CurvePoint>; 3], 
     put16(&mut v, 1);
     let ink = space == ToneSpace::Cmyk && black.len() >= 2;
     v.extend_from_slice(&(if ink { 0b11111u32 } else { 0b1111 }).to_be_bytes());
-    for c in std::iter::once(master).chain(per_channel.iter().map(Vec::as_slice)).chain(ink.then_some(black)) {
-        if pencil {
+    let curves = || std::iter::once(master).chain(per_channel.iter().map(Vec::as_slice)).chain(ink.then_some(black));
+    if pencil {
+        for c in curves() {
             v.extend(curve_map_outputs(c).iter().map(|&o| u8::try_from(q255(o)).unwrap_or(u8::MAX)));
-            continue;
         }
-        put16(&mut v, c.len().min(19) as u16);
+        return v;
+    }
+    let points = |v: &mut Vec<u8>, c: &[CurvePoint]| {
+        put16(v, c.len().min(19) as u16);
         for p in c.iter().take(19) {
-            put16(&mut v, q255(p.output));
-            put16(&mut v, q255(p.input));
+            put16(v, q255(p.output));
+            put16(v, q255(p.input));
         }
+    };
+    for c in curves() {
+        points(&mut v, c);
+    }
+    // Photoshop follows the legacy lists with a `Crv ` section (version 4) that repeats each
+    // curve after its channel index, the bitmap bit; readers that require it reject the block.
+    v.extend_from_slice(b"Crv ");
+    put16(&mut v, 4);
+    v.extend_from_slice(&(curves().count() as u32).to_be_bytes());
+    for (channel, c) in curves().enumerate() {
+        put16(&mut v, channel as u16);
+        points(&mut v, c);
     }
     v
 }

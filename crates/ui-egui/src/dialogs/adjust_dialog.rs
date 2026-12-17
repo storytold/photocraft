@@ -227,6 +227,8 @@ pub(crate) struct OpenAdjust {
     pub(crate) setup: Arc<Mutex<EditorSetup>>,
     /// The recorded parameters the value was seeded from, for seeding again when an unresolved target resolves.
     recorded: Value,
+    /// Whether this interactive Color Balance opening saves Preview as a user preference.
+    remember_color_balance_preview: bool,
     /// The captured parameters a Smart Filter edit lays over the recorded ones through the engine's normal form.
     normalized: Option<Value>,
 }
@@ -530,7 +532,8 @@ pub(crate) fn add_point(app: &mut PhotocraftApp, at: [f64; 2], every_channel: bo
 /// the reference application's Photo Filter reopens at Warming Filter (85) and 25 % every time,
 /// but with Preserve Luminosity as last confirmed (measured 2026-11-08, #9879). ⌥ still reopens
 /// at all the last settings ([`open_last`]).
-const KEEPS_LAST: &[(&str, &str)] = &[("photoFilter", "preserveLuminosity")];
+const KEEPS_LAST: &[(&str, &str)] = &[("photoFilter", "preserveLuminosity"), ("colorBalance", "preserveLuminosity")];
+const COLOR_BALANCE_PREVIEW: &str = "ui.colorBalancePreview";
 
 /// The saved-tier key of the settings last confirmed in the dialog of `kind`.
 pub fn last_key(kind: &str) -> SaveKey {
@@ -546,6 +549,9 @@ fn last_confirmed(app: &PhotocraftApp, kind: &str) -> Option<Value> {
 /// which keep their last confirmed value.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
     let id = open_with_params_checked(app, command, &json!({})).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
+    if let Some(open) = &mut app.adjust_open {
+        open.remember_color_balance_preview = open.kind == "colorBalance";
+    }
     let kind = command.strip_prefix(PREFIX).unwrap_or_default();
     let last = last_confirmed(app, kind);
     let kept: Map<String, Value> = KEEPS_LAST
@@ -842,6 +848,10 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
     if let Some(canvas) = canvas {
         dialog = dialog.canvas(canvas);
     }
+    if kind == "colorBalance" && smart.is_none() {
+        let preview = app.session.prefs().dialogs.get(COLOR_BALANCE_PREVIEW).and_then(Value::as_bool).unwrap_or(true);
+        dialog = dialog.preview(preview);
+    }
     if kind == "curves" {
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
     }
@@ -859,6 +869,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         picked: None,
         setup,
         recorded,
+        remember_color_balance_preview: false,
         normalized,
     });
     Ok(id)
@@ -1299,6 +1310,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(id) = app.adjust_open.as_ref().map(|open| open.id)
         && hosted(app, id).is_some()
     {
+        if app.adjust_open.as_ref().is_some_and(|open| open.remember_color_balance_preview)
+            && let Some(preview) = hosted(app, id).map(|dialog| dialog.is_previewing())
+            && preview != app.session.prefs().dialogs.get(COLOR_BALANCE_PREVIEW).and_then(Value::as_bool).unwrap_or(true)
+        {
+            app.session.prefs.edit(|prefs| {
+                prefs.dialogs.insert(COLOR_BALANCE_PREVIEW.into(), json!(preview));
+            });
+        }
         answer_asks(app, id);
         follow_target(app, id);
         answer_held(app, ctx, id);

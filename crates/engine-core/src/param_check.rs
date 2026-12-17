@@ -84,6 +84,9 @@ fn implied(id: &str, key: &str) -> bool {
         || (id == "image.adjustments.colorLookup" && matches!(key, "lutCube" | "lutSize" | "lutPicked" | "lutError"))
         // Desktop preflight supplies this typed brush transiently; it is stripped from the action journal.
         || (id == "tool.presets.select" && key == "brushBase")
+        // A new filter layer takes the filter's parameters and, as a new adjustment layer does,
+        // the path that masks it (`filter_layer::new_filter_layer`).
+        || (id.starts_with(crate::filter_layer::NEW_PREFIX) && key == "path")
         || key.starts_with('_')
 }
 

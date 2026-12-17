@@ -353,6 +353,7 @@ fn inside_stroke() -> Effect {
         position: StrokePosition::Inside,
         paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
         overprint: false,
+        fill: Default::default(),
     })
 }
 
@@ -363,6 +364,7 @@ fn outside_stroke() -> Effect {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
         overprint: false,
+        fill: Default::default(),
     })
 }
 
@@ -384,6 +386,7 @@ fn shapeless_stroke_tile_skips_match_full_region_across_blending_settings() {
                             position,
                             paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
                             overprint: false,
+                            fill: Default::default(),
                         })];
                         l.blend = blend;
                         l.fill_opacity = fill;
@@ -732,6 +735,86 @@ fn transparency_shapes_off_ignores_masks_and_reaches_groups() {
     }
 }
 
+/// Transparency Shapes Layer off on a clipped layer of the special eight (#12412). Clipped to an
+/// opaque base that fills the canvas, the layer reads the same pixels as it would unclipped over
+/// them, so the numbers Photoshop gave for [`transparency_shapes_off_blends_alpha_as_fill`] hold
+/// here: a base of (90, 110, 130), the layer (200, 150, 80) at alpha 30 % and 70 %, Opacity 53 %.
+/// The base keeps its own alpha, and a mask on the clipped layer is still not its transparency.
+#[test]
+fn transparency_shapes_off_blends_a_clipped_layers_alpha_as_fill() {
+    const A30: f32 = 77.0 / 255.0;
+    const A70: f32 = 179.0 / 255.0;
+    let o53 = 135.0 / 255.0;
+    let px = |c: [u8; 3], a: f32| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, a];
+    let make = |depth: SampleType, mode: BlendMode, base_alpha: f32, tsl: bool| {
+        let mut d = doc(depth, false);
+        let base = solid(&d, "base", full(&d), px([90, 110, 130], base_alpha));
+        let mut l = solid(&d, "a30", Rect::new(0, 0, 6, 8), px([200, 150, 80], A30));
+        l.surface_mut().unwrap().fill_rect(Rect::new(6, 0, 12, 8), &photocraft_raster::from_rgba(&d.pixel_format(), px([200, 150, 80], A70)));
+        l.clipped = true;
+        l.blend = mode;
+        l.opacity = o53;
+        l.advanced.transparency_shapes = tsl;
+        d.layers.extend([base, l]);
+        d
+    };
+    // (mode, off at 30 %, off at 70 %, on at 30 %, on at 70 %)
+    type Rgb = [u8; 3];
+    let measured: [(BlendMode, Rgb, Rgb, Rgb, Rgb); 5] = [
+        (BlendMode::ColorDodge, [105, 123, 137], [148, 151, 150], [117, 133, 139], [151, 164, 152]),
+        (BlendMode::ColorBurn, [84, 99, 113], [74, 79, 69], [83, 94, 109], [73, 72, 82]),
+        (BlendMode::LinearDodge, [122, 134, 143], [164, 166, 160], [117, 133, 143], [151, 164, 160]),
+        (BlendMode::HardMix, [98, 111, 119], [133, 117, 75], [117, 133, 109], [151, 164, 82]),
+        (BlendMode::Difference, [58, 86, 117], [69, 54, 100], [93, 99, 117], [97, 84, 100]),
+    ];
+    for depth in DEPTHS {
+        for (mode, off30, off70, on30, on70) in measured {
+            // A 32-bit document's Linear Dodge doesn't clip at 1 (psblend::HDR).
+            if depth == SampleType::F32 && mode == BlendMode::LinearDodge {
+                continue;
+            }
+            // The blend sees the base as opaque, then the base's alpha comes back.
+            for base_alpha in [1.0, 0.5] {
+                let what = format!("{mode:?} clipped to a base of alpha {base_alpha}");
+                let off = make(depth, mode, base_alpha, false);
+                check(&off, 2, 4, px(off30, base_alpha), &format!("{what}, off, alpha 30 %"));
+                check(&off, 9, 4, px(off70, base_alpha), &format!("{what}, off, alpha 70 %"));
+                let on = make(depth, mode, base_alpha, true);
+                check(&on, 2, 4, px(on30, base_alpha), &format!("{what}, on, alpha 30 %"));
+                check(&on, 9, 4, px(on70, base_alpha), &format!("{what}, on, alpha 70 %"));
+                assert!(advanced_active(&off.layers[1], &[]), "{what}: the GPU leaves it to the CPU");
+            }
+        }
+        // Modes outside the special eight look the same either way.
+        for mode in [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen, BlendMode::Overlay] {
+            let (off, on) = (make(depth, mode, 1.0, false), make(depth, mode, 1.0, true));
+            assert_eq!(render(&off, off.bounds()).px, render(&on, on.bounds()).px, "{mode:?}");
+        }
+        // An opaque clipped layer under a 30 % mask draws the same with the option on or off:
+        // the pixel of the layer at alpha 30 % with the option on, where alpha is coverage.
+        for (mode, _, _, on30, _) in measured {
+            if depth == SampleType::F32 && mode == BlendMode::LinearDodge {
+                continue;
+            }
+            let masked = |tsl: bool| {
+                let mut d = doc(depth, false);
+                let base = solid(&d, "base", full(&d), px([90, 110, 130], 1.0));
+                let mut l = solid(&d, "l", full(&d), px([200, 150, 80], 1.0));
+                l.clipped = true;
+                l.blend = mode;
+                l.opacity = o53;
+                l.mask = Some(LayerMask { surface: photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[A30]), ..LayerMask::reveal_all() });
+                l.advanced.transparency_shapes = tsl;
+                d.layers.extend([base, l]);
+                render(&d, d.bounds()).into_px()
+            };
+            let (off, on) = (masked(false), masked(true));
+            assert!(off.iter().zip(&on).all(|(a, b)| close(*a, *b)), "{mode:?} ({depth:?}): a mask is not the layer's transparency");
+            assert!(off.iter().chain(&on).all(|p| close(*p, px(on30, 1.0))), "{mode:?} ({depth:?}): the mask is 30 % coverage: {:?}, {:?}", off[0], on[0]);
+        }
+    }
+}
+
 /// #24130: a clipped layer with Transparency Shapes Layer off in one of the special eight must
 /// blend exactly as the same layer unclipped over the same opaque base: the masks carry the
 /// coverage and the layer's own alpha enters the blend as Fill, instead of Fill folded into
@@ -824,6 +907,52 @@ fn transparency_shapes_off_keeps_a_frames_stroke() {
     }
 }
 
+/// A Photoshop Frame's stroke lies outside the frame's vector mask, so the mask doesn't cover it.
+/// Clipped in one of the special eight with Transparency Shapes Layer off, the stroke still draws
+/// as it does with the option on, and the frame's content still blends its alpha as Fill.
+#[test]
+fn transparency_shapes_off_keeps_a_clipped_frames_stroke() {
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath, VectorMask};
+    let base_px = [90.0 / 255.0, 110.0 / 255.0, 130.0 / 255.0, 1.0];
+    for depth in DEPTHS {
+        for mode in [BlendMode::ColorDodge, BlendMode::Difference] {
+            let make = |tsl: bool| {
+                let mut d = doc(depth, false);
+                let base = solid(&d, "base", full(&d), base_px);
+                let photo = solid(&d, "photo", full(&d), [200.0 / 255.0, 150.0 / 255.0, 80.0 / 255.0, 0.3]);
+                // The frame is x 4..8, y 2..6; its 2 px outside stroke covers x 2..4 left of it.
+                let mut frame = Layer::group("Frame 1", vec![photo]);
+                frame.vector_mask = Some(VectorMask::new(Path::new(vec![Subpath::polygon(&[(4.0, 2.0), (8.0, 2.0), (8.0, 6.0), (4.0, 6.0)])])));
+                if let LayerContent::Group(g) = &mut frame.content {
+                    g.frame_stroke =
+                        Some(ShapeStroke { width: 2.0, align: StrokeAlign::Outside, paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)), ..Default::default() });
+                }
+                frame.clipped = true;
+                frame.blend = mode;
+                frame.advanced.transparency_shapes = tsl;
+                d.layers.extend([base, frame]);
+                d
+            };
+            let (off, on) = (make(false), make(true));
+            let at = |d: &Document, x: i32, y: i32| render(d, Rect::from_xywh(x, y, 1, 1)).px[0];
+            let what = format!("{mode:?} ({depth:?})");
+            assert!(!close(at(&on, 3, 4), base_px), "{what}: the stroke draws with the option on: {:?}", at(&on, 3, 4));
+            check(&off, 3, 4, at(&on, 3, 4), &format!("{what}: the stroke outside the frame's mask"));
+            // Alpha as Fill: the photo opaque over the base at a Fill of 30 % reads the same pixel.
+            let mut filled = doc(depth, false);
+            let mut opaque = solid(&filled, "photo", full(&filled), [200.0 / 255.0, 150.0 / 255.0, 80.0 / 255.0, 1.0]);
+            opaque.blend = mode;
+            opaque.fill_opacity = 0.3;
+            let base = solid(&filled, "base", full(&filled), base_px);
+            filled.layers.extend([base, opaque]);
+            let want = at(&filled, 6, 4);
+            assert!(!close(want, base_px) && !close(want, at(&on, 6, 4)), "{what}: Fill 30 % is neither the base nor the option on: {want:?}");
+            check(&off, 6, 4, want, &format!("{what}: the content's alpha is Fill with the option off"));
+            assert!(close(at(&off, 0, 4), base_px), "{what}: nothing past the stroke: {:?}", at(&off, 0, 4));
+        }
+    }
+}
+
 /// A clipped knockout in a Transparency Shapes Layer off base of the special eight: the knockout
 /// stops at the base's own content (Blend Clipped Layers as Group), so it gives back the base's
 /// colour without touching its alpha, and the base's transparency still blends as Fill under a
@@ -857,6 +986,115 @@ fn transparency_shapes_off_keeps_the_base_alpha_under_a_clipped_knockout() {
             }
             assert!(!close(got[6 * 12 + 8], alone[6 * 12 + 8]), "{what}: the red shows outside the knocker");
             check(&d, 4, 3, alone[3 * 12 + 4], &what);
+        }
+    }
+}
+
+/// The smallest rect holding every pixel that differs between two whole-canvas renders.
+fn changed_rect(a: &Document, b: &Document) -> Rect {
+    let (ra, rb) = (render(a, a.bounds()), render(b, b.bounds()));
+    let w = a.bounds().width() as i32;
+    let mut acc = Rect::EMPTY;
+    for (i, (p, q)) in ra.px.iter().zip(&rb.px).enumerate() {
+        if !close(*p, *q) {
+            let (x, y) = ((i as i32) % w, (i as i32) / w);
+            let px = Rect::from_xywh(x, y, 1, 1);
+            acc = if acc.is_empty() { px } else { acc.union(&px) };
+        }
+    }
+    acc
+}
+
+/// The layer at `path` (indices from the top-level list down through groups), mutably.
+fn at<'a>(layers: &'a mut [Layer], path: &[usize]) -> &'a mut Layer {
+    let (first, rest) = path.split_first().unwrap();
+    let l = &mut layers[*first];
+    if rest.is_empty() { l } else { at(l.children_mut().unwrap(), rest) }
+}
+
+/// Hiding the layer at `path` changes only pixels inside its `change_bounds_in` (or anywhere,
+/// when that is `None`).
+#[track_caller]
+fn hiding_stays_in_change_bounds(d: &Document, path: &[usize], what: &str) {
+    let canvas = d.bounds();
+    let (last, outer) = path.split_last().unwrap();
+    // The sibling list holding the layer, and the lists around it, outermost first.
+    let mut ancestors: Vec<(&[Layer], usize)> = Vec::new();
+    let mut list: &[Layer] = &d.layers;
+    for &i in outer {
+        ancestors.push((list, i));
+        list = list[i].children().unwrap();
+    }
+    let bounds = change_bounds_in(list, *last, &ancestors, d.depth, canvas);
+    let mut hidden = d.clone();
+    at(&mut hidden.layers, path).visible = false;
+    let changed = changed_rect(d, &hidden);
+    if let Some(b) = bounds {
+        assert_eq!(changed.intersect(&b), changed, "{what}: pixels changed in {changed:?}, outside the change bounds {b:?}");
+    }
+}
+
+#[test]
+fn hiding_a_knockout_group_stays_in_its_change_bounds() {
+    for depth in DEPTHS {
+        for blend in [BlendMode::Normal, BlendMode::PassThrough] {
+            for knockout in [Knockout::None, Knockout::Shallow, Knockout::Deep] {
+                for shapes in [true, false] {
+                    for fill in [1.0, 0.5, 0.0] {
+                        let mut d = doc(depth, true);
+                        let green = solid(&d, "green", full(&d), GREEN);
+                        let red = solid(&d, "red", Rect::new(2, 2, 4, 4), RED);
+                        let mut g = Layer::group("g", vec![red]);
+                        g.blend = blend;
+                        g.fill_opacity = fill;
+                        g.advanced.knockout = knockout;
+                        g.advanced.transparency_shapes = shapes;
+                        d.layers.push(green);
+                        d.layers.push(g);
+                        let what = format!("{depth:?} {blend:?} group, {knockout:?}, shapes {shapes}, fill {fill}");
+                        hiding_stays_in_change_bounds(&d, &[2], &what);
+                        // The same group inside a pass-through group, and inside an isolated one.
+                        for outer_blend in [BlendMode::PassThrough, BlendMode::Normal] {
+                            let mut n = doc(depth, true);
+                            let green = solid(&n, "green", full(&n), GREEN);
+                            let g = d.layers[2].clone();
+                            let mut outer = Layer::group("outer", vec![solid(&n, "blue", Rect::new(8, 0, 12, 8), BLUE), g]);
+                            outer.blend = outer_blend;
+                            n.layers.push(green);
+                            n.layers.push(outer);
+                            hiding_stays_in_change_bounds(&n, &[2, 1], &format!("{what}, in a {outer_blend:?} group"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hiding_a_knockout_layer_in_a_group_stays_in_its_change_bounds() {
+    for depth in DEPTHS {
+        for blend in [BlendMode::Normal, BlendMode::PassThrough] {
+            for knockout in [Knockout::Shallow, Knockout::Deep] {
+                for shapes in [true, false] {
+                    for fill in [0.0, 0.5] {
+                        let mut d = doc(depth, true);
+                        let green = solid(&d, "green", full(&d), GREEN);
+                        let red = solid(&d, "red", full(&d), RED);
+                        let mut k = solid(&d, "knock", Rect::new(2, 2, 4, 4), BLUE);
+                        k.advanced.knockout = knockout;
+                        k.advanced.transparency_shapes = shapes;
+                        k.fill_opacity = fill;
+                        let mut g = Layer::group("g", vec![red, k]);
+                        g.blend = blend;
+                        d.layers.push(green);
+                        d.layers.push(g);
+                        let what = format!("{depth:?} {knockout:?} layer, shapes {shapes}, fill {fill}, in a {blend:?} group");
+                        hiding_stays_in_change_bounds(&d, &[2, 1], &what);
+                        hiding_stays_in_change_bounds(&d, &[2], &format!("{what}: the group"));
+                    }
+                }
+            }
         }
     }
 }

@@ -76,7 +76,7 @@ fn ended(app: &PhotocraftApp, id: LayerId, before: &[String], how: &str) {
     let after = history(app);
     assert!(app.ui.text_edit.is_none(), "{how}: the session ended");
     assert_eq!(after.len(), before.len() + 1, "{how}: exactly one new history state, in {after:?}");
-    assert_eq!(after.last().map(String::as_str), Some("Edit Type"), "{how}: the name other edits of an existing type layer carry");
+    assert_eq!(after.last().map(String::as_str), Some("Edit Type Layer"), "{how}: the name other edits of an existing type layer carry");
     assert_eq!(text_of(app, id), "Hello", "{how}: the layer is unchanged");
 }
 
@@ -136,7 +136,7 @@ fn a_changed_edit_still_gives_one_state_not_two() {
     crate::type_tool::commit(&mut app);
     let after = history(&app);
     assert_eq!(after.len(), before.len() + 1, "ending it adds no second state, in {after:?}");
-    assert_eq!(after.last().map(String::as_str), Some("Edit Type"));
+    assert_eq!(after.last().map(String::as_str), Some("Edit Type Layer"));
 }
 
 /// Undo of the state an unchanged edit left behind takes the document back to where it was.
@@ -204,7 +204,7 @@ fn an_unchanged_edit_still_records_after_an_earlier_session_stepped() {
     crate::type_tool::commit(&mut app);
     let after = history(&app);
     assert_eq!(after.len(), before.len() + 1, "the second, unchanged session records, in {after:?}");
-    assert_eq!(after.last().map(String::as_str), Some("Edit Type"));
+    assert_eq!(after.last().map(String::as_str), Some("Edit Type Layer"));
     assert_eq!(text_of(&app, id), "Hello");
 }
 
