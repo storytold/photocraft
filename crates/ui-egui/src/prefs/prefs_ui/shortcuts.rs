@@ -741,18 +741,28 @@ fn taskspace_note(apply_to_all: bool, keymap: &Keymap) -> KeyNote {
     })
 }
 
-/// Apply to All Commands (#25170): a toolbar tool's new keys go to the same tool in every workspace, taken from the
-/// workspace's other commands that held them. It runs inside the edit, so one Undo takes both back.
+/// Apply to All Commands (#25170): the edit of a toolbar tool's keys is made to the same tool in every workspace too.
+/// The keys the edit gave the tool go to the workspace's tool, taken from the workspace's other commands that held them
+/// (the keys the waiting key's warning names), and the keys it took from the tool leave it. Keys the edit left alone
+/// stay as each workspace has them. It runs inside the edit, so one Undo takes both back.
 fn give_to_taskspaces(keymap: &mut Keymap, command: &CommandRef, before: &Keymap) {
     let Some(def) = keymap.bindable(command).filter(|def| is_toolbar_tool(def)) else { return };
-    let keys = keymap.bindings(command);
-    if keys == before.bindings(command) {
+    let (now, was) = (keymap.bindings(command), before.bindings(command));
+    let added: Vec<Binding> = now.iter().filter(|key| !was.contains(key)).cloned().collect();
+    let removed: Vec<Binding> = was.iter().filter(|key| !now.contains(key)).cloned().collect();
+    if added.is_empty() && removed.is_empty() {
         return;
     }
     let twins: Vec<CommandRef> = taskspaces::same_tool(&def.label).map(|k| CommandRef::new(k.id)).collect();
     for twin in &twins {
+        let mut keys: Vec<Binding> = keymap.bindings(twin).into_iter().filter(|key| !removed.contains(key)).collect();
+        for key in &added {
+            if !keys.contains(key) {
+                keys.push(key.clone());
+            }
+        }
         // A key the workspace cannot take leaves that workspace's tool as it was.
-        let _ = keymap.set_bindings(twin, keys.clone(), craft::keymap::Policy::Steal);
+        let _ = keymap.set_bindings(twin, keys, craft::keymap::Policy::Steal);
     }
 }
 

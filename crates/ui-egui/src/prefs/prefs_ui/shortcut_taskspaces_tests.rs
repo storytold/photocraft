@@ -208,6 +208,26 @@ fn ticked_a_tool_key_goes_to_the_same_tool_in_every_workspace() {
     assert_eq!(keys(h.state(), "selectMask.zoom"), ["Z"], "the other tools keep theirs");
 }
 
+/// Ticked, only the key the edit changes goes to the workspaces: a second key the toolbar's tool already had stays out
+/// of them, so a workspace command holding it keeps it, as the waiting key's warning (which names nothing) said.
+#[test]
+fn ticked_only_the_changed_key_goes_to_the_workspaces() {
+    let mut h = harness();
+    open(&mut h);
+    choose(&mut h, TOOL_AREA);
+    let second = craft::keymap::Binding::parse("K").expect("a key");
+    super::shortcuts::assign(h.state_mut(), &CommandRef::new("tools.select.hand"), second, craft::keymap::Policy::Keep).expect("a second key");
+    h.run_steps(2);
+    click_tick(&mut h);
+    find(&mut h, "Hand");
+    press(&mut h, "Hand Tool: H", Key::G);
+    assert!(!texts(&h).iter().any(|t| t.contains(IN_USE)), "G takes nothing in the workspaces");
+    accept(&mut h);
+    assert_eq!(keys(h.state(), "tools.select.hand"), ["G", "K"]);
+    assert_eq!(keys(h.state(), "selectMask.hand"), ["G"], "H leaves the workspace's Hand Tool and G comes in; K stays out");
+    assert_eq!(keys(h.state(), "maskView.black_and_white"), ["K"], "Black & White keeps K");
+}
+
 /// Unticked, a tool's key stays with the toolbar's tool, and the waiting key warns of nothing in the workspaces.
 #[test]
 fn unticked_a_tool_key_leaves_the_workspaces_alone() {
@@ -248,6 +268,20 @@ fn headless_keyboard_shortcuts_sets_workspace_keys_and_applies_to_all() {
         assert_eq!(prefs.shortcuts.get(id).map(String::as_str), Some("K"), "{id}");
     }
     assert_eq!(prefs.shortcuts.get("maskView.black_and_white").map(String::as_str), Some(""));
+
+    // Only keys the call really takes are named: none without conflict removal, none from a command it gives keys itself.
+    let mut s = photocraft_engine::Session::new();
+    let reply = s
+        .execute("edit.keyboardShortcuts", json!({"set": {"tools.select.hand": "K"}, "applyToAll": true, "removeConflicts": false}))
+        .expect("without conflict removal");
+    assert!(reply.get("changedInUse").is_none(), "nothing is taken: {reply}");
+    assert!(!s.prefs().shortcuts.contains_key("maskView.black_and_white"), "Black & White keeps K");
+    let mut s = photocraft_engine::Session::new();
+    let reply = s
+        .execute("edit.keyboardShortcuts", json!({"set": {"tools.select.hand": "K", "maskView.black_and_white": "Q"}, "applyToAll": true}))
+        .expect("Black & White moves in the same call");
+    assert!(reply.get("changedInUse").is_none(), "Black & White gets its own key: {reply}");
+    assert_eq!(s.prefs().shortcuts.get("maskView.black_and_white").map(String::as_str), Some("Q"));
 
     let mut s = photocraft_engine::Session::new();
     let reply = s.execute("edit.keyboardShortcuts", json!({"set": {"tools.select.hand": "K"}})).expect("without the tick");

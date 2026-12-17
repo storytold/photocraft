@@ -173,7 +173,8 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
         .collect();
     // Apply to All Commands (#25170): a key given to a tool goes to the same tool in every workspace, and the keys it
     // takes there from the workspace's other commands are named in the reply.
-    let (set, changed_in_use) = if p.get("applyToAll").and_then(Value::as_bool).unwrap_or(false) { apply_to_all(&next, set) } else { (set, Vec::new()) };
+    let (set, changed_in_use) =
+        if p.get("applyToAll").and_then(Value::as_bool).unwrap_or(false) { apply_to_all(&next, set, alts, p) } else { (set, Vec::new()) };
     changed |= apply_shortcut_changes(&mut next, p, &set, alts, cmd)?;
     // Then the sets are saved, deleted or switched, from the bindings as they now stand.
     changed |= crate::shortcut_sets::store(&mut next, p).map_err(|e| bad(cmd, e))?;
@@ -410,8 +411,15 @@ fn apply_shortcut_changes(
 
 /// Apply to All Commands (#25170): `set` with each tool's key also given to the same tool in every workspace (unless
 /// the call gives that one a key itself), and the workspace commands the key will be taken from, as the dialog's
-/// warning names them ("Taskspaces > Select and Mask > Black & White").
-fn apply_to_all(prefs: &Preferences, set: serde_json::Map<String, Value>) -> (serde_json::Map<String, Value>, Vec<String>) {
+/// warning names them ("Taskspaces > Select and Mask > Black & White"). Only keys the call really takes are named: none
+/// with `removeConflicts: false`, and none from a command the call gives keys itself.
+fn apply_to_all(
+    prefs: &Preferences,
+    set: serde_json::Map<String, Value>,
+    alts: &serde_json::Map<String, Value>,
+    p: &Value,
+) -> (serde_json::Map<String, Value>, Vec<String>) {
+    let removes = p.get("removeConflicts").and_then(Value::as_bool).unwrap_or(true);
     let mut out = set.clone();
     let mut in_use = Vec::new();
     for (id, v) in &set {
@@ -420,8 +428,9 @@ fn apply_to_all(prefs: &Preferences, set: serde_json::Map<String, Value>) -> (se
         let wanted = normalize_shortcut(key);
         for twin in same_tool(label).filter(|t| !set.contains_key(t.id)) {
             out.insert(twin.id.to_owned(), v.clone());
-            let Some(wanted) = wanted.as_deref() else { continue };
-            for other in TASKSPACE_KEYS.iter().filter(|o| o.scope == twin.scope && !o.is_tool()) {
+            let Some(wanted) = wanted.as_deref().filter(|_| removes) else { continue };
+            let kept = |id: &str| set.contains_key(id) || alts.contains_key(id);
+            for other in TASKSPACE_KEYS.iter().filter(|o| o.scope == twin.scope && !o.is_tool() && !kept(o.id)) {
                 let main = prefs.shortcut(other.id, other.defaults.first().copied());
                 let held = main.and_then(normalize_shortcut).as_deref() == Some(wanted) || prefs.alternates(other.id, main).iter().any(|k| k == wanted);
                 if held && !in_use.contains(&other.place()) {
