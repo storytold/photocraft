@@ -57,6 +57,8 @@ impl ToolTips<u8> for QuickMaskTip {
 struct Pending {
     last_frame: u64,
     up_frames: u8,
+    /// The document the double click was on; another active document cancels the action.
+    document: Option<usize>,
 }
 
 /// Frames with the primary button up to let the click that ends the double click run its toggle first.
@@ -68,11 +70,16 @@ pub(super) fn after_button(app: &mut PhotocraftApp, ui: &egui::Ui, double_clicke
     let ctx = ui.ctx();
     let key = egui::Id::unique("quick-mask-double-click");
     let frame = ctx.cumulative_frame_nr();
+    let document = app.session.active_index();
     let mut pending: Option<Pending> = ctx.data(|d| d.get_temp(key));
     if double_clicked {
-        pending = Some(Pending { last_frame: frame, up_frames: 0 });
+        pending = Some(Pending { last_frame: frame, up_frames: 0, document });
     }
     let Some(mut p) = pending else { return };
+    if p.document != document {
+        ctx.data_mut(|d| d.remove::<Pending>(key));
+        return;
+    }
     if p.last_frame != frame || double_clicked {
         if !double_clicked && !ctx.input(|i| i.pointer.primary_down()) {
             p.up_frames += 1;

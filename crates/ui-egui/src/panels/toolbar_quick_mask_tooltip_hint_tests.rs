@@ -100,3 +100,20 @@ fn a_single_click_opens_no_dialog() {
     assert!(in_quick_mask(&h));
     assert!(h.state().framework.dialogs.is_empty());
 }
+
+#[test]
+fn switching_documents_before_the_double_click_settles_opens_no_dialog() {
+    let mut h = harness();
+    h.state_mut().run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    assert!(h.state_mut().session.set_active(0));
+    h.run_steps(3);
+    let at = button_rect(&h).center();
+    click(&mut h, at);
+    // The second press makes it a double click; the other document becomes active before the second release.
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(1);
+    assert!(h.state_mut().session.set_active(1));
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(10);
+    assert!(h.state().framework.dialogs.is_empty(), "the double click was on another document");
+}
