@@ -1062,7 +1062,7 @@ fn ui_font_size(ctx: &egui::Context) -> UiFontSize {
     ctx.data(|d| d.get_temp::<UiFontSize>(ui_fonts_id())).unwrap_or_default()
 }
 
-fn font_scale(size: UiFontSize) -> f32 {
+pub(crate) fn font_scale(size: UiFontSize) -> f32 {
     match size {
         UiFontSize::Tiny => 10.0 / 12.0,
         UiFontSize::Small => 1.0,
