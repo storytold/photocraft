@@ -39,15 +39,36 @@ def children(lines, indent):
     return out
 
 
+def uncommented(text):
+    return re.sub(r'(^|\s)#.*', '', text).strip()
+
+
+def quoted(text):
+    """A single- or double-quoted scalar; only a comment may follow the closing quote."""
+    quote, end = text[0], 1
+    while True:
+        end = text.find(quote, end)
+        if end < 0:
+            raise ValueError(f'ci.yml: unterminated quoted value: {text!r}')
+        if quote == "'" and text[end + 1:end + 2] == "'":
+            end += 2
+            continue
+        break
+    value, after = text[1:end], text[end + 1:]
+    if quote == '"' and '\\' in value:
+        raise ValueError(f'ci.yml: escapes in double-quoted values are not read: {text!r}')
+    if uncommented(after):
+        raise ValueError(f'ci.yml: text after a quoted value: {text!r}')
+    return value.replace("''", "'") if quote == "'" else value
+
+
 def scalar(block):
     head, rest = block[0].strip(), [line.strip() for line in block[1:]]
-    if head in ('>', '>-', '|', '|-'):
+    if uncommented(head) in ('>', '>-', '|', '|-'):
         return (' ' if head[0] == '>' else '\n').join(rest)
-    if head[:1] == "'":
-        return ' '.join([head, *rest])[1:-1].replace("''", "'")
-    if head[:1] == '"':
-        return ' '.join([head, *rest])[1:-1]
-    return ' '.join([re.sub(r'(^|\s)#.*', '', head), *rest]).strip()
+    if head[:1] in ('"', "'"):
+        return quoted(' '.join([head, *rest]))
+    return ' '.join(filter(None, map(uncommented, [head, *rest])))
 
 
 def flow_list(block):
