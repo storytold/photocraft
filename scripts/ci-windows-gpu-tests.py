@@ -256,7 +256,11 @@ def linux_to_skip(changed, packages, root, reads=None):
         return []
     deps = workspace_deps(packages)
     keep = tree_readers(changed, reads, package_dirs(packages, root).values())
-    return sorted(n for n in deps if n != GPU and n not in keep and not (inputs_of(n, deps) & owners))
+    skipped = {n for n in deps if n != GPU and n not in keep and not (inputs_of(n, deps) & owners)}
+    # UI droplet tests launch the CLI even though the UI has no Cargo dependency on it.
+    if 'photocraft-ui-egui' in deps and 'photocraft-ui-egui' not in skipped:
+        skipped.discard('photocraft-cli')
+    return sorted(skipped)
 
 
 def changed_files(base, cwd=None):

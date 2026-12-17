@@ -36,6 +36,7 @@ mod bounded_readback;
 mod camera_raw;
 mod device_loss;
 mod gles_shaders;
+mod init_timeout;
 mod parity;
 mod pipeline_errors;
 mod pipelines;
