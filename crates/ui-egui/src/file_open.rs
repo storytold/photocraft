@@ -527,6 +527,8 @@ impl PhotocraftApp {
             match self.open_path_placed(&path, None, order) {
                 Ok(_) => {
                     self.jobs.pending_opens.pop_front();
+                    // An open that finished without a job leaves no later event to end the batch.
+                    crate::jobs_ui::end_batch(self);
                 }
                 Err(e) if crate::jobs_ui::is_job_limit_error(&e) => break,
                 Err(e) => {

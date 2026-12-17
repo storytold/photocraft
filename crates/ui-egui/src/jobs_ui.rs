@@ -95,7 +95,8 @@ const TOO_MANY_JOBS: &str = "too many background jobs";
 
 /// Whether `error` is the engine's background-job-limit refusal.
 pub(crate) fn is_job_limit_error(error: &str) -> bool {
-    error.contains(TOO_MANY_JOBS)
+    // The refusal starts the message: a path-prefixed read error naming such a file is not it.
+    error.starts_with(TOO_MANY_JOBS)
 }
 
 /// A file being placed in the background (File › Place, or a file dropped on the canvas): Free

@@ -886,9 +886,7 @@ fn batch_opens_past_the_job_limit_queue_instead_of_failing() {
     let ctx = app.ctx().clone();
     app.background_jobs = true;
     let before = app.session.documents().len();
-    let dir = std::env::temp_dir().join("photocraft-batch-limit");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tempfile::Builder::new().prefix("photocraft-batch-limit-").tempdir().unwrap().keep();
     let write = |name: &str| {
         let path = dir.join(name);
         std::fs::write(&path, png_bytes(800, 800)).unwrap();
