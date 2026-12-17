@@ -36,7 +36,7 @@ pub(crate) struct ToolSelection {
     row: ToolPreset,
     unique: bool,
     revision: (u64, u64),
-    rows: Vec<ToolPreset>,
+    duplicate_rows: Option<Vec<ToolPreset>>,
 }
 
 /// The tracked library's source and write count.
@@ -56,7 +56,7 @@ pub(crate) fn remember_selection(app: &mut PhotocraftApp, key: &str) {
             row: row.clone(),
             unique: presets.iter().filter(|p| *p == row).count() == 1,
             revision: revision(app),
-            rows: presets.clone(),
+            duplicate_rows: (presets.iter().filter(|p| *p == row).count() > 1).then(|| presets.clone()),
         }
     });
     app.ui.presets_ui.tool_selection = selected;
@@ -75,6 +75,10 @@ pub(crate) fn reconcile_selection(app: &mut PhotocraftApp) {
         return;
     };
     if selection_is_current(app) {
+        let observed = revision(app);
+        if let Some(selection) = &mut app.ui.presets_ui.tool_selection {
+            selection.revision = observed;
+        }
         return;
     }
     let next = app.ui.presets_ui.tool_selection.as_ref().filter(|s| &s.key == key && s.unique).and_then(|s| {
@@ -100,7 +104,8 @@ pub(crate) fn reconcile_selection(app: &mut PhotocraftApp) {
 pub(crate) fn selection_is_current(app: &PhotocraftApp) -> bool {
     app.ui.presets_ui.tool_selection.as_ref().is_some_and(|s| {
         Some(&s.key) == app.ui.presets_ui.selected.get("toolPresets")
-            && (s.revision == revision(app) || (s.revision.0 == revision(app).0 && s.rows == app.session.presets().tool_presets))
+            && (s.revision == revision(app)
+                || (s.revision.0 == revision(app).0 && s.duplicate_rows.as_ref().is_some_and(|rows| *rows == app.session.presets().tool_presets)))
     })
 }
 
@@ -385,6 +390,24 @@ mod tests {
         reconcile_selection(&mut app);
         assert!(selection_is_current(&app));
         assert_eq!(app.ui.presets_ui.selected.get("toolPresets"), Some(&key));
+    }
+    #[test]
+    fn identical_print_size_selection_survives_saving_the_set() {
+        let mut app = app();
+        app.run("tool.presets.loadSet", json!({"set": "printSize", "mode": "replace"})).unwrap();
+        app.run("tool.presets.loadSet", json!({"set": "printSize", "mode": "append"})).unwrap();
+        let key = row_key("Selection 4 x 6 in", 1);
+        remember_selection(&mut app, &key);
+        assert!(app.ui.presets_ui.tool_selection.as_ref().is_some_and(|s| !s.unique));
+        app.run("tool.presets.save", json!({"path": "/sets/print.pcpresets", "listOnly": true})).unwrap();
+        reconcile_selection(&mut app);
+        assert!(selection_is_current(&app));
+        assert_eq!(app.ui.presets_ui.selected.get("toolPresets"), Some(&key));
+        assert_eq!(app.ui.presets_ui.tool_selection.as_ref().unwrap().revision, revision(&app));
+        app.session.presets_mut().tool_presets.swap(0, 1);
+        assert!(!selection_is_current(&app));
+        reconcile_selection(&mut app);
+        assert!(app.ui.presets_ui.selected.get("toolPresets").is_none());
     }
     #[test]
     fn tool_preset_switches_tool_and_options() {
