@@ -62,7 +62,9 @@ fn bar(files: Arc<ScriptedFiles>) -> (H, Writes) {
 }
 
 fn open_picker(h: &mut H) {
-    if h.query_by_label(PRESET).is_none() {
+    let gears = h.query_all_by_label(GEAR).count();
+    assert!(gears <= 1, "the picker has one gear control");
+    if gears == 0 {
         h.get_by_label(ARROW).click();
         h.run_steps(3);
     }
@@ -275,14 +277,7 @@ fn qualified_picker_gear_exports_renames_and_deletes_only_the_selected_subgroup_
     let key = "User\u{1f}Legacy\u{1f}Shared";
     assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some(key));
 
-    let choose_gear = |h: &mut H, label: &str| {
-        open_picker(h);
-        h.get_by_label(GEAR).click();
-        h.run_steps(3);
-        row(h, label).click();
-        h.run_steps(4);
-    };
-    choose_gear(&mut h, "Export Selected Gradients…");
+    choose(&mut h, "Export Selected Gradients…");
     files.answer(Picked::Paths(vec![std::env::temp_dir().join("qualified-gradient.grd")])).expect("save dialog");
     h.state_mut().poll_file_dialog();
     h.run_steps(3);
@@ -296,13 +291,13 @@ fn qualified_picker_gear_exports_renames_and_deletes_only_the_selected_subgroup_
     assert_eq!(exported.all_items()[0].stops, expected.stops);
     drop(writes);
 
-    choose_gear(&mut h, "Rename Gradient…");
+    choose(&mut h, "Rename Gradient…");
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("Renamed".into()));
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some("User\u{1f}Legacy\u{1f}Renamed"));
-    choose_gear(&mut h, "Delete Gradient…");
+    choose(&mut h, "Delete Gradient…");
     let groups = &h.state().session.presets().gradients;
     assert_eq!(groups[0].items[0], top);
     assert!(groups[0].subgroups[0].items.is_empty());
