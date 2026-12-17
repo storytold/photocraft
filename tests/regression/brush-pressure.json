@@ -1,0 +1,214 @@
+{
+  "version": 1,
+  "app": "photocraft",
+  "targets": {
+    "macos-arm64": {"host_os": "macos", "host_arch": "arm64"}
+  },
+  "interactions": {
+    "paint.stroke": {"bundled-cli": ["macos-arm64"]},
+    "actions.play": {"desktop-control": ["macos-arm64"]},
+    "actions.record": {"desktop-control": ["macos-arm64"]},
+    "cli.version": {"bundled-cli": ["macos-arm64"]},
+    "document.render": {"bundled-mcp": ["macos-arm64"]},
+    "edit.free-transform": {"desktop-control": ["macos-arm64"]},
+    "edit.history": {"desktop-control": ["macos-arm64"]},
+    "file.open": {"desktop-control": ["macos-arm64"], "bundled-mcp": ["macos-arm64"]},
+    "file.recover": {"desktop-control": ["macos-arm64"]},
+    "file.save": {"desktop-control": ["macos-arm64"], "bundled-mcp": ["macos-arm64"]},
+    "layer.blend": {"desktop-control": ["macos-arm64"]},
+    "layer.clipping": {"desktop-control": ["macos-arm64"]},
+    "layer.mask": {"desktop-control": ["macos-arm64"]},
+    "mcp.resources": {"bundled-mcp": ["macos-arm64"]},
+    "paint.symmetry": {"desktop-control": ["macos-arm64"]},
+    "select.rect": {"desktop-control": ["macos-arm64"]},
+    "shape.edit": {"desktop-control": ["macos-arm64"]},
+    "type.edit": {"desktop-control": ["macos-arm64"]},
+    "window.arrange": {"desktop-control": ["macos-arm64"]}
+  },
+  "fixtures": {
+    "brush-pressure": {"path": "tests/regression/fixtures/brush-pressure.json", "sha256": "b86753e25a487dcafe4bb743e44857ae09c2935ba87d6b0c1d1bd7f47bf74d35"},
+    "transform-marker": {"path": "tests/regression/fixtures/transform-marker.json", "sha256": "37a3b4945b2d226bd5ae4a6e761cdea325ea63658006a2dd86817b9f255d5a5f"}
+  },
+  "release_coverage": [
+    {"interaction": "paint.stroke", "entry_point": "bundled-cli", "target": "macos-arm64"}
+  ],
+  "scenarios": {
+    "brush-pressure": {
+      "profiles": ["release"],
+      "targets": ["macos-arm64"],
+      "covers": [{"interaction": "paint.stroke", "entry_point": "bundled-cli"}],
+      "fixtures": ["brush-pressure"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": ["pressure-changes-width", "width-survives-reopen"],
+      "adapter_files": ["brush_pressure.py", "document_smoke.py"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:brush-pressure}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "{python}", "-B", "tests/regression/brush_pressure.py", "{work}"
+      ],
+      "timeout_seconds": 240
+    },
+    "document-save-smoke": {
+      "profiles": ["release"],
+      "targets": ["macos-arm64"],
+      "covers": [
+        {"interaction": "file.open", "entry_point": "desktop-control"},
+        {"interaction": "edit.free-transform", "entry_point": "desktop-control"},
+        {"interaction": "file.save", "entry_point": "desktop-control"}
+      ],
+      "fixtures": ["transform-marker"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": [
+        "packaged-image-opens",
+        "free-transform-moves-marker",
+        "saved-transform-survives-reopen"
+      ],
+      "adapter_files": ["document_smoke.py"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "{python}", "-B", "tests/regression/document_smoke.py", "{work}"
+      ],
+      "timeout_seconds": 100,
+      "required": false
+    },
+    "psd-live-shape-roundtrip": {
+      "profiles": ["release"],
+      "required": false,
+      "targets": ["macos-arm64"],
+      "covers": [
+        {"interaction": "file.open", "entry_point": "desktop-control"},
+        {"interaction": "file.save", "entry_point": "desktop-control"},
+        {"interaction": "shape.edit", "entry_point": "desktop-control"}
+      ],
+      "fixtures": ["transform-marker"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": ["psd-reopens-with-live-rectangle", "reopened-rectangle-remains-editable"],
+      "adapter_files": ["psd_live_shape.py", "document_smoke.py"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "{python}", "-B", "tests/regression/psd_live_shape.py", "{work}"
+      ],
+      "timeout_seconds": 60
+    },
+    "desktop-pixels-and-masks": {
+      "profiles": ["release"],
+      "required": false,
+      "targets": ["macos-arm64"],
+      "covers": [
+        {"interaction": "layer.clipping", "entry_point": "desktop-control"},
+        {"interaction": "layer.blend", "entry_point": "desktop-control"},
+        {"interaction": "select.rect", "entry_point": "desktop-control"},
+        {"interaction": "layer.mask", "entry_point": "desktop-control"},
+        {"interaction": "edit.history", "entry_point": "desktop-control"},
+        {"interaction": "paint.symmetry", "entry_point": "desktop-control"}
+      ],
+      "fixtures": ["transform-marker"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": [
+        "multiply-darkens-the-underlying-color",
+        "clipping-confines-composite-to-base",
+        "clipped-fill-opacity-exposes-the-base",
+        "clipped-multiply-survives-psd-reload",
+        "fill-respects-marquee-boundary",
+        "undo-redo-restores-selected-pixels",
+        "selection-mask-preserves-pixels-underneath",
+        "select-and-mask-previews-at-both-qualities",
+        "select-and-mask-commits-a-feathered-selection",
+        "symmetry-renders-both-brush-strokes",
+        "disabling-symmetry-stops-mirroring"
+      ],
+      "adapter_files": ["editor_release.py", "document_smoke.py"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "{python}", "-B", "tests/regression/editor_release.py", "{work}"
+      ],
+      "timeout_seconds": 100
+    },
+    "desktop-actions-type-and-windows": {
+      "profiles": ["release"],
+      "required": false,
+      "targets": ["macos-arm64"],
+      "covers": [
+        {"interaction": "actions.record", "entry_point": "desktop-control"},
+        {"interaction": "actions.play", "entry_point": "desktop-control"},
+        {"interaction": "window.arrange", "entry_point": "desktop-control"},
+        {"interaction": "type.edit", "entry_point": "desktop-control"},
+        {"interaction": "file.save", "entry_point": "desktop-control"}
+      ],
+      "fixtures": ["transform-marker"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": [
+        "recording-keeps-selection-and-fill",
+        "action-replays-on-a-fresh-document",
+        "disabled-action-step-leaves-pixels-intact",
+        "window-menu-activates-the-named-document",
+        "floating-and-redocking-keep-the-active-document",
+        "inline-point-type-commits-entered-text",
+        "undo-redo-keeps-the-point-type-edit",
+        "paragraph-text-survives-psd-reopen"
+      ],
+      "adapter_files": ["workspace_release.py", "document_smoke.py"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "{python}", "-B", "tests/regression/workspace_release.py", "{work}"
+      ],
+      "timeout_seconds": 100
+    },
+    "bundled-agent-document-flow": {
+      "profiles": ["release"],
+      "required": false,
+      "targets": ["macos-arm64"],
+      "covers": [
+        {"interaction": "cli.version", "entry_point": "bundled-cli"},
+        {"interaction": "file.open", "entry_point": "bundled-mcp"},
+        {"interaction": "file.save", "entry_point": "bundled-mcp"},
+        {"interaction": "document.render", "entry_point": "bundled-mcp"},
+        {"interaction": "mcp.resources", "entry_point": "bundled-mcp"}
+      ],
+      "fixtures": ["transform-marker"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": [
+        "bundled-cli-identifies-the-packaged-build",
+        "mcp-discovers-the-document-resource-and-tools",
+        "mcp-open-updates-the-live-document-resource",
+        "mcp-preview-honors-requested-size",
+        "mcp-quality-settings-change-export-bytes",
+        "mcp-rejects-invalid-parameters-without-losing-the-document"
+      ],
+      "adapter_files": ["automation_release.py", "document_smoke.py"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "{python}", "-B", "tests/regression/automation_release.py", "{work}"
+      ],
+      "timeout_seconds": 60
+    },
+    "autosave-crash-recovery": {
+      "profiles": ["release"],
+      "required": false,
+      "targets": ["macos-arm64"],
+      "covers": [{"interaction": "file.recover", "entry_point": "desktop-control"}],
+      "fixtures": ["transform-marker"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": ["unsaved-edit-autosaved-before-forced-stop", "fresh-process-recovers-unsaved-pixels"],
+      "adapter_files": ["autosave_recovery.py", "document_smoke.py"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "{python}", "-B", "tests/regression/autosave_recovery.py", "{work}"
+      ],
+      "timeout_seconds": 440
+    }
+  }
+}
