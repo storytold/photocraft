@@ -2729,3 +2729,27 @@ fn align_measures_a_pattern_shape_off_the_canvas() {
     s.execute("layer.align.leftEdges", json!({})).unwrap();
     assert_eq!(bounds(&s, pixels), Rect::new(-20, 40, 10, 50), "Align Left: to the shape's left edge off the canvas");
 }
+
+/// #25136 (review of #25154): an outside white pattern stroke at an opacity an 8-bit document stores as zero
+/// alpha draws nothing, so it does not widen the measured bounds (the stored colour under zero alpha is not content).
+#[test]
+fn align_bounds_ignore_an_invisible_pattern_stroke() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [30, 20, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("faint pattern stroke", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 5, 5), &[1.0, 1.0, 1.0, 1.0]);
+        let mut pattern = photocraft_doc::pattern::Pattern::new("white", tile, 5, 5);
+        pattern.id = "white".into();
+        doc.patterns.push(pattern);
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            let paint = photocraft_doc::Fill::Pattern { name: "white".into(), id: "white".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+            sh.stroke =
+                Some(photocraft_doc::ShapeStroke { width: 10.0, paint, opacity: 0.001, align: photocraft_doc::StrokeAlign::Outside, ..Default::default() });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let LayerContent::Shape(sh) = &doc(&s).layer(id).unwrap().content else { panic!("shape") };
+    assert_eq!(shape_pixel_bounds(sh, doc(&s), SampleType::U8), Some(Rect::new(30, 20, 50, 40)));
+}
