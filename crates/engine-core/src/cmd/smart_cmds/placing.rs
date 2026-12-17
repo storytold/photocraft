@@ -365,10 +365,20 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
     sub.size = Size::new(b.width(), b.height());
     let bytes = encode_source(&sub)?;
+    let mut contents = translate_surface(&cache, -b.x0, -b.y0);
+    // A CMYK or Lab document composites its contents natively when the source renders again (a cold cache),
+    // so the seed does the same: through the RGBA buffer the inks would change on the first translation (#23742).
+    if matches!(doc.mode, photocraft_doc::ColorMode::Cmyk | photocraft_doc::ColorMode::Lab)
+        && let Ok(native) = super::source::flattened_source(&sub, fmt, None)
+        && native.format() == fmt
+    {
+        cache = translate_surface(&native, b.x0, b.y0);
+        contents = native;
+    }
     // The encoded native document is non-SVG; match the classified render/bounds path.
     cache_put(
         in_profile(source_cache_key(&sub.name, &bytes, fmt, Some(false)), &raster_profile(doc)),
-        SourceImage { surface: Arc::new(translate_surface(&cache, -b.x0, -b.y0)), bounds: sub.bounds() },
+        SourceImage { surface: Arc::new(contents), bounds: sub.bounds() },
     );
 
     let source = SmartSource::Embedded { file_name: sub.name.clone(), bytes: Arc::new(bytes) };
