@@ -261,6 +261,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         variables: _,
         timeline: _,
         file_encoding: _,
+        from_artboard,
     } = a;
     *size == b.size
         && resolution_dpi.to_bits() == b.resolution_dpi.to_bits()
@@ -278,6 +279,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         && patterns_pixels_equal(a, b)
         && *color_table == b.color_table
         && *duotone == b.duotone
+        && *from_artboard == b.from_artboard
 }
 
 /// Whether `a`'s and `b`'s pattern libraries composite the same. Layers draw a pattern only
@@ -419,6 +421,8 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         variables,
         timeline,
         file_encoding,
+        // Compared with the pixels it changes.
+        from_artboard: _,
     } = a;
     // The ignored fields above are the pixel ones `pixels_equal_with` already compares.
     pixels_equal_with(a, b, video_frames_equal)
@@ -952,7 +956,7 @@ pub fn shape_pixel_bounds_with(sh: &photocraft_doc::ShapeLayer, paints: &photocr
     let mut top = reach.y0;
     while top < reach.y1 {
         let bottom = top.saturating_add(band_rows).min(reach.y1);
-        bounds = bounds.union(&shape.render(format, Rect::new(reach.x0, top, reach.x1, bottom)).content_bounds());
+        bounds = bounds.union(&shape.render(format, Rect::new(reach.x0, top, reach.x1, bottom)).covered_bounds());
         top = bottom;
     }
     (!bounds.is_empty()).then_some(bounds)
