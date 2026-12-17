@@ -90,6 +90,13 @@ impl<'a> PreparedPatterns<'a> {
         self.patterns
     }
 
+    /// Only a pattern charged to this render may be retained by a compiled paint.
+    pub(crate) fn retains(&self, id: &str, name: &str) -> bool {
+        let Some(p) = photocraft_doc::pattern::find(self.patterns, id, name) else { return false };
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.slots.contains_key(&(std::ptr::from_ref(p) as usize))
+    }
+
     pub(crate) fn get(&self, id: &str, name: &str) -> Option<Arc<Tile>> {
         let p = photocraft_doc::pattern::find(self.patterns, id, name)?;
         if !p.is_paintable() {

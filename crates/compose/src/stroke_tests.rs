@@ -941,3 +941,24 @@ fn cmyk_strokes_share_the_prepared_pattern() {
         assert!(Arc::strong_count(&tile) > refs, "each compiled stroke should reuse the prepared pixels");
     }
 }
+
+#[test]
+fn cmyk_strokes_release_pattern_pixels_past_the_render_budget() {
+    use crate::pattern::PreparedPatterns;
+    use crate::shape_split::RenderCmykShapes;
+    use std::sync::Arc;
+
+    let mut d = Document::new("inks", Size::new(40, 40), ColorMode::Cmyk, SampleType::U8);
+    add_pattern_stroke(&mut d, StrokeAlign::Inside, false);
+    let patterns = PreparedPatterns::new(&d.patterns, 0).in_doc(&d);
+    let shapes = RenderCmykShapes::default();
+    let LayerContent::Shape(sh) = &d.layers[0].content else { panic!("expected a stroked shape") };
+    for _ in 0..2 {
+        let tile = patterns.get(&d.patterns[0].id, "").unwrap();
+        let weak = Arc::downgrade(&tile);
+        let (_, stroke) = shapes.split(sh, d.bounds(), d.bounds(), SampleType::U8, &patterns);
+        assert!(!stroke.content_bounds().is_empty());
+        drop(tile);
+        assert!(weak.upgrade().is_none(), "an uncached stroke tile must not live for the rest of the render");
+    }
+}

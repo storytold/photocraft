@@ -107,8 +107,10 @@ impl RenderCmykShapes {
         let compiled = slot.get_or_init(|| {
             let generation = photocraft_raster::spill::read_error_generation();
             let compiled = CompiledSplit::new(sh, canvas, patterns);
-            if !stroke_readable(sh, patterns.source(), generation) {
-                // Existing users can finish this band, but the next one must retry the read.
+            let transient = matches!(sh.stroke.as_ref().map(|s| &s.paint), Some(Fill::Pattern { id, name, .. }) if !patterns.retains(id, name));
+            if transient || !stroke_readable(sh, patterns.source(), generation) {
+                // Current bands may share the conversion. Later bands must reacquire
+                // uncached pixels or retry a failed scratch read.
                 self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
             }
             compiled
