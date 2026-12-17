@@ -254,6 +254,13 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
         advanced: l.advanced,
         video: l.video.as_ref().map(|v| video_m(v, sink)),
         xmp: l.xmp.as_deref().map(str::to_string),
+        // One with no variations, or showing one it doesn't have, would not load again: it is
+        // saved as the pixels it shows.
+        generative: l.generative.as_ref().filter(|g| g.shown().is_some()).map(|g| crate::manifest::GenerativeM {
+            prompt: g.prompt.clone(),
+            variations: g.variations.iter().map(|v| surface_m(v, sink)).collect(),
+            selected: g.selected,
+        }),
     }
 }
 
@@ -404,6 +411,14 @@ impl Loader<'_> {
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
         Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered })
+    }
+
+    fn generative(&mut self, m: &crate::manifest::GenerativeM) -> Result<Arc<photocraft_doc::Generative>> {
+        let variations = m.variations.iter().map(|v| self.surface(v)).collect::<Result<Vec<_>>>()?;
+        if m.selected >= variations.len() {
+            return Err(FormatError::corrupt("a generative layer selects a variation it doesn't have"));
+        }
+        Ok(Arc::new(photocraft_doc::Generative { prompt: m.prompt.clone(), variations, selected: m.selected }))
     }
 
     fn surface(&mut self, m: &SurfaceM) -> Result<Surface> {
@@ -686,6 +701,7 @@ impl Loader<'_> {
             advanced: m.advanced,
             video: m.video.as_ref().map(|v| self.video(v)).transpose()?,
             xmp: m.xmp.as_deref().map(Arc::from),
+            generative: m.generative.as_ref().map(|g| self.generative(g)).transpose()?,
         })
     }
 

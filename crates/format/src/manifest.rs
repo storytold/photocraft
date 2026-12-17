@@ -194,6 +194,14 @@ pub struct VideoDataM {
     pub show_altered: bool,
 }
 
+/// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GenerativeM {
+    pub prompt: String,
+    pub variations: Vec<SurfaceM>,
+    pub selected: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaskM {
     pub surface: SurfaceM,
@@ -261,6 +269,10 @@ pub struct LayerM {
     /// The layer's own XMP packet (missing in older files = none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xmp: Option<String>,
+    /// A generative layer's variations (missing in older files and on other layers = none; older
+    /// versions read the layer as the pixel layer it shows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generative: Option<GenerativeM>,
 }
 
 /// A text layer's paragraph styles as stored. Files saved before `every_line_composer` existed
