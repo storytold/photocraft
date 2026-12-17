@@ -58,7 +58,16 @@ pub(super) fn link_layers(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = selected(s);
     let keys = ["transparency", "pixels", "position", "artboard", "all"];
-    let given: Vec<(&str, bool)> = keys.iter().filter_map(|k| Some((*k, p.get(*k)?.as_bool()?))).collect();
+    // A named lock must be a boolean, as in `link_layers` above: dropping a
+    // wrong-typed value would leave `given` empty and toggle lock-all instead.
+    let mut given: Vec<(&str, bool)> = Vec::new();
+    for k in keys {
+        match p.get(k) {
+            None => {}
+            Some(Value::Bool(v)) => given.push((k, *v)),
+            Some(v) => return Err(bad("layer.lockLayers", format!("`{k}` must be true or false, got {v}"))),
+        }
+    }
     s.edit("Lock Layers", |doc, _| {
         // No explicit locks: toggle "lock all" (on unless every selected layer is already locked).
         let all_locked = sel.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
