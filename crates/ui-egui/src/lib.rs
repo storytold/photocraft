@@ -385,6 +385,8 @@ pub struct PhotocraftApp {
     /// The menu bar's rows and the English text of its titles, rebuilt when their inputs change
     /// (`menus::MenuModel`).
     pub(crate) menu_model: Option<menus::MenuModel>,
+    /// The top-level menu shown with every row for one open (Show All Menu Items, a ⌘-click on its title, #14333).
+    pub(crate) menu_show_all: menus::ShowAll,
     /// The toolbar's slots for the stored layout (`tool_commands::ToolbarSlots`).
     pub(crate) toolbar_slots: panels::tool_commands::ToolbarSlots,
     /// The dock's spec model and kept panels (`panel_docking::DockModel`).

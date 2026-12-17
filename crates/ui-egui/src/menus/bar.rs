@@ -38,15 +38,40 @@ fn mnemonic_letters(language: &str) -> &'static [(&'static str, char)] {
 /// Draws the in-window menu bar over the one menu model. Picks are fired commands from
 /// `FireSource::Menu`, run by the frame's command drain; the bar's keys wait while a dialog or the
 /// shortcut recorder has the keyboard.
+///
+/// A menu shown whole for one open (Show All Menu Items, a ⌘-click on its title, #14333) opens again in the pass after
+/// Show All Menu Items closed it, and shows as set in Edit › Menus again once the bar's menus close.
 pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (gate, _) = menu_gate(app);
     let ctx = ui.ctx().clone();
+    let pass = ctx.cumulative_pass_nr();
+    let reopen = app.menu_show_all.reopen.filter(|until| pass <= *until).is_some();
+    let full = app.menu_show_all.full.clone();
+    // The macOS bar keeps its whole menu until another command runs.
+    let native = app.services.native_menu.is_some();
     let model = items::model(app, &ctx);
-    MenuBarUi::new(&model.bar)
+    let english = |menu: &craft::menu::Menu| menu.english.clone().unwrap_or_else(|| menu.title.clone());
+    let mut bar = MenuBarUi::new(&model.bar)
         .mnemonics(mnemonic_letters(crate::i18n::current().code()))
         .help_search(true)
-        .keyboard(!(gate.modal || gate.recording_shortcut))
-        .show(ui);
+        .keyboard(!(gate.modal || gate.recording_shortcut));
+    if reopen && let Some(at) = full.as_deref().and_then(|title| model.bar.menus.iter().position(|menu| english(menu) == title)) {
+        bar = bar.open_menu(at);
+    }
+    let shown = bar.show(ui);
+    let command_opened = shown.command_opened.and_then(|at| model.bar.menus.get(at)).map(english);
+    let show_all = &mut app.menu_show_all;
+    // The request holds until the menu shows: a pass egui discards drops the open.
+    if shown.open || !reopen {
+        show_all.reopen = None;
+    }
+    if let Some(title) = command_opened {
+        show_all.full = Some(title);
+        ctx.request_repaint();
+    } else if show_all.reopen.is_none() && !native && !shown.open && !craft::ui::menu::bar::is_open(&ctx) {
+        // Closed in this run of the bar and the pass before: the bar can run more than once in a pass.
+        show_all.full = None;
+    }
 }
 
 /// The commands of the menu model's bar as the command palette lists them, with each path and the English names the model carries. The model's
