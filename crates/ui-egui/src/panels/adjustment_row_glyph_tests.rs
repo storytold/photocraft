@@ -62,6 +62,8 @@ fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
         assert_eq!(entry.icon_spec(), Some(&IconSpec::svg(kind.icon())));
     }
     assert!(separator.is_separator());
+    // The divider between the two groups must be visible on the menu surface (#18699), not the faint default rule.
+    assert!(separator.is_emphasized_separator(), "the adjustments/fills divider is the emphasized separator");
     let expected_fills = [("solidColor", "circle_filled"), ("gradient", "gradient"), ("pattern", "grid")];
     assert_eq!(fills.len(), expected_fills.len());
     for (entry, (key, icon)) in fills.iter().zip(expected_fills) {
