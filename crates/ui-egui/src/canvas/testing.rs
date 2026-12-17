@@ -74,11 +74,25 @@ pub(crate) fn tool_event_response(app: &mut PhotocraftApp, ev: ToolEvent, mods: 
             move_to(app, [x, y], mods);
         }
         ToolEvent::Up { x, y } => {
+            let pen_down = app.stylus.feed.get().is_some();
             release(app, [x, y], mods);
             app.stylus.feed.set(None);
+            if pen_down {
+                let response = app.canvas_tools.last_response.take().unwrap_or_default();
+                lift_pen(app, [x, y]);
+                return response;
+            }
         }
     }
     app.canvas_tools.last_response.take().unwrap_or_default()
+}
+
+/// Injected pointer steps read the pen's queue without taking it (craft-libs#5220), so a pen stroke's readings would
+/// stay queued and pair with the next stroke's moves, also a mouse's. A device's next event takes them: one physical
+/// move at the point the pen lifted, with the button up.
+fn lift_pen(app: &mut PhotocraftApp, at: [f64; 2]) {
+    let pos = to_screen(app, at);
+    raw_frame(app, vec![egui::Event::PointerMoved(pos)]);
 }
 
 /// Feeds the pen's pressure for the next frame: a reading of `pressure`, unless the feed already holds one of that
