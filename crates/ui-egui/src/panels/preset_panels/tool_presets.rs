@@ -339,19 +339,6 @@ mod tool_presets_select_command_tests;
 #[cfg(test)]
 mod tests {
     #[test]
-    fn stale_duplicate_row_snapshot_is_rejected_after_reordering() {
-        let mut rows = vec![
-            photocraft_engine::presets::tools::ToolPreset { name: "Ink".into(), tool: "brush".into(), options: serde_json::json!({"brush": {"size": 20}}) },
-            photocraft_engine::presets::tools::ToolPreset { name: "Ink".into(), tool: "brush".into(), options: serde_json::json!({"brush": {"size": 80}}) },
-        ];
-        let key = super::row_key("Ink", 1);
-        let snapshot = serde_json::to_value(&rows).unwrap();
-        assert_eq!(super::row_parts(&key), ("Ink".into(), Some(1)));
-        rows.swap(0, 1);
-        assert_ne!(serde_json::to_value(&rows).unwrap(), snapshot);
-    }
-
-    #[test]
     fn tool_row_keys_distinguish_duplicates_and_reserved_names() {
         let first = super::row_key("Print", 0);
         let second = super::row_key("Print", 1);

@@ -478,3 +478,21 @@ fn delayed_duplicate_actions_check_the_ordered_library() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn dialog_snapshot_rejects_distinct_duplicate_reordering_and_replacement() -> Result<(), String> {
+    use crate::panels::preset_panels::tool_presets as rows;
+    let mut app = app(Services::default())?;
+    app.session.presets_mut().tool_presets = vec![
+        ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": 20}) },
+        ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": 80}) },
+    ];
+    let snapshot = rows::dialog_snapshot(&app);
+    assert!(rows::dialog_matches(&app, &snapshot));
+    app.session.presets_mut().tool_presets.swap(0, 1);
+    assert!(!rows::dialog_matches(&app, &snapshot));
+    app.session.presets_mut().tool_presets.swap(0, 1);
+    app.session.presets_mut().tool_presets[1].options = json!({"size": 90});
+    assert!(!rows::dialog_matches(&app, &snapshot));
+    Ok(())
+}
