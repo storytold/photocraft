@@ -663,6 +663,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::mask_thumbs_ui::take_double_click_answer,
     crate::file_open::take_open_alerts,
     discard_ui::take,
+    save_all::take,
     open_prompt::take,
     credits::take,
     crate::file_info_ui::take,
@@ -1118,6 +1119,7 @@ pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;
+pub mod save_all;
 #[path = "save_formats_customize.rs"]
 pub(crate) mod save_formats_customize;
 #[cfg(test)]
