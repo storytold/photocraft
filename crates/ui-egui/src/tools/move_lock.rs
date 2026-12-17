@@ -8,6 +8,8 @@
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
+use photocraft_doc::{ColorMode, DocId, LayerId, SampleType};
+use photocraft_engine::channel_cmds::ChannelTarget;
 
 pub const MESSAGE: &str = "Could not use the move tool because the layer is locked.";
 /// The alert of a move refused only because a layer linked to the selection is locked (#18139), in our own words.
@@ -16,6 +18,28 @@ pub const LINKED_MESSAGE: &str = "Could not use the move tool because linked lay
 pub const GROUP_MESSAGE: &str = "Could not use the move tool because the group contains a locked layer.";
 /// The alert of an arrow-key nudge refused because the layer is locked (#18130), in our own words.
 pub const NUDGE_MESSAGE: &str = "Could not nudge the layer because it is locked.";
+
+/// The exact single Background a Move drag can offer to convert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BackgroundTarget {
+    document: DocId,
+    layer: LayerId,
+    revision: u64,
+}
+
+pub(crate) fn background_target(app: &PhotocraftApp) -> Option<BackgroundTarget> {
+    let state = app.session.active()?;
+    let layer = state.active_layer?;
+    let doc = &state.doc;
+    (doc.layers.len() == 1
+        && doc.is_background(layer)
+        && doc.mode == ColorMode::Rgb
+        && matches!(doc.depth, SampleType::U8 | SampleType::F32)
+        && doc.selection.is_none()
+        && doc.quick_mask.is_none()
+        && state.channel_view.target == ChannelTarget::Composite)
+        .then_some(BackgroundTarget { document: doc.id, layer, revision: state.revision })
+}
 
 /// The selected pixels can't float: only a fresh cut can be refused, so a floating piece is never
 /// locked. The selection family's ⌘-drag of pixels asks this.
@@ -175,6 +199,9 @@ mod move_lock_test_util;
 #[path = "move_locked_nudge_alert_tests.rs"]
 mod move_locked_nudge_alert_tests;
 
+#[cfg(test)]
+#[path = "move_background_convert_dialog_tests.rs"]
+mod move_background_convert_dialog_tests;
 #[cfg(test)]
 #[path = "move_lock_linked_text_tests.rs"]
 mod move_lock_linked_text_tests;

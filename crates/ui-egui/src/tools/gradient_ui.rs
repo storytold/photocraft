@@ -27,7 +27,7 @@ mod properties_panel;
 pub(crate) mod stops;
 pub(crate) mod tool;
 
-pub(crate) use bar::bar;
+pub(crate) use bar::{bar, reset_greyed_mode};
 
 #[cfg(test)]
 mod canvas_history_names_tests;
@@ -229,17 +229,32 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
     let mut shown = (*doc).clone();
     if cmd == cmds::CREATE {
         let mut l = cmds::new_layer(&app.session, &doc, &p).ok()?;
-        l.id = PREVIEW_LAYER;
         // Where the committed layer will go (above the topmost of several selected layers,
-        // #17516), so the preview doesn't jump on release.
-        let anchor = app.session.active().and_then(|st| cmds::create_anchor(st).or(st.active_layer));
-        photocraft_engine::layer_place::insert_new(&mut shown, anchor, l, photocraft_engine::layer_place::Place::AutoEditable);
+        // #17516; an empty active layer is converted in place, #12015), so the preview doesn't
+        // jump on release.
+        let top = app.session.active().and_then(cmds::create_anchor);
+        let active = app.session.active().and_then(|st| st.active_layer);
+        let several = app.session.active().is_some_and(|st| st.selected_layers().len() > 1);
+        let convert = cmds::convert_target(&shown, active).filter(|_| !several);
+        if let Some(old) = convert {
+            let id = cmds::convert_in_place(&mut shown, old, l).ok()?;
+            let at = shown.layer_mut(id)?;
+            at.id = PREVIEW_LAYER;
+        } else {
+            l.id = PREVIEW_LAYER;
+            photocraft_engine::layer_place::insert_new(&mut shown, top.or(active), l, photocraft_engine::layer_place::Place::AutoEditable);
+        }
     } else {
         let l = doc.layer(layer)?;
         let f = edited_fill(app, l, doc.bounds(), cmd, &p)?;
         shown.layer_mut(layer)?.content = LayerContent::Fill(f);
     }
     Some(keep_preview(app, key, shown))
+}
+
+/// What the canvas shows of a stop dragged in a panel, for its version (`region_versions::canvas`).
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, String)> {
+    app.gradient.panel.as_ref().map(|(layer, params)| (layer.0, params.to_string()))
 }
 
 /// Pixels of a gradient fill's Layers-panel thumbnail, `side` pixels square: the fill as it lays out (style, angle,
@@ -298,4 +313,14 @@ pub fn options_changed(app: &mut PhotocraftApp, before: &crate::state::ToolOptio
 /// Properties panel for a live gradient. Every change uses the existing gradient commands.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     properties_panel::show(app, ui, layer);
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// Sets the edit that a drag in the Properties panel's gradient rows previews on `layer`.
+    pub(crate) fn drag_in_panel(app: &mut PhotocraftApp, layer: LayerId, params: Value) {
+        app.gradient.panel = Some((layer, params));
+    }
 }

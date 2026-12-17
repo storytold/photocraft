@@ -33,6 +33,9 @@ mod quick_mask_multichannel_target_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod calculations_new_document_tests;
+
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
 
@@ -69,6 +72,15 @@ fn can_split(s: &Session) -> std::result::Result<(), String> {
 fn can_merge(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if mergeable(s).len() >= 3 { Ok(()) } else { Err("Merge Channels needs at least three open grayscale documents of the same size".into()) }
+}
+fn can_calculate(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| l.frame.is_none() && matches!(&l.content, LayerContent::Group(g) if g.artboard.is_none()))
+    {
+        Err("Calculations is not available for a layer group".into())
+    } else {
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -162,8 +174,8 @@ pub use targeting::target_surface;
 pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub(crate) use targeting::{
-    channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, invert_region, is_spot_target, mask_target_enabled, routed,
-    targeted_channel,
+    channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, filters_target_a_channel, invert_region, is_spot_target,
+    mask_target_enabled, routed, targeted_channel,
 };
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
@@ -205,7 +217,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Image"],
             None,
             r##"{"source1":{"document","layer","channel","invert"},"source2":{…},"blending":"multiply|…"="multiply","opacity":0..100=100,"scale":1..2=1,"offset":-255..255=0,"mask":{…}?,"result":"newChannel|newDocument|selection"="newChannel","name":str?,"source1Document"?,"source1Layer"?,"source1Channel"?,"source1Invert"?,"source2Document"?,"source2Layer"?,"source2Channel"?,"source2Invert"?,"maskDocument":doc?,"maskLayer"?,"maskChannel"?,"maskInvert"?} (flat form of source1/source2/mask; source channel: {"targeted":true} for one targeted colour/alpha, {"name":text} for a literal alpha name, {"color":text} for a colour component; source layer: {"name":text} for a literal layer name)"##,
-            has_doc,
+            can_calculate,
             calculations
         ),
         spec!(

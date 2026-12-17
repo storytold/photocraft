@@ -28,6 +28,9 @@ use crate::state::Tool;
 /// How long (s) the move must stay unchanged before a preview is computed.
 const SETTLE_S: f64 = 0.15;
 
+/// How often a running preview asks the canvas to look for its worker's result.
+const RESULT_POLL_S: f64 = 0.03;
+
 struct Running {
     key: PreviewKey,
     ctx: JobCtx,
@@ -365,6 +368,12 @@ fn step(app: &mut PhotocraftApp, now: f64) -> Option<(Arc<Document>, u64)> {
         }
     }
     let p = app.cam_preview.as_ref()?;
+    // Nothing else runs the canvas again when the settle time passes or the worker lands.
+    if p.running.is_some() {
+        craft::ui::runtime::frame::request_repaint_after(app.ctx(), RESULT_POLL_S);
+    } else if !p.shows(key) && p.failed != Some(key) {
+        craft::ui::runtime::frame::request_repaint_after(app.ctx(), SETTLE_S);
+    }
     // Only a preview of the move as it is now.
     let (shown_key, d) = p.shown.as_ref().filter(|_| p.shows(key))?;
     Some((d.clone(), shown_key.raw()))
@@ -401,6 +410,12 @@ fn spawn(job: ContentAwarePreview, key: PreviewKey, refining: bool) -> Option<Ru
         refine,
         refining,
     })
+}
+
+/// What the canvas shows of the box's result, for its version (`region_versions::canvas`).
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
+    let p = app.cam_preview.as_ref()?;
+    p.shown.as_ref().filter(|_| p.shows(p.key)).map(|(key, _)| key.raw())
 }
 
 /// Whether the canvas shows a preview.
@@ -452,6 +467,26 @@ mod tests {
         assert!(blue(&doc, 72, 30) && !blue(&doc, 22, 30), "release still runs the move");
         assert_eq!(app.session.journal.last().map(|(id, p)| (id.as_str(), p["offset"].clone())), Some(("paint.contentAwareMove", json!([50, 0]))));
         assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+    }
+
+    /// The canvas is memoized: it runs again for the result only when its version changes, so the result's key is in it.
+    #[test]
+    fn the_box_result_changes_the_canvas_version() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 100, "height": 60})).unwrap();
+        app.run("paint.pencil", json!({"points": [[16, 30], [28, 30]], "size": 4, "color": "#0000ff"})).unwrap();
+        app.run("select.lasso", json!({"points": [[6, 14], [38, 14], [38, 46], [6, 46]]})).unwrap();
+        app.ui.tool = Tool::ContentAwareMove;
+        app.ui.tool_options.cam_transform_on_drop = true;
+        let m = egui::Modifiers::NONE;
+        tool_event(&mut app, ToolEvent::Down { x: 22.0, y: 30.0, pressure: 1.0 }, m);
+        tool_event(&mut app, ToolEvent::Move { x: 72.0, y: 30.0, pressure: 1.0 }, m);
+        tool_event(&mut app, ToolEvent::Up { x: 72.0, y: 30.0 }, m);
+        let mut now = 0.0;
+        step(&mut app, now);
+        let before = crate::panels::region_versions::canvas(&app);
+        wait_for(&mut app, &mut now, 0).expect("the box shows the result");
+        assert_ne!(crate::panels::region_versions::canvas(&app), before);
     }
 
     #[test]

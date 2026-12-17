@@ -139,10 +139,14 @@ fn alt_pressed_after_the_drag_started_still_draws_from_the_centre() {
     let st = app.session.active().unwrap();
     let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
     let LayerContent::Shape(shape) = &layer.content else { panic!("a shape layer") };
-    // The anchors' mean is the centre of a rectangle, an ellipse and a regular polygon.
+    // The polygon fills the dragged box (#16066), so the centre of the box is the middle of the anchors' extent; the
+    // mean of a pentagon's anchors is not.
     let knots = &shape.path.subpaths[0].knots;
-    let n = knots.len() as f64;
-    let (cx, cy) = (knots.iter().map(|k| k.anchor.x).sum::<f64>() / n, knots.iter().map(|k| k.anchor.y).sum::<f64>() / n);
+    let mid = |f: fn(&photocraft_doc::vector::Knot) -> f64| {
+        let (lo, hi) = knots.iter().map(f).fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        (lo + hi) / 2.0
+    };
+    let (cx, cy) = (mid(|k| k.anchor.x), mid(|k| k.anchor.y));
     assert!((cx - 400.0).abs() < 1e-6 && (cy - 300.0).abs() < 1e-6, "centred on the press: ({cx}, {cy})");
 }
 

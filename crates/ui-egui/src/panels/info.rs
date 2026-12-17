@@ -1,11 +1,13 @@
-use craft::behavior::ColumnWidth;
+use craft::behavior::{ColumnWidth, IconId};
 use craft::color_ui::ui::{InfoColor, InfoDocumentSizes, InfoMeasure, InfoPanel, InfoReadings, InfoWords, SamplerReadout};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Divider, Elide, Shade, Text};
+use craft::ui::buttons::{IconButton, PopupMark};
+use craft::ui::contract::{Entry, Gap, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::display::{Divider, Elide, Icon, Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::{CellAlign, GridFit};
-use craft::ui::layout_components::{Grid, Stack};
+use craft::ui::layout_components::{Grid, Row, Stack};
+use craft::ui::menu::Menu;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::runtime::env::{Env, Label};
 use egui::Ui;
@@ -22,6 +24,10 @@ mod info_cmyk_values_tests;
 #[cfg(test)]
 #[path = "info_document_sizes_tests.rs"]
 mod info_document_sizes_tests;
+
+#[cfg(test)]
+#[path = "info_units_menu_tests.rs"]
+mod info_units_menu_tests;
 
 /// A missing Info readout value, as craft's Info panel draws it.
 const DASH: &str = "–";
@@ -361,12 +367,17 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let readings = readings(app, &samplers);
     let has_document = readings.document.is_some();
     let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(super::chrome_ui::fmt_bytes));
+    let units = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas, Unit::Percent];
+    let current = app.session.prefs().units_and_rulers.rulers;
     if in_quick_mask {
-        show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color), sizes.as_ref());
+        let picked = show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color), sizes.as_ref(), &units, current);
+        apply_ruler_unit(app, picked, current);
     } else {
         let sizes = sizes.map(|[flat, layered]| InfoDocumentSizes::new(flat, layered));
         let readings = readings.document_sizes(sizes);
-        InfoPanel::new(tl!("Info"), &readings).show(ui);
+        let (_, picked) =
+            InfoPanel::new(tl!("Info"), &readings).show_with_ruler_units(ui, &units.map(crate::prefs::unit_kind), crate::prefs::unit_kind(current));
+        apply_ruler_unit(app, picked.and_then(|kind| units.into_iter().find(|&unit| crate::prefs::unit_kind(unit) == kind)), current);
     }
     if let Some(hint) = hint(app) {
         Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
@@ -405,6 +416,15 @@ mod info_temporary_eyedropper_hint_tests;
 /// A name and its value, or `None` for a dash — same cell shape as craft's Info panel.
 type InfoCell = (Label, Option<Label>);
 
+fn apply_ruler_unit(app: &mut PhotocraftApp, picked: Option<Unit>, current: Unit) {
+    if let Some(unit) = picked
+        && unit != current
+        && let Err(error) = app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit.name()}))
+    {
+        app.ui.status = error;
+    }
+}
+
 fn info_number(value: Option<impl ToString>) -> Option<Label> {
     value.map(|value| Label::from(value.to_string()))
 }
@@ -431,15 +451,59 @@ fn info_block(ui: &mut Ui, [left, right]: &[Vec<InfoCell>; 2]) {
     });
 }
 
+/// The coordinate block with the same ruler-unit picker used by the standard Info panel.
+fn info_block_with_ruler_units(ui: &mut Ui, [left, right]: &[Vec<InfoCell>; 2], label: &Label, units: &[Unit], current: Unit) -> Option<Unit> {
+    let kinds: Vec<_> = units.iter().copied().map(crate::prefs::unit_kind).collect();
+    let current_kind = crate::prefs::unit_kind(current);
+    let numbers = Env::of(ui).units();
+    let opener = Grid::new(&HALVES)
+        .fit(GridFit::Fixed)
+        .cells(CellAlign::Top)
+        .show(ui, |ui, _| {
+            let position = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                let opener = IconButton::new(IconId::new("sampler"))
+                    .label(label.clone())
+                    .popup(PopupKind::Menu)
+                    .popup_mark(PopupMark::Menu)
+                    .choice(numbers.name(current_kind))
+                    .show(ui);
+                info_half(ui, left);
+                opener.response
+            });
+            let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Icon::new(IconId::new("marquee_rect").into()).show(ui);
+                info_half(ui, right);
+            });
+            position.inner
+        })
+        .inner
+        .flatten()?;
+    let entries: Vec<_> = kinds.iter().map(|&kind| Entry::new(kind, numbers.name(kind).as_str().replace('&', "&&")).checked(kind == current_kind)).collect();
+    Menu::new(label.clone())
+        .values()
+        .opened_by(&opener, Trigger::Press)
+        .pick(ui, &entries)
+        .picked
+        .and_then(|kind| units.iter().copied().find(|&unit| crate::prefs::unit_kind(unit) == kind))
+}
+
 /// Info panel while Quick Mask is on: the first colour half is one K row (the mask under the pointer); the second
 /// half and the rest of the panel match today's layout.
-fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout: Option<FirstColorReadout>, sizes: Option<&[String; 2]>) {
+fn show_quick_mask_info(
+    ui: &mut Ui,
+    readings: &InfoReadings<'_>,
+    first_readout: Option<FirstColorReadout>,
+    sizes: Option<&[String; 2]>,
+    units: &[Unit],
+    current: Unit,
+) -> Option<Unit> {
     let words = Env::of(ui).words::<InfoWords>();
     if readings.document.is_none() {
         let _ = Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui);
-        return;
+        return None;
     }
     let name = |label: &Label| label.clone();
+    let mut picked = None;
     let cmyk_names = [name(&words.c), name(&words.m), name(&words.y), name(&words.k)];
     let _ = Stack::new().label(Label::from(tl!("Info").to_owned())).show(ui, |ui, _| {
         let color = readings.color;
@@ -472,11 +536,16 @@ fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout:
             size.push((extent_name, extent.map(|size| size[axis].clone())));
         }
         blocks.push([at, size]);
+        let position_block = blocks.len() - 1;
         for (at, block) in blocks.iter().enumerate() {
             if at > 0 {
                 Divider::horizontal().show(ui);
             }
-            info_block(ui, block);
+            if at == position_block {
+                picked = info_block_with_ruler_units(ui, block, &words.ruler_units, units, current);
+            } else {
+                info_block(ui, block);
+            }
         }
         if let Some([flat, layered]) = sizes {
             let line = words.document_sizes.fill(&[("flattened", flat.as_str()), ("layered", layered.as_str())]);
@@ -494,6 +563,7 @@ fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout:
             info_block(ui, &[rgb, cmyk]);
         }
     });
+    picked
 }
 
 /// What the Zoom tool's Info hint reads from the app rather than the pointer and keys: the options bar's direction,

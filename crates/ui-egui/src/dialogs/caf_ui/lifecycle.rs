@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use craft::behavior::PixelSize;
@@ -10,8 +10,8 @@ use photocraft_engine::jobs::{JobEvent, JobOutcome};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
-use super::preview::{Base, compute_base, plan_params};
-use super::{CMD, CafApp, Hosted, PROXY_SIDE, PhotocraftApp, REMEMBERED};
+use super::preview::{Base, Proxy, compute_base, custom_has_nothing_to_sample, plan_params};
+use super::{CMD, CUSTOM_HINT, CafApp, Hosted, PROXY_SIDE, PhotocraftApp, REMEMBERED};
 use crate::dialogs::shared_picture::SharedPicture;
 
 /// Opens the workspace on the active layer and its selection.
@@ -31,7 +31,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // The workspace reads its remembered settings itself; the plan is made for what it opens with.
     let open = FillOpen::new([canvas.width(), canvas.height()], name, FillLimits::new(MAX_CAF_EDITS, MAX_CAF_POINTS));
     let mut workspace = craft::imaging::ui::fill::ContentAwareFillWorkspace::new(open).remember(REMEMBERED);
-    let base = compute_base(&doc, layer, &workspace.command())?;
+    let base = compute_base(&doc, layer, &workspace.command(), &Proxy { pw, ph, k, canvas }, workspace.settings().sample_all_layers)?;
     workspace.set_brush(photocraft_algo::content_aware::default_brush_size(bounds(&base)));
 
     let picture_size = PixelSize::new(canvas.width(), canvas.height());
@@ -45,7 +45,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         k,
         pw,
         ph,
-        base: Base { window: Rect::EMPTY, rect: Rect::EMPTY, hole: Vec::new(), base: Vec::new() },
+        base: Base { window: Rect::EMPTY, rect: Rect::EMPTY, hole: Vec::new(), base: Vec::new(), eligible_px: Vec::new() },
         base_px: vec![false; pw * ph],
         hole_px: vec![false; pw * ph],
         mask: vec![false; pw * ph],
@@ -58,6 +58,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         picture: SharedPicture::new(picture_size),
         preview_error: Arc::new(Mutex::new(None)),
         preview_runs: Arc::new(AtomicUsize::new(0)),
+        unfilled: Arc::new(AtomicBool::new(false)),
     };
     if let Some(image) = composite(app, pw, ph) {
         caf.image.replace(image, k as u32);
@@ -95,7 +96,9 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
     let c = app.caf.as_ref()?;
     let host = app.framework.dialogs.get_by_id::<Hosted>(c.id)?;
     let workspace = host.workspace();
-    let sampled = c.mask.iter().zip(&c.hole_px).filter(|(m, h)| **m && !**h).count();
+    // A sampled proxy pixel is in the sampling area, outside the fill area, and opaque in the image:
+    // transparent samples are left out here as the engine leaves them out of the fill.
+    let sampled = c.mask.iter().zip(&c.hole_px).zip(&c.base.eligible_px).filter(|((m, h), e)| **m && !**h && **e).count();
     let w = c.base.window;
     let mut d = json!({
         "layer": c.layer.0,
@@ -106,10 +109,11 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
         "sampledProxyPixels": sampled,
         "proxyScale": c.k,
         "settings": serde_json::to_value(workspace.settings()).unwrap_or(Value::Null),
-        "previewReady": c.picture.is_ready(),
+        "previewReady": c.picture.is_ready() && !c.unfilled.load(Ordering::Relaxed),
+        "previewHint": c.unfilled.load(Ordering::Relaxed).then_some(CUSTOM_HINT),
         "previewRevision": craft::ui::canvas::RasterSource::revision(&*c.picture).get(),
         "previewError": c.preview_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
-        "previewRuns": c.preview_runs.load(std::sync::atomic::Ordering::Relaxed),
+        "previewRuns": c.preview_runs.load(Ordering::Relaxed),
         "error": c.error,
     });
     if let (Some(Value::Object(fields)), Some(map)) = (crate::distort_ui::workspace_fields(app, CMD), d.as_object_mut()) {
@@ -180,9 +184,20 @@ pub(crate) fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
 }
 
 /// Fills with `command` (one history step); the workspace stays as it is. A refusal is reported and keeps the
-/// settings of the last fill that ran.
+/// settings of the last fill that ran. Custom with nothing to sample doesn't run the fill and isn't an error: the
+/// status bar shows the hint, not in the error colour, and the panel keeps no error of its own (#10621).
 pub(super) fn apply(app: &mut PhotocraftApp, command: &FillCommand) -> Result<(), String> {
-    let layer = app.caf.as_ref().ok_or("Content-Aware Fill is not open")?.layer;
+    let c = app.caf.as_ref().ok_or("Content-Aware Fill is not open")?;
+    let layer = c.layer;
+    if custom_has_nothing_to_sample(&c.doc, layer, command) {
+        let hint = tl!(CUSTOM_HINT).to_string();
+        if let Some(c) = app.caf.as_mut() {
+            c.error = None;
+        }
+        app.ui.status = hint.clone();
+        app.ui.status_error = false;
+        return Err(hint);
+    }
     match app.run(CMD, plan_params(command, layer)) {
         Ok(reply) => {
             if let Some(settings) = recorded(command) {
@@ -201,6 +216,11 @@ pub(super) fn apply(app: &mut PhotocraftApp, command: &FillCommand) -> Result<()
     }
 }
 
+/// The refusal a failed Apply or OK left as the panel's error; none for Custom's hint, which isn't an error.
+fn refusal(app: &PhotocraftApp) -> Option<String> {
+    app.caf.as_ref().and_then(|c| c.error.clone())
+}
+
 fn host(app: &mut PhotocraftApp, id: DialogId) -> Option<&mut Hosted> {
     app.framework.dialogs.get_mut_by_id::<Hosted>(id)
 }
@@ -210,6 +230,10 @@ pub(crate) const CUSTOM_SAMPLING_PREF: &str = "contentAwareFill.customSampling";
 
 /// The alert choosing Custom sampling shows, as in Photoshop (#14249).
 pub(crate) const CUSTOM_SAMPLING_ALERT: &str = "Use the Sampling Brush Tool to add to the sampling area in order to fill the selected region.";
+
+#[cfg(test)]
+#[path = "overlay_controls_tests.rs"]
+mod overlay_controls_tests;
 
 /// Acts on what the workspace reported since the last call: the host's answer to OK, the events of its passes and
 /// the colour the picker child returned. Every pass may call it: what it drains is gone for the next call, so a
@@ -265,8 +289,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let mut refused = None;
     for command in applies {
         let answer = apply(app, &command);
-        if let Err(e) = &answer {
-            refused = Some(e.clone());
+        if answer.is_err() {
+            refused = refusal(app);
         }
         if let Some(h) = host(app, id) {
             h.workspace_mut().answer_apply(answer);
@@ -274,8 +298,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     if let Some(command) = ok {
         let answer = apply(app, &command);
-        if let Err(e) = &answer {
-            refused = Some(e.clone());
+        if answer.is_err() {
+            refused = refusal(app);
         }
         let answer = answer.map_err(Label::from);
         if let Some(h) = host(app, id) {
@@ -291,7 +315,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         c.error = Some(e);
     }
 
-    for request in picks {
+    for mut request in picks {
+        request.title = None;
         crate::color_picker_ui::open_for_request(app, id, request);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for(app, id)
@@ -360,7 +385,7 @@ fn reconcile(app: &mut PhotocraftApp, id: DialogId, replan: bool, rebased: bool,
         c.known = session;
         return;
     }
-    match compute_base(&c.doc, c.layer, &command) {
+    match compute_base(&c.doc, c.layer, &command, &Proxy { pw: c.pw, ph: c.ph, k: c.k, canvas: c.canvas }, c.sample_all) {
         Ok(base) => {
             c.set_base(base, &session.strokes);
             if rebased || session != c.known {

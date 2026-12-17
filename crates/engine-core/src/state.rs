@@ -101,6 +101,12 @@ pub struct FadeSource {
     pub before: Option<u64>,
     pub target: FadeTarget,
     pub label: String,
+    /// History id of the faded step's own state: Fade is available again when an Undo of its Fade
+    /// makes it current (#13804).
+    pub op_state: Option<u64>,
+    /// The Fade applied to this step: its history id and the document revision right after it.
+    /// Fading again right after it replaces it (#13804).
+    pub faded: Option<(u64, u64)>,
 }
 
 /// What the faded command changed, and so what Fade blends back.

@@ -63,7 +63,7 @@ fn replace(app: &mut PhotocraftApp, held: HeldSave) -> Result<Value, String> {
         } else {
             // The document changed while the prompt was open and its file can't keep it any more:
             // Save As, never a write over the original with less (#5733).
-            app.save_dialog_flow(None, choices, true)
+            app.save_dialog_flow(None, choices, true, true)
         }
     })
 }

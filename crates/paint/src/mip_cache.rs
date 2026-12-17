@@ -88,6 +88,11 @@ pub(crate) fn tip_mips(tip: &GrayTile) -> Arc<Mips> {
     cached(CACHE.get_or_init(|| Mutex::new(MipCache::new(MAX_BYTES, MAX_ENTRIES))), tip)
 }
 
+/// Reuse a prepared source's classification without preparing its pixels for a cursor.
+pub(crate) fn cached_tip_binary(tip: &GrayTile) -> Option<bool> {
+    CACHE.get()?.lock().unwrap_or_else(PoisonError::into_inner).get(tip).map(|mips| mips.binary)
+}
+
 /// Sample and mip buffer bytes retained by the prepared-tip cache, including weak-key storage.
 pub fn mip_cache_bytes() -> usize {
     CACHE.get().map_or(0, |cache| cache.lock().unwrap_or_else(PoisonError::into_inner).bytes)

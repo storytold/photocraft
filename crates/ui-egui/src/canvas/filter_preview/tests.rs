@@ -150,13 +150,13 @@ fn every_filter_previews_off_the_ui_thread_and_a_newer_value_cancels_the_old() {
     };
     let (told, cancelled) = std::sync::mpsc::channel();
     app.filter_preview_worker
-        .start(stale, ctx.clone(), move |job| {
+        .start(stale, ctx.clone(), false, move |job| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !job.cancelled() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             let _ = told.send(job.cancelled());
-            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0 }
+            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false }
         })
         .unwrap();
     // The slider moves on and stops: once the value settles, the stale preview is cancelled
@@ -210,7 +210,7 @@ fn gated_blur_preview(app: &mut PhotocraftApp, ctx: &egui::Context) -> (std::syn
     let radius = key.params["radius"].as_f64().expect("the dialog seeds a radius");
     let (release, wait) = std::sync::mpsc::channel::<()>();
     app.filter_preview_worker
-        .start(key.clone(), ctx.clone(), move |_| {
+        .start(key.clone(), ctx.clone(), false, move |_| {
             wait.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
             let result = crate::filter_dialog::preview_document_for_target(
                 &doc,
@@ -228,7 +228,7 @@ fn gated_blur_preview(app: &mut PhotocraftApp, ctx: &egui::Context) -> (std::syn
                 let buffer = photocraft_compose::flatten(&d);
                 (std::sync::Arc::new(d), buffer)
             });
-            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0 }
+            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0, fast: false }
         })
         .expect("the worker starts");
     (release, radius)
@@ -373,9 +373,9 @@ fn cross_scale_indexed_matte_preview_rejects_old_tool_colors_from_cached_and_wor
     // Keep the current worker pending so the only possible frame is the cached old-color one.
     let (release_new, wait_new) = std::sync::mpsc::channel();
     app.filter_preview_worker
-        .start(new.clone(), ctx.clone(), move |_| {
+        .start(new.clone(), ctx.clone(), false, move |_| {
             wait_new.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
-            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0 }
+            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false }
         })
         .expect("the worker starts");
     assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the cached old-color frame is not painted while the new worker runs");
@@ -395,7 +395,7 @@ fn cross_scale_indexed_matte_preview_rejects_old_tool_colors_from_cached_and_wor
     let color = app.session.color().settings.clone();
     let (release_old, wait_old) = std::sync::mpsc::channel();
     app.filter_preview_worker
-        .start(old_worker.clone(), ctx.clone(), move |_| {
+        .start(old_worker.clone(), ctx.clone(), false, move |_| {
             wait_old.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
             let result = crate::filter_dialog::preview_document_for_target(
                 &doc,
@@ -413,7 +413,7 @@ fn cross_scale_indexed_matte_preview_rejects_old_tool_colors_from_cached_and_wor
                 let buffer = photocraft_compose::flatten(&doc);
                 (std::sync::Arc::new(doc), buffer)
             });
-            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0 }
+            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0, fast: false }
         })
         .expect("the worker starts");
     assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the old cached request is not current");
@@ -466,10 +466,10 @@ fn match_color_preview_rejects_cached_and_late_frames_from_an_old_source_layer_o
         let (release, wait) = std::sync::mpsc::channel();
         assert!(
             app.filter_preview_worker
-                .start(old.clone(), ctx.clone(), move |_| {
+                .start(old.clone(), ctx.clone(), false, move |_| {
                     wait.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
                     let buffer = photocraft_compose::flatten(&doc);
-                    Computed { result: Some((doc, buffer)), ms: 0.0 }
+                    Computed { result: Some((doc, buffer)), ms: 0.0, fast: false }
                 })
                 .unwrap()
         );
@@ -610,9 +610,9 @@ fn a_mid_drag_empty_result_leaves_the_preview_alone() {
     };
     let (release_empty, wait) = std::sync::mpsc::channel::<()>();
     app.filter_preview_worker
-        .start(key, ctx.clone(), move |_| {
+        .start(key, ctx.clone(), false, move |_| {
             wait.recv_timeout(std::time::Duration::from_secs(60)).expect("released");
-            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0 }
+            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false }
         })
         .expect("the worker starts");
     set_field(&mut app, &ctx, "radius", json!(moved + 4.0));

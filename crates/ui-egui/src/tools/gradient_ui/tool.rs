@@ -138,19 +138,28 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
             let _ = crate::dialogs::alerts::alert(app, tl!(message));
             return;
         }
+        let status = (app.ui.status.clone(), app.ui.status_error);
         let result = match redraw {
             Some(id) => app.run(cmds::SET, json!({"layer": id.0, "from": from, "to": to})),
             None => {
-                let p = create_params(app, from, to);
+                let mut p = create_params(app, from, to);
+                p["respectTargetLocks"] = json!(true);
                 app.run(cmds::CREATE, p)
             }
         };
+        if matches!(&result, Err(message) if message == cmds::LOCK_ALL_REFUSAL) {
+            (app.ui.status, app.ui.status_error) = status;
+            crate::dialogs::alerts::alert(app, tl!(cmds::LOCK_ALL_REFUSAL));
+            return;
+        }
         report(app, result);
         return;
     }
     let o = app.ui.tool_options.clone();
-    // A stored Behind paints Normal on a mask, a channel or Quick Mask, where the bar greys it.
-    let mode = if o.gradient_behind && target == json!("pixels") { "behind" } else { o.gradient_blend_mode.label() };
+    // A stored Behind paints Normal where the bar greys it (mask/channel/Quick Mask, Background,
+    // locked pixels, solid fill): the choice stays and comes back on a layer that takes Behind (#18633).
+    let behind_live = o.gradient_behind && target == json!("pixels") && crate::brush_mode_menu::gradient_behind_enabled(app);
+    let mode = if behind_live { "behind" } else { o.gradient_blend_mode.label() };
     let params = json!({
         "from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither,
         "opacity": o.fill_opacity, "mode": mode, "target": target, "classic": o.gradient_classic,
@@ -173,6 +182,14 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
     }
     report(app, result);
 }
+
+#[cfg(test)]
+#[path = "../gradient_live_lock_all_tests.rs"]
+mod gradient_live_lock_all_tests;
+
+#[cfg(test)]
+#[path = "../gradient_live_multi_lock_all_tests.rs"]
+mod gradient_live_multi_lock_all_tests;
 
 /// Says in the status line why a drag changed nothing (a locked layer, no pixels to paint).
 fn report<T, E: std::fmt::Display>(app: &mut PhotocraftApp, result: Result<T, E>) {

@@ -50,6 +50,7 @@ impl PhotocraftApp {
             self.os_clip_svg = None;
             // Bitmap equality cannot prove that an earlier external vector source is current.
             if self.clip_external && self.session.clipboard.as_ref().is_some_and(|clip| clip.svg.is_some()) {
+                photocraft_engine::path_edit_cmds::pixels_clipboard_clearing(&mut self.session);
                 *self.session.clipboard = None;
                 self.os_clip_sig = None;
                 self.clip_external = false;
@@ -231,6 +232,7 @@ impl PhotocraftApp {
             }
             self.os_clip_svg = None;
             if (self.os_clip_sig.take().is_some() || self.clip_external) && !self.clip_unmirrored {
+                photocraft_engine::path_edit_cmds::pixels_clipboard_clearing(&mut self.session);
                 *self.session.clipboard = None;
                 self.clip_external = false;
                 self.clip_unmirrored = true;

@@ -54,6 +54,11 @@ pub(crate) struct PaintResize {
     start_hardness: f32,
     start_level: f64,
     opacity_changed: bool,
+    /// The drag began on a Mixer sampled tip: it keeps changing the diameter only, even if a preset pick swaps the tip mid-drag.
+    sampled_at_press: bool,
+    /// The drag began with "Vary Round Brush Hardness on HUD" in force on a round tip: its vertical movement keeps
+    /// setting the hardness, even if a preset pick swaps in a sampled tip mid-drag.
+    hardness_at_press: bool,
     /// Whether this drag has set the brush yet: a later step back to the start values then puts them back.
     applied: bool,
 }
@@ -63,6 +68,29 @@ fn brushlike(tool: Tool) -> bool {
     tool.is_brushlike() || matches!(tool, Tool::QuickSelection | Tool::SelectionBrush)
 }
 
+/// The falloff the HUD preview draws at the press point. A Mixer sampled tip gets outline only, no fill (#17737):
+/// the preview's own ring at the current diameter is the outline, so the falloff is empty (non-finite sizes draw
+/// nothing; a ring-0 coverage of 1 would fill the disc whatever the coverage says beyond it). Any other tip draws
+/// the engine's falloff for `radius` and `hardness`.
+fn preview_falloff(sampled_at_press: bool, radius: f32, hardness: f32) -> TipFalloff {
+    if sampled_at_press {
+        return TipFalloff::sampled(f64::NAN, f64::NAN, |_| 0.0);
+    }
+    let (core, _) = photocraft_paint::tip_shape(radius, hardness);
+    let reach = photocraft_paint::tip_reach(radius, hardness).max(core);
+    TipFalloff::sampled(f64::from(core), f64::from(reach), |d| photocraft_paint::tip_falloff(d as f32, radius, hardness))
+}
+
+/// Whether the live tip is a sampled (image) tip.
+fn sampled_tip(app: &PhotocraftApp) -> bool {
+    app.session.tools.brush.tip.bitmap().is_some()
+}
+
+/// Mixer Brush with a sampled tip: vertical HUD drag changes nothing (#17737); the readout still names Opacity.
+fn mixer_sampled(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::MixerBrush && sampled_tip(app)
+}
+
 /// Tools the gesture resizes. The Eraser's Block mode has no size or hardness to change (#17696).
 fn applies(app: &PhotocraftApp) -> bool {
     !crate::eraser_ui::block_mode(app, app.ui.tool) && brushlike(app.ui.tool)
@@ -70,9 +98,10 @@ fn applies(app: &PhotocraftApp) -> bool {
 
 /// Whether the vertical movement takes the hardness, else the opacity: "Vary Round Brush Hardness on HUD" is on and
 /// the tip is round. The Brush's sampled tip has no hardness to vary, so it takes the opacity either way (#17617).
+/// A Mixer sampled tip never varies hardness (#17737).
 fn varies_hardness(app: &PhotocraftApp) -> bool {
     let sampled_brush = app.ui.tool == Tool::Brush && app.session.tools.brush.tip.bitmap().is_some();
-    app.session.prefs().tools.vary_round_brush_hardness_on_hud && !sampled_brush
+    app.session.prefs().tools.vary_round_brush_hardness_on_hud && !sampled_brush && !mixer_sampled(app)
 }
 
 /// Whether the level row is the Color Replacement Tolerance: the tool has no opacity, and the reference's "Opacity"
@@ -84,7 +113,10 @@ fn levels_tolerance(app: &PhotocraftApp) -> bool {
 /// How a resize behaves for the current preferences.
 fn options(app: &PhotocraftApp) -> BrushResizeOptions {
     let options = BrushResizeOptions::new(f64::from(MAX_BRUSH_SIZE));
-    let options = if varies_hardness(app) {
+    // Mixer+sampled: Opacity row for the readout; zero travel keeps the level fixed (#17737).
+    let options = if mixer_sampled(app) {
+        options.level(BrushLevel::Opacity).travel(0.0)
+    } else if varies_hardness(app) {
         options.level(BrushLevel::Hardness).travel(HARDNESS_TRAVEL)
     } else if levels_tolerance(app) {
         options.level(BrushLevel::Opacity).travel(TOLERANCE_TRAVEL)
@@ -139,7 +171,9 @@ impl PaintResize {
         let Some(space) = cx.space() else { return false };
         let brush = &app.session.tools.brush;
         let tolerance = app.ui.tool_options.cr_tolerance;
-        let level = if varies_hardness(app) {
+        let level = if mixer_sampled(app) {
+            brush.opacity
+        } else if varies_hardness(app) {
             brush.hardness
         } else if levels_tolerance(app) {
             tolerance / 100.0
@@ -162,6 +196,8 @@ impl PaintResize {
         self.start_level = level;
         self.opacity_changed = false;
         self.applied = false;
+        self.sampled_at_press = mixer_sampled(app);
+        self.hardness_at_press = varies_hardness(app);
         self.hud(app, cx);
         true
     }
@@ -245,23 +281,26 @@ impl PaintResize {
         let words = cx.words::<CanvasControlWords>();
         let mut rows = self.resize.readout_rows(&cx.units(), &words);
         // The reference's third row is there beside a Hardness row; with "Vary Round Brush Hardness on HUD" off the
-        // level row is already Opacity, and a second one would repeat it.
-        if varies_hardness(app) {
+        // level row is already Opacity, and a second one would repeat it. The gesture's own kind decides, as at the
+        // press: a tip swapped mid-drag does not turn its second row into a third.
+        if self.hardness_at_press {
             let brush = &app.session.tools.brush;
             let stored_opacity = (f64::from(brush.opacity) * 100.0).round();
             let opacity = match app.ui.tool {
                 // This tool has no opacity: the reference shows its Tolerance, including 0 and 100 % (#18053).
                 Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
                 Tool::ArtHistoryBrush => Some(stored_opacity),
-                // Only the round tip gets the row (#16792, #17736): a sampled Brush tip has no Hardness row (#17617).
-                Tool::Brush | Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
+                // A sampled tip's readout is #17617's, so only the round tip gets the row (#16792, #17736).
+                Tool::Brush => brush.tip.bitmap().is_none().then_some(stored_opacity),
+                // The Mixer Brush decides at the press (`hardness_at_press` is false for a sampled tip), so a swap either way keeps its rows.
+                Tool::MixerBrush => Some(stored_opacity),
                 _ => None,
             };
             if let Some(opacity) = opacity {
                 rows.push((words.opacity.clone(), cx.units().percent(opacity)));
             }
         }
-        if levels_tolerance(app) && varies_hardness(app) {
+        if levels_tolerance(app) && self.hardness_at_press {
             let tolerance = cx.units().text(UnitKind::Percent, f64::from(app.ui.tool_options.cr_tolerance), 0..=0);
             rows.push((words.opacity.clone(), tolerance));
         }
@@ -273,10 +312,7 @@ impl PaintResize {
     pub(crate) fn show_preview(&self, ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rect) {
         // The brush already holds the resize's current values: each step is applied as it comes.
         let brush = &app.session.tools.brush;
-        let (radius, hardness) = (brush.size / 2.0, brush.hardness);
-        let (core, _) = photocraft_paint::tip_shape(radius, hardness);
-        let reach = photocraft_paint::tip_reach(radius, hardness).max(core);
-        let falloff = TipFalloff::sampled(f64::from(core), f64::from(reach), |d| photocraft_paint::tip_falloff(d as f32, radius, hardness));
+        let falloff = preview_falloff(self.sampled_at_press, brush.size / 2.0, brush.hardness);
         if let Some(preview) = self.resize.preview(&falloff) {
             preview.show_at(ui, rect);
         }
@@ -294,7 +330,8 @@ impl PaintResize {
         }
         self.applied = true;
         let restore = cancel || back;
-        let vary = varies_hardness(app);
+        let sampled = self.sampled_at_press;
+        let vary = self.hardness_at_press && !sampled;
         let tolerance = !vary && self.start_tolerance.is_some();
         let size = step.dimensions.diameter.round() as f32;
         // Whole percent, like the readout and the options bar.
@@ -305,7 +342,10 @@ impl PaintResize {
         let before = (*app.session.tools.brush).clone();
         let mut after = before.clone();
         after.size = size;
-        if vary {
+        // Mixer sampled tip: diameter only; vertical drag changes neither hardness nor opacity (#17737).
+        if sampled {
+            // size only
+        } else if vary {
             after.hardness = if level_at_start { self.start_hardness } else { level };
         } else if tolerance {
             // A cancel, or a level still at its start, keeps the exact Tolerance, which the start level rounded to a
@@ -358,6 +398,10 @@ mod brush_resize_escape_tests;
 #[cfg(test)]
 #[path = "brush_resize_background_eraser_opacity_row_tests.rs"]
 mod background_eraser_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "mixer_hud_sampled_tip_tests.rs"]
+mod mixer_hud_sampled_tip_tests;
 
 #[cfg(test)]
 #[path = "brush_resize_art_history_opacity_row_tests.rs"]

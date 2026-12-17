@@ -1,5 +1,7 @@
 use craft_psd::descriptor::{Descriptor, Id, UnicodeString, Value, VersionedDescriptor};
-use photocraft_doc::adjust::{CurvePoint, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace, curve_map_outputs};
+use photocraft_doc::adjust::{
+    CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace, curve_map_outputs,
+};
 
 use super::{BW_KEYS, BW_TINT, clamp_i16, cube_file_name, levels_write, lut_source_for, psd_lut_format, put16, q255, rgb_desc};
 
@@ -35,20 +37,18 @@ pub(super) fn brightness_contrast(brightness: f32, contrast: f32, legacy: bool) 
     vec![(*b"brit", v), (*b"CgEd", VersionedDescriptor::new(d).to_bytes())]
 }
 
-/// Hue/Saturation payload: the master values, then the six hue ranges.
-pub(super) fn hue_saturation(hsl: [f32; 3], colorize: bool, ranges: &[HueRange; 6]) -> Vec<u8> {
+/// Hue/Saturation payload: the colorize and master values, then the six hue ranges. `hsl` is
+/// the active set, `inactive` the other one (`None`: at its defaults).
+pub(super) fn hue_saturation(hsl: [f32; 3], colorize: bool, ranges: &[HueRange; 6], inactive: Option<[f32; 3]>) -> Vec<u8> {
     let mut v = words(&[2]);
     v.push(u8::from(colorize));
     v.push(0);
-    // The colorize triplet, then the master triplet. The inactive one gets Photoshop's
-    // defaults; the colorize hue (0..360 in the model) is stored signed, -180..180.
-    let [hue, saturation, lightness] = hsl;
-    let (colorize_hsl, master) = if colorize {
-        let h = hue.rem_euclid(360.0);
-        ([if h > 180.0 { h - 360.0 } else { h }, saturation, lightness], [0.0; 3])
-    } else {
-        ([30.0, 25.0, 0.0], hsl)
-    };
+    // The colorize triplet, then the master triplet; the colorize hue (0..360 in the model) is
+    // stored signed, -180..180.
+    let (colorize_hsl, master) =
+        if colorize { (hsl, inactive.unwrap_or(HUE_SATURATION_MASTER_DEFAULTS)) } else { (inactive.unwrap_or(HUE_SATURATION_COLORIZE_DEFAULTS), hsl) };
+    let h = colorize_hsl[0].rem_euclid(360.0);
+    let colorize_hsl = [if h > 180.0 { h - 360.0 } else { h }, colorize_hsl[1], colorize_hsl[2]];
     for x in colorize_hsl.into_iter().chain(master) {
         push_i16(&mut v, x);
     }

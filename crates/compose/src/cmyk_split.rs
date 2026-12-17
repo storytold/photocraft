@@ -285,11 +285,11 @@ impl<'a> StandIn<'a> {
     /// Ready to render `rect` (effect maps built up front, as the RGB compositor does).
     fn prepare(&self, rect: Rect) {
         self.cx.set_fx_clip(rect);
-        crate::prepare_effects(&self.doc.layers, rect, &self.cx, |f| crate::in_blend_space(false, false, f));
+        crate::prepare_effects(&self.doc.layers, rect, &self.cx, |f| crate::in_blend_space(false, false, false, f));
     }
 
     fn tile(&self, rect: Rect) -> Buffer {
-        crate::in_blend_space(false, false, || {
+        crate::in_blend_space(false, false, false, || {
             let mut b = Buffer::transparent(rect);
             crate::composite_stack_at(&self.doc.layers, &mut b, &self.cx, advanced::Scope::ROOT);
             b

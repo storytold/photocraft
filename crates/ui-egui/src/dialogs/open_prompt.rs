@@ -388,6 +388,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     let document = app.session.documents().get(index).map(|st| st.doc.id).ok_or("the opened document is missing")?;
     if let Some(st) = app.session.active_mut() {
         st.source_read_only = read_only;
+        photocraft_engine::fx_view_cmds::collapse_all(st);
     }
     let slot = crate::jobs_ui::tab_slot(app, slot, order);
     let index = match slot {

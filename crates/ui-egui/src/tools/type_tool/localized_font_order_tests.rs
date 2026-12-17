@@ -1,0 +1,73 @@
+use std::sync::Arc;
+
+use craft::font_catalog::{Catalog, FontEnv, Limits, Os, Source};
+use craft::font_manager::picker::{FamilyInfos, FontFilters, family_rows};
+use serde_json::json;
+
+const LOCALIZED_NAME: &str = "A Localized Face";
+
+fn u16_at(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_be_bytes(bytes[offset..offset + 2].try_into().unwrap())
+}
+
+fn localized_jetbrains_mono() -> Vec<u8> {
+    let mut bytes = photocraft_text::fonts::JETBRAINS_MONO_REGULAR.clone();
+    let table_directory_end = 12 + 16 * usize::from(u16_at(&bytes, 4));
+    let name_entry = (12..table_directory_end).step_by(16).find(|&entry| &bytes[entry..entry + 4] == b"name").expect("bundled font has a name table");
+    let table = u32::from_be_bytes(bytes[name_entry + 8..name_entry + 12].try_into().unwrap()) as usize;
+    let strings = table + usize::from(u16_at(&bytes, table + 4));
+    let records_start = table + 6;
+    let records_end = records_start + 12 * usize::from(u16_at(&bytes, table + 2));
+
+    // Reuse the English full-name record to add a Japanese family name.
+    // The English family record remains available and sorts in the opposite order.
+    let record = (records_start..records_end)
+        .step_by(12)
+        .find(|&record| u16_at(&bytes, record) == 3 && u16_at(&bytes, record + 4) == 0x0409 && u16_at(&bytes, record + 6) == 4)
+        .expect("bundled font has a Windows English full name");
+    let label: Vec<_> = LOCALIZED_NAME.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    assert!(label.len() <= usize::from(u16_at(&bytes, record + 8)));
+    let label_start = strings + usize::from(u16_at(&bytes, record + 10));
+    bytes[label_start..label_start + label.len()].copy_from_slice(&label);
+    bytes[record + 4..record + 6].copy_from_slice(&0x0411u16.to_be_bytes());
+    bytes[record + 6..record + 8].copy_from_slice(&1u16.to_be_bytes());
+    bytes[record + 8..record + 10].copy_from_slice(&(label.len() as u16).to_be_bytes());
+
+    let (records, remainder) = bytes[records_start..records_end].as_chunks_mut::<12>();
+    assert!(remainder.is_empty());
+    records.sort_by_key(|record| <[u8; 8]>::try_from(&record[..8]).unwrap());
+    bytes
+}
+
+#[test]
+fn font_name_preference_keeps_family_order_search_and_recents() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    for bytes in [photocraft_text::fonts::INTER_REGULAR.clone(), localized_jetbrains_mono()] {
+        catalog.add_bytes(bytes, Source::Bundled, &Limits::default()).unwrap();
+    }
+    catalog.rescan();
+
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.recent_fonts = vec!["JetBrains Mono".to_owned(), "Inter".to_owned()];
+    let families = FamilyInfos::of(&catalog);
+    let filters = FontFilters::default();
+
+    for (english, label) in [(true, "JetBrains Mono"), (false, LOCALIZED_NAME)] {
+        app.run("prefs.set", json!({"path": "type.showFontNamesInEnglish", "value": english})).unwrap();
+        let font_state = super::font_state(&app);
+        let rows = |query| family_rows(&catalog, &families, query, Some(&font_state.settings), &filters, &[], "ja");
+        let unfiltered = rows("");
+        let (recent, all): (Vec<_>, Vec<_>) = unfiltered.iter().partition(|row| row.recent);
+        assert_eq!(all.iter().map(|row| row.family.as_str()).collect::<Vec<_>>(), ["Inter", "JetBrains Mono"],);
+        assert_eq!(recent.iter().map(|row| row.family.as_str()).collect::<Vec<_>>(), ["JetBrains Mono", "Inter"],);
+        assert_eq!(all[1].shown, label);
+
+        for query in ["JetBrains", LOCALIZED_NAME] {
+            let matched = rows(query);
+            assert_eq!(matched.len(), 1, "query {query:?}");
+            assert_eq!(matched[0].family, "JetBrains Mono");
+            assert_eq!(matched[0].shown, label);
+            assert!(!matched[0].recent);
+        }
+    }
+}

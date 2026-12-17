@@ -2,13 +2,14 @@ use super::shortcuts::normalize_shortcut;
 use super::{
     AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata,
     FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor,
-    PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RawSharpenAmount, RenderingMode,
-    RightClickPaint, TabletInput, TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
+    PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount,
+    RenderingMode, RightClickPaint, TabletInput, TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
 pub const SECTIONS: [(&str, &str); 18] = [
     ("general", "General"),
+    ("integrations", "AI Integrations"),
     ("interface", "Interface"),
     ("workspace", "Workspace"),
     ("tools", "Tools"),
@@ -25,7 +26,6 @@ pub const SECTIONS: [(&str, &str); 18] = [
     ("type", "Type"),
     ("enhancedControls", "Enhanced Controls"),
     ("rawDefaults", "RAW Defaults"),
-    ("integrations", "Integrations"),
 ];
 
 /// Preferences that nothing reads yet, so Edit › Preferences doesn't show them: a control that
@@ -123,7 +123,9 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "general.imageInterpolation" => Interpolation::NAMES,
         "interface.appearanceMode" => AppearanceMode::NAMES,
         "interface.density" => UiDensity::NAMES,
-        "interface.canvasColor" => CanvasColor::NAMES,
+        "interface.canvasColor" | "interface.fullScreenWithMenusCanvasColor" | "interface.fullScreenCanvasColor" | "interface.artboardsCanvasColor" => {
+            CanvasColor::NAMES
+        }
         "interface.canvasBorder" => CanvasBorder::NAMES,
         "interface.uiScale" => UiScale::NAMES,
         "interface.uiFontSize" => UiFontSize::NAMES,
@@ -149,6 +151,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "type.fontPreview" => FontPreview::NAMES,
         "rawDefaults.colorSpace" => RawColorSpace::NAMES,
         "rawDefaults.bitDepth" => RawDepth::NAMES,
+        "rawDefaults.resolutionUnit" => RawResolutionUnit::NAMES,
         "rawDefaults.sharpenFor" => RawSharpen::NAMES,
         "rawDefaults.sharpenAmount" => RawSharpenAmount::NAMES,
         "rawDefaults.demosaic" => RawDemosaic::NAMES,
@@ -193,7 +196,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
 
 /// Is this preference a `#rrggbb` colour?
 pub fn is_color(path: &str) -> bool {
-    if choices(path).is_some() || path.starts_with("shortcuts.") || path.starts_with("alternateShortcuts.") || path.starts_with("menus.") {
+    if choices(path).is_some() || keyed(path).is_some() || path.starts_with("menus.") {
         return false;
     }
     if path == "layerMaskOverlay.color" {
@@ -209,6 +212,9 @@ pub fn is_color(path: &str) -> bool {
             | "gridColor"
             | "sliceColor"
             | "canvasCustomColor"
+            | "fullScreenWithMenusCanvasCustomColor"
+            | "fullScreenCanvasCustomColor"
+            | "artboardsCanvasCustomColor"
             | "brushPreviewColor"
             | "brushLeashColor"
             | "gamutWarningColor"
@@ -229,10 +235,9 @@ pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
 
 // ------------------------------------------------------------------ JSON paths
 
-/// Map keys that are command ids (which contain dots): `shortcuts.<id>`,
-/// `alternateShortcuts.<id>`, `menus.colors.<id>`.
+/// Free-form map keys, including command ids and folder names that contain dots.
 pub(super) fn keyed(path: &str) -> Option<(&str, &str)> {
-    for prefix in ["shortcuts.", "alternateShortcuts.", "menus.colors."] {
+    for prefix in ["shortcuts.", "alternateShortcuts.", "menus.colors.", "collapsedActionSets."] {
         if let Some(id) = path.strip_prefix(prefix) {
             return Some((&prefix[..prefix.len() - 1], id));
         }

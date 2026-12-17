@@ -4,8 +4,13 @@ use super::PhotocraftApp;
 use super::items;
 use super::menu_gate;
 
-/// Mnemonic letters of the top-level menus, followed by the English command-specific letters.
-const PREFERRED: [(&str, char); 11] = [
+/// Mnemonic letters of the top-level menus (File F, Edit E, …), followed by the English command-specific
+/// letters: the B of "Background", and the rows whose Photoshop letter is not the first free one (Alt+L, K
+/// links layers; Alt+L, F flattens, #15406; Smart Objects keeps its B once Link Layers holds K and Mask All
+/// Objects moves on). Titles and submenus are named by their English label, rows by their command id. A
+/// preferred letter is held before any row takes its first free letter, so it only falls back when the shown
+/// label lacks it or an earlier row prefers the same letter.
+pub(super) const PREFERRED: [(&str, char); 16] = [
     ("File", 'F'),
     ("Edit", 'E'),
     ("Image", 'I'),
@@ -17,6 +22,11 @@ const PREFERRED: [(&str, char); 11] = [
     ("Window", 'W'),
     ("Help", 'H'),
     ("layer.new.layerFromBackground", 'B'),
+    ("image.adjustments.selectiveColor", 'S'),
+    ("New Fill Layer", 'W'),
+    ("Smart Objects", 'B'),
+    ("layer.linkLayers", 'K'),
+    ("layer.flattenImage", 'F'),
 ];
 
 fn mnemonic_letters(language: &str) -> &'static [(&'static str, char)] {

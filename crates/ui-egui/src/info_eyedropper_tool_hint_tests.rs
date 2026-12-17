@@ -140,13 +140,14 @@ fn info_eyedropper_shift_drag_moves_the_sampler_and_keeps_its_hint() {
 }
 
 #[test]
-fn info_eyedropper_shift_click_on_a_sampler_still_adds_one() {
+fn info_eyedropper_shift_click_on_a_sampler_adds_no_second_one() {
     let mut h = harness();
     let on = sampler_at_centre(&mut h);
+    let before = samplers(&mut h);
     hover(&mut h, on, Modifiers::SHIFT);
     button(&mut h, on, true, Modifiers::SHIFT);
     button(&mut h, on, false, Modifiers::SHIFT);
-    assert_eq!(samplers(&mut h).len(), 2, "a Shift click without a drag keeps adding a sampler");
+    assert_eq!(samplers(&mut h), before, "a Shift click without a drag only grabs the sampler, as the Color Sampler tool's click does (#11748)");
 }
 
 /// Ctrl over a colour sampler carries the sampler, not the layer (#11749): the hint says so over it and through the

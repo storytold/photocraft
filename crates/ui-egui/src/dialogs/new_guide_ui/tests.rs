@@ -290,7 +290,8 @@ fn draft_cannot_commit_after_guides_are_locked() {
 
 fn deny_edits(h: &mut H, message: &'static str) {
     h.state_mut().automation_input = true;
-    h.state_mut().services.automation_command = Some(Box::new(move |id, _| if id == "view.editGuide" { Err(message.into()) } else { Ok(()) }));
+    h.state_mut().services.automation_command =
+        Some(Box::new(move |id, _| if id == "view.editGuide" { Err(photocraft_engine::EngineError::Other(message.into())) } else { Ok(()) }));
 }
 
 /// A late policy refusal retains the typed proposal and history until a successful retry.
@@ -347,4 +348,18 @@ fn refused_edit_draft_cannot_follow_a_document_switch() {
     assert_eq!(history(&h), before);
     assert!(h.state().guide_edit.is_none());
     assert!(!h.state().framework.dialogs.is_open::<HostedNewGuideDialog>());
+}
+
+/// The canvas is memoized: Edit Selected Guides' draft moves with the typed position, with no input reaching the
+/// canvas.
+#[test]
+fn typing_a_position_changes_the_canvas_version() {
+    let mut h = harness("pixels");
+    h.state_mut().run(COMMAND, json!({"orientation": "vertical", "position": 10})).unwrap();
+    crate::guide_select::select(h.state_mut(), true, 0);
+    let id = open_edit_dialog(&mut h);
+    set(&mut h, id, "position", json!(20.0));
+    let first = crate::panels::region_versions::canvas(h.state());
+    set(&mut h, id, "position", json!(30.0));
+    assert_ne!(crate::panels::region_versions::canvas(h.state()), first);
 }

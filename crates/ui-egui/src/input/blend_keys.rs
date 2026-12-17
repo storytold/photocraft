@@ -143,7 +143,7 @@ fn set_tool_mode(app: &mut PhotocraftApp, mode: Option<BlendMode>) {
     }
 }
 
-/// Selects Behind on the Brush, Pencil or Pattern Stamp, through the menu's own engine call.
+/// Selects Behind on the Brush, Pencil or either stamp, through the menu's own engine call.
 fn set_behind(app: &mut PhotocraftApp) {
     let tool = app.ui.tool;
     if app.session.active().is_none() {
@@ -221,7 +221,8 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
             }
             let entries = tool_entries(app);
             let current = brush_mode_menu::current(app, app.ui.tool);
-            let enabled = |item: &Item| brush_mode_menu::enabled(app, *item);
+            let pencil_refuses_special_modes = app.ui.tool == Tool::Pencil && brush_mode_menu::pencil_shows_normal(app);
+            let enabled = |item: &Item| !(pencil_refuses_special_modes && matches!(item, Item::Behind | Item::Clear)) && brush_mode_menu::enabled(app, *item);
             let keys = BlendKeys::new(&entries).enabled(&enabled);
             let pick = match &current {
                 Some(c) => keys.current(c),

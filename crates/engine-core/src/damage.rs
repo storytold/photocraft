@@ -136,7 +136,7 @@ fn alpha_channels_equal(a: &photocraft_doc::AlphaChannel, b: &photocraft_doc::Al
 /// compared here: the caller walks into them, so an edit inside a group damages only the
 /// edited child's extent, not the whole group's. The destructure is exhaustive, so a new
 /// `Layer` field fails to compile until it is classified: compared, or explicitly ignored
-/// (name, locks, label, `psd_blocks`, `psd_id`, link group, XMP — none of them composite; video
+/// (name, locks, label, `psd_blocks`, `psd_id`, `psd_rect`, link group, XMP — none of them composite; video
 /// bails out earlier in the walk).
 fn layer_pixels_equal(a: &Layer, b: &Layer) -> bool {
     layer_pixels_cmp(a, b, &mut |x, y, _| surfaces_equal(x, y))
@@ -163,6 +163,7 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         content,
         psd_blocks: _,
         psd_id: _,
+        psd_rect: _,
         fill_cache,
         link_group: _,
         excluded_channels,
@@ -591,7 +592,7 @@ pub fn step_damage(a: &Document, b: &Document) -> Option<Rect> {
                 // everywhere when it moves (#4053), so then the whole extents.
                 let frame_moved = around.spans_frame
                     || (photocraft_compose::effects::spans_frame(y)
-                        && photocraft_compose::effects_frame(x, a.bounds()) != photocraft_compose::effects_frame(y, b.bounds()));
+                        && photocraft_compose::effects_frames(x, a.bounds()) != photocraft_compose::effects_frames(y, b.bounds()));
                 let d = match tiles {
                     Some(t) if !frame_moved => t.inflate(around.reach).intersect(&whole).intersect(&b.bounds()),
                     _ => whole,
@@ -604,7 +605,7 @@ pub fn step_damage(a: &Document, b: &Document) -> Option<Rect> {
                     // hidden at its edge) lays effects spanning that frame out again over the
                     // whole group, beyond the change (#4053).
                     let spans = photocraft_compose::effects::spans_frame;
-                    if (spans(x) || spans(y)) && photocraft_compose::effects_frame(x, a.bounds()) != photocraft_compose::effects_frame(y, b.bounds()) {
+                    if (spans(x) || spans(y)) && photocraft_compose::effects_frames(x, a.bounds()) != photocraft_compose::effects_frames(y, b.bounds()) {
                         let (Some(bx), Some(by)) = (
                             photocraft_compose::change_bounds_in(xs, xk, px, depth, near(a.bounds())),
                             photocraft_compose::change_bounds_in(ys, yk, py, depth, near(b.bounds())),

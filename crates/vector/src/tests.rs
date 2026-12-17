@@ -727,3 +727,27 @@ fn flatten_interrupt_stops_during_preparation() {
     assert_eq!(polls.load(Ordering::Relaxed), 6);
     assert_eq!(flatten::flatten_path_with(&path, DEFAULT_TOLERANCE, &Interrupt::NONE), Some(flatten_path(&path, DEFAULT_TOLERANCE)));
 }
+
+/// Review of #23758: a shape skips its render only where every pixel's stored alpha is zero, so the
+/// skip matches the render: the fill and stroke add up, and a deeper document keeps fainter alpha.
+#[test]
+fn a_shape_may_draw_only_with_alpha_the_document_stores() {
+    let faint = |alpha: f32| Fill::Solid(Color { alpha, ..Color::rgb(1.0, 0.0, 0.0) });
+    let fill = ShapeLayer { fill: Some(faint(0.0015)), ..Default::default() };
+    assert!(!shape_may_draw(&fill, SampleType::U8), "8-bit rounds the faint fill to zero");
+    assert!(shape_may_draw(&fill, SampleType::U16), "16-bit stores it");
+    let both = ShapeLayer { stroke: Some(ShapeStroke { width: 2.0, paint: faint(0.0015), ..Default::default() }), ..fill.clone() };
+    assert!(shape_may_draw(&both, SampleType::U8), "fill and stroke together reach a stored level");
+    // At the 8-bit half step the render's rounding decides: a fill there under a feather, or a fill and a
+    // faint stroke composited, can store 1, so neither skips.
+    let edge = ShapeLayer { fill: Some(faint(f32::from_bits(0x3b00_807f))), feather: 2.97, ..Default::default() };
+    assert!(shape_may_draw(&edge, SampleType::U8), "a feathered fill at the half step");
+    let stroked = ShapeLayer {
+        fill: Some(faint(f32::from_bits(0x3aea_1fd8))),
+        stroke: Some(ShapeStroke { width: 2.0, paint: faint(f32::from_bits(0x3937_5d10)), ..Default::default() }),
+        ..Default::default()
+    };
+    assert!(shape_may_draw(&stroked, SampleType::U8), "a fill and stroke at the half step");
+    let clear = ShapeLayer { fill: Some(faint(0.0)), stroke: Some(ShapeStroke { width: 0.0, ..Default::default() }), ..Default::default() };
+    assert!(!shape_may_draw(&clear, SampleType::F32), "a clear fill and no stroke");
+}

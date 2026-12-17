@@ -233,8 +233,8 @@ fn bounds(doc: &Document, l: &Layer) -> Rect {
     }
 }
 
-/// The document-space bounds to outline: either a layer hovered in the Layers panel, or what a
-/// click at `at` would pick with the Move tool.
+/// The Move tool's document-space outline: either the layer hovered in the Layers panel or
+/// the layer a canvas click at `at` would pick.
 pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: bool, pressed: bool) -> Option<Rect> {
     if !app.session.prefs().tools.show_highlight_on_rollover {
         app.canvas_hover_layer = None;
@@ -242,7 +242,8 @@ pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, comm
     }
     // A layer hovered in the Layers panel takes precedence over canvas rollover.
     if let Some(id) = app.hover_layer
-        && (app.ui.tool != Tool::Move || app.ui.tool_options.move_show_layers_hover_bounds)
+        && app.ui.tool == Tool::Move
+        && app.ui.tool_options.move_show_layers_hover_bounds
         && !pressed
         && app.ui.transform.is_none()
         && let Some(st) = app.session.active()
@@ -323,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn layer_panel_hover_outlines_layer_on_canvas() {
+    fn layer_panel_hover_outlines_layer_on_canvas_only_with_move() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
         app.session.execute("layer.new.layer", json!({})).unwrap();
@@ -336,10 +337,16 @@ mod tests {
         let target_layer = app.session.active().unwrap().active_layer.unwrap();
         let a = Rect::new(8, 8, 24, 24);
 
-        // Even with a different tool (e.g. Brush) and no canvas hover, hovering the layer in the panel outlines it:
-        app.ui.tool = Tool::Brush;
+        app.ui.tool = Tool::Move;
         assert_eq!(active_outline(&mut app, None, false, false), None);
         app.hover_layer = Some(target_layer);
+        assert_eq!(active_outline(&mut app, None, false, false), Some(a));
+
+        for tool in [Tool::Brush, Tool::Dodge, Tool::Eraser] {
+            app.ui.tool = tool;
+            assert_eq!(active_outline(&mut app, None, false, false), None, "{tool:?}");
+        }
+        app.ui.tool = Tool::Move;
         assert_eq!(active_outline(&mut app, None, false, false), Some(a));
 
         // While a button is down (a drag), no outline:

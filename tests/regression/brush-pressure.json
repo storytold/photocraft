@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "app": "photocraft",
+  "targets": {
+    "macos-arm64": {"host_os": "macos", "host_arch": "arm64"}
+  },
+  "interactions": {
+    "paint.stroke": {"bundled-cli": ["macos-arm64"]}
+  },
+  "fixtures": {
+    "brush-pressure": {
+      "path": "tests/regression/fixtures/brush-pressure.json",
+      "sha256": "b86753e25a487dcafe4bb743e44857ae09c2935ba87d6b0c1d1bd7f47bf74d35"
+    }
+  },
+  "release_coverage": [
+    {"interaction": "paint.stroke", "entry_point": "bundled-cli", "target": "macos-arm64"}
+  ],
+  "scenarios": {
+    "brush-pressure": {
+      "profiles": ["release"],
+      "targets": ["macos-arm64"],
+      "covers": [{"interaction": "paint.stroke", "entry_point": "bundled-cli"}],
+      "fixtures": ["brush-pressure"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": ["pressure-changes-width", "width-survives-reopen"],
+      "adapter_files": ["Cargo.toml", "Cargo.lock", "tests/it/main.rs", "tests/it/session.rs"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:brush-pressure}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "cargo", "test", "--locked", "--manifest-path", "tests/regression/Cargo.toml",
+        "--target-dir", "target", "--test", "brush_pressure"
+      ],
+      "timeout_seconds": 240
+    }
+  }
+}

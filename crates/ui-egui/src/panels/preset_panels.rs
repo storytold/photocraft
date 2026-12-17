@@ -16,6 +16,7 @@ use crate::PhotocraftApp;
 
 pub(crate) mod clone_offsets;
 pub(crate) mod clone_source;
+pub(crate) mod new_tool_preset;
 pub(crate) mod tool_presets;
 
 pub use super::preset_browser::{finish_custom_shape, gradients_panel, patterns_panel, shape_picker, shapes_panel, styles_panel, tool_presets_panel};
@@ -33,6 +34,9 @@ pub struct PresetUi {
     pub clone_cursor: Option<(photocraft_doc::DocId, [f64; 2])>,
     /// Selected preset per panel (by name / pattern id).
     pub selected: BTreeMap<String, String>,
+    /// The live Gradients panel selection can contain items and folders.
+    #[serde(skip)]
+    pub(crate) gradient_selection: Option<craft::behavior::Selection<super::preset_browser::PresetKey>>,
     /// Custom Shape tool: the shape it draws.
     pub custom_shape: String,
     /// Custom Shape tool: the layer its last drag placed, in that document; with that tool active the

@@ -31,6 +31,8 @@ pub const CREATE: &str = "gradient.fill.create";
 pub const SET: &str = "gradient.fill.set";
 pub const STOP: &str = "gradient.fill.stop";
 pub const GET: &str = "gradient.fill.get";
+/// A Gradient tool drag cannot create a fill from a selection with Lock All.
+pub const LOCK_ALL_REFUSAL: &str = "Could not use the gradient tool because the layer is locked.";
 
 /// The refusal shared by Gradient tool releases and direct Gradient Fill creation.
 pub fn create_mode_refusal(mode: ColorMode) -> Option<&'static str> {
@@ -63,6 +65,55 @@ pub(crate) fn angle_param(cmd: &str, p: &Value, default: f32) -> Result<f32> {
     let Some(a) = p.get("angle") else { return Ok(default) };
     let a = a.as_f64().map(|v| v as f32).filter(|v| v.is_finite()).ok_or_else(|| bad(cmd, "`angle` is a number (degrees)"))?.rem_euclid(360.0);
     Ok(if a > 180.0 { a - 360.0 } else { a })
+}
+
+/// The params a recording keeps for `layer.newFillLayer.gradient`: the colours it made the layer
+/// with, as the reference application records them (#24779). A step without `from` or `to`
+/// keeps the toolbox colours it used, and the Foreground to Transparent default becomes two stops
+/// of that colour fading out, so it plays the same fill whatever the toolbox colours are then and
+/// saves as an `.atn` step. Each colour is the one the command used, at its precision: a given
+/// hex string as given, else `#rrggbb` when that is exact and opaque, else `[r, g, b, a]` (the
+/// `.atn` writer rounds that to 8 bits, and refuses one with alpha).
+pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
+    const ID: &str = "layer.newFillLayer.gradient";
+    let mut o = match p {
+        Value::Null => serde_json::Map::new(),
+        Value::Object(o) => o,
+        p => return p,
+    };
+    if o.get("stops").is_some_and(|v| !v.is_null()) {
+        return Value::Object(o);
+    }
+    // The command reads a null as absent; the `.atn` writer would refuse it.
+    o.retain(|k, v| !(v.is_null() && matches!(k.as_str(), "from" | "to" | "stops" | "transparency")));
+    let given = Value::Object(o.clone());
+    let colour = |key: &str, toolbox: [f32; 4]| -> Option<Value> {
+        if let Some(v @ Value::String(h)) = given.get(key)
+            && crate::cmd::parse_hex(h).is_some()
+        {
+            return Some(v.clone());
+        }
+        let c = crate::cmd::color_param(ID, &given, key, toolbox).ok()?;
+        let byte = |v: f32| (0.0..=1.0).contains(&v) && (v * 255.0).round() / 255.0 == v;
+        Some(if c[3] == 1.0 && c[..3].iter().all(|v| byte(*v)) { json!(crate::adjust_params::hex([c[0], c[1], c[2]])) } else { json!(c) })
+    };
+    let (Some(from), Some(to)) = (colour("from", s.tools.foreground), colour("to", s.tools.background)) else { return given };
+    // Stops clamp their colours to 0..1 where the endpoints don't, so a `from` outside that range
+    // keeps the endpoint form, with itself at both ends and the same fade.
+    let in_range = from.as_array().is_none_or(|c| c.iter().all(|v| v.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))));
+    if !o.contains_key("to") && !o.contains_key("transparency") && !in_range {
+        o.insert("from".into(), from.clone());
+        o.insert("to".into(), from);
+        o.insert("transparency".into(), json!([[0, 100], [1, 0]]));
+    } else if !o.contains_key("to") && !o.contains_key("transparency") {
+        o.remove("from");
+        o.insert("stops".into(), json!([[0, from.clone()], [1, from]]));
+        o.insert("transparency".into(), json!([[0, 100], [1, 0]]));
+    } else {
+        o.insert("from".into(), from);
+        o.insert("to".into(), to);
+    }
+    Value::Object(o)
 }
 
 fn num(p: &Value, k: &str) -> Option<f32> {
@@ -373,6 +424,11 @@ pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
     crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
 }
 
+/// A new Gradient Fill layer's fill: Smooth method, converted to `mode` ([`fill_in_mode`]).
+pub(crate) fn default_method_in_mode(f: Fill, mode: ColorMode) -> Fill {
+    fill_in_mode(with_default_method(f), mode)
+}
+
 /// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
 /// baked. Smoothness stays 0: Smooth's colour curve doesn't depend on it, and the opacity ramp
 /// keeps its straight interpolation (Smooth transparency was measured only for the Classic drag).
@@ -384,6 +440,71 @@ fn with_default_method(f: Fill) -> Fill {
     source::rebake(edited, &f, &f)
 }
 
+/// A refused tool draw leaves a pending floating selection and its History untouched.
+pub(crate) fn admit_target_locks(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != CREATE || p.get("respectTargetLocks").and_then(Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let selected = d.selected_layers();
+    // Artboard targets were not part of the Gradient tool's measured refusal.
+    if selected.iter().all(|&id| d.doc.artboard_of(id).is_none()) && selected.iter().any(|&id| d.doc.effective_locks(id).all) {
+        return Err(EngineError::Other(LOCK_ALL_REFUSAL.into()));
+    }
+    Ok(())
+}
+
+/// The empty pixel layer a live gradient turns into the Gradient fill layer: Photoshop converts
+/// the active layer in place (name and place kept) instead of adding one above it when it is a
+/// visible, unlocked pixel layer with no pixels and no mask (neither the layer nor a group around
+/// it hidden or locked). Any other layer, and the cases not measured (hidden, locked, masked), get
+/// a new layer above as before.
+pub fn convert_target(doc: &Document, active: Option<LayerId>) -> Option<LayerId> {
+    let l = doc.layer(active?)?;
+    let LayerContent::Raster(pixels) = &l.content else { return None };
+    // A lock or a hidden state on a group around the layer counts as the layer's own.
+    let free = doc.effective_locks(l.id) == photocraft_doc::Locks::default() && doc.path_of(l.id).is_some_and(|p| doc.shown_at(&p));
+    let plain = free && l.mask.is_none() && l.vector_mask.is_none();
+    // A video layer's current frame can be empty while its other frames hold pixels.
+    (plain && l.frame.is_none() && l.video.is_none() && pixels.content_bounds().is_empty()).then_some(l.id)
+}
+
+/// `new` takes the place of the empty pixel layer `old`: the id, name, label, clipping, link,
+/// effects, blending options, PSD layer id, XMP packet and the PSD blocks that don't describe a
+/// content kind stay (the mode and opacity are the Gradient tool's), and the layer is revealed by
+/// a white mask unless the selection already masks it.
+pub fn convert_in_place(doc: &mut Document, old: LayerId, mut new: Layer) -> Result<LayerId> {
+    let depth = doc.depth;
+    let mask = match new.mask.take() {
+        Some(m) => m,
+        None => crate::commands::mask_at_depth(photocraft_doc::LayerMask::reveal_all(), depth)?,
+    };
+    let slot = doc.layer_mut(old).ok_or(EngineError::NoLayer(old))?;
+    new.id = old;
+    new.name = slot.name.clone();
+    new.label = slot.label;
+    new.clipped = slot.clipped;
+    new.link_group = slot.link_group;
+    new.effects = slot.effects.clone();
+    new.fill_opacity = slot.fill_opacity;
+    new.excluded_channels = slot.excluded_channels;
+    new.blend_if = slot.blend_if.clone();
+    new.advanced = slot.advanced;
+    new.psd_id = slot.psd_id;
+    new.xmp = slot.xmp.clone();
+    new.psd_blocks = slot.psd_blocks.iter().filter(|(k, _)| !content_block(k)).cloned().collect();
+    new.mask = Some(mask);
+    *slot = new;
+    Ok(old)
+}
+
+/// PSD blocks that describe what a layer *is* (a fill or adjustment, a shape or vector mask, type,
+/// a smart object, a frame): the converted layer is a new Gradient fill, so they would reopen it
+/// as the old kind. The others (layer version, blending extras, ...) stay with the layer.
+fn content_block(key: &[u8; 4]) -> bool {
+    crate::vector_cmds::SHAPE_BLOCKS.contains(&key) || matches!(key, b"TySh" | b"tySh" | b"lmfx" | b"SoLd" | b"PlLd" | b"SoLE" | b"pcFr")
+}
+
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -393,9 +514,16 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         new_layer(s, &d.doc, p)?
     };
     let top = s.active().and_then(create_anchor);
+    let several = s.active().is_some_and(|st| st.selected_layers().len() > 1);
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         doc.selection = None;
-        let id = crate::layer_place::insert_new(doc, top.or(*active), layer, crate::layer_place::Place::AutoEditable);
+        // Several selected layers keep the new layer above the topmost of them (#17516); only a
+        // lone empty active layer is converted in place.
+        let convert = convert_target(doc, *active).filter(|_| !several);
+        let id = match convert {
+            Some(old) => convert_in_place(doc, old, layer)?,
+            None => crate::layer_place::insert_new(doc, top.or(*active), layer, crate::layer_place::Place::AutoEditable),
+        };
         *active = Some(id);
         Ok(id)
     })?;
@@ -710,7 +838,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient (Live)",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient),"reverse":bool=false,"dither":bool=true,"opacity":0..100=100,"mode":"normal|multiply|…"="normal"} → {"layer":id}; a Gradient Fill layer above the active layer, masked by the selection"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient),"reverse":bool=false,"dither":bool=true,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","respectTargetLocks":bool=false (use the Gradient tool's Lock All refusal)} → {"layer":id}; a Gradient Fill layer above the active layer, masked by the selection"##,
             enabled: has_doc,
             run: create,
             journal: true,

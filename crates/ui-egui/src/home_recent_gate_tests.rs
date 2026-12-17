@@ -22,7 +22,7 @@ fn deny_file(id: &str, _: &Value) -> photocraft_engine::Result<()> {
 fn home(path: &str) -> Harness<'static, (Box<PhotocraftApp>, bool)> {
     let services = Services {
         automation_authorize: Some(deny_file),
-        automation_command: Some(Box::new(|id, p| deny_file(id, p).map_err(|e| e.to_string()))),
+        automation_command: Some(Box::new(deny_file)),
         import: Some(Box::new(|name, bytes, opts| {
             photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
         })),

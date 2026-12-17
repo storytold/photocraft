@@ -65,6 +65,7 @@ fn a_family_installed_while_the_menu_is_open_is_picked_on_the_first_click() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("ZetbrainsPick-Regular.ttf");
     std::fs::write(&path, renamed_font(family)).unwrap();
+    let _catalog = crate::served_fonts::changing_catalog();
     photocraft_text::fonts::catalog().add_file(&path, craft::font_catalog::Source::Store, &craft::font_catalog::Limits::default()).unwrap();
     super::follow_catalog(h.state_mut());
     h.run();

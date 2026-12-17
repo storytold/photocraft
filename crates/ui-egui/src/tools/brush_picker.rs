@@ -79,6 +79,7 @@ impl<'a> PickerInput<'a> {
     pub(crate) fn picker<'p>(&'p mut self, state: Bind<'p, BrushPickerState<BrushKey>>) -> BrushPresetPicker<'p, BrushKey> {
         BrushPresetPicker::new(tl!("Brush Preset"), Bind::bound(&mut self.current), &self.source, state, self.values)
             .max_diameter(f64::from(MAX_BRUSH_SIZE))
+            .close_on_enter(true)
             .import()
             .gear_rows(gear_rows)
             .resizable(SaveKey::new("photocraft.brush_picker"))
@@ -136,6 +137,11 @@ impl CompactRows {
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);
             }
         }
+        if self.out_of_range.is_some() {
+            // The picker closes on Enter; the range alert opens after this pass, so keep the Submit from closing the
+            // picker first (the head's own fields get the same from the picker).
+            let _ = craft::ui::runtime::keys::take_submit(ui.ctx());
+        }
     }
 
     /// Commits what the rows edited: the brush as one `tools.setBrush` per gesture, the tool's "Tolerance:" control,
@@ -168,7 +174,8 @@ fn compact_input<'a>(tool: Tool, brush: &'a Tracked<BrushSettings>, options: &'a
     let tolerance = match tool {
         Tool::BackgroundEraser => Some(&options.bg_tolerance_control),
         Tool::ColorReplacement => Some(&options.cr_tolerance_control),
-        Tool::QuickSelection => None,
+        // The Healing Brush's popup is Quick Selection's: Spacing, Angle, Roundness and "Size:" (#12107).
+        Tool::QuickSelection | Tool::Healing => None,
         _ => return None,
     };
     Some((tool, brush, tolerance))
@@ -330,7 +337,7 @@ struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<Compa
 
 /// The closed picker field of the options bar, which opens the popover. `enabled` is false for the Eraser in Block
 /// mode, which paints with no brush. The Color Replacement tool's field opens the compact form, the same popup as its
-/// canvas right-click (#11931), and so does Quick Selection's (#12928); the Selection Brush's opens it with Size and
+/// canvas right-click (#11931), and so do Quick Selection's (#12928) and the Healing Brush's (#12107); the Selection Brush's opens it with Size and
 /// Hardness alone (#16848). A memoized view: it runs when the presets, the brush's tip or face, the current preset,
 /// the picker's state or the compact rows' inputs change, while its popover is open, or when input reaches it.
 pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bool) {
@@ -551,3 +558,7 @@ mod color_replacement_popup_tests;
 #[cfg(test)]
 #[path = "../quick_selection_brush_picker_tests.rs"]
 mod quick_selection_brush_picker_tests;
+
+#[cfg(test)]
+#[path = "../healing_brush_popup_tests.rs"]
+mod healing_brush_popup_tests;

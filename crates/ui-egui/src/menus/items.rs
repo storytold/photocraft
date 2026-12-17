@@ -170,9 +170,11 @@ fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option
     }
 }
 
-fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
+pub(super) fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
     if let Some(on) = checked(app, id) {
-        row = row.kind(ItemKind::Check(on));
+        // While View › Snap is off, a checked Snap To target shows the mixed dash instead of a check (#19608).
+        let dashed = on && id.starts_with("view.snapTo.") && !app.active_snap();
+        row = row.kind(if dashed { ItemKind::Mixed } else { ItemKind::Check(on) });
     }
     row
 }
@@ -193,6 +195,22 @@ fn decorate(row: &mut Row) {
     }
 }
 
+/// View › Pixel Aspect Ratio: saved custom ratios follow the presets, checked while in use, as Photoshop lists them
+/// (#9950). They go at the end of the submenu, after the last preset, so they stay listed whichever preset comes last.
+fn saved_pixel_aspect_ratios(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    let pp = ["View", "Pixel Aspect Ratio"];
+    if !app.ui.shell.custom_pars.is_empty()
+        && let Some(after) = rows.iter().rposition(|i| i.path == pp)
+    {
+        let entries = app.ui.shell.custom_pars.iter().map(|c| {
+            let id = format!("{}{}", crate::workspace_ui::SAVED_PAR, c.name);
+            with_state(app, &id, Row::new(&pp, id.as_str(), format!("{} ({})", c.name, c.ratio)).enabled(true))
+        });
+        let listed: Vec<Row> = std::iter::once(Row::separator(&pp)).chain(entries).collect();
+        rows.splice(after + 1..after + 1, listed);
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -207,7 +225,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             // Keyboard Shortcuts also belongs to Edit; only its duplicate Workspace row is disabled.
             let workspace_shortcuts = perspective_crop && id == "edit.keyboardShortcuts" && path == ["Window", "Workspace"];
             let mut row = Row::new(path, id, label).enabled(!workspace_shortcuts && is_live(id) && is_enabled(app, id));
-            if let Some(chord) = shortcut_of(app, id, sc) {
+            // Window › Workspace › Keyboard Shortcuts & Menus… shows no key; Edit's row keeps it (#14332).
+            let keyless = path == ["Window", "Workspace"] && id == "edit.keyboardShortcuts";
+            if !keyless && let Some(chord) = shortcut_of(app, id, sc) {
                 row = row.shortcut(chord);
             }
             with_state(app, id, row)
@@ -278,19 +298,11 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // On the web it intentionally downloads PNG until the quick-export service supports
     // the other formats; the Layer quick-export command also always produces PNG.
     if let Some(item) = find(&mut rows, "file.export.quickExportAsPng") {
-        use photocraft_engine::prefs::QuickExportFormat;
-        let format = if cfg!(target_arch = "wasm32") {
-            "PNG"
-        } else {
-            match app.session.prefs().export.quick_export_format {
-                QuickExportFormat::Png => "PNG",
-                QuickExportFormat::Jpg => "JPG",
-                QuickExportFormat::Gif => "GIF",
-                QuickExportFormat::Webp => "WebP",
-                QuickExportFormat::Exr => "EXR",
-            }
-        };
-        item.label = format!("Quick Export as {format}");
+        let prefs = app.session.prefs();
+        let format = quick_export_format_name(cfg!(target_arch = "wasm32"), prefs.export.quick_export_format, prefs.export.png_smaller_file);
+        // An ellipsis when the item opens a save dialog first (#17123).
+        let ellipsis = if crate::export_dialog::quick_export_asks_for_path(&app.session) { "…" } else { "" };
+        item.label = format!("Quick Export as {format}{ellipsis}");
     }
     // Smart Objects › Reveal in Finder names this platform's file manager (UI-217-19).
     if let Some(item) = find(&mut rows, "layer.smartObjects.revealInFinder") {
@@ -338,6 +350,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
+    saved_pixel_aspect_ratios(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
         let update = rows.remove(at);
@@ -498,6 +511,28 @@ fn set_scale_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// What decides which commands each menu holds beyond the preferences (Edit › Menus' hidden rows, the favourite
+/// themes) and the active document: the state on which [`base_rows`] and [`menu_rows`] add, drop or swap a row. The
+/// menu bar registers every title's commands for the command palette's callout (`commands::holds`) in each pass, open
+/// or closed, so the title bar's version holds this while no menu is open, in place of the model's whole input
+/// ([`MenuFacts`]), which moves with every layer click and command. A rule there that adds, drops or swaps a row on
+/// other state joins this key; a label or an enabled state does not (a closed menu shows neither).
+pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // The Window menu's document rows target tab positions.
+    app.session.documents_generation().hash(&mut hasher);
+    app.ui.recent_files.len().hash(&mut hasher);
+    for workspace in &app.workspaces.set.saved {
+        workspace.id.hash(&mut hasher);
+    }
+    photocraft_plugins::registry::revision().hash(&mut hasher);
+    // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
+    app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
+    crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
+    hasher.finish()
+}
+
 fn build(app: &PhotocraftApp) -> Built {
     let lang = crate::i18n::current();
     let mut rows = menu_rows(app);
@@ -520,11 +555,32 @@ fn build(app: &PhotocraftApp) -> Built {
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
     set_scale_submenu_availability(&mut bar);
+    // The native menu needs the submenu itself disabled, even when every child is disabled.
+    if app.ui.text_edit.is_some()
+        && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")
+        && let Some(enabled) = menu.children.iter_mut().find_map(|node| match node {
+            Node::Submenu { label, enabled, .. } if label == "Font Preview Size" => Some(enabled),
+            _ => None,
+        })
+    {
+        *enabled = false;
+    }
     bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("file.exit"), ItemRole::Quit);
     for (title, role) in [("File", MenuRole::File), ("Edit", MenuRole::Edit), ("View", MenuRole::View), ("Window", MenuRole::Window), ("Help", MenuRole::Help)]
     {
         bar.tag_menu(title, role);
+    }
+    if app.session.active().is_none()
+        && let Some(view) = bar.menus.iter_mut().find(|menu| menu.role == MenuRole::View)
+    {
+        for child in &mut view.children {
+            if let Node::Submenu { label, enabled, .. } = child
+                && label == "Snap To"
+            {
+                *enabled = false;
+            }
+        }
     }
     bar.tag_submenu(MenuRole::Edit, "Preferences", ItemRole::Settings);
     // The labels of the two menus come from the language the rest of the model uses.
@@ -550,6 +606,10 @@ fn build(app: &PhotocraftApp) -> Built {
 #[path = "background_entry_swap_tests.rs"]
 mod background_entry_swap_tests;
 
+#[cfg(test)]
+#[path = "view_snap_to_enabled_tests.rs"]
+mod view_snap_to_enabled_tests;
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "layer_align_selection_label_tests.rs"]
 mod layer_align_selection_label_tests;
@@ -557,3 +617,19 @@ mod layer_align_selection_label_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "quick_mask_shortcut_text_tests.rs"]
 mod quick_mask_shortcut_text_tests;
+
+/// The format Quick Export's menu item names. The web downloads a PNG whatever the format preference is
+/// and, through the Export As path it takes, never a palette PNG, so its label is always PNG; desktop
+/// names the chosen format, PNG-8 for a PNG with Smaller File on (#13785).
+pub(crate) fn quick_export_format_name(browser: bool, format: photocraft_engine::prefs::QuickExportFormat, smaller_file: bool) -> &'static str {
+    use photocraft_engine::prefs::QuickExportFormat;
+    match format {
+        _ if browser => "PNG",
+        QuickExportFormat::Png if smaller_file => "PNG-8",
+        QuickExportFormat::Png => "PNG",
+        QuickExportFormat::Jpg => "JPG",
+        QuickExportFormat::Gif => "GIF",
+        QuickExportFormat::Webp => "WebP",
+        QuickExportFormat::Exr => "EXR",
+    }
+}

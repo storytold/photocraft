@@ -76,6 +76,47 @@ fn keep(name: &str, bytes: &[u8]) {
 }
 
 #[test]
+fn rotated_text_and_shape_smart_object_survives_a_second_save() {
+    for extension in ["psd", "psb"] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": W, "height": H})).unwrap();
+        s.execute("shape.create", json!({"kind": "rect", "rect": [8, 6, 45, 30], "fill": "#ae6325"})).unwrap();
+        let shape = s.active().unwrap().active_layer.unwrap();
+        s.execute("type.create", json!({"text": "Hi", "size": 16, "x": 12, "y": 25})).unwrap();
+        s.execute("layer.select", json!({"layer": shape.0, "mode": "add"})).unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 12, 8]})).unwrap();
+        let name = format!("smart.{extension}");
+        let reopen = |doc: &Document| {
+            let bytes = photocraft_io::export(doc, extension, &Default::default()).unwrap().bytes;
+            photocraft_io::import(&name, &bytes).unwrap().document
+        };
+        let back = reopen(&s.active().unwrap().doc);
+        let (id, before) = smart(&back);
+        let mut s = Session::new();
+        s.add_document(back, None);
+        s.execute("layer.select", json!({"layer": id})).unwrap();
+        let rect = before.cache.as_ref().unwrap().content_bounds();
+        let [x0, y0, x1, y1] = [rect.x0, rect.y0, rect.x1, rect.y1].map(f64::from);
+        let (sin, cos) = 0.31_f64.sin_cos();
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let quad = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| [cx + cos * (x - cx) - sin * (y - cy), cy + sin * (x - cx) + cos * (y - cy)]);
+        s.execute("edit.transform", json!({"layer": id, "rect": [x0, y0, x1, y1], "quad": quad})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let (_, rotated) = smart(doc);
+        assert!((rotated.transform.m[1] - sin).abs() < 1e-9, "{extension}: rotation committed");
+        assert_ne!(rotated.transform, before.transform);
+        let back = reopen(doc);
+        let (_, saved) = smart(&back);
+        assert!(saved.perspective.is_none(), "{extension}: the rotation stays affine");
+        for (a, b) in saved.transform.m.iter().zip(rotated.transform.m) {
+            assert!((a - b).abs() < 1e-9, "{extension}: saved {:?}, committed {:?}", saved.transform, rotated.transform);
+        }
+        assert!(max_diff(&photocraft_compose::flatten(&back).px, &photocraft_compose::flatten(doc).px) <= 1.0 / 255.0 + 1e-6);
+    }
+}
+
+#[test]
 fn smart_objects_and_filters_survive_psd() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
@@ -841,4 +882,100 @@ fn hue_saturation_smart_filter_survives_psd_and_re_renders() {
             assert!((0..4).all(|c| (a[c] - b[c]).abs() <= 1.0 / 255.0 + 1e-6), "depth {depth} at {x},{y}: {a:?} vs {b:?}");
         }
     }
+}
+
+/// `doc` saved as PSD with each placed layer's stored size (`Sz  ` in `SoLd`) set to `k` times its
+/// contents' pixel size, its corners and pixels kept: the file frames the same art in the same
+/// place, by a stored size that isn't the contents' pixel size.
+fn with_stored_size_scaled(doc: &Document, k: f64) -> Vec<u8> {
+    use craft_psd::descriptor::{Descriptor, Id, Value, VersionedDescriptor};
+    let out = photocraft_io::export(doc, "psd", &Default::default()).unwrap();
+    let mut file = craft_psd::PsdFile::from_bytes(&out.bytes).unwrap();
+    let mut scaled = 0;
+    for rec in file.layers_mut() {
+        for b in rec.blocks.iter_mut().filter(|b| &b.key == b"SoLd") {
+            let mut d = photocraft_io::smart_map::sold_descriptor(&b.data).expect("a soLD descriptor");
+            let (w, h) = photocraft_io::smart_map::stored_size(&d).expect("a stored size");
+            let sz = Descriptor::new("Pnt ").with("Wdth", Value::Double(w * k)).with("Hght", Value::Double(h * k));
+            let item = d.items.iter_mut().find(|(key, _)| key.is("Sz  ")).expect("Sz");
+            *item = (Id::new("Sz  "), Value::Descriptor(sz));
+            let mut data = b"soLD".to_vec();
+            data.extend_from_slice(&4u32.to_be_bytes());
+            data.extend(VersionedDescriptor::new(d).to_bytes());
+            data.resize(data.len().next_multiple_of(4), 0);
+            b.data = data;
+            scaled += 1;
+        }
+    }
+    assert_eq!(scaled, 1);
+    file.to_bytes().unwrap()
+}
+
+/// The visible pixels' box of smart object `id`.
+fn shown(doc: &Document, id: u64) -> Rect {
+    match &doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
+        LayerContent::Smart(sm) => sm.cache.as_ref().expect("rendered").content_bounds(),
+        _ => panic!("not a smart object"),
+    }
+}
+
+/// Every edge of `got` within a pixel of `want`'s.
+fn same_frame(got: Rect, want: Rect) -> bool {
+    [(got.x0, want.x0), (got.y0, want.y0), (got.x1, want.x1), (got.y1, want.y1)].iter().all(|(a, b)| (a - b).abs() <= 1)
+}
+
+/// A mockup's placed layer may store a size (`Sz  `) other than its contents' pixel size; its
+/// corners frame that size. Editing the contents and saving them re-renders the layer from them:
+/// the art must stay in the frame the file showed it in, not shrink and shift by the two sizes'
+/// ratio (#10553).
+#[test]
+fn edit_contents_keeps_a_psd_placed_layer_in_its_frame() {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("edit.transform", json!({"layer": id, "matrix": [0.75, 0, 0, 0.75, 10, 4]})).unwrap();
+    let back = photocraft_io::import("mockup.psd", &with_stored_size_scaled(&s.active().unwrap().doc, 2.0)).unwrap().document;
+    let (bid, _) = smart(&back);
+    let before = shown(&back, bid);
+    assert!(!before.is_empty());
+
+    let mut s2 = Session::new();
+    s2.add_document(back, None);
+    s2.select_layer(photocraft_doc::LayerId(bid)).unwrap();
+    s2.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    s2.execute("image.adjustments.invert", json!({})).unwrap();
+    s2.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let parent = s2.documents().iter().position(|d| d.doc.layer(photocraft_doc::LayerId(bid)).is_some()).unwrap();
+    let after = shown(&s2.documents()[parent].doc, bid);
+    assert!(same_frame(after, before), "the saved contents render at {after:?}, the file showed them at {before:?}");
+}
+
+/// Replace Contents on such a layer puts the new art in the frame the old art stood in, and a copy
+/// with contents of its own re-renders where the original stands (#10553).
+#[test]
+fn replace_contents_and_via_copy_keep_a_psd_placed_layer_in_its_frame() {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("edit.transform", json!({"layer": id, "matrix": [0.75, 0, 0, 0.75, 10, 4]})).unwrap();
+    let back = photocraft_io::import("mockup.psd", &with_stored_size_scaled(&s.active().unwrap().doc, 2.0)).unwrap().document;
+    let (bid, _) = smart(&back);
+    let before = shown(&back, bid);
+    let (name, bytes) = photocraft_engine::smart_cmds::contents_of(&back, photocraft_doc::LayerId(bid)).unwrap();
+
+    let mut s2 = Session::new();
+    s2.add_document(back.clone(), None);
+    photocraft_engine::smart_cmds::replace_contents_bytes(&mut s2, photocraft_doc::LayerId(bid), &name, bytes.to_vec()).unwrap();
+    let after = shown(&s2.active().unwrap().doc, bid);
+    assert!(same_frame(after, before), "the replaced contents render at {after:?}, the file showed them at {before:?}");
+
+    let mut s3 = Session::new();
+    s3.add_document(back, None);
+    let copy = s3.execute("layer.smartObjects.newSmartObjectViaCopy", json!({"layer": bid})).unwrap()["layer"].as_u64().unwrap();
+    let doc = &s3.active().unwrap().doc;
+    let mut l = doc.layer(photocraft_doc::LayerId(copy)).unwrap().clone();
+    assert!(refresh_layer(doc, &mut l).unwrap());
+    let LayerContent::Smart(sm) = &l.content else { panic!() };
+    let after = sm.cache.as_ref().unwrap().content_bounds();
+    assert!(same_frame(after, before), "the copy re-renders at {after:?}, the original stands at {before:?}");
 }

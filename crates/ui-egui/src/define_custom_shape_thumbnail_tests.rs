@@ -117,7 +117,8 @@ fn both_entry_points_show_a_read_only_thumbnail_left_of_name_and_store_the_path(
         assert_eq!(fields(h.state(), id), &before);
         assert!(h.state().session.edit_state.custom_shapes.is_empty());
         set(h.state_mut(), id, "name", json!("Thumbnail shape")).unwrap();
-        assert_eq!(fields(h.state(), id).text("path"), pen.then_some("work"));
+        // Both entry points define the path targeted in the Paths panel (#14285), here the Work Path.
+        assert_eq!(fields(h.state(), id).text("path"), Some("work"), "pen={pen}");
         assert!(h.state().session.active().unwrap().doc.work_path.is_some());
         let ctx = h.ctx.clone();
         crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap_or_else(|error| panic!("pen={pen}: {error}"));

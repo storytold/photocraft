@@ -1,0 +1,443 @@
+//! #16612: in a crowded canvas a Type tool click edits the text under the pointer, or the text nearest it,
+//! not a layer above whose click slop or empty bounds merely reach the point.
+
+use egui::Modifiers;
+use photocraft_doc::LayerId;
+use photocraft_geom::Point;
+use serde_json::json;
+
+use super::layout::{hit_layer, layout};
+use super::mask_replace_selection_tests::{click, new_app};
+use crate::PhotocraftApp;
+use crate::state::Tool;
+
+fn app() -> Box<PhotocraftApp> {
+    let mut app = new_app();
+    app.ui.tool = Tool::Type;
+    app
+}
+
+fn text(app: &mut PhotocraftApp, s: &str, x: f64, y: f64) -> LayerId {
+    let made = app.run("type.create", json!({"text": s, "x": x, "y": y, "size": 20, "font": "Inter"})).unwrap();
+    LayerId(made["layer"].as_u64().unwrap())
+}
+
+/// Document bounds `[x0, y0, x1, y1]` of line `line` of layer `id` (untransformed point text).
+fn line_box(app: &mut PhotocraftApp, id: LayerId, line: usize) -> [f64; 4] {
+    let (l, aff, _) = layout(app, id).unwrap();
+    let ln = &l.lines[line];
+    let a = aff.apply(Point::new(f64::from(ln.x0), f64::from(ln.baseline - ln.ascent)));
+    let b = aff.apply(Point::new(f64::from(ln.x1), f64::from(ln.baseline + ln.descent)));
+    [a.x, a.y, b.x, b.y]
+}
+
+/// The layer a real click at (`x`, `y`) opens for editing; the edit is committed again.
+fn clicked(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<LayerId> {
+    click(app, x, y, Modifiers::NONE);
+    let edited = app.ui.text_edit.as_ref().filter(|ed| !ed.created).map(|ed| LayerId(ed.layer));
+    super::commit(app);
+    edited
+}
+
+/// Two lines of type stacked half a click slop apart: the upper layer's slop reaches into the lower one's line.
+#[test]
+fn a_click_on_lower_text_inside_the_upper_layers_slop_edits_the_lower_text() {
+    let mut app = app();
+    let slop = 6.0 / f64::from(app.point_zoom());
+    let lower = text(&mut app, "Lower words", 60.0, 200.0);
+    let [x0, top, x1, bottom] = line_box(&mut app, lower, 0);
+    // Same style, so the same line height: the upper line ends half a slop above the lower one.
+    let upper = text(&mut app, "Upper words", 60.0, 200.0 - (bottom - top) - slop / 2.0);
+    let upper_bottom = line_box(&mut app, upper, 0)[3];
+    assert!(upper_bottom < top && top - upper_bottom < slop, "the layers sit within one slop of each other");
+    let x = (x0 + x1) / 2.0;
+
+    assert_eq!(clicked(&mut app, x, top + slop / 4.0), Some(lower), "on the lower text, a slop from the upper line");
+    assert_eq!(clicked(&mut app, x, (top + bottom) / 2.0), Some(lower));
+    assert_eq!(clicked(&mut app, x, upper_bottom - 1.0), Some(upper), "on the upper text");
+    // In the gap, in both slops: the nearer text wins.
+    let gap = top - upper_bottom;
+    assert_eq!(hit_layer(&mut app, x, upper_bottom + gap / 4.0), Some(upper), "nearer the upper line");
+    assert_eq!(hit_layer(&mut app, x, top - gap / 4.0), Some(lower), "nearer the lower line");
+}
+
+/// With the lower text open for editing, a press on its own line inside the upper layer's slop is the edit's caret, as
+/// it is the lower layer's hit with no edit open; the upper text's own line still commits the edit.
+#[test]
+fn with_the_lower_text_open_a_press_on_it_inside_the_upper_layers_slop_keeps_the_edit() {
+    let mut app = app();
+    let slop = 6.0 / f64::from(app.point_zoom());
+    let lower = text(&mut app, "Lower words", 60.0, 200.0);
+    let [x0, top, x1, bottom] = line_box(&mut app, lower, 0);
+    let upper = text(&mut app, "Upper words", 60.0, 200.0 - (bottom - top) - slop / 2.0);
+    let upper_box = line_box(&mut app, upper, 0);
+    let x = (x0 + x1) / 2.0;
+    let y = top + slop / 4.0;
+    assert!(y > upper_box[3] && y - upper_box[3] < slop, "the point is on the lower line, in the upper layer's slop");
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower));
+
+    click(&mut app, x, (top + bottom) / 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
+    let on_upper = ((upper_box[0] + upper_box[2]) / 2.0, (upper_box[1] + upper_box[3]) / 2.0);
+    assert!(regions.iter().any(|r| inside(r, on_upper.0, on_upper.1)), "the upper text's own line still does");
+
+    click(&mut app, x, y, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower), "the edit stays open");
+}
+
+/// Beside a short last line, inside the upper layer's bounds but on none of its lines, the lower text there wins.
+#[test]
+fn a_click_on_lower_text_beside_a_short_upper_line_edits_the_lower_text() {
+    let mut app = app();
+    let upper = text(&mut app, "A much wider first line\nI", 60.0, 200.0);
+    let [_, top, short_end, bottom] = line_box(&mut app, upper, 1);
+    let [_, first_top, wide_end, _] = line_box(&mut app, upper, 0);
+    // Same style, so a layer made at y = 200 has its line where the upper's first is: shift it down to the second.
+    let lower = text(&mut app, "lo", short_end + 30.0, 200.0 + top - first_top);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    let (x, y) = ((lx0 + lx1) / 2.0, (ly0 + ly1) / 2.0);
+    assert!(x > short_end && x < wide_end && y > top && y < bottom, "the point is in the upper layer's bounds, off its lines");
+
+    assert_eq!(clicked(&mut app, x, y), Some(lower), "the text under the pointer, not the bounds above it");
+    assert_eq!(clicked(&mut app, wide_end - 2.0, first_top + 2.0), Some(upper), "the upper text itself still edits");
+}
+
+/// With the upper text open for editing, the lower text's line inside the upper layer's bounds, off its lines, is
+/// still the lower layer's press: it commits the edit there, and off that line the upper bounds stay the edit's.
+#[test]
+fn with_the_upper_text_open_a_press_on_lower_text_in_its_bounds_commits_the_edit() {
+    let mut app = app();
+    let upper = text(&mut app, "A much wider first line\nI", 60.0, 200.0);
+    let [_, top, short_end, _] = line_box(&mut app, upper, 1);
+    let [_, first_top, wide_end, _] = line_box(&mut app, upper, 0);
+    let lower = text(&mut app, "lo", short_end + 30.0, 200.0 + top - first_top);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    let (x, y) = ((lx0 + lx1) / 2.0, (ly0 + ly1) / 2.0);
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower));
+
+    click(&mut app, wide_end - 2.0, first_top + 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(upper));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(regions.iter().any(|r| inside(r, x, y)), "the lower line commits the edit");
+    let off = ((short_end + lx0) / 2.0, y);
+    assert!(!regions.iter().any(|r| inside(r, off.0, off.1)), "the upper bounds off that line stay the edit's");
+}
+
+/// With the lower text open for editing, its empty bounds beside a short line, only in the slop of an upper layer, are
+/// the edit's (its bounds beat the upper slop, as with no edit open): a press there places the caret.
+#[test]
+fn with_the_lower_text_open_a_press_in_its_empty_bounds_inside_an_upper_slop_keeps_the_edit() {
+    let mut app = app();
+    let slop = 6.0 / f64::from(app.point_zoom());
+    let lower = text(&mut app, "A much wider first line\nI", 60.0, 200.0);
+    let [_, top, short_end, bottom] = line_box(&mut app, lower, 1);
+    let [_, first_top, wide_end, _] = line_box(&mut app, lower, 0);
+    // The upper text on the lower's second line, well right of its short end.
+    let upper = text(&mut app, "up", short_end + 40.0, 200.0 + top - first_top);
+    let [ux0, _, ux1, _] = line_box(&mut app, upper, 0);
+    assert!(ux1 < wide_end, "the upper text lies in the lower layer's bounds");
+    let (x, y) = (ux0 - slop / 2.0, (top + bottom) / 2.0);
+    assert!(x > short_end, "the point is off the lower text's short line");
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower), "with no edit open, the bounds beat the upper slop");
+
+    click(&mut app, wide_end - 2.0, first_top + 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
+    let on_upper = ((ux0 + ux1) / 2.0, y);
+    assert!(regions.iter().any(|r| inside(r, on_upper.0, on_upper.1)), "the upper text itself still does");
+}
+
+/// Document bounds of where layer `id` takes a press: its laid-out text box through its transform and its shown pixels.
+fn hit_box(app: &mut PhotocraftApp, id: LayerId) -> craft::behavior::kurbo::Rect {
+    let (l, aff, _) = layout(app, id).unwrap();
+    let [x0, y0, x1, y1] = l.bounds().unwrap().map(f64::from);
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| aff.apply(Point::new(x, y)));
+    let mut r = craft::behavior::kurbo::Rect::from_points((corners[0].x, corners[0].y), (corners[2].x, corners[2].y));
+    for p in corners {
+        r = r.union_pt((p.x, p.y));
+    }
+    let ink = super::text_layer(&app.session.active().unwrap().doc, id).unwrap().cache.as_ref().unwrap().content_bounds();
+    r.union(craft::behavior::kurbo::Rect::new(f64::from(ink.x0), f64::from(ink.y0), f64::from(ink.x1), f64::from(ink.y1)))
+}
+
+/// Warped text is drawn off its laid-out lines: a click on its glyphs there edits it, not a line below that its
+/// unbent lines miss.
+#[test]
+fn a_click_on_warped_glyphs_off_their_lines_edits_the_warped_text() {
+    let mut app = app();
+    let upper = text(&mut app, "Bent along an arc", 60.0, 200.0);
+    let [x0, top, x1, bottom] = line_box(&mut app, upper, 0);
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    // A shown glyph pixel off the unbent line.
+    let glyph = {
+        let cache = super::text_layer(&app.session.active().unwrap().doc, upper).unwrap().cache.clone().unwrap();
+        let r = cache.content_bounds();
+        (r.y0..r.y1)
+            .flat_map(|y| (r.x0..r.x1).map(move |x| (x, y)))
+            .find(|&(x, y)| cache.rgba(x, y)[3] > 0.5 && (f64::from(y) + 1.0 < top || f64::from(y) > bottom + 1.0))
+            .map(|(x, y)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+            .expect("the arc bends some glyphs off the line")
+    };
+    let (x, y) = glyph;
+    // Same style as the upper text: made at y = 200 its line would span `top..bottom`, so shift it onto the glyph.
+    let lower = text(&mut app, "Lower line", x - 10.0, 200.0 + y - (top + bottom) / 2.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    assert!(x > lx0 && x < lx1 && y > ly0 && y < ly1, "the glyph lies on the lower text's line");
+    assert!(!(x > x0 && x < x1 && y > top && y < bottom), "and off the upper text's unbent line");
+
+    assert_eq!(clicked(&mut app, x, y), Some(upper), "the glyph shown under the pointer, not the line below it");
+}
+
+/// The nearest text is nearest on the canvas: a layer scaled up is not nearer for being few of its own units away.
+#[test]
+fn near_both_texts_the_nearer_on_the_canvas_wins_whatever_their_scale() {
+    let mut app = app();
+    app.ui.views[0].zoom = 0.1;
+    let slop = 6.0 / f64::from(app.point_zoom());
+    let lower = text(&mut app, "Lo", 300.0, 250.0);
+    app.run("edit.transform", json!({"scaleX": 400, "scaleY": 400})).unwrap();
+    let big = hit_box(&mut app, lower);
+    let upper = text(&mut app, "Up", 20.0, 250.0);
+    let small = hit_box(&mut app, upper);
+    // Its right edge 1.2 slops left of the scaled text, on the same height.
+    let (dx, dy) = (big.x0 - 1.2 * slop - small.x1, big.center().y - small.center().y);
+    app.run("edit.transform", json!({"dx": dx, "dy": dy})).unwrap();
+    let small = hit_box(&mut app, upper);
+    let gap = big.x0 - small.x1;
+    let (x, y) = (small.x1 + 0.4 * gap, small.center().y);
+    assert!(gap > 0.0 && 0.6 * gap < slop && y > big.y0 && y < big.y1, "the point is in both slops, nearer the small text");
+
+    assert_eq!(hit_layer(&mut app, x, y), Some(upper));
+}
+
+/// Near a skewed text box, the distance is to its edge on the canvas: a press just below the box's bottom edge, far
+/// from its ink, is within the slop.
+#[test]
+fn a_press_just_off_a_skewed_text_box_still_edits_it() {
+    let mut app = app();
+    let slop = 6.0 / f64::from(app.point_zoom());
+    // Empty last lines keep the box's bottom edge far from the ink.
+    let id = text(&mut app, "Skewed\n\n\n\n", 100.0, 100.0);
+    app.run("edit.transform", json!({"matrix": [1, 0, 1, 1, 0, 0]})).unwrap();
+    let (l, aff, _) = layout(&mut app, id).unwrap();
+    let [x0, y0, x1, y1] = l.bounds().unwrap().map(f64::from);
+    let quad = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| aff.apply(Point::new(x, y)));
+    let (a, b) = (quad[2], quad[3]);
+    let (ex, ey) = (a.x - b.x, a.y - b.y);
+    // The unit normal of the bottom edge, pointing away from the box.
+    let len = ex.hypot(ey);
+    let (mut nx, mut ny) = (-ey / len, ex / len);
+    let centre = quad.iter().fold((0.0, 0.0), |(sx, sy), p| (sx + p.x / 4.0, sy + p.y / 4.0));
+    if nx * (a.x - centre.0) + ny * (a.y - centre.1) < 0.0 {
+        (nx, ny) = (-nx, -ny);
+    }
+    let (x, y) = ((a.x + b.x) / 2.0 + 0.8 * slop * nx, (a.y + b.y) / 2.0 + 0.8 * slop * ny);
+    let ink = super::text_layer(&app.session.active().unwrap().doc, id).unwrap().cache.as_ref().unwrap().content_bounds();
+    assert!(f64::from(ink.y1) + slop < y, "the ink is out of reach");
+    assert!(ex.abs() > 0.0 && (quad[1].x - quad[2].x).abs() > 1.0, "the box is skewed");
+
+    assert_eq!(hit_layer(&mut app, x, y), Some(id));
+}
+
+/// Inside the bounds of warped text's ink but where no glyph is drawn, a line below there wins.
+#[test]
+fn a_click_between_warped_glyphs_edits_the_line_below() {
+    let mut app = app();
+    let upper = text(&mut app, "Bent along an arc", 60.0, 200.0);
+    let [_, top, _, bottom] = line_box(&mut app, upper, 0);
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    // A clear pixel inside the ink's bounds, off the unbent line, with nothing drawn around it.
+    let (x, y) = {
+        let cache = super::text_layer(&app.session.active().unwrap().doc, upper).unwrap().cache.clone().unwrap();
+        let r = cache.content_bounds();
+        let clear = |x: i32, y: i32| (-2..=2).all(|d: i32| (-2..=2).all(|e: i32| cache.rgba(x + d, y + e)[3] == 0.0));
+        (r.y0 + 2..r.y1 - 2)
+            .flat_map(|y| (r.x0 + 2..r.x1 - 2).map(move |x| (x, y)))
+            .find(|&(x, y)| clear(x, y) && (f64::from(y) + 1.0 < top || f64::from(y) > bottom + 1.0))
+            .map(|(x, y)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+            .expect("the arc leaves empty room inside its ink's bounds")
+    };
+    let lower = text(&mut app, "Lower line", x - 10.0, 200.0 + y - (top + bottom) / 2.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    assert!(x > lx0 && x < lx1 && y > ly0 && y < ly1, "the point lies on the lower text's line");
+
+    assert_eq!(clicked(&mut app, x, y), Some(lower), "the line under the pointer, not the empty bounds above it");
+}
+
+/// With the lower text open for editing under warped text, a press on its own line where no glyph is drawn is the
+/// edit's caret: the warped layer's empty bounds do not claim it.
+#[test]
+fn with_the_lower_text_open_a_press_on_it_between_warped_glyphs_keeps_the_edit() {
+    let mut app = app();
+    let upper = text(&mut app, "Bent along an arc", 60.0, 200.0);
+    let [_, top, _, bottom] = line_box(&mut app, upper, 0);
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    let (x, y) = {
+        let cache = super::text_layer(&app.session.active().unwrap().doc, upper).unwrap().cache.clone().unwrap();
+        let r = cache.content_bounds();
+        let clear = |x: i32, y: i32| (-2..=2).all(|d: i32| (-2..=2).all(|e: i32| cache.rgba(x + d, y + e)[3] == 0.0));
+        (r.y0 + 2..r.y1 - 2)
+            .flat_map(|y| (r.x0 + 2..r.x1 - 2).map(move |x| (x, y)))
+            .find(|&(x, y)| clear(x, y) && (f64::from(y) + 1.0 < top || f64::from(y) > bottom + 1.0))
+            .map(|(x, y)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+            .expect("the arc leaves empty room inside its ink's bounds")
+    };
+    let lower = text(&mut app, "Lower line", x - 10.0, 200.0 + y - (top + bottom) / 2.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower));
+
+    click(&mut app, x, y, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
+    click(&mut app, x, y, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower), "the edit stays open");
+}
+
+/// With warped text open for editing under a layer whose bounds are empty at the point, a press on one of its glyphs,
+/// off its unbent line, is the edit's caret: it is that text's hit with no edit open, so it does not commit the edit.
+#[test]
+fn with_warped_text_open_a_press_on_its_glyph_inside_an_upper_layers_empty_bounds_keeps_the_edit() {
+    let mut app = app();
+    let lower = text(&mut app, "Bent along an arc", 60.0, 200.0);
+    let [_, top, _, bottom] = line_box(&mut app, lower, 0);
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    // The inked pixel nearest the unbent line, a few pixels off it.
+    let (x, y) = {
+        let cache = super::text_layer(&app.session.active().unwrap().doc, lower).unwrap().cache.clone().unwrap();
+        let r = cache.content_bounds();
+        let off = |y: i32| (top - f64::from(y) - 1.0).max(f64::from(y) - bottom - 1.0);
+        (r.y0..r.y1)
+            .flat_map(|y| (r.x0..r.x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| cache.rgba(x, y)[3] > 0.0 && off(y) >= 2.0)
+            .min_by(|a, b| off(a.1).total_cmp(&off(b.1)))
+            .map(|(x, y)| (f64::from(x) + 0.5, f64::from(y) + 0.5))
+            .expect("the arc draws glyphs off its unbent line")
+    };
+    // A two-line layer above, its short second line beside the point.
+    let upper = text(&mut app, "Wide upper first line\ni", 0.0, 0.0);
+    let [wx0, _, wx1, _] = line_box(&mut app, upper, 0);
+    let [sx0, sy0, sx1, sy1] = line_box(&mut app, upper, 1);
+    let (dx, dy) = (x - (wx0 + 0.6 * (wx1 - wx0)), y - (sy0 + sy1) / 2.0);
+    app.run("edit.transform", json!({"layer": upper.0, "dx": dx, "dy": dy})).unwrap();
+    let [sx0, sy0, sx1, sy1] = [sx0 + dx, sy0 + dy, sx1 + dx, sy1 + dy];
+    assert!(x > sx1 && y > sy0 && y < sy1 && x > sx0, "the point is beside the short second line");
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower), "the glyph under the pointer, not the bounds above it");
+
+    click(&mut app, x, y, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    assert_eq!(hit_layer(&mut app, x, y), Some(lower), "still the edited text with the edit open");
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
+    click(&mut app, x, y, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower), "the edit stays open");
+}
+
+/// Whether `(x, y)` lies inside the polygon `poly` (even-odd).
+fn inside(poly: &[craft::behavior::kurbo::Point], x: f64, y: f64) -> bool {
+    let mut odd = false;
+    for (k, a) in poly.iter().enumerate() {
+        let b = poly[(k + 1) % poly.len()];
+        if (a.y > y) != (b.y > y) && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+/// With another text being edited, a press in a scaled-down layer's slop goes to that layer, as it does with no edit
+/// open: the band it claims from the edit is as wide on the canvas as the one `hit_layer` accepts.
+#[test]
+fn with_an_edit_open_a_press_near_scaled_down_text_still_reaches_it() {
+    let mut app = app();
+    let slop = 6.0 / f64::from(app.point_zoom());
+    // Empty last lines keep the box's bottom edge far from the ink.
+    let small = text(&mut app, "Small\n\n\n\n\n\n\n\n", 300.0, 100.0);
+    app.run("edit.transform", json!({"scaleX": 10, "scaleY": 10})).unwrap();
+    let (l, aff, _) = layout(&mut app, small).unwrap();
+    let [x0, _, x1, y1] = l.bounds().unwrap().map(f64::from);
+    let bottom = aff.apply(Point::new((x0 + x1) / 2.0, y1));
+    let (x, y) = (bottom.x, bottom.y + 0.7 * slop);
+    let ink = super::text_layer(&app.session.active().unwrap().doc, small).unwrap().cache.as_ref().unwrap().content_bounds();
+    assert!(f64::from(ink.y1) + slop < y, "the ink is out of reach");
+    assert_eq!(hit_layer(&mut app, x, y), Some(small), "with no edit open the press reaches the scaled text");
+
+    // Another text just below, within the edit's move reach of the point, opened for editing.
+    let edited = text(&mut app, "Edited", x - 20.0, y + 30.0);
+    let [ex0, ey0, ex1, ey1] = line_box(&mut app, edited, 0);
+    assert!(ey0 - y > slop, "the point is off the edited text");
+    click(&mut app, (ex0 + ex1) / 2.0, (ey0 + ey1) / 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(edited));
+    assert_eq!(hit_layer(&mut app, x, y), Some(small));
+
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(regions.iter().any(|r| inside(r, x, y)), "the press commits the edit for the scaled text, not the edit's move");
+}
+
+/// Diagonally past a corner of a text box, inside its slop square but further than the slop from the corner, the
+/// press `hit_layer` finds and the area claimed from an open edit agree: the layer takes it.
+#[test]
+fn with_an_edit_open_a_press_past_a_text_box_corner_goes_where_hit_layer_finds() {
+    let mut app = app();
+    // Empty last lines keep the box's corner far from the ink.
+    let near = text(&mut app, "Near\n\n\n", 100.0, 100.0);
+    let (l, aff, _) = layout(&mut app, near).unwrap();
+    let [_, _, x1, y1] = l.bounds().unwrap().map(f64::from);
+    let corner = aff.apply(Point::new(x1, y1));
+    // Another text below and right of the corner, within the edit's move reach of it, opened for editing.
+    let edited = text(&mut app, "Edited", corner.x + 20.0, corner.y + 40.0);
+    let [ex0, ey0, ex1, ey1] = line_box(&mut app, edited, 0);
+    click(&mut app, (ex0 + ex1) / 2.0, (ey0 + ey1) / 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(edited));
+
+    // The slop of the view the edit is open in.
+    let slop = 6.0 / f64::from(app.point_zoom());
+    let (x, y) = (corner.x + 0.9 * slop, corner.y + 0.9 * slop);
+    let ink = super::text_layer(&app.session.active().unwrap().doc, near).unwrap().cache.as_ref().unwrap().content_bounds();
+    assert!(f64::from(ink.y1) + slop < y, "the ink is out of reach");
+    assert!((x - corner.x).hypot(y - corner.y) > slop, "the point is further than the slop from the corner");
+    assert!(ey0 - y > slop, "the point is off the edited text");
+
+    assert_eq!(hit_layer(&mut app, x, y), Some(near), "the slop reaches the box's corner square");
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(regions.iter().any(|r| inside(r, x, y)), "the press commits the edit for that text");
+}
+
+/// With the upper text open for editing and a lower text a little over a slop below it, in the gap the nearer text
+/// takes the press: near the edited text it stays the edit's, near the lower text it commits the edit.
+#[test]
+fn with_the_upper_text_open_the_nearer_text_takes_a_press_between_them() {
+    let mut app = app();
+    let lower = text(&mut app, "Lower words", 60.0, 200.0);
+    let upper = text(&mut app, "Upper words", 60.0, 100.0);
+    let [ux0, uy0, ux1, uy1] = line_box(&mut app, upper, 0);
+    // A first edit settles the view, and with it the slop.
+    assert_eq!(clicked(&mut app, (ux0 + ux1) / 2.0, (uy0 + uy1) / 2.0), Some(upper));
+    let slop = 6.0 / f64::from(app.point_zoom());
+    // The upper text's box 1.3 slops above the lower one's.
+    let dy = hit_box(&mut app, lower).y0 - 1.3 * slop - hit_box(&mut app, upper).y1;
+    app.run("edit.transform", json!({"layer": upper.0, "dx": 0, "dy": dy})).unwrap();
+    let [ux0, uy0, ux1, uy1] = line_box(&mut app, upper, 0);
+    click(&mut app, (ux0 + ux1) / 2.0, (uy0 + uy1) / 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(upper));
+    assert_eq!(6.0 / f64::from(app.point_zoom()), slop, "the view stayed");
+
+    let (lower_box, upper_box) = (hit_box(&mut app, lower), hit_box(&mut app, upper));
+    let gap = lower_box.y0 - upper_box.y1;
+    assert!(gap > slop && 0.7 * gap < slop, "a point a third into the gap is in both slops");
+    let x = (lower_box.x0.max(upper_box.x0) + lower_box.x1.min(upper_box.x1)) / 2.0;
+    let (near_upper, near_lower) = (upper_box.y1 + 0.3 * gap, lower_box.y0 - 0.3 * gap);
+    assert_eq!(hit_layer(&mut app, x, near_upper), Some(upper));
+    assert_eq!(hit_layer(&mut app, x, near_lower), Some(lower));
+
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, x, near_upper)), "nearer the edited text the press stays the edit's");
+    assert!(regions.iter().any(|r| inside(r, x, near_lower)), "nearer the lower text it commits the edit");
+}

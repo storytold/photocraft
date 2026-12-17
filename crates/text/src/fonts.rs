@@ -13,8 +13,9 @@ use craft_font_catalog::{Catalog, FontEnv, Limits, Os, Source};
 use craft_font_manager::axes::{FontAxis, NamedInstance, read_axes, read_named_instances};
 use parley::FontContext;
 use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache};
+use photocraft_doc::text::Caps;
 use skrifa::raw::{FileRef, TableProvider, types::Tag};
-use skrifa::{MetadataProvider, string::StringId};
+use skrifa::{MetadataProvider, charmap::MapVariant, string::StringId};
 
 /// Family used when a style names no family or an unknown one.
 pub const DEFAULT_FAMILY: &str = "Inter";
@@ -81,6 +82,11 @@ pub const MYANMAR_FAMILIES: &[&str] = &["Myanmar Sangam MN", "Myanmar MN", "Myan
 /// Georgian-capable families: craft-fonts and Linux (Noto), Windows (Sylfaen), macOS (".SF Georgian",
 /// a hidden system face). Georgian in a font without Mkhedruli glyphs falls back to these.
 pub const GEORGIAN_FAMILIES: &[&str] = &["Noto Sans Georgian", "Noto Serif Georgian", "Sylfaen", ".SF Georgian"];
+/// Ethiopic-capable families: Linux (Noto, and SIL's Abyssinica from `fonts-sil-abyssinica`), macOS
+/// ("Kefa III" on current releases, "Kefa" on older ones) and Windows (Ebrima from Windows 8, Nyala
+/// before it). Ethiopic in a font without Ge'ez
+/// glyphs had no candidate to fall back to and drew .notdef boxes (#18046).
+pub const ETHIOPIC_FAMILIES: &[&str] = &["Noto Sans Ethiopic", "Noto Serif Ethiopic", "Abyssinica SIL", "Kefa III", "Kefa", "Ebrima", "Nyala"];
 /// Indic-script families for document text. Windows has `Nirmala UI` for all nine scripts (from
 /// Windows 8); macOS has the Kohinoor and Sangam MN families; Linux has Noto Sans. Indic text in a
 /// font without these glyphs had no candidate to fall back to and drew .notdef boxes (#218).
@@ -132,6 +138,7 @@ pub fn fallback_candidates(order: &[crate::cjk::CjkScript; 4]) -> Vec<&'static s
     v.extend_from_slice(LAO_FAMILIES);
     v.extend_from_slice(MYANMAR_FAMILIES);
     v.extend_from_slice(GEORGIAN_FAMILIES);
+    v.extend_from_slice(ETHIOPIC_FAMILIES);
     for fams in INDIC_FAMILIES {
         for f in *fams {
             // Nirmala UI covers all nine scripts and is listed by each; probe it once.
@@ -212,6 +219,7 @@ pub struct FontDb {
     /// [`Self::fallback_stack`] (#1909). Off, only the default family shapes the text.
     missing_glyph_protection: bool,
     face_cache: HashMap<String, Vec<FaceInfo>>,
+    pub(crate) match_cache: Option<Box<crate::match_font::MatchCache>>,
     /// Each family's [`crate::FamilyTraits`] (font menu filters), filled lazily; `None` for a
     /// family whose fonts can't be read.
     traits_cache: HashMap<String, Option<crate::FamilyTraits>>,
@@ -240,6 +248,34 @@ pub struct InstalledUpdate {
     pub families: Vec<String>,
 }
 
+/// Check the glyphs for a cluster after the same offset-preserving casing that layout applies.
+fn covers_grapheme(grapheme: &str, uppercase: bool, nominal: impl Fn(char) -> bool, variant: impl Fn(char, char) -> Option<MapVariant>) -> bool {
+    let covered = |ch, selector: Option<char>| {
+        let Some(selector) = selector else { return nominal(ch) };
+        match variant(ch, selector) {
+            Some(MapVariant::UseDefault) => nominal(ch),
+            Some(MapVariant::Variant(glyph)) => glyph.to_u32() != 0,
+            None => nominal(ch) && nominal(selector),
+        }
+    };
+    let mut chars = grapheme.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let selector = chars.next_if(|&next| matches!(next, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'));
+        let mapped = uppercase.then(|| ch.to_uppercase()).filter(|upper| upper.clone().map(char::len_utf8).sum::<usize>() == ch.len_utf8());
+        let supported = if let Some(upper) = mapped {
+            // After an expansion the selector follows the last character, just as in layout.
+            let count = upper.clone().count();
+            upper.enumerate().all(|(i, ch)| covered(ch, selector.filter(|_| i + 1 == count)))
+        } else {
+            covered(ch, selector)
+        };
+        if !supported {
+            return false;
+        }
+    }
+    true
+}
+
 impl Default for FontDb {
     fn default() -> Self {
         Self::new()
@@ -257,6 +293,7 @@ impl FontDb {
             fallbacks: Vec::new(),
             missing_glyph_protection: true,
             face_cache: HashMap::new(),
+            match_cache: None,
             traits_cache: HashMap::new(),
             face_aliases: HashMap::new(),
             shared: false,
@@ -353,6 +390,9 @@ impl FontDb {
     /// [`InstalledUpdate::families`] all the same.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn installed_update(&self) -> Option<InstalledUpdate> {
+        if !self.system_loaded {
+            return None;
+        }
         self.installed_update_in(installed_catalog())
     }
 
@@ -506,6 +546,8 @@ impl FontDb {
     }
 
     fn refresh_generics(&mut self) {
+        // Registration can change both the candidate list and which face an existing name draws.
+        self.match_cache = None;
         let c = &mut self.fcx.collection;
         if let Some(inter) = c.family_id(DEFAULT_FAMILY) {
             for g in [GenericFamily::SansSerif, GenericFamily::Serif, GenericFamily::SystemUi, GenericFamily::UiSansSerif] {
@@ -540,12 +582,45 @@ impl FontDb {
 
     /// Preferences ▸ Type ▸ Missing Glyph Protection, applied by the engine's `apply_prefs`.
     pub fn set_missing_glyph_protection(&mut self, on: bool) {
-        self.missing_glyph_protection = on;
+        if self.missing_glyph_protection != on {
+            self.match_cache = None;
+            self.missing_glyph_protection = on;
+        }
     }
 
     /// Is missing glyph protection on?
     pub fn missing_glyph_protection(&self) -> bool {
         self.missing_glyph_protection
+    }
+
+    /// The installed fallback family for a typed grapheme missing from the selected face.
+    /// A face that is unavailable may still be loading, so do not persist a substitute for it.
+    pub fn typing_fallback(&mut self, style: &photocraft_doc::text::CharStyle, grapheme: &str) -> Option<String> {
+        if !self.missing_glyph_protection || grapheme.is_empty() || grapheme.chars().any(char::is_control) {
+            return None;
+        }
+        let mut selected = style.clone();
+        if selected.font_family.is_empty() {
+            selected.font_family = DEFAULT_FAMILY.to_owned();
+        }
+        self.select_named_face(&mut selected);
+        if self.face_covers(&selected.font_family, selected.weight, selected.italic, selected.caps, grapheme)? {
+            return None;
+        }
+        let families: Vec<_> = self.fallback_stack().map(str::to_owned).collect();
+        families.into_iter().find(|family| self.face_covers(family, style.weight, style.italic, style.caps, grapheme) == Some(true))
+    }
+
+    /// Check the face that CSS weight and slant select, rather than guessing from the family name.
+    fn face_covers(&mut self, family: &str, weight: u16, italic: bool, caps: Caps, grapheme: &str) -> Option<bool> {
+        let family = self.fcx.collection.family_by_name(family)?;
+        let slant = if italic { FontStyle::Italic } else { FontStyle::Normal };
+        let face = family.match_font(FontWidth::default(), slant, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
+        let data = face.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(data.as_ref(), face.index()).ok()?;
+        let uppercase = caps == Caps::AllCaps || (caps == Caps::SmallCaps && !Self::has_gsub_feature(&font, Tag::new(b"smcp")));
+        let cmap = font.charmap();
+        Some(covers_grapheme(grapheme, uppercase, |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0), |ch, selector| cmap.map_variant(ch, selector)))
     }
 
     /// All family names, sorted.
@@ -611,6 +686,10 @@ impl FontDb {
         let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
             return false;
         };
+        Self::has_gsub_feature(&font, feature)
+    }
+
+    fn has_gsub_feature(font: &skrifa::FontRef<'_>, feature: Tag) -> bool {
         font.gsub()
             .ok()
             .and_then(|gsub| gsub.feature_list().ok())
@@ -669,6 +748,20 @@ impl FontDb {
         traits
     }
 
+    /// The PostScript name for an exact weight and slant. A matching explicit style takes precedence even if
+    /// that face has no PostScript name. Otherwise prefer Regular when styles share the requested attributes.
+    pub fn postscript_at_weight(&mut self, family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<String> {
+        self.face_at_weight(family, weight, italic, requested_style).and_then(|face| face.postscript_name)
+    }
+
+    /// The installed face at an exact weight and slant, preferring the requested style, then Regular.
+    pub fn face_at_weight(&mut self, family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<FaceInfo> {
+        self.faces(family)
+            .into_iter()
+            .filter(|face| face.italic == italic && face.weight.round() as u16 == weight)
+            .min_by_key(|face| (requested_style.is_some_and(|name| !face.style.eq_ignore_ascii_case(name)), !face.style.eq_ignore_ascii_case("Regular")))
+    }
+
     /// Resolve a menu style to its actual metadata instead of guessing from its spelling.
     pub fn named_face(&mut self, family: &str, style: &str) -> Option<FaceInfo> {
         self.faces(family).into_iter().find(|f| f.style.eq_ignore_ascii_case(style))
@@ -689,7 +782,7 @@ impl FontDb {
         // The named instance is tried before the style-and-weight fallback: a variable face's own
         // style ("Regular") can match a populated `font_style` and would drop the instance's axes.
         let instance = match (index, &style.postscript_name) {
-            (None, Some(ps)) => self.named_instance(&family, &faces, ps),
+            (None, Some(ps)) => self.named_instance(&family, &faces, ps, NameMatch::LooseBySubfamily),
             _ => None,
         };
         if let Some((_, axes)) = &instance {
@@ -731,12 +824,17 @@ impl FontDb {
     /// name is `ps`, and that instance's axis values. An instance without a PostScript name of its
     /// own is named as Adobe Technical Note #5902 derives it: the variations prefix (name 25, else
     /// the family name) and the subfamily name without spaces, joined by a hyphen. Names compare
-    /// without punctuation or case, and the subfamily alone matches the part of `ps` after the
-    /// first hyphen, since the prefix a document stored can differ from the font's.
-    fn named_instance(&mut self, family: &str, faces: &[FaceInfo], ps: &str) -> Option<(usize, Vec<(String, f32)>)> {
-        let key = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
+    /// without punctuation or case, or, with [`NameMatch::Literal`], keeping the hyphen. With
+    /// [`NameMatch::LooseBySubfamily`], the subfamily alone also matches the part of `ps` after
+    /// the first hyphen, since the prefix a document stored can differ from the font's; that
+    /// holds only once the family is known, not in a search of every family.
+    fn named_instance(&mut self, family: &str, faces: &[FaceInfo], ps: &str, mode: NameMatch) -> Option<(usize, Vec<(String, f32)>)> {
+        let literal = mode == NameMatch::Literal;
+        let by_subfamily = mode == NameMatch::LooseBySubfamily;
+        let key = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || (literal && *c == '-')).map(|c| c.to_ascii_lowercase()).collect::<String>();
         let wanted = key(ps);
         let wanted_style = ps.split_once('-').map(|(_, s)| key(s));
+        let join = if literal { "-" } else { "" };
         let info = self.fcx.collection.family_by_name(family)?;
         for (index, face) in info.fonts().iter().enumerate() {
             if faces.get(index).is_none_or(|f| f.axes.is_empty()) {
@@ -754,7 +852,10 @@ impl FontDb {
                 let own = instance.postscript_name_id().and_then(name);
                 let matches = match own {
                     Some(own) => key(&own) == wanted,
-                    None => key(&prefix) + &key(&subfamily) == wanted || (!subfamily.is_empty() && wanted_style.as_deref() == Some(key(&subfamily).as_str())),
+                    None => {
+                        format!("{}{join}{}", key(&prefix), key(&subfamily)) == wanted
+                            || (by_subfamily && !subfamily.is_empty() && wanted_style.as_deref() == Some(key(&subfamily).as_str()))
+                    }
                 };
                 if matches {
                     let axes = font.axes().iter().map(|a| a.tag().to_string()).zip(instance.user_coords()).collect();
@@ -787,12 +888,17 @@ impl FontDb {
         r
     }
 
+    /// The installed face whose PostScript name is `ps`, else the named instance of an installed
+    /// variable face that `ps` names. A PSD stores an instance's name as the font derives it,
+    /// with the variations prefix (name 25) the font declares: Google Fonts' variable fonts with an
+    /// italic companion give "JosefinSansRoman-Bold" for the family "Josefin Sans", which no face
+    /// has and the guessed family "Josefin Sans Roman" misses (#11527, #10265).
     fn find_exact(&mut self, ps: &str, family_guess: &str) -> Option<ResolvedFont> {
         let first_word = family_guess.split(' ').next().unwrap_or(family_guess).to_lowercase();
         let mut candidates = self.families();
         candidates.sort_by_key(|f| !f.to_lowercase().replace(' ', "").starts_with(&first_word));
-        for fam in candidates {
-            for face in self.faces(&fam) {
+        for fam in &candidates {
+            for face in self.faces(fam) {
                 let Some(name) = face.postscript_name else { continue };
                 let resolved = ResolvedFont { family: face.family, weight: face.weight.round() as u16, italic: face.italic, exact: true };
                 self.ps_cache.insert(name.clone(), Some(resolved.clone()));
@@ -801,8 +907,36 @@ impl FontDb {
                 }
             }
         }
+        // A static face named exactly wins over an instance, so instances are searched after. A
+        // name that matches literally in any family wins over one that matches only once
+        // punctuation is dropped, which another installed family can also satisfy.
+        for mode in [NameMatch::Literal, NameMatch::Loose] {
+            for fam in &candidates {
+                let faces = self.faces(fam);
+                if faces.iter().all(|f| f.axes.is_empty()) {
+                    continue;
+                }
+                let Some((index, axes)) = self.named_instance(fam, &faces, ps, mode) else { continue };
+                let Some(face) = faces.get(index) else { continue };
+                let axis = |tag: &str| axes.iter().find(|(a, _)| a == tag).map(|(_, v)| *v);
+                let weight = axis("wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16;
+                let italic = face.italic || axis("ital").is_some_and(|v| v >= 0.5) || axis("slnt").is_some_and(|v| v != 0.0);
+                return Some(ResolvedFont { family: face.family.clone(), weight, italic, exact: true });
+            }
+        }
         None
     }
+}
+
+/// How [`FontDb::named_instance`] compares a PostScript name with an instance's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameMatch {
+    /// Ignoring case but keeping the hyphen.
+    Literal,
+    /// Ignoring case and punctuation.
+    Loose,
+    /// [`NameMatch::Loose`], and the subfamily alone matches the part after the first hyphen.
+    LooseBySubfamily,
 }
 
 /// Maximum faces and cumulative variation axes admitted from a single font blob.
@@ -885,7 +1019,8 @@ fn isolated_face(blob: Blob<u8>, index: u32) -> Option<Blob<u8>> {
     }
 }
 
-fn fallback_style(weight: f32, italic: bool) -> String {
+/// Standard subfamily label for a weight and slant when there is no installed face name.
+pub fn fallback_style(weight: f32, italic: bool) -> String {
     let name = match weight.round() as i32 {
         ..=150 => "Thin",
         151..=250 => "ExtraLight",
@@ -1166,6 +1301,28 @@ mod tests {
         assert!(db.has_family(family));
         assert!(db.installed_update_in(&catalog).is_none(), "applied");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coverage_pairs_variation_selectors_with_the_rendered_character() {
+        use skrifa::charmap::MapVariant;
+        use skrifa::raw::types::GlyphId;
+
+        let nominal = |ch| matches!(ch, 'B' | 'S');
+        let variant = |ch, selector| match (ch, selector) {
+            ('\u{2764}', '\u{fe0f}') | ('S', '\u{fe0f}') => Some(MapVariant::Variant(GlyphId::new(2))),
+            ('B', '\u{fe0e}') | ('X', '\u{fe0e}') => Some(MapVariant::UseDefault),
+            ('\u{4e00}', '\u{e0100}') => Some(MapVariant::Variant(GlyphId::new(3))),
+            _ => None,
+        };
+        // Neither the base nor the selector needs a nominal glyph when the font maps the sequence.
+        assert!(super::covers_grapheme("\u{2764}\u{fe0f}", false, nominal, variant));
+        assert!(super::covers_grapheme("\u{4e00}\u{e0100}", false, nominal, variant));
+        assert!(!super::covers_grapheme("\u{2764}", false, nominal, variant));
+        assert!(!super::covers_grapheme("B\u{fe0f}", false, nominal, variant));
+        assert!(super::covers_grapheme("b\u{fe0e}", true, nominal, variant));
+        assert!(super::covers_grapheme("\u{df}\u{fe0f}", true, nominal, variant));
+        assert!(!super::covers_grapheme("X\u{fe0e}", false, nominal, variant));
     }
 
     #[test]

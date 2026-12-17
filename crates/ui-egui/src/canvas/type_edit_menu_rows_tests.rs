@@ -103,6 +103,6 @@ fn clear_deletes_the_selected_characters_and_greys_at_a_caret() {
 fn the_type_mask_edit_keeps_its_own_rows() {
     let (_app, menu, _) = editing(Tool::VerticalTypeMask, point());
     let listed = ids(&menu);
-    assert!(listed.contains(&"edit.undo") && listed.contains(&"type.rasterizeTypeLayer"), "the mask edit's rows stay: {listed:?}");
+    assert!(listed.contains(&"edit.undo") && listed.contains(&"type.warpText"), "the mask edit's rows stay: {listed:?}");
     assert!(!listed.contains(&EDIT_CLEAR), "Clear was measured for type edits only: {listed:?}");
 }

@@ -67,26 +67,42 @@ fn font_cycle_in_options_bar_edits_the_layer_and_can_be_undone() {
 }
 
 #[test]
-fn hovering_a_font_previews_only_the_selected_characters() {
+fn hovering_a_font_previews_the_same_face_as_committing_to_the_selection() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
-    app.run("type.create", json!({"text": "abcdef", "font": "Inter", "size": 18})).unwrap();
+    app.run("type.create", json!({"text": "abcdef", "font": "JetBrains Mono", "fontStyle": "Outline", "size": 18})).unwrap();
     let layer = app.session.active().unwrap().active_layer.unwrap();
-    app.run("type.setStyle", json!({"layer": layer.0, "range": [0, 2], "font": "JetBrains Mono"})).unwrap();
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: layer.0, document: None, caret: 5, anchor: 3, session: "font-preview-test".into(), created: false, mask: false });
-
-    crate::type_font_preview::set(&mut app, "Inter".into());
-    let (preview, _) = crate::type_font_preview::display_doc(&mut app, 0).expect("preview document");
-    let fonts = |doc: &photocraft_doc::Document| {
+    let runs = |doc: &photocraft_doc::Document| {
         let photocraft_doc::LayerContent::Text(text) = &doc.layer(layer).unwrap().content else {
             panic!("type layer");
         };
-        text.char_runs().into_iter().flat_map(|run| std::iter::repeat_n(run.style.font_family, run.len)).collect::<Vec<_>>()
+        text.char_runs()
     };
+    let original = runs(&app.session.active().unwrap().doc);
+    assert_eq!(original[0].style.font_style, "Outline");
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: layer.0,
+        document: None,
+        caret: 5,
+        anchor: 3,
+        session: "font-preview-test".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
 
-    assert_eq!(fonts(&preview), ["JetBrains Mono", "JetBrains Mono", "Inter", "Inter", "Inter", "Inter"]);
-    assert_eq!(fonts(&app.session.active().unwrap().doc), ["JetBrains Mono", "JetBrains Mono", "Inter", "Inter", "Inter", "Inter"]);
+    crate::type_font_preview::set(&mut app, "Inter".into());
+    let (preview, _) = crate::type_font_preview::display_doc(&mut app, 0).expect("preview document");
+    let previewed = runs(&preview);
+    assert_eq!(previewed.iter().map(|run| run.len).collect::<Vec<_>>(), [3, 2, 1]);
+    assert_eq!(previewed[0].style, original[0].style);
+    assert_eq!(previewed[1].style.postscript_name.as_deref(), Some("Inter-Regular"));
+    assert!(previewed[1].style.font_style.is_empty());
+    assert_eq!(previewed[2].style, original[0].style);
+    assert_eq!(runs(&app.session.active().unwrap().doc), original);
+
+    app.run("type.setStyle", json!({"layer": layer.0, "range": [3, 5], "font": "Inter"})).unwrap();
+    assert_eq!(previewed, runs(&app.session.active().unwrap().doc));
 }
 
 /// A star goes to the engine's preferences library; a changed recent list lands in `UiState.recent_fonts`, capped
@@ -123,7 +139,16 @@ fn the_preview_sets_the_type_layers_text_or_the_selection_being_typed() {
     app.run("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
     let id = app.run("type.create", serde_json::json!({"text": "Hello\rworld  ", "size": 24})).unwrap()["layer"].as_u64().unwrap();
     app.run("layer.select", serde_json::json!({"id": id})).ok();
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     assert_eq!(super::preview_text(&app).as_deref(), Some("Hello world"), "the whole text, on one line");
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.anchor = 6;
@@ -261,7 +286,16 @@ fn the_preview_applies_unicode_selection_ranges() {
     app.run("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
     let id = app.run("type.create", serde_json::json!({"text": "🙂e\u{301}中\rworld  ", "size": 24})).unwrap()["layer"].as_u64().unwrap();
     app.run("layer.select", serde_json::json!({"layer": id})).unwrap();
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     assert_eq!(super::preview_text(&app).as_deref(), Some("🙂e\u{301}中 world"), "the whole text, on one line");
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.anchor = 5;

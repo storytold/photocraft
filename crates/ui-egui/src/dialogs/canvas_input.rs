@@ -325,8 +325,17 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     let Some(color) = native.map(|(rgb, _)| Srgba::from_rgb_array(rgb)).or_else(|| fallback(app)) else {
         return true;
     };
+    let sampled_profile = if toolbar && native.is_some() { crate::color_picker_ui::document_converter(app) } else { None };
     let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
     if let Some((_, inks)) = native {
+        if let Some(profile) = sampled_profile
+            && app.tool_picker_converters.get(&id).is_none_or(|old| !old.profile().same_bytes(profile.profile()))
+        {
+            // The dialog exposes its converter as a builder. Keep the opening colour, requests and live state.
+            let dialog = std::mem::replace(picker, ColorPickerDialog::foreground(color));
+            *picker = dialog.cmyk(&profile);
+            app.tool_picker_converters.insert(id, profile);
+        }
         picker.set_color(craft::color_ui::ui::PickedColor::cmyk(color, inks.map(|v| v * 100.0)));
     } else {
         picker.requests().answer_eyedropper(key, color);

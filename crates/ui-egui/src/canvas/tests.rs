@@ -2,10 +2,118 @@ use super::document_display::{CanvasHost, active_view};
 use super::*;
 use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::kurbo::Size;
+use craft::keymap::Mods;
 use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::presets::PresetsExt;
+
+fn edge_scroll_app(tool: Tool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 1600, "height": 900, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.ui.tool = tool;
+    app.ui.views[0].zoom = 2.0;
+    app.ui.views[0].center = [800.0, 450.0];
+    app.ui.views[0].clear_pending();
+    testing::window(&mut app, egui::vec2(900.0, 650.0));
+    testing::shown(&mut app);
+    app
+}
+
+fn edge_scroll(app: &mut PhotocraftApp, at: egui::Pos2, mods: Mods, frames: usize) -> f32 {
+    let before = app.ui.views[0].center[0];
+    let host = craft::ui::runtime::windows::WindowHost::of(&testing::ctx(app));
+    host.inject_move(egui::ViewportId::ROOT, at, mods, 0.0);
+    for _ in 0..frames {
+        testing::frame(app);
+    }
+    app.ui.views[0].center[0] - before
+}
+
+/// #13024: the modifier changes the edge scroll during the same selection gesture.
+#[test]
+fn selection_edge_scroll_follows_shift_and_stops_at_the_document_edge() {
+    for tool in [
+        Tool::RectMarquee,
+        Tool::EllipseMarquee,
+        Tool::SingleRowMarquee,
+        Tool::SingleColumnMarquee,
+        Tool::Lasso,
+        Tool::PolygonLasso,
+        Tool::MagneticLasso,
+        Tool::ObjectSelection,
+        Tool::QuickSelection,
+    ] {
+        let mut app = edge_scroll_app(tool);
+        let canvas = testing::view(&app).unwrap();
+        let alt = tool == Tool::PolygonLasso;
+        let mods = Mods { alt, ..Mods::NONE };
+        let shift = Mods { shift: true, ..mods };
+        // A 10pt overshoot gives whole-pixel steps at 60 Hz, including after doubling.
+        let at = egui::pos2(canvas.rect.right() + 10.0, canvas.rect.center().y + 20.0);
+        testing::press(&mut app, [800.0, 450.0], egui::Modifiers { alt, ..egui::Modifiers::NONE });
+
+        edge_scroll(&mut app, at, mods, 1);
+        let normal = edge_scroll(&mut app, at, mods, 6);
+        assert!(normal > 1.0, "{tool:?}: edge dragging scrolls the canvas");
+        let faster = edge_scroll(&mut app, at, shift, 6);
+        let restored = edge_scroll(&mut app, at, mods, 6);
+        // About double: the app's frames carry some timing slack, so the relation is checked, not the exact step.
+        assert!((faster - 2.0 * normal).abs() < 0.1 * normal, "{tool:?}: regular {normal}, Shift {faster}");
+        assert!((restored - normal).abs() < 0.05 * normal, "{tool:?}: speed after Shift release {restored}");
+        assert!(testing::in_gesture(&app));
+
+        let farther = at + egui::vec2(180.0, 0.0);
+        edge_scroll(&mut app, farther, shift, 60);
+        // The scroll bars cover the canvas's right edge, so the image's edge stops at the bars' inner side.
+        let bars = f64::from(craft::ui::runtime::env::Env::of_root(&testing::ctx(&app)).tokens.tokens().size.icon.md);
+        let limit = 1600.0 - (f64::from(canvas.rect.width()) / 2.0 - bars) / canvas.zoom;
+        assert!((f64::from(app.ui.views[0].center[0]) - limit).abs() < 0.01, "{tool:?}: clamps to the image edge");
+        assert_eq!(edge_scroll(&mut app, farther, shift, 3), 0.0, "{tool:?}: staying beyond the edge keeps the view still");
+    }
+}
+
+#[test]
+fn selection_edge_scroll_keeps_the_pace_of_other_gestures() {
+    let shift = Mods { shift: true, ..Mods::NONE };
+    let mut polygon = edge_scroll_app(Tool::PolygonLasso);
+    let canvas = testing::view(&polygon).unwrap().rect;
+    testing::click(&mut polygon, [800.0, 450.0], egui::Modifiers::NONE);
+    let edge = egui::pos2(canvas.right() + 10.0, canvas.center().y);
+    edge_scroll(&mut polygon, edge, Mods::NONE, 1);
+    let normal = edge_scroll(&mut polygon, edge, Mods::NONE, 6);
+    assert!(normal > 1.0, "polygon hover still scrolls");
+    let modified = edge_scroll(&mut polygon, edge, shift, 6);
+    assert!((modified - normal).abs() < 0.01, "Shift preserves the polygon hover speed");
+
+    testing::press(&mut polygon, [800.0, 490.0], egui::Modifiers::NONE);
+    edge_scroll(&mut polygon, edge, Mods::NONE, 1);
+    let normal = edge_scroll(&mut polygon, edge, Mods::NONE, 6);
+    assert!(normal > 1.0, "plain polygon pointer movement still scrolls");
+    let modified = edge_scroll(&mut polygon, edge, shift, 6);
+    assert!((modified - normal).abs() < 0.01, "Shift preserves the plain polygon speed");
+
+    let mut marquee = edge_scroll_app(Tool::RectMarquee);
+    let canvas = testing::view(&marquee).unwrap().rect;
+    marquee.run("select.rect", json!({"x": 750, "y": 400, "width": 100, "height": 100})).unwrap();
+    testing::press(&mut marquee, [800.0, 450.0], egui::Modifiers::NONE);
+    let edge = egui::pos2(canvas.right() + 10.0, canvas.center().y + 20.0);
+    edge_scroll(&mut marquee, edge, Mods::NONE, 1);
+    let normal = edge_scroll(&mut marquee, edge, Mods::NONE, 6);
+    assert!(normal > 1.0, "moving an existing selection still scrolls");
+    let modified = edge_scroll(&mut marquee, edge, shift, 6);
+    assert!((modified - normal).abs() < 0.01, "Shift preserves the existing selection's drag speed");
+
+    let mut stand_in = edge_scroll_app(Tool::RectMarquee);
+    testing::press(&mut stand_in, [800.0, 450.0], egui::Modifiers::COMMAND);
+    let command = Mods { cmd: true, ..Mods::NONE };
+    edge_scroll(&mut stand_in, edge, command, 1);
+    let normal = edge_scroll(&mut stand_in, edge, command, 6);
+    assert!(normal > 1.0, "temporary Move still scrolls");
+    let modified = edge_scroll(&mut stand_in, edge, Mods { shift: true, ..command }, 6);
+    assert!((modified - normal).abs() < 0.01, "Shift preserves the temporary Move speed");
+}
 
 #[test]
 fn display_image_matches_egui_unmultiplied_conversion() {
@@ -207,10 +315,11 @@ fn clone_overlay_centre_alpha(app: &mut PhotocraftApp) -> f32 {
     f32::from(clone_source_image(app).expect("the Clone Source image shows")(32, 32).a()) / 255.0
 }
 
-/// The Clone Stamp's overlay shows at the strength a stamp prints with: its Opacity and Flow,
-/// clipped or not, at every depth, and changes when they change under a still pointer (#13124).
+/// The Clone Stamp's overlay shows the source at full strength whatever the brush Opacity and
+/// Flow, clipped or not, at every depth, while the stamp still prints at Opacity × Flow (measured
+/// in #13177: a 50/40 dab prints 20 % and its hover shows the source at 100 %).
 #[test]
-fn clone_overlay_opacity_and_flow_match_a_stamp_on_another_layer() {
+fn clone_overlay_shows_full_strength_whatever_the_brush_opacity_and_flow() {
     for depth in [8, 16, 32] {
         for clipped in [true, false] {
             let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -221,34 +330,33 @@ fn clone_overlay_opacity_and_flow_match_a_stamp_on_another_layer() {
             app.ui.tool_options.clone_sample = "all".into();
             app.session.tools.brush.size = 20.0;
             app.session.presets_mut().clone.overlay.clipped = clipped;
-            for (opacity, flow) in [(1.0, 1.0), (0.5, 1.0), (1.0, 0.25), (0.5, 0.4)] {
-                // A full-strength overlay is shown first, so the change comes after a shown one.
-                clone_overlay_centre_alpha(&mut app);
+            for (opacity, flow) in [(1.0, 1.0), (0.5, 1.0), (1.0, 0.4), (0.5, 0.4), (0.25, 1.0)] {
                 app.run("tools.setBrush", json!({"size": 20, "hardness": 1.0, "opacity": opacity, "flow": flow})).unwrap();
                 let revision = app.session.active().unwrap().revision;
                 let alpha = clone_overlay_centre_alpha(&mut app);
                 assert_eq!(app.session.active().unwrap().revision, revision, "hovering is read-only");
+                assert_eq!(alpha, 1.0, "{depth} clipped={clipped} opacity={opacity} flow={flow}: the overlay is at full strength");
                 let mut params = crate::retouch_ui::clone_params(&app).unwrap();
                 params["points"] = json!([[32, 32]]);
                 app.run("paint.cloneStamp", params).unwrap();
                 let st = app.session.active().unwrap();
                 let printed = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(32, 32)[3];
                 assert!((printed - opacity * flow).abs() < 0.01, "opacity={opacity} flow={flow}: printed {printed}");
-                assert!((alpha - printed).abs() < 0.01, "{depth} clipped={clipped} opacity={opacity} flow={flow}: preview {alpha}, print {printed}");
                 assert!(app.session.undo());
             }
         }
     }
 }
 
-/// The overlay's own Opacity multiplies the brush's.
+/// Only the Clone Source panel's overlay Opacity scales the overlay; the brush Opacity doesn't.
 #[test]
-fn clone_overlay_separate_opacity_setting_still_multiplies_the_brush_opacity() {
+fn clone_overlay_only_the_panels_overlay_opacity_applies() {
     let mut app = clone_overlay_app(20.0);
     app.session.tools.brush.opacity = 0.5;
+    app.session.tools.brush.flow = 0.4;
     app.session.presets_mut().clone.overlay.opacity = 40.0;
     let alpha = clone_overlay_centre_alpha(&mut app);
-    assert!((alpha - 0.2).abs() < 0.01, "50% brush opacity times 40% overlay opacity: {alpha}");
+    assert!((alpha - 0.4).abs() < 0.01, "40% overlay opacity, brush 50/40 ignored: {alpha}");
 }
 
 #[test]
@@ -260,14 +368,13 @@ fn clone_overlay_refreshes_when_the_source_layer_changes_at_the_same_coordinates
     assert_eq!(clone_source_image(&mut app).unwrap()(32, 32).a(), 0, "picking the transparent layer refreshes the cached overlay");
 }
 
-/// The Healing Brush paints at full strength, so its overlay ignores the Clone Stamp's Opacity
-/// and Flow.
+/// Both tools' overlays stay at full strength with the brush at 50/40.
 #[test]
 fn clone_overlay_strength_changes_leave_the_healing_preview_at_full_strength() {
     let mut app = clone_overlay_app(20.0);
     app.session.tools.brush.opacity = 0.5;
     app.session.tools.brush.flow = 0.4;
-    assert!(clone_overlay_centre_alpha(&mut app) < 0.5, "the Clone Stamp previews at its strength");
+    assert_eq!(clone_overlay_centre_alpha(&mut app), 1.0, "the Clone Stamp previews at full strength");
     app.ui.tool = Tool::Healing;
     assert_eq!(clone_overlay_centre_alpha(&mut app), 1.0, "Healing Brush still previews at full strength");
 }
@@ -354,6 +461,7 @@ fn clone_cursor_from_an_inactive_document_cannot_replace_the_active_offset_refer
             app.sync_views();
             let ids: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
             let group = |id: u64, doc| {
+                let doc = crate::state::ViewKey::first(doc);
                 let mut g = DocumentGroup::new(id, vec![doc]);
                 g.shown = Some(doc);
                 g
@@ -604,7 +712,7 @@ fn a_secondary_canvas_does_not_overwrite_the_main_canvas_scale() {
     frame(&mut app, 2.0, CanvasHost::main(0), true);
     assert_eq!(app.ppp, 2.0);
     // The secondary canvas is a document window's, a canvas of its own beside the main one.
-    frame(&mut app, 1.0, CanvasHost { idx: 0, window: Some(1) }, false);
+    frame(&mut app, 1.0, CanvasHost { window: Some(1), ..CanvasHost::main(0) }, false);
     assert_eq!(app.ppp, 2.0, "a secondary window's scale doesn't replace the main canvas's");
     // The main canvas mapping still uses its own scale: 100 % is 1 doc px per physical px.
     let shown = active_view(&app).unwrap();
@@ -636,7 +744,7 @@ fn a_secondary_canvas_hand_pans_while_a_transform_is_open() {
     view0.clear_pending();
     let center0 = view0.center;
     // The same document in a document window of its own, whose canvas is not the main window's.
-    let window = CanvasHost { idx: 0, window: Some(1) };
+    let window = CanvasHost { window: Some(1), ..CanvasHost::main(0) };
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
     let frame = |app: &mut PhotocraftApp, events: Vec<egui::Event>| -> View {
         let input = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
@@ -881,6 +989,92 @@ fn damage_grows_by_nested_effect_reach() {
     assert_eq!(effect_reach(&[group]), 0);
 }
 
+/// #11351: the canvas redraws a live Brush stroke step by step, each step's dab rect grown by
+/// [`effect_reach`] (`damage_since`). Painted into a feathered layer mask, the dabs blur past their
+/// rects, so the reach must include the feather: without it the canvas showed the stroke clipped to
+/// hard-edged blocks until a full redraw (moving the Feather slider), and the commit, which takes
+/// the live pixels, redrew nothing more.
+#[test]
+fn live_strokes_into_a_feathered_mask_redraw_the_feathers_halo() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 320, "height": 200, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 320, "height": 200})).unwrap();
+    app.run("edit.fill", json!({"color": "#3070a0"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.layerMask.edit", json!({"feather": 10})).unwrap();
+    app.ui.mask_target = true;
+    app.sync_mask_targets();
+    assert_eq!(paint_target(&app), json!("mask"));
+    app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 16, "hardness": 1.0}})).unwrap();
+    app.ui.tool = Tool::Brush;
+    let before = app.session.documents()[0].doc.clone();
+    let reach = effect_reach(&before.layers);
+    assert!(reach > 0, "a feathered mask reaches past the dabs");
+    let rev = app.session.documents()[0].revision;
+    let bounds = before.bounds();
+    let dk = canvas_display(&app, &before, None).1;
+    let mut seen = (rev, dk);
+    let m = egui::Modifiers::NONE;
+    // Drive the stroke through the canvas, taking each step's redraw rect from
+    // damage_since itself — the production path whose live-stroke branch grows the
+    // dab by effect_reach — so losing the feather term there fails this test.
+    let mut steps = Vec::new();
+    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 100.0, pressure: 1.0 }, m);
+    for x in std::iter::once(60.0).chain((70..=260).step_by(10).map(f64::from)) {
+        if x > 60.0 {
+            tool_event(&mut app, ToolEvent::Move { x, y: 100.0, pressure: 1.0 }, m);
+        }
+        let (shown_doc, key) = display_doc(&mut app, 0);
+        if let Some(d) = damage_since(&app, 0, seen, (rev, key), dk, (seen.0, None))
+            && !d.is_empty()
+        {
+            steps.push((d, shown_doc));
+        }
+        seen = (rev, key);
+    }
+    assert!(!steps.is_empty(), "the live stroke produced damage");
+    let doc = steps.last().unwrap().1.clone();
+    assert_eq!(effect_reach(&doc.layers), reach, "the reach is the mask's, before and during the stroke");
+    // What the canvas shows: the document before the stroke, with each step's damage redrawn.
+    let w = bounds.width() as usize;
+    let mut shown = photocraft_compose::render(&before, bounds);
+    for (d, step_doc) in &steps {
+        let r = d.intersect(&bounds);
+        if r.is_empty() {
+            continue;
+        }
+        let patch = photocraft_compose::render(step_doc, r);
+        for y in 0..r.height() as usize {
+            let at = (r.y0 as usize + y) * w + r.x0 as usize;
+            shown.px[at..at + r.width() as usize].copy_from_slice(&patch.px[y * r.width() as usize..][..r.width() as usize]);
+        }
+    }
+    let full = photocraft_compose::render(&doc, bounds);
+    let stale = shown.px.iter().zip(&full.px).filter(|(a, b)| a != b).count();
+    assert_eq!(stale, 0, "{stale} pixels of the feathered stroke were never redrawn (reach {reach})");
+}
+
+#[test]
+fn damage_grows_by_a_feathered_masks_reach() {
+    use photocraft_doc::{Effect, Layer, LayerMask};
+    let fmt = photocraft_color::PixelFormat::RGBA8;
+    let mut l = Layer::raster("masked", fmt);
+    l.mask = Some(LayerMask { feather: 10.0, ..LayerMask::reveal_all() });
+    let f = photocraft_compose::masks::pixel_feather_reach(&l);
+    assert!(f > 30, "three sigmas of a 10 px feather: {f}");
+    assert_eq!(effect_reach(std::slice::from_ref(&l)), f);
+    // Effects are drawn from the masked layer: they reach past the feather's halo.
+    l.effects.items.push(Effect::default_drop_shadow());
+    assert_eq!(effect_reach(std::slice::from_ref(&l)), f + photocraft_compose::effects::margin(&l));
+    // An unfeathered or disabled mask adds nothing.
+    l.effects.items.clear();
+    l.mask.as_mut().unwrap().enabled = false;
+    assert_eq!(effect_reach(std::slice::from_ref(&l)), 0);
+}
+
 #[test]
 fn tab_reorder_keeps_floating_documents_in_place() {
     let visible = [0, 2];
@@ -897,11 +1091,6 @@ fn doc_param(app: &PhotocraftApp, i: usize) -> serde_json::Value {
 fn float_doc(app: &mut PhotocraftApp, ctx: &egui::Context, i: usize) -> Result<serde_json::Value, String> {
     let document = doc_param(app, i);
     crate::menus::invoke(app, ctx, "window.arrange.floatInWindow", json!({"document": document}))
-}
-
-/// The id of the first floating document window.
-fn first_window(app: &PhotocraftApp) -> u64 {
-    app.ui.document_windows.floating[0].0.id
 }
 
 #[test]
@@ -955,7 +1144,8 @@ fn float_all_keeps_one_window_per_floating_document() {
         crate::menus::invoke(&mut app, &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
         let window_of = |app: &PhotocraftApp, doc: usize| {
             let id = app.session.documents()[doc].doc.id;
-            let holding: Vec<u64> = app.ui.document_windows.floating.iter().filter(|(g, _)| g.documents.contains(&id)).map(|(g, _)| g.id).collect();
+            let holding: Vec<u64> =
+                app.ui.document_windows.floating.iter().filter(|(g, _)| g.documents.contains(&crate::state::ViewKey::first(id))).map(|(g, _)| g.id).collect();
             assert_eq!(holding.len(), 1, "document {doc}: one floating window");
             holding[0]
         };
@@ -979,8 +1169,8 @@ fn consolidating_keeps_the_zoom_set_while_floating() {
     assert!((app.ui.views[0].zoom - 2.0).abs() < 1e-3, "the tab shows the floating zoom: {}", app.ui.views[0].zoom);
 }
 
-/// #11276: a New Window for Document (not floating) keeps a view of its own beside the main
-/// canvas: zooming either leaves the other as it was.
+/// #11276, #16893: a New Window for Document keeps a view of its own beside the document's first view (now a tab of
+/// its own): zooming either leaves the other as it was.
 #[test]
 fn a_new_window_for_document_keeps_its_own_view() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -999,19 +1189,19 @@ fn a_new_window_for_document_keeps_its_own_view() {
     );
     h.state_mut().1 = true;
     h.run_steps(4);
-    assert!(!h.state().0.ui.document_windows.floating.is_empty(), "the extra window is open");
-    let window = first_window(&h.state().0);
-    let window_zoom = |h: &egui_kittest::Harness<'_, (Box<PhotocraftApp>, bool)>| h.state().0.ui.window_views[&window].zoom;
-    let before = window_zoom(&h);
+    assert!(h.state().0.ui.document_windows.floating.is_empty(), "the second view is a tab, not a window");
+    let first = crate::state::ViewKey::first(h.state().0.session.documents()[0].doc.id);
+    let other_zoom = |h: &egui_kittest::Harness<'_, (Box<PhotocraftApp>, bool)>| h.state().0.ui.extra_views.get(first).unwrap().zoom;
+    let before = other_zoom(&h);
     type_zoom(&mut h.state_mut().0.ui.views[0], 300.0);
     h.run_steps(3);
-    assert!((h.state().0.ui.views[0].zoom - 3.0).abs() < 1e-3, "the main canvas keeps its zoom");
-    assert!((window_zoom(&h) - before).abs() < 1e-3, "the extra window keeps its own: {}", window_zoom(&h));
+    assert!((h.state().0.ui.views[0].zoom - 3.0).abs() < 1e-3, "the front view keeps its zoom");
+    assert!((other_zoom(&h) - before).abs() < 1e-3, "the other view keeps its own: {}", other_zoom(&h));
     let main = h.state().0.ui.views[0].zoom;
-    type_zoom(h.state_mut().0.ui.window_views.get_mut(&window).unwrap(), 50.0);
+    type_zoom(h.state_mut().0.ui.extra_views.get_mut(first).unwrap(), 50.0);
     h.run_steps(3);
-    assert!((window_zoom(&h) - 0.5).abs() < 1e-3, "the extra window keeps its zoom");
-    assert!((h.state().0.ui.views[0].zoom - main).abs() < 1e-3, "the main canvas is not written over");
+    assert!((other_zoom(&h) - 0.5).abs() < 1e-3, "the other view keeps its zoom");
+    assert!((h.state().0.ui.views[0].zoom - main).abs() < 1e-3, "the front view is not written over");
 }
 
 /// #11276: in a tiled arrangement the active document's cell zooms from the Navigator and the
@@ -1119,7 +1309,7 @@ fn a_floating_document_follows_navigator_and_status_bar_zoom() {
         // The harness steps 1/4 s a frame, so 10 frames after Enter are 2.5 s: well past the 150 ms zoom ease, with
         // frames after it in which the window could write its view back (60 frames, 15 s, before #15652).
         h.run_steps(10);
-        assert!(h.state().ui.window_views.is_empty(), "the window keeps no copy of the view");
+        assert!(h.state().ui.extra_views.iter().next().is_none(), "the window keeps no copy of the view");
         assert!(
             (h.state().ui.views[0].zoom - want).abs() < 1e-3,
             "field {field}, typed {typed}: not written back over by the window: {}",

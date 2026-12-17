@@ -6,6 +6,10 @@ use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
 #[cfg(test)]
+#[path = "type_menu_editing_greyed_tests.rs"]
+mod type_menu_editing_greyed_tests;
+
+#[cfg(test)]
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
 
@@ -93,11 +97,19 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::view_cmds::needs_document(id) {
         return app.session.active().is_some();
     }
+    // Liquify and Camera Raw take an adjustment layer's mask in the engine, but their dialogs
+    // preview the layer's pixels and can't open there yet (#10457).
+    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_can_open(app, id).is_err() {
+        return false;
+    }
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
     }
     if let Some(enabled) = crate::analysis::enabled(app, id) {
         return enabled;
+    }
+    if app.ui.text_edit.is_some() && matches!(id, "type.updateAllTextLayers" | "type.replaceAllMissingFonts" | "type.resolveMissingFonts") {
+        return false;
     }
     // The view command wrapper otherwise uses the engine's document-level availability.
     if id == "type.pasteLoremIpsum" {
@@ -115,6 +127,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(e) = crate::crop_ui::is_enabled(app, id) {
         return e;
     }
+    if let Some(e) = crate::type_tool::edit_steps::is_enabled(app, id) {
+        return e;
+    }
     match id {
         "window.panel.activate" | "window.panel.layout" | "ui.dock" => true,
         "window.panel.group"
@@ -128,6 +143,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         | "window.panel.minimize"
         | "window.panel.iconic" => !app.workspaces.set.locked,
         "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" => true,
+        "help.checkForUpdates" => app.updates_rt.available(),
         i if i.starts_with("file.openRecent.") => true,
         i if i.starts_with(DOCUMENT_ITEM) => true,
         i if crate::links::url_for(i).is_some() => true,
@@ -153,6 +169,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
         "edit.paste" | "select.all" if app.ui.text_edit.is_some() => true,
+        // Path components selected or copied last (#7321): Copy and Paste act on them.
+        "edit.copy" if crate::path_components::copies(app) => true,
+        "edit.paste" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
         // on an explicit paste. The two Edit commands require an open document.
         "edit.paste" | "edit.pasteSpecial.pasteInPlace" => {
@@ -183,6 +202,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
             Some(t) => t.session.warp().is_none(),
             None => app.session.active().and_then(|s| s.active_layer).is_some(),
         },
+        "edit.defineCustomShape" => define_custom_shape_enabled(app),
         // A targeted layer mask enables what edits it (Invert on an adjustment layer's mask).
         i => app.session.is_enabled_with(i, &app.with_mask_target(i, Value::Null)),
     }
@@ -274,11 +294,18 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let free_controls = last.is_none() && crate::canvas::transform_controls_frame(app).is_some();
         return Some(last.is_some_and(|command| command == id) || (free_controls && id == "edit.freeTransform"));
     }
-    // Edit › Transform › Warp carries a check while the active layer is warped (a smart object
-    // with a stored warp, or a Warp box open), as the reference's does: picking it then edits
-    // that warp (#9798).
+    // Edit › Transform › Warp is checked while its Warp session is open (#18200).
     if id == "edit.transform.warp" {
-        return Some(crate::transform_tool::warps_active_layer(app));
+        return Some(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()));
+    }
+    // Layer › Layer Style carries a check mark in front of each effect the active layer has (#14844).
+    // Several instances of one kind are allowed, so an entry is checked while the layer holds at
+    // least one of that kind, switched on or off. The mark follows the active layer. The submenu's
+    // other entries (Blending Options…, Copy Layer Style, …) name no effect and keep the state they
+    // have today.
+    if let Some(kind) = id.strip_prefix("layer.layerStyle.").filter(|k| crate::layer_style::KINDS.iter().any(|(known, _)| *known == *k)) {
+        let active = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)));
+        return Some(active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind)));
     }
     if let Some(mode) = id.strip_prefix("layer.smartObjects.stackMode.").and_then(StackMode::from_id) {
         let active_layer = app.session.active().and_then(|d| d.doc.layer(d.active_layer?));
@@ -354,7 +381,11 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     if id == "file.export.quickExportAsPng"
         && let Some(fmt) = label.strip_prefix("Quick Export as ")
     {
-        return crate::i18n::tr_id(lang, id, "Quick Export as PNG").replace("PNG", fmt);
+        let (format, ellipsis) = fmt.strip_suffix('…').map_or((fmt, ""), |format| (format, "…"));
+        // The catalog key is shared with the version that exports without a dialog.
+        let mut translated = crate::i18n::tr_id(lang, id, "Quick Export as PNG").replace("PNG", format);
+        translated.push_str(ellipsis);
+        return translated;
     }
     if id == "window.arrange.newWindowForDocument"
         && let Some(name) = label.strip_prefix("New Window for ")
@@ -390,6 +421,95 @@ pub(super) fn translated_fade_label(lang: crate::i18n::Lang, label: &str) -> Str
 /// not from the menu rows, so hiding Fade in Edit › Menus does not change the right-click menu.
 pub fn fade_label(app: &crate::PhotocraftApp) -> String {
     translated_fade_label(crate::i18n::current(), &photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session))
+}
+
+/// The path Define Custom Shape takes from the Paths panel: `"work"` or the name of the targeted saved path, when it
+/// has anything to define. The layer's own path row (`"layer"`) is the shape-layer case, not a targeted path. A saved
+/// path may also be named `layer`; it counts as targeted when the Paths panel shows no layer row of its own to share the
+/// name (CodeRabbit on #16186).
+pub(crate) fn targeted_custom_shape_path(app: &PhotocraftApp) -> Option<String> {
+    let s = app.session.active()?;
+    let ok = |p: &photocraft_doc::Path| !p.subpaths.is_empty();
+    let name = app.ui.selected_path.as_deref()?;
+    let found = match name {
+        "layer" if crate::vector_ui::has_layer_row(&s.doc, s.active_layer) => false,
+        "work" => s.doc.work_path.as_ref().is_some_and(ok),
+        name => s.doc.paths.iter().any(|n| n.name == name && ok(&n.path)),
+    };
+    found.then(|| name.to_owned())
+}
+
+/// Define Custom Shape, as in Photoshop (#14285): a saved path or the Work Path targeted in the
+/// Paths panel enables it with any tool. Otherwise only a shape layer or a layer with a vector
+/// mask does, and only with a path tool, Move or Type. Tools the reference wasn't measured with
+/// keep the engine's rule.
+fn define_custom_shape_enabled(app: &PhotocraftApp) -> bool {
+    use crate::state::Tool;
+    let Some(s) = app.session.active() else {
+        return false;
+    };
+    let ok = |p: &photocraft_doc::Path| !p.subpaths.is_empty();
+    let targeted = targeted_custom_shape_path(app).is_some();
+    if targeted {
+        return true;
+    }
+    // Tools whose enabled state was not measured keep the engine's rule, whatever the layer is (CodeRabbit on #16186).
+    let measured = matches!(
+        app.ui.tool,
+        Tool::PathSelection
+            | Tool::DirectSelection
+            | Tool::Pen
+            | Tool::FreeformPen
+            | Tool::CurvaturePen
+            | Tool::AddAnchorPoint
+            | Tool::Rectangle
+            | Tool::EllipseShape
+            | Tool::Triangle
+            | Tool::Polygon
+            | Tool::Star
+            | Tool::Line
+            | Tool::CustomShape
+            | Tool::Move
+            | Tool::Type
+            | Tool::RectMarquee
+            | Tool::EllipseMarquee
+            | Tool::Lasso
+            | Tool::Brush
+            | Tool::Eraser
+            | Tool::Crop
+            | Tool::Eyedropper
+            | Tool::Hand
+            | Tool::Zoom
+    );
+    if !measured {
+        return app.session.is_enabled("edit.defineCustomShape");
+    }
+    let layer_path = s
+        .active_layer
+        .and_then(|id| s.doc.layer(id))
+        .is_some_and(|l| matches!(&l.content, photocraft_doc::LayerContent::Shape(sh) if ok(&sh.path)) || l.vector_mask.as_ref().is_some_and(|v| ok(&v.path)));
+    if !layer_path {
+        return false;
+    }
+    match app.ui.tool {
+        Tool::PathSelection
+        | Tool::DirectSelection
+        | Tool::Pen
+        | Tool::FreeformPen
+        | Tool::CurvaturePen
+        | Tool::AddAnchorPoint
+        | Tool::Rectangle
+        | Tool::EllipseShape
+        | Tool::Triangle
+        | Tool::Polygon
+        | Tool::Star
+        | Tool::Line
+        | Tool::CustomShape
+        | Tool::Move
+        | Tool::Type => true,
+        Tool::RectMarquee | Tool::EllipseMarquee | Tool::Lasso | Tool::Brush | Tool::Eraser | Tool::Crop | Tool::Eyedropper | Tool::Hand | Tool::Zoom => false,
+        _ => app.session.is_enabled("edit.defineCustomShape"),
+    }
 }
 
 #[cfg(test)]

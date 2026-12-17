@@ -98,6 +98,25 @@ fn a_click_on_the_tool_icon_opens_the_picker_under_it_and_a_second_click_or_esca
 }
 
 #[test]
+fn the_arrow_toggles_the_picker_and_reports_its_expanded_state() {
+    let mut h = harness(Tool::Gradient);
+    let opener = |h: &H| {
+        let button =
+            h.query_all_by_label(Tool::Gradient.label()).min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("the options bar's picker button");
+        (button.rect(), button.accesskit_node().data().is_expanded())
+    };
+    let (button, expanded) = opener(&h);
+    assert_eq!(expanded, Some(false));
+    let arrow = Pos2::new(button.right() - button.width() * 0.15, button.center().y);
+    click(&mut h, arrow);
+    assert!(picker(&h).is_some());
+    assert_eq!(opener(&h).1, Some(true));
+    click(&mut h, arrow);
+    assert!(picker(&h).is_none());
+    assert_eq!(opener(&h).1, Some(false));
+}
+
+#[test]
 fn the_rows_are_the_tool_presets_and_current_tool_only_filters_them() {
     let mut h = opened(Tool::Gradient);
     assert!(row(&h, "Radial Gradient").is_some() && row(&h, "Reflected Gradient").is_some(), "the Gradient tool's presets are listed");

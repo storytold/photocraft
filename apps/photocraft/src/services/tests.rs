@@ -88,6 +88,37 @@ fn busy_native_clipboard_preserves_copied_shape() {
     }
 }
 
+/// Each reads' worker reports only its own open result: a new worker starts with the flag unset
+/// after an earlier one failed to open, and a retired worker that fails to open late does not mark
+/// the current one unreadable.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn each_clipboard_reader_reports_only_its_own_open_failure() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut os = OsClipboard::default();
+    let start = |os: &mut OsClipboard| -> Arc<AtomicBool> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        os.start_reads(move |unopened: Arc<AtomicBool>, _| {
+            tx.send(unopened).unwrap();
+            |request| Answer::failed(request, "no clipboard in this test".into())
+        });
+        assert!(os.reads.is_some(), "the worker started");
+        rx.recv().unwrap()
+    };
+    let first = start(&mut os);
+    // A copy takes the first worker out of use while it is still opening.
+    os.retired.extend(os.reads.take());
+    let second = start(&mut os);
+    first.store(true, Ordering::SeqCst);
+    assert!(!os.unopened(), "a retired worker's late failure is not the current worker's");
+    second.store(true, Ordering::SeqCst);
+    assert!(os.unopened(), "the current worker's failure is reported");
+    // The reads stop, and the next read starts a new worker.
+    os.reads = None;
+    start(&mut os);
+    assert!(!os.unopened(), "a new worker starts with no failure of its own");
+}
+
 #[test]
 fn xwayland_command_matches_how_photocraft_was_installed() {
     // Flatpak: WAYLAND_DISPLAY doesn't reach the sandbox's socket choice; flatpak's flags do.
@@ -355,7 +386,7 @@ fn copied_image_file_pastes_its_pixels() {
     let dir = temp("png");
     let png = dir.join("red.png");
     std::fs::write(&png, red_png(3, 2)).unwrap();
-    let (w, h, px) = image_from_files(&[png]).unwrap();
+    let (w, h, px) = image_from_files(&[png]).unwrap().unwrap();
     assert_eq!((w, h), (3, 2));
     assert_eq!(px, [255u8, 0, 0, 255].repeat(6));
 }
@@ -367,7 +398,7 @@ fn crlf_from_a_uri_list_is_ignored() {
     let png = dir.join("red image.png");
     std::fs::write(&png, red_png(2, 2)).unwrap();
     let with_cr = PathBuf::from(format!("{}\r", png.display()));
-    assert_eq!(image_from_files(&[with_cr]).map(|(w, h, _)| (w, h)), Some((2, 2)));
+    assert_eq!(image_from_files(&[with_cr]).unwrap().map(|(w, h, _)| (w, h)), Some((2, 2)));
 }
 
 #[test]
@@ -377,9 +408,67 @@ fn non_images_are_skipped_for_the_first_image() {
     std::fs::write(&txt, b"not an image").unwrap();
     std::fs::write(&png, red_png(4, 1)).unwrap();
     let missing = dir.join("gone.png");
-    assert_eq!(image_from_files(&[missing.clone(), txt.clone(), dir.clone(), png]).map(|(w, h, _)| (w, h)), Some((4, 1)));
-    assert!(image_from_files(&[missing, txt, dir]).is_none());
-    assert!(image_from_files(&[]).is_none());
+    assert_eq!(image_from_files(&[missing, txt.clone(), dir.clone(), png]).unwrap().map(|(w, h, _)| (w, h)), Some((4, 1)));
+    assert_eq!(image_from_files(&[txt, dir.clone(), dir.join("gone.txt")]), Ok(None));
+    assert_eq!(image_from_files(&[]), Ok(None));
+}
+
+/// #17999: a copied image file the app can't open (in a Flatpak, one outside the shared
+/// folders, which reads as missing) is the paste's error, not a quiet "nothing to paste".
+#[test]
+fn an_unreadable_copied_image_is_the_pastes_error() {
+    let dir = temp("unreadable");
+    let (txt, gone) = (dir.join("notes.txt"), dir.join("HDD 2TB").join("photo.PNG"));
+    std::fs::write(&txt, b"not an image").unwrap();
+    let error = image_from_files(&[txt, gone.clone()]).unwrap_err();
+    assert!(error.starts_with("Can't read photo.PNG: "), "{error}");
+    // The file list is read first, so the error also stops the clipboard image read (Finder
+    // puts the file's icon there).
+    let got = clipboard_image(&mut (), |_| Ok(Some(vec![gone.clone()])), |_| Ok(Some((1, 1, vec![0; 4]))), |_| Ok(None));
+    assert_eq!(got, Err(error));
+}
+
+#[test]
+fn an_unreadable_file_in_a_flatpak_says_how_to_reach_it() {
+    let path = std::path::Path::new("/media/me/HDD 2TB/Imgs/cat.png");
+    let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let plain = unreadable_file_message(path, &error, None);
+    assert_eq!(plain, format!("Can't read cat.png: {error}"));
+    assert_eq!(unreadable_file_message(path, &error, Some("")), plain);
+    let sandboxed = unreadable_file_message(path, &error, Some("ai.storyteller.photocraft"));
+    assert!(sandboxed.starts_with(&plain), "{sandboxed}");
+    assert!(sandboxed.contains("File › Open"), "{sandboxed}");
+    assert!(sandboxed.contains("`flatpak override --user --filesystem='/media/me/HDD 2TB/Imgs' ai.storyteller.photocraft`"), "{sandboxed}");
+    // The folder is one literal shell word: no expansion, and a quote in the name survives.
+    let odd = unreadable_file_message(std::path::Path::new("/media/me/$Photos/Bob's/cat.png"), &error, Some("ai.storyteller.photocraft"));
+    assert!(odd.contains(r"--filesystem='/media/me/$Photos/Bob'\''s' ai.storyteller.photocraft`"), "{odd}");
+}
+
+/// Flatpak reads `--filesystem=PATH[:MODE]`: an unescaped `:` starts the mode suffix (`:ro`) and
+/// a backslash escapes the next character (`parse_filesystem_flags`), so both are escaped for
+/// Flatpak before the shell quoting. The override only applies when the app starts, so the
+/// message also says to restart.
+#[test]
+fn the_flatpak_hint_escapes_the_folder_and_says_to_restart() {
+    let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let hint = |path: &str| unreadable_file_message(std::path::Path::new(path), &error, Some("ai.storyteller.photocraft"));
+    let colon = hint("/home/user/photos:ro/cat.png");
+    assert!(colon.contains(r"--filesystem='/home/user/photos\:ro' ai.storyteller.photocraft`"), "{colon}");
+    let backslash = hint(r"/home/user/a\b/cat.png");
+    assert!(backslash.contains(r"--filesystem='/home/user/a\\b' ai.storyteller.photocraft`"), "{backslash}");
+    assert!(colon.ends_with("`, then restart PhotoCraft and paste again."), "{colon}");
+}
+
+/// A copied folder named like an image opens but can't be read (EISDIR): it isn't an image,
+/// so it is skipped like other non-images rather than reported as an unreadable file.
+#[test]
+fn a_folder_named_like_an_image_is_skipped_not_reported() {
+    let folder = temp("folder-named-png").join("archive.png");
+    std::fs::create_dir_all(&folder).unwrap();
+    assert_eq!(image_from_files(std::slice::from_ref(&folder)), Ok(None));
+    // A missing image-named file next to it is still the paste's error.
+    let gone = folder.with_file_name("gone.png");
+    assert!(image_from_files(&[folder, gone]).unwrap_err().starts_with("Can't read gone.png: "));
 }
 
 #[test]
@@ -387,7 +476,7 @@ fn a_damaged_image_is_skipped_not_a_panic() {
     let dir = temp("damaged");
     let bad = dir.join("cut.png");
     std::fs::write(&bad, &red_png(8, 8)[..20]).unwrap();
-    assert!(image_from_files(&[bad]).is_none());
+    assert_eq!(image_from_files(&[bad]), Ok(None));
 }
 
 fn encoded(format: photocraft_codecs::Format, w: u32, h: u32) -> Vec<u8> {
@@ -441,8 +530,8 @@ fn tga_is_trusted_only_with_its_extension() {
     let (tga, bin) = (dir.join("red.tga"), dir.join("red.bin"));
     std::fs::write(&tga, tga_1x1()).unwrap();
     std::fs::write(&bin, tga_1x1()).unwrap();
-    assert_eq!(image_from_files(&[tga]), Some((1, 1, vec![255, 0, 0, 255])));
-    assert!(image_from_files(&[bin]).is_none());
+    assert_eq!(image_from_files(&[tga]), Ok(Some((1, 1, vec![255, 0, 0, 255]))));
+    assert_eq!(image_from_files(&[bin]), Ok(None));
 }
 
 /// A 121 × 81 white rectangle with a 1-unit black stroke, written as markup the way a vector
@@ -699,6 +788,26 @@ fn paste_turns_svg_text_on_the_clipboard_into_a_layer() {
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1);
 }
 
+/// #17999: Edit › Paste of a copied image file that can't be read shows the read error in the
+/// status bar, where it used to say nothing at all.
+#[test]
+fn pasting_an_unreadable_copied_file_shows_why() {
+    let copied = temp("paste-unreadable").join("Imgs").join("cat.png");
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || clipboard_image(&mut (), |_| Ok(Some(vec![copied.clone()])), |_| Ok(None), |_| Ok(None)))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 30, "height": 20})).unwrap();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    let r = photocraft_ui_egui::menus::invoke(&mut app, &ctx, "edit.paste", json!({}));
+    assert!(r.is_err(), "{r:?}");
+    assert!(app.ui.status_error);
+    assert!(app.ui.status.starts_with("Can't read cat.png: "), "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
+}
+
 /// #7582: a panic while reading the OS clipboard (in arboard, or decoding a copied file) is
 /// the paste's error in the status bar, not a crash: the document stays and the next paste
 /// works. The same for a panic while writing it.
@@ -741,4 +850,122 @@ fn tiff_options_reach_the_written_file() {
     let info = photocraft_codecs::tiff_info(&bytes).unwrap();
     assert_eq!(info.pages.iter().map(|p| (p.width, p.compression)).collect::<Vec<_>>(), [(200, 5), (100, 5), (50, 5)]);
     assert!(!photocraft_codecs::decode(&bytes).unwrap().layout().has_alpha());
+}
+
+fn dib_header(width: i32, height: i32, bit_count: u16) -> Vec<u8> {
+    let mut dib = vec![0; 40];
+    dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&width.to_le_bytes());
+    dib[8..12].copy_from_slice(&height.to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&bit_count.to_le_bytes());
+    dib[16..20].copy_from_slice(&0u32.to_le_bytes());
+    dib
+}
+
+#[test]
+fn windows_cf_dib_32_bit_alpha_is_preserved() {
+    let mut dib = dib_header(1, 1, 32);
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 128]); // BGRA, half-transparent red
+
+    let (width, height, rgba) = image_from_cf_dib(&dib).unwrap();
+    assert_eq!((width, height), (1, 1));
+    assert_eq!(rgba, [255, 0, 0, 128]);
+}
+
+#[test]
+fn windows_cf_dib_ignores_unused_zero_alpha_byte() {
+    let mut dib = dib_header(1, 1, 32);
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 0]); // BI_RGB defines this byte as unused
+
+    let (width, height, rgba) = image_from_cf_dib(&dib).unwrap();
+    assert_eq!((width, height), (1, 1));
+    assert_eq!(rgba, [255, 0, 0, 255]);
+}
+
+#[test]
+fn windows_cf_dib_decodes_24_bit_rows_and_rejects_malformed_data() {
+    let mut dib = dib_header(1, 1, 24);
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 0]); // BGR + row padding
+    assert_eq!(image_from_cf_dib(&dib), Some((1, 1, vec![255, 0, 0, 255])));
+
+    assert!(image_from_cf_dib(&dib[..39]).is_none());
+    let mut compressed = dib;
+    compressed[16..20].copy_from_slice(&1u32.to_le_bytes());
+    assert!(image_from_cf_dib(&compressed).is_none());
+}
+
+#[test]
+fn windows_cf_dib_skips_bitfield_masks_and_declared_color_table() {
+    let mut dib = dib_header(1, 1, 32);
+    dib[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+    dib[32..36].copy_from_slice(&1u32.to_le_bytes()); // one unused color-table entry
+    dib.extend_from_slice(&0x00ff_0000u32.to_le_bytes());
+    dib.extend_from_slice(&0x0000_ff00u32.to_le_bytes());
+    dib.extend_from_slice(&0x0000_00ffu32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 0, 0]); // declared color table precedes pixels
+    dib.extend_from_slice(&[0, 0, 255, 0]); // BGRX red
+
+    assert_eq!(image_from_cf_dib(&dib), Some((1, 1, vec![255, 0, 0, 255])));
+}
+
+#[test]
+fn windows_cf_dibv5_alpha_mask_is_preserved() {
+    let mut dib = vec![0; 124];
+    dib[0..4].copy_from_slice(&124u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+    dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+    dib[16..20].copy_from_slice(&0u32.to_le_bytes()); // BI_RGB with V5 masks
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib[40..44].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+    dib[44..48].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+    dib[48..52].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+    dib[52..56].copy_from_slice(&0xff00_0000u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 128]); // BGRA, half-transparent red
+
+    assert_eq!(image_from_cf_dib(&dib), Some((1, 1, vec![255, 0, 0, 128])));
+}
+
+#[test]
+fn windows_cf_dibv4_alpha_mask_is_preserved_and_a_v4_without_one_stays_opaque() {
+    let v4 = |alpha_mask: u32| {
+        let mut dib = vec![0; 108];
+        dib[0..4].copy_from_slice(&108u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+        dib[40..44].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+        dib[44..48].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+        dib[48..52].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+        dib[52..56].copy_from_slice(&alpha_mask.to_le_bytes());
+        dib.extend_from_slice(&[0, 0, 255, 128]); // BGRA, half-transparent red
+        dib
+    };
+    assert_eq!(image_from_cf_dib(&v4(0xff00_0000)), Some((1, 1, vec![255, 0, 0, 128])));
+    assert_eq!(image_from_cf_dib(&v4(0)), Some((1, 1, vec![255, 0, 0, 255])));
+}
+
+#[test]
+fn windows_cf_dib_transparency_wins_over_opaque_primary_image() {
+    let opaque_red = || (1, 1, vec![255, 0, 0, 255]);
+    let clear_red = || (1, 1, vec![255, 0, 0, 128]);
+    let black = || (1, 1, vec![0, 0, 0, 255]);
+
+    assert_eq!(prefer_image_with_transparency(Ok(Some(opaque_red())), || Some(clear_red())), Ok(Some(clear_red())));
+    // The primary image keeps transparency of its own, and the DIB is not even read.
+    assert_eq!(prefer_image_with_transparency(Ok(Some(clear_red())), || panic!("DIB read for a primary with alpha")), Ok(Some(clear_red())));
+    // An opaque DIB adds nothing: the primary stays, and a missing primary takes the DIB.
+    assert_eq!(prefer_image_with_transparency(Ok(Some(opaque_red())), || Some(black())), Ok(Some(opaque_red())));
+    assert_eq!(prefer_image_with_transparency(Ok(None), || Some(black())), Ok(Some(black())));
+    // A busy clipboard stays an error unless the DIB read found an image.
+    assert_eq!(prefer_image_with_transparency(Err("busy".into()), || None), Err("busy".into()));
+    assert_eq!(prefer_image_with_transparency(Err("busy".into()), || Some(clear_red())), Ok(Some(clear_red())));
+    assert_eq!(prefer_image_with_transparency(Ok(None), || None), Ok(None));
 }
