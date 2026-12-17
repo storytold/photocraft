@@ -292,6 +292,7 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
         }
         "selectiveColor" => crate::adjust_cmds::selective_from_params(p, base.filter(|b| matches!(b, Adjustment::SelectiveColor { .. })))?,
         "colorLookup" => crate::adjust_cmds::lookup_from_params(p, base.filter(|b| matches!(b, Adjustment::ColorLookup { .. })))?,
+        "rawDevelop" => raw_develop(&cmd, p, base)?,
         other => return Err(bad("adjustment", format!("unknown adjustment kind `{other}`"))),
     })
 }
@@ -429,7 +430,93 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::ColorLookup { tetrahedral, dither, .. } => {
             json!({"interpolation": if *tetrahedral { "tetrahedral" } else { "trilinear" }, "dither": dither})
         }
+        // The RAW Develop Filter's params, every control by its settings key.
+        Adjustment::RawDevelop { settings } => serde_json::to_value(&**settings).unwrap_or_else(|_| json!({})),
     }
+}
+
+/// The RAW Develop params `raw_params` clamps into their documented range, so a finite value outside it is taken.
+const RAW_DEVELOP_CLAMPED: &[&str] = &["exposure", "sharpenDetail", "noiseLuminance", "noiseLuminanceDetail", "noiseColor", "noiseColorDetail"];
+
+/// Refuses a RAW Develop setting `p` gives outside the range the layer command documents, as `filter.cameraRaw` refuses
+/// it, and any number that doesn't fit the settings' `f32`: a stored infinity blocks later edits and the `.pcraft` save.
+fn check_raw_develop_params(cmd: &str, p: &Value) -> Result<()> {
+    fn finite(v: &Value) -> bool {
+        match v {
+            Value::Number(n) => n.as_f64().is_some_and(|n| (n as f32).is_finite()),
+            Value::Array(items) => items.iter().all(finite),
+            Value::Object(map) => map.values().all(finite),
+            _ => true,
+        }
+    }
+    let Some(schema) = crate::commands::find("layer.newAdjustmentLayer.rawDevelop").and_then(crate::param_schema::of) else { return Ok(()) };
+    for (key, value) in p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        let Some(param) = schema.own().params().find(|param| param.keys.iter().any(|k| k == key)) else { continue };
+        if !finite(value) {
+            return Err(bad(cmd, format!("`{key}` must hold finite numbers")));
+        }
+        if !RAW_DEVELOP_CLAMPED.contains(&key.as_str()) && !param.accepts(value) {
+            return Err(bad(cmd, format!("`{key}` must be {}", param.expected())));
+        }
+        check_raw_develop_parts(cmd, key, value)?;
+    }
+    Ok(())
+}
+
+/// The ranges inside a RAW Develop object or array param, which the schema states but `Param::accepts` doesn't check:
+/// each grade wheel's `sat` 0..100 and `lum` -100..100, and each calibration value -100..100. Only the parts given are
+/// checked, so a partial wheel edit stays valid.
+fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
+    let out_of = |v: &Value, lo: f64, hi: f64| v.as_f64().is_some_and(|n| !(lo..=hi).contains(&n));
+    match key {
+        "gradeShadows" | "gradeMidtones" | "gradeHighlights" | "gradeGlobal" => {
+            for (part, lo, hi) in [("sat", 0.0, 100.0), ("lum", -100.0, 100.0)] {
+                if value.get(part).is_some_and(|v| out_of(v, lo, hi)) {
+                    return Err(bad(cmd, format!("`{key}.{part}` must be a number in {lo}..{hi}")));
+                }
+            }
+        }
+        "calibrationHue" | "calibrationSat" if value.as_array().is_some_and(|items| items.iter().any(|v| out_of(v, -100.0, 100.0))) => {
+            return Err(bad(cmd, format!("`{key}` values must be numbers in -100..100")));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// A RAW Develop layer's settings from `p` over `base`'s (#1755): the RAW Develop Filter's params, checked against the
+/// layer command's schema and read and clamped as `filter.cameraRaw` reads them (keys it doesn't know are ignored, a
+/// null is not given). A point curve the params change is checked as a new filter's is; one left as the layer holds it
+/// is kept, as a Smart Filter edit keeps it.
+fn raw_develop(cmd: &str, p: &Value, base: Option<&Adjustment>) -> Result<Adjustment> {
+    check_raw_develop_params(cmd, p)?;
+    let stored = match base {
+        Some(Adjustment::RawDevelop { settings }) => Some(&**settings),
+        _ => None,
+    };
+    let mut merged = match stored.map(serde_json::to_value) {
+        Some(Ok(Value::Object(map))) => map,
+        _ => Map::new(),
+    };
+    // A grade wheel given in part (`{"gradeShadows": {"sat": 20}}`) changes only the keys it names, as a
+    // top-level key does.
+    for (k, v) in p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        match (merged.get_mut(k), v) {
+            (Some(Value::Object(old)), Value::Object(new)) => {
+                old.extend(new.iter().filter(|(_, v)| !v.is_null()).map(|(name, value)| (name.clone(), value.clone())));
+            }
+            _ => {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let settings = crate::lens_cmds::raw_params(cmd, &Value::Object(merged))?;
+    let checked = match stored {
+        Some(stored) => settings.validate_changes(stored),
+        None => settings.validate(),
+    };
+    checked.map_err(|e| bad(cmd, e))?;
+    Ok(Adjustment::RawDevelop { settings: Box::new(settings) })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -627,10 +714,14 @@ fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustmen
     // then `masterValues` / `colorizeValues` over them.
     let (master, colorized) = if c { (other, Some([h, s, l])) } else { (Some([h, s, l]), other) };
     let master = hue_sat_set(r, HUE_SAT_MASTER_KEY, master, false)?;
-    let colorized = hue_sat_set(r, HUE_SAT_COLORIZE_KEY, colorized, true)?;
+    // An explicit `null` for the hidden Colorize set forgets it ("never given" again), as a Reset does.
+    let forget_colorized = !colorize && r.p.get(HUE_SAT_COLORIZE_KEY).is_some_and(Value::is_null);
+    let colorized = if forget_colorized { None } else { hue_sat_set(r, HUE_SAT_COLORIZE_KEY, colorized, true)? };
     let (active, inactive) = if colorize { (colorized, master) } else { (master, colorized) };
-    // A hidden set at its defaults is the same as none, as the PSD reader keeps it.
-    let inactive = inactive.filter(|set| *set != if colorize { HUE_SATURATION_MASTER_DEFAULTS } else { HUE_SATURATION_COLORIZE_DEFAULTS });
+    // A hidden master set at its defaults is the same as none, as the PSD reader keeps it: switching back shows the
+    // defaults either way. A hidden Colorize set is kept even at its defaults (#23565): `None` there means "never
+    // given", which carries the master values over when Colorize is switched on again. PSD writes the same bytes.
+    let inactive = inactive.filter(|set| !colorize || *set != HUE_SATURATION_MASTER_DEFAULTS);
     // Switching back to a master set that was never given shows it at its defaults, as
     // Photoshop shows the master values from before Colorize. Switching to a Colorize set that
     // was never given carries the values over, as before #14747 (the reference takes the
@@ -1578,6 +1669,9 @@ pub fn source_params(src: &photocraft_doc::adjust::GradientSource) -> Value {
 /// read: a Gradient Map `source.method` that names no method draws Classic, as in the reference
 /// application (#14704), and the command's result says so in `warnings`.
 pub fn warnings(kind: &str, p: &Value) -> Vec<String> {
+    if kind == "rawDevelop" {
+        return raw_develop_warnings(p);
+    }
     if kind != "gradientMap" {
         return Vec::new();
     }
@@ -1587,6 +1681,30 @@ pub fn warnings(kind: &str, p: &Value) -> Vec<String> {
         .map(|m| format!("unknown `source.method` {m}: the gradient uses classic (the methods are classic, perceptual, linear and smooth)"))
         .into_iter()
         .collect()
+}
+
+/// The RAW Develop controls `p` sets that a RAW Develop layer keeps but doesn't apply yet (#1755): those that need the
+/// whole image or neighbouring pixels ([`photocraft_algo::camera_raw::FRAME_CONTROLS`]), which a render tile doesn't hold.
+/// A control counts by the value the layer keeps, read and clamped as the command reads it, so one clamped to neutral
+/// (`"noiseLuminance": -10` keeps 0) is not reported. Only the frame controls `p` gives are read, so a key the command
+/// ignores (a null, here or inside a grade wheel) doesn't hide the others.
+fn raw_develop_warnings(p: &Value) -> Vec<String> {
+    let given: Map<String, Value> = photocraft_algo::camera_raw::FRAME_CONTROLS
+        .iter()
+        .filter_map(|(key, _)| p.get(*key).filter(|v| !v.is_null()).map(|v| ((*key).to_string(), v.clone())))
+        .collect();
+    if given.is_empty() {
+        return Vec::new();
+    }
+    let Ok(read) = crate::lens_cmds::raw_params("rawDevelop", &Value::Object(given)) else { return Vec::new() };
+    let unapplied = photocraft_algo::camera_raw::frame_controls_set(&read);
+    if unapplied.is_empty() {
+        return Vec::new();
+    }
+    vec![format!(
+        "a RAW Develop layer doesn't apply {} yet (they need the whole image or neighbouring pixels): the layer keeps the values, the composite leaves them out",
+        unapplied.join(", ")
+    )]
 }
 
 /// An adjustment command's `result` with its [`warnings`], unchanged when there are none.

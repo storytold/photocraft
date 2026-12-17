@@ -102,67 +102,128 @@ pub fn recognize_fonts(
     script: MatchScript,
     ctl: &Interrupt,
 ) -> Result<Vec<FontMatch>, MatchFontError> {
-    let candidates = candidates(engine, script, ctl);
-    recognize_among(engine, composite, canvas, area, &candidates, ctl)
-}
-
-/// [`recognize_fonts`] over the given candidate faces.
-pub(crate) fn recognize_among(
-    engine: &mut TextEngine,
-    composite: &Surface,
-    canvas: Rect,
-    area: Rect,
-    candidates: &[Candidate],
-    ctl: &Interrupt,
-) -> Result<Vec<FontMatch>, MatchFontError> {
+    if ctl.cancelled() {
+        return Err(MatchFontError::Cancelled);
+    }
     let sample = read_sample(composite, canvas, area, ctl)?;
     let Some(glyphs) = sample_glyphs(&sample) else {
         return Ok(Vec::new());
     };
-    rank(engine, &glyphs, candidates, ctl)
+    // At most 1/64 of the current process budget (128 MiB at the default ceiling).
+    let limit = (photocraft_raster::memory::stats().1.effective_process_bytes / 64).min(128 << 20) as usize;
+    let mut cache = match engine.fonts.match_cache.take() {
+        Some(cache) if cache.script == script && cache.used <= limit => cache,
+        _ => {
+            let faces = candidates(engine, script, ctl);
+            // Never publish a partial list if enumeration was interrupted.
+            if ctl.cancelled() {
+                return Err(MatchFontError::Cancelled);
+            }
+            Box::new(MatchCache::new(script, faces))
+        }
+    };
+    let result = rank(engine, &glyphs, &mut cache, limit, ctl);
+    // A cancelled comparison still leaves complete templates for the next box.
+    engine.fonts.match_cache = Some(cache);
+    result
 }
 
-/// A font search running on a thread of its own. Dropping it cancels the search.
+/// Each entry belongs to one exact face or named instance in this database and repertoire.
+/// Keep the first templates that fit. Evicting the oldest on a sequential scan would miss
+/// every face on the next pass for large installations.
+pub(crate) struct MatchCache {
+    script: MatchScript,
+    faces: Vec<(Candidate, Option<Vec<Glyph>>)>,
+    used: usize,
+}
+
+impl MatchCache {
+    pub(crate) fn new(script: MatchScript, faces: Vec<Candidate>) -> Self {
+        Self { script, faces: faces.into_iter().map(|c| (c, None)).collect(), used: 0 }
+    }
+}
+
+struct SearchBox {
+    composite: Surface,
+    canvas: Rect,
+    area: Rect,
+    script: MatchScript,
+    cancel: AtomicBool,
+}
+
+type SearchResult = Result<Vec<FontMatch>, MatchFontError>;
+
+impl SearchBox {
+    fn run(&self, engine: &mut TextEngine) -> SearchResult {
+        let check = || self.cancel.load(Ordering::Relaxed);
+        let ctl = Interrupt::cancel_only(&check);
+        #[cfg(not(target_arch = "wasm32"))]
+        if !ctl.cancelled()
+            && let Some(update) = engine.fonts.installed_update()
+        {
+            engine.fonts.apply_installed(update);
+        }
+        recognize_fonts(engine, &self.composite, self.canvas, self.area, self.script, &ctl)
+    }
+}
+
+/// A search and its worker. Keep the job while the box moves and call [`Self::restart`].
+/// Dropping the job cancels the search and releases the worker and its templates.
 pub struct MatchFontJob {
-    cancel: Arc<AtomicBool>,
-    rx: mpsc::Receiver<Result<Vec<FontMatch>, MatchFontError>>,
+    current: Arc<SearchBox>,
+    rx: mpsc::Receiver<SearchResult>,
+    #[cfg(not(target_arch = "wasm32"))]
+    requests: mpsc::Sender<(std::sync::Weak<SearchBox>, mpsc::Sender<SearchResult>)>,
+    #[cfg(target_arch = "wasm32")]
+    engine: TextEngine,
 }
 
 impl MatchFontJob {
-    /// Starts [`recognize_fonts`] on a new thread with the engine `make_engine` builds there
-    /// (building one with the installed fonts takes a while). `composite` is a cheap copy of the
-    /// visible composite (its tiles are shared). Without threads (the web build) the search runs
-    /// before this returns.
+    /// Build the engine once on the search thread. On the web, run synchronously.
     pub fn spawn(make_engine: impl FnOnce() -> TextEngine + Send + 'static, composite: Surface, canvas: Rect, area: Rect, script: MatchScript) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
+        let current = Arc::new(SearchBox { composite, canvas, area, script, cancel: AtomicBool::new(false) });
         let (tx, rx) = mpsc::channel();
-        let run = {
-            let cancel = Arc::clone(&cancel);
-            move || {
-                let check = move || cancel.load(Ordering::Relaxed);
-                let ctl = Interrupt::cancel_only(&check);
-                let result = if ctl.cancelled() {
-                    Err(MatchFontError::Cancelled)
-                } else {
-                    let mut engine = make_engine();
-                    recognize_fonts(&mut engine, &composite, canvas, area, script, &ctl)
-                };
-                // The receiver may be gone (the job was dropped); nothing waits for the result then.
-                let _ = tx.send(result);
-            }
-        };
-        #[cfg(target_arch = "wasm32")]
-        run();
-        // A thread that cannot start drops the closure and its sender with the error; the result
-        // then reads `Stopped` instead of the search running on the caller.
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = std::thread::Builder::new().name("photocraft-match-font".into()).spawn(run);
-        MatchFontJob { cancel, rx }
+        {
+            let (requests, queue) = mpsc::channel();
+            let _ = requests.send((Arc::downgrade(&current), tx));
+            // A failed spawn drops the queue and result senders, so the job reports Stopped.
+            let _ = std::thread::Builder::new().name("photocraft-match-font".into()).spawn(move || {
+                let mut engine = std::cell::LazyCell::new(make_engine);
+                for (request, reply) in queue {
+                    // Superseded requests don't keep old composites alive during the font scan.
+                    if let Some(request) = request.upgrade() {
+                        let result = if request.cancel.load(Ordering::Relaxed) { Err(MatchFontError::Cancelled) } else { request.run(&mut engine) };
+                        let _ = reply.send(result);
+                    }
+                }
+            });
+            Self { current, rx, requests }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut engine = make_engine();
+            let _ = tx.send(current.run(&mut engine));
+            Self { current, rx, engine }
+        }
+    }
+
+    /// Replace the current box and discard any old result, even if it was already queued.
+    /// The worker finishes at most one engine build, however often the box moves.
+    pub fn restart(&mut self, composite: Surface, canvas: Rect, area: Rect, script: MatchScript) {
+        self.cancel();
+        self.current = Arc::new(SearchBox { composite, canvas, area, script, cancel: AtomicBool::new(false) });
+        let (tx, rx) = mpsc::channel();
+        self.rx = rx;
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = self.requests.send((Arc::downgrade(&self.current), tx));
+        #[cfg(target_arch = "wasm32")]
+        let _ = tx.send(self.current.run(&mut self.engine));
     }
 
     /// Asks the search to stop; its result is then [`MatchFontError::Cancelled`].
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.current.cancel.store(true, Ordering::Relaxed);
     }
 
     /// The result once the search has finished; `None` while it runs.
@@ -175,7 +236,7 @@ impl MatchFontJob {
     }
 
     /// Blocks until the search has finished (tests, scripts).
-    pub fn wait(self) -> Result<Vec<FontMatch>, MatchFontError> {
+    pub fn wait(&self) -> Result<Vec<FontMatch>, MatchFontError> {
         self.rx.recv().unwrap_or(Err(MatchFontError::Stopped))
     }
 }
@@ -560,8 +621,15 @@ fn candidates(engine: &mut TextEngine, script: MatchScript, ctl: &Interrupt) -> 
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEMPLATE_DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The glyphs `c` draws for its repertoire, through the same segmentation as the sample.
 fn templates(engine: &mut TextEngine, c: &Candidate) -> Vec<Glyph> {
+    #[cfg(test)]
+    TEMPLATE_DRAWS.set(TEMPLATE_DRAWS.get() + 1);
     let text: String = c.chars.chars().flat_map(|ch| [ch, ' ', ' ']).collect();
     let style = CharStyle {
         font_family: c.family.clone(),
@@ -587,17 +655,28 @@ fn templates(engine: &mut TextEngine, c: &Candidate) -> Vec<Glyph> {
 }
 
 /// Scores each candidate against `glyphs` and returns the best [`MAX_MATCHES`].
-fn rank(engine: &mut TextEngine, glyphs: &[Glyph], candidates: &[Candidate], ctl: &Interrupt) -> Result<Vec<FontMatch>, MatchFontError> {
-    if glyphs.is_empty() {
-        return Ok(Vec::new());
-    }
+fn rank(engine: &mut TextEngine, glyphs: &[Glyph], cache: &mut MatchCache, limit: usize, ctl: &Interrupt) -> Result<Vec<FontMatch>, MatchFontError> {
     let mut scored = Vec::new();
-    for (i, c) in candidates.iter().enumerate() {
+    let count = cache.faces.len();
+    for (i, (c, cached)) in cache.faces.iter_mut().enumerate() {
         if ctl.cancelled() {
             return Err(MatchFontError::Cancelled);
         }
-        ctl.progress(i as f32 / candidates.len() as f32);
-        let shapes = templates(engine, c);
+        ctl.progress(i as f32 / count as f32);
+        let temporary;
+        let shapes: &[Glyph] = if let Some(shapes) = cached {
+            shapes
+        } else {
+            let drawn = templates(engine, c);
+            let bytes = drawn.capacity() * size_of::<Glyph>() + drawn.iter().map(|g| g.cells.capacity() * size_of::<f32>()).sum::<usize>();
+            if !drawn.is_empty() && bytes <= limit - cache.used {
+                cache.used += bytes;
+                cached.insert(drawn)
+            } else {
+                temporary = drawn;
+                &temporary
+            }
+        };
         if shapes.is_empty() {
             continue;
         }
@@ -610,6 +689,9 @@ fn rank(engine: &mut TextEngine, glyphs: &[Glyph], candidates: &[Candidate], ctl
             scored.push(FontMatch { family: c.family.clone(), style: c.style.clone(), postscript_name: c.postscript_name.clone(), score });
         }
     }
+    if ctl.cancelled() {
+        return Err(MatchFontError::Cancelled);
+    }
     scored.sort_by(|a, b| a.score.total_cmp(&b.score));
     scored.truncate(MAX_MATCHES);
     Ok(scored)
@@ -617,7 +699,23 @@ fn rank(engine: &mut TextEngine, glyphs: &[Glyph], candidates: &[Candidate], ctl
 
 #[cfg(test)]
 mod tests {
-    use super::{Coverage, glyphs_of};
+    use super::{Coverage, MatchCache, MatchScript, candidates, glyphs_of, rank};
+    use crate::TextEngine;
+    use photocraft_raster::Interrupt;
+
+    #[test]
+    fn uncached_faces_still_compete_when_the_template_budget_runs_out() {
+        let mut engine = TextEngine::new();
+        let script = MatchScript::Roman;
+        let faces = candidates(&mut engine, script, &Interrupt::NONE);
+        let mut cache = MatchCache::new(script, faces);
+        let glyphs = glyphs_of(&dotted_stems(false), 0.7, 0.25);
+        let uncached = rank(&mut engine, &glyphs, &mut cache, 0, &Interrupt::NONE).unwrap();
+        assert!(!uncached.is_empty());
+        assert_eq!(cache.used, 0);
+        assert_eq!(rank(&mut engine, &glyphs, &mut cache, 128 << 20, &Interrupt::NONE).unwrap(), uncached);
+        assert!(cache.used > 0);
+    }
 
     /// A 40×20 box with two dotted stems (3-row dots over 12-row stems, a 2-row gap), and with
     /// `tall` a full-height stem beside them that spans the gap.

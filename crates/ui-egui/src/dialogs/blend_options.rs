@@ -1,7 +1,8 @@
 //! The Blending rows that Fill, Stroke and the Smart Filter Blending Options dialog share: the mode list is the
 //! Layers panel's, so a mode has one key and one shortcut everywhere. Fill, Stroke and Fade grey the modes the active
-//! document's colour mode and depth can't use (#13806, #14647).
+//! document's colour mode and depth can't use (#13806, #14647); Fill's adds the painting modes Behind and Clear.
 
+use craft::ui::patterns::blend_keys::BlendKeyEntry;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey, saved_value, set_saved_value};
@@ -41,6 +42,29 @@ pub(crate) fn document_mode_param(app: &PhotocraftApp, label: impl Into<Label>, 
     Param::new("mode", label, ParamKind::blend(modes, Some(BlendMode::Normal.key().to_string()))).disabled_options(greyed.iter().map(|m| m.key().to_string()))
 }
 
+/// The keys of Fill's Behind and Clear entries: `edit.fill`'s mode names.
+pub(crate) const BEHIND: &str = "behind";
+pub(crate) const CLEAR: &str = "clear";
+
+/// Fill's Mode `row` with the painting modes Behind and Clear after Dissolve (#14646). Without `transparency` (the
+/// Background layer, a mask, a channel, an Indexed Color or Bitmap document) they are listed greyed, with the modes
+/// the row already greys.
+pub(crate) fn with_painting_modes(mut row: Param, transparency: bool) -> Param {
+    let mut greyed: Vec<String> =
+        crate::panels::blend_options(false, BlendMode::Normal).into_iter().map(|(m, _)| m.key().to_string()).filter(|k| !row.option_enabled(k)).collect();
+    if let ParamKind::Blend { modes, .. } = &mut row.kind {
+        let after_dissolve = modes.iter().position(|(entry, _)| entry.key == BlendMode::Dissolve.key()).map_or(modes.len(), |i| i + 1);
+        modes.splice(
+            after_dissolve..after_dissolve,
+            [(BlendKeyEntry::behind(BEHIND.to_string()), Label::from(tl!("Behind"))), (BlendKeyEntry::clear(CLEAR.to_string()), Label::from(tl!("Clear")))],
+        );
+    }
+    if !transparency {
+        greyed.extend([BEHIND.to_string(), CLEAR.to_string()]);
+    }
+    row.disabled_options(greyed)
+}
+
 /// The mode a blend row `key` holds; Normal when the field is missing or unreadable.
 pub(crate) fn blend_mode(fields: &DialogFields, key: &str) -> BlendMode {
     fields.text(key).and_then(photocraft_engine::commands::parse_blend).unwrap_or(BlendMode::Normal)
@@ -56,7 +80,8 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold
     // env, which knows no region.
     let decimal =
         crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
-    let opacity_codec = craft::behavior::NumberCodec::new(reader, 0).parse_with(move |text| opacity_typed(text, decimal));
+    // The typed-character filter of `numeric_only` reads the reader's decimal symbol, so the reader takes the app's too.
+    let opacity_codec = craft::behavior::NumberCodec::new(reader.decimal(decimal), 0).parse_with(move |text| opacity_typed(text, decimal));
     let mut preserve = Param::new(PRESERVE, tl!("Preserve Transparency"), ParamKind::bool(forced.unwrap_or(false)));
     if forced.is_some() {
         // No value enables it, so neither the user nor automation can change the target's state.
@@ -67,10 +92,12 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold
         document_mode_param(app, tl!("Mode:"), threshold),
         // Whole percents from 1 (New Layer's row starts at 0): a typed 0 is clamped to 1 with the range alert (#14649),
         // and a typed fraction is rounded half up with the same alert, its Enter leaving the dialog open (#17483).
-        // The other separator is dropped and a second decimal symbol ends the number (#17484).
+        // The other separator is dropped and a second decimal symbol ends the number (#17484). A typed letter never
+        // reaches the text: the field takes digits, the decimal mark and minus only (#19862).
         Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0))
             .unit(UnitKind::Percent)
             .whole_only()
+            .numeric_only()
             .codec(opacity_codec),
         preserve,
     ]
