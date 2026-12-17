@@ -326,7 +326,9 @@ fn render_smart_contents(doc: &Document, name: &str, layers: Vec<Layer>) -> (Doc
     }
     let has_fx = layers.iter().any(|l| any_layer(l, &|x| x.effects.enabled && !x.effects.items.is_empty()));
     let region = layers.iter().map(|l| subtree_bounds(l, canvas)).fold(canvas, |a, b| a.union(&b)).inflate(if has_fx { 256 } else { 0 });
+    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
     sub.layers = layers.into();
+    sub.mark_from_artboard(doc, ids);
 
     let buf = photocraft_compose::render(&sub, region);
     (sub, region, buf)

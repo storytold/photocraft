@@ -632,6 +632,7 @@ pub fn merge_down(doc: &Document, lower: &Layer, upper: &Layer) -> crate::Result
     // and read (and a CMYK one separated again) through that profile.
     let mut tmp = doc.clone();
     tmp.layers = vec![bare_lower, upper.clone()].into();
+    tmp.mark_from_artboard(doc, [lower.id, upper.id]);
     // A Background stays canvas-sized; any other layer keeps the pixels outside the canvas (#5067).
     let s = if doc.is_background(lower.id) { composite_layers(&tmp, format, None)? } else { composite_layers_uncropped(&tmp, format)? };
     let mut merged = Layer::new(lower.name.clone(), LayerContent::Raster(s));

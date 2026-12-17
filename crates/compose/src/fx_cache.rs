@@ -526,7 +526,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
         }
         // Do not hold a cache lock while composing children: their maps may also be paged.
         let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
-        let mut maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns);
+        let mut maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns, group_stroke_canvas(layer, cx));
         if paged_group && let Some((shape, whole)) = distant_group_stroke_bounds(layer, cx, alloc)? {
             maps.use_stroke_shape_bounds(shape, whole);
         }
@@ -540,6 +540,10 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     cx.layer_keys.identity(layer, cx).hash(&mut h);
+    // A plain group's gradient stroke spans the canvas, which cropping changes.
+    if let Some(c) = group_stroke_canvas(layer, cx) {
+        (c.x0, c.y0, c.x1, c.y1).hash(&mut h);
+    }
     // Converting a layer can reuse its exact tiles and ID but change how its stroke reads alpha.
     std::mem::discriminant(&layer.content).hash(&mut h);
     (region.x0, region.y0, region.x1, region.y1).hash(&mut h);
@@ -553,11 +557,25 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
     Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone())
 }
 
+/// The frame a gradient stroke of `layer` spans when `layer` is a plain group: the document
+/// canvas, not its children's bounds. The reference application lays it out so (#24131, measured
+/// by the reporter: moving the group or cropping the canvas changes the stroke's colours). An
+/// artboard, or a group inside one, keeps the stroke's own frame (not measured).
+fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
+    let LayerContent::Group(group) = &layer.content else { return None };
+    let gradient =
+        layer.effects.items.iter().any(|e| matches!(e, photocraft_doc::Effect::Stroke(st) if matches!(st.paint, photocraft_doc::FxPaint::Gradient(_))));
+    if !gradient || group.artboard.is_some() || cx.doc.is_some_and(|d| d.in_artboard(layer.id)) {
+        return None;
+    }
+    Some(cx.canvas)
+}
+
 /// Builds `layer`'s maps over `region` from its `shape` there and fills `slot` with them (see
 /// [`fill_slot`]).
 fn build_fx_slot_maps(layer: &Layer, region: Rect, shape: Vec<f32>, generation: u64, key: u64, cx: &Ctx, slot: &FxSlot) -> std::sync::Arc<effects::FxMaps> {
     let tex = texture_ctx(layer, region, cx);
-    let maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &tex, cx.patterns);
+    let maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &tex, cx.patterns, group_stroke_canvas(layer, cx));
     #[cfg(test)]
     count_build(layer.id.0);
     fill_slot(layer, std::sync::Arc::new(maps), tex.anchor, generation, key, cx, slot)

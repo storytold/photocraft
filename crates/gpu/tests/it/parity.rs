@@ -2686,6 +2686,15 @@ fn layer_effects_on_groups_clipping_and_fills() {
     grp.effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 120.0, 3.0, 2.0, 0.0))];
     d.layers.push(grp);
     fx_check(&mut g, &d, "group effects around a child's stroke");
+    // A plain group's gradient stroke spans the canvas, not its children's bounds (#24131).
+    let mut d = fx_doc(40, 200, SampleType::U8);
+    let mut rect = Layer::raster("rect", d.pixel_format());
+    rect.surface_mut().unwrap().fill_rect(Rect::new(5, 170, 35, 190), &[1.0, 1.0, 1.0, 1.0]);
+    let black_red = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::rgb(0.59, 0.14, 0.13))], angle: 90.0, align: true, ..Gradient::default() };
+    let mut grp = Layer::group("g", vec![rect]);
+    grp.effects.items = vec![Effect::Stroke(stroke(5.0, StrokePosition::Inside, FxPaint::Gradient(black_red)))];
+    d.layers.push(grp);
+    fx_check(&mut g, &d, "group gradient stroke over the canvas");
     // An effect layer as a clipping base, and a clipped layer with effects.
     let mut d = fx_doc(100, 80, SampleType::U8);
     let mut base = blob("base", d.pixel_format(), 45.0, 40.0, 24.0, [0.3, 0.8, 0.4]);
