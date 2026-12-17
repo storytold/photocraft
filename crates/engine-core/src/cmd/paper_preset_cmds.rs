@@ -47,6 +47,13 @@ fn checked_name(name: &str) -> std::result::Result<String, String> {
     if name.is_empty() || name.chars().count() > crate::brush_preset_cmds::MAX_NAME {
         return Err("Preset names must contain 1–255 characters after trimming".into());
     }
+    // A name of only invisible characters folds to nothing: the Paper menu would show a blank entry, and every such
+    // name would be the same preset. The folding keeps the Hangul fillers (`ㅤ` folds to U+1160) and the blank Braille
+    // pattern, which draw as blanks too.
+    let blank = |c: char| c.is_whitespace() || matches!(c, '\u{115F}' | '\u{1160}' | '\u{2800}');
+    if craft_i18n::Folder::new("und").keep_accents().key(name).chars().all(blank) {
+        return Err("Preset names must contain a visible character".into());
+    }
     // A built-in paper (its key, an alias or the label the Paper menu shows) and the dialog's Custom entry keep their
     // own names, so the Paper menu never lists two papers under one name. Names that read alike count, as in
     // [`same_name`]: full-width `Ａ4` is `A4`.
@@ -277,6 +284,10 @@ mod tests {
         assert!(save(&mut s, json!({"name": "Custom", "width": 300, "height": 400})).is_err());
         assert!(save(&mut s, json!({"name": "Ａ4", "width": 300, "height": 400})).is_err(), "a built-in paper's name in full-width letters");
         assert!(save(&mut s, json!({"name": "ＣＵＳＴＯＭ", "width": 300, "height": 400})).is_err());
+        assert!(save(&mut s, json!({"name": "Cus\u{200D}tom", "width": 300, "height": 400})).is_err(), "Custom with an invisible character");
+        assert!(save(&mut s, json!({"name": "\u{200D}\u{200B}", "width": 300, "height": 400})).is_err(), "only invisible characters");
+        assert!(save(&mut s, json!({"name": "\u{200D} \u{200B}", "width": 300, "height": 400})).is_err(), "only invisible characters and a space");
+        assert!(save(&mut s, json!({"name": "\u{3164}\u{2800}", "width": 300, "height": 400})).is_err(), "only characters that draw as blanks");
         assert!(save(&mut s, json!({"name": "4 × 6 İn", "width": 300, "height": 400})).is_err(), "a menu label that reads alike");
         assert!(save(&mut s, json!({"name": "x", "width": 36, "height": 400})).is_err(), "smaller than file.print prints");
         assert!(save(&mut s, json!({"name": "x", "width": 300, "height": 20_000})).is_err());
@@ -293,6 +304,7 @@ mod tests {
             {"name": "tiny", "width": 1.0, "height": 400.0},
             {"name": "letter", "width": 300.0, "height": 400.0},
             {"name": "Ｌｅｔｔｅｒ", "width": 300.0, "height": 400.0},
+            {"name": "\u{200B}", "width": 300.0, "height": 400.0},
             "not an object"
         ]));
         assert_eq!(loaded, [PaperPreset { name: "ok".into(), width: 300.0, height: 400.0 }]);

@@ -44,8 +44,8 @@ counting, so saving a name that reads like a saved one replaces it: case is igno
 is `étiquette`, `ΟΣ` is `ος`, `İnvoice` is `Invoice`), as are full-width forms, the script of
 digits and invisible characters, but `é` is not `e`. A preset may not take a name that reads like
 a built-in paper's name, alias or Paper menu label (such as `4 × 6 in` or full-width `Ａ4`), or
-like `Custom`. When a script saves the preset chosen in an open Print dialog under a new spelling,
-the dialog keeps it chosen at its new size.
+like `Custom`, and needs a visible character. When a script saves or renames the preset chosen in
+an open Print dialog under a new spelling, the dialog keeps it chosen at its size.
 
 ## Positioning the preview
 

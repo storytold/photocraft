@@ -373,6 +373,10 @@ fn a_scripted_preset_choice_sets_its_size_before_the_next_frame() {
     app.run("file.print.paperPresets.save", json!({"name": "LARGE", "width": 510, "height": 730})).unwrap();
     assert_eq!(print_fields(&mut app, id).text("paper"), Some("preset:LARGE"));
     assert_eq!(listed_paper(&app), Some(json!([510.0, 730.0])));
+    // Renamed with only its case changed, it stays chosen too.
+    app.run("file.print.paperPresets.rename", json!({"name": "LARGE", "newName": "large"})).unwrap();
+    assert_eq!(print_fields(&mut app, id).text("paper"), Some("preset:large"));
+    assert_eq!(listed_paper(&app), Some(json!([510.0, 730.0])));
     app.run("file.print.paperPresets.save", json!({"name": "Large", "width": 500, "height": 720})).unwrap();
 
     // Delete Paper Preset pressed before the next frame: the frame runs the press first.
