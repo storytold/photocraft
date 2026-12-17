@@ -171,6 +171,11 @@ integrate() {
                 if (k in fresh) print fresh[k]
                 next
               }
+              if (group == "[Desktop Entry]" && name ~ /^(Terminal|StartupNotify)$/ && k in fresh) {
+                # An invalid boolean (e.g. StartupNotify=ture) is not a customization: repair it.
+                val = $0; sub(/^[^=]*=/, "", val)
+                if (val != "true" && val != "false") { print fresh[k]; next }
+              }
               if (group == "[Desktop Entry]" && name == "Exec") {
                 # Literal substitution, never a regex or shell evaluation: keep
                 # environment wrappers and arguments around the managed path.

@@ -66,6 +66,9 @@ failure-output = "immediate-final"
 archive.include = [
     { path = "debug/xtask", relative-to = "target", depth = 0, on-missing = "ignore" },
     { path = "debug/xtask.exe", relative-to = "target", depth = 0, on-missing = "ignore" },
+    # Droplet launchers need the CLI even in shards without its integration tests.
+    { path = "debug/photocraft-cli", relative-to = "target", depth = 0, on-missing = "ignore" },
+    { path = "debug/photocraft-cli.exe", relative-to = "target", depth = 0, on-missing = "ignore" },
     { path = "gate-shards.json", relative-to = "target", depth = 0, on-missing = "ignore" },
 ]
 

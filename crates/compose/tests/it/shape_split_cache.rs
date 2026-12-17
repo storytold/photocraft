@@ -21,6 +21,7 @@ fn small_shape_working_sets_keep_their_cached_tiles() {
             }
         })
         .collect();
+    let _cache_guard = crate::SHAPE_SPLIT_CACHE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for depth in SampleType::ALL {
         shape_split::purge_cache();
         let first: Vec<_> = shapes.iter().map(|shape| shape_split::split(shape, canvas, depth).expect("stroked shape")).collect();

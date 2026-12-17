@@ -862,9 +862,9 @@ fn crop_target_budgets_the_hidden_pixels_it_resamples() {
             p["angle"] = json!(a);
         }
         let err = s.execute("image.crop", p).unwrap_err().to_string();
-        // Since the crop turns the Background into Layer 0 (#10867), the turned layer's
-        // bounds are 2001 px a side, resampled x100 to 200100.
-        let want = if angle.is_some() { "200100 x 200100 px is 40040 megapixels" } else { "200000 x 200000 px is 40000 megapixels" };
+        // Since the crop turns the Background into Layer 0 (#10867), the turned layer is
+        // resampled too; a quarter turn keeps its 2000 px a side (#17885), x100 to 200000.
+        let want = "200000 x 200000 px is 40000 megapixels";
         assert!(err.contains(want) && err.contains("Delete Cropped Pixels"), "{angle:?}: {err}");
         assert_eq!(doc(&s).size, Size::new(2000, 2000), "{angle:?}: the document is unchanged");
         assert_eq!(s.active().unwrap().history.past_len(), past, "{angle:?}: no history step");
@@ -915,6 +915,32 @@ fn hidden_resample_budget_names_what_delete_cropped_pixels_keeps() {
     assert!(err.contains("200000 x 200000 px is 40000 megapixels"), "{err}");
     assert!(err.contains("channels") && !err.contains("delete them first"), "{err}");
     assert_eq!(doc(&s).size, Size::new(10, 10));
+}
+
+/// #17243: a generative layer's hidden variation is one of the pixels Delete Cropped Pixels
+/// clips, so the refusal offers it, although the variations are still shared with the history
+/// (the check detaches them before it tells them apart).
+#[test]
+fn hidden_resample_budget_offers_delete_cropped_pixels_for_a_generative_variation() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    s.execute("image.crop", json!({"x": 0, "y": 0, "width": 10, "height": 10, "deleteCroppedPixels": true})).unwrap();
+    s.edit("Generative Fill", |doc, _| {
+        let fmt = doc.pixel_format();
+        let mut shown = Surface::new(fmt);
+        shown.fill_rect(Rect::new(0, 0, 10, 10), &[1.0; 4]);
+        let mut hidden = Surface::new(fmt);
+        hidden.fill_rect(Rect::new(0, 0, 100, 100), &[1.0; 4]);
+        let mut l = Layer::raster("a cloud", fmt);
+        *l.surface_mut().ok_or(EngineError::Other("no pixels".into()))? = shown.clone();
+        l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown, hidden])));
+        doc.layers.push(l);
+        Ok(())
+    })
+    .unwrap();
+    let err = s.execute("image.imageSize", json!({"width": 20000, "height": 20000})).unwrap_err().to_string();
+    assert!(err.contains("200000 x 200000 px is 40000 megapixels"), "{err}");
+    assert!(err.contains("or delete them first (Crop with Delete Cropped Pixels)"), "{err}");
 }
 
 #[test]

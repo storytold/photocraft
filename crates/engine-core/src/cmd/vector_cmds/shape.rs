@@ -314,11 +314,11 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         let original_length = (to[0] - from[0]).hypot(to[1] - from[1]);
 
         if !weight.is_finite()
-            || *weight < 0.1
+            || *weight < 0.0
             || !width.is_finite()
-            || *width < 1.0
+            || *width < 0.1
             || !length.is_finite()
-            || *length < 1.0
+            || *length < 0.1
             || !original_length.is_finite()
             || original_length < 1.0
         {
@@ -444,11 +444,11 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
     {
         let line_length = (to[0] - from[0]).hypot(to[1] - from[1]);
         if !weight.is_finite()
-            || *weight < 0.1
+            || *weight < 0.0
             || !width.is_finite()
-            || *width < 1.0
+            || *width < 0.1
             || !length.is_finite()
-            || *length < 1.0
+            || *length < 0.1
             || !line_length.is_finite()
             || line_length < 1.0
         {
@@ -559,13 +559,14 @@ fn default_name(kind: &str) -> &'static str {
 }
 
 /// The label of a shape addition (`addTo`): Add Shape, or the tool's own step named by
-/// `addHistoryName`. Only the Polygon tool's press-time operation names its addition ("Polygon
-/// Tool", storytold/photocraft#13320); any other value is refused.
+/// `addHistoryName`. The Polygon (#13320) and Triangle (#16975) tools can name their
+/// press-modifier additions "Polygon Tool" and "Triangle Tool", respectively.
 fn addition_history_name(p: &Value, cmd: &str) -> Result<&'static str> {
     match p.get("addHistoryName") {
         None | Some(Value::Null) => Ok("Add Shape"),
         Some(v) if v.as_str() == Some("Polygon Tool") => Ok("Polygon Tool"),
-        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\"")),
+        Some(v) if v.as_str() == Some("Triangle Tool") => Ok("Triangle Tool"),
+        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\" or \"Triangle Tool\"")),
     }
 }
 
@@ -579,7 +580,7 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 }
 
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool additions keep the tool's History name; the Polygon tool's press-time additions take
+/// Line Tool and Custom Shape Tool additions keep the tool's History name. Polygon and Triangle press-modifier additions take
 /// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
@@ -602,7 +603,7 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(target) = add_to {
         let op = p.get("op").and_then(Value::as_str).map_or(Some(PathOp::Combine), op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
         let id = LayerId(target);
-        let label = if kind == "line" && label == "Line Tool" { label } else { add_label };
+        let label = if (kind == "line" && label == "Line Tool") || label == "Custom Shape Tool" { label } else { add_label };
         with_shape(s, id, label, |sh, _| {
             // An addition keeps the target layer's Align Edges unless the param says otherwise.
             if let Some(enabled) = use_aligned_rendering {
@@ -1130,7 +1131,8 @@ mod arrow_affine_regression_tests {
         let live = LiveShape::ArrowLine { from: [0.0, 0.0], to: [100.0, 0.0], weight: 5.0, start: false, end: true, width: 31.0, length: 31.0, concavity: 0.0 };
         let mut sh = ShapeLayer { path: vector::shapes::live_path(&live), live: Some(live), ..ShapeLayer::default() };
         let mut a = Affine::translate(0.0, 0.0);
-        a.m = [0.01, 0.0, 0.0, 0.01, 0.0, 0.0];
+        // A thousandth: the head (0.031 px) falls under the fields' 0.1 px minimum and the line under 1 px.
+        a.m = [0.001, 0.0, 0.0, 0.001, 0.0, 0.0];
 
         let expected_path = sh.path.transform(&a);
         transform_shape(&mut sh, &a);

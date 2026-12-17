@@ -9,7 +9,6 @@ use craft::behavior::{EditEvents, IconId, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
 use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Icon, Shade, Text};
@@ -55,8 +54,13 @@ pub const MASK_MODES: [(MaskMode, &str); 10] = [
     (MaskMode::Height, "Height"),
 ];
 
-const PATTERNS: [(PatternStyle, &str); 4] =
-    [(PatternStyle::Paper, "Paper"), (PatternStyle::Canvas, "Canvas"), (PatternStyle::Noise, "Noise"), (PatternStyle::Dots, "Dots")];
+const PATTERNS: [(PatternStyle, &str); 5] = [
+    (PatternStyle::Paper, "Paper"),
+    (PatternStyle::Canvas, "Canvas"),
+    (PatternStyle::Noise, "Noise"),
+    (PatternStyle::Dots, "Dots"),
+    (PatternStyle::Wash, "Wash"),
+];
 
 /// The largest dual brush tip, in pixels.
 const MAX_DUAL_SIZE: f64 = 2500.0;
@@ -283,7 +287,8 @@ impl Pane<'_> {
     fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
         let pressure_override = self.pressure_override(id);
         // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
-        let n = if matches!(id, "brush-opacity-ctl" | "brush-flow-ctl") {
+        let transfer = matches!(id, "brush-opacity-ctl" | "brush-flow-ctl");
+        let n = if transfer {
             5
         } else if angle || matches!(d.control, Control::InitialDirection | Control::Direction) {
             8
@@ -304,15 +309,8 @@ impl Pane<'_> {
         let open = self.app.ui.brush_curves_open.contains(id);
         let shaped = !d.curve.is_linear();
         let mut steps = f64::from(d.fade_steps);
-        // The chooser restricts new selections, not editing of a loaded Rotation response curve.
-        let legacy_curve = !angle && d.control == Control::Rotation && matches!(id, "brush-opacity-ctl" | "brush-flow-ctl");
-        let mut draw_row = |ui: &mut Ui| {
-            let row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped).show(ui);
-            if self.out.note_events(&row.steps) {
-                d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
-            }
-            row.curve_toggled
-        };
+        // The chooser restricts new selections, not editing a loaded Rotation response curve.
+        let preserve_rotation_curve = !angle && transfer;
         let mut curve_toggled = false;
         if pressure_override {
             Row::new().show(ui, |ui, _| {
@@ -324,13 +322,16 @@ impl Pane<'_> {
                     });
                 });
             });
-        } else if legacy_curve {
-            Row::new().show(ui, |ui, _| {
-                curve_toggled |= draw_row(ui);
-                curve_toggled |= curve_button(ui, open, shaped);
-            });
         } else {
-            curve_toggled = draw_row(ui);
+            let mut row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped);
+            if preserve_rotation_curve {
+                row = row.curve_for_unoffered(Control::Rotation);
+            }
+            let result = row.show(ui);
+            if self.out.note_events(&result.steps) {
+                d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+            }
+            curve_toggled = result.curve_toggled;
         }
         let open = if curve_toggled {
             if !self.app.ui.brush_curves_open.remove(id) {
@@ -341,7 +342,7 @@ impl Pane<'_> {
             open
         };
         // The chooser can change a loaded Rotation while it draws. Use the resulting control for the editor.
-        let shows_curve = (legacy_curve && d.control == Control::Rotation) || controls.iter().any(|entry| entry.value == d.control && entry.curve);
+        let shows_curve = (preserve_rotation_curve && d.control == Control::Rotation) || controls.iter().any(|entry| entry.value == d.control && entry.curve);
         // The override uses raw pressure. Keep the saved curve and its open state for the preset.
         if open && !pressure_override && shows_curve {
             let mut points = d.curve.points();
@@ -549,7 +550,10 @@ impl Pane<'_> {
     fn transfer(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings, tool: Tool) {
         let (tr, dd) = (&mut b.transfer, &d.transfer);
         let minimum = Some(tl!("Minimum"));
-        self.dynamic(ui, DynamicRow { id: "brush-opacity-ctl", label: tl!("Opacity Jitter"), angle: false, minimum }, &mut tr.opacity, &dd.opacity);
+        // The Mixer Brush has no opacity: grey the whole Opacity Jitter row, keep the stored values.
+        Stack::new().enabled(tool != Tool::MixerBrush).show(ui, |ui, _| {
+            self.dynamic(ui, DynamicRow { id: "brush-opacity-ctl", label: tl!("Opacity Jitter"), angle: false, minimum }, &mut tr.opacity, &dd.opacity);
+        });
         let flow_enabled = tool != Tool::Pencil && !eraser_ui::pencil_mode(self.app, tool) && !eraser_ui::block_mode(self.app, tool);
         Stack::new().enabled(flow_enabled).show(ui, |ui, _| {
             self.dynamic(ui, DynamicRow { id: "brush-flow-ctl", label: tl!("Flow Jitter"), angle: false, minimum }, &mut tr.flow, &dd.flow);
@@ -589,11 +593,6 @@ impl Pane<'_> {
         self.field(ui, tl!("Pressure"), &mut p.pressure, dd.pressure, Shown::percent(1.0, 100.0), true);
         self.check(ui, tl!("Override Pressure"), &mut p.override_pressure);
     }
-}
-
-fn curve_button(ui: &mut Ui, open: bool, shaped: bool) -> bool {
-    let toggle = ToggleButton::new(tl!("Response curve"), Bind::given(open || shaped)).icon(IconSpec::svg(IconId::new("spline"))).icon_only().show(ui);
-    !toggle.events.is_empty()
 }
 
 /// A grayscale tile of the library pattern `p` for the brush's texture: luminance, sampled so the longer side is at

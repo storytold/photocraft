@@ -48,7 +48,8 @@ fn a_bitmap_document_names_its_mode_without_a_bit_depth() {
 fn the_layer_name_stays_in_front_of_the_indexed_label() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 40, "height": 30, "name": "oracle", "background": "transparent"})).unwrap();
-    app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).unwrap();
+    // An Adaptive palette: since #20107 a transparent Exact conversion makes a Background, and this fixture needs an ordinary layer.
+    app.run("image.mode.indexedColor", json!({"palette": "adaptive", "forced": "none", "dither": "none", "transparency": true})).unwrap();
     let id = app.session.active().and_then(|d| d.active_layer).expect("the conversion leaves an active layer");
     app.run("layer.renameLayer", json!({"layer": id.0, "name": "Ink"})).unwrap();
 
