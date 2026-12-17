@@ -497,6 +497,8 @@ mod native {
         directory: TempDir,
         pub(super) root: PathBuf,
         pub(super) file: PathBuf,
+        #[cfg(all(test, unix))]
+        read_barrier: std::sync::Mutex<Option<(Sender<()>, Receiver<()>)>>,
     }
 
     impl OwnedSvg {
@@ -540,7 +542,13 @@ mod native {
             let file = root.join(format!("Artwork.{extension}"));
             let mut output = OpenOptions::new().write(true).create_new(true).open(&file).map_err(|e| format!("Cannot create the SVG editing file: {e}"))?;
             output.write_all(svg).and_then(|()| output.sync_all()).map_err(|e| format!("Cannot write the SVG editing file: {e}"))?;
-            Ok(Self { directory, root, file })
+            Ok(Self {
+                directory,
+                root,
+                file,
+                #[cfg(all(test, unix))]
+                read_barrier: std::sync::Mutex::new(None),
+            })
         }
 
         /// Validate the working directory and capture a regular file identity for save settling.
@@ -575,6 +583,11 @@ mod native {
             file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("Cannot read the edited SVG: {e}"))?;
             if bytes.is_empty() || bytes.len() > MAX_BYTES {
                 return Err("The edited SVG must contain between 1 byte and 16 MiB".into());
+            }
+            #[cfg(all(test, unix))]
+            if let Some((entered, resume)) = self.read_barrier.lock().unwrap().take() {
+                entered.send(()).expect("test observes the read");
+                resume.recv_timeout(Duration::from_secs(10)).expect("test releases the read");
             }
             if bytes.len() != size || &self.stamp()? != expected {
                 return Err(SAVE_IN_PROGRESS.into());
@@ -1371,8 +1384,41 @@ mod native {
             assert!(!read_failed(gone, &mut pending, &mut last_stamp, &mut last_error, &send), "a dropped UI ends the watcher");
         }
 
-        /// Saves that replace the file while it is being read deliver only complete SVGs, never
-        /// a transient error, and the final stable save always arrives.
+        /// Replacing an open snapshot before its final stamp must retry silently.
+        #[cfg(unix)]
+        #[test]
+        fn replacement_during_read_delivers_only_the_final_save() {
+            let initial = b"<svg/>".to_vec();
+            let owned = OwnedSvg::create(&initial).unwrap();
+            let file = owned.file.clone();
+            let replacement = file.with_extension("next");
+            let (entered, reading) = mpsc::channel();
+            let (resume, resumed) = mpsc::channel();
+            *owned.read_barrier.lock().unwrap() = Some((entered, resumed));
+            std::fs::write(&file, b"<svg>superseded</svg>").unwrap();
+
+            let (stop, stopped) = mpsc::channel();
+            let (send, updates) = mpsc::sync_channel(2);
+            let (first_read, handled) = mpsc::channel();
+            let mut timing = WatchTiming::new(Duration::from_millis(1), Duration::ZERO);
+            timing.first_read = Some(first_read);
+            let worker = thread::spawn(move || watch(owned, initial, None, stopped, send, timing, None));
+
+            reading.recv_timeout(Duration::from_secs(10)).expect("watcher read the superseded file");
+            let final_svg = b"<svg>final</svg>";
+            std::fs::write(&replacement, final_svg).unwrap();
+            std::fs::rename(&replacement, &file).unwrap();
+            resume.send(()).unwrap();
+            handled.recv_timeout(Duration::from_secs(10)).expect("watcher handles the final settled read");
+            stop.send(()).unwrap();
+            worker.join().unwrap();
+            let save = updates.try_recv().expect("final save").expect("no transient error");
+            assert_eq!(save.bytes, final_svg);
+            assert!(matches!(updates.try_recv(), Err(mpsc::TryRecvError::Disconnected)), "exactly one delivery");
+        }
+
+        /// Exercise burst replacement and queue backpressure independently of the forced read.
+        /// Every delivered snapshot must be complete and the final stable save must arrive.
         #[cfg(unix)]
         #[test]
         fn saves_replaced_during_reads_deliver_the_final_save_without_transient_errors() {
