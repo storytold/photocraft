@@ -1889,7 +1889,7 @@ fn run_tool_preset_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: c
     if let Some(renamed) = reply["name"].as_str()
         && app.ui.presets_ui.selected.get(TOOL_PRESETS.id) == Some(&preset)
     {
-        app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), tool_presets::row_key(renamed, 0));
+        app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), tool_presets::renamed_row_key(&preset, renamed));
     }
 }
 
@@ -2497,8 +2497,10 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         }
     }
     match event {
-        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if panel.id == TOOL_PRESETS.id && ui.selected.get(panel.id) == Some(key) => {
-            ui.selected.insert(panel.id.into(), tool_presets::row_key(text, 0));
+        PresetEvent::Rename { key: PresetKey::Item(key), .. } if panel.id == TOOL_PRESETS.id && ui.selected.get(panel.id) == Some(key) => {
+            if let Some(name) = reply["name"].as_str() {
+                ui.selected.insert(panel.id.into(), tool_presets::renamed_row_key(key, name));
+            }
         }
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
             // A subgroup preset keeps its qualified key, with the new name in the last segment.

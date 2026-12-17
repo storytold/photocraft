@@ -31,11 +31,11 @@ pub(crate) fn row_parts(key: &str) -> (String, Option<usize>) {
 
 pub(crate) fn row_params(key: &str) -> Value {
     let (name, occurrence) = row_parts(key);
-    let mut params = json!({"preset": name});
-    if let Some(occurrence) = occurrence {
-        params["occurrence"] = json!(occurrence);
-    }
-    params
+    json!({"preset": name, "occurrence": occurrence.unwrap_or(0)})
+}
+
+pub(crate) fn renamed_row_key(key: &str, canonical_name: &str) -> String {
+    if row_parts(key).0 == canonical_name { key.to_owned() } else { row_key(canonical_name, 0) }
 }
 
 pub(crate) fn row_matches(presets: &[photocraft_engine::presets::tools::ToolPreset], key: &str, snapshot: &Value) -> bool {
@@ -275,7 +275,9 @@ mod tests {
         assert_ne!(second, reserved);
         assert_eq!(super::row_parts(&second), ("Print".into(), Some(1)));
         assert_eq!(super::row_parts(&reserved), (second, Some(0)));
-        assert_eq!(super::row_params(&first), serde_json::json!({"preset": "Print"}));
+        assert_eq!(super::row_params(&first), serde_json::json!({"preset": "Print", "occurrence": 0}));
+        assert_eq!(super::renamed_row_key(&second, "Print"), second);
+        assert_eq!(super::renamed_row_key(&second, "New"), "New");
     }
 
     use super::*;

@@ -384,7 +384,10 @@ pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Value>, sorte
         sets.drain(..over);
         st.tool_preset_sets = sets;
     }
-    if st.tool_presets_sorted && !has_presets {
+    // Keep the authored Print Size replacement in its original order. Other saved lists
+    // retain the established behavior of sorting on restore when Sort by Tool is on.
+    let authored_print_size = has_presets && st.tool_presets == print_size_set();
+    if st.tool_presets_sorted && !authored_print_size {
         sort(&mut st.tool_presets);
     }
 }
@@ -593,7 +596,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         if str_param(p, "group").is_some() {
             return Err(bad(CMD, format!("no preset \"{from}\"")));
         }
-        let at = if p.get("occurrence").is_some() {
+        let at = if p.get("occurrence").is_some_and(|v| !v.is_null()) {
             let at = requested_index(&s.presets().tool_presets, from, p, CMD)?;
             if name != from && s.presets().tool_presets.iter().any(|p| p.name == name) {
                 return Err(bad(CMD, format!("a preset named \"{name}\" already exists")));
@@ -611,12 +614,12 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         presets_changed(s);
         return Ok(json!({"name": name}));
     }
-    if p.get("occurrence").is_some() {
+    if p.get("occurrence").is_some_and(|v| !v.is_null()) {
         let name = preset_key(p, CMD)?;
         let at = requested_index(&s.presets().tool_presets, name, p, CMD)?;
         s.presets_mut().tool_presets.remove(at);
         presets_changed(s);
-        return Ok(json!({"deleted": [name]}));
+        return Ok(json!({"deleted": 1}));
     }
     // The shared scalar-name parser rejects empty names. Its array delete already addresses exact names, including empty.
     let exact_empty = (p.get("preset").and_then(Value::as_str) == Some("")).then(|| {

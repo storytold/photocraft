@@ -162,3 +162,29 @@ fn print_size_replace_keeps_authored_order_with_either_sort_setting() {
         }
     }
 }
+
+#[test]
+fn deleting_occurrence_zero_removes_only_the_first_duplicate() {
+    let mut s = crate::session();
+    load(&mut s, "replace");
+    load(&mut s, "append");
+    let before = s.presets().tool_presets.clone();
+    let name = before[0].name.clone();
+    let r = s.execute("tool.presets.edit", json!({"action": "delete", "preset": name, "occurrence": 0})).unwrap();
+    assert_eq!(r["deleted"], 1);
+    assert_eq!(s.presets().tool_presets, before[1..]);
+    assert!(s.presets().tool_presets.iter().any(|p| p.name == name));
+}
+
+#[test]
+fn null_occurrence_preserves_legacy_delete_and_invalid_occurrence_is_atomic() {
+    let mut s = crate::session();
+    load(&mut s, "replace");
+    load(&mut s, "append");
+    let before = s.presets().tool_presets.clone();
+    let name = before[0].name.clone();
+    assert!(s.execute("tool.presets.edit", json!({"action": "delete", "preset": name, "occurrence": -1})).is_err());
+    assert_eq!(s.presets().tool_presets, before);
+    s.execute("tool.presets.edit", json!({"action": "delete", "preset": name, "occurrence": null})).unwrap();
+    assert_eq!(s.presets().tool_presets, before[1..]);
+}
