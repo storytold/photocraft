@@ -88,8 +88,13 @@ pub(crate) fn end_if_owner_absent(app: &mut PhotocraftApp) {
         }
     }
     if end {
+        // Only the live → cleared transition needs a repaint: once cleared, the preview object
+        // stays with its owner, and a hidden owner would otherwise request a repaint every frame.
+        let was_live = app.type_font_preview.as_ref().is_some_and(|p| p.family.is_some());
         clear(app);
-        app.ctx().request_repaint();
+        if was_live {
+            app.ctx().request_repaint();
+        }
     }
 }
 
