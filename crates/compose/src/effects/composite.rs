@@ -767,8 +767,9 @@ impl<'a> EffectPass<'a> {
         let mut cover = alloc.scalar_filled(self.big, 0.0)?;
         // Outside-only Stroke Emboss needs the band's geometric union (without stroke opacity or
         // blend): a 0 % opacity stamp still embosses its band, and duplicate transparent stamps
-        // must not strengthen it. The paint cover stays separate (#24006, #24034 review).
-        let emboss_outside = self.stroke_emboss_outside();
+        // must not strengthen it. The paint cover stays separate (#24006, #24034 review). Only an
+        // enabled Stroke Emboss shades the band; without one the direct merge below is enough.
+        let emboss_outside = self.stroke_emboss_outside() && self.has_stroke_emboss();
         let mut band_geom = emboss_outside.then(|| alloc.scalar_filled(self.big, 0.0)).transpose()?;
         for st in strokes.iter().copied() {
             let (_, out_w) = stroke_widths(st);
@@ -857,6 +858,12 @@ impl<'a> EffectPass<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether an enabled Stroke Emboss will shade the outside stroke band: without one the
+    /// outside-stroke pass needs no geometric band or reconstruction (#24034 review).
+    fn has_stroke_emboss(&self) -> bool {
+        self.items.iter().any(|e| matches!(e, Effect::BevelEmboss(b) if b.style == BevelStyle::StrokeEmboss))
     }
 
     /// `true` for shape layers without a filled outline, whose vector outline is stroked.
