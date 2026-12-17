@@ -115,3 +115,36 @@ fn isolate_layers_off_switches_the_filter_off_and_the_switch_takes_a_new_snapsho
     assert_eq!(rows(&h), ["Other"], "a new snapshot of the selection now");
     assert_eq!(checked(&h), Some(true), "Isolate Layers is on again");
 }
+
+/// With no layer selected, switching a Selected filter off and on again takes the empty selection as its snapshot:
+/// the old set is dropped, the filter stays Selected and on, and no row is listed; through `ui.set` and the switch.
+#[test]
+fn switching_selected_on_with_nothing_selected_takes_the_empty_selection() {
+    let mut h = fixture();
+    assert_eq!(control(&mut h, "ui.menu.invoke", json!({"id": "select.isolateLayers"}))["ok"], true);
+    assert_eq!(rows(&h), ["Loose"]);
+    h.state_mut().run("select.deselectLayers", json!({})).unwrap();
+    h.run_steps(4);
+
+    assert_eq!(control(&mut h, "ui.set", json!({"layerFilter": {"on": false}}))["ok"], true);
+    assert!(h.state().session.active().unwrap().isolated_layers.is_empty(), "switching off drops the set without an active layer");
+    let on = control(&mut h, "ui.set", json!({"layerFilter": {"on": true}}));
+    assert_eq!(on["ok"], true, "{on}");
+    assert!(!h.state().ui.layer_filter_off, "the filter stays on");
+    assert_eq!(h.state().ui.layer_filter.by, FilterBy::Selected);
+    assert!(rows(&h).is_empty(), "the empty selection lists nothing: {:?}", rows(&h));
+
+    // The same through the panel's switch, after a set was taken again.
+    select(&mut h, "Other");
+    assert_eq!(control(&mut h, "ui.set", json!({"layerFilter": {"on": false}}))["ok"], true);
+    assert_eq!(control(&mut h, "ui.set", json!({"layerFilter": {"on": true}}))["ok"], true);
+    assert_eq!(rows(&h), ["Other"]);
+    h.state_mut().run("select.deselectLayers", json!({})).unwrap();
+    h.run_steps(4);
+    toggle(&mut h);
+    assert!(h.state().ui.layer_filter_off);
+    assert!(h.state().session.active().unwrap().isolated_layers.is_empty());
+    toggle(&mut h);
+    assert!(!h.state().ui.layer_filter_off);
+    assert!(rows(&h).is_empty(), "{:?}", rows(&h));
+}

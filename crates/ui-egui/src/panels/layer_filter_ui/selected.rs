@@ -64,11 +64,19 @@ pub(crate) fn follow(app: &mut PhotocraftApp, reply: &Value) {
 /// After the panel's filter or its switch changed (the type select, the switch, `ui.set {layerFilter}`), `was` telling
 /// whether it was [`isolating`] before: starting Selected (picking it, or switching it on) takes the selected layers as
 /// its set and ending it drops the set, through `select.isolateLayers`, so Select › Isolate Layers, `ui.inspect` and
-/// automation see the same state. With no layer selected the command is unavailable and the set stays as it is.
+/// automation see the same state. With no active layer, taking a set is unavailable: the snapshot is then the empty
+/// selection, so the old set is dropped and the filter stays Selected and on, listing nothing.
 pub(crate) fn sync(app: &mut PhotocraftApp, was: bool) -> Result<(), String> {
     let now = isolating(&app.ui);
-    if now == was || !app.session.is_enabled(ISOLATE) {
+    if now == was || app.session.active().is_none() {
         return Ok(());
     }
-    app.run(ISOLATE, json!({"on": now})).map(drop)
+    if !now || app.session.is_enabled_with(ISOLATE, &json!({"on": true})) {
+        return app.run(ISOLATE, json!({"on": now})).map(drop);
+    }
+    // Dropping the set reads as Isolate Layers turned off, which [`follow`] answers by switching the filter off: the
+    // filter this sync stores stays as it is.
+    let reply = app.run(ISOLATE, json!({"on": false}));
+    app.ui.layer_filter_off = false;
+    reply.map(drop)
 }

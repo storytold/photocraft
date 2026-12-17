@@ -377,6 +377,22 @@ mod tests {
         assert!(s.active().unwrap().isolated_layers.is_empty());
     }
 
+    /// #10882: dropping the set (`{"on": false}`) runs with no active layer; taking one still needs it.
+    #[test]
+    fn isolate_layers_drops_its_set_without_an_active_layer() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        s.execute("select.deselectLayers", json!({})).unwrap();
+        assert!(s.active().unwrap().active_layer.is_none());
+        assert!(!s.is_enabled("select.isolateLayers"), "the menu item needs an active layer");
+        assert!(s.execute("select.isolateLayers", json!({"on": true})).is_err());
+        let r = s.execute("select.isolateLayers", json!({"on": false})).unwrap();
+        assert_eq!(r["isolated"], json!(false));
+        assert!(s.active().unwrap().isolated_layers.is_empty());
+    }
+
     /// #23516: removing an isolated layer drops it from the isolation, and the isolation ends when
     /// its last layer went, so the Layers panel lists the remaining rows again.
     #[test]
