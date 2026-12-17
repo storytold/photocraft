@@ -341,8 +341,7 @@ impl Default for Framework {
     }
 }
 
-fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn Files>>) -> Host {
-    let i18n = i18n::framework_i18n();
+fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn Files>>, i18n: &Arc<craft::i18n::I18n>) -> Host {
     let mut builder = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: env!("CARGO_PKG_VERSION") })
         .i18n(Arc::clone(i18n))
         .settings(Arc::clone(sections) as Arc<dyn SectionStore>)
@@ -370,7 +369,7 @@ impl Framework {
         Framework {
             #[cfg(test)]
             test_body: None,
-            host: Arc::new(build_host(&sections, lang, files.as_ref())),
+            host: Arc::new(build_host(&sections, lang, files.as_ref(), i18n::framework_i18n())),
             sections,
             lang,
             dialogs: DialogHost::new(),
@@ -432,7 +431,7 @@ impl Framework {
         let lang = i18n::current().code();
         if lang != self.lang {
             self.lang = lang;
-            self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref()));
+            self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref(), i18n::framework_i18n()));
         }
         let rtl = crate::direction::is_rtl();
         let root = match theme.library() {
@@ -973,6 +972,26 @@ impl BuildApp for egui_kittest::HarnessBuilder<Box<PhotocraftApp>> {
         app.framework.test_body = Some(Box::new(body));
         let ctx = app.ctx().clone();
         self.with_context(ctx).build_eframe(move |_| app)
+    }
+}
+
+#[cfg(test)]
+impl PhotocraftApp {
+    /// Keeps numeric UI fixtures in English with an isolated number region and the app's catalogs.
+    pub(crate) fn use_en_us_number_region(&mut self) {
+        self.session.prefs.edit(|prefs| prefs.interface.language = "en".into());
+        let framework = &mut self.framework;
+        framework.lang = "en";
+        static I18N: std::sync::OnceLock<Arc<craft::i18n::I18n>> = std::sync::OnceLock::new();
+        let i18n = Arc::clone(I18N.get_or_init(|| Arc::new(crate::i18n::framework_i18n_in_number_region("en-US"))));
+        framework.host = Arc::new(build_host(&framework.sections, framework.lang, framework.files.as_ref(), &i18n));
+    }
+
+    /// Gives a raw UI harness the same host-backed number format a full app frame receives.
+    pub(crate) fn use_en_us_number_region_in_raw_ui(&mut self) {
+        self.use_en_us_number_region();
+        let input = FrameInput::new(RootEnv::default()).host(Arc::clone(self.framework.host()));
+        craft::ui::runtime::frame::set_input(self.ctx(), input);
     }
 }
 

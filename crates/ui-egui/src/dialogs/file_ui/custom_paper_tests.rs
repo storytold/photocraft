@@ -36,7 +36,17 @@ fn app_remembering(paper: Option<Value>) -> (Box<PhotocraftApp>, DialogId) {
 /// The Print dialog over a new document made with the `file.new` params `document`, opened after a print that kept
 /// `paper` as its paper.
 pub(super) fn app_with_document(document: Value, paper: Option<Value>) -> (Box<PhotocraftApp>, DialogId) {
+    app_with_document_configured(document, paper, |_| {})
+}
+
+/// Print fixtures that type decimal numbers use a fixed number region.
+pub(super) fn app_with_document_in_en_us(document: Value, paper: Option<Value>) -> (Box<PhotocraftApp>, DialogId) {
+    app_with_document_configured(document, paper, |app| app.use_en_us_number_region_in_raw_ui())
+}
+
+fn app_with_document_configured(document: Value, paper: Option<Value>, configure: impl FnOnce(&mut PhotocraftApp)) -> (Box<PhotocraftApp>, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    configure(&mut app);
     // Print lists this printer and does not ask the spooler.
     *app.session.printer_source_mut() = Some(std::sync::Arc::new(|| {
         vec![craft::print::Printer { name: "Test native printer".into(), default: true, two_sided: None, description: String::new() }]
@@ -160,7 +170,7 @@ fn private_tempdir() -> tempfile::TempDir {
 
 #[test]
 fn custom_paper_ui_edits_reach_preview_and_pdf_and_restore_when_reopened() {
-    let (mut app, id) = app();
+    let (mut app, id) = app_with_document_in_en_us(json!({"width": 120, "height": 80, "name": "Custom paper"}), None);
     let tmp = private_tempdir();
     let output = tmp.path().join("custom-paper.pdf");
     set_fields(&mut app, id, json!({"output": output.to_string_lossy(), "dryRun": true}));
