@@ -528,6 +528,12 @@ impl Headless {
         // (#1547, #3806).
         let ext =
             format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()));
+        // Any successful write replaces the destination, including a lossy copy.
+        // An open document previously read from it no longer represents that file.
+        let source = self.saved_source_of(target_text);
+        if let Some(source) = &source {
+            self.sources.retain(|_, other| other != source);
+        }
         if ext.as_deref().is_some_and(|e| file_cmds::holds(&doc, e)) {
             // Saving by index must not retarget the next automation command.
             self.on_doc(Some(i), |this| {
@@ -535,11 +541,8 @@ impl Headless {
                 // The document is now the file it was written to, not the one it was read from:
                 // opening the original again reads it afresh, and opening the new file returns
                 // this document (#19193).
-                // The write target names it, not the read roots (a write-only root has none), and
-                // a document that was read from the file just replaced no longer is that file.
                 this.sources.remove(&doc.id.0);
-                if let Some(source) = this.saved_source_of(target_text) {
-                    this.sources.retain(|_, other| *other != source);
+                if let Some(source) = source {
                     this.sources.insert(doc.id.0, source);
                 }
                 // History Options › Automatically Create New Snapshot When Saving (#2966).

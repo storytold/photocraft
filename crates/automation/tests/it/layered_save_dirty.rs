@@ -57,6 +57,28 @@ fn pathless_psd_and_psb_saves_clear_dirty() {
 }
 
 #[test]
+fn reopening_a_lossy_copy_reads_the_overwritten_destination() {
+    let dir = tmp("overwritten-copy");
+    for ext in ["psd", "psb"] {
+        let path = dir.join(format!("target.{ext}"));
+        let mut h = Headless::trusted_local();
+        h.handle("doc.new", json!({"width": 8, "height": 8})).unwrap();
+        h.handle("doc.save", json!({"path": path})).unwrap();
+        h.handle("doc.new", json!({"width": 16, "height": 8})).unwrap();
+        h.handle("engine.execute", json!({"command":"layer.new.layer","params":{"mode":"Reflect"}})).unwrap();
+        let saved = h.handle("doc.save", json!({"path": path})).unwrap();
+        assert!(saved["warnings"].to_string().contains("Reflect"));
+        assert!(h.session.active().unwrap().is_dirty());
+        let count = h.session.documents().len();
+        h.handle("doc.open", json!({"path": path})).unwrap();
+        assert_eq!(h.session.documents().len(), count + 1, "neither open document is the lossy copy");
+        assert_eq!(h.session.active().unwrap().doc.size.width, 16);
+        assert_eq!(h.session.documents()[0].doc.size.width, 8);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn psd_save_guard_preserves_the_original_file_and_dirty_revision() {
     let dir = tmp("lossy");
     for ext in ["psd", "psb"] {
