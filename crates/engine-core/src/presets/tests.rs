@@ -543,6 +543,69 @@ fn tool_presets_keep_finite_hdr_colors_and_leave_absent_colors_unchanged() {
     }
 }
 
+#[test]
+fn deferred_tool_preset_brush_base_is_not_recorded_in_actions() {
+    use crate::actions_cmds::ActionsExt;
+
+    let mut s = crate::session();
+    let preset = s.execute("tool.presets.new", json!({"name": "Recorded Brush", "tool": "brush", "options": {"brush": {"size": 73.0}}})).unwrap();
+    s.execute("actions.record", json!({"name": "Select Brush"})).unwrap();
+    let brush_base = serde_json::to_value(photocraft_paint::BrushSettings::default()).unwrap();
+    s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true, "brushBase": brush_base})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let step = &s.actions().list.actions()[0].steps[0];
+    assert_eq!(step.command, "tool.presets.select");
+    assert_eq!(step.params["deferBrush"], true);
+    assert!(step.params.get("brushBase").is_none(), "transient destination brush leaked into the action: {}", step.params);
+    assert!(s.journal.last().is_some_and(|(id, params)| id == "tool.presets.select" && params.get("brushBase").is_none()));
+}
+
+#[test]
+fn deferred_tool_preset_preflight_keeps_a_loaded_destination_tip_typed() {
+    use std::sync::Arc;
+
+    let mut s = crate::session();
+    let preset = s
+        .execute("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}, "foreground": [0.2, 0.4, 0.6]}}))
+        .unwrap();
+    let tile = photocraft_paint::GrayTile::from_fn(2, 2, |x, y| if x == y { 1.0 } else { 0.0 });
+    let destination = photocraft_paint::BrushSettings {
+        tip: photocraft_paint::TipShape::Stored(photocraft_paint::StoredTile {
+            key: "removed-library-tip".into(),
+            width: 2,
+            height: 2,
+            preview: Arc::new(tile.preview(2)),
+            full: Some(Arc::new(tile)),
+        })
+        .into(),
+        ..Default::default()
+    };
+    let before = (*s.tools.brush).clone();
+    let color = s.tools.foreground;
+
+    assert!(s.stage_tool_preset_brush_base(preset["name"].as_str().unwrap(), destination.clone()));
+    s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})).unwrap();
+
+    assert_eq!(*s.tools.brush, before, "deferred preflight does not install into the outgoing tool");
+    assert_eq!(s.tools.foreground, [0.2, 0.4, 0.6, 1.0]);
+    assert!(s.staged_tool_preset_brush_base.is_none());
+
+    s.execute("tools.setColors", json!({"foreground": [0.8, 0.1, 0.3, 1.0]})).unwrap();
+    let mut missing = destination;
+    if let photocraft_paint::TipShape::Stored(tile) = &mut *missing.tip {
+        tile.full = None;
+        tile.key = "not-in-the-preset-store".into();
+    }
+    assert!(s.stage_tool_preset_brush_base(preset["name"].as_str().unwrap(), missing));
+    let rejected = s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})).unwrap_err();
+    assert!(rejected.to_string().contains("not-in-the-preset-store"));
+    assert_eq!(s.tools.foreground, [0.8, 0.1, 0.3, 1.0], "an unavailable required tip leaves the committed color unchanged");
+    assert_eq!(*s.tools.brush, before);
+    assert_ne!(s.tools.foreground, color);
+    assert!(s.staged_tool_preset_brush_base.is_none());
+}
+
 /// Crop presets are `crop` tool presets: saved, listed, persisted and deleted like the others.
 #[test]
 fn crop_presets_are_tool_presets_that_persist() {

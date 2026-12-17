@@ -517,6 +517,11 @@ fn is_stored_color(value: &Value) -> bool {
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
     let name = preset_key(p, CMD)?;
+    let defer_brush = match p.get("deferBrush") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(CMD, "`deferBrush` must be true or false")),
+    };
     let t = s
         .presets()
         .tool_presets
@@ -534,8 +539,35 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?
         }
     };
-    if let Some(b) = t.options.get("brush").filter(|b| b.is_object()) {
+    // The desktop shell can hand over the destination tool's typed brush and apply the
+    // preset brush after switching tools. Headless callers have no shell, so a deferred
+    // request without that handoff still applies the brush here.
+    let mut apply_brush = true;
+    if defer_brush && let Some(patch) = t.options.get("brush").filter(|b| b.is_object()) {
+        let staged = s.take_tool_preset_brush_base(name);
+        if staged.is_some() || p.get("brushBase").is_some() {
+            apply_brush = false;
+            let base = match staged {
+                Some(base) => base,
+                None => match p.get("brushBase") {
+                    Some(value) => serde_json::from_value::<photocraft_paint::BrushSettings>(value.clone())
+                        .map_err(|e| bad(CMD, format!("invalid destination brush: {e}")))?,
+                    None => (*s.tools.brush).clone(),
+                },
+            };
+            let mut brush = brush_over(&base, patch).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
+            crate::brush_defs::validate_brush(&brush, CMD).map_err(|e| naming(e, &t.name))?;
+            s.load_brush_tips(&mut brush).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
+        }
+    }
+    if let Some(b) = t.options.get("brush").filter(|b| b.is_object()).filter(|_| apply_brush) {
         super::call(s, "tools.setBrush", json!({"brush": b}))?;
+        // A tool preset stores brush settings, not a library-preset selection. Do not let a later
+        // unnamed Update Brush save these settings over the previously selected library preset.
+        s.tools.current_preset = None;
+        s.tools.current_preset_occurrence = 0;
+        s.tools.pending_preset_entry = None;
+        s.tools.brush_changed();
     }
     if t.options.get("foreground").is_some() {
         // The preset's colour is a new pick: the model a former foreground was picked in goes with it.
@@ -543,6 +575,44 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.tools.foreground = foreground;
     Ok(json!({"name": t.name, "tool": t.tool, "options": t.options}))
+}
+
+/// `brushBase` is a transient desktop preflight input, not part of the recorded preset choice.
+pub(crate) fn journal_params(_: &Session, id: &str, params: &mut Value) {
+    if id == "tool.presets.select"
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("brushBase");
+    }
+}
+
+impl Session {
+    /// Stage the desktop's typed destination brush for the immediately following deferred select.
+    pub fn stage_tool_preset_brush_base(&mut self, preset: &str, base: photocraft_paint::BrushSettings) -> bool {
+        if self.staged_tool_preset_brush_base.is_some() {
+            return false;
+        }
+        self.staged_tool_preset_brush_base = Some((preset.to_owned(), base));
+        true
+    }
+
+    /// Clear an unused staged brush if selection fails before consuming the handoff.
+    pub fn clear_staged_tool_preset_brush_base(&mut self, preset: &str) {
+        if self.staged_tool_preset_brush_base.as_ref().is_some_and(|(name, _)| name == preset) {
+            self.staged_tool_preset_brush_base = None;
+        }
+    }
+
+    fn take_tool_preset_brush_base(&mut self, preset: &str) -> Option<photocraft_paint::BrushSettings> {
+        match self.staged_tool_preset_brush_base.take() {
+            Some((name, base)) if name == preset => Some(base),
+            Some(staged) => {
+                self.staged_tool_preset_brush_base = Some(staged);
+                None
+            }
+            None => None,
+        }
+    }
 }
 
 /// Empty is a real tool-preset identity. Whitespace-only keys must not alias it; non-empty keys keep their existing parsing.
@@ -882,7 +952,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options)"##,
+            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options. In recorded Actions, deferBrush lets a following brush step apply the preset brush after the tool switch.)"##,
             enabled: always,
             run: select,
             journal: true,
