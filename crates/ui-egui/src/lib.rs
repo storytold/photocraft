@@ -160,6 +160,7 @@ pub use dialogs::export_dialog;
 pub use dialogs::file_ui;
 pub use dialogs::fill_ui;
 pub use dialogs::filter_dialog;
+pub use dialogs::filter_layer_dialog;
 use dialogs::filter_preview_ui;
 pub(crate) use dialogs::format_prompts;
 pub use dialogs::gallery_ui;
@@ -327,8 +328,9 @@ pub use tools::vector_ui;
 /// The Info panel's cached sample: pixel x, y, document revision, Eyedropper Sample Size and the view zoom's bits.
 type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 
-/// The Type tool's cached layout: document, revision, shared font generation and layer.
-type TypeLayoutKey = (u64, u64, u64, u64);
+/// The Type tool's layout cache: the (document, revision, shared font generation) it holds and every type layer's
+/// layout by layer id.
+pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>);
 
 pub struct PhotocraftApp {
     pub session: Session,
@@ -575,7 +577,8 @@ pub struct PhotocraftApp {
     /// Image › Adjustments dialog preview through a temporary clipped adjustment layer.
     pub(crate) adjust_preview: Option<adjust_preview::AdjustPreview>,
     /// The Properties panel's live adjustment-layer drag: its damage region and coverage
-    /// (`adjust_preview::live_key`).
+    /// (`adjust_preview::live_key`), and how fast its steps draw, which decides what a slow drag's canvas keeps while
+    /// the pointer moves (`adjust_preview::live_shown`, #6978).
     pub(crate) live_adjust_preview: Option<adjust_preview::LiveAdjust>,
     /// The Levels dialog's Alt-drag clipping display over the canvas.
     pub(crate) levels_clipping: Option<levels_clipping::Cache>,
@@ -717,8 +720,11 @@ pub struct PhotocraftApp {
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
     /// (`vector_ui::pen_resume_on_undo`).
     pub(crate) finished_pens: Vec<vector_ui::FinishedPen>,
-    /// Type tool layout cache: ((doc, revision, shared font generation, layer), layout).
-    pub(crate) type_layout: Option<(TypeLayoutKey, std::sync::Arc<photocraft_text::TextLayout>)>,
+    /// Type tool layout cache: the layouts of one document revision and shared font generation, ((doc, revision, font
+    /// generation), layer id -> layout). The hit test
+    /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
+    /// again every frame (#5400).
+    pub(crate) type_layout: Option<TypeLayouts>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,
@@ -788,6 +794,8 @@ pub struct PhotocraftApp {
     pub(crate) discard: Option<discard_ui::Prompt>,
     /// Original active document while an answered close resumes; outer None means no override.
     pub(crate) close_request_active: Option<Option<photocraft_doc::DocId>>,
+    /// File › Save All saving the open documents one by one (see `save_all`).
+    pub(crate) save_all: Option<dialogs::save_all::Run>,
     /// A save parked behind a format's options prompt (TIFF, Targa, JPEG, DDS), run when the
     /// prompt closes (`format_prompts`).
     pub(crate) parked_save: Option<format_prompts::ParkedSave>,

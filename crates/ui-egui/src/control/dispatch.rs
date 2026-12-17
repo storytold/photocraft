@@ -198,6 +198,20 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     if req.method == "ui.menu.invoke" && id.starts_with("view.snapTo.") && (app.session.active().is_none() || !crate::menus::is_enabled(app, id)) {
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
     }
+    // A Type › OpenType row the menu greys because the run's face does not offer its feature for the run's script
+    // and language refuses a control-channel click too, as the menus and shortcuts do (#18314). Only a click bound
+    // to the selection, which the menu's state describes: a request that names its `layer`, `layers` or `range` is a
+    // formatting request for that target and, like `engine.execute`, goes to the engine (a JSON null names nothing, as
+    // the engine reads it). An unregistered id takes the unknown-command path.
+    let targeted = ["layer", "layers", "range"].iter().any(|key| params.get(key).is_some_and(|value| !value.is_null()));
+    if req.method == "ui.menu.invoke"
+        && id.starts_with("type.openType.")
+        && !targeted
+        && photocraft_engine::commands::find(id).is_some()
+        && !crate::menus::is_enabled(app, id)
+    {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
+    }
     if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
         return control_error(EngineError::Automation {
             code: AutomationErrorCode::CommandDisabled,

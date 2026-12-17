@@ -58,6 +58,22 @@ mod opening_zoom_ladder_tests;
 #[path = "hand_scroll_all_windows_tests.rs"]
 mod hand_scroll_all_windows_tests;
 
+/// Adds the time since `started` (ms), spent on `part` of this pass's picture, to `total`: what a Properties-panel drag
+/// step costs (`adjust_preview::live_drawn`).
+fn picture_cost(ctx: &egui::Context, total: &mut Option<f64>, part: &'static str, started: f64) {
+    *total.get_or_insert(0.0) += crate::gpu_canvas::now_ms() - started;
+    #[cfg(test)]
+    ctx.data_mut(|data| data.get_temp_mut_or_default::<Vec<&'static str>>(picture_cost_trace_id()).push(part));
+    #[cfg(not(test))]
+    let _ = (ctx, part);
+}
+
+/// Where [`picture_cost`] lists the parts it counted (tests).
+#[cfg(test)]
+pub(crate) fn picture_cost_trace_id() -> egui::Id {
+    egui::Id::unique("trace-picture-cost")
+}
+
 #[cfg(test)]
 #[path = "pattern_preview_tile_bounds_tests.rs"]
 mod pattern_preview_tile_bounds_tests;
@@ -339,6 +355,15 @@ enum Prepared {
     Cpu(CompositePrep),
 }
 
+fn isolated_preview_texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>) -> Option<egui::TextureId> {
+    let texture = super::channel_transform_preview::texture(app, ctx, idx, output).or_else(|| super::move_ui::channel_texture(app, idx, output));
+    // Texture preparation can start validation on an otherwise idle canvas.
+    if app.gpu.as_ref().is_some_and(super::channel_transform_gpu::poll_validation) {
+        ctx.request_repaint();
+    }
+    texture
+}
+
 /// The pasteboard colour of document `idx`: its slot's in Preferences › Interface (the screen mode's, or Artboards for a
 /// document with artboards), else black in Full Screen Mode (the backdrop there) and the theme's canvas otherwise.
 fn pasteboard_color(app: &PhotocraftApp, idx: usize) -> PasteboardColor {
@@ -468,6 +493,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let mut turned = None;
     // What the CPU display read from the composite this pass, and how long its pass took.
     let mut cpu_read: Option<(PixelRect, f64)> = None;
+    // How long bringing the picture up to date took this pass (ms), for a Properties-panel drag that cannot keep up
+    // (`adjust_preview::live_drawn`); `None` when the pass prepared no picture. The CPU display, a channel view's
+    // overlay and the pixel grid also draw in this time; the GPU picture is painted later, outside it, so only its
+    // preparation counts.
+    let mut picture_ms: Option<f64> = None;
     // What the tool host did; none in a measuring run, where it does not run.
     let mut hosted: Option<ToolHostResponse> = None;
     let mut overlay_context = None;
@@ -550,11 +580,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let doc = current.as_ref().unwrap_or(doc);
         let size = PixelSize::new(doc.size.width, doc.size.height);
         // The picture is prepared after the controls, so a gradient's live proposal shows in the pass that made it.
-        let isolated_texture = super::channel_transform_preview::texture(app, ctx, idx, output).or_else(|| super::move_ui::channel_texture(app, idx, output));
-        // Texture preparation can start validation on an otherwise idle canvas.
-        if app.gpu.as_ref().is_some_and(super::channel_transform_gpu::poll_validation) {
-            ctx.request_repaint();
-        }
+        let picture_started = crate::gpu_canvas::now_ms();
+        let isolated_texture = isolated_preview_texture(app, ctx, idx, output);
         let picture = (gpu_ok && isolated_texture.is_none())
             .then(|| {
                 let (xf, target) = (if jumped { &space.view } else { &drawn }, &given);
@@ -575,11 +602,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             None if isolated_texture.is_none() => CompositePrep::new(app, ctx, idx, output, live.as_ref()).map(Prepared::Cpu),
             None => None,
         };
+        if prepared.is_some() || isolated_texture.is_some() {
+            picture_cost(ctx, &mut picture_ms, "picture", picture_started);
+        }
         // The grid reads the committed composite; with the GPU picture on there is no CPU one yet.
         let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && matches!(prepared, Some(Prepared::Gpu(_))))
             .then(|| CompositePrep::new(app, ctx, idx, output, None))
             .flatten();
+        // A channel view or mask tint composites the drawn value again on the CPU, whatever draws the picture.
+        let overlay_started = crate::gpu_canvas::now_ms();
         let overlay = isolated_texture.is_none().then(|| OverlayPrep::new(app, ctx, idx, output, live.as_ref())).flatten();
+        if overlay.is_some() {
+            picture_cost(ctx, &mut picture_ms, "overlay", overlay_started);
+        }
         // The canvas edge isn't outlined while the pixels past it show (Photoshop's crop preview), nor while the Crop
         // tool hides everything outside its box (Show Cropped Area off). Both belong to the active document's frame.
         let cropped = app.session.active_index() == Some(idx);
@@ -601,7 +636,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             Some(Prepared::Cpu(prep)) => (None, Some(prep.source(app))),
             None => (None, None),
         };
-        let overlay = overlay.filter(|_| isolated_texture.is_none()).map(|prep| prep.source(app));
+        let overlay = overlay.map(|prep| prep.source(app));
         let bounds = gpu.as_ref().map(GpuPicture::bounds).or_else(|| composite.as_ref().map(|c| c.bounds())).unwrap_or_else(|| doc.bounds());
         let mapping = (bounds != doc.bounds()).then(|| placement(bounds));
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
@@ -614,14 +649,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let started = crate::gpu_canvas::now_ms();
             let out = frame.apply(RasterDisplay::new(label.clone(), composite as &dyn RasterSource)).picture().show_at(ui, body.rect);
             cpu_read = out.read.map(|read| (read, crate::gpu_canvas::now_ms() - started));
+            picture_cost(ctx, &mut picture_ms, "cpu display", started);
         }
         if let Some(overlay) = &overlay {
+            let started = crate::gpu_canvas::now_ms();
             let display = RasterDisplay::new(Label::Empty, overlay as &dyn RasterSource).id_salt("pc-channel-view").picture();
             let display = match mapping {
                 Some(frame) => display.mapped(frame, 1),
                 None => display,
             };
             display.show_at(ui, body.rect);
+            picture_cost(ctx, &mut picture_ms, "overlay display", started);
         }
         // The moving pixels over the document, which hides the layer they come from, and under the controls.
         space.paint_picture(ctx, transform_picture);
@@ -635,7 +673,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let own = grid_prep.map(|prep| prep.source(app));
             let source: Option<&dyn RasterSource> = composite.as_ref().map(|c| c as &dyn RasterSource).or(own.as_ref().map(|c| c as &dyn RasterSource));
             if let Some(source) = source {
+                // The grid reads the drawn value's pixels again, so its time is part of what a drag step costs.
+                let started = crate::gpu_canvas::now_ms();
                 craft::ui::canvas_controls::PixelGrid::new(label.clone(), source).show_at(ui, body.rect);
+                picture_cost(ctx, &mut picture_ms, "pixel grid", started);
             }
         }
         // Pattern Preview's tile bounds mark the document itself among its copies.
@@ -648,6 +689,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let px = u64::from(read.width().unsigned_abs()) * u64::from(read.height().unsigned_abs());
         let whole = u64::from(doc.size.width) * u64::from(doc.size.height);
         app.perf.record(if px >= whole { "full" } else { "rect" }, px, ms, 0.0);
+    }
+    // A pass that prepared no picture drew nothing of the drag's value, so it tells nothing of its cost.
+    if let Some(ms) = picture_ms {
+        crate::adjust_preview::live_drawn(app, doc.id, ms);
     }
     // A measuring run ran none of them; the real run did, and commands asked while it ran wait for the next pass.
     if !measuring {
@@ -727,8 +772,8 @@ fn pasteboards(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usiz
     Pasteboard::new(label, &pages).border(border).uncovered(&uncovered).show_at(ui, rect);
 }
 
-/// The colour of Pattern Preview's tile bounds: our own light blue, apart from Layer Edges' blue.
-const TILE_BOUNDS_COLOR: Color32 = Color32::from_rgb(64, 160, 255);
+/// The colour of Pattern Preview's tile bounds: the light blue the reference application draws, RGB (85, 142, 240).
+const TILE_BOUNDS_COLOR: Color32 = Color32::from_rgb(85, 142, 240);
 
 /// Pattern Preview's tile bounds around a `width` x `height` document: a solid ring one device pixel wide whose left and
 /// top lines lie on the document's first column and row and whose right and bottom lines lie on the first pixel past

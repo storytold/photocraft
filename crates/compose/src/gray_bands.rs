@@ -85,7 +85,7 @@ fn supports_sources(doc: &Document, gradients: Option<&[PreparedGradient]>) -> b
                             gradients.is_none_or(|prepared| find_gradient(prepared, l.id).is_some())
                                 && l.fill_cache.as_ref().is_none_or(|cache| cache.surface.format().mode == mode)
                         }
-                        LayerContent::Fill(_) => false,
+                        LayerContent::Fill(_) | LayerContent::Filter(_) => false,
                     }
             })
     }
