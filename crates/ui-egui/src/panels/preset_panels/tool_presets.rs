@@ -63,7 +63,6 @@ pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
     }
 }
 
-<<<<<<< HEAD
 /// Apply a tool preset through the same command as the control channel.
 pub fn select(app: &mut PhotocraftApp, name: &str) -> bool {
     run(app, "tool.presets.select", json!({"preset": name, "deferBrush": true})).is_some()
@@ -115,21 +114,6 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
     {
         if let Some((_, live, _)) = outgoing {
             app.session.tools.brush = live;
-=======
-/// Apply a tool preset: the engine sets the brush/colour, the shell switches tool and options.
-pub fn select(app: &mut PhotocraftApp, name: &str) {
-    // PLAN: assumes `ToolOptions::crop` is `Clone + PartialEq` (tools-w45).
-    let crop_before = app.ui.tool_options.crop.clone();
-    let Some(r) = run(app, "tool.presets.select", json!({"preset": name})) else { return };
-    let preset_tool = r["tool"].as_str().and_then(Tool::from_name);
-    if let Some(tool) = preset_tool {
-        crate::tool_memory::select(app, tool);
-        // Each tool keeps its own brush (#218), so switch it in before the preset's brush lands
-        // on it, and re-apply the brush the command just set for the old tool.
-        crate::paint_mouse::sync_tool_brush(app);
-        if let Some(b) = r["options"].get("brush").filter(|b| b.is_object()) {
-            let _ = app.run("tools.setBrush", json!({"brush": b}));
->>>>>>> refs/sm/24037
         }
         if let Some((brush, revision, gesture, current, occurrence, pending)) = previous {
             let tools = &mut app.session.tools;
@@ -138,7 +122,6 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         }
         return Err(photocraft_engine::EngineError::Other("A deferred tool preset is already being validated".into()));
     }
-<<<<<<< HEAD
     let brush_revision_before_command = app.session.tools.brush_rev;
     let result = crate::jobs_ui::run_typed(app, "tool.presets.select", params);
     app.session.clear_staged_tool_preset_brush_base(&preset_name);
@@ -198,8 +181,18 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         .filter(|_| keys.is_none_or(|keys| keys.contains(&"transform")));
     let sets_type_size = stored.get("type_size").is_some() && keys.is_none_or(|keys| keys.contains(&"type_size"));
     let auto_erase_before = app.ui.tool_options.pencil_auto_erase;
+    // A pen preset saved before Path mode had its own operation holds `pen_path_op` only: it used to
+    // set the Path-mode operation too, so clear the current Path-mode pick and let it fall back to the
+    // preset's value (#23962). A preset storing both keys keeps the stored pick, and other tools'
+    // presets never touch the pen Path-mode pick.
+    let old_pen_preset = matches!(tool, Some(Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen))
+        && stored.get("pen_path_op").is_some()
+        && stored.get("pen_path_mode_op").is_none();
     let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
     if let (Some(c), Value::Object(o)) = (cur.as_object_mut(), stored) {
+        if old_pen_preset {
+            c.remove("pen_path_mode_op");
+        }
         let sample_all = tool.and_then(crate::tool_reset::sample_all_key);
         for (key, mut value) in o {
             let field = key.as_str();
@@ -216,45 +209,6 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
                 (Some(Value::Object(have)), Value::Object(set)) => have.extend(set),
                 (_, value) => {
                     c.insert(key, value);
-=======
-    if let Some(stored) = r["options"].get("toolOptions").filter(|o| o.is_object()) {
-        // A preset saved by an older build holds the old option keys: read them once, here.
-        let mut stored = stored.clone();
-        // PLAN: `tool_memory::upgrade(&mut Value)` per cx.P6 (tools-w71) does not exist at the base.
-        crate::tool_memory::upgrade(&mut stored);
-        // A Pen preset from before #12905 holds one `pen_path_op` for both modes: clear the
-        // Path-mode pick so Path mode falls back to it.
-        if let Some(o) = stored.as_object_mut().filter(|o| o.contains_key("pen_path_op")) {
-            o.entry("pen_path_mode_op").or_insert(Value::Null);
-        }
-        // Resize Windows to Fit is the preference, not a ToolOptions field (#18192).
-        let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool);
-        let show_reference_point = stored
-            .get_mut("transform")
-            .and_then(Value::as_object_mut)
-            .and_then(|transform| transform.remove("showReferencePoint"))
-            .and_then(|value| value.as_bool());
-        let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
-        if let (Some(c), Some(o)) = (cur.as_object_mut(), stored.as_object()) {
-            // A pen preset saved before Path mode had its own operation holds `pen_path_op` only:
-            // it used to set the Path-mode operation too, so clear the current Path-mode pick and
-            // let it fall back to the preset's value (#23962). A preset storing both keys keeps
-            // the stored pick, and other tools' presets never touch the pen Path-mode pick.
-            if matches!(preset_tool, Some(Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen))
-                && o.contains_key("pen_path_op")
-                && !o.contains_key("pen_path_mode_op")
-            {
-                c.remove("pen_path_mode_op");
-            }
-            for (k, v) in o.iter().filter(|(k, _)| !NOT_IN_PRESETS.contains(&k.as_str()) && k.as_str() != ZOOM_RESIZES_WINDOWS) {
-                // An object option (`sample_all`, one per tool) takes only the entries the
-                // preset stored, so the other tools' keep theirs (#5524).
-                match (c.get_mut(k), v) {
-                    (Some(Value::Object(have)), Value::Object(set)) => have.extend(set.clone()),
-                    _ => {
-                        c.insert(k.clone(), v.clone());
-                    }
->>>>>>> refs/sm/24007
                 }
             }
         }
