@@ -67,6 +67,7 @@ pub fn note_automation_step(s: &mut Session, id: &str, params: &Value) {
 pub(crate) fn note_step_origin(s: &mut Session, automation: bool, id: &str, params: &Value) {
     if automation
         && recorded(id, params)
+        && s.recording.held_from.is_none()
         && let Some((_, idx)) = s.recording.target
     {
         let _ = s.actions_mut().list.set_automation(idx, true);
@@ -766,12 +767,15 @@ const RECORDED_WITH_DIALOG: &[&str] = &["edit.checkSpelling"];
 /// Replayable journal entries not yet committed to this action while recording.
 pub fn pending_steps(s: &Session, action: usize) -> impl Iterator<Item = &(String, Value)> {
     let from = s.recording.target.filter(|(_, i)| *i == action).map_or(s.journal.len(), |(from, _)| from);
+    // What a script's own commands journaled stays out ([`crate::Session::hold_recording`]).
+    let held = s.recording.held_from.unwrap_or(usize::MAX);
     let files = &s.recording.script_files;
     let in_file = move |at: usize| files.iter().any(|&(start, end)| at >= start && end.is_none_or(|end| at < end));
     s.journal
         .iter()
         .enumerate()
         .skip(from)
+        .take_while(move |(i, _)| *i < held)
         .filter(move |(at, _)| !in_file(*at))
         .map(|(_, entry)| entry)
         .filter(|(id, p)| recorded(id, p) && (s.recording.record_tools || !tool_stroke(id)))

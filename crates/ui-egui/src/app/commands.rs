@@ -221,6 +221,10 @@ impl PhotocraftApp {
         // An empty Type Mask ends before another command records its step, so its hidden working
         // layer doesn't stay behind (#12089).
         crate::type_tool::end_empty_mask_before(self, id, &params);
+        // The engine alone can't run a script: however it is reached, the app runs it.
+        if let Some(result) = crate::scripts::intercept(self, id, &params) {
+            return result.map_err(EngineError::Other);
+        }
         // A copy of a layer still being edited would keep its provisional "Layer N" name (#12047).
         if id == "layer.duplicate" {
             crate::type_tool::commit_before_reading(self);
@@ -238,7 +242,7 @@ impl PhotocraftApp {
                 // committing document, one at a time: a script, a control request or an action step
                 // needs its answer now, and a click in another tab wasn't meant for this one.
                 let committing_here = self.transform_preview.as_ref().is_some_and(|pv| self.session.active().is_some_and(|st| st.doc.id == pv.doc.id));
-                let click = !self.automation_input && self.session.authorize.is_none() && self.run_depth == 1;
+                let click = !self.automation_input && !self.programmatic_playback && self.session.authorize.is_none() && self.run_depth == 1;
                 if !click || !committing_here || self.after_transform_commit.is_some() || crate::discard_ui::waiting_for_transform(self) {
                     return Err(EngineError::Other(tl!("Free Transform is still being applied; try again when it has finished.").into()));
                 }
