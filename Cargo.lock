@@ -7224,6 +7224,7 @@ dependencies = [
  "png 0.18.1",
  "proptest",
  "serde_json",
+ "siphasher",
  "thiserror 2.0.21",
  "ttf-parser",
  "winapi-util",

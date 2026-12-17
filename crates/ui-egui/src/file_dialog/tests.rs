@@ -1799,7 +1799,7 @@ fn every_open_format_has_its_own_filter() {
     all.sort_unstable();
     assert_eq!(named, all, "the named filters cover All Formats exactly");
     let names: Vec<&str> = types.iter().map(|t| t.name.as_str()).collect();
-    for name in ["Photoshop", "Affinity", "HEIF", "PNG", "JPEG", "TIFF", "Portable Bitmap", "OpenEXR", "Radiance HDR", "Paint.NET"] {
+    for name in ["Photoshop", "PDF", "Affinity", "HEIF", "PNG", "JPEG", "TIFF", "Portable Bitmap", "OpenEXR", "Radiance HDR", "Paint.NET"] {
         assert!(names.contains(&name), "{name}");
     }
     // A command's own list replaces them all.
@@ -1853,6 +1853,11 @@ fn file_open_lists_and_opens_pdf_files() {
     // Tests open inline, so the document is there once the answer is handled.
     answer(&files, Picked::Paths(vec![path]));
     app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    // File › Open asks through Import PDF first; its OK opens the page.
+    let import = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref().is_some_and(crate::dialogs::pdf_import_ui::owns_import));
+    let import = import.expect("File › Open asks through Import PDF").id;
+    crate::dialogs::testing::confirm(&mut app, import).expect("OK opens the PDF");
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert_eq!(app.session.documents().len(), documents + 1, "the PDF opened as a document");
