@@ -317,7 +317,16 @@ fn reset_after_load_drops_the_loaded_colours_and_transparency() {
     h.run_steps(3);
     assert!(fields_of(h.state(), id).get("colors").is_some(), "Load… filled the dialog");
 
-    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    // Hold Alt so Cancel turns into Reset, then press the Reset button by its own label: the
+    // button is narrower than Cancel and its centre differs across fonts (#24019 review).
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    let reset = h.get_by_label("Reset").rect();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: reset.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(4);
     assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some(), "Reset keeps the dialog open");
     let fields = fields_of(h.state(), id);
