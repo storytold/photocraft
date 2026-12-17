@@ -194,6 +194,14 @@ pub struct VideoDataM {
     pub show_altered: bool,
 }
 
+/// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GenerativeM {
+    pub prompt: String,
+    pub variations: Vec<SurfaceM>,
+    pub selected: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaskM {
     pub surface: SurfaceM,
@@ -261,6 +269,10 @@ pub struct LayerM {
     /// The layer's own XMP packet (missing in older files = none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xmp: Option<String>,
+    /// A generative layer's variations (missing in older files and on other layers = none; older
+    /// versions read the layer as the pixel layer it shows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generative: Option<GenerativeM>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -307,6 +319,11 @@ pub enum ContentM {
         antialias: text::AntiAlias,
         #[serde(default)]
         warp: Option<text::TextWarp>,
+        /// Fractional widths, written only when off (`Some(false)`). Absent, the layer's `psd_raw`
+        /// EngineData says it, else it is on: files from before the field existed keep the
+        /// setting of a type layer they brought in from a PSD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fractional_widths: Option<bool>,
         /// Dynamic Text layout (missing in older files = ordinary type).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dynamic: Option<text::DynamicText>,

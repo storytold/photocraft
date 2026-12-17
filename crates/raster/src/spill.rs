@@ -301,6 +301,12 @@ const RESERVE_MIN: u64 = 1 << 30;
 /// How long a caller waits for the scratch folder to answer. A healthy disk answers in far less;
 /// the query goes on after this and its answer still counts when it comes.
 const QUERY_WAIT: Duration = Duration::from_secs(2);
+static QUERY_WAIT_OVERRIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn query_wait() -> Duration {
+    let ms = QUERY_WAIT_OVERRIDE_MS.load(Ordering::Relaxed);
+    if ms == 0 { QUERY_WAIT } else { Duration::from_millis(ms) }
+}
 /// Most folder queries in flight at once. A system call on a dead hard mount can't be cancelled,
 /// so each stuck one keeps its thread, and every other folder tried on that mount adds one.
 const MAX_QUERIES: usize = 16;
@@ -487,7 +493,7 @@ impl Manager {
 
     /// Measure the volume's free space, waiting up to [`QUERY_WAIT`]. The caller holds no lock.
     fn measure(&self, dir: &Path) {
-        let done = ask(dir, false, QUERY_WAIT);
+        let done = ask(dir, false, query_wait());
         let mut c = self.config();
         if c.dir.as_deref() != Some(dir) || done.as_ref().is_some_and(|d| d.finished()) {
             return;
@@ -525,7 +531,7 @@ impl Manager {
             p.retry_at = Instant::now().checked_add(wait).unwrap_or_else(Instant::now);
         }
         drop(c);
-        self.prepare(&dir, QUERY_WAIT);
+        self.prepare(&dir, query_wait());
     }
 
     /// The scratch file, if spilling is on and the volume still has room.
@@ -549,7 +555,7 @@ impl Manager {
         if used < self.space_limit.load(Ordering::Relaxed) {
             // Ask in the background: this can be any thread, the UI's too. The answer moves the limit.
             drop(c);
-            let query = start_query(&dir, false, QUERY_WAIT);
+            let query = start_query(&dir, false, query_wait());
             let c = self.config();
             // A rejected request must remain due. Don't overwrite a new folder's state or an
             // answer that arrived before this lock was reacquired.
@@ -952,7 +958,7 @@ pub fn set_size_cap(cap: Option<u64>) {
 /// retried with backoff (spilling stays paused meanwhile); the error is returned and reported.
 /// Waits up to 2 s for the folder; a folder that doesn't answer counts as unusable until it does.
 pub fn configure(dir: Option<&Path>, budget_bytes: usize) -> Result<(), String> {
-    configure_with_wait(dir, budget_bytes, QUERY_WAIT)
+    configure_with_wait(dir, budget_bytes, query_wait())
 }
 
 fn configure_with_wait(dir: Option<&Path>, budget_bytes: usize, wait: Duration) -> Result<(), String> {
@@ -1180,6 +1186,13 @@ pub fn set_volume_space_for_tests(query: fn(&Path) -> Option<(u64, u64)>) {
 #[doc(hidden)]
 pub fn set_query_hook_for_tests(hook: Option<fn(&Path)>) {
     *QUERY_HOOK.write().unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+/// Overrides [`QUERY_WAIT`] in isolated tests so stalled-folder waits finish in milliseconds.
+#[doc(hidden)]
+pub fn set_query_wait_for_tests(wait: Option<Duration>) {
+    let ms = wait.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX).max(1));
+    QUERY_WAIT_OVERRIDE_MS.store(ms, Ordering::Relaxed);
 }
 
 /// Query threads still alive, so a test can wait until a stalled query has fully settled.
