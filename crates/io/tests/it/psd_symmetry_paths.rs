@@ -89,10 +89,14 @@ fn reference_file(pths: Vec<u8>, first_name: &str) -> Vec<u8> {
     let mut d = doc();
     d.paths = vec![named(first_name, vertical(), None), named("Radial Symmetry 1", spokes(5), None), named("Plain One", plain(), None)];
     let mut file = PsdFile::from_bytes(&save(&d)).unwrap();
-    assert!(file.global_block(b"pths").is_none(), "a file without symmetry paths gets no paths block");
-    let mut tb = craft_psd::TaggedBlock::new(*b"pths", pths.clone());
+    let tb = file.global_blocks.iter_mut().find(|b| b.key == *b"pths").expect("plain paths get a names-only block");
+    let names = VersionedDescriptor::from_bytes(&tb.data).unwrap().descriptor;
+    assert!(names.get("pathSymmetrySelectedPath").is_none());
+    let Some(Value::List(list)) = names.get("pathList") else { panic!("no pathList") };
+    assert_eq!(list.len(), d.paths.len());
+    assert!(list.iter().all(|item| matches!(item, Value::Descriptor(e) if e.get("pathSymmetryClass").is_none())));
     tb.padding = Some(vec![0; (4 - pths.len() % 4) % 4]);
-    file.global_blocks.push(tb);
+    tb.data = pths;
     file.to_bytes().unwrap()
 }
 

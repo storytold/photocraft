@@ -221,8 +221,10 @@ fn export_supported_document(
             previous.clone().unwrap_or_default()
         })
     });
-    // The symmetry paths' `pths` block is written afresh over the opened file's.
-    let preserved = crate::path_symmetry_map::with_block(doc, preserved);
+    // Only add a names-only block to layered PSD/PSB saves with Maximize Compatibility on.
+    // Layered TIFF embeds this model with size-based PSB promotion turned off.
+    let add_plain_paths = opts.size_limit_psb && opts.maximize_compatibility && !ex.records.is_empty();
+    let preserved = crate::path_symmetry_map::with_block(doc, preserved, add_plain_paths);
     for (sig, key, data) in preserved {
         // With no type layers left the opened file's `Txt2` describes text that is gone (fonts and
         // layout caches, often most of the file): Photoshop drops it, and so does the save (#9563).
