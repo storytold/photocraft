@@ -300,6 +300,9 @@ impl PhotocraftApp {
         if home || !crate::blend_preview::layers_shown(self) {
             crate::blend_preview::clear(self);
         }
+        if home || !crate::type_font_preview::owner_shown(self) {
+            crate::type_font_preview::clear(self);
+        }
         // The Layers panel's rollover is set by its own run and kept by its replays; it ends when the panel can't show it.
         if home || self.session.active().is_none() || !crate::blend_preview::layers_shown(self) {
             self.hover_layer = None;
