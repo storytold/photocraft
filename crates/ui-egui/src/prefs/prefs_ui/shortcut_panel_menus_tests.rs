@@ -109,7 +109,7 @@ fn rendered_panel_headings_are_alphabetical() {
     let ctx = h.ctx.clone();
     crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
     set_area(h.state_mut(), &ctx, PANEL_AREA).expect("Panel Menus");
-    super::shortcuts::search(h.state_mut(), &ctx, "Options").expect("search");
+    // Keep the full Panel Menus list mounted while checking heading positions.
     h.run_steps(3);
     let roster = crate::panels::panel_docking::shortcut_panel_rows(h.state());
     // The app also exposes headings from the docked panels behind the dialog.

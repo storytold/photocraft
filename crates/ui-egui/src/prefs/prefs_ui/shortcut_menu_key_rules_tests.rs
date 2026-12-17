@@ -146,9 +146,13 @@ fn moved_menu_commands_keep_the_menu_key_rule() {
     // The engine command registry is installed by the app harness.
     let h = harness();
     assert!(photocraft_engine::prefs::is_menu_command("layer.mergeVisible"));
-    assert!(!photocraft_engine::prefs::is_menu_command("layersPanel:showFilters"));
+    let panel = CommandRef::from(craft::layers::ui::panel::LayersPanelCommands::ShowFilters);
+    let keymap = draft_keymap(h.state());
+    let row = keymap.bindable(&panel).expect("the Layers filter control is catalogued");
+    assert_eq!(super::shortcuts::category_of(row), super::shortcuts::PANEL_AREA);
+    assert!(!photocraft_engine::prefs::is_menu_command(&panel.id));
     assert!(accept(h.state(), "layer.mergeVisible", "A").is_err());
     assert!(accept(h.state(), "layer.mergeVisible", "Ctrl+A").is_ok());
     assert!(accept(h.state(), "layer.mergeVisible", "F12").is_ok());
-    assert!(accept(h.state(), "layersPanel:showFilters", "A").is_ok());
+    assert!(super::shortcuts::menu_command_key(row, &Binding::parse("A").unwrap()).is_ok());
 }
