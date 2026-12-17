@@ -170,12 +170,12 @@ pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm:
     };
     if f.params["__mockupSurface"] == true {
         let settings = [
-            ("depth", "__mockupDepth", 50),
-            ("environmentLighting", "__mockupLighting", 50),
+            ("depth", "__mockupDepth", 80),
+            ("environmentLighting", "__mockupLighting", 0),
             ("fineTexture", "__mockupTexture", 50),
             ("accentHighlightsAndShadows", "__mockupAccent", 50),
-            ("surfaceNormals", "__mockupNormals", 0),
-            ("colorSegmentation", "__mockupSegmentation", 30),
+            ("surfaceNormals", "__mockupNormals", 50),
+            ("colorSegmentation", "__mockupSegmentation", 0),
             ("colorMasking", "__mockupColorMask", 0),
             ("colorTolerance", "__mockupColorTolerance", 50),
         ];
@@ -186,7 +186,7 @@ pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm:
             app,
             "filter.mockup.settings",
             tl!("Mockup Settings"),
-            r#"{"depth":0..200=50,"environmentLighting":0..100=50,"fineTexture":0..100=50,"accentHighlightsAndShadows":0..100=50,"surfaceNormals":0..100=0,"colorSegmentation":0..100=30,"colorMasking":0..100=0,"color":color,"colorTolerance":0..100=50}"#,
+            r#"{"depth":0..200=80,"environmentLighting":0..100=0,"fineTexture":0..100=50,"accentHighlightsAndShadows":0..100=50,"surfaceNormals":0..100=50,"colorSegmentation":0..100=0,"colorMasking":0..100=0,"color":color,"colorTolerance":0..100=50}"#,
             &recorded,
             target,
         );
