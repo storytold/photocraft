@@ -87,6 +87,8 @@ pub(crate) fn install(
     // thread, and a test binary that runs every test in one process (plain `cargo test` on FreeBSD and Windows) would
     // otherwise keep one per context until it can spawn no more threads.
     let system = if frame.is_some() { SystemReader::start(move || wake.request_repaint()) } else { SystemReader::unwatched() };
+    #[cfg(all(test, target_os = "linux"))]
+    let watching = system.watching();
     let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
     if let Some(decision) = frame {
         spec = spec.frame(decision);
@@ -102,6 +104,8 @@ pub(crate) fn install(
     crate::icons::register();
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
+            #[cfg(all(test, target_os = "linux"))]
+            watcher_test::record(watching);
             pen.keep_on(ctx);
             #[cfg(test)]
             crate::testing::announce_modifiers(ctx);
@@ -1115,5 +1119,38 @@ mod tests {
     #[test]
     fn the_root_carries_the_size_overrides() {
         assert_eq!(*super::base_root().sizes, craft::theme::AppSizes::parse(super::SIZES).unwrap());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod watcher_test {
+    use super::*;
+    use craft::window::policy::{Desktop as DesktopInfo, DesktopKind, Frame};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static READINGS: RefCell<Option<Vec<bool>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(watching: bool) {
+        READINGS.with_borrow_mut(|readings| {
+            if let Some(values) = readings.as_mut() {
+                values.push(watching);
+            }
+        });
+    }
+
+    #[test]
+    fn headless_contexts_start_no_appearance_watcher() {
+        READINGS.with_borrow_mut(|readings| *readings = Some(Vec::new()));
+        for _ in 0..3 {
+            let ctx = egui::Context::default();
+            PhotocraftApp::setup_context(&ctx, Default::default());
+        }
+        let desktop = DesktopInfo { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        let ctx = egui::Context::default();
+        PhotocraftApp::setup_window(&ctx, crate::theme::AppTheme::pro(), Decision { frame: Frame::Native, overridden: None, desktop }, None);
+        let readings = READINGS.with_borrow_mut(|readings| readings.take().unwrap());
+        assert_eq!(readings, [false, false, false, true], "only the window should watch appearance");
     }
 }
