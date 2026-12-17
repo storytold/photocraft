@@ -537,10 +537,14 @@ fn many_dialogs_are_answered_in_one_pass() {
 }
 
 /// Every output line is sent to and handled by the app, so a run's total output is bounded: 300
-/// lines of 1 MiB are stopped with a named error at 32 MiB, well inside the time limit.
+/// lines of 1 MiB are stopped with a named error at 32 MiB. Sending 32 MiB takes a while in a
+/// debug build on a loaded runner, and the point is the size, not the time limit.
 #[test]
 fn a_flood_of_long_output_lines_is_stopped_by_size() {
-    let seen = run("var s = 'x'.repeat(1 << 20); for (var i = 0; i < 300; i++) { $.writeln(s); }");
+    let mut opts = options("flood");
+    opts.time_limit = SLOW_LIMIT;
+    let mut job = IsolatedJob::spawn("var s = 'x'.repeat(1 << 20); for (var i = 0; i < 300; i++) { $.writeln(s); }".into(), opts).unwrap();
+    let seen = drive(&mut job, None, &[], |_, _| {});
     report("output flood", &seen);
     assert_eq!(failure(&seen).kind, FailureKind::Script);
     assert_eq!(failure(&seen).message, "The script was stopped: it wrote more than 32 MiB of output.");
