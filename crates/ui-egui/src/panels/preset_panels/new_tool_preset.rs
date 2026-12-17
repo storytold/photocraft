@@ -23,8 +23,9 @@ use crate::dialogs::{alerts, params};
 use crate::state::Tool;
 
 // Temporary egui data belongs to the app context and is never serialized.
+// A fixed salt under the null id: the same key on every call, so the stored value is found again.
 fn include_color_id() -> egui::Id {
-    egui::Id::new("new_tool_preset.include_color")
+    egui::Id::NULL.with("new_tool_preset.include_color")
 }
 
 fn include_color(app: &PhotocraftApp) -> bool {
