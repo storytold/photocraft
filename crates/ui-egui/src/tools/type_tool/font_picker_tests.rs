@@ -243,7 +243,8 @@ fn hiding_options_bar_ends_hovered_font_preview_without_resurrecting() {
     h.run();
     h.query_all_by_label("Font family").min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).unwrap().type_text("JetBrains Mono");
     h.run();
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").hover();
+    // The search lists the family's faces as "Family Style" rows (#17345).
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").hover();
     h.run();
     assert_eq!(shown_font(&mut h), "JetBrains Mono", "hover previews the family");
     assert_ne!(rendered_pixels(&mut h), committed_pixels, "the rendered canvas changes for the previewed font");
