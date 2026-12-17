@@ -1,6 +1,6 @@
 //! #18081: with View › Snap and Snap To › Document Bounds on, a Perspective Crop corner released within 8 screen
 //! points of a canvas edge lands on it, at 10 or more it stays where it was released, and the release end of a new
-//! box snaps the same way as its press point (#11803). Snap off or Document Bounds off snaps nothing. The rule lives
+//! box snaps the same way as its press point (#11803). An edge midpoint handle (#11801) snaps its edge the same way. Snap off or Document Bounds off snaps nothing. The rule lives
 //! in the framework's quad and tool; these tests drive it through the app's canvas, which hands it View › Snap To.
 
 use egui::Modifiers;
@@ -90,5 +90,22 @@ fn with_snap_or_document_bounds_off_nothing_snaps() {
         let mut app = self::app(snap, bounds);
         drag(&mut app, [60.0, 50.0], [393.0, 296.0]);
         assert!(quad_is(&app, [[60.0, 50.0], [393.0, 50.0], [393.0, 296.0], [60.0, 296.0]]), "box, snap {snap}, bounds {bounds}: {:?}", quad(&app));
+    }
+}
+
+#[test]
+fn an_edge_midpoint_released_within_eight_points_of_the_canvas_edge_moves_its_edge_onto_it() {
+    // The right edge's midpoint (300, 130) dropped 7 points from the right edge, then 10 points from it.
+    for (to, lands) in [(393.0, 400.0), (390.0, 390.0)] {
+        let mut app = app(true, true);
+        drag(&mut app, BOX[0], BOX[2]);
+        drag(&mut app, [300.0, 130.0], [to, 130.0]);
+        assert!(quad_is(&app, [BOX[0], [lands, 40.0], [lands, 220.0], BOX[3]]), "released at x {to}: {:?}", quad(&app));
+    }
+    for (snap, bounds) in [(false, true), (true, false)] {
+        let mut app = app(snap, bounds);
+        drag(&mut app, BOX[0], BOX[2]);
+        drag(&mut app, [300.0, 130.0], [393.0, 130.0]);
+        assert!(quad_is(&app, [BOX[0], [393.0, 40.0], [393.0, 220.0], BOX[3]]), "snap {snap}, bounds {bounds}: {:?}", quad(&app));
     }
 }
