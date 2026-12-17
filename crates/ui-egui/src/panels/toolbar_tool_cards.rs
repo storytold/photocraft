@@ -2,7 +2,8 @@
 //! one line about what it does, in place of the text-only "<Tool> Tool (<key>)" label. Preferences › Notifications ›
 //! Rich Tooltips turns the card on and off, and Enable quiet mode turns it off ([`Notifications::rich_tooltips_on`]).
 //! With the card off the rail shows the plain label as before. Only the toolbar's buttons and their flyout rows show
-//! the card; every other control keeps its plain tooltip.
+//! the card; every other control keeps its plain tooltip. The card follows Rich Tooltips alone: it shows with
+//! Tooltips off too (#17390).
 //!
 //! [`Notifications::rich_tooltips_on`]: photocraft_engine::prefs::Notifications::rich_tooltips_on
 
@@ -51,6 +52,10 @@ impl ToolTips<Tool> for ToolCards {
             });
             Text::new(about.to_owned()).show(ui);
         });
+    }
+
+    fn independent_of_plain_tooltips(&self) -> bool {
+        true
     }
 
     fn revision(&self) -> u64 {
