@@ -1703,7 +1703,8 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         // The copy has never been saved; closing it must ask before discarding its content.
         st.saved_revision = 0;
     }
-    Ok(json!({ "document": index, "name": name }))
+    let (id, serial) = s.documents().get(index).map(|d| (d.doc.id.0, d.serial)).unzip();
+    Ok(json!({ "document": index, "name": name, "id": id, "serial": serial }))
 }
 
 /// `image.duplicate` with the History Brush source its copy starts on (#12845). `add_document` took
