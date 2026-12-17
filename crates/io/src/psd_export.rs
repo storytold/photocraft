@@ -234,7 +234,10 @@ pub fn losses(doc: &Document) -> Vec<String> {
             // Other kinds always encode (see adjust_map::write). Avoid rebuilding their
             // descriptors and LUTs just to open a save dialog.
             LayerContent::Adjustment(
-                a @ (Adjustment::ChannelMixer { .. } | Adjustment::Unsupported { .. } | Adjustment::ColorLookup { tetrahedral: true, .. }),
+                a @ (Adjustment::ChannelMixer { .. }
+                | Adjustment::RawDevelop { .. }
+                | Adjustment::Unsupported { .. }
+                | Adjustment::ColorLookup { tetrahedral: true, .. }),
             ) => {
                 Ex::adjustment_blocks(mode, &mut warnings, layer, a, &mut preserved_blocks(layer), &mut Vec::new());
             }

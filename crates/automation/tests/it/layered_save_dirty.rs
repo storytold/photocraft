@@ -154,3 +154,23 @@ fn doc_save_takes_tiff_options() {
     assert!(!bad.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn raw_develop_cannot_overwrite_a_layered_original() {
+    let dir = tempfile::tempdir().unwrap();
+    for ext in ["psd", "psb"] {
+        let path = dir.path().join(format!("original.{ext}"));
+        let mut h = Headless::trusted_local();
+        h.handle("doc.new", json!({"width":8,"height":8})).unwrap();
+        h.handle("doc.save", json!({"path":path})).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        h.handle("engine.execute", json!({"command":"layer.newAdjustmentLayer.rawDevelop","params":{"exposure":1.0}})).unwrap();
+        let result = h.handle("doc.save", json!({}));
+        assert!(std::fs::read(&path).unwrap() == original, "overwrote {ext}: {result:?}");
+        assert!(result.is_err());
+        let copy = dir.path().join(format!("copy.{ext}"));
+        let saved = h.handle("doc.save", json!({"path":copy})).unwrap();
+        assert!(saved["warnings"].to_string().contains("adjustment is not yet written"));
+        assert!(h.session.active().unwrap().is_dirty());
+    }
+}
