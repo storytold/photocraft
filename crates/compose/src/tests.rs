@@ -1826,6 +1826,7 @@ fn off_canvas_child_source_keeps_gradient_frame_for_translated_parent_shadow() {
                 ..Gradient::default()
             }),
             overprint: false,
+            fill: Default::default(),
         };
         let mut group = Layer::group("styled parent", vec![child]);
         group.effects.items = vec![Effect::Stroke(st.clone()), Effect::DropShadow(shadow(600.0, 0.0))];
