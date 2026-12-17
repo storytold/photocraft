@@ -356,8 +356,16 @@ impl LiveCommit {
             && self.layer == if crate::channel_cmds::is_channel_target(p) { None } else { crate::commands::layer_param(s, p).ok() }
             && base == Some(self.base)
             && p.get("seed").and_then(Value::as_u64) == self.seed
-            && self.points == pts
+            && self.points.len() == pts.len()
+            && self.points.iter().zip(pts).all(|(a, b)| Self::rendered_point(a) == Self::rendered_point(b))
             && Self::settings(p) == Self::settings(&self.params)
+    }
+
+    /// A point as the renderer reads it: an unknown rotation reading (`None`) counts as present
+    /// when its angle is nonzero, so a point pushed live and the same point parsed from the
+    /// commit's params match when they paint the same dab.
+    fn rendered_point(p: &StrokePoint) -> StrokePoint {
+        StrokePoint { rotation_present: Some(p.rotation_present.unwrap_or(p.rotation != 0.0)), ..*p }
     }
 }
 

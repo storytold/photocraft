@@ -134,6 +134,9 @@ struct Ex<'c> {
     guides: photocraft_doc::Guides,
     /// Layer comps to regenerate into each layer's `cmls`; None = preserved data still matches.
     comps: Option<(Vec<photocraft_doc::LayerComp>, Option<photocraft_doc::LayerComp>)>,
+    /// The timeline the file opened with was deleted: layers drop their timeline data
+    /// (`shmd` › `tmln`), which would bring it back on reopening.
+    timeline_deleted: bool,
     /// Smart objects: embedded files and filter caches for the global blocks.
     smart: SmartOut,
     /// The document's patterns, which Pattern Fill layers are rendered from.
@@ -629,21 +632,41 @@ impl Ex<'_> {
                 None => raw.push((*keys[0], d.to_vec())),
             }
         };
-        let fill_rule = |raw: &mut Vec<([u8; 4], Vec<u8>)>, regenerated: &mut Vec<([u8; 4], Vec<u8>)>, f: &photocraft_doc::Fill| {
-            let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && blocks::parse_fill(k, d).as_ref() == Some(f));
+        // `shift`: how far the file's pattern phase lies from the layer's
+        // ([`blocks::pattern_phase_shift`], #19990). The kept block is compared as the importer
+        // reads it, with the shift taken off, so an unedited fractional phase keeps its block and
+        // the descriptor entries the writer does not know.
+        let fill_rule = |raw: &mut Vec<([u8; 4], Vec<u8>)>, regenerated: &mut Vec<([u8; 4], Vec<u8>)>, f: &photocraft_doc::Fill, shift: Option<(f32, f32)>| {
+            let as_read = |k: &[u8; 4], d: &[u8]| {
+                let mut read = blocks::parse_fill(k, d)?;
+                if let Some((dx, dy)) = shift {
+                    blocks::shift_pattern_phase(&mut read, (-dx, -dy));
+                }
+                Some(read)
+            };
+            let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && as_read(k, d.as_slice()).as_ref() == Some(f));
             if !keep {
                 raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
                 // Photoshop pads layer-level blocks to a multiple of 4 inside the length (every
                 // one in its own files is). A fill descriptor of 2 mod 4 bytes, as a pattern
                 // name of the wrong length gives, left the record's extra data unaligned.
-                let (key, mut data) = blocks::write_fill(f);
+                let (key, mut data) = match shift {
+                    // The file measures the phase from the document origin, not from the corner
+                    // of the layer's hide-all mask.
+                    Some(by) => {
+                        let mut written = f.clone();
+                        blocks::shift_pattern_phase(&mut written, by);
+                        blocks::write_fill(&written)
+                    }
+                    None => blocks::write_fill(f),
+                };
                 data.resize(data.len().next_multiple_of(4), 0);
                 regenerated.push((key, data));
             }
         };
         match &l.content {
             LayerContent::Adjustment(a) => self.adjustment_blocks(l, a, &mut raw, &mut regenerated),
-            LayerContent::Fill(f) => fill_rule(&mut raw, &mut regenerated, f),
+            LayerContent::Fill(f) => fill_rule(&mut raw, &mut regenerated, f, blocks::pattern_phase_shift(l, self.canvas)),
             LayerContent::Shape(sh) => {
                 // A shape whose fill lives in `vscg` (every shape Photoshop CS6 and later
                 // writes) keeps it there: `shape_blocks` rewrites that block when the fill
@@ -655,12 +678,17 @@ impl Ex<'_> {
                 if in_vscg {
                     raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
                 } else if let Some(f) = &sh.fill {
-                    fill_rule(&mut raw, &mut regenerated, f);
+                    fill_rule(&mut raw, &mut regenerated, f, None);
                 }
                 let (w, h) = (self.canvas.width(), self.canvas.height());
                 crate::vector_map::shape_blocks(sh, &mut raw, w, h, self.dpi);
             }
             LayerContent::Text(t) => self.type_blocks(l, t, &mut raw),
+            LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.params["__mockupSurface"] == true) => {
+                // PSD has no live surface projection. Preserve the rendered pixels as a raster layer.
+                raw.retain(|(k, _)| !RASTER_STALE_KEYS.contains(&k));
+                self.warnings.push(format!("layer \"{}\": mockup written as pixels because PSD cannot store editable surface projection", l.name));
+            }
             LayerContent::Smart(sm) => {
                 if sm.svgz_as_vector {
                     raw.push((crate::svg::PSD_VECTOR_SVGZ, crate::svg::PSD_VECTOR_SVGZ_V1.to_vec()));
@@ -744,6 +772,9 @@ impl Ex<'_> {
             // Ids are assigned to every layer before emitting.
             let id = self.layer_ids.get(&l.id).copied().unwrap_or(0);
             crate::comps_map::set_cmls(&mut raw, crate::comps_map::write_cmls(comps, last.as_ref(), l, id));
+        }
+        if self.timeline_deleted {
+            crate::timeline_map::strip_layer_timeline(&mut raw);
         }
         self.layer_xmp_block(l, &mut raw);
         regenerated.into_iter().chain(raw).map(|(k, d)| TaggedBlock::new(k, d)).collect()

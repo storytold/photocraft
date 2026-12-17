@@ -1,6 +1,6 @@
 use craft::behavior::geometry::{BoxAllow, BoxState};
 use craft::behavior::kurbo::Rect;
-use craft::draw::ui::transform::{TransformEdit, TransformSession};
+use craft::draw::ui::transform::{Interpolation, TransformEdit, TransformSession};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 
 use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
@@ -32,9 +32,31 @@ fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: b
     configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok)
 }
 
-/// `session` with what [`open_session`] gives every session.
+/// The Interpolation entries the active document's depth lists greyed (#17881): Bicubic on a 32-bit RGB document, as
+/// the reference does there. Type, shape and smart object layers, and other colour modes at 32 bit, keep every entry
+/// (not measured).
+pub(crate) fn depth_unavailable_interpolations(app: &PhotocraftApp) -> &'static [Interpolation] {
+    let limited = app.session.active().is_some_and(|st| {
+        st.doc.mode == photocraft_color::ColorMode::Rgb
+            && st.doc.depth == photocraft_color::SampleType::F32
+            && st
+                .active_layer
+                .and_then(|id| st.doc.layer(id))
+                .is_none_or(|l| !matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_)))
+    });
+    if limited { &[Interpolation::Bicubic] } else { &[] }
+}
+
+/// `session` with what [`open_session`] gives every session. A stored interpolation the document's depth cannot use
+/// opens as Bilinear for this session only; the stored choice stays for the next document (#17881).
 fn configured(app: &PhotocraftApp, session: TransformSession<SessionWarp>, allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
-    session.allow(allow.with_warp(warp_ok)).settings(&settings(app), default_interpolation(app)).nudge_pause(crate::nudge_bundle::pause(app))
+    let mut stored = settings(app);
+    let default = default_interpolation(app);
+    if depth_unavailable_interpolations(app).contains(&stored.interpolation.unwrap_or(default)) {
+        stored.interpolation = Some(Interpolation::Bilinear);
+    }
+    // Two same-way quarter turns read W and H -100 % at 0° instead of 180°, as the reference does (#19623).
+    session.allow(allow.with_warp(warp_ok)).settings(&stored, default).nudge_pause(crate::nudge_bundle::pause(app)).paired_quarter_turn_readout()
 }
 
 /// A warped Smart Object has no placed quad. When filtering empties its cache,
@@ -43,7 +65,7 @@ pub(super) fn frame_empty_box(app: &mut PhotocraftApp, frame: Rect) {
     let Some(t) = app.ui.transform.as_ref() else { return };
     let old = t.session.rect();
     if t.layers.is_empty() && (old.width() <= 0.0 || old.height() <= 0.0) {
-        let session = configured(app, TransformSession::new(frame), BoxAllow::default(), true);
+        let session = configured(app, TransformSession::new(frame), BoxAllow::default(), true).placement_menu(t.session.has_placement_menu());
         if let Some(t) = app.ui.transform.as_mut() {
             t.session = session;
         }
@@ -250,11 +272,15 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
         moving_area = moving_area.max(unfiltered_area);
     }
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
+    let session_box = match &placed {
+        Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
+        None => open_session(app, rect, allow, warp_ok),
+    };
+    // An embedded smart object's box has the placement menu, Place and Cancel on top (#16732). A
+    // linked one and the Frame tool's frame keep the mode menu: not measured.
+    let embedded = !frame_only && matches!(&layer.content, LayerContent::Smart(sm) if matches!(sm.source, photocraft_doc::SmartSource::Embedded { .. }));
     let transform = FreeTransform {
-        session: match &placed {
-            Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
-            None => open_session(app, rect, allow, warp_ok),
-        },
+        session: session_box.placement_menu(embedded),
         id: session,
         layer: id.0,
         layers: Vec::new(),
@@ -558,7 +584,7 @@ fn targets_frame_clip(app: &PhotocraftApp, layer: &photocraft_doc::Layer) -> boo
 }
 
 /// Why the open box can't warp.
-fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
+pub(super) fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     let t = app.ui.transform.as_ref()?;
     if crate::frame_tool::frame_transform(t) {
         Some(WARP_FRAME)
@@ -841,6 +867,15 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
     // A straight horizontal or vertical path still gets a box to turn.
     let rect = [x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)];
     open_path_box(app, params, path, rect, true)
+}
+
+/// Free Transform Path on a path the caller chose (`params` names it for `path.transform`), as the
+/// image task bar's Free Transform icon does whatever the tool (#19686).
+pub(crate) fn begin_path_target(app: &mut PhotocraftApp, params: serde_json::Value, path: photocraft_doc::vector::Path) -> Result<(), String> {
+    if app.transform_preparing.is_some() {
+        return Err("Free Transform is still preparing the layer".into());
+    }
+    begin_path(app, params, path)
 }
 
 /// Transform Symmetry (#17381): the Free Transform box over the painting symmetry, framing and

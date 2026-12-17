@@ -714,7 +714,9 @@ fn lorem_update_fonts_and_default_styles() {
     assert_eq!(s.execute("type.replaceAllMissingFonts", json!({})).unwrap()["replaced"], 1);
     assert_eq!(text(&s, id).char_runs()[0].style.font_family, photocraft_text::fonts::DEFAULT_FAMILY);
     // Default type styles: save from one layer, new layers and Load use them.
-    assert!(!s.is_enabled("type.loadDefaultTypeStyles"));
+    // #18524: Load is enabled with any open document; without saved defaults it is an error.
+    assert!(s.is_enabled("type.loadDefaultTypeStyles"));
+    assert!(s.execute("type.loadDefaultTypeStyles", json!({})).is_err(), "no saved defaults");
     s.execute("type.setStyle", json!({"size": 50, "font": "JetBrains Mono"})).unwrap();
     s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
     s.select_layer(box_id).unwrap();
@@ -878,7 +880,7 @@ fn replacing_missing_family_preserves_a_resolved_run_with_the_same_label() {
 }
 
 /// `source` renamed in memory to `family` with the PostScript name `ps`; no font file is added.
-fn renamed_face(source: &[u8], family: &str, ps: &str) -> Vec<u8> {
+pub(super) fn renamed_face(source: &[u8], family: &str, ps: &str) -> Vec<u8> {
     let mut bytes = source.to_vec();
     let count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
     let record = (0..count).map(|i| 12 + i * 16).find(|r| &bytes[*r..*r + 4] == b"name").unwrap();

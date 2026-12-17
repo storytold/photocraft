@@ -5,6 +5,20 @@ use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, Size};
 
 #[test]
+fn move_drag_with_all_inks_targeted_preserves_the_ink_plates() {
+    let mut app = photo(64, 64, 8);
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert!(st.channel_view.all_inks);
+    let before = st.doc.clone();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 24.0, y: 16.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 24.0, y: 16.0 }, m);
+    assert_eq!(app.session.active().unwrap().doc.channels, before.channels);
+}
+
+#[test]
 fn channel_move_repaints_a_stationary_drag_after_changing_the_background() {
     for colors in [vec![0], vec![0, 2]] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

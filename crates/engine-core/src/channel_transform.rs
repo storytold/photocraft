@@ -162,7 +162,7 @@ pub fn params(s: &Session, p: &Value) -> Result<Value> {
         ChannelTarget::Color(_) if crate::mask_view_cmds::current(st).is_some_and(|v| !v.filter) => json!("mask"),
         ChannelTarget::Color(_) if crate::mask_view_cmds::current(st).is_some_and(|v| v.filter) => json!("pixels"),
         ChannelTarget::Color(_) => canonical_target(crate::color_channels::selected(s).ok_or_else(|| bad("no colour channel selected"))?),
-        ChannelTarget::Alpha(i) => json!({"channel": i}),
+        ChannelTarget::Alpha(i) if !st.channel_view.all_inks => json!({"channel": i}),
         ChannelTarget::LayerMask => json!("mask"),
         ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
         ChannelTarget::Composite if crate::mask_view_cmds::current(st).is_some_and(|v| !v.filter) => json!("mask"),

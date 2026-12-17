@@ -1,6 +1,6 @@
 # UI parity: tools, handles, modifiers and feel
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-11 · **Change:** minor (selected pixels move within a targeted colour component or set, #4648. Shape tools keep their own Fill and Stroke colours, independent of the foreground and background, #6695; files dropped together open as tabs in name order, #12806) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-11 · **Change:** minor (selected pixels move within a targeted colour component or set, #4648. Shape tools keep their own Fill and Stroke colours, independent of the foreground and background, #6695; View › New Guide Layout… reopens with the layout its last OK applied, after a restart too, #12978; files dropped together open as tabs in name order, #12806) · **Target:** Adobe Photoshop 2026
 
 How PhotoCraft's direct manipulation compares with Photoshop 2026 (27.11.0): the toolbox, the
 handles and modifier keys of each gesture, nudging, snapping, numeric precision, navigation,
@@ -182,6 +182,7 @@ Triangle and Curvature Pen (minus legacy Rounded Rectangle and Targeted Adjustme
 | ⌥ while dragging a guide (out of a ruler, or with the Move tool) turns it; a guide dropped on either ruler is deleted | done | `rulers.rs` `GuideDrag::track`, `view.moveGuide` `toOrientation` (#5034) |
 | Status bar follows the ruler unit | done | #2602, #2618 |
 | Ruler corner and gaps drawn as Photoshop | partial | corner overlap fixed (#2600, #2617); the gap above the top ruler is open (#2551; #2601 closed as its duplicate) |
+| View › New Guide Layout… reopens with the layout its last OK applied (columns, rows, widths, gutters, margins, Center Columns, Clear Existing Guides, target, preset), in the session and after a restart; Cancel and a failed OK change nothing, Alt+Reset gives the factory layout; the colour is the Guides, Grid & Slices preference | done | `dialogs/guide_layout_ui.rs` `remember` / `restore` (`Preferences::dialogs`), `dialogs/guide_layout_ui/tests.rs` (#12978, #1203) |
 | Guides stored as f64 | done | `Vec<f64>`, kept through .pcraft and PSD (UI-217-20) |
 | Geometry precision | partial | `geom::Point` f64, paths f64; paint internals mostly f32 |
 | Numeric fields: arithmetic, scrubby labels | done | arithmetic with units, scrubby labels, double-click reset (UI-217-13, #3099) |
@@ -250,6 +251,7 @@ floating windows.
 | Behaviour | Status | Evidence |
 |---|---|---|
 | Contextual Task Bar for Crop, Frame and ordinary Free Transform | partial | Crop: presets, Straighten and pending Cancel/Done; Frame: Import/Replace Image and Fit Content to Frame; Free Transform: quarter-turn rotations, flips and Cancel/Done (#11104). These contexts follow the Window toggle and hide for dialogs; Free Transform draws on the active document's primary canvas. Crop Generative Expand is still absent. The Free Transform bar is limited to the ordinary Box phase; Warp, Transform Selection and Content-Aware Scale retain their existing controls. `crop_task_bar.rs`, `frame_tool/task_bar.rs`, `transform_task_bar.rs`, `canvas/document_display.rs` |
+| Contextual Task Bar for a targeted layer mask: Subtract from mask and Add to mask (the Brush with black or white), Mask properties (Density, Feather, Select and Mask), Disable/Enable mask, the mask view menu (On Layers, Black and White, Overlay) and ••• rows Reset layer mask, Invert Mask, Load as selection and More Properties | partial (#16753): pixel and adjustment layers whose pixel mask is targeted, with no selection; Enhance edge is absent, and the bar's own Hide, Pin and Reset rows come before the mask rows in the ••• menu | `tools/mask_task_bar.rs`, `task_bar_layer_mask_tests.rs` |
 | Character and Paragraph controls without a type target | done | #5556; persistent Type tool defaults feed new point, box and mask text; existing text still edits in its selected scope (`type_tool.rs`, `type_tool_tests.rs`) |
 | Panel groups float and tear off into OS windows | missing | UI-217-5, #1828, #1213 |
 | Drag panels to reorder and regroup | partial | dock tabs reorder within their group (#2272, #2774); regrouping open (#2305) |
@@ -292,6 +294,7 @@ floating windows.
 | 2026-12-11 | minor | #4648: selected-pixel Move previews and commits only the targeted colour components. Implicit canvas coverage also works in isolated Free Transform and Warp. Aggregate percentage unchanged. |
 | 2026-12-09 | minor | Options bar: a number field takes the wheel only once clicked into, and then only with the pointer over the bar's body, not over the canvas, where the plain wheel moves neither the field nor the view (`WheelScope::Bar`, #19747); the bar's dropdowns still step on hover; fields in panels and dialogs unchanged. No percentage changed. |
 | 2026-11-06 | minor | A trackpad or wheel scrolling a panel keeps scrolling it when a wheel dropdown (blend modes, Color Lookup…), a dialog slider or the font field passes under the pointer: they step only for a gesture that starts over them, as value fields not clicked into already did; a trackpad on macOS scrolls the panel even when the gesture starts over a control without focus; a panel floated into a window of its own follows that window's gestures (#11353); no percentage changed |
+| 2026-11-10 | minor | View › New Guide Layout… keeps the layout its last OK applied across restarts, in the remembered dialog settings of the preferences; a damaged saved value keeps its default (#12978); no percentage changed |
 | 2026-11-10 | minor | Several files dropped on the window at once open as tabs in name order (numbers by value, case-insensitive) instead of the order the OS lists them in or the order their background opens finish in; files dropped on the canvas are still placed in drop order (#12806) |
 | 2026-10-28 | minor | Brush and Eraser options bar outside the Pro themes: Hardness moved beside Size, so Opacity follows Mode in every theme, as in Photoshop and the Pro bar (#9784). Scores unchanged. |
 | 2026-11-08 | minor | Actions panel: an action or step row dragged onto the trash is deleted, and one dragged onto Create new action is duplicated right after itself (#12373) |

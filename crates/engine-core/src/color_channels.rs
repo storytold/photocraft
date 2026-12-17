@@ -107,7 +107,8 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
     }
     if matches!(
         id,
-        "select.float"
+        "layer.setPosition"
+            | "select.float"
             | "edit.transform.againCopy"
             | "edit.contentAwareScale"
             | "edit.puppetWarp"

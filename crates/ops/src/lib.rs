@@ -96,6 +96,43 @@ pub struct History {
     kept_source: Option<u64>,
     /// See [`History::generation`].
     generation: u64,
+    /// Use Legacy Undo Shortcuts: the state ⌘Z took off the list ([`History::hold_current`]),
+    /// which the next ⌘Z brings back ([`History::restore_held`]). It is no row: any other change
+    /// to the list discards it for good.
+    held_undone: Option<HistoryState>,
+    /// Use Legacy Undo Shortcuts: the run of Step Backward / Step Forward moves ⌘Z treats as one
+    /// state change ([`History::set_step_run`]). Any change to the list ends it.
+    step_run: Option<StepRun>,
+}
+
+/// A run of Step Backward / Step Forward moves (Use Legacy Undo Shortcuts): one state change
+/// that ⌘Z takes back and puts back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
+pub struct StepRun {
+    /// The id of the state current before the run began.
+    pub anchor: u64,
+    /// After ⌘Z took the run back to `anchor`: the id of the state the run stood at, where the
+    /// next ⌘Z returns.
+    pub stood: Option<u64>,
+}
+
+/// What ⌘Z does next with Use Legacy Undo Shortcuts ([`History::legacy_toggle`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegacyToggle {
+    /// Undo Clear History, as Undo does while it can.
+    UndoClear,
+    /// Bring back the state ⌘Z took off the list ([`History::restore_held`]).
+    Restore,
+    /// Take a run of steps back: return to `anchor`, the state current before it began.
+    Revert { anchor: u64 },
+    /// Put a run taken back again: return from `anchor` to `stood`, where it stood.
+    Resume { anchor: u64, stood: u64 },
+    /// Step forward to the next later state, as Toggle Last State does (after a row click).
+    Redo,
+    /// Take the current state off the list ([`History::hold_current`]).
+    Hold,
+    /// Nothing to toggle.
+    Nothing,
 }
 
 static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -164,7 +201,20 @@ impl History {
             brush_source_snapshot: None,
             kept_source: None,
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            held_undone: None,
+            step_run: None,
         }
+    }
+
+    /// Discard the state ⌘Z took off the list for good and end any run of steps: every change
+    /// to the list but the legacy toggle's own does.
+    fn end_legacy(&mut self) {
+        if let Some(state) = self.held_undone.take()
+            && let Some(tiles) = &mut self.tiles
+        {
+            tiles.remove(&state.doc);
+        }
+        self.step_run = None;
     }
 
     /// A number that identifies what the history holds: every call that changes it takes a fresh one, clones keep
@@ -189,6 +239,7 @@ impl History {
     /// appended at the end and every earlier state can still be stepped to.
     pub fn record(&mut self, label: impl Into<String>, before: Arc<Document>, layers: LayerTarget) {
         self.changed();
+        self.end_legacy();
         if self.max_bytes == 0 {
             self.tiles = None;
         }
@@ -419,9 +470,27 @@ impl History {
             self.brush_source = brush_source;
             self.brush_source_snapshot = brush_source_snapshot;
             self.kept_source = kept_source;
+            self.end_legacy();
             self.tiles = None;
             return Some((current, self.current_layers.clone()));
         }
+        let (state, doc, layers) = self.step_back(current)?;
+        self.end_legacy();
+        self.redo.push(state);
+        Some((doc, layers))
+    }
+
+    /// Redo: the mirror of [`Self::undo`].
+    pub fn redo(&mut self, current: Arc<Document>) -> Option<(Arc<Document>, LayerTarget)> {
+        self.changed();
+        let next = self.redo.pop()?;
+        self.end_legacy();
+        Some(self.step_to(next, current))
+    }
+
+    /// The state before the current one becomes current: returns `current` as the state it
+    /// leaves (for the caller to keep), the document to make current and the layers it targeted.
+    fn step_back(&mut self, current: Arc<Document>) -> Option<(HistoryState, Arc<Document>, LayerTarget)> {
         let prev = self.undo.pop_back()?;
         self.last_record = None;
         if let Some(tiles) = &mut self.tiles {
@@ -435,14 +504,12 @@ impl History {
             merge_ids(Arc::make_mut(capture), &visibility);
         }
         let id = std::mem::replace(&mut self.current_id, prev.id);
-        self.redo.push(HistoryState { label, doc: current, layers, visibility, id });
-        Some((prev.doc, prev.layers))
+        Some((HistoryState { label, doc: current, layers, visibility, id }, prev.doc, prev.layers))
     }
 
-    /// Redo: the mirror of [`Self::undo`].
-    pub fn redo(&mut self, current: Arc<Document>) -> Option<(Arc<Document>, LayerTarget)> {
-        self.changed();
-        let next = self.redo.pop()?;
+    /// `next` becomes current and `current` the last past state: returns the document to make
+    /// current and the layers it targeted.
+    fn step_to(&mut self, next: HistoryState, current: Arc<Document>) -> (Arc<Document>, LayerTarget) {
         // Stepping forward onto the state a step kept as the source (#12844) ends the keeping: the
         // state is the current one from here on, so the state a later Undo leaves behind is redoable.
         if self.kept_source == Some(next.id) {
@@ -461,7 +528,81 @@ impl History {
         }
         let id = std::mem::replace(&mut self.current_id, next.id);
         self.undo.push_back(HistoryState { label, doc: current, layers, visibility, id });
-        Some((next.doc, next.layers))
+        (next.doc, next.layers)
+    }
+
+    /// Use Legacy Undo Shortcuts' ⌘Z after a step: undo it, but take `current` off the list
+    /// instead of keeping it as a later (dimmed) state. It is held outside the list until
+    /// [`Self::restore_held`] brings it back as the same state, and any other change to the list
+    /// discards it. `None` (changing nothing) when there is no earlier state or Clear History can
+    /// still be undone.
+    pub fn hold_current(&mut self, current: Arc<Document>) -> Option<(Arc<Document>, LayerTarget)> {
+        if self.cleared.is_some() || self.undo.is_empty() {
+            return None;
+        }
+        self.changed();
+        let (state, doc, layers) = self.step_back(current)?;
+        self.end_legacy();
+        // Its tiles stay counted: the held state is still held by history.
+        self.held_undone = Some(state);
+        Some((doc, layers))
+    }
+
+    /// Bring back the state [`Self::hold_current`] took off the list: it is current again and
+    /// `current` the last past state. `None` when no state is held.
+    pub fn restore_held(&mut self, current: Arc<Document>) -> Option<(Arc<Document>, LayerTarget)> {
+        let next = self.held_undone.take()?;
+        self.changed();
+        self.step_run = None;
+        Some(self.step_to(next, current))
+    }
+
+    /// The label of the state [`Self::hold_current`] took off the list, while it is held.
+    pub fn held_label(&self) -> Option<&str> {
+        self.held_undone.as_ref().map(|state| state.label.as_str())
+    }
+
+    /// [`HistoryState::id`] of the current state.
+    pub fn current_id(&self) -> u64 {
+        self.current_id
+    }
+
+    /// The run of Step Backward / Step Forward moves ⌘Z treats as one state change, while both
+    /// of its states are still rows.
+    pub fn step_run(&self) -> Option<StepRun> {
+        self.step_run.filter(|run| self.row_of(run.anchor).is_some() && run.stood.is_none_or(|id| self.row_of(id).is_some()))
+    }
+
+    /// Note the run of steps that has led to the current state: it began at the state with id
+    /// `anchor`, and with `stood` it was taken back there from the state with that id. Call it
+    /// after the move; the move itself ended the run before.
+    pub fn set_step_run(&mut self, anchor: u64, stood: Option<u64>) {
+        self.changed();
+        self.step_run = Some(StepRun { anchor, stood });
+    }
+
+    /// What Use Legacy Undo Shortcuts' ⌘Z does now: undo Clear History while it can, else bring
+    /// back the state it took off, else take a run of steps back or put it back, else step
+    /// forward when there is a later state, else take the current state off the list.
+    pub fn legacy_toggle(&self) -> LegacyToggle {
+        if self.cleared.is_some() {
+            return LegacyToggle::UndoClear;
+        }
+        if self.held_undone.is_some() {
+            return LegacyToggle::Restore;
+        }
+        match self.step_run() {
+            Some(StepRun { anchor, .. }) if anchor != self.current_id => return LegacyToggle::Revert { anchor },
+            Some(StepRun { anchor, stood: Some(stood) }) if stood != anchor => return LegacyToggle::Resume { anchor, stood },
+            _ => {}
+        }
+        if self.can_redo() {
+            LegacyToggle::Redo
+        } else if self.undo.is_empty() {
+            LegacyToggle::Nothing
+        } else {
+            LegacyToggle::Hold
+        }
     }
 
     /// Entries for a History panel: past labels oldest→newest, then the current label.
@@ -492,12 +633,12 @@ impl History {
     }
 
     /// The ids of every state that can still come back: the rows, the states Clear History took
-    /// off while it can be undone, and the states the latest record evicted while a rollback can
-    /// put them back.
+    /// off while it can be undone, the states the latest record evicted while a rollback can put
+    /// them back, and the state legacy ⌘Z took off the list ([`Self::hold_current`]).
     pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()));
         let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|(_, state)| state));
-        self.row_ids().chain(cleared.chain(evicted).map(|state| state.id))
+        self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id))
     }
 
     /// The History panel row of the state with id `id`, if it is still held.
@@ -576,6 +717,7 @@ impl History {
     /// last step can no longer be undone and its pixels are released.
     pub fn purge_last(&mut self) -> bool {
         self.changed();
+        self.end_legacy();
         self.clear_redo();
         self.last_record = None;
         if self.cleared.take().is_some() {
@@ -602,6 +744,7 @@ impl History {
             return false;
         }
         let Some(state) = self.undo.remove(i) else { return false };
+        self.end_legacy();
         self.last_record = None;
         // A state never stops being the kept source one by being deleted (#12844): the field only
         // ever names the farthest later state, and this is the list's guard for that.
@@ -626,6 +769,7 @@ impl History {
         self.changed();
         let Some(k) = self.redo.len().checked_sub(j.saturating_add(1)) else { return false };
         let state = self.redo.remove(k);
+        self.end_legacy();
         self.last_record = None;
         // Deleting the state that was kept as the source ends the keeping; the source then names no
         // row, as for any deleted source (#12844).
@@ -649,6 +793,7 @@ impl History {
     pub fn drop_current(&mut self) -> Option<(Arc<Document>, LayerTarget)> {
         self.changed();
         let prev = self.undo.pop_back()?;
+        self.end_legacy();
         self.last_record = None;
         if let Some(tiles) = &mut self.tiles {
             tiles.remove(&prev.doc);
@@ -678,6 +823,7 @@ impl History {
             return None;
         }
         let LastRecord { moved, evicted, visibility_capture_before, kept_source_before, .. } = self.last_record.take()?;
+        self.end_legacy();
         self.visibility_capture = visibility_capture_before;
         // Put each back where it was taken off, the last one taken off first.
         for (at, state) in evicted.into_iter().rev() {
@@ -726,6 +872,7 @@ impl History {
     /// of [`History::discard_later_states`], which keeps its source.
     pub fn clear_redo(&mut self) {
         self.changed();
+        self.end_legacy();
         if !self.redo.is_empty() {
             self.last_record = None;
         }
@@ -775,6 +922,8 @@ impl History {
         self.redo.clear();
         self.tiles = None;
         self.cleared = None;
+        self.held_undone = None;
+        self.step_run = None;
         self.reset_brush_source();
     }
 
@@ -812,6 +961,7 @@ impl History {
 
     /// Apply an accepted Clear to an empty captured history as well as populated histories, preserving its boundary.
     fn clear_states_including_empty(&mut self) {
+        self.end_legacy();
         let undo = std::mem::take(&mut self.undo);
         let redo = std::mem::take(&mut self.redo);
         let brush_source = self.brush_source.take();
@@ -836,10 +986,11 @@ impl History {
         }
     }
 
-    /// Every state history holds, cleared ones included (see [`Self::held`]).
+    /// Every state history holds, cleared ones and the one legacy ⌘Z took off the list
+    /// included (see [`Self::held`]).
     fn held_states(&self) -> impl Iterator<Item = &HistoryState> {
         let (undo, redo) = self.held();
-        undo.iter().chain(redo.iter())
+        undo.iter().chain(redo.iter()).chain(self.held_undone.iter())
     }
 
     /// Approximate unique pixel bytes held by history (tiles not shared with `current`).
@@ -926,9 +1077,10 @@ impl History {
             tile_bytes(current, &mut seen);
             pinned.iter().fold(0usize, |n, d| n.saturating_add(tile_bytes(d, &mut seen)))
         };
+        let held_undone = &self.held_undone;
         let tiles = self.tiles.get_or_insert_with(|| {
             let mut tiles = tiles::Tiles::default();
-            for state in undo.iter().chain(redo) {
+            for state in undo.iter().chain(redo).chain(held_undone.iter()) {
                 tiles.add(&state.doc);
             }
             tiles
@@ -941,7 +1093,7 @@ impl History {
         for d in pinned {
             total = total.saturating_add(tile_bytes(d, &mut seen));
         }
-        for s in redo.iter().rev() {
+        for s in redo.iter().rev().chain(held_undone.iter()) {
             total = total.saturating_add(tile_bytes(&s.doc, &mut seen));
         }
         // The History Brush's source is kept whatever its age, so its own tiles come first; the

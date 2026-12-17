@@ -130,6 +130,8 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
     // The Brush judges each movement on its own and clamps the vertical value as it goes (#17614); the other tools'
     // drags were not measured and keep measuring from the press.
     let options = options.step_by_axis(app.ui.tool == Tool::Brush);
+    // The diameter keeps the fraction a zoom other than 100 % gives it (#16793: 100 + 2 x 50 / 0.52 px).
+    let options = options.fractional(true);
     options.tint(DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, TINT_ALPHA)))
 }
 
@@ -333,7 +335,7 @@ impl PaintResize {
         let sampled = self.sampled_at_press;
         let vary = self.hardness_at_press && !sampled;
         let tolerance = !vary && self.start_tolerance.is_some();
-        let size = step.dimensions.diameter.round() as f32;
+        let size = step.dimensions.diameter as f32;
         // Whole percent, like the readout and the options bar.
         let level = ((step.dimensions.level * 100.0).round() / 100.0) as f32;
         // The level has not moved off its start (a diameter-only step, or one back to the start): the exact start value
@@ -394,6 +396,10 @@ mod tests;
 #[cfg(test)]
 #[path = "brush_resize_escape_tests.rs"]
 mod brush_resize_escape_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_fractional_tests.rs"]
+mod brush_resize_fractional_tests;
 
 #[cfg(test)]
 #[path = "brush_resize_background_eraser_opacity_row_tests.rs"]

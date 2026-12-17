@@ -162,10 +162,7 @@ fn channel_transform_warp_is_enabled_in_both_menus_without_retargeting_or_commit
         assert_eq!(st.channel_transform.as_ref().unwrap().target, expected);
         assert!(!crate::menus::is_enabled(&app, "edit.transform.warp"));
         let menu = app.ui.transform.as_ref().unwrap().session.menu(&TransformMenuWords::english());
-        assert!(
-            menu.iter().find(|entry| matches!(entry.value(), Some(TransformChoice::Warp))).unwrap().is_checked(),
-            "the shared context menu marks its current mode"
-        );
+        assert!(menu.iter().all(|entry| !entry.is_checked()), "the shared context menu leaves every mode unchecked after switching to Warp");
         cancel(&mut app);
     }
 }

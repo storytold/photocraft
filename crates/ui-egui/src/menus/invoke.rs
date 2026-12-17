@@ -217,6 +217,13 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         crate::paint_mouse::sync_tool_brush(app);
         return Some(Ok(json!({"tool": tool})));
     }
+    // Type menu convert slot: run the matching engine convert (#18338).
+    if id == "type.convertTextShape" {
+        // Through the same dispatch as the engine id, so a guard on that id (the Point Text overflow warning, #18341)
+        // also covers the slot instead of being bypassed by a direct `app.run`.
+        let cmd = super::state::type_convert_command(app);
+        return Some(invoke_unguarded(app, ctx, cmd, params.clone()));
+    }
     // Row menus may name a layer. Confirmed fields and explicit automation/replay continue to
     // the engine; only the UI's empty or layer-only request asks for the dialog first.
     if id == "layer.new.frameFromLayers" && (params.is_null() || params.as_object().is_some_and(|p| p.keys().all(|key| key == "layer"))) {
@@ -243,6 +250,9 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
                 ctx.copy_text(svg.to_string());
             }
         }));
+    }
+    if id == crate::type_tool::insertion_style::PASTE_PLAIN && params.as_object().is_none_or(|object| object.is_empty()) {
+        return Some(crate::type_tool::insertion_style::plain_paste(app));
     }
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::begin(app).map(|_| Value::Null));
@@ -381,6 +391,10 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
         "layer.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) => crate::duplicate_layer_ui::open(app).map(dialog_reply),
+        // Type › Manage Missing Fonts asks in a dialog; with no missing font it does nothing (#18322).
+        "type.resolveMissingFonts" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            Ok(crate::dialogs::manage_missing_fonts::open(app).map_or_else(|| json!({"missing": []}), dialog_reply))
+        }
         "file.new" if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::new_doc_ui::open(app))),
         "file.open" => {
             if let Some(path) = params.get("path").and_then(Value::as_str) {
@@ -459,7 +473,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                             let name = crate::file_open::display_name(&path);
                             let title = crate::i18n::fmt(tl!("{name} can't keep everything in this document"), &[("name", name.as_str())]);
                             let mut lines = losses;
-                            lines.push(tl!("Choose a format that keeps it, such as Photoshop (PSD), or save a copy.").to_string());
+                            lines.push(tl!("Choose a format that keeps it, such as PhotoCraft (.pcraft), or save a copy.").to_string());
                             crate::notices::post(app, title, lines, craft::theme::variant::Tone::Neutral, None);
                             app.save_dialog_flow(None, choices, false, true)
                         }
@@ -517,6 +531,12 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         _ => return Ok(None),
     };
     result.map(Some)
+}
+
+// Ids that reached `invoke_unguarded`, in order, so a test can see a command re-enter the shared dispatch.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DISPATCHED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The no-device alert's message and hint for a `file.import.wiaSupport` result, or `None` when
@@ -578,6 +598,8 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
 }
 
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+    #[cfg(test)]
+    DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
     let disabled = |message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message };
     // File › Save and the unsaved-changes prompt's Save write from here without `run`: they must
     // not write Apply Data Set's Preview either. The dialog shows it again on the next frame.
@@ -665,10 +687,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
         }
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
-        // so Cancel leaves neither an orphan layer nor an undo/redo history entry.
-        // Explicit parameters continue straight to the engine.
-        "layer.newFillLayer.solidColor" if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::solid_fill_ui::open_new(app).ok_or_else(|| no_document("no document is open"))?;
+        // so Cancel leaves neither an orphan layer nor an undo/redo history entry. Fill Behind (the cut-out bar's
+        // bucket, #19674) works the same way. Explicit parameters continue straight to the engine.
+        "layer.newFillLayer.solidColor" | photocraft_engine::solid_fill_cmds::FILL_BEHIND if params.as_object().is_none_or(|o| o.is_empty()) => {
+            let dialog = crate::solid_fill_ui::open_interactive(app, id).ok_or_else(|| no_document("no document is open"))?;
             Ok(dialog_reply(dialog))
         }
         // Solid Color fills and solid-colour shapes use the Color Picker, Pattern fills the Pattern
@@ -1022,36 +1044,24 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.run(id, params.clone())
         })()),
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
-        "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore"
-            if params.as_object().is_none_or(|object| object.is_empty()) =>
-        {
-            Some((|| {
-                if crate::type_tool::step_bare_caret_size(app, id) {
-                    return Ok(Value::Null);
+        // Type › Match Font… without params: its window (with params: the engine searches or applies).
+        crate::dialogs::match_font_ui::COMMAND if params.as_object().is_none_or(|object| object.is_empty()) => Some(crate::dialogs::match_font_ui::open(app)),
+        command if steps_type_size(command) && params.as_object().is_none_or(|object| object.is_empty()) => Some((|| {
+            if crate::type_tool::step_bare_caret_size(app, id) {
+                return Ok(Value::Null);
+            }
+            let target = type_command_target(app).ok_or("the active layer is not a type layer")?;
+            app.run(id, target)
+        })()),
+        command if formats_type(command) && ["layer", "layers", "range"].iter().all(|key| params.get(key).is_none()) => Some((|| {
+            let Some(mut target) = crate::type_tool::formatting_params(app) else { return app.run(id, params.clone()) };
+            if let Some(properties) = params.as_object() {
+                for (key, value) in properties {
+                    target[key] = value.clone();
                 }
-                let target = type_command_target(app).ok_or("the active layer is not a type layer")?;
-                app.run(id, target)
-            })())
-        }
-        command
-            if (command.starts_with("type.antiAlias.")
-                || command.starts_with("type.orientation.")
-                || command.starts_with("type.openType.")
-                || matches!(command, "type.warpText" | "type.loadDefaultTypeStyles"))
-                && params.get("layer").is_none()
-                && params.get("layers").is_none()
-                && params.get("range").is_none() =>
-        {
-            Some((|| {
-                let Some(mut target) = crate::type_tool::formatting_params(app) else { return app.run(id, params.clone()) };
-                if let Some(properties) = params.as_object() {
-                    for (key, value) in properties {
-                        target[key] = value.clone();
-                    }
-                }
-                app.run(id, target)
-            })())
-        }
+            }
+            app.run(id, target)
+        })()),
         "type.editText" => Some((|| {
             crate::type_tool::edit_active(app, ctx)?;
             if let Some(focus) = ctx.memory(|memory| memory.focused()) {
@@ -1075,17 +1085,32 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
-        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path.
+        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path. The clipboard text reaches the
+        // editor once the window answers its paste request, a frame later, so the reply says a text paste is under way
+        // rather than what was pasted (#18254).
         "edit.paste" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) && params.as_object().is_none_or(|object| object.is_empty()) => {
             use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
             fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
-            Some(Ok(Value::Null))
+            Some(Ok(json!({"text": true, "pending": true})))
         }
         // While editing type without the editor's focus, Paste inserts clipboard text at the caret (#18254), not an
         // image layer.
         "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => Some(paste_into_type_edit(app, ctx)),
         _ => None,
     }
+}
+
+/// Commands already dispatched to the edited text or selected Type layers, rather than the
+/// active layer. The enabled check must use that same target while a mask keeps a pixel layer active.
+pub(super) fn formats_type(id: &str) -> bool {
+    id.starts_with("type.antiAlias.")
+        || id.starts_with("type.orientation.")
+        || id.starts_with("type.openType.")
+        || matches!(id, "type.warpText" | "type.loadDefaultTypeStyles")
+}
+
+pub(super) fn steps_type_size(id: &str) -> bool {
+    matches!(id, "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore")
 }
 
 /// Whether keyboard focus is on a framework text editor (the type editor is the one open while `text_edit` is set).
@@ -1147,11 +1172,15 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.set_snap(enabled);
             Some(Ok(json!(enabled)))
         }
-        "view.rulers" | "view.show.grid" | "view.lockGuides" => {
+        "view.show.grid" => {
+            let enabled = !app.active_show().grid;
+            app.set_show_grid(enabled);
+            Some(Ok(json!(enabled)))
+        }
+        "view.rulers" | "view.lockGuides" => {
             let extras = &mut app.ui.extras;
             let slot = match id {
                 "view.rulers" => &mut extras.rulers,
-                "view.show.grid" => &mut extras.grid,
                 _ => &mut extras.lock_guides,
             };
             *slot = !*slot;
@@ -1163,8 +1192,9 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         }
         // View › Show › Guides masters Canvas Guides and Artboard Guides (#18533).
         "view.show.guides" => {
+            app.sync_document_show();
             let canvas_only = super::view_cmds::canvas_guides_only(app);
-            let show = &mut app.ui.view.show;
+            let show = app.ui.view.show;
             let (canvas, artboard) = (show.canvas_guides, show.artboard_guides);
             let (next_canvas, next_artboard) = if canvas_only {
                 (!canvas, artboard)
@@ -1176,8 +1206,7 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                     (false, true) => (true, false),
                 }
             };
-            show.canvas_guides = next_canvas;
-            show.artboard_guides = next_artboard;
+            app.set_show_guide_kinds(next_canvas, next_artboard);
             let shown = next_canvas || (!canvas_only && next_artboard);
             app.ui.extras.guides = shown;
             if shown {

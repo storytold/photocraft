@@ -119,6 +119,7 @@ fn text_shape_smart_raw_blocks_survive() {
             vector_preview: None,
             svgz_as_vector: false,
             source: SmartSource::Linked { path: String::new() },
+            source_size: None,
             transform: photocraft_geom::Affine::IDENTITY,
             smart_filters: vec![],
             cache: Some(cache.clone()),
@@ -187,6 +188,7 @@ fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
                 stack_mode: None,
                 interpolation: None,
                 perspective: None,
+                source_size: None,
             }),
         );
         smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"pcVz", Arc::new(kept))];
@@ -224,6 +226,7 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
             stack_mode: None,
             interpolation: None,
             perspective: None,
+            source_size: None,
         }),
     );
     smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"pcVz", Arc::new(vec![0u8, 0, 0, 2]))];

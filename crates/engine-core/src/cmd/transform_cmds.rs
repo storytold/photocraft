@@ -301,15 +301,6 @@ fn warp_gray_selected_with(s: &Surface, sel: &Surface, h: &Homography, interp: I
 
 /// Warp a selected grayscale patch using the supplied geometry: `warp` moves the lifted grey + alpha values
 /// (given their bounds), `whole` moves `s` when it isn't a single grey channel.
-pub(crate) fn move_gray_selected(
-    s: &Surface,
-    sel: &Surface,
-    warp: &dyn Fn(&Surface, Rect) -> Result<Surface>,
-    whole: &dyn Fn(&Surface) -> Result<Surface>,
-) -> Result<Surface> {
-    move_gray_selected_with(s, sel, warp, whole, &Interrupt::NONE)
-}
-
 pub(crate) fn move_gray_selected_with(
     s: &Surface,
     sel: &Surface,

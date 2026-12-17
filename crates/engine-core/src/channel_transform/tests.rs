@@ -45,6 +45,24 @@ pub(super) fn selection(s: &mut Session, kind: u8) {
 }
 
 #[test]
+fn implicit_geometry_keeps_the_multichannel_all_inks_target() {
+    let mut s = session(ColorMode::Rgb, SampleType::U8);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.channel_view.all_inks);
+    let before = st.doc.clone();
+    for (command, args) in [("layer.translate", json!({"dx": 2})), ("edit.transform.rotate90Cw", json!({}))] {
+        // The composite may refuse the edit. In either case it must preserve all ink planes.
+        let _ = s.execute(command, args);
+        assert_eq!(s.active().unwrap().doc.channels, before.channels, "{command} changed a single ink");
+    }
+    s.execute("layer.translate", json!({"dx": 2, "target": {"channel": 0}})).unwrap();
+    let after = &s.active().unwrap().doc.channels;
+    assert_ne!(after[0].surface, before.channels[0].surface);
+    assert_eq!(after[1..], before.channels[1..]);
+}
+
+#[test]
 fn colour_transforms_preserve_every_other_encoded_component_and_background() {
     for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {

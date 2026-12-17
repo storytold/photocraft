@@ -146,6 +146,25 @@ pub fn sample_rgba8(s: &Session, all_layers: bool) -> Result<(Rect, Vec<[u8; 4]>
     }
 }
 
+/// The colour channels targeted in the Channels panel (one or several, never all of them), which
+/// are the only ones the wand compares; the others are hidden on the canvas.
+fn selected_wand_colors(s: &Session) -> Option<crate::color_channels::ColorChannels> {
+    let st = s.active()?;
+    st.channel_view.color_selection(crate::channel_cmds::color_count(&st.doc))
+}
+
+/// Zero every colour component of interleaved `pixels` (`stride` values each, the colour
+/// components first) that is not in `colors`, so only the targeted ones can tell pixels apart.
+fn keep_wand_colors(pixels: &mut [u8], stride: usize, components: usize, colors: crate::color_channels::ColorChannels) {
+    for pixel in pixels.chunks_exact_mut(stride) {
+        for (c, value) in pixel.iter_mut().enumerate().take(components) {
+            if !colors.contains(c) {
+                *value = 0;
+            }
+        }
+    }
+}
+
 /// The Magic Wand's picture in a document's own colour channels (#11785): the stored levels of
 /// the active layer, `channels` of them per pixel with the alpha last.
 struct DocumentChannels {
@@ -284,9 +303,20 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(EngineError::Other(WAND_GROUP_TARGET_ERROR.into()));
             }
             match wand_document_channels(s, all_layers) {
-                Some(d) => WandPicture::Channels(d),
+                Some(mut d) => {
+                    // A Lab or CMYK document compares only the targeted components of its own channels.
+                    if let Some(colors) = selected_wand_colors(s) {
+                        let components = d.alpha.unwrap_or(d.channels);
+                        keep_wand_colors(&mut d.levels, d.channels, components, colors);
+                    }
+                    WandPicture::Channels(d)
+                }
                 None => {
-                    let (area, img) = sample_rgba8(s, all_layers)?;
+                    let (area, mut img) = sample_rgba8(s, all_layers)?;
+                    if let Some(colors) = selected_wand_colors(s).filter(|_| s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb)) {
+                        // The wand compares the targeted components while retaining the sample's alpha.
+                        keep_wand_colors(img.as_flattened_mut(), 4, 3, colors);
+                    }
                     WandPicture::Rgba(area, img)
                 }
             }
@@ -1042,6 +1072,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod wand_rgb_channel_tests;
 
 #[cfg(test)]
 #[path = "polygon_lasso_off_canvas_selection_tests.rs"]

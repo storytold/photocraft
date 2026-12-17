@@ -48,7 +48,7 @@ pub(crate) fn channel_target(app: &PhotocraftApp) -> Option<MoveTarget> {
         return st.active_layer.map(MoveTarget::Mask);
     }
     match st.channel_view.target {
-        ChannelTarget::Alpha(i) => Some(MoveTarget::Alpha(i)),
+        ChannelTarget::Alpha(i) if !st.channel_view.all_inks => Some(MoveTarget::Alpha(i)),
         ChannelTarget::Composite | ChannelTarget::LayerMask if st.doc.quick_mask.is_some() => Some(MoveTarget::QuickMask),
         ChannelTarget::Color(_) => st.active_layer.zip(color_target(app)).map(|(id, colors)| MoveTarget::Color(id, colors)),
         _ => None,
@@ -844,6 +844,30 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             Some((target, _)) => (None, target.bounds(&doc).is_some_and(|b| b.size().area() > LIVE_LIMIT / 16)),
             None => {
                 let bounds = bounds.map(|b| moving.iter().filter_map(|id| shape_reach(doc.layer(*id)?, canvas)).fold(b, |acc, r| acc.union(&r)));
+                // A surface mockup can extend differently on either side at its new position.
+                let reach = moving
+                    .iter()
+                    .filter_map(|id| doc.layer(*id))
+                    .filter_map(|layer| match &layer.content {
+                        photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled => Some(sm),
+                        _ => None,
+                    })
+                    .flat_map(|sm| sm.smart_filters.iter())
+                    .filter(|f| f.visible && f.params["__mockupSurface"] == true)
+                    .flat_map(|f| [&f.params["horizontal"], &f.params["vertical"]])
+                    .filter_map(serde_json::Value::as_f64)
+                    .map(|scale| (scale.abs().min(999.0) * 2.56).ceil() as i32)
+                    .max()
+                    .unwrap_or(0);
+                let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
+                let dependent = mockups.iter().any(|id| !moving.contains(id));
+                let plane_projection = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
+                    matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
+                        f.visible && f.params["__mockupMode"] == "architecture" && f.params["__mockupPerspective"].as_f64().unwrap_or(100.0) > 0.0
+                    ))
+                });
+                let bounds = if dependent || plane_projection { None } else { bounds };
+                let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
                 (bounds, over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds))
             }
         };

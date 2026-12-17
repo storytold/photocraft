@@ -495,6 +495,8 @@ fn selected_pixels(depth: u32) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) 
     app.ui.tool_options.move_auto_select = true;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
+    // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+    app.ui.panels.context_task_bar = false;
     let id = app.session.active().unwrap().active_layer.unwrap();
     (app, id)
 }
@@ -916,7 +918,10 @@ fn a_snapshot_uploads_straight_alpha_the_way_the_canvas_does() {
     let mut app = banded();
     start_costly_drag(&mut app);
     let (tx, rx) = std::sync::mpsc::channel();
-    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").rx = Some(rx);
+    let snapshot = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot");
+    // The input frames may already have uploaded the real picture on the app's context.
+    snapshot.textures.clear();
+    snapshot.rx = Some(rx);
     let mut px = photocraft_raster::scratch::take(1, [0.0; 4]);
     px[0] = [1.0, 0.0, 0.0, 0.5];
     tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
@@ -966,12 +971,14 @@ fn a_costly_drag_shows_a_snapshot_and_its_drop_redraws_where_the_layers_land() {
     let m = egui::Modifiers::NONE;
     crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
     crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2148.0, y: 94.0, pressure: 1.0 }, m);
+    // The input frames may already have received the render. Hold it while checking the pending state.
+    let already_rendered = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").picture.take();
     assert!(super::display_doc(&mut app, 0).is_none(), "the canvas is unchanged until the snapshot arrives");
     assert!(super::snapshot_drag(&app), "no arrow: a snapshot is on its way");
 
     let s = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot");
     let rect = s.rect;
-    let buf = s.rx.take().unwrap().recv_timeout(std::time::Duration::from_secs(120)).expect("the snapshot render");
+    let buf = already_rendered.unwrap_or_else(|| s.rx.take().unwrap().recv_timeout(std::time::Duration::from_secs(120)).expect("the snapshot render"));
     let (w, h) = (buf.rect.width() as usize, buf.rect.height() as usize);
     assert!(w <= super::SNAPSHOT_SIDE as usize && h <= super::SNAPSHOT_SIDE as usize, "reduced: {w}×{h}");
     let at = |x: i32, y: i32| {

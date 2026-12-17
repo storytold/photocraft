@@ -197,11 +197,6 @@ fn clear_layer(fmt: PixelFormat) -> Surface {
     s
 }
 
-fn same_pixels(a: &Surface, b: &Surface) -> bool {
-    let r = Rect::new(-10, -10, 800, 800);
-    a.read_region(r) == b.read_region(r)
-}
-
 #[test]
 fn tiled_clear_and_fill_match_one_pass_over_the_area() {
     let mut formats = Vec::new();
@@ -230,6 +225,14 @@ fn tiled_clear_and_fill_match_one_pass_over_the_area() {
     let mut runs = || {
         case += 1;
         sweep.includes(case)
+    };
+    let mut actual_pixels = Vec::new();
+    let mut reference_pixels = Vec::new();
+    let mut same_pixels = |a: &Surface, b: &Surface| {
+        let r = Rect::new(-10, -10, 800, 800);
+        a.read_region_into(r, &mut actual_pixels);
+        b.read_region_into(r, &mut reference_pixels);
+        actual_pixels == reference_pixels
     };
     for fmt in formats {
         let s = clear_layer(fmt);
