@@ -5,15 +5,24 @@
 //! thread) so each pass is deterministic.
 
 use crate::PhotocraftApp;
-use craft::ui::dialog::{DialogId, StackDialog as _};
-use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog};
+use craft::host::{Picked, ScriptedFiles};
+use craft::ui::dialog::{DialogId, StackDialog};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 const COMMAND: &str = "image.mode.colorTable";
 
 /// The measured test document: four 2x2 bars, red, green, blue and yellow, as an Indexed Color image.
 fn bars_app() -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    bars_app_with(crate::Services::default())
+}
+
+/// [`bars_app`] over `services`.
+fn bars_app_with(services: crate::Services) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.background_jobs = false;
     app.run("file.new", json!({"width": 8, "height": 2, "background": "white"})).expect("a document");
     app.session
@@ -28,6 +37,25 @@ fn bars_app() -> Box<PhotocraftApp> {
         })
         .expect("paint the bars");
     app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).expect("Indexed Color");
+    app.sync_views();
+    app
+}
+
+/// An Indexed Color document whose table has a transparent entry: two bars and a clear pixel.
+fn transparent_bars_app(services: crate::Services) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 4, "height": 2, "depth": 32, "background": "transparent"})).expect("a document");
+    app.session
+        .edit("Bars", |doc, active| {
+            let format = doc.pixel_format();
+            let surface = doc.layer_mut(active.expect("a layer")).expect("the layer").surface_mut().expect("pixels");
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 2, 2), &photocraft_raster::from_rgba(&format, [1.0, 0.0, 0.0, 1.0]));
+            Ok(())
+        })
+        .expect("paint the bar");
+    app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).expect("Indexed Color");
+    assert!(app.session.active().expect("a document").doc.color_table.as_ref().expect("a table").transparent.is_some(), "the document has a transparent entry");
     app.sync_views();
     app
 }
@@ -66,6 +94,37 @@ fn pixels(doc: &photocraft_doc::Document) -> Vec<[u8; 3]> {
 /// The left pixel of each bar.
 fn bars(doc: &photocraft_doc::Document) -> Vec<[u8; 3]> {
     pixels(doc).into_iter().step_by(2).take(4).collect()
+}
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// The app drawn through `dialogs::run`, as the window shows its dialogs.
+fn harness(app: Box<PhotocraftApp>) -> H {
+    let h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(900.0, 900.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h
+}
+
+fn fields_of(app: &PhotocraftApp, id: DialogId) -> DialogFields {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the dialog is open").fields().clone()
+}
+
+/// The dialog's values as the command's params.
+fn params_of(app: &PhotocraftApp, id: DialogId) -> Value {
+    crate::filter_dialog::command_params(COMMAND, &fields_of(app, id))
+}
+
+/// Image › Mode › Color Table… opened over the harness, then the pass that loads the form.
+fn opened(h: &mut H) -> DialogId {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).expect("the command opens its dialog");
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.get::<HostedParamDialog>().map(StackDialog::id).expect("a parameter dialog is open");
+    h.run_steps(3);
+    id
 }
 
 #[test]
@@ -160,6 +219,73 @@ fn the_preview_box_is_on_again_after_it_was_cleared_and_the_dialog_cancelled() {
     crate::dialogs::testing::confirm(&mut app, id).expect("OK runs the command");
     let id = open(&mut app);
     assert!(previewing(&app, id), "the box is on again after an OK with it cleared");
+}
+
+/// #24019: Load… then a preset picked after it, through the dialog's own Load… footer button.
+/// The loaded colours and transparent entry are dropped from the params and the applied table:
+/// the preset replaces them, and `transparent: null` clears the document's old index.
+#[test]
+fn a_preset_picked_after_load_replaces_the_loaded_colours_and_clears_transparency() {
+    let files = Arc::new(ScriptedFiles::held());
+    let app = transparent_bars_app(crate::Services { files: Some(files.clone()), ..Default::default() });
+    let mut h = harness(app);
+    let id = opened(&mut h);
+    assert!(fields_of(h.state(), id).get("colors").is_none(), "the dialog opens with no loaded colours");
+
+    h.get_by_label("Load…").click();
+    h.run_steps(2);
+    let act = photocraft_engine::swatch_cmds::act_bytes(&[[255, 0, 0], [0, 255, 0], [0, 0, 255]], Some(1)).expect("an .act file");
+    files.answer(Picked::Contents(vec![("table.act".into(), act)])).expect("the Load… picker is open");
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    let loaded = fields_of(h.state(), id);
+    assert_eq!(loaded.text("table"), Some("custom"), "Load… selects Custom");
+    assert_eq!(
+        loaded.get("colors"),
+        Some(&FieldValue::List(vec![FieldValue::Text("#ff0000".into()), FieldValue::Text("#00ff00".into()), FieldValue::Text("#0000ff".into()),])),
+        "Load… fills the colours: {loaded:?}"
+    );
+    assert_eq!(loaded.int("transparent"), Some(1), "Load… fills the transparent entry");
+
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "table", json!("blackBody")).expect("the Table menu takes a preset");
+    h.run_steps(3);
+    let params = params_of(h.state(), id);
+    assert_eq!(params["table"], json!("blackBody"));
+    assert!(params.get("colors").is_none(), "the loaded colours do not ride along: {params}");
+    assert_eq!(params.get("transparent"), Some(&Value::Null), "the preset clears the document's transparent entry: {params}");
+
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let table = h.state().session.active().expect("a document").doc.color_table.clone().expect("a table");
+    assert_eq!(table.colors.len(), 256, "the preset's 256 entries were applied");
+    assert_eq!(table.transparent, None, "the document's old transparent entry is cleared");
+}
+
+/// #24019 review: Load… then Reset in the dialog restores the opening values, so neither the
+/// loaded colours nor the transparent entry are sent.
+#[test]
+fn reset_after_load_drops_the_loaded_colours_and_transparency() {
+    let files = Arc::new(ScriptedFiles::held());
+    let app = bars_app_with(crate::Services { files: Some(files.clone()), ..Default::default() });
+    let mut h = harness(app);
+    let id = opened(&mut h);
+    h.get_by_label("Load…").click();
+    h.run_steps(2);
+    let act = photocraft_engine::swatch_cmds::act_bytes(&[[0, 255, 255], [255, 0, 255]], Some(1)).expect("an .act file");
+    files.answer(Picked::Contents(vec![("table.act".into(), act)])).expect("the Load… picker is open");
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    assert!(fields_of(h.state(), id).get("colors").is_some(), "Load… filled the dialog");
+
+    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some(), "Reset keeps the dialog open");
+    let fields = fields_of(h.state(), id);
+    assert!(fields.get("colors").is_none(), "Reset drops the loaded colours: {fields:?}");
+    assert!(fields.get("transparent").is_none(), "Reset drops the loaded transparent entry: {fields:?}");
+    let params = params_of(h.state(), id);
+    assert!(params.get("colors").is_none() && params.get("transparent").is_none(), "Reset's params carry neither: {params}");
 }
 
 /// OK still makes one "Color Table" step, with the pixels the preview showed.
