@@ -1551,6 +1551,9 @@ pub(crate) enum ToolPresetsCommand {
     /// Ask to save the list, then put a chosen file's tool presets in its place.
     #[command(label = "Replace Tool Presets…")]
     ReplacePresets,
+    /// Make a brush preset of the selected tool preset, enabled for a preset of a brush tool.
+    #[command(label = "Convert to Brush Preset")]
+    ConvertOne,
     /// Ask, then make brush presets of the tool presets that can become one (#19840); enabled even when none can.
     #[command(label = "Convert All to Brush Presets…")]
     ConvertAll,
@@ -1584,7 +1587,7 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         &[C::ResetTool, C::ResetAllTools],
         &[C::PresetManager],
         &[C::ResetPresets, C::LoadPresets, C::SavePresets, C::ReplacePresets],
-        &[C::ConvertAll],
+        &[C::ConvertOne, C::ConvertAll],
         &[C::PrintSizeSet, C::TypeSet],
     ];
     let mut rows = Vec::new();
@@ -1638,6 +1641,8 @@ pub(crate) fn tool_presets_menu_entries(app: &PhotocraftApp) -> Vec<Entry<ToolPr
 #[derive(MemoProps)]
 struct ToolPresetsMenuFacts {
     selected: bool,
+    /// The selected listed preset belongs to a tool that converts to a brush preset.
+    convertible: bool,
     sorted: bool,
     current_tool_only: bool,
     style: ToolPresetsListStyle,
@@ -1651,6 +1656,9 @@ impl ToolPresetsMenuFacts {
     fn of(app: &PhotocraftApp) -> Self {
         ToolPresetsMenuFacts {
             selected: visible_tool_preset(app).is_some(),
+            convertible: visible_tool_preset(app)
+                .and_then(|name| tool_presets::listed(app).into_iter().find(|(preset, _)| *preset == name))
+                .is_some_and(|(_, tool)| photocraft_engine::presets::tools::converts_to_brush_preset(&tool)),
             sorted: app.session.presets().tool_presets_sorted,
             current_tool_only: current_tool_only(app),
             style: tool_presets_list_style(app),
@@ -1667,6 +1675,7 @@ impl ToolPresetsMenuFacts {
         vec![
             (C::Rename.into(), CommandState::new().enabled(self.selected)),
             (C::Delete.into(), CommandState::new().enabled(self.selected)),
+            (C::ConvertOne.into(), CommandState::new().enabled(self.convertible)),
             (C::SortByTool.into(), checked(self.sorted)),
             (C::ShowAll.into(), checked(!self.current_tool_only)),
             (C::ShowCurrent.into(), checked(self.current_tool_only)),
@@ -1729,6 +1738,7 @@ fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
         C::LoadPresets => tl!("Load Tool Presets…"),
         C::SavePresets => tl!("Save Tool Presets…"),
         C::ReplacePresets => tl!("Replace Tool Presets…"),
+        C::ConvertOne => tl!("Convert to Brush Preset"),
         C::ConvertAll => tl!("Convert All to Brush Presets…"),
         C::PrintSizeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::PRINT_SIZE_SET),
         C::TypeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::TYPE_SET),
@@ -1779,6 +1789,15 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         ToolPresetsCommand::LoadPresets => tool_preset_sets::load(app, "append"),
         ToolPresetsCommand::SavePresets => tool_preset_sets::save(app, None),
         ToolPresetsCommand::ReplacePresets => tool_preset_sets::ask_save(app, tool_preset_sets::Then::LoadInstead),
+        ToolPresetsCommand::ConvertOne => {
+            // The picker stays as it is; the panel menu reveals the new brush preset, as its row menu does.
+            if let Some(name) = visible_tool_preset(app)
+                && run(app, "tool.presets.convert", json!({"preset": name})).is_some()
+                && !app.ui.tool_preset_picker
+            {
+                let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+            }
+        }
         ToolPresetsCommand::ConvertAll => {
             crate::dialogs::convert_tool_presets_dialog::open(app);
         }
