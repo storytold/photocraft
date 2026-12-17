@@ -124,3 +124,59 @@ fn escape_after_a_pick_puts_back_a_zero_opacity() {
     h.run_steps(3);
     assert_eq!(h.state().session.tools.brush.opacity, 0.0, "Escape puts back 0 %, not the 1 % floor of typed values");
 }
+
+/// Closes the picker, runs `setup` on the app, then opens the picker again.
+fn reopen_after(h: &mut Harness<'static, Box<PhotocraftApp>>, setup: impl FnOnce(&mut PhotocraftApp)) {
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    setup(h.state_mut());
+    h.state_mut().sync_views();
+    let c = h.state().last_canvas_rect.center();
+    crate::brush_picker::open(h.state_mut(), [c.x, c.y]);
+    h.run_steps(3);
+}
+
+/// Adds user presets named `name`, copies of Soft Round with `square` as given, one per entry.
+fn add_presets(app: &mut PhotocraftApp, name: &str, squares: &[bool]) {
+    let base = app.session.tools.presets.iter().find(|p| p.name == "Soft Round").unwrap().clone();
+    let presets = std::sync::Arc::make_mut(&mut *app.session.tools.presets);
+    for &square in squares {
+        let mut p = base.clone();
+        (p.name, p.builtin, p.brush.square) = (name.into(), false, square);
+        presets.push(p);
+    }
+}
+
+#[test]
+fn escape_after_a_pick_puts_back_the_same_one_of_two_presets_sharing_a_name() {
+    let mut h = harness();
+    reopen_after(&mut h, |app| {
+        add_presets(app, "Dup", &[false, false]);
+        app.run("tools.setBrush", json!({"preset": "Dup"})).unwrap();
+        // The second "Dup", as Define Brush Preset marks the entry it appends.
+        app.session.tools.current_preset_occurrence = 1;
+    });
+    h.get_by_label_contains("Hard Round").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let tools = &h.state().session.tools;
+    assert_eq!((tools.current_preset.as_deref(), tools.current_preset_occurrence), (Some("Dup"), 1), "the second Dup is current again");
+}
+
+#[test]
+fn escape_after_a_pick_puts_back_a_square_tip_that_was_off() {
+    let mut h = harness();
+    reopen_after(&mut h, |app| {
+        add_presets(app, "Block", &[true]);
+        app.run("tools.setBrush", json!({"preset": "Block"})).unwrap();
+        app.run("tools.setBrush", json!({"brush": {"square": false}})).unwrap();
+    });
+    assert!(!h.state().session.tools.brush.square);
+    h.get_by_label_contains("Hard Round").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(brush(&h).2.as_deref(), Some("Block"), "the preset is back");
+    assert!(!h.state().session.tools.brush.square, "with the square tip off, as the brush had it");
+}

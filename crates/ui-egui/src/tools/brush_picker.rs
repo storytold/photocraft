@@ -252,6 +252,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], o
 struct BeforePick {
     brush: BrushSettings,
     preset: Option<String>,
+    /// Which of the presets sharing `preset`'s name, so a later update overwrites the one the user had.
+    occurrence: usize,
     foreground: [f32; 4],
     foreground_cmyk: Option<[f32; 4]>,
     foreground_model: Option<(RoleModel, [f32; 3])>,
@@ -267,6 +269,7 @@ fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
     let before = BeforePick {
         brush: (*tools.brush).clone(),
         preset: tools.current_preset.clone(),
+        occurrence: tools.current_preset_occurrence,
         foreground: tools.foreground,
         foreground_cmyk: tools.picked_role_cmyk(0),
         foreground_model: tools.picked_role_model(0),
@@ -284,7 +287,13 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
     };
     let known = named.as_ref().filter(|name| app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)));
     let params = match known {
-        Some(name) => json!({ "preset": name }),
+        Some(name) => {
+            // The same one of the presets sharing the name, when it is still there.
+            let same = before.preset.as_ref().is_some_and(|b| b.eq_ignore_ascii_case(name));
+            let count = app.session.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).count();
+            let occurrence = if same && before.occurrence < count { before.occurrence } else { 0 };
+            json!({ "preset": name, "presetOccurrence": occurrence })
+        }
         None => json!({ "reset": true }),
     };
     if let Err(e) = app.run("tools.setBrush", params) {
@@ -293,7 +302,11 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
     }
     // The preset brings its own values; the brush the user had goes over them, a 0 % opacity from the HUD drag included
     // (#17618): the 1 % floor is for typed values, not for putting back one the brush held.
-    let patch = brush_patch(&app.session.tools.brush, &before.brush);
+    let mut patch = brush_patch(&app.session.tools.brush, &before.brush);
+    // The patch leaves out a square tip that is off (it serialises only when on), so a preset's square tip would stay.
+    if app.session.tools.brush.square != before.brush.square {
+        patch["square"] = json!(before.brush.square);
+    }
     if patch.as_object().is_some_and(|o| !o.is_empty())
         && let Err(e) = app.run("tools.setBrush", json!({ "brush": patch, "allowZeroOpacity": true }))
     {
