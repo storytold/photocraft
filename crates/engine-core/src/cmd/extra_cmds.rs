@@ -1157,6 +1157,8 @@ fn rasterize_label(only: Option<&str>) -> &'static str {
 
 fn nothing_to_rasterize(only: Option<&str>, many: bool) -> EngineError {
     EngineError::Other(match (only, many) {
+        (Some("strokes"), false) => "the layer is not a stroke layer".into(),
+        (Some("strokes"), true) => "none of the selected layers is a stroke layer".into(),
         (Some(k), false) => format!("the layer is not a {k} layer"),
         (Some(k), true) => format!("none of the selected layers is a {k} layer"),
         (None, false) => "the layer has nothing to rasterize".into(),
@@ -1471,9 +1473,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "Layer",
             &["Layer", "Rasterize"],
             None,
-            r##"{"layer":id?} (no layer: every selected layer it applies to)"##,
+            r##"{"layer":id?,"only":"strokes"? (just a stroke layer's strokes: a vector mask stays a vector mask)} (no layer: every selected layer it applies to)"##,
             has_layer,
-            |s, p| rasterize(s, p, None)
+            |s, p| match p.get("only") {
+                None | Some(Value::Null) => rasterize(s, p, None),
+                Some(Value::String(kind)) if kind == "strokes" => rasterize(s, p, Some("strokes")),
+                Some(_) => Err(EngineError::BadParams { cmd: "layer.rasterize.layer".into(), msg: "`only` must be \"strokes\"".into() }),
+            }
         ),
         spec!("layer.rasterize.allLayers", "All Layers", &["Layer", "Rasterize"], None, "{}", has_doc, |s, _| rasterize_all(s)),
         spec!(

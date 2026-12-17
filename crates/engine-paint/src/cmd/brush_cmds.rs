@@ -976,8 +976,8 @@ fn stroke_layer_target(s: &Session, p: &Value) -> Result<Option<photocraft_doc::
 /// into pixels. With Symmetry on, its mirrored strokes are added in the same history step, as the
 /// pixel Brush paints them. What a stroke layer cannot keep is refused with what to do instead,
 /// never dropped: the Eraser and Clear, Fill, brush settings the path can't keep
-/// ([`unkept_setting`]), a blend mode other than Normal (Behind included), Flow below 100 %, Lock
-/// Transparent Pixels and an active selection, which can't cut a path.
+/// ([`unkept_setting`]), Spacing above 100 %, a blend mode other than Normal (Behind included),
+/// Flow below 100 %, Lock Transparent Pixels and an active selection, which can't cut a path.
 fn add_vector_stroke(s: &mut Session, p: &Value, id: photocraft_doc::LayerId, brush: BrushSettings, pts: &[StrokePoint]) -> Result<Value> {
     if brush.erase || clear_mode(p) {
         return Err(bad("paint.stroke", "the Eraser can't erase on a stroke layer yet; rasterize the layer (Layer › Rasterize › Layer) to erase its pixels"));
@@ -1006,6 +1006,13 @@ fn add_vector_stroke(s: &mut Session, p: &Value, id: photocraft_doc::LayerId, br
             format!(
                 "a stroke layer keeps each stroke as one smooth path and can't keep {setting}; turn it off in the Brush Settings panel, or rasterize the layer (Layer › Rasterize › Layer) to paint with it"
             ),
+        ));
+    }
+    // Above 100 % the pixel Brush's dabs stand apart; a swept path would join them into a line.
+    if brush.spacing_enabled && brush.spacing > 1.0 {
+        return Err(bad(
+            "paint.stroke",
+            "a stroke layer draws each stroke as one continuous line and can't keep Spacing above 100 %; set Spacing to 100 % or less in the Brush Settings panel, or rasterize the layer (Layer › Rasterize › Layer) to paint separate dabs",
         ));
     }
     // The mode the stroke would paint in: the command's `mode`, else the brush's own (a preset's).

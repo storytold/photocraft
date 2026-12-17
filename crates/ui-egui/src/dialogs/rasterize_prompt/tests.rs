@@ -139,6 +139,26 @@ fn the_brush_draws_on_a_stroke_layer_and_other_pixel_tools_ask() {
     assert_eq!(active_content(&app), "Pixel");
 }
 
+/// The stroke layer's question is about its strokes only: OK leaves a vector mask editable.
+#[test]
+fn ok_on_a_masked_stroke_layer_keeps_the_vector_mask() {
+    let mut app = app_with(Kind::Strokes);
+    app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    app.ui.vector_mask_target = false;
+    app.sync_mask_targets();
+    app.ui.tool = Tool::Pencil;
+    let before = past(&app);
+    click(&mut app, 30.0, 20.0);
+    let id = prompt(&app).expect("the Pencil asks to rasterize");
+    answer(&mut app, id);
+    assert_eq!(active_content(&app), "Pixel");
+    assert_eq!(past(&app), before + 1);
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(layer.vector_mask.is_some(), "the vector mask stays a vector mask");
+    assert!(layer.mask.is_none(), "no pixel mask was made from it");
+}
+
 #[test]
 fn cancel_does_nothing() {
     let mut app = app_with(Kind::Type);

@@ -463,6 +463,17 @@ fn brush_settings_a_stroke_cant_keep_are_refused() {
     s.execute("paint.stroke", line(json!({"shapeDynamics": {"enabled": true, "size": {"jitter": 0.5, "minimum": 1.0}}}))).unwrap();
 }
 
+/// Spacing above 100 % leaves gaps between the pixel Brush's dabs, which one swept path would
+/// close into a solid line, so it is refused; at 100 % the dabs touch and the stroke is kept.
+#[test]
+fn spacing_above_100_percent_is_refused_on_a_stroke_layer() {
+    let (mut s, id) = doc_with_stroke_layer();
+    let line = |spacing: f64| json!({"points": [[10, 20], [90, 20]], "size": 8, "brush": {"spacing": spacing}});
+    let err = refused(&mut s, id, line(2.0));
+    assert!(err.contains("Spacing") && err.contains("Rasterize"), "{err}");
+    s.execute("paint.stroke", line(1.0)).unwrap();
+}
+
 /// A selection can't cut a path, so a stroke on a stroke layer with a selection active is refused
 /// with what to do instead, rather than kept whole outside the selection.
 #[test]

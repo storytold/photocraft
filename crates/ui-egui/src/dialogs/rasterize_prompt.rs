@@ -248,7 +248,9 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
         return Err(why);
     }
     let revision = app.session.active().map(|st| st.revision);
-    let r = app.run(kind.command(), json!({ "layer": layer }))?;
+    // Rasterize Layer also takes a vector mask with it; the question is only about the strokes.
+    let params = if kind == Kind::Strokes { json!({ "layer": layer, "only": "strokes" }) } else { json!({ "layer": layer }) };
+    let r = app.run(kind.command(), params)?;
     // A painting tool's prompt names its step as the reference does (#12888, #17562): "Rasterize
     // Layer" for type, smart object and fill layers. The shape prompt is not measured and keeps
     // today's name; Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
