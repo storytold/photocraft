@@ -7,8 +7,10 @@
 //! Case rules follow common spell checkers: a lowercase dictionary word may be written
 //! capitalised or in all caps; a capitalised entry (proper noun) must keep its capital. Trailing
 //! possessive `'s` is ignored, typographic apostrophes count as `'`, and tokens containing digits
-//! are skipped.
+//! are skipped. Decomposed accents (`cafe\u{301}` for `café`, as macOS text often arrives) are
+//! composed before lookup, so they check exactly like the precomposed spelling.
 
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -246,8 +248,9 @@ impl Dictionary {
             if word.is_empty() {
                 continue;
             }
+            let word = compose(word);
             let lower = word.to_lowercase();
-            let literal = (word != lower.as_str()).then(|| word.into());
+            let literal = (&*word != lower.as_str()).then(|| Box::from(&*word));
             let form = WordForm { literal, rank };
             match by_lower.entry(Arc::from(lower)) {
                 Entry::Vacant(entry) => {
@@ -292,7 +295,9 @@ impl Dictionary {
             return true;
         }
         let lower = w.to_lowercase();
-        if user.contains(&lower) {
+        // User words arrive lowercased but may be stored decomposed; try that spelling of
+        // the word too instead of scanning (and composing) the whole user dictionary.
+        if user.contains(&lower) || decompose(&lower).is_some_and(|d| user.contains(&d)) {
             return true;
         }
         let Some(forms) = self.by_lower.get(lower.as_str()) else {
@@ -396,9 +401,85 @@ impl Dictionary {
     }
 }
 
-/// Typographic apostrophes → `'`.
+/// Typographic apostrophes → `'`, decomposed accents composed (see [`compose`]).
 fn normalize(w: &str) -> String {
-    w.replace(['\u{2019}', '\u{2018}', '\u{02BC}'], "'")
+    compose(w).replace(['\u{2019}', '\u{2018}', '\u{02BC}'], "'")
+}
+
+/// A mark drawn on the character before it (the ranges word navigation uses,
+/// `layout::navigate::joins_previous`): combining diacritics and Thai marks.
+fn is_combining_mark(c: char) -> bool {
+    matches!(u32::from(c), 0x0300..=0x036F | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
+/// Canonical compositions for Latin-1 Supplement and Latin Extended-A letters: per combining
+/// mark, the base letters and the composed letters in the same order. That covers every
+/// accented letter in the bundled dictionaries; a mark with no entry here is left in place.
+const COMPOSITIONS: &[(char, &str, &str)] = &[
+    ('\u{300}', "AEIOUaeiou", "ÀÈÌÒÙàèìòù"),
+    ('\u{301}', "AEIOUYaeiouyCcLlNnRrSsZz", "ÁÉÍÓÚÝáéíóúýĆćĹĺŃńŔŕŚśŹź"),
+    ('\u{302}', "AEIOUaeiouCcGgHhJjSsWwYy", "ÂÊÎÔÛâêîôûĈĉĜĝĤĥĴĵŜŝŴŵŶŷ"),
+    ('\u{303}', "ANOanoIiUu", "ÃÑÕãñõĨĩŨũ"),
+    ('\u{304}', "AaEeIiOoUu", "ĀāĒēĪīŌōŪū"),
+    ('\u{306}', "AaEeGgIiOoUu", "ĂăĔĕĞğĬĭŎŏŬŭ"),
+    ('\u{307}', "CcEeGgIZz", "ĊċĖėĠġİŻż"),
+    ('\u{308}', "AEIOUaeiouyY", "ÄËÏÖÜäëïöüÿŸ"),
+    ('\u{30a}', "AaUu", "ÅåŮů"),
+    ('\u{30b}', "OoUu", "ŐőŰű"),
+    ('\u{30c}', "CcDdEeLlNnRrSsTtZz", "ČčĎďĚěĽľŇňŘřŠšŤťŽž"),
+    ('\u{327}', "CcGgKkLlNnRrSsTt", "ÇçĢģĶķĻļŅņŖŗŞşŢţ"),
+    ('\u{328}', "AaEeIiUu", "ĄąĘęĮįŲų"),
+];
+
+/// `w` with decomposed Latin accents composed (`cafe\u{301}` → `café`), so a decomposed word
+/// looks up the same dictionary entry as its precomposed spelling instead of missing it (or,
+/// worse, matching the unaccented word). Borrowed when there is nothing to compose.
+fn compose(w: &str) -> Cow<'_, str> {
+    if !w.chars().any(is_combining_mark) {
+        return Cow::Borrowed(w);
+    }
+    let mut out = String::with_capacity(w.len());
+    for c in w.chars() {
+        let composed = is_combining_mark(c).then(|| {
+            let base = out.chars().next_back()?;
+            let (_, bases, letters) = COMPOSITIONS.iter().find(|(mark, ..)| *mark == c)?;
+            letters.chars().nth(bases.chars().position(|b| b == base)?)
+        });
+        match composed.flatten() {
+            Some(letter) => {
+                out.truncate(out.len() - out.chars().next_back().map_or(0, char::len_utf8));
+                out.push(letter);
+            }
+            None => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// `w` with composed Latin accents decomposed (`café` → `cafe\u{301}`), the inverse of
+/// [`compose`]; `None` when no letter decomposes, so callers can skip a lookup that would
+/// only repeat the composed spelling.
+fn decompose(w: &str) -> Option<String> {
+    if w.is_ascii() {
+        return None;
+    }
+    let mut out = String::with_capacity(w.len());
+    let mut changed = false;
+    for c in w.chars() {
+        let split = COMPOSITIONS.iter().find_map(|(mark, bases, letters)| {
+            let base = bases.chars().nth(letters.chars().position(|l| l == c)?)?;
+            Some((base, *mark))
+        });
+        match split {
+            Some((base, mark)) => {
+                out.push(base);
+                out.push(mark);
+                changed = true;
+            }
+            None => out.push(c),
+        }
+    }
+    changed.then_some(out)
 }
 
 fn capitalize(w: &str) -> String {
@@ -409,7 +490,8 @@ fn capitalize(w: &str) -> String {
     }
 }
 
-/// Byte ranges of the words in `text`: letters/digits with inner apostrophes (hyphens split).
+/// Byte ranges of the words in `text`: letters/digits with inner apostrophes (hyphens split)
+/// and the combining marks drawn on them, so a decomposed accent stays inside its word.
 pub fn words(text: &str) -> Vec<(usize, usize)> {
     let is_apos = |c: char| matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '\u{02BC}');
     let mut out = Vec::new();
@@ -417,7 +499,9 @@ pub fn words(text: &str) -> Vec<(usize, usize)> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     for (i, &(b, c)) in chars.iter().enumerate() {
         let inner_apos = is_apos(c) && start.is_some() && chars.get(i + 1).is_some_and(|(_, n)| n.is_alphabetic());
-        if c.is_alphanumeric() || inner_apos {
+        // A mark belongs to the letter before it; one with no letter before it starts no word.
+        let mark = is_combining_mark(c) && start.is_some() && i > 0 && (chars[i - 1].1.is_alphanumeric() || is_combining_mark(chars[i - 1].1));
+        if c.is_alphanumeric() || inner_apos || mark {
             start.get_or_insert(b);
         } else if let Some(s) = start.take() {
             out.push((s, b));
@@ -599,6 +683,34 @@ mod tests {
             let _ = d.suggest(w, 8);
         }
         eprintln!("load {load:?}, suggest {:?}/word", t.elapsed() / 10);
+    }
+
+    #[test]
+    fn decomposed_accents_check_like_precomposed() {
+        // `café` is listed, `cafe` is not: decomposed text (as macOS often supplies) must not
+        // be flagged, and its token must include the combining mark.
+        let d = Dictionary::english();
+        let decomposed = "cafe\u{301}";
+        assert!(d.check("café", &none()) && !d.check("cafe", &none()));
+        assert!(d.check(decomposed, &none()), "{decomposed:?}");
+        assert!(d.check("CAFE\u{301}", &none()));
+        assert!(d.misspellings(&format!("The {decomposed} is open."), &none()).is_empty());
+        assert_eq!(words(decomposed), vec![(0, decomposed.len())]);
+        // A misspelling keeps its mark inside the reported range, and suggestions are
+        // computed from the composed form.
+        let typo = "cafe\u{301}z";
+        assert_eq!(d.misspellings(typo, &none()), vec![Misspelling { start: 0, end: typo.len(), word: typo.into() }]);
+        assert!(d.suggest(typo, 5).contains(&"café".to_string()), "{:?}", d.suggest(typo, 5));
+        // German umlauts, capitalised, against a dictionary built from decomposed entries.
+        let g = Dictionary::from_list("Ma\u{308}dchen\nscho\u{308}n\n");
+        assert!(g.check("Mädchen", &none()) && g.check("Ma\u{308}dchen", &none()));
+        assert!(g.check("schön", &none()) && g.check("scho\u{308}n", &none()));
+        assert!(!g.check("Madchen", &none()) && !g.check("schon", &none()));
+        // A user word matches in either form; a stray mark starts no word.
+        let user: HashSet<String> = ["cafe\u{301}".to_string(), "re\u{301}sume\u{301}".to_string()].into();
+        assert!(Dictionary::from_list("").check("café", &user));
+        assert!(Dictionary::from_list("").check("résumé", &user));
+        assert_eq!(words("\u{301}cafe"), vec![(2, 6)]);
     }
 
     #[test]
