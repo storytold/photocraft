@@ -32,6 +32,14 @@ case "$(uname -s)" in
     PHOTOCRAFT_CLI="$(cygpath -aw "$cli")"
     export PHOTOCRAFT_CLI
     ;;
+  Linux*)
+    # The CLI may be excluded when no droplet consumers are selected.
+    cli="$archive/target/debug/photocraft-cli"
+    if [[ -f "$cli" && -x "$cli" ]]; then
+      PHOTOCRAFT_CLI="$(realpath "$cli")"
+      export PHOTOCRAFT_CLI
+    fi
+    ;;
 esac
 
 # The gate builds the real-file corpus tests in (PHOTOCRAFT_CORPUS_TESTS=1, xtask's CORPUS_FEATURES):
