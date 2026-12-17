@@ -1079,8 +1079,12 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     // Choose… and the folder it answered, then the four Source check boxes: one row each, so the form
     // gives every control its own room and a Source of Opened Files leaves the whole group out.
     rows.extend(batch_source_rows(app));
+    // Only the interactive form remembers its Output Folder: a recorded step's editor opens under the same
+    // memory key and keeps the folder stored in the step.
+    let output = folder("output", tl!("Output Folder"), format!("{dir}/batch"));
+    let output = if recorded.is_none() { output.remember_text() } else { output };
     rows.extend([
-        folder("output", tl!("Output Folder"), format!("{dir}/batch")).remember_text(),
+        output,
         choice(
             "format",
             tl!("File Type"),
