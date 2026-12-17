@@ -158,6 +158,7 @@ fn moving_to_another_menu_ends_the_whole_view() -> Result<(), String> {
         h.run_steps(6);
     }
     assert!(craft::ui::menu::bar::is_open(&h.ctx), "Edit is open again");
+    assert!(shown(&h, "Free Transform"), "the open menu is Edit, not File");
     assert!(!shown(&h, "Fade…") && shown(&h, "Show All Menu Items"), "back from File, Edit hides Fade… again");
     Ok(())
 }
