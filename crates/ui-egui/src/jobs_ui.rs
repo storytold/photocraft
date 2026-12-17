@@ -472,13 +472,16 @@ pub(crate) fn start_automation_save(
 
 /// The file a save to `path` writes, for [`save_running_to`]: an automation save's `location`, since its request
 /// path is relative to the write root and the same text names another file in the working directory; otherwise
-/// `path`, which the ambient writer resolves against the working directory. `None`: an automation save whose
-/// location is unknown.
-fn file_written(path: &str, location: Option<&str>, automation: bool) -> Option<String> {
-    if automation {
-        return location.map(str::to_owned);
+/// `path`, which the ambient writer resolves against the working directory. Symlinks, `..` and the working
+/// directory are resolved, also for a file not written yet, so another spelling of the folder (a write root that
+/// links to the working directory, say) names the same file. `None`: an automation save whose location is unknown.
+fn file_written(path: &str, location: Option<&str>, automation: bool) -> Option<std::path::PathBuf> {
+    let file = if automation { location? } else { path };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(identity) = photocraft_engine::file_cmds::destination_identity(std::path::Path::new(file)) {
+        return Some(identity);
     }
-    Some(if std::path::Path::new(path).has_root() { path.to_owned() } else { crate::file_open::absolute(path) })
+    Some(crate::file_open::absolute(file).into())
 }
 
 /// Why a write to `path` (an automation save's file also by its `location`) must wait: a running save writes
@@ -489,7 +492,7 @@ fn file_written(path: &str, location: Option<&str>, automation: bool) -> Option<
 pub(crate) fn save_running_to(app: &PhotocraftApp, path: &str, location: Option<&str>, automation: bool) -> Option<String> {
     let file = file_written(path, location, automation);
     let same = |s: &SaveJob| match (&file, file_written(&s.path, s.location.as_deref(), s.automation)) {
-        (Some(file), Some(running)) => *file == running,
+        (Some(file), Some(running)) => photocraft_engine::file_cmds::same_file(file, running),
         _ => s.path == path,
     };
     let name = crate::file_open::display_name(path);

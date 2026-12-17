@@ -1208,4 +1208,66 @@ mod tests {
         }
         assert!(!app.saving(), "the save finished");
     }
+
+    /// A write root spelled another way than the folder a plain save names (through `..`, or a symlink to it) holds
+    /// the same files: a save there waits for a running automation save to the same file.
+    #[test]
+    fn a_save_through_another_name_for_the_write_root_waits_for_a_running_save() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(work.join("sub")).unwrap();
+        #[cfg(unix)]
+        let roots = {
+            std::os::unix::fs::symlink(&work, dir.path().join("alias")).unwrap();
+            [work.join("sub").join(".."), dir.path().join("alias")]
+        };
+        #[cfg(not(unix))]
+        let roots = [work.join("sub").join("..")];
+        for root in roots {
+            let release = Arc::new(AtomicBool::new(false));
+            let save = {
+                let release = release.clone();
+                Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                    while !release.load(Ordering::Acquire) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Ok(Vec::new())
+                }) as crate::AutomationSaveFn
+            };
+            let root_text = root.to_string_lossy().into_owned();
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_save: Some(save),
+                automation_write_location: Some(Box::new(move |path: &str| Some(std::path::Path::new(&root_text).join(path).to_string_lossy().into_owned()))),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            let ctx = app.ctx().clone();
+            app.background_jobs = true;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.save_automation(Some("t.psd".into())).unwrap();
+            assert_eq!(app.jobs.saves.len(), 1, "the automation save is running");
+
+            app.background_jobs = false;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            let same = work.join("t.psd").to_string_lossy().into_owned();
+            assert!(app.write_document(same, &ExportSettings::default(), true).is_err(), "{} names the running save's file", root.display());
+            let other = work.join("u.psd").to_string_lossy().into_owned();
+            assert!(app.write_document(other, &ExportSettings::default(), true).is_ok(), "another file in the folder is written");
+
+            release.store(true, Ordering::Release);
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "the save finished");
+        }
+    }
 }
