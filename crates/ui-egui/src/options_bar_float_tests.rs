@@ -201,3 +201,21 @@ fn a_floating_bar_shows_over_home_and_comes_back_where_it_was() {
     let again = grip(&h).expect("the floating bar is back");
     assert!((again.min - shown.min).length() < 0.5, "at the same place");
 }
+
+
+#[test]
+fn floating_options_keep_their_fixed_width_and_a_reachable_grip() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = app_harness(app(true));
+    run(&mut h, "window.optionsBar.float", json!({"x": 200, "y": 150})).unwrap();
+    let floating = options(&h);
+    assert!(grip(&h).is_some(), "the floating bar has a grip");
+
+    // A saved corner beyond the right edge still leaves the drag strip reachable.
+    run(&mut h, "window.optionsBar.float", json!({"x": 10000, "y": 150})).unwrap();
+    let moved = options(&h);
+    assert!((moved.width() - floating.width()).abs() < 1.0, "moving keeps the fixed width");
+    assert!(grip(&h).is_some(), "the grip remains reachable at the window edge");
+    drag_grip(&mut h, Pos2::new(200.0, 80.0));
+    assert!(place(&h).floating, "the grip can move the partially visible bar");
+}
