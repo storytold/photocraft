@@ -238,10 +238,24 @@ fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converte
     };
     let Some(inks) = app.session.tools.picked_role_cmyk(usize::from(matches!(target, PickTarget::Background))) else { return };
     let rgb = [color[0], color[1], color[2]];
+    let profile_id = crate::tool_memory::builtin_cmyk_profile_id(&converter);
     remember_converter(app, rgb, inks, converter);
+    // Quick Mask's swatches are transient and must not authorize a persistent role profile.
+    if !app.session.tools.quick_mask_on {
+        let pair = usize::from(app.session.tools.mask_swatches_active());
+        let role = usize::from(matches!(target, PickTarget::Background));
+        app.prefs_rt.tool_cmyk_profile_write_roles[pair * 2 + role] = Some((rgb, inks, profile_id));
+        app.prefs_rt.tool_cmyk_profiles_dirty = true;
+    }
 }
 
 pub(crate) fn remember_converter(app: &mut PhotocraftApp, rgb: [f32; 3], inks: [f32; 4], converter: CmykConverter) {
+    let profile_changed = app
+        .tool_ink_converters
+        .iter()
+        .rev()
+        .find(|(c, k, _)| *c == rgb && same_inks(*k, inks))
+        .is_none_or(|(_, _, current)| !current.profile().same_bytes(converter.profile()));
     // A swatch (including the pair put aside by Quick Mask) can outlive the recent picks.
     let tools = &app.session.tools;
     let outer = tools.outer_pair().1;
@@ -250,6 +264,9 @@ pub(crate) fn remember_converter(app: &mut PhotocraftApp, rgb: [f32; 3], inks: [
             && tools.cmyk_roles.iter().flatten().chain(outer.iter()).flatten().chain(tools.cmyk_picks.iter()).any(|(r, i)| r == c && same_inks(*i, *k))
     });
     app.tool_ink_converters.push((rgb, inks, converter));
+    if profile_changed {
+        app.prefs_rt.tool_cmyk_profiles_dirty = true;
+    }
 }
 
 /// Opens `dialog` for `target` with the app's picker features, under `parent` when it has one. No screen eyedropper
