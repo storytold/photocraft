@@ -70,7 +70,8 @@ fn a_ruler_guide_snaps_to_the_selected_layer_edge_with_the_move_tool() {
     let mut h = harness();
     let rect = testing::view(h.state()).expect("the canvas showed").rect;
     let from = pos2(canvas_at(&h, 200.0, 263.0).x, rect.top() - 4.0);
-    drag(&mut h, from, canvas_at(&h, 200.0, 263.0));
+    let to = canvas_at(&h, 200.0, 263.0);
+    drag(&mut h, from, to);
     assert_eq!(horizontal_guides(&h), vec![A_BOTTOM], "released 3 px from A's bottom edge, the guide snaps onto it");
 }
 
@@ -79,7 +80,8 @@ fn a_ruler_guide_8_pixels_from_the_selected_layer_edge_stays_where_released() {
     let mut h = harness();
     let rect = testing::view(h.state()).expect("the canvas showed").rect;
     let from = pos2(canvas_at(&h, 200.0, 268.0).x, rect.top() - 4.0);
-    drag(&mut h, from, canvas_at(&h, 200.0, 268.0));
+    let to = canvas_at(&h, 200.0, 268.0);
+    drag(&mut h, from, to);
     let guides = horizontal_guides(&h);
     assert_eq!(guides.len(), 1, "one guide placed, got {guides:?}");
     assert!((guides[0] - 268.0).abs() < 0.5, "8 px away it does not snap, got {guides:?}");
@@ -90,7 +92,8 @@ fn an_existing_guide_dragged_with_the_move_tool_snaps_to_the_selected_layer_edge
     let mut h = harness();
     h.state_mut().run("view.newGuide", json!({"orientation": "horizontal", "position": 400})).unwrap();
     h.run_steps(2);
-    drag(&mut h, canvas_at(&h, 600.0, 400.0), canvas_at(&h, 600.0, 263.0));
+    let (from, to) = (canvas_at(&h, 600.0, 400.0), canvas_at(&h, 600.0, 263.0));
+    drag(&mut h, from, to);
     assert_eq!(horizontal_guides(&h), vec![A_BOTTOM]);
 }
 
