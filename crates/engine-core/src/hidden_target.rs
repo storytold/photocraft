@@ -61,6 +61,7 @@ const GATED: &[&str] = &[
     "paint.cloneStamp",
     "paint.healingBrush",
     "paint.spotHealing",
+    "paint.redEye",
     "paint.patch",
     "paint.dodge",
     "paint.burn",
@@ -71,6 +72,7 @@ const GATED: &[&str] = &[
     "paint.historyBrush",
     "paint.artHistoryBrush",
     "layer.translate",
+    "layer.setPosition",
 ];
 
 /// Whether the Art History Brush answers a layer's pixels with its 16-bit alert (`ART_HISTORY_BITS16`) in place

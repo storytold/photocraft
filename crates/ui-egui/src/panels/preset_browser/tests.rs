@@ -78,6 +78,80 @@ fn delete_group_event_runs_once_before_its_menu_command_report() {
     assert!(!app.ui.status_error, "the handled menu command does not report an unavailable-command error");
 }
 
+/// After a successful move the panel's selection follows the preset into its new folder, qualified
+/// key and all, so the footer Delete still reaches the preset where it now stands.
+#[test]
+fn after_a_move_the_selection_follows_the_preset() {
+    let panel = PresetPanel { id: "gradients", label: "Gradients", prefix: "gradient.presets", new_params: || json!({"name": "New"}), rename_new: true };
+    let ctx = egui::Context::default();
+    let gold = format!("Legacy Gradients{SUBGROUP_SEP}Metals{SUBGROUP_SEP}Gold");
+    let rows = [group("A"), item("a1"), item("a2"), group("B"), item("b1")];
+
+    let mut app1 = app();
+    app1.ui.presets_ui.selected.insert(panel.id.into(), gold.clone());
+    let event = PresetEvent::move_to(item(&gold), group(&format!("Legacy Gradients{SUBGROUP_SEP}Photographic Toning")));
+    after(&mut app1, &ctx, panel, &event, &json!({}), &rows);
+    assert_eq!(
+        app1.ui.presets_ui.selected.get(panel.id).map(String::as_str),
+        Some(format!("Legacy Gradients{SUBGROUP_SEP}Photographic Toning{SUBGROUP_SEP}Gold").as_str()),
+        "the selection rebuilds from the destination subgroup"
+    );
+
+    // A reorder into another subgroup rebuilds the key the same way.
+    let sub_rows = [
+        group("Legacy Gradients"),
+        group(&format!("Legacy Gradients{SUBGROUP_SEP}Metals")),
+        item(&gold),
+        group(&format!("Legacy Gradients{SUBGROUP_SEP}Pastels")),
+        item(&format!("Legacy Gradients{SUBGROUP_SEP}Pastels{SUBGROUP_SEP}Pink")),
+    ];
+    let mut app2 = app();
+    app2.ui.presets_ui.selected.insert(panel.id.into(), gold.clone());
+    after(&mut app2, &ctx, panel, &reorder(item(&gold), 4), &json!({}), &sub_rows);
+    assert_eq!(
+        app2.ui.presets_ui.selected.get(panel.id).map(String::as_str),
+        Some(format!("Legacy Gradients{SUBGROUP_SEP}Pastels{SUBGROUP_SEP}Gold").as_str()),
+        "the selection follows a reorder into Pastels"
+    );
+
+    // A top-level move keeps the bare name.
+    let mut app3 = app();
+    app3.ui.presets_ui.selected.insert(panel.id.into(), "a1".into());
+    after(&mut app3, &ctx, panel, &PresetEvent::move_to(item("a1"), group("B")), &json!({}), &rows);
+    assert_eq!(app3.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("a1"));
+}
+
+/// After a subgroup is renamed, a selected preset inside it keeps a key that still resolves: the
+/// folder path prefix is rewritten with the new name.
+#[test]
+fn after_a_subgroup_rename_the_selection_follows() {
+    let panel = PresetPanel { id: "gradients", label: "Gradients", prefix: "gradient.presets", new_params: || json!({"name": "New"}), rename_new: true };
+    let ctx = egui::Context::default();
+    let gold = format!("Legacy Gradients{SUBGROUP_SEP}Metals{SUBGROUP_SEP}Gold");
+    let subgroup = format!("Legacy Gradients{SUBGROUP_SEP}Metals");
+
+    let mut app1 = app();
+    app1.ui.presets_ui.selected.insert(panel.id.into(), gold.clone());
+    after(&mut app1, &ctx, panel, &PresetEvent::rename(group(&subgroup), "Shiny Metals"), &json!({}), &[]);
+    assert_eq!(
+        app1.ui.presets_ui.selected.get(panel.id).map(String::as_str),
+        Some(format!("Legacy Gradients{SUBGROUP_SEP}Shiny Metals{SUBGROUP_SEP}Gold").as_str()),
+        "the selection's subgroup path follows the rename"
+    );
+
+    // A preset outside the renamed subgroup is untouched.
+    let mut app2 = app();
+    app2.ui.presets_ui.selected.insert(panel.id.into(), "Spectrum".into());
+    after(&mut app2, &ctx, panel, &PresetEvent::rename(group(&subgroup), "Shiny Metals"), &json!({}), &[]);
+    assert_eq!(app2.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("Spectrum"));
+
+    // A top-level preset named like the renamed group is a preset, not the folder: it keeps its key.
+    let mut app3 = app();
+    app3.ui.presets_ui.selected.insert(panel.id.into(), "Foreground to Background".into());
+    after(&mut app3, &ctx, panel, &PresetEvent::rename(group("Foreground to Background"), "Black, White"), &json!({}), &[]);
+    assert_eq!(app3.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("Foreground to Background"));
+}
+
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
@@ -148,6 +222,29 @@ fn each_panel_uses_a_preset_its_own_way() {
     let side = (48.0_f64 * 0.3).max(8.0);
     let expected = json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side]});
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
+}
+
+/// #12868: the Patterns panel changes the stamp's own choice only for Pattern Stamp; other tools
+/// keep that choice while their shared selection still follows the panel.
+#[test]
+fn a_pattern_panel_pick_updates_only_the_active_tools_choice() {
+    let mut app = app();
+    let other = app.session.patterns.items.iter().find(|p| p.name == "Bricks").unwrap().id.clone();
+    let held = app.session.patterns.items.iter().find(|p| p.name == "Checkerboard").unwrap().id.clone();
+    app.ui.tool_options.pattern_stamp_pattern = Some(held.clone());
+    let event = PresetEvent::select(item(&other), Mods::default());
+
+    app.ui.tool = Tool::PaintBucket;
+    let ctx = app.ctx().clone();
+    apply(&mut app, &ctx, PATTERNS, &[], &[], vec![event.clone()]);
+    assert_eq!(app.ui.tool_options.pattern_stamp_pattern.as_deref(), Some(held.as_str()));
+    assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(held.as_str()));
+    assert_eq!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.id.as_str()), Some(other.as_str()));
+
+    app.ui.tool = Tool::PatternStamp;
+    apply(&mut app, &ctx, PATTERNS, &[], &[], vec![event]);
+    assert_eq!(app.ui.tool_options.pattern_stamp_pattern.as_deref(), Some(other.as_str()));
+    assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(other.as_str()));
 }
 
 /// Regression: preset drops mapped the pointer through the raw widget rect, ignoring the rulers' inset — a dropped

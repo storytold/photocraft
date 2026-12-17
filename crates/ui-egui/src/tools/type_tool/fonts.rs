@@ -1,3 +1,5 @@
+use std::sync::TryLockError;
+
 use craft::font_manager::picker::{FontFilters, FontPickerSettings, FontPreviewSize, FontScript};
 use craft::text::ui::character::FontPickerSource;
 use craft::ui::contract::Bind;
@@ -48,16 +50,27 @@ pub fn styles(family: &str) -> Vec<String> {
     if names.is_empty() { vec!["Regular".into()] } else { names }
 }
 
+/// The faces of `family` in the shared font engine, without waiting for it: `None` while the font scan runs or
+/// another thread holds the engine (a background job laying out or re-rendering type, which can take seconds on a
+/// large document). The panels draw every frame, so they show what they can meanwhile instead of freezing.
+pub(crate) fn faces_unless_busy(family: &str) -> Option<Vec<photocraft_text::FaceInfo>> {
+    let engine = photocraft_text::try_shared()?;
+    let mut held = match engine.try_lock() {
+        Ok(held) => held,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    Some(held.fonts.faces(family))
+}
+
 /// PSD text can identify a face only by its PostScript name. Show its real subfamily too.
 pub(crate) fn selected_style(style: &photocraft_doc::text::CharStyle) -> String {
-    // Drawn every frame: while the font scan runs, the stored style name stands in.
+    // Drawn every frame: while the font scan runs or a job holds the engine, the stored style name stands in.
     if let Some(ps) = &style.postscript_name
-        && let Some(engine) = photocraft_text::try_shared()
+        && let Some(faces) = faces_unless_busy(&style.font_family)
+        && let Some(face) = faces.into_iter().find(|f| f.postscript_name.as_ref() == Some(ps))
     {
-        let faces = engine.lock().unwrap_or_else(|e| e.into_inner()).fonts.faces(&style.font_family);
-        if let Some(face) = faces.into_iter().find(|f| f.postscript_name.as_ref() == Some(ps)) {
-            return face.style;
-        }
+        return face.style;
     }
     if style.font_style.is_empty() { if style.italic { "Italic".into() } else { "Regular".into() } } else { style.font_style.clone() }
 }
@@ -183,11 +196,19 @@ pub(crate) fn font_state(app: &PhotocraftApp) -> FontSourceState {
     FontSourceState { before: settings.clone(), settings, filters: app.ui.font_filters.clone(), preview_text: preview_text(app), served }
 }
 
+#[cfg(test)]
+#[path = "localized_font_order_tests.rs"]
+mod localized_font_order_tests;
+
 impl FontSourceState {
-    /// The picker's source over this state.
+    /// The picker's source over this state. A typed search matches family and style names and lists "Family Style"
+    /// rows (#17345); every picker over it applies the picked style with the family. The unfiltered list has the
+    /// emoji families in their own section after the recents (#17350).
     pub(crate) fn source(&mut self) -> FontPickerSource<'_> {
         let catalog = photocraft_text::fonts::catalog();
         let mut source = FontPickerSource::new(catalog)
+            .search_styles(true)
+            .emoji_section(true)
             .settings(Bind::bound(&mut self.settings))
             .filters(Bind::bound(&mut self.filters))
             .served(&self.served)

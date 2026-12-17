@@ -80,8 +80,16 @@ fn hovering_a_font_previews_the_same_face_as_committing_to_the_selection() {
     };
     let original = runs(&app.session.active().unwrap().doc);
     assert_eq!(original[0].style.font_style, "Outline");
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: layer.0, document: None, caret: 5, anchor: 3, session: "font-preview-test".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: layer.0,
+        document: None,
+        caret: 5,
+        anchor: 3,
+        session: "font-preview-test".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
 
     crate::type_font_preview::set(&mut app, "Inter".into());
     let (preview, _) = crate::type_font_preview::display_doc(&mut app, 0).expect("preview document");
@@ -131,7 +139,16 @@ fn the_preview_sets_the_type_layers_text_or_the_selection_being_typed() {
     app.run("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
     let id = app.run("type.create", serde_json::json!({"text": "Hello\rworld  ", "size": 24})).unwrap()["layer"].as_u64().unwrap();
     app.run("layer.select", serde_json::json!({"id": id})).ok();
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     assert_eq!(super::preview_text(&app).as_deref(), Some("Hello world"), "the whole text, on one line");
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.anchor = 6;
@@ -173,7 +190,8 @@ fn options_bar_hover_previews_with_the_character_picker_also_shown() {
     h.run();
     h.query_all_by_label("Font family").next().unwrap().type_text("JetBrains Mono");
     h.run();
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").hover();
+    // The search lists the family's faces as "Family Style" rows (#17345).
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").hover();
     h.run();
     assert_eq!(font(&mut h), "JetBrains Mono");
     h.query_all_by_label("Font family").next().unwrap().hover();
@@ -229,14 +247,14 @@ fn hovering_a_font_adds_no_history_step_and_a_pick_adds_one() {
     let before = history_len(h.state());
     let layer = h.state().session.active().unwrap().active_layer.unwrap();
     type_family(&mut h, "JetBrains Mono");
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").hover();
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").hover();
     h.run();
     let (shown, _) = crate::canvas::display_doc(h.state_mut(), 0);
     let photocraft_doc::LayerContent::Text(text) = &shown.layer(layer).unwrap().content else { panic!("type layer") };
     assert_eq!(text.char_runs()[0].style.font_family, "JetBrains Mono", "the canvas previews the hovered family");
     assert_eq!(layer_font(h.state()), "Inter", "hover commits nothing");
     assert_eq!(history_len(h.state()), before, "hover adds no history step");
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").click();
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").click();
     h.run();
     assert_eq!(layer_font(h.state()), "JetBrains Mono");
     assert_eq!(history_len(h.state()), before + 1, "the pick is one history step");
@@ -269,7 +287,16 @@ fn the_preview_applies_unicode_selection_ranges() {
     app.run("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
     let id = app.run("type.create", serde_json::json!({"text": "🙂e\u{301}中\rworld  ", "size": 24})).unwrap()["layer"].as_u64().unwrap();
     app.run("layer.select", serde_json::json!({"layer": id})).unwrap();
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     assert_eq!(super::preview_text(&app).as_deref(), Some("🙂e\u{301}中 world"), "the whole text, on one line");
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.anchor = 5;
