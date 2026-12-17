@@ -5,6 +5,18 @@ use photocraft_doc::Document;
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
+/// The feather radius whose `feather_sigma` is `sigma` (inverting
+/// `sqrt(px^2 + min(px, 1) / 6)`), so a preview can scale the blur itself.
+fn feather_for_sigma(sigma: f32) -> f32 {
+    if !(sigma > 0.0) {
+        0.0
+    } else if sigma * sigma >= 7.0 / 6.0 {
+        (sigma * sigma - 1.0 / 6.0).sqrt()
+    } else {
+        ((1.0 / 36.0 + 4.0 * sigma * sigma).sqrt() - 1.0 / 6.0) / 2.0
+    }
+}
+
 /// A quick, explicitly provisional reduction. Only the requested source rows are read; the
 /// exact composite below replaces it after visible pages have first become available.
 pub fn preview_page(doc: &Document, source: Rect, factor: u32, interrupt: Interrupt<'_>) -> Result<Buffer, String> {
@@ -54,6 +66,12 @@ pub fn preview_page(doc: &Document, source: Rect, factor: u32, interrupt: Interr
         }
         if let Some(m) = &mut l.mask {
             m.surface = shrink(&m.surface, r, k, last, i)?;
+            // The feather radius is in document pixels; on the shrunk surface it must
+            // shrink too, or the mask edge blurs `k` times too wide on the page. Scale
+            // the Gaussian sigma, not the radius: `feather_sigma` adds a small-feather
+            // variance term and caps at 1000, so plain division is inexact for small
+            // feathers and does not shrink a capped one at all.
+            m.feather = feather_for_sigma(crate::masks::feather_sigma(m.feather) / k as f32);
         }
         if let Some(c) = &mut l.fill_cache {
             c.surface = shrink(&c.surface, r, k, last, i)?;
@@ -227,6 +245,59 @@ mod tests {
             for (i, px) in p.px.iter().enumerate() {
                 assert!((px[0] - 1.0).abs() < 1e-6 && (px[3] - 1.0).abs() < 1e-6, "{source:?} cell {i}: {px:?}");
             }
+        }
+    }
+    /// A feathered pixel mask's radius is in document pixels: on the preview's downsampled
+    /// surfaces it must shrink with them, or it blurs `factor` times too wide (here an 80 px
+    /// feather over a 4× page spread the mask edge over ~320 document px instead of 80).
+    #[test]
+    fn preview_scales_a_mask_feather_with_the_page() {
+        fn doc(feather: f32) -> Document {
+            let mut d = Document::with_background("feather", Size::new(800, 40), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+            let mut s = photocraft_raster::Surface::new(d.pixel_format());
+            s.fill_rect(d.bounds(), &[1.0, 0.0, 0.0, 1.0]);
+            let mut layer = photocraft_doc::Layer::new("red", photocraft_doc::LayerContent::Raster(s));
+            let mut mask = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[0.0]);
+            mask.fill_rect(Rect::new(0, 0, 400, 40), &[1.0]);
+            layer.mask = Some(photocraft_doc::LayerMask { surface: mask, feather, ..photocraft_doc::LayerMask::reveal_all() });
+            d.layers.push(layer);
+            d
+        }
+        // Feather 80, probed one sigma (80 document px) either side of the edge at x=400:
+        // ~85 % red left, ~15 % right at every factor, matching the exact page. Unscaled,
+        // the gradient was `factor` times too wide and both probes sat near 60/40 or worse.
+        for factor in [2, 4, 8] {
+            let d = doc(80.0);
+            let preview = preview_page(&d, d.bounds(), factor, Interrupt::NONE).unwrap();
+            let exact = render_page(&d, d.bounds(), factor, Interrupt::NONE).unwrap();
+            let edge = 400 / factor as usize;
+            let probe = 80 / factor as usize;
+            let (left, right) = (preview.px[edge - probe], preview.px[edge + probe]);
+            assert!(left[1] < 0.25, "factor {factor} left: {left:?}");
+            assert!(right[1] > 0.8, "factor {factor} right: {right:?}");
+            assert!((right[1] - exact.px[edge + probe][1]).abs() < 0.06, "factor {factor} preview {right:?} vs exact {:?}", exact.px[edge + probe]);
+        }
+        // Small feather: sigma's small-feather variance term means dividing the radius
+        // would leave the blur too wide; scaling sigma keeps the preview near exact.
+        // A capped feather (>1000) must shrink too, which plain division cannot do.
+        for feather in [8.0, 4000.0] {
+            let d = doc(feather);
+            let preview = preview_page(&d, d.bounds(), 4, Interrupt::NONE).unwrap();
+            let exact = render_page(&d, d.bounds(), 4, Interrupt::NONE).unwrap();
+            for cell in [90, 97, 102, 110] {
+                assert!((preview.px[cell][1] - exact.px[cell][1]).abs() < 0.12, "feather {feather} cell {cell}: preview {:?} vs exact {:?}", preview.px[cell], exact.px[cell]);
+            }
+        }
+        // Partial page not starting at the origin: cells are globally aligned, and the
+        // feather blur reaching in from outside the page still matches the exact page.
+        let d = doc(80.0);
+        let source = Rect::new(160, 0, 800, 40);
+        let preview = preview_page(&d, source, 4, Interrupt::NONE).unwrap();
+        let exact = render_page(&d, source, 4, Interrupt::NONE).unwrap();
+        assert_eq!(preview.rect, exact.rect);
+        for cell in [90, 110] {
+            let i = cell - preview.rect.x0 as usize;
+            assert!((preview.px[i][1] - exact.px[i][1]).abs() < 0.06, "partial cell {cell}: preview {:?} vs exact {:?}", preview.px[i], exact.px[i]);
         }
     }
     /// An artboard covers the preview cells whose sample (`c·k + k/2`) lies on the board, so a
