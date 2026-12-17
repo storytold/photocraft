@@ -279,3 +279,30 @@ fn a_generative_background_extends_and_cuts_every_variation() {
     assert_eq!(shown(&s, id).rgba(55, 30), black, "the blue cut off by the shrink stays cut off");
     assert_eq!(shown(&s, id).rgba(45, 30), BLUE);
 }
+
+/// A Perspective Crop warps every variation as it warps the pixels showing: cropped to the area
+/// the variations hold, picking the other one shows it filling the new canvas, as the first does.
+/// On a generative Background the warp stays opaque, in every variation.
+#[test]
+fn a_perspective_crop_warps_every_variation() {
+    let crop = json!({"corners": [[20, 20], [60, 20], [60, 60], [20, 60]], "width": 80, "height": 80, "interpolation": "nearest"});
+    let (mut s, id) = generative_doc();
+    s.execute("image.perspectiveCrop", crop.clone()).unwrap();
+    assert_eq!(shown(&s, id).content_bounds(), Rect::new(0, 0, 80, 80));
+    assert_eq!(shown(&s, id).rgba(40, 40), RED);
+    s.execute("layer.generative.selectVariation", json!({"index": 1})).unwrap();
+    assert_eq!(shown(&s, id).content_bounds(), Rect::new(0, 0, 80, 80), "the blue variation is cropped as the red one was");
+    assert_eq!(shown(&s, id).rgba(40, 40), BLUE);
+    s.execute("layer.generative.selectVariation", json!({"index": 0})).unwrap();
+    assert_eq!(shown(&s, id).rgba(40, 40), RED);
+
+    // A crop that reaches past the Background: the area it adds is opaque in every variation.
+    let (mut s, id) = generative_background();
+    let wide = json!({"corners": [[-20, 0], [80, 0], [80, 80], [-20, 80]], "width": 100, "height": 80, "interpolation": "nearest"});
+    s.execute("image.perspectiveCrop", wide).unwrap();
+    let added = shown(&s, id).rgba(2, 40);
+    assert_eq!(added[3], 1.0, "the crop filled the Background: {added:?}");
+    s.execute("layer.generative.selectVariation", json!({"index": 1})).unwrap();
+    assert_eq!(shown(&s, id).rgba(2, 40), added);
+    assert_eq!(shown(&s, id).rgba(40, 40), BLUE);
+}
