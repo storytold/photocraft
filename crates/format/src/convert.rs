@@ -12,14 +12,26 @@ use photocraft_geom::{TILE_SIZE, TileCoord};
 use photocraft_raster::{Surface, Tile, decode_pixel, encode_pixel};
 
 use crate::manifest::{
-    ChannelM, ColorIndicesM, CompAppearanceM, CompStateM, ContentM, DocM, EffectsM, FillCacheM, Hash, LayerCompM, LayerM, MaskM, MetadataM, NamedPathM,
-    PatternM, SmartSourceM, SurfaceM, TileRef, VectorPreviewM,
+    ChannelM, ColorIndicesM, CompAppearanceM, CompStateM, ContentM, DocM, EffectsM, FillCacheM, Hash, LayerCompM, LayerM, LinkedStampM, MaskM, MetadataM,
+    NamedPathM, PatternM, SmartSourceM, SurfaceM, TileRef, VectorPreviewM,
 };
 use crate::{FormatError, Result};
 
 /// Deepest group nesting a bundle may hold — the one nesting limit every consumer of the layer
 /// tree shares; see [`photocraft_doc::MAX_GROUP_DEPTH`].
 pub use photocraft_doc::MAX_GROUP_DEPTH;
+
+/// A linked file's stamp `(size, nanoseconds since 1970)` as the manifest keeps it; `None` past the year 2554.
+fn linked_stamp_m(path: &str, (size, modified): (u64, u128)) -> Option<LinkedStampM> {
+    const NANOS: u128 = 1_000_000_000;
+    let modified_secs = u64::try_from(modified / NANOS).ok()?;
+    let modified_nanos = u32::try_from(modified % NANOS).ok()?;
+    Some(LinkedStampM { path: path.to_owned(), size, modified_secs, modified_nanos })
+}
+
+fn linked_stamp(l: &LinkedStampM) -> (u64, u128) {
+    (l.size, u128::from(l.modified_secs) * 1_000_000_000 + u128::from(l.modified_nanos))
+}
 
 fn too_deep() -> FormatError {
     FormatError::LimitExceeded(format!("layer groups nested deeper than {MAX_GROUP_DEPTH}"))
@@ -113,6 +125,16 @@ fn opt_blob(b: &Option<Arc<Vec<u8>>>, sink: &mut dyn Sink) -> Option<Hash> {
     b.as_ref().map(|b| sink.blob(b))
 }
 
+/// The fractional widths setting (`/EngineDict /UseFractionalGlyphWidths`) in the EngineData of
+/// a type layer's `TySh` block, if it has one.
+fn tysh_fractional_widths(tysh: &[u8]) -> Option<bool> {
+    let t = craft_psd::text::envelope::parse_tysh(tysh)?;
+    let Some(craft_psd::descriptor::Value::RawData(data)) = t.text.get("EngineData") else {
+        return None;
+    };
+    craft_psd::engine_data::parse(data).ok()?.path(&["EngineDict", "UseFractionalGlyphWidths"]).and_then(craft_psd::engine_data::Value::as_bool)
+}
+
 fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifest::VideoDataM {
     crate::manifest::VideoDataM {
         frames: v.frames.iter().map(|f| surface_m(f, sink)).collect(),
@@ -149,6 +171,8 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             orientation: t.orientation,
             antialias: t.antialias,
             warp: t.warp.clone(),
+            fractional_widths: (!t.fractional_widths).then_some(false),
+            dynamic: t.dynamic.map(photocraft_doc::text::DynamicText::normalized),
         },
         LayerContent::Shape(s) => ContentM::Shape {
             fill: s.fill.clone(),
@@ -181,6 +205,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
                 SmartSource::Embedded { file_name, bytes } => SmartSourceM::Embedded { file_name: file_name.clone(), blob: sink.blob(bytes) },
                 SmartSource::Linked { path } => SmartSourceM::Linked { path: path.clone() },
             },
+            source_size: s.source_size.filter(|_| matches!(s.source, SmartSource::Linked { .. })),
             vector_preview: s.vector_preview.as_ref().map(|preview| VectorPreviewM { source_hash: preview.source_hash, svg: sink.blob(&preview.svg) }),
             svgz_as_vector: s.svgz_as_vector,
             transform: s.transform,
@@ -237,6 +262,13 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
         advanced: l.advanced,
         video: l.video.as_ref().map(|v| video_m(v, sink)),
         xmp: l.xmp.as_deref().map(str::to_string),
+        // One with no variations, or showing one it doesn't have, would not load again: it is
+        // saved as the pixels it shows.
+        generative: l.generative.as_ref().filter(|g| g.shown().is_some()).map(|g| crate::manifest::GenerativeM {
+            prompt: g.prompt.clone(),
+            variations: g.variations.iter().map(|v| surface_m(v, sink)).collect(),
+            selected: g.selected,
+        }),
     }
 }
 
@@ -281,6 +313,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
             text: d.metadata.text.clone(),
             psd_resources: d.metadata.psd_resources.iter().map(|(id, n, b)| (*id, n.clone(), sink.blob(b))).collect(),
             psd_global_blocks: d.metadata.psd_global_blocks.iter().map(|(s, k, b)| (hex(s), hex(k), sink.blob(b))).collect(),
+            linked_stamps: d.metadata.linked_stamps.iter().filter_map(|(path, stamp)| linked_stamp_m(path, *stamp)).collect(),
         },
         global_light: d.global_light,
         paths: d
@@ -386,6 +419,14 @@ impl Loader<'_> {
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
         Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered })
+    }
+
+    fn generative(&mut self, m: &crate::manifest::GenerativeM) -> Result<Arc<photocraft_doc::Generative>> {
+        let variations = m.variations.iter().map(|v| self.surface(v)).collect::<Result<Vec<_>>>()?;
+        if m.selected >= variations.len() {
+            return Err(FormatError::corrupt("a generative layer selects a variation it doesn't have"));
+        }
+        Ok(Arc::new(photocraft_doc::Generative { prompt: m.prompt.clone(), variations, selected: m.selected }))
     }
 
     fn surface(&mut self, m: &SurfaceM) -> Result<Surface> {
@@ -532,22 +573,34 @@ impl Loader<'_> {
                 orientation,
                 antialias,
                 warp,
-            } => LayerContent::Text(TextLayer {
-                text: text.clone(),
-                font_family: font_family.clone(),
-                size_pt: *size_pt,
-                color: *color,
-                transform: *transform,
-                cache: self.opt_surface(cache)?,
-                cache_from_file: *cache_from_file,
-                psd_raw: self.opt_blob(psd_raw)?,
-                runs: runs.clone(),
-                paragraphs: paragraphs.clone(),
-                shape: shape.clone(),
-                orientation: *orientation,
-                antialias: *antialias,
-                warp: warp.clone(),
-            }),
+                fractional_widths,
+                dynamic,
+            } => {
+                let cache = self.opt_surface(cache)?;
+                let psd_raw = self.opt_blob(psd_raw)?;
+                // Not in the manifest: on, or what the layer's `TySh` says for a document saved
+                // before the manifest kept the setting, so its next re-render keeps it (#5608).
+                let fractional_widths =
+                    fractional_widths.unwrap_or_else(|| psd_raw.as_deref().and_then(|raw| tysh_fractional_widths(raw.as_slice())) != Some(false));
+                LayerContent::Text(TextLayer {
+                    text: text.clone(),
+                    font_family: font_family.clone(),
+                    size_pt: *size_pt,
+                    color: *color,
+                    transform: *transform,
+                    cache,
+                    cache_from_file: *cache_from_file,
+                    psd_raw,
+                    runs: runs.clone(),
+                    paragraphs: paragraphs.clone(),
+                    shape: shape.clone(),
+                    orientation: *orientation,
+                    antialias: *antialias,
+                    warp: warp.clone(),
+                    fractional_widths,
+                    dynamic: dynamic.map(photocraft_doc::text::DynamicText::normalized),
+                })
+            }
             ContentM::Shape { fill, cache, psd_raw, path, stroke, use_aligned_rendering, live, arrow_live, triangle_live, density, feather } => {
                 LayerContent::Shape(ShapeLayer {
                     path: path.clone(),
@@ -569,6 +622,7 @@ impl Loader<'_> {
             ContentM::Smart {
                 contents_id,
                 source,
+                source_size,
                 vector_preview,
                 svgz_as_vector,
                 transform,
@@ -587,6 +641,8 @@ impl Loader<'_> {
                     SmartSourceM::Embedded { file_name, blob } => SmartSource::Embedded { file_name: file_name.clone(), bytes: self.fetch.blob(blob)? },
                     SmartSourceM::Linked { path } => SmartSource::Linked { path: path.clone() },
                 },
+                source_size: source_size
+                    .filter(|size| !size.is_empty() && size.width.max(size.height) <= crate::MAX_CANVAS_SIDE && matches!(source, SmartSourceM::Linked { .. })),
                 svgz_as_vector: *svgz_as_vector,
                 vector_preview: match vector_preview {
                     // A display-only preview must not prevent recovery of the native source
@@ -662,6 +718,7 @@ impl Loader<'_> {
             advanced: m.advanced,
             video: m.video.as_ref().map(|v| self.video(v)).transpose()?,
             xmp: m.xmp.as_deref().map(Arc::from),
+            generative: m.generative.as_ref().map(|g| self.generative(g)).transpose()?,
         })
     }
 
@@ -706,6 +763,7 @@ impl Loader<'_> {
             text: m.metadata.text.clone(),
             psd_resources: Vec::new(),
             psd_global_blocks: Vec::new(),
+            linked_stamps: m.metadata.linked_stamps.iter().map(|l| (l.path.clone(), linked_stamp(l))).collect(),
         };
         for (id, n, h) in &m.metadata.psd_resources {
             md.psd_resources.push((*id, n.clone(), self.fetch.blob(h)?));

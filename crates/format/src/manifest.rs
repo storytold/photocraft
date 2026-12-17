@@ -194,6 +194,14 @@ pub struct VideoDataM {
     pub show_altered: bool,
 }
 
+/// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GenerativeM {
+    pub prompt: String,
+    pub variations: Vec<SurfaceM>,
+    pub selected: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaskM {
     pub surface: SurfaceM,
@@ -261,6 +269,10 @@ pub struct LayerM {
     /// The layer's own XMP packet (missing in older files = none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xmp: Option<String>,
+    /// A generative layer's variations (missing in older files and on other layers = none; older
+    /// versions read the layer as the pixel layer it shows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generative: Option<GenerativeM>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -307,6 +319,14 @@ pub enum ContentM {
         antialias: text::AntiAlias,
         #[serde(default)]
         warp: Option<text::TextWarp>,
+        /// Fractional widths, written only when off (`Some(false)`). Absent, the layer's `psd_raw`
+        /// EngineData says it, else it is on: files from before the field existed keep the
+        /// setting of a type layer they brought in from a PSD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fractional_widths: Option<bool>,
+        /// Dynamic Text layout (missing in older files = ordinary type).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dynamic: Option<text::DynamicText>,
     },
     Shape {
         fill: Option<Fill>,
@@ -342,6 +362,8 @@ pub enum ContentM {
         #[serde(default)]
         contents_id: Option<u64>,
         source: SmartSourceM,
+        #[serde(default, deserialize_with = "read_source_size", skip_serializing_if = "Option::is_none")]
+        source_size: Option<Size>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_preview: Option<VectorPreviewM>,
         #[serde(default, skip_serializing_if = "is_false")]
@@ -371,6 +393,12 @@ pub enum ContentM {
 pub struct VectorPreviewM {
     pub source_hash: [u8; 32],
     pub svg: Hash,
+}
+
+// A stale size hint can be dropped without losing the source or the saved pixels.
+fn read_source_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Size>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 fn full_density() -> f32 {
@@ -434,6 +462,20 @@ pub struct MetadataM {
     pub psd_resources: Vec<(u16, String, Hash)>,
     /// (signature hex, key hex, blob)
     pub psd_global_blocks: Vec<(String, String, Hash)>,
+    /// What each linked smart object file was when its layers last read it (older files: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_stamps: Vec<LinkedStampM>,
+}
+
+/// A linked file's size and modification time, by the path the document stores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedStampM {
+    pub path: String,
+    pub size: u64,
+    /// Seconds since 1970.
+    pub modified_secs: u64,
+    /// Nanoseconds past `modified_secs`.
+    pub modified_nanos: u32,
 }
 
 /// Optional historical information. Both record and binary payloads use the normal blob store.

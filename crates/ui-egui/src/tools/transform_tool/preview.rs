@@ -1,7 +1,7 @@
 use craft::behavior::PixelSize;
 use craft::behavior::geometry::Homography;
 use craft::behavior::kurbo::Point;
-use craft::imaging::ui::transform_preview::{PreviewMask, PreviewPixels, PreviewTextures, StyledPreview};
+use craft::imaging::ui::transform_preview::{PreviewMask, PreviewPixels, PreviewTextures, StylePlan, StyledContent, StyledPreview, StyledSource, resample};
 use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
 
@@ -20,6 +20,8 @@ pub(crate) struct Prepared {
     area: Option<photocraft_geom::Rect>,
     opacity: f32,
     styled: bool,
+    /// [`super::OpenPreview::bare`].
+    bare: bool,
     clip: Option<super::clip::ClipPreview>,
     /// [`super::OpenPreview::texture_rect`]: the area `pixels` cover when it is more than the frame.
     texture_rect: Option<photocraft_geom::Rect>,
@@ -62,6 +64,7 @@ impl Prepared {
         preview.above = self.above;
         preview.several = self.several;
         preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
+        preview.bare = self.bare;
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
         preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
@@ -269,14 +272,19 @@ pub(super) fn prepare_layer(
             })
         });
     let whole = lifted.is_none();
-    let styled = whole && (photocraft_compose::effects::has_effects(layer) || clip.as_ref().is_some_and(super::clip::ClipPreview::grouped));
+    // Texels read bare (no style, opacity or fill) for the composite that lays those on itself.
+    let bare = whole && bare_texels(doc, id, clip.as_ref());
+    // An unlinked mask stays in place while the layer moves: the composite clips the moved
+    // pixels with it in document space (#4560).
+    let styled = bare || (whole && crate::transform_fx::has_placed_mask(layer));
     check_cancel(canceled)?;
     let above = plan.image(max_side);
     check_cancel(canceled)?;
     // A paragraph's frame is its text box, but its letters can draw outside it (descenders,
     // accents): the image covers both, and the frame's transform carries that area (`texture_quad`).
     let texture = if matches!(layer.content, LayerContent::Text(_)) { b.union(&photocraft_engine::transform_cmds::content_frame(doc, layer)) } else { b };
-    let ((image, uv), bounds) = moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, styled, matches!(mode, LayerPreview::Unfiltered));
+    let ((image, uv), bounds) =
+        moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, Flat::box_phase(bare, styled), matches!(mode, LayerPreview::Unfiltered));
     if bounds.is_empty() {
         return Err("Could not transform: the layer is empty".into());
     }
@@ -292,6 +300,7 @@ pub(super) fn prepare_layer(
         hidden: (whole && !frame_only).then_some(id).into_iter().collect(),
         area,
         styled: styled && !frame_only,
+        bare: bare && !frame_only,
         opacity: layer.opacity * layer.fill_opacity,
         several: None,
         clip,
@@ -336,8 +345,14 @@ pub(super) fn prepare_several(
     check_cancel(canceled)?;
     let above = Above::new(doc, top, max_side);
     above.hide_in(&mut under.layers);
+    // A shown layer between two moving ones keeps its place (#17842): the moving layers are kept
+    // one by one too, and the stack is composited with them where the box puts them. Not with a
+    // selection (part of a layer moves, part stays): not measured, so the box keeps its one texture.
+    let stack = (lifted.is_empty() && stays_between(doc, &ids)).then(Vec::new);
+    let styled = stack.is_some();
     // Opacity, fill, masks and styles are in the composite already.
-    let mut several = Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b };
+    let mut several =
+        Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b, stack };
     check_cancel(canceled)?;
     if b.is_empty() {
         several.frame = Several::unfiltered_bounds(&several.moving, &several.ids);
@@ -354,7 +369,8 @@ pub(super) fn prepare_several(
         above: Some(above),
         hidden,
         area: None,
-        styled: false,
+        styled,
+        bare: false,
         opacity: 1.0,
         several: Some(several),
         clip: None,
@@ -398,6 +414,7 @@ pub(super) fn prepare_lone(
         hidden: Vec::new(),
         area: None,
         styled: false,
+        bare: false,
         opacity: 0.6,
         several: None,
         clip: None,
@@ -544,10 +561,42 @@ pub(super) fn use_unfiltered_smart_pixels(doc: &Document, layer: &mut photocraft
     Some(bounds)
 }
 
+/// Whether the layer's texels are read without its own style, opacity and fill: the composite that
+/// draws the box lays those on itself (a style, a blend mode that reaches the layers under the box,
+/// or a clipping group the layer moves with).
+pub(super) fn bare_texels(doc: &Document, id: LayerId, clip: Option<&super::clip::ClipPreview>) -> bool {
+    doc.layer(id).is_some_and(photocraft_compose::effects::has_effects)
+        || crate::transform_fx::blends_with_backdrop(doc, id)
+        || clip.is_some_and(super::clip::ClipPreview::grouped)
+}
+
+/// How a flattened render of a non-raster layer is read for its texels.
+#[derive(Clone, Copy)]
+pub(super) struct Flat {
+    /// Leaves the layer's own style, opacity and fill out (and the adjustments over it).
+    bare: bool,
+    /// Leaves the layer's opacity and fill out, which the box's composite lays on (an unlinked
+    /// mask's, #4560) and the mesh tints the texels with.
+    opaque: bool,
+    /// Keeps the unlinked masks in the render. The box's composite applies them in place (#4560),
+    /// so its texels leave them out; Warp draws the texels through a mesh with no composite, so
+    /// the mask moves with the pixels there.
+    placed_masks: bool,
+}
+
+impl Flat {
+    /// The box's texels: `bare` as [`Self::bare`]; `composited` when the box's composite draws
+    /// them, which lays the opacity and fill on itself.
+    pub(super) fn box_phase(bare: bool, composited: bool) -> Self {
+        Self { bare, opaque: bare || composited, placed_masks: false }
+    }
+}
+
 /// Texels of the moving pixels over `b`: full resolution unless the long side exceeds the GPU's
 /// `max_side` (#91: this used to be capped at 2048 px, so big layers previewed blurry), plus the
 /// uv extent covering `b`. `bare` leaves the layer's own style, opacity and fill out of a
-/// flattened render: the styled preview applies them to the moved pixels itself.
+/// flattened render: the styled preview applies them to the moved pixels itself. The box's
+/// composite applies the unlinked masks; [`warp_preview_image`] is for the Warp mode's.
 pub(super) fn preview_image(
     doc: &Document,
     id: LayerId,
@@ -556,7 +605,21 @@ pub(super) fn preview_image(
     max_side: usize,
     bare: bool,
 ) -> (egui::ColorImage, [f32; 2]) {
-    moving_preview_image(doc, id, lifted, b, max_side, bare, false).0
+    moving_preview_image(doc, id, lifted, b, max_side, Flat::box_phase(bare, bare), false).0
+}
+
+/// [`preview_image`] for the Warp mode, which draws the texels through its mesh without the box's
+/// composite: a flattened render keeps the unlinked masks, which warp with the pixels. `composited`
+/// as the box's texels were read ([`Flat::box_phase`]), so both modes' texels agree.
+pub(super) fn warp_preview_image(
+    doc: &Document,
+    id: LayerId,
+    b: photocraft_geom::Rect,
+    max_side: usize,
+    bare: bool,
+    composited: bool,
+) -> (egui::ColorImage, [f32; 2]) {
+    moving_preview_image(doc, id, None, b, max_side, Flat { bare, opaque: bare || composited, placed_masks: true }, false).0
 }
 
 /// A placed object can keep its transform box while its preview texture covers a different area.
@@ -566,7 +629,7 @@ pub(super) fn moving_preview_image(
     lifted: Option<&photocraft_raster::Surface>,
     mut b: photocraft_geom::Rect,
     max_side: usize,
-    bare: bool,
+    flat: Flat,
     fit_unfiltered_pixels: bool,
 ) -> ((egui::ColorImage, [f32; 2]), photocraft_geom::Rect) {
     let layer = doc.layer(id);
@@ -590,10 +653,22 @@ pub(super) fn moving_preview_image(
                 if fit_unfiltered_pixels && let Some(bounds) = use_unfiltered_smart_pixels(doc, l).filter(|bounds| !bounds.is_empty()) {
                     b = bounds;
                 }
-                if bare {
+                if flat.bare {
                     l.effects.enabled = false;
+                }
+                if flat.opaque {
                     l.opacity = 1.0;
                     l.fill_opacity = 1.0;
+                }
+                // An unlinked mask stays in place while the pixels move, so the box's moving texels
+                // leave it out (#4560), as they do a raster layer's.
+                if !flat.placed_masks {
+                    if l.mask.as_ref().is_some_and(|m| !m.linked) {
+                        l.mask = None;
+                    }
+                    if l.vector_mask.as_ref().is_some_and(|v| !v.linked) {
+                        l.vector_mask = None;
+                    }
                 }
             }
             let buf = photocraft_compose::render(&solo, b);
@@ -606,15 +681,16 @@ pub(super) fn moving_preview_image(
     };
     let Some(surf) = surf else { return ((egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]), b) };
     let pixels = read_surface(surf, b, max_side);
-    // A flattened render already has the masks applied; linked masks move with the pixels of a
-    // raster layer, so its moving texels carry them (#205).
+    // A flattened render already has the linked masks applied; linked masks move with the pixels
+    // of a raster layer, so its moving texels carry them (#205). Unlinked masks are left to the
+    // composite (`transform_fx::PlacedMask`).
     let raw = lifted.is_some() || layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
     let pixels = match layer.filter(|_| raw).and_then(|l| preview_mask(l, b, max_side)) {
         Some(mask) => pixels.masked(&mask),
         None => pixels,
     };
     // The styled preview draws the style over the bare pixels, so the adjustments can't go under it.
-    let image = if bare { pixels.image } else { adjusted(doc, id, b, pixels.image) };
+    let image = if flat.bare { pixels.image } else { adjusted(doc, id, b, pixels.image) };
     ((image, pixels.base_uv), b)
 }
 
@@ -722,6 +798,72 @@ fn texel_centre(b: photocraft_geom::Rect, k: usize, tx: usize, ty: usize) -> (i3
     (b.x0 + centre(tx, b.width() as usize) as i32, b.y0 + centre(ty, b.height() as usize) as i32)
 }
 
+/// Whether any adjustment layer over layer `id` adjusts it ([`adjustments_over`]).
+pub(crate) fn has_adjustments_over(doc: &Document, id: LayerId) -> bool {
+    let mut adjustments = Vec::new();
+    adjustments_over(&doc.layers, id, doc.mode, &mut adjustments);
+    !adjustments.is_empty()
+}
+
+/// Whether a visible layer over layer `id` stays in the preview document under the box: one that is
+/// not [`covering`] (a blend mode, say) and not an adjustment or a layer clipped to the moving one.
+/// The canvas shows it composited with the layers under the box, so the moving pixels can't be
+/// blended over that document as they are over the layers under them in the commit.
+pub(crate) fn has_uncovered_over(doc: &Document, id: LayerId) -> bool {
+    let (mut covers, mut applied) = (Vec::new(), Vec::new());
+    covering(&doc.layers, id, &mut covers, &mut applied);
+    uncovered_over(&doc.layers, id, &covers)
+}
+
+/// [`has_uncovered_over`] in `layers` and the stacks holding `id`.
+fn uncovered_over(layers: &[photocraft_doc::Layer], id: LayerId, covers: &[LayerId]) -> bool {
+    let Some(at) = layers.iter().position(|l| contains(l, id)) else { return false };
+    if let Some(LayerContent::Group(g)) = layers.get(at).filter(|l| l.id != id).map(|l| &l.content)
+        && uncovered_over(&g.children, id, covers)
+    {
+        return true;
+    }
+    let mut clipped_to_it = true;
+    layers.iter().skip(at + 1).any(|l| {
+        clipped_to_it &= l.clipped;
+        !clipped_to_it && l.visible && !covers.contains(&l.id) && !matches!(l.content, LayerContent::Adjustment(_))
+    })
+}
+
+/// Whether a visible layer lies under layer `id` inside `group` (in its stack and the stacks of
+/// the groups between).
+pub(crate) fn has_visible_under(group: &photocraft_doc::Layer, id: LayerId) -> bool {
+    fn walk(layers: &[photocraft_doc::Layer], id: LayerId, found: &mut bool) -> bool {
+        for l in layers {
+            if l.id != id
+                && contains(l, id)
+                && let LayerContent::Group(g) = &l.content
+            {
+                walk(&g.children, id, found);
+                return true;
+            }
+            if l.id == id {
+                return true;
+            }
+            *found |= l.visible;
+        }
+        false
+    }
+    let mut found = false;
+    if let LayerContent::Group(g) = &group.content {
+        walk(&g.children, id, &mut found);
+    }
+    found
+}
+
+/// Whether a visible layer is clipped to layer `id` (to its base), in the stack holding it.
+pub(crate) fn has_clipped_over(layers: &[photocraft_doc::Layer], id: LayerId) -> bool {
+    if let Some(at) = layers.iter().position(|l| l.id == id) {
+        return layers.iter().skip(at + 1).take_while(|l| l.clipped).any(|l| l.visible);
+    }
+    layers.iter().any(|l| matches!(&l.content, LayerContent::Group(g) if has_clipped_over(&g.children, id)))
+}
+
 /// The visible adjustment layers over layer `id` in `layers` (bottom to top) that adjust it: the
 /// ones clipped to it or to a group holding it, the unclipped ones over it in its stack and in every
 /// stack holding it, and those in Pass Through groups there (kept in their groups, for the groups'
@@ -791,20 +933,195 @@ fn pass_through(layers: &[photocraft_doc::Layer], i: usize, mode: photocraft_col
     Some(group)
 }
 
-/// The layer's masks as the moving texels carry them: the enabled masks when all of them are linked
-/// (the vector mask and feathering folded in as the compositor applies them), else the linked
-/// pixel mask alone. `None` when no enabled mask moves with the pixels.
+/// The layer's masks as the moving texels carry them: its enabled linked masks (the vector mask and
+/// feathering folded in as the compositor applies them). The unlinked ones stay in place and clip
+/// the moved pixels in the composite (`transform_fx::PlacedMask`). `None` when no enabled mask
+/// moves with the pixels.
 fn preview_mask(l: &photocraft_doc::Layer, b: photocraft_geom::Rect, max_side: usize) -> Option<PreviewMask> {
-    let pixel = l.mask.as_ref().filter(|m| m.enabled);
-    let vector = l.vector_mask.as_ref().filter(|v| v.enabled);
-    let linked_pixel = pixel.filter(|m| m.linked);
-    if pixel.is_none_or(|m| m.linked)
-        && vector.is_none_or(|v| v.linked)
-        && let Some(surface) = photocraft_compose::masks::combined_mask(l, b)
-    {
+    let mut linked = photocraft_doc::Layer::new(l.name.clone(), LayerContent::Raster(photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8)));
+    linked.id = l.id;
+    linked.mask = l.mask.clone().filter(|m| m.enabled && m.linked);
+    linked.vector_mask = l.vector_mask.clone().filter(|v| v.enabled && v.linked);
+    if let Some(surface) = photocraft_compose::masks::combined_mask(&linked, b) {
         return Some(read_mask(&surface, b, max_side, 1.0));
     }
-    linked_pixel.map(|m| read_mask(&m.surface, b, max_side, m.density))
+    linked.mask.map(|m| read_mask(&m.surface, b, max_side, m.density))
+}
+
+/// Whether a shown layer that stays lies between two of the moving layers `ids` in `doc`'s paint
+/// order (#17842): one texture of them all, drawn over the document, would put it under every
+/// one of them. A layer in a moving group or holding a moving layer is not between, and nothing is
+/// when one moving layer holds another (the group carries its child).
+pub(super) fn stays_between(doc: &Document, ids: &[LayerId]) -> bool {
+    let mut paths: Vec<Vec<usize>> = ids.iter().filter_map(|id| doc.path_of(*id)).collect();
+    paths.sort();
+    // Sorted, a moving group comes right before the first moving layer in it.
+    if paths.windows(2).any(|w| w[1].starts_with(&w[0])) {
+        return false;
+    }
+    let (Some(low), Some(high)) = (paths.first(), paths.last()) else { return false };
+    doc.walk().into_iter().any(|(path, _, l)| {
+        &path > low && &path < high && !matches!(l.content, LayerContent::Group(_)) && !paths.iter().any(|p| path.starts_with(p)) && doc.shown_at(&path)
+    })
+}
+
+/// `moving` (the moving layers alone, [`Several::shown`]) showing only the layer `id`, as the
+/// stack composite puts it in the layer's place ([`StackSource`]): with its own masks, style,
+/// opacity and fill, but not its blend mode (the stack blends it), nor the masks, opacity or
+/// style of the groups around it, which stay in the stack and apply there.
+pub(super) fn alone(moving: &Document, id: LayerId) -> Document {
+    let mut d = moving.clone();
+    solo_layer(&mut d.layers, id);
+    if let Some(path) = d.path_of(id) {
+        for n in 1..path.len() {
+            if let Some(g) = path.get(..n).and_then(|p| d.layer_at_mut(p)) {
+                g.opacity = 1.0;
+                g.fill_opacity = 1.0;
+                g.effects.enabled = false;
+                g.mask = None;
+                g.vector_mask = None;
+            }
+        }
+    }
+    if let Some(l) = d.layer_mut(id) {
+        l.blend = photocraft_color::BlendMode::Normal;
+    }
+    d
+}
+
+/// The stack of a box over several layers with a shown layer between them (#17842), as the
+/// framework's styled preview composites it, again whenever the box changes: the document up to
+/// the covering layers ([`Above`], drawn over it), with each moving layer's pixels
+/// ([`Several::stack`]) where the box puts them, by the compositor that draws the document. So a
+/// layer between stays over the moving layers under it and under those over it, and blends with
+/// them as after the commit. Moving layers keep their styles as the box opened (as the one
+/// texture of several layers does): the styles turn and scale with them.
+pub(crate) struct StackSource<'a> {
+    /// The document as it is now, so edits made while the box is open show.
+    doc: &'a Document,
+    /// The document under the box: the composite is drawn over it.
+    under: &'a Document,
+    /// The covering layers, drawn over the composite.
+    covering: &'a [LayerId],
+    layers: &'a [(LayerId, egui::ColorImage)],
+    /// Where the box puts the moving layers' rectangle (`Several::rect`).
+    quad: [Point; 4],
+    nearest: bool,
+    revision: u64,
+}
+
+impl<'a> StackSource<'a> {
+    /// The source of the open box, when it is over several layers with a shown layer between them.
+    pub(crate) fn new(app: &'a PhotocraftApp) -> Option<Self> {
+        use std::hash::{Hash, Hasher};
+        let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
+        let layers = pv.several.as_ref()?.stack.as_deref()?;
+        let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (st.revision, pv.session).hash(&mut hasher);
+        Some(Self {
+            doc: &st.doc,
+            under: &pv.doc,
+            covering: pv.above.as_ref().map_or(&[][..], |a| a.ids.as_slice()),
+            layers,
+            quad: super::draw::texture_quad(t, pv),
+            nearest: t.session.interpolation() == craft::draw::ui::transform::Interpolation::NearestNeighbor,
+            revision: hasher.finish(),
+        })
+    }
+}
+
+impl StyledSource for StackSource<'_> {
+    fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn pixel_cost_ns(&self) -> f64 {
+        // Each layer of the stack is composited again, and each moving one resampled first.
+        12.0 + 4.0 * (self.doc.layer_count() + self.layers.len()) as f64
+    }
+
+    fn reach(&self, _: f64) -> i32 {
+        // The moving layers' styles are in their pixels, which the box's rectangle covers.
+        0
+    }
+
+    fn compose(&self, plan: &StylePlan, _: &StyledContent) -> Option<egui::ColorImage> {
+        let shown = plan.shown;
+        let size = [u32::try_from(shown.width()).ok()?, u32::try_from(shown.height()).ok()?];
+        let s = plan.scale;
+        let edge = |v: i32, up: bool| {
+            let v = f64::from(v) / s;
+            (if up { v.ceil() } else { v.floor() }) as i32
+        };
+        // The document pixels the work pixels cover.
+        let r = photocraft_geom::Rect::new(edge(shown.x0, false), edge(shown.y0, false), edge(shown.x1, true), edge(shown.y1, true));
+        let to_unit = Homography::unit_to_quad(self.quad)?.inverse()?;
+        let inside = Point::new(self.quad.iter().map(|p| p.x / 4.0).sum(), self.quad.iter().map(|p| p.y / 4.0).sum());
+        let mut d = self.doc.clone();
+        hide_ids(self.covering, &mut d.layers);
+        for (id, image) in self.layers {
+            let moved = resample(image, [1.0, 1.0], &to_unit, inside, PixelRect::new(r.x0, r.y0, r.x1, r.y1), self.nearest);
+            let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+            let flat: Vec<f32> = moved.texels.iter().flat_map(|p| *p).collect();
+            surface.write_region(r, &flat);
+            if let Some(l) = d.layer_mut(*id) {
+                in_place(l, surface);
+            }
+        }
+        let full = composite_at(&d, r, size, s)?;
+        // Drawn over the document under the box, which holds the layers that stay: where that is
+        // not opaque, only what the stack adds to it.
+        let out = if full.px.iter().all(|p| p[3] >= 1.0) { full } else { over_under(full, &composite_at(self.under, r, size, s)?) };
+        Some(crate::transform_fx::image(&out))
+    }
+}
+
+/// The moving layer `l` holding only `pixels`, already moved, with its look in them: its blend
+/// mode, visibility and clipping stay, as do the groups around it.
+fn in_place(l: &mut photocraft_doc::Layer, pixels: photocraft_raster::Surface) {
+    l.content = LayerContent::Raster(pixels);
+    l.mask = None;
+    l.vector_mask = None;
+    l.effects.enabled = false;
+    l.opacity = 1.0;
+    l.fill_opacity = 1.0;
+    l.fill_cache = None;
+    l.frame = None;
+    l.video = None;
+    l.blend_if = Default::default();
+    l.advanced = Default::default();
+    if l.blend == photocraft_color::BlendMode::PassThrough {
+        l.blend = photocraft_color::BlendMode::Normal;
+    }
+}
+
+/// `doc` over `r` (document pixels) as `size` work texels: at full size, or reduced to them.
+fn composite_at(doc: &Document, r: photocraft_geom::Rect, size: [u32; 2], scale: f64) -> Option<photocraft_compose::Buffer> {
+    let buf = if scale >= 1.0 { photocraft_compose::render(doc, r) } else { photocraft_compose::render_reduced_rect(doc, r, size[0], size[1]) };
+    (buf.px.len() == size[0] as usize * size[1] as usize).then_some(buf)
+}
+
+/// What, drawn over `under` with Normal blending, gives `full` (straight alpha, pixel by pixel):
+/// nothing where `full` adds nothing, `full` itself where `under` is opaque.
+fn over_under(mut full: photocraft_compose::Buffer, under: &photocraft_compose::Buffer) -> photocraft_compose::Buffer {
+    for (f, u) in full.px.iter_mut().zip(&under.px) {
+        let (af, au) = (f[3], u[3]);
+        if au >= 1.0 {
+            continue;
+        }
+        let a = ((af - au) / (1.0 - au)).clamp(0.0, 1.0);
+        if a <= 0.0 {
+            *f = [0.0; 4];
+            continue;
+        }
+        let mut x = [0.0, 0.0, 0.0, a];
+        for ((o, fc), uc) in x.iter_mut().zip(&*f).zip(u).take(3) {
+            *o = (fc * af - uc * au * (1.0 - a)).clamp(0.0, a) / a;
+        }
+        *f = x;
+    }
+    full
 }
 
 /// The layers covering the moving one ([`covering`]), composited on their own and drawn over its
@@ -1040,7 +1357,7 @@ pub(super) fn covering(layers: &[photocraft_doc::Layer], id: LayerId, out: &mut 
 }
 
 /// Hide everything in `layers` but the `keep` layers and the groups holding them.
-pub(super) fn show_only(layers: &mut [photocraft_doc::Layer], keep: &[LayerId]) {
+pub(crate) fn show_only(layers: &mut [photocraft_doc::Layer], keep: &[LayerId]) {
     for l in layers.iter_mut() {
         if keep.contains(&l.id) {
             continue;
@@ -1057,6 +1374,54 @@ pub(super) fn show_only(layers: &mut [photocraft_doc::Layer], keep: &[LayerId]) 
             _ => l.visible = false,
         }
     }
+}
+
+/// Detach clipped layers whose clipping base is not moving (`keep` holds neither the base nor a
+/// descendant of it), so hiding an unmoving base does not hide the moving layers (#5239), while
+/// clipping groups whose base moves with them stay clipped (#22617). A base that only lifts its
+/// selected pixels (`lifted`) leaves the rest on the canvas, so the layers clipped to it that move
+/// whole are detached too: clipped to the lifted part alone they would vanish over the rest.
+pub(super) fn detach_unkept_clips(layers: &mut [photocraft_doc::Layer], keep: &[LayerId], lifted: &[LayerId]) {
+    let mut i = 0;
+    while let Some(base) = layers.get(i) {
+        let base_clipped = base.clipped;
+        let mut base_kept = keep.contains(&base.id) || group_moves_whole(base, keep);
+        let base_lifted = lifted.iter().any(|k| contains(base, *k));
+        let mut j = i + 1;
+        while !base_clipped && layers.get(j).is_some_and(|l| l.clipped) {
+            j += 1;
+        }
+        if base_lifted && layers.get(i + 1..j).is_some_and(|run| run.iter().any(|l| keep.iter().any(|k| !lifted.contains(k) && contains(l, *k)))) {
+            base_kept = false;
+        }
+        if !base_clipped
+            && !base_kept
+            && let Some(clipped) = layers.get_mut(i + 1..j)
+        {
+            for l in clipped {
+                l.clipped = false;
+            }
+        }
+        if let Some(unit) = layers.get_mut(i..j) {
+            for l in unit {
+                if !keep.contains(&l.id)
+                    && let LayerContent::Group(g) = &mut l.content
+                    && g.children.iter().any(|c| keep.iter().any(|k| contains(c, *k)))
+                {
+                    detach_unkept_clips(&mut g.children, keep, lifted);
+                }
+            }
+        }
+        i = j;
+    }
+}
+
+/// Whether `l` is a group that moves in full without being in `keep` itself: every visible child
+/// moves. A group that moves only some of its children shows only those in the moving image, so
+/// layers clipped to it would vanish over the children left on the canvas.
+fn group_moves_whole(l: &photocraft_doc::Layer, keep: &[LayerId]) -> bool {
+    let LayerContent::Group(g) = &l.content else { return false };
+    g.children.iter().any(|c| c.visible) && g.children.iter().all(|c| !c.visible || keep.contains(&c.id) || group_moves_whole(c, keep))
 }
 
 /// Leave only `id`, its descendants and the groups holding it visible. Every layer on that path
@@ -1086,3 +1451,7 @@ pub(crate) fn solo_layer(layers: &mut [photocraft_doc::Layer], id: LayerId) {
 pub(super) fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
     l.id == id || matches!(&l.content, LayerContent::Group(g) if g.children.iter().any(|c| contains(c, id)))
 }
+
+#[cfg(test)]
+#[path = "several_preview_stack_order_tests.rs"]
+mod several_preview_stack_order_tests;

@@ -158,6 +158,10 @@ fn the_menu_lists_the_reference_entries_in_order() {
     let mut h = app_harness(app);
     open_menu(&mut h);
     let shown = shown_rows(&h);
+    // Every panel menu starts with the dock's Tab Group ▸ (#19814, measured, later than this test); the Character
+    // panel's own rows follow it.
+    assert!(matches!(shown.first(), Some(Shown::Row { label, submenu: true, .. }) if label == "Tab Group"), "Tab Group first: {shown:?}");
+    let shown = shown[1..].to_vec();
     let want = vec![
         row("Change Text Orientation"),
         greyed_checked("Standard Vertical Roman Alignment"),
@@ -223,8 +227,48 @@ fn the_opentype_submenu_mirrors_the_panel_buttons() {
             super::opentype_id(C::from_ref(c).expect("a Character menu command")).expect("an OpenType command")
         })
         .collect();
-    let buttons: Vec<&str> = OPENTYPE_BUTTONS.iter().map(|(_, id, _)| *id).collect();
-    assert_eq!(ids, buttons);
+    // The panel's eight buttons, then the Japanese rows of Type › OpenType in its order (#18312).
+    let japanese = ["type.openType.proportionalMetrics", "type.openType.kana", "type.openType.romanItalics"];
+    let want: Vec<&str> = OPENTYPE_BUTTONS.iter().map(|(_, id, _)| *id).chain(japanese).collect();
+    assert_eq!(ids, want);
+}
+
+/// A face with the Kana and Roman Italics features (`hkna`, `ital`), registered once in the shared font library:
+/// Inter with `ss01` and `ss02` renamed.
+fn kana_italics_font() -> &'static str {
+    const FAMILY: &str = "Kana Italics Flyout Test";
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let face =
+            photocraft_testkit::fonts::face_with_features(&photocraft_text::fonts::INTER_REGULAR, FAMILY, &[(b"ss01", b"hkna"), (b"ss02", b"ital")]).unwrap();
+        photocraft_text::shared().lock().unwrap().fonts.register_font_data(face);
+    });
+    FAMILY
+}
+
+/// #18312: the flyout's OpenType submenu ends with Proportional Metrics (greyed and checked), Kana and Roman Italics,
+/// which follow Type › OpenType: greyed for English text, enabled for Japanese text in a font with the feature, where
+/// they toggle `hkna` / `ital` and show their check.
+#[test]
+fn the_japanese_opentype_rows_follow_the_type_menu() {
+    let (mut app, _) = app();
+    let greyed = |app: &PhotocraftApp, label: C| state(app, label) == state(app, label).enabled(false);
+    assert!(greyed(&app, C::ProportionalMetrics) && checked(&app, C::ProportionalMetrics), "Proportional Metrics: greyed and checked");
+    assert!(greyed(&app, C::Kana) && greyed(&app, C::RomanItalics), "English text: greyed");
+    let made = app.run("type.create", json!({"text": "かな abc", "font": kana_italics_font(), "language": "ja", "size": 24, "x": 40, "y": 240})).unwrap();
+    let ja = LayerId(made["layer"].as_u64().unwrap());
+    app.run("layer.select", json!({"layer": ja.0, "mode": "replace"})).unwrap();
+    assert!(!greyed(&app, C::Kana) && !greyed(&app, C::RomanItalics), "Japanese text in a font with both features");
+    assert!(greyed(&app, C::ProportionalMetrics) && checked(&app, C::ProportionalMetrics), "Proportional Metrics stays greyed and checked");
+    assert!(!checked(&app, C::Kana));
+    fire(&mut app, C::Kana);
+    assert!(photocraft_engine::type_extra_cmds::feature_on(&style(&app, ja), "hkna"), "Kana wrote hkna");
+    assert!(checked(&app, C::Kana) && !checked(&app, C::RomanItalics));
+    fire(&mut app, C::RomanItalics);
+    let st = style(&app, ja);
+    assert!(photocraft_engine::type_extra_cmds::feature_on(&st, "ital") && !st.faux_italic, "Roman Italics wrote ital, not faux italic");
+    fire(&mut app, C::Kana);
+    assert!(!photocraft_engine::type_extra_cmds::feature_on(&style(&app, ja), "hkna") && !checked(&app, C::Kana), "Kana off again");
 }
 
 #[test]
@@ -295,14 +339,85 @@ fn change_text_orientation_turns_the_selected_layers_and_back() {
 #[test]
 fn entries_without_a_command_are_greyed_and_change_nothing() {
     let (mut app, _) = app();
-    for label in
-        [C::StandardVerticalRomanAlignment, C::TateChuYoko, C::CharacterAlignment, C::FractionalWidths, C::SystemLayout, C::NoBreak, C::MiddleEasternFeatures]
-    {
+    for label in [C::TateChuYoko, C::CharacterAlignment, C::FractionalWidths, C::SystemLayout, C::NoBreak, C::MiddleEasternFeatures] {
         assert_eq!(state(&app, label), state(&app, label).enabled(false), "{label:?} is greyed");
         let revision = app.session.active().unwrap().revision;
         fire(&mut app, label);
         assert_eq!(app.session.active().unwrap().revision, revision, "{label:?} changes nothing");
     }
+}
+
+/// #16375: with vertical type selected, Standard Vertical Roman Alignment is live and unchecked while the roman text
+/// stands upright; checking it turns the roman text of both selected layers along the column in one history state,
+/// and unchecking it sets them upright again.
+#[test]
+fn standard_vertical_roman_alignment_turns_the_roman_text_of_vertical_layers() {
+    let (mut app, ids) = app();
+    let label = C::StandardVerticalRomanAlignment;
+    fire(&mut app, C::ChangeTextOrientation);
+    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "live and unchecked over upright vertical type");
+    let steps = app.session.active().unwrap().history.past_len();
+    fire(&mut app, label);
+    assert!(ids.iter().all(|&id| style(&app, id).rotate_roman), "both selected layers turn their roman text");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "one history state");
+    assert!(checked(&app, label), "checked while the roman text is turned");
+    fire(&mut app, label);
+    assert!(ids.iter().all(|&id| !style(&app, id).rotate_roman), "upright again");
+    assert!(!checked(&app, label), "unchecked again");
+}
+
+/// Over horizontal type the row stays greyed with its check, as the reference shows it, and changes nothing.
+#[test]
+fn standard_vertical_roman_alignment_is_greyed_for_horizontal_type() {
+    let (mut app, ids) = app();
+    let label = C::StandardVerticalRomanAlignment;
+    assert_eq!(state(&app, label), state(&app, label).enabled(false).checked(true));
+    let revision = app.session.active().unwrap().revision;
+    fire(&mut app, label);
+    assert_eq!(app.session.active().unwrap().revision, revision, "nothing changes");
+    assert!(ids.iter().all(|&id| !style(&app, id).rotate_roman));
+}
+
+/// With horizontal and vertical type selected together, the row is live, reads its check from the vertical layer and
+/// changes only that layer, whichever of the two is active.
+#[test]
+fn standard_vertical_roman_alignment_acts_on_the_vertical_layers_of_a_mixed_selection() {
+    let label = C::StandardVerticalRomanAlignment;
+    for vertical_active in [true, false] {
+        let (mut app, [vertical, horizontal]) = app();
+        app.run("layer.select", json!({"layer": vertical.0, "mode": "replace"})).unwrap();
+        fire(&mut app, C::ChangeTextOrientation);
+        let (first, active) = if vertical_active { (horizontal, vertical) } else { (vertical, horizontal) };
+        app.run("layer.select", json!({"layer": first.0, "mode": "replace"})).unwrap();
+        app.run("layer.select", json!({"layer": active.0, "mode": "add"})).unwrap();
+        assert_eq!(app.session.active().unwrap().active_layer, Some(active));
+        assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "live and unchecked, vertical active: {vertical_active}");
+        fire(&mut app, label);
+        assert!(style(&app, vertical).rotate_roman, "the vertical layer turns, vertical active: {vertical_active}");
+        assert!(!style(&app, horizontal).rotate_roman, "the horizontal layer is left alone, vertical active: {vertical_active}");
+        assert!(checked(&app, label), "the horizontal layer's runs don't count, vertical active: {vertical_active}");
+        fire(&mut app, label);
+        assert!(!style(&app, vertical).rotate_roman, "upright again, vertical active: {vertical_active}");
+    }
+}
+
+/// Without a type layer the row sets the next type's style, which the Type tool hands to `type.create`.
+#[test]
+fn without_a_type_layer_standard_vertical_roman_alignment_sets_the_next_types_style() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    let label = C::StandardVerticalRomanAlignment;
+    assert_eq!(state(&app, label), state(&app, label).enabled(true).checked(false), "new type stands upright");
+    fire(&mut app, label);
+    assert!(checked(&app, label), "the row follows the default it set");
+    let mut params = super::super::defaults::default_style_params(&app, &app.ui.tool_options);
+    assert_eq!(params["rotateRoman"], json!(true), "the next type turns its roman text: {params}");
+    params["text"] = json!("ab");
+    params["x"] = json!(100);
+    params["y"] = json!(20);
+    params["orientation"] = json!("vertical");
+    let made = LayerId(app.run("type.create", params).unwrap()["layer"].as_u64().unwrap());
+    assert!(style(&app, made).rotate_roman, "and the new vertical layer turns its roman text");
 }
 
 #[test]

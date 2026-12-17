@@ -1,11 +1,12 @@
 use super::bevel::{BevelPaint, TextureCtx, bevel_geom, bevel_maps, satin_map};
 use super::distance::{INSIDE_EPS, Metric, dist_outside_by, local_coverage, stroke_inside_distance, stroke_outside_exact};
 use super::paint::{
-    dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_gradient_overlay, paint_pattern, rgb, shadow_map, shape_burst_t,
+    dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_gradient, paint_gradient_overlay, paint_pattern, rgb, shadow_map,
+    shape_burst_t,
 };
 use super::{
-    Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Glow, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern,
-    Placement, PreparedPatterns, Rect, StrokePosition, psblend,
+    Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
+    PreparedPatterns, Rect, StrokePosition, psblend,
 };
 use crate::{BufferAlloc, InfallibleBufferAlloc};
 
@@ -295,7 +296,7 @@ pub(crate) fn composite_with_effects_prepared(
     patterns: &PreparedPatterns<'_>,
     (vstroke, quantum): (Option<VectorStroke<'_>>, Option<f32>),
 ) {
-    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, quantum), frames, patterns, &InfallibleBufferAlloc) {
+    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, quantum, None), frames, patterns, &InfallibleBufferAlloc) {
         Ok(()) => {}
         Err(never) => match never {},
     }
@@ -307,13 +308,14 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     layer: &Layer,
     content: &Buffer,
     backdrop: &mut Buffer,
-    prepared: (&FxMaps, Option<VectorStroke<'_>>, Option<f32>),
+    prepared: (&FxMaps, Option<VectorStroke<'_>>, Option<f32>, Option<Rect>),
     frames: (Rect, Rect),
     patterns: &PreparedPatterns<'_>,
     alloc: &A,
 ) -> Result<(), A::Error> {
-    let (maps, vstroke, quantum) = prepared;
-    let pass = EffectPass::new(layer, maps, content.rect, frames, patterns, vstroke.as_ref(), quantum);
+    let (maps, vstroke, quantum, canvas) = prepared;
+    let mut pass = EffectPass::new(layer, maps, content.rect, frames, patterns, vstroke.as_ref(), quantum);
+    pass.canvas = canvas;
     let big = pass.big;
     let shape = pass.effect_shape(content);
     let rect = backdrop.rect;
@@ -443,6 +445,9 @@ struct EffectPass<'a> {
     /// The document depth's levels a dithered gradient is rounded to ([`crate::adjustment_quantum`]);
     /// `None` keeps it in float.
     quantum: Option<f32>,
+    /// The document's canvas, when the caller knows it: a region inside it needs no
+    /// [`EffectPass::paint_inside_strokes_with`] gate for a fill layer.
+    canvas: Option<Rect>,
 }
 
 impl<'a> EffectPass<'a> {
@@ -468,6 +473,7 @@ impl<'a> EffectPass<'a> {
             anchor: layer.effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
             items: layer.effects.items.iter().filter(|e| e.enabled()).collect(),
             quantum,
+            canvas: None,
         }
     }
 
@@ -578,7 +584,7 @@ impl<'a> EffectPass<'a> {
         let full = Map { w, h, v: shape.v.iter().map(|a| if inside(*a) { 1.0 } else { 0.0 }).collect() };
         for (_, e) in self.rev() {
             if let Effect::PatternOverlay { common, name, id, scale, angle, link, phase } = e {
-                paint_pattern(lay, &full, patterns, name, id, Placement::anchored(anchor, *link, *phase, *scale, *angle), big, common.blend, common.opacity);
+                paint_pattern(lay, &full, patterns, name, id, Placement::overlay(anchor, *link, *phase, *scale, *angle), big, common.blend, common.opacity);
             }
         }
         for (_, e) in self.rev() {
@@ -600,9 +606,7 @@ impl<'a> EffectPass<'a> {
         }
         for (i, e) in self.rev() {
             if let Effect::InnerGlow(g) = e {
-                // Inner Glow's Jitter is not measured yet: it keeps painting without scatter.
-                let unjittered = Glow { jitter: 0.0, ..g.clone() };
-                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), &unjittered, sb, anchor, big, patterns, Some(&full));
+                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), g, sb, anchor, big, patterns, Some(&full));
             }
         }
         if self.interior_group() {
@@ -662,9 +666,24 @@ impl<'a> EffectPass<'a> {
         }
     }
 
-    /// A gradient stroke aligned with the layer spans the stroke's own extent.
+    /// A gradient stroke aligned with the layer spans the stroke's own extent; one with Align with
+    /// Layer off spans the layer's effects frame ([`FxMaps::stroke_frame`]).
     fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Rect {
         self.maps.stroke_frame(st).unwrap_or(self.sb)
+    }
+
+    /// A stroke's paint over its coverage `m`, as [`paint_fx`] paints it, with the stroke's own fill
+    /// settings (#16766): a gradient's Dither (as Gradient Overlay's, #14901), a pattern's Link with Layer
+    /// and phase (as Pattern Overlay's).
+    fn paint_stroke_fill(&self, dst: &mut Buffer, m: &Map, st: &photocraft_doc::StrokeFx, blend: BlendMode, opacity: f32) {
+        match &st.paint {
+            FxPaint::Gradient(g) => paint_gradient(dst, m, g, st.fill.dither.then_some(self.quantum), self.stroke_frame(st), blend, opacity),
+            FxPaint::Pattern { name, id, scale } => {
+                let place = Placement::anchored(self.anchor, st.fill.link, st.fill.phase, *scale, 0.0);
+                paint_pattern(dst, m, self.patterns, name, id, place, self.big, blend, opacity);
+            }
+            FxPaint::Color(_) => paint_fx(dst, m, &st.paint, self.stroke_frame(st), self.anchor, self.big, blend, opacity, self.patterns),
+        }
     }
 
     /// Strokes. Inside parts are painted over the layer (bottom instance first); outside parts
@@ -677,6 +696,19 @@ impl<'a> EffectPass<'a> {
         fields: &StrokeFields,
         alloc: &A,
     ) -> Result<(), A::Error> {
+        // A fill layer (or a group holding one) renders on past the canvas, where its effect shape
+        // (the maps' shape, which the distance field is built from) has ended (#16209): its inside
+        // strokes stay within that shape, so the fill past the canvas keeps its colour.
+        let gated;
+        // Inside the canvas the shapes agree, so the gate is skipped there.
+        let past_canvas = !self.canvas.is_some_and(|c| c.contains_rect(&self.big));
+        let shape = if !strokes.is_empty() && past_canvas && crate::extents::shape_ends_at_canvas(self.layer) {
+            let ends = self.maps.crop(&self.maps.shape, self.big, 0.0);
+            gated = Map { w: shape.w, h: shape.h, v: shape.v.iter().zip(&ends.v).map(|(a, e)| a.min(*e)).collect() };
+            &gated
+        } else {
+            shape
+        };
         for st in strokes.iter().rev().copied() {
             let (in_w, _) = stroke_widths(st);
             if in_w <= 0.0 {
@@ -704,8 +736,8 @@ impl<'a> EffectPass<'a> {
             }
             let burst = burst_gradient(st).map(|g| (g, burst_inside(st, &fields.din)));
             let paint_stroke = |dst: &mut Buffer, blend: BlendMode| match &burst {
-                Some((g, t)) => paint_burst(dst, &m, g, t, blend, opacity),
-                None => paint_fx(dst, &m, &st.paint, self.stroke_frame(st), self.anchor, self.big, blend, opacity, self.patterns),
+                Some((g, t)) => paint_burst(dst, &m, g, t, st.fill.dither.then_some(self.quantum), blend, opacity),
+                None => self.paint_stroke_fill(dst, &m, st, blend, opacity),
             };
             if st.common.blend == BlendMode::Normal {
                 let mut stroke_px = alloc.filled(self.big, [0.0; 4])?;
@@ -777,8 +809,8 @@ impl<'a> EffectPass<'a> {
             // The share already carries the Dissolve choice, so the paint itself composites as Normal.
             let paint_blend = if st.common.blend == BlendMode::Dissolve { BlendMode::Normal } else { st.common.blend };
             match &burst {
-                Some((g, t)) => paint_burst(&mut blended, &ones, g, t, paint_blend, 1.0),
-                None => paint_fx(&mut blended, &ones, &st.paint, self.stroke_frame(st), self.anchor, self.big, paint_blend, 1.0, self.patterns),
+                Some((g, t)) => paint_burst(&mut blended, &ones, g, t, st.fill.dither.then_some(self.quantum), paint_blend, 1.0),
+                None => self.paint_stroke_fill(&mut blended, &ones, st, paint_blend, 1.0),
             }
             for ((a, b), s) in acc.px.iter_mut().zip(&blended.px).zip(&share) {
                 if *s > 0.0 {
@@ -1029,6 +1061,7 @@ mod outside_stroke_allocation_tests {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
             overprint: false,
+            fill: Default::default(),
         }));
         let mut shape = Map::new(4, 4, 0.0);
         for (index, value) in shape.v.iter_mut().enumerate() {
@@ -1070,6 +1103,7 @@ mod outside_stroke_allocation_tests {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
             overprint: false,
+            fill: Default::default(),
         }));
         let mut shape = Map::new(4, 4, 0.0);
         for (index, value) in shape.v.iter_mut().enumerate() {

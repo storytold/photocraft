@@ -575,6 +575,28 @@ fn closed_path_aligned_selection_highlights_every_visible_cluster() {
     }
 }
 
+/// A selected line break, or a selected empty line, shows as a sliver past the line end; warped type draws it too.
+#[test]
+fn warped_selection_highlights_a_line_break_and_an_empty_line() {
+    use craft::text::ui::editor::TextEditorHost as _;
+    for warp in [false, true] {
+        let mut app = app();
+        let id = LayerId(app.run("type.create", json!({"text": "AB\n\nCD", "size": 40, "x": 50, "y": 100})).unwrap()["layer"].as_u64().unwrap());
+        if warp {
+            app.run("type.warpText", json!({"style": "arc", "bend": 50})).unwrap();
+        }
+        let mut host = LayerHost::new(&mut app, id);
+        // "AB" and its break, only the break, and only the empty line's break.
+        let with_glyphs = host.selection_quads(0..3).len();
+        let break_only = host.selection_quads(2..3).len();
+        let empty_line = host.selection_quads(3..4).len();
+        // Unwarped, a line's selection is one quad; warped, each glyph bends alone and the break is one more.
+        assert_eq!(with_glyphs, if warp { 3 } else { 1 }, "warp {warp}: the glyphs and the break are highlighted");
+        assert_eq!(break_only, 1, "warp {warp}: a selected break is highlighted");
+        assert_eq!(empty_line, 1, "warp {warp}: a selected empty line is highlighted");
+    }
+}
+
 /// A pasted CRLF is stored as one line break, so the editor's count and the caret stop at the end of what was
 /// inserted, not one past it per pair.
 #[test]

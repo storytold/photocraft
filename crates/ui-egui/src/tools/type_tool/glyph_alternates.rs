@@ -5,19 +5,26 @@
 //!
 //! The flyout only shows the alternates: what a click on a cell writes is not measured in the reference application,
 //! so a cell does nothing yet. The flyout keeps the keyboard focus in the text editor, so typing goes on as before.
+//!
+//! The type edit menu's Show Alternates for Selection (#19579) opens the same popup at once, whatever the preference
+//! says, for a selection within one line: the alternates of its last character that is not white space (the
+//! reference application showed the alternates of "o" for "Hello " selected). There a click on a cell sets that
+//! character to the alternate, one `type.setStyle` in the edit's history step, and the edit stays live.
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use craft::behavior::{DisplayOrder, ItemSource};
 use craft::font_manager::glyphs::{GlyphCell, GlyphSource, glyph_painter};
-use craft::ui::contract::{Bind, SelectMode, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, SelectMode, ShowCollection as _, ShowContainer as _};
 use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::popover::Popover;
 use craft::ui::runtime::focus::Initial;
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use photocraft_doc::text::{CharStyle, FontFeature};
+use serde_json::{Map, Value, json};
 
-use super::layout::{doc_point, layout, path_warp};
+use super::layout::{deform, doc_point, layout};
 use super::{LayerId, PhotocraftApp, text_layer};
 
 /// How long the pointer's selection stays before the flyout shows, in seconds: the reference application shows it
@@ -34,13 +41,18 @@ pub(crate) struct FlyoutState {
     flyout: Option<Flyout>,
 }
 
-/// The flyout of one selected character: armed by the drag that selected it, shown once the wait is over.
+/// The flyout of one selected character: armed by the drag that selected it, shown once the wait is over; or the
+/// popup the type edit menu opened for the selection (#19579), shown at once.
 #[derive(Clone, Debug)]
 struct Flyout {
-    /// The edit session, the type layer and the selected character's index.
+    /// The edit session, the type layer and the index of the character whose alternates show.
     session: String,
     layer: u64,
     at: usize,
+    /// The selection it was opened for, in characters: a selection change drops it.
+    range: [usize; 2],
+    /// Opened by the type edit menu: shown without the wait and the preference, and a cell sets the alternate.
+    from_menu: bool,
     /// The document's revision at the drag: an edit of the text under the selection (an undo) drops the flyout.
     revision: u64,
     /// When the drag ended, in the context's input time.
@@ -63,23 +75,27 @@ struct Cells {
 pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::CanvasView, id: LayerId, editor: &egui::Response) {
     let dragging = editor.dragged_by(egui::PointerButton::Primary);
     let drag_ended = std::mem::replace(&mut app.canvas_tools.type_tool.glyph_flyout.dragging, dragging) && !dragging;
-    if !app.session.prefs().type_.enable_glyph_alternates {
+    // The preference gates the drag's flyout only; the menu's popup shows because the menu was asked (#19579).
+    let hover = app.session.prefs().type_.enable_glyph_alternates;
+    if !hover && app.canvas_tools.type_tool.glyph_flyout.flyout.as_ref().is_some_and(|f| !f.from_menu) {
         app.canvas_tools.type_tool.glyph_flyout.flyout = None;
-        return;
     }
-    let one = super::selected_range(app).filter(|[a, b]| b - a == 1).map(|[a, _]| a);
+    let selected = super::selected_range(app);
     let now = ui.input(|i| i.time);
     let session = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).unwrap_or_default();
     let revision = app.session.active().map_or(0, |st| st.revision);
-    if drag_ended && let Some(at) = one {
-        let flyout = Flyout { session: session.clone(), layer: id.0, at, revision, since: now, cells: None, open: true };
+    if hover
+        && drag_ended
+        && let Some([at, end]) = selected.filter(|[a, b]| b - a == 1)
+    {
+        let flyout = Flyout { session: session.clone(), layer: id.0, at, range: [at, end], from_menu: false, revision, since: now, cells: None, open: true };
         app.canvas_tools.type_tool.glyph_flyout.flyout = Some(flyout);
     }
     let Some(mut flyout) = app.canvas_tools.type_tool.glyph_flyout.flyout.take() else { return };
-    if flyout.session != session || flyout.layer != id.0 || flyout.revision != revision || one != Some(flyout.at) || !flyout.open {
+    if flyout.session != session || flyout.layer != id.0 || flyout.revision != revision || selected != Some(flyout.range) || !flyout.open {
         return;
     }
-    let wait = DELAY_S - (now - flyout.since);
+    let wait = if flyout.from_menu { 0.0 } else { DELAY_S - (now - flyout.since) };
     if wait > 0.0 {
         craft::ui::runtime::frame::request_repaint_after(ui.ctx(), wait);
         app.canvas_tools.type_tool.glyph_flyout.flyout = Some(flyout);
@@ -93,8 +109,84 @@ pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &cr
         return;
     }
     let Some(at) = below_character(app, view, id, flyout.at) else { return };
-    show(ui, &cells, at, &mut flyout.open);
+    if let Some(i) = show(ui, &cells, at, &mut flyout.open, flyout.from_menu) {
+        // The pick closes the popup; the style change it makes moves the revision, which would drop it as well.
+        if let Err(e) = pick(app, flyout.at, &cells, i) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+        return;
+    }
     app.canvas_tools.type_tool.glyph_flyout.flyout = Some(flyout);
+}
+
+/// Type edit menu ▸ Show Alternates for Selection (#19579): opens the alternates popup at once for the last character
+/// of the selection that is not white space (the last one when all are), under that character. The edit stays live.
+/// A selection over several lines, or a character whose face has no alternates for it, opens nothing and says why.
+pub(crate) fn show_for_selection(app: &mut PhotocraftApp) -> Result<(), String> {
+    let (session, layer) = app.ui.text_edit.as_ref().map(|ed| (ed.session.clone(), ed.layer)).ok_or_else(|| tl!("No text is being edited").to_string())?;
+    let one_line = selection_in_one_line(app);
+    let range = super::selected_range(app).filter(|_| one_line).ok_or_else(|| tl!("Select characters within one line").to_string())?;
+    let id = LayerId(layer);
+    let at = shown_character(app, id, range).ok_or_else(|| tl!("No text is being edited").to_string())?;
+    let cells =
+        read_cells(app, id, at).filter(|c| !c.alternates.is_empty()).ok_or_else(|| tl!("The selected character has no alternates in its font").to_string())?;
+    let revision = app.session.active().map_or(0, |st| st.revision);
+    let flyout = Flyout { session, layer, at, range, from_menu: true, revision, since: 0.0, cells: Some(cells), open: true };
+    app.canvas_tools.type_tool.glyph_flyout.flyout = Some(flyout);
+    Ok(())
+}
+
+/// Whether the selected characters of the running edit lie on one line of its layout, as Show Alternates for Selection
+/// needs (#19579): one word, a word with its space or two words of one line, but not a paragraph over several lines.
+/// With only a caret, no.
+pub(crate) fn selection_in_one_line(app: &PhotocraftApp) -> bool {
+    let Some([a, b]) = super::selected_range(app) else { return false };
+    let Some(ed) = app.ui.text_edit.as_ref() else { return false };
+    let id = LayerId(ed.layer);
+    let Some(st) = app.session.active() else { return false };
+    let Some(layer) = text_layer(&st.doc, id) else { return false };
+    // The canvas lays out the edited layer every pass (`layout`), so this revision's layout is usually cached.
+    let cached = app
+        .type_layout
+        .as_ref()
+        .filter(|(key, _)| *key == (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation(), id.0))
+        .map(|(_, l)| Arc::clone(l));
+    let Some(l) = cached.or_else(|| Some(Arc::new(photocraft_text::shared().lock().ok()?.layout(layer, st.doc.resolution_dpi)))) else { return false };
+    let (start, end) = super::byte_range(&layer.text, a, b);
+    let mut lines = l.clusters.iter().filter(|c| c.range.start < end && c.range.end > start).map(|c| c.line);
+    let first = lines.next();
+    lines.all(|line| Some(line) == first)
+}
+
+/// The character of selection `[a, b]` whose alternates the menu's popup shows: the last that is not white space, else
+/// the last.
+fn shown_character(app: &PhotocraftApp, id: LayerId, [a, b]: [usize; 2]) -> Option<usize> {
+    let text = &text_layer(&app.session.active()?.doc, id)?.text;
+    let chars: Vec<char> = text.chars().skip(a).take(b.saturating_sub(a)).collect();
+    let last = chars.iter().rposition(|c| !c.is_whitespace()).or_else(|| chars.len().checked_sub(1))?;
+    Some(a + last)
+}
+
+/// Sets character `at` of the running edit to alternate `i` of `cells`: one `type.setStyle` on that character, in the
+/// edit's history step.
+fn pick(app: &mut PhotocraftApp, at: usize, cells: &Cells, i: usize) -> Result<(), String> {
+    let chosen = cells.alternates.get(i).ok_or_else(|| tl!("That alternate is not offered").to_string())?;
+    let mut params = super::formatting_params(app).ok_or_else(|| tl!("No text is being edited").to_string())?;
+    params["range"] = json!([at, at + 1]);
+    params["features"] = Value::Object(alternate_features(&cells.style, chosen));
+    app.run("type.setStyle", params)?;
+    super::name_edit_history(app);
+    Ok(())
+}
+
+/// The `features` of a `type.setStyle` that shapes a character in `style` as alternate `chosen`: the alternate
+/// features `style` sets go off and `chosen` goes on, as [`alternate_style`] previews it.
+fn alternate_features(style: &CharStyle, chosen: &FontFeature) -> Map<String, Value> {
+    let mut features: Map<String, Value> =
+        style.features.iter().filter(|f| photocraft_text::glyphs::is_alternate_feature(&f.tag)).map(|f| (f.tag.clone(), json!(0))).collect();
+    features.insert(chosen.tag.clone(), json!(chosen.value));
+    features
 }
 
 /// Character `at` of layer `id`, the style of its run, and its alternates in that style's face.
@@ -123,14 +215,15 @@ fn below_character(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, 
     let byte = text.char_indices().nth(at)?.0;
     let cluster = l.clusters.iter().find(|c| c.range.contains(&byte))?;
     let line = l.lines.get(cluster.line)?;
-    // Type on a path: the point bends along the path, as the caret and selection do.
-    let warp = path_warp(app, id, &l);
+    // Type on a path or warped: the point bends with the text, as the caret and selection do.
+    let warp = deform(app, id, &l);
     let p = doc_point(&l, &aff, warp.as_ref(), cluster.x + cluster.advance / 2.0, line.baseline + line.descent);
     Some(view.to_screen(craft::behavior::kurbo::Point::new(p.x, p.y)))
 }
 
-/// The flyout: a grid of the alternates, [`COLUMNS`] to a row, hung under the character.
-fn show(ui: &mut egui::Ui, cells: &Cells, at: egui::Pos2, open: &mut bool) {
+/// The flyout: a grid of the alternates, [`COLUMNS`] to a row, hung under the character. With `picks` (the menu's
+/// popup) a click on a cell closes it and returns that cell's index.
+fn show(ui: &mut egui::Ui, cells: &Cells, at: egui::Pos2, open: &mut bool, picks: bool) -> Option<usize> {
     let source = Alternates(cells.clone());
     let family = if cells.style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY } else { &cells.style.font_family };
     // The pictures are cached by family, style and cell: the style names the character too, so the alternates of
@@ -138,18 +231,35 @@ fn show(ui: &mut egui::Ui, cells: &Cells, at: egui::Pos2, open: &mut bool) {
     let key = format!("{} {:?} U+{:04X}", super::selected_style(&cells.style), cells.style.features, u32::from(cells.c));
     let ctx = ui.ctx().clone();
     let label = tl!("Glyph alternates");
-    let _ = Popover::new(label.to_owned(), Bind::bound(open)).at_point(at).initial_focus(Initial::Keep).show(ui, |ui, _| {
-        let _ = TileGrid::<usize>::new(label.to_owned())
+    let mut picked = None;
+    let _ = Popover::new(label.to_owned(), Bind::bound(open)).at_point(at).initial_focus(Initial::Keep).show(ui, |ui, body| {
+        let grid = TileGrid::<usize>::new(label.to_owned())
             .thumb_size(ThumbSize::Medium)
             .caption(CaptionPlace::None)
-            .select(SelectMode::None)
+            .select(if picks { SelectMode::Single } else { SelectMode::None })
             .card_columns(cells.alternates.len().min(COLUMNS))
-            .natural_height(true)
+            .natural_height(true);
+        // The drag's flyout keeps its cells inert: what a click writes there is not measured (#17395). The menu's
+        // popup picks on a click and leaves the key focus in the text editor, so the edit stays live.
+        let grid = if picks { grid.activate(ActivateOn::Click).focus_on_press(false) } else { grid };
+        let events = grid
             .show_items(ui, &Indices(cells.alternates.len()), &mut |i, _| {
                 let name = crate::i18n::fmt(tl!("Alternate {n} of {count}"), &[("n", &(i + 1).to_string()), ("count", &cells.alternates.len().to_string())]);
                 Tile::new(name).thumb(ThumbAspect::SQUARE, glyph_painter(&ctx, &source, family, &key, GlyphCell::Glyph(*i as u32)))
-            });
+            })
+            .response
+            .events;
+        for event in events {
+            if picks
+                && let CollectionEvent::Activate(i) = event
+                && i < cells.alternates.len()
+            {
+                picked = Some(i);
+                body.request_close();
+            }
+        }
     });
+    picked
 }
 
 /// The style of alternate `feature` of a character in `style`: the alternate features `style` already sets give way
@@ -217,3 +327,6 @@ impl ItemSource<usize> for Indices {}
 #[cfg(test)]
 #[path = "glyph_alternates_flyout_tests.rs"]
 mod glyph_alternates_flyout_tests;
+#[cfg(test)]
+#[path = "show_alternates_tests.rs"]
+mod show_alternates_tests;
