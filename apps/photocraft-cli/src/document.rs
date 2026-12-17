@@ -5,12 +5,12 @@ use photocraft_automation::{Headless, files};
 use photocraft_codecs::{FidelityWarning, Format, from_extension};
 use serde_json::{Value, json};
 
-use photocraft_engine::type_extra_cmds::missing_font_warnings;
+use photocraft_engine::{photo_cmds, type_extra_cmds::missing_font_warnings};
 use photocraft_io::ExportOptions;
 
 use crate::{
     CliError, Result,
-    args::{ConvertArgs, InfoArgs, RunArgs, Step},
+    args::{ConvertArgs, InfoArgs, RunArgs, Step, is_photo_merge},
     output::{JsonStyle, print_json, warn_all, warn_dedup},
 };
 
@@ -100,15 +100,56 @@ fn command_list(a: &RunArgs) -> Result<Vec<(String, Value)>> {
     let mut cmds: Vec<(String, Value)> = Vec::new();
     for step in &a.steps {
         match step {
-            Step::Cmd(id) => cmds.push((id.clone(), json!({}))),
+            Step::Cmd(id) => match inline_params(id) {
+                Some(hint) => return Err(hint),
+                None => cmds.push((id.clone(), json!({}))),
+            },
             Step::Params(p) => cmds.last_mut().ok_or(CliError::ParamsBeforeCmd)?.1 = p.clone(),
         }
     }
     Ok(cmds)
 }
 
+/// The longest id or parameter text [`inline_params`] echoes, in characters.
+const HINT_ECHO_CHARS: usize = 80;
+
+/// A `--cmd` value that carries its parameters (`file.placeEmbedded {"path":…}`, #8673) gets a
+/// pointer to `--params`, rather than an "unknown command" for the whole string. The object need
+/// not be valid JSON yet: once it sits in `--params`, that flag reports the parse error. The value
+/// is echoed once and cut short past [`HINT_ECHO_CHARS`]; apostrophes are quoted, so a short
+/// suggestion pastes into a POSIX shell as it is.
+fn inline_params(cmd: &str) -> Option<CliError> {
+    let cmd = cmd.trim();
+    let split = cmd.find(|c: char| c == '{' || c.is_whitespace())?;
+    let (id, params) = (cmd[..split].trim(), cmd[split..].trim());
+    if id.is_empty() || !params.starts_with('{') {
+        return None;
+    }
+    Some(CliError::InlineParams { id: shorten(id), params: shorten(params).replace('\'', r"'\''") })
+}
+
+fn shorten(s: &str) -> String {
+    match s.char_indices().nth(HINT_ECHO_CHARS) {
+        Some((end, _)) => format!("{}…", &s[..end]),
+        None => s.to_string(),
+    }
+}
+
 /// Reported once by `run --gpu` when a step is `file.export.quickExport`.
 const QUICK_EXPORT_CPU_NOTE: &str = "file.export.quickExport runs on the CPU compositor; --gpu applies to --out and the export commands that take a renderer";
+
+fn check_photo_merge_files(id: &str, params: &mut Value, output: &Path) -> Result {
+    let from_folder = !photo_cmds::uses_open_documents(params) && params.get("paths").or_else(|| params.get("input")).is_some_and(Value::is_string);
+    let inputs = photo_cmds::input_files(params).map_err(|source| CliError::Command { id: id.to_owned(), source: source.into() })?;
+    for input in &inputs {
+        refuse_overwriting_input(false, Path::new(input), output)?;
+    }
+    if from_folder {
+        // Keep the ordered list we checked if the folder gains files before the merge runs.
+        params["paths"] = json!(inputs);
+    }
+    Ok(())
+}
 
 pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result {
     let opts = ExportOptions::from(&a.export);
@@ -118,7 +159,7 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
     // Opening, running commands and exporting can all notice the same missing font:
     // one `run` invocation reports each warning line at most once.
     let mut reported_fonts = std::collections::HashSet::<String>::new();
-    // clap's `source` group gives exactly one of the two, and its `work` group a --cmd or --out.
+    // The parser permits neither source only when the first command loads its own images.
     if let Some(new) = &a.new {
         h.command_run("file.new", new.clone()).map_err(CliError::New)?;
     } else if let Some(file) = &a.file {
@@ -132,7 +173,18 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
         reported_fonts.extend(ws);
     }
     let cmds = command_list(a)?;
-    for (id, params) in cmds {
+    for (id, mut params) in cmds {
+        if let Some(output) = a.out.as_deref()
+            && !a.in_place
+            && is_photo_merge(&id)
+        {
+            if photo_cmds::uses_open_documents(&params) {
+                for input in h.session.documents().iter().filter_map(|doc| doc.path.as_deref()) {
+                    refuse_overwriting_input(false, Path::new(input), output)?;
+                }
+            }
+            check_photo_merge_files(&id, &mut params, output)?;
+        }
         // A step that is a silent no-op in action playback (Deselect with nothing selected, an Arrange that cannot move the layer) is one in a script too (#8802).
         if photocraft_engine::actions_cmds::noop_step(&h.session, &id, &params) {
             print_json(out, &json!({"command": id, "result": null}), JsonStyle::Compact)?;
@@ -196,6 +248,42 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
     let diags: Vec<String> = diags.into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
     warn_all(err, &diags);
     Ok(())
+}
+
+#[cfg(test)]
+mod photo_merge_input_tests {
+    use super::*;
+
+    #[test]
+    fn folder_merge_uses_the_inputs_checked_for_overwrite() {
+        let folder = tempfile::tempdir().unwrap();
+        let selected = folder.path().join("selected.png");
+        let output = folder.path().join("arrived.png");
+        std::fs::write(&selected, b"existing image").unwrap();
+        let folder_input = json!({"input": folder.path().to_str().unwrap()});
+        let mut checked = folder_input.clone();
+        check_photo_merge_files("file.automate.photomerge", &mut checked, &output).unwrap();
+
+        // A file can appear in the time between validation and running the command.
+        std::fs::write(&output, b"new image").unwrap();
+        let rescanned = photo_cmds::input_files(&folder_input).unwrap();
+        assert!(rescanned.iter().any(|file| Path::new(file) == output.as_path()));
+        let actual = photo_cmds::input_files(&checked).unwrap();
+        assert_eq!(actual.len(), 1);
+        assert_eq!(Path::new(&actual[0]), selected.as_path());
+
+        let mut existing_output = folder_input.clone();
+        assert!(matches!(check_photo_merge_files("file.automate.photomerge", &mut existing_output, &output), Err(CliError::OutIsInput(_))));
+        let mut open = json!({"useOpenDocuments": true, "paths": folder.path().to_str().unwrap()});
+        let original = open.clone();
+        check_photo_merge_files("file.automate.photomerge", &mut open, &output).unwrap();
+        assert_eq!(open, original);
+
+        let mut list = json!({"paths": [selected.to_str().unwrap()], "input": folder.path().to_str().unwrap()});
+        let original = list.clone();
+        check_photo_merge_files("file.automate.mergeToHdrPro", &mut list, &output).unwrap();
+        assert_eq!(list, original);
+    }
 }
 
 #[cfg(test)]
@@ -301,5 +389,42 @@ mod missing_font_warning_tests {
         assert_eq!(code, 0, "{stderr}");
         assert!(!stderr.contains("font '"), "{stderr}");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+#[cfg(test)]
+mod inline_params_tests {
+    use super::inline_params;
+    use crate::error::CliError;
+
+    fn hint(cmd: &str) -> String {
+        inline_params(cmd).map(|e| e.to_string()).unwrap_or_default()
+    }
+
+    #[test]
+    fn only_an_id_followed_by_an_object_gets_the_hint() {
+        let h = hint(r#" file.placeEmbedded  {"path":"a.png"} "#);
+        assert!(h.contains(r#"--cmd file.placeEmbedded --params '{"path":"a.png"}'"#), "{h}");
+        assert!(matches!(inline_params(r#"file.placeEmbedded{"path":"a.png"}"#), Some(CliError::InlineParams { .. })));
+        // Malformed JSON still belongs in --params, which then names the parse error.
+        assert!(hint("layer.new.layer {oops").contains("--params '{oops'"));
+        let h = hint(r#"file.placeEmbedded {"path":"O'Brien.png"}"#);
+        assert!(h.ends_with(r#"--params '{"path":"O'\''Brien.png"}'"#), "{h}");
+        for plain in ["file.placeEmbedded", "file.placeEmbedded extra", r#"{"path":"a.png"}"#, "  ", ""] {
+            assert!(inline_params(plain).is_none(), "{plain:?}");
+        }
+    }
+
+    #[test]
+    fn the_hint_names_the_value_once_and_bounds_it() {
+        let params = format!(r#"{{"text":"{}"}}"#, "é".repeat(4000));
+        let h = hint(&format!("type.create {params}"));
+        assert_eq!(h.matches("--params").count(), 2, "{h}");
+        assert!(!h.contains(&params));
+        assert!(h.chars().count() < 300, "{} chars", h.chars().count());
+        assert!(h.ends_with("…'"), "{h}");
+        let id = "x".repeat(4000);
+        let h = hint(&format!("{id} {{}}"));
+        assert!(h.chars().count() < 300, "{} chars", h.chars().count());
     }
 }

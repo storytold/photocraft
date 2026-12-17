@@ -34,11 +34,12 @@ mod vertical;
 
 #[cfg(test)]
 pub(crate) use area::AREA_PASSES;
-pub use navigate::{byte_index, char_index, hit_char, line_edge, line_index, line_step, text_point_inside, word_boundary};
+pub use navigate::{byte_index, char_index, hit_char, line_edge, line_index, line_step, text_point_inside, text_point_on_line, word_boundary};
 use paragraphs::next_tab_stop;
 pub use paragraphs::{DEFAULT_TAB_STOP_PT, split_paragraphs};
 use shaping::{Para, resolve_run_styles, running_starts, small_caps_modes};
 use style::SmallCapsMode;
+pub(crate) use style::effective_horizontal_scale;
 #[cfg(test)]
 use style::{SMCP_PROBES, feature_list, small_caps_mode, variation_list};
 #[cfg(test)]
@@ -396,6 +397,7 @@ impl Layouter {
             flow.pending_space += para.ps.space_before_pt * env.k;
         }
         let nlines = layout.len();
+        let rtl = layout.is_rtl();
         for (li, line) in layout.lines().enumerate() {
             // Area type: the slot the breaker gave this line.
             let slot = area_slots.get(li).copied();
@@ -403,7 +405,7 @@ impl Layouter {
                 flow.stop = true;
                 break;
             }
-            let Some(frame) = para.frame_line(&line, li, nlines, slot, flow) else {
+            let Some(frame) = para.frame_line(&line, li, nlines, rtl, slot, flow) else {
                 flow.stop = true;
                 break;
             };
@@ -543,5 +545,23 @@ mod tests {
         assert!(feature_list(&style, real).iter().any(|feature| feature == "\"smcp\" 1"));
         assert_eq!(synthetic, SmallCapsMode::Synthetic);
         assert!(!feature_list(&style, synthetic).iter().any(|feature| feature == "\"smcp\" 1"));
+    }
+
+    #[test]
+    fn opening_marks_outside_the_spacing_list_are_still_opening_punctuation() {
+        for c in ['「', '（', '〝', '〚', '｟', '｢', '(', '['] {
+            assert!(super::shaping::is_opening_punctuation(c), "{c:?}");
+        }
+        for c in ['君', '。', '」', '\u{3000}', '〞'] {
+            assert!(!super::shaping::is_opening_punctuation(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn glue_characters_keep_the_line_from_ending_on_them() {
+        for c in ['\u{2060}', '\u{FEFF}', '\u{A0}', '\u{202F}', '\u{2011}', '\u{200D}'] {
+            assert!(super::shaping::is_no_break_glue(c), "{c:?}");
+        }
+        assert!(!super::shaping::is_no_break_glue(' '));
     }
 }

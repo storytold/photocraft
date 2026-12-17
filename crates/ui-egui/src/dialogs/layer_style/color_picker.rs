@@ -3,7 +3,7 @@
 //! a gradient).
 
 use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult};
-use craft::imaging::layer_style::{EffectId, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, StyleValue};
+use craft::imaging::layer_style::{EffectId, EffectKind, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, StyleValue};
 use craft::imaging::ui::layer_style::{HostedLayerStyle, LayerStyleDialog};
 use craft::theme::Srgba;
 use craft::ui::dialog::{DialogId, DialogResult};
@@ -25,9 +25,9 @@ fn parse(key: &str) -> Result<(&str, &str, Option<usize>), String> {
     Ok((effect, field, stop))
 }
 
-/// The colour the draft of the dialog `parent` holds at `key`; refuses a stale dialog or effect, an
-/// unknown field and a field that is not a colour (or, with a stop, not a gradient).
-fn color_at(app: &PhotocraftApp, parent: DialogId, key: &str) -> Result<Srgba, String> {
+/// The colour the draft of the dialog `parent` holds at `key`, with the kind of its effect; refuses a stale dialog or
+/// effect, an unknown field and a field that is not a colour (or, with a stop, not a gradient).
+fn color_at(app: &PhotocraftApp, parent: DialogId, key: &str) -> Result<(Srgba, EffectKind), String> {
     let (effect, field, stop) = parse(key)?;
     let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(parent).ok_or("no Layer Style dialog")?;
     let id = EffectId::from_key(effect).ok_or("Layer Style effect no longer exists")?;
@@ -35,11 +35,21 @@ fn color_at(app: &PhotocraftApp, parent: DialogId, key: &str) -> Result<Srgba, S
     let spec = EffectSpec::photoshop(instance.kind);
     let kind = &spec.field(field).ok_or("unknown Layer Style field")?.kind;
     let shown = instance.params.over(&spec.defaults);
-    match (stop, kind, shown.get(field)) {
+    let color: Result<Srgba, String> = match (stop, kind, shown.get(field)) {
         (None, FieldKind::Color, Some(StyleValue::Color(c))) => Ok(*c),
         (None, ..) => Err("not a Layer Style color parameter".into()),
         (Some(i), FieldKind::Gradient, Some(StyleValue::Gradient(g))) => g.color.get(i).map(|s| s.color).ok_or_else(|| "no such gradient stop".into()),
         (Some(_), ..) => Err("not a Layer Style gradient parameter".into()),
+    };
+    Ok((color?, instance.kind))
+}
+
+/// The picker's title for a colour of an effect of `kind`, where the reference application names the effect: the
+/// Satin's swatch opens "Color Picker (Satin Color)" (#14987). `None` keeps the dialog's shared title.
+fn effect_title(kind: EffectKind) -> Option<&'static str> {
+    match kind {
+        EffectKind::Satin => Some(tl!("Color Picker (Satin Color)")),
+        _ => None,
     }
 }
 
@@ -48,7 +58,11 @@ pub(super) fn open_request(app: &mut PhotocraftApp, parent: DialogId, request: C
     if child_of(app, parent).is_some() {
         return Err("a Layer Style child dialog is already open".into());
     }
-    let opening = color_at(app, parent, &request.key)?;
+    let (opening, kind) = color_at(app, parent, &request.key)?;
+    let request = match effect_title(kind) {
+        Some(title) => request.title(title.to_string()),
+        None => request,
+    };
     let key = request.key.clone();
     // An instance keeps the picker's result apart from the other pickers' (`take_by_id` only). No screen eyedropper
     // button, as in the reference application (#17017).
@@ -87,7 +101,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, parent: u64, effect: &str, field: &s
         Some(i) => format!("{effect}/{field}/{i}"),
         None => format!("{effect}/{field}"),
     };
-    let color = color_at(app, id, &key)?;
+    let (color, _) = color_at(app, id, &key)?;
     open_request(app, id, ColorRequest::new(key, color).title(tl!("Color Picker (Layer Style Color)").to_string()))
 }
 

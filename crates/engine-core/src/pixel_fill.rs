@@ -126,6 +126,46 @@ pub fn greyed_layer_modes(mode: ColorMode, depth: SampleType) -> &'static [Blend
     }
 }
 
+/// The blend modes New Group / New Group from Layers grey for `mode` at `depth` (#18278): Grayscale 8 and 32 and
+/// Lab 16. RGB 32 and Lab 8 are left to their own issue.
+/// Pass Through is never greyed. Separate from [`greyed_modes`] so Fill / Stroke / Fade stay as measured.
+pub fn group_greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] {
+    use BlendMode::*;
+    match (mode, depth) {
+        (ColorMode::Grayscale, SampleType::U8) => &[DarkerColor, LighterColor, Hue, Saturation, Color, Luminosity],
+        (ColorMode::Grayscale, SampleType::F32) => &[
+            DarkerColor,
+            LighterColor,
+            Hue,
+            Saturation,
+            Color,
+            Luminosity,
+            ColorBurn,
+            LinearBurn,
+            Screen,
+            ColorDodge,
+            Overlay,
+            SoftLight,
+            HardLight,
+            VividLight,
+            LinearLight,
+            PinLight,
+            HardMix,
+            Exclusion,
+        ],
+        (ColorMode::Lab, SampleType::U16) => &[Darken, ColorBurn, Lighten, ColorDodge, Difference, Exclusion, Subtract, Divide],
+        _ => &[],
+    }
+}
+
+/// An error for `cmd` when `blend` is one of [`group_greyed_modes`] for `doc`.
+pub fn check_group_mode_available(cmd: &str, doc: &Document, blend: BlendMode) -> Result<()> {
+    if blend == BlendMode::PassThrough || !group_greyed_modes(doc.mode, doc.depth).contains(&blend) {
+        return Ok(());
+    }
+    Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available for a new group in this document", blend.label()) })
+}
+
 /// An error for `cmd` when `blend` is one of [`greyed_modes`] for `doc`: the dialogs never offer it there.
 pub fn check_mode_available(cmd: &str, doc: &Document, blend: BlendMode) -> Result<()> {
     if !greyed_modes(doc.mode, doc.depth).contains(&blend) {
@@ -220,7 +260,13 @@ fn read_tile_rgba(src: &Surface, tr: Rect) -> Result<Vec<[f32; 4]>> {
 /// `src` over `surf` across `area` (Normal, 100 %), each pixel weighted by `limit` when given:
 /// a paste into a layer mask or channel, which keeps the pasted pixels' luminosity (#1035).
 pub fn composite_over(surf: &mut Surface, src: &Surface, area: Rect, limit: Option<&Surface>) -> Result<()> {
-    blend_into(surf, area, &Source::Surface(src), limit, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false })
+    blend_into(
+        surf,
+        area,
+        &Source::Surface(src),
+        limit,
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+    )
 }
 
 /// [`composite_over`] as it read its source before #9332: the whole area as one straight-RGBA
@@ -234,14 +280,20 @@ pub(crate) fn composite_over_area_buffer(surf: &mut Surface, src: &Surface, area
         area,
         &Source::Pixels(area, px),
         limit,
-        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false },
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
     )
 }
 
 /// `area` of `surf` filled with an opaque `color` (Normal, 100 %), weighted by `sel` when given:
 /// Clear on a targeted alpha channel or the Quick Mask (#2734).
 pub fn fill_color(surf: &mut Surface, area: Rect, color: [f32; 4], sel: Option<&Surface>) -> Result<()> {
-    blend_into(surf, area, &Source::Color(color), sel, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false })
+    blend_into(
+        surf,
+        area,
+        &Source::Color(color),
+        sel,
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+    )
 }
 
 /// Reuse Edit › Fill's compositing for Edit › Stroke. The stroke's rasterized band
@@ -262,7 +314,13 @@ pub fn blend_color_mask(
         Some(cmyk) if color[3] >= 1.0 => Source::Cmyk { rgba: color, cmyk },
         _ => Source::Color(color),
     };
-    blend_into(surf, area, &source, Some(coverage), Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, threshold: false })
+    blend_into(
+        surf,
+        area,
+        &source,
+        Some(coverage),
+        Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, threshold: false, mask_target: false },
+    )
 }
 
 /// How the source goes onto the target.
@@ -277,6 +335,9 @@ pub struct Blend {
     /// Each pixel is either fully painted or left as it is, at a coverage of one half (an Indexed
     /// Color document's fill, which never blends towards a colour outside the table).
     pub threshold: bool,
+    /// The target is a mask or channel (Quick Mask, alpha channel, layer or filter mask), not layer
+    /// pixels. Only there does an exact 8-bit half at 50 % coverage round down (#17486).
+    pub mask_target: bool,
 }
 
 /// `d` moved towards `c` by `k`, in premultiplied space (straight RGBA in and out).
@@ -348,6 +409,125 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
     let done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     surf.put_tiles(done);
     Ok(())
+}
+
+/// Fill's painting modes that work on the target's transparency instead of blending (#14646).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AlphaPaint {
+    /// Paint beneath the pixels: only their transparent part takes the source.
+    Behind,
+    /// Take the pixels' alpha away by the source's coverage.
+    Clear,
+}
+
+/// [`blend_into`] for Behind and Clear: per pixel the selection coverage times `opacity`, applied to the
+/// transparency of a target that has an alpha channel (others are left as they are).
+pub fn alpha_paint_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&Surface>, paint: AlphaPaint, opacity: f32) -> Result<()> {
+    use rayon::prelude::*;
+    let fmt = surf.format();
+    if !fmt.alpha || opacity <= 0.0 {
+        return Ok(());
+    }
+    let count = area.tiles().count();
+    let done = crate::allocation::capacity(count, "painting pixels")?;
+    let tiles = surf
+        .try_take_tiles(area)
+        .map_err(|e| EngineError::Other(format!("not enough memory while preparing pixel tiles ({e}); the document was not changed")))?;
+    let done = std::sync::Mutex::new(done);
+    tiles.into_par_iter().try_for_each(|(tc, tile)| -> Result<()> {
+        let tr = tc.rect().intersect(&area);
+        let mask = sel.map(|m| Mask::of(m, tc));
+        if mask.as_ref().is_some_and(|m| m.empty(tr)) {
+            done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((tc, tile));
+            return Ok(());
+        }
+        let mut tile = match std::sync::Arc::try_unwrap(tile) {
+            Ok(tile) => tile,
+            Err(tile) => tile
+                .try_clone()
+                .map_err(|e| EngineError::Other(format!("not enough memory while painting a pixel tile ({e}); the document was not changed")))?,
+        };
+        let read;
+        let source = match source {
+            Source::Surface(src) => {
+                read = Source::Pixels(tr, read_tile_rgba(src, tr)?);
+                &read
+            }
+            other => other,
+        };
+        alpha_paint_tile(&mut tile.bytes_mut(), &fmt, tc.rect(), tr, source, mask.as_ref(), (paint, opacity));
+        done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((tc, std::sync::Arc::new(tile)));
+        Ok(())
+    })?;
+    let done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    surf.put_tiles(done);
+    Ok(())
+}
+
+/// Behind or Clear over `tr` of one tile's encoded pixels (alpha last), as the Brush paints them: Behind puts
+/// the source under what is there, so an opaque pixel keeps its colour; Clear takes the alpha away, and a pixel
+/// left fully transparent keeps no colour either.
+fn alpha_paint_tile(
+    bytes: &mut [u8],
+    fmt: &photocraft_color::PixelFormat,
+    origin: Rect,
+    tr: Rect,
+    source: &Source,
+    mask: Option<&Mask>,
+    (paint, opacity): (AlphaPaint, f32),
+) {
+    let n = fmt.channels();
+    let bpp = fmt.bytes_per_pixel();
+    if n == 0 || n > 8 {
+        return;
+    }
+    let a = n - 1;
+    let mut src = [0.0f32; 8];
+    // An opaque colour in the target's samples (a CMYK pick keeps its inks).
+    let flat = encode_color(fmt, source, &mut src).is_some();
+    for y in tr.y0..tr.y1 {
+        let row = (y - origin.y0) as usize * TILE_SIZE as usize;
+        for x in tr.x0..tr.x1 {
+            let k = (mask.map_or(1.0, |m| m.at(x, y)) * opacity).min(1.0);
+            if k <= 0.0 {
+                continue;
+            }
+            let i = (row + (x - origin.x0) as usize) * bpp;
+            let Some(pb) = bytes.get_mut(i..i + bpp) else { continue };
+            let mut px = [0.0f32; 8];
+            for (c, v) in px.iter_mut().enumerate().take(n) {
+                *v = photocraft_color::read_sample(pb, fmt.sample, c);
+            }
+            let da = px[a];
+            if paint == AlphaPaint::Clear {
+                px[a] = da * (1.0 - k);
+                if px[a] <= 0.0 {
+                    px = [0.0; 8];
+                }
+            } else {
+                if da >= 1.0 {
+                    continue;
+                }
+                let sa = if flat {
+                    1.0
+                } else {
+                    let c = source.at(x, y);
+                    from_rgba_into(fmt, [c[0], c[1], c[2], 1.0], &mut src);
+                    c[3]
+                };
+                let under = sa * k * (1.0 - da);
+                let alpha = da + under;
+                if alpha <= 0.0 {
+                    continue;
+                }
+                for (d, s) in px.iter_mut().zip(src).take(a) {
+                    *d = (*d * da + s * under) / alpha;
+                }
+                px[a] = alpha;
+            }
+            photocraft_raster::encode_pixel(fmt, &px[..n], pb);
+        }
+    }
 }
 
 /// Map the pixels of `r` that differ from `pre` to their nearest entry of `table`, with no dither,
@@ -498,7 +678,7 @@ impl<'a> Mask<'a> {
 
 /// Blend into one tile's encoded pixels (`bytes`, the tile at `origin`) over `tr`.
 pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, b: Blend) {
-    let Blend { mode, opacity, keep_alpha, restore, threshold } = b;
+    let Blend { mode, opacity, keep_alpha, restore, threshold, mask_target } = b;
     let n = fmt.channels();
     let bpp = fmt.bytes_per_pixel();
     let blend = if mode == BlendMode::Dissolve { BlendMode::Normal } else { mode };
@@ -567,7 +747,7 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
             let mut c = source.at(x, y);
             if mode == BlendMode::Dissolve {
                 // Dissolve: each pixel is either fully painted or untouched, with the coverage as odds.
-                k = if photocraft_color::dither_noise(x, y) < c[3] * k { 1.0 } else { 0.0 };
+                k = if photocraft_color::dissolve_paints(x, y, c[3] * k) { 1.0 } else { 0.0 };
                 c[3] = 1.0;
                 if k <= 0.0 {
                     continue;
@@ -587,10 +767,27 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                 o[3] = d[3];
             }
             let m = from_rgba_into(fmt, o, &mut enc);
+            // An 8-bit mask or channel target (Quick Mask, alpha channel, mask) filled at 50 %
+            // opacity and mixed at 50 % coverage takes an exact half between two levels down, as the reference application
+            // does: Black at 50 % over 255 is 127, not 128 (#17486). Other coverages and pixel
+            // layers (even a one-channel Grayscale layer) were not measured and keep rounding a
+            // half up (30 % Black over 255 stays 179).
+            if mask_target && n == 1 && fmt.sample == SampleType::U8 && (opacity - 0.5).abs() < 1e-6 && (k - 0.5).abs() < 1e-6 {
+                enc[0] = half_down_u8(enc[0]);
+            }
             photocraft_raster::encode_pixel(fmt, enc.get(..m.min(n)).unwrap_or(&[]), pb);
         }
     }
 }
+
+/// `v` (0..1) on the 8-bit grid with an exact half rounded down (within float noise: the blend's
+/// rounding error is a few 1e-5 of a level, far under the 5e-4 a near-half colour can sit above one).
+fn half_down_u8(v: f32) -> f32 {
+    ((v * 255.0 - 0.5 - HALF_NOISE).ceil() / 255.0).max(0.0)
+}
+
+/// How far above a tie, in 8-bit levels, a blend result still counts as the tie.
+const HALF_NOISE: f32 = 1e-4;
 
 #[cfg(test)]
 mod tests;

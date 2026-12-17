@@ -108,7 +108,7 @@ pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(V
                 Some(s) => s,
                 None => {
                     if let LayerContent::Shape(shape) = &l.content {
-                        return Ok((photocraft_vector::render_shape(shape, fmt, r).read_region(r), n));
+                        return Ok((photocraft_compose::shape_paint::render_shape(doc, shape, fmt, r).read_region(r), n));
                     }
                     return Err(EngineError::Other(format!("layer \"{}\" has no pixels", l.name)));
                 }
@@ -347,6 +347,7 @@ fn resolve_source_as(s: &Session, p: &Value, cmd: &str, gray: bool, rgb_as_gray:
     let r = if p.get("channel") == Some(&serde_json::json!({"targeted": true})) {
         // Resolve on replay, before the calculation creates a channel. A string selector would
         // collide with an existing alpha named "targeted".
+        st.channel_view.refuse_all_inks(cmd)?;
         match st.channel_view.target {
             super::view::ChannelTarget::Color(k) if st.channel_view.selected_colors.len() <= 1 => ChanRef::Color(k),
             super::view::ChannelTarget::Alpha(i) => ChanRef::Alpha(i),
@@ -522,6 +523,25 @@ impl Blending {
             Blending::Subtract { scale, offset } => (base - top) / scale + offset,
         }
         .clamp(0.0, 1.0)
+    }
+
+    /// The same blend for Apply Image's 8-bit path, where the reference application divides in
+    /// whole levels and drops the remainder: (50 + 255) / 2 = 152.5 becomes 152, not 153 (#14490).
+    /// Only that case is measured, so Calculations, 16 and 32-bit targets, a blend mode and every
+    /// attenuated blend keep [`Blending::apply`].
+    pub fn apply_truncated_at_8bit(self, base: f32, top: f32) -> f32 {
+        let v = self.apply(base, top);
+        match self {
+            Blending::Add { .. } | Blending::Subtract { .. } => {
+                // `apply` already clamped to 0..=1, so this keeps the whole levels at or below the
+                // quotient. The 1e-3 of a level is tolerance, not a bias: `base` and `top` are whole
+                // levels already, so a quotient that is one too (328 / 2 = 164) only misses it by
+                // f32 noise and must not drop to the level below.
+                ((f64::from(v) * 255.0 + 1e-3).trunc() / 255.0) as f32
+            }
+            // A blend mode divides nothing, so there is nothing to truncate.
+            Blending::Mode(_) => v,
+        }
     }
 }
 
