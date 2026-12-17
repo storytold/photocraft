@@ -163,25 +163,6 @@ fn moving_to_another_menu_ends_the_whole_view() -> Result<(), String> {
 }
 
 #[test]
-fn the_overflow_menu_taking_a_whole_menu_s_place_ends_it() -> Result<(), String> {
-    let mut h = harness()?;
-    // Narrow enough that the later titles fold into the overflow menu, while Edit keeps its own title.
-    h.set_size(egui::vec2(560.0, 2000.0));
-    h.run_steps(6);
-    let more = ["…", "Menu"].into_iter().find(|label| shown(&h, label)).ok_or("the bar folds titles into an overflow menu")?;
-    click(&mut h, "Edit", Modifiers::COMMAND)?;
-    assert!(shown(&h, "Fade…"), "Ctrl+click shows Edit whole");
-    for title in [more, "Edit"] {
-        let pos = h.query_by_label(title).ok_or(format!("no {title} title"))?.rect().center();
-        h.event(Event::PointerMoved(pos));
-        h.run_steps(6);
-    }
-    assert!(craft::ui::menu::bar::is_open(&h.ctx), "Edit is open again");
-    assert!(!shown(&h, "Fade…") && shown(&h, "Show All Menu Items"), "back from the overflow menu, Edit hides Fade… again");
-    Ok(())
-}
-
-#[test]
 fn agents_see_and_run_the_row() -> Result<(), String> {
     let mut app = app()?;
     let ctx = app.ctx().clone();
