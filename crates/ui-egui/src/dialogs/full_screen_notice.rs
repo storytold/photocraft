@@ -75,10 +75,7 @@ pub(crate) fn after_menu(app: &mut PhotocraftApp, ui: &egui::Ui) {
 
 /// Whether a native menu click should ask before the shell receives it.
 pub(crate) fn native_selection(app: &mut PhotocraftApp, command: &CommandRef) -> bool {
-    if ScreenModeCommands::from_ref(command) != Some(ScreenModeCommands::FullScreen)
-        || app.session.documents().is_empty()
-        || alerts::dismissed(app, PREF)
-    {
+    if ScreenModeCommands::from_ref(command) != Some(ScreenModeCommands::FullScreen) || app.session.documents().is_empty() || alerts::dismissed(app, PREF) {
         return false;
     }
     let _ = ask(app);
