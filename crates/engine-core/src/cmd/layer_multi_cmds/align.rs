@@ -3,7 +3,7 @@ use photocraft_doc::Layer;
 use super::moves::{move_layers, with_links};
 use super::selection::{selected, top_level};
 use super::{Document, EngineError, LayerId, Rect, Result, Session, Value, bad, json};
-use crate::damage::align_bounds;
+use crate::damage::align_bounds_with;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Edge {
@@ -46,7 +46,8 @@ impl Edge {
 
 /// Keep layers that have content bounds, in the given order.
 fn bounded_layers(doc: &Document, layers: Vec<LayerId>) -> Vec<(LayerId, Rect)> {
-    layers.into_iter().filter_map(|id| Some((id, align_bounds(doc.layer(id)?, doc.bounds(), doc.pixel_format().sample)?))).collect()
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
+    layers.into_iter().filter_map(|id| Some((id, align_bounds_with(doc.layer(id)?, doc, &paints, doc.pixel_format().sample)?))).collect()
 }
 
 /// The refusal for a selected layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:
