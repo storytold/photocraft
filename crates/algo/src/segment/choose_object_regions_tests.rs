@@ -268,3 +268,35 @@ fn a_hole_showing_the_backdrop_stays_open() {
     let p = plain(&img, 300.5, 300.5).expect("the plain finder's ring");
     assert_eq!((r.bbox, &r.mask), (p.bbox, &p.mask), "the same region as Object Selection's");
 }
+
+// The first pass and the flat-image fallback use the same whole-canvas working copy.
+// Finer searches must still sample their own windows.
+#[test]
+fn choose_reuses_the_whole_canvas_sample_without_skipping_finer_windows() {
+    use crate::segment::Sampler;
+    use std::sync::Mutex;
+
+    struct Recording<'a> {
+        image: ImageSampler<'a>,
+        calls: Mutex<Vec<(Rect, usize)>>,
+    }
+
+    impl Sampler for Recording<'_> {
+        fn rgba(&self, r: Rect) -> Vec<[f32; 4]> {
+            self.image.rgba(r)
+        }
+
+        fn rgba_scaled(&self, r: Rect, step: usize) -> Vec<[f32; 4]> {
+            self.calls.lock().unwrap().push((r, step));
+            self.image.rgba_scaled(r, step)
+        }
+    }
+
+    let img = RgbImage::from_fn(160, 120, |x, _| [0.1 + 0.8 * x as f32 / 160.0, 0.4, 0.5]);
+    let canvas = Rect::new(0, 0, 160, 120);
+    let sampler = Recording { image: ImageSampler { img: &img, origin: (0, 0) }, calls: Mutex::new(Vec::new()) };
+    assert!(choose_object_at(&sampler, canvas, 80.5, 60.5, 1024).is_none());
+    let calls = sampler.calls.lock().unwrap();
+    assert_eq!(calls.iter().filter(|(r, _)| *r == canvas).count(), 1, "{calls:?}");
+    assert!(calls.iter().any(|(r, step)| *r != canvas && *step < 5), "{calls:?}");
+}
