@@ -20,7 +20,27 @@ archive=target/nextest-archive
 mkdir -p "$archive"
 cargo nextest run --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --extract-to "$archive" --extract-overwrite -E 'none()' --no-tests=pass
 xtask=("$archive/target/debug/xtask" ci tests --from "$archive" --shard "$GATE_SHARD")
-case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) xtask=("$archive/target/debug/xtask.exe" ci tests --from "$archive" --shard "$GATE_SHARD") ;; esac
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*)
+    xtask=("$archive/target/debug/xtask.exe" ci tests --from "$archive" --shard "$GATE_SHARD")
+    # UI tests can create droplet shortcuts even when the CLI tests are on another shard.
+    cli="$archive/target/debug/photocraft-cli.exe"
+    if [[ ! -f "$cli" ]]; then
+      echo "::error::Archive is missing $cli" >&2
+      exit 1
+    fi
+    PHOTOCRAFT_CLI="$(cygpath -aw "$cli")"
+    export PHOTOCRAFT_CLI
+    ;;
+  Linux*)
+    # The CLI may be excluded when no droplet consumers are selected.
+    cli="$archive/target/debug/photocraft-cli"
+    if [[ -f "$cli" && -x "$cli" ]]; then
+      PHOTOCRAFT_CLI="$(realpath "$cli")"
+      export PHOTOCRAFT_CLI
+    fi
+    ;;
+esac
 
 # The gate builds the real-file corpus tests in (PHOTOCRAFT_CORPUS_TESTS=1, xtask's CORPUS_FEATURES):
 # they fail when the corpus is missing, so a shard fetches it first (pinned commits, sha256-verified).

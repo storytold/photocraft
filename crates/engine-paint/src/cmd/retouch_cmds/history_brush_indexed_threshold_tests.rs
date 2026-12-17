@@ -8,7 +8,7 @@
 //! - RGB, Grayscale, CMYK and Lab documents paint as today.
 
 use photocraft_color::{Color, ColorMode, SampleType};
-use photocraft_doc::{ColorTable, Document, Size};
+use photocraft_doc::{ColorTable, Document, Layer, Size};
 use serde_json::json;
 
 use crate::Session;
@@ -200,8 +200,12 @@ fn indexed_threshold_keeps_locked_partial_alpha() {
     let mut s = crate::session();
     let mut doc = Document::with_background("idx", Size::new(80, 80), ColorMode::Indexed, SampleType::U8, c_rgb(GREY));
     doc.color_table = Some(ColorTable { colors: vec![GREY, GREEN, RED, [0, 0, 0]], transparent: Some(3) });
+    // New Layer is refused in Indexed Color, so the document comes with its layer "Top".
+    let top = Layer::raster("Top", doc.pixel_format());
+    let top_id = top.id;
+    doc.layers.push(top);
     s.add_document(doc, None);
-    s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(top_id), "Top is the active layer");
     s.execute("select.all", json!({})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#339933"})).unwrap();
     // The Fill state: the later direct write below lands in the Deselect state.
@@ -218,8 +222,9 @@ fn indexed_threshold_keeps_locked_partial_alpha() {
                 surf.write_pixel(x, y, &px);
             }
         }
+        // The lock commands are greyed in Indexed Color (#21686), so the lock is set directly.
+        doc.layer_mut(id).unwrap().locks.transparency = true;
     }
-    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
     s.execute("paint.historyBrush", json!({"points": [[40, 40]], "size": 20, "hardness": 100, "opacity": 100, "state": green_state})).unwrap();
     let px = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(40, 40);
     assert!(px[0] < 0.5 && px[1] > 0.5, "the click painted the green source, got {px:?}");

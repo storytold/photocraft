@@ -15,6 +15,7 @@ pub mod blend_if;
 pub mod comps;
 pub mod effects;
 pub mod frame;
+pub mod generative;
 pub mod import_conversion;
 pub mod layer_tree;
 pub mod mode;
@@ -35,10 +36,11 @@ pub use analysis::{CountGroup, Measurement, MeasurementScale, Note, Ruler};
 pub use blend_if::{BlendIf, BlendRange};
 pub use comps::{Artboard, ArtboardBackground, CompAppearance, CompLayerState, LayerComp};
 pub use effects::{
-    Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, Contour, Effect, FxCommon, FxPaint, GlobalLight, Glow, GlowSource, GlowTechnique, Gradient,
-    GradientStyle, Satin, Shadow, StrokeFx, StrokePosition,
+    Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, CANONICAL_KINDS, Contour, Effect, FxCommon, FxPaint, GlobalLight, Glow, GlowSource,
+    GlowTechnique, Gradient, GradientStyle, Satin, Shadow, StrokeFill, StrokeFx, StrokePosition, sort_effects_canonical,
 };
 pub use frame::Frame;
+pub use generative::Generative;
 pub use mode::{ColorIndices, ColorTable, Duotone, DuotoneInk, StackMode};
 pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
@@ -295,7 +297,9 @@ impl LayerMask {
     }
 }
 
-/// Layer styles. Parsed PSD effect data is kept raw until the effects engine lands (M9).
+/// Layer styles. `items` is kept in Photoshop's canonical kind order ([`crate::CANONICAL_KINDS`])
+/// whatever order the effects were added in; parsed PSD effect data is additionally kept raw
+/// (`psd_raw`) for a byte-identical re-export.
 #[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct Effects {
     pub enabled: bool,
@@ -349,6 +353,9 @@ pub enum Fill {
         stops: Vec<(f32, Color)>,
         angle: f32,
         scale: f32,
+        /// Radius along the gradient divided by the perpendicular radius (Radial/Diamond).
+        #[serde(default = "gradient_aspect_default")]
+        aspect_ratio: f32,
         style: GradientStyle,
         reverse: bool,
         /// Opacity stops `(location, opacity)` (both `0..=1`); empty = each colour stop's alpha.
@@ -393,6 +400,10 @@ pub enum Fill {
     },
 }
 
+fn gradient_aspect_default() -> f32 {
+    1.0
+}
+
 impl Fill {
     /// A gradient fill with the classic settings: opaque stops at their alpha, 50 % midpoints,
     /// centred, no dither, aligned with the layer.
@@ -401,6 +412,7 @@ impl Fill {
             stops,
             angle,
             scale,
+            aspect_ratio: 1.0,
             style,
             reverse,
             opacity_stops: Vec::new(),
@@ -446,13 +458,13 @@ impl std::hash::Hash for Fill {
         std::mem::discriminant(self).hash(h);
         match self {
             Fill::Solid(c) => color(h, c),
-            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
+            Fill::Gradient { stops, angle, scale, aspect_ratio, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
                 stops.len().hash(h);
                 for (at, c) in stops {
                     bits(*at).hash(h);
                     color(h, c);
                 }
-                [*angle, *scale, offset.0, offset.1].map(bits).hash(h);
+                [*angle, *scale, *aspect_ratio, offset.0, offset.1].map(bits).hash(h);
                 std::mem::discriminant(style).hash(h);
                 (reverse, dither, align).hash(h);
                 opacity_stops.len().hash(h);
@@ -510,6 +522,8 @@ pub struct TextLayer {
     pub antialias: text::AntiAlias,
     /// Warp Text settings (applied to the glyph outlines when rendering).
     pub warp: Option<text::TextWarp>,
+    /// Dynamic Text layout read from or written to a PSD. `None` = ordinary type.
+    pub dynamic: Option<text::DynamicText>,
 }
 
 impl Default for TextLayer {
@@ -529,6 +543,7 @@ impl Default for TextLayer {
             orientation: text::Orientation::Horizontal,
             antialias: text::AntiAlias::Smooth,
             warp: None,
+            dynamic: None,
         }
     }
 }
@@ -624,8 +639,12 @@ pub struct SmartObject {
     pub contents_id: SmartContentsId,
     /// Embedded source file bytes (PSD, PNG, …) or linked path.
     pub source: SmartSource,
+    /// Canvas size recorded when a linked source was placed or updated.
+    pub source_size: Option<Size>,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
+    /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
+    pub svgz_as_vector: bool,
     pub transform: Affine,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
@@ -660,7 +679,9 @@ impl SmartObject {
         Self {
             contents_id: SmartContentsId::fresh(),
             source,
+            source_size: None,
             vector_preview: None,
+            svgz_as_vector: false,
             transform,
             smart_filters: Vec::new(),
             cache,
@@ -783,6 +804,10 @@ pub struct Layer {
     /// PSD layer id (`lyid`), kept so ids stay stable across round trips.
     /// Cleared by [`Layer::duplicate`].
     pub psd_id: Option<u32>,
+    /// The layer record's rect as read from a PSD. Export writes it again while the pixels
+    /// still fit inside it, so a resave doesn't crop margins the file stored, as Photoshop
+    /// keeps them.
+    pub psd_rect: Option<Rect>,
     /// Photoshop-rendered pixels for fill layers (see [`FillCache`]).
     pub fill_cache: Option<FillCache>,
     /// Layer › Link Layers: layers sharing a link group move together. `None` = not linked.
@@ -804,6 +829,10 @@ pub struct Layer {
     /// embedding apps keep data about the layer under their own namespaces. Copied by
     /// [`Layer::duplicate`], as in Photoshop. PSD `shmd` › `cust` › `layerXMP`.
     pub xmp: Option<Arc<str>>,
+    /// Edit › Generative Fill's generative layer: the prompt and every variation, the pixels
+    /// showing being the selected one's (None for any other layer). Shared, so a document
+    /// snapshot doesn't copy the variations; an edit detaches it (`Arc::make_mut`).
+    pub generative: Option<Arc<Generative>>,
 }
 
 impl Layer {
@@ -832,6 +861,7 @@ impl Layer {
             frame: None,
             psd_blocks: Vec::new(),
             psd_id: None,
+            psd_rect: None,
             fill_cache: None,
             link_group: None,
             excluded_channels: 0,
@@ -839,6 +869,7 @@ impl Layer {
             advanced: AdvancedBlending::default(),
             video: None,
             xmp: None,
+            generative: None,
         }
     }
     pub fn raster(name: impl Into<String>, format: PixelFormat) -> Self {
@@ -903,8 +934,7 @@ impl Layer {
 pub struct Guides {
     pub horizontal: Vec<f64>,
     pub vertical: Vec<f64>,
-    /// Guides given their own colour (View › Guides › New Guide… › Color). The rest use
-    /// Preferences › Guides, Grid & Slices › Guide colour.
+    /// Stored guide colours. Older files without a colour entry use the current guide preference.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colors: Vec<GuideColor>,
 }
@@ -924,6 +954,18 @@ impl Guides {
     /// The guide's own colour, if it has one.
     pub fn color(&self, vertical: bool, position: f64) -> Option<[u8; 3]> {
         self.colors.iter().find(|c| c.vertical == vertical && c.position == position).map(|c| c.rgb)
+    }
+
+    /// Build one lookup for callers enumerating many guides during a canvas pass.
+    pub fn color_lookup(&self) -> impl Fn(bool, f64) -> Option<[u8; 3]> {
+        let key = |vertical, position: f64| (vertical, if position == 0.0 { 0 } else { position.to_bits() });
+        let mut colors = std::collections::HashMap::with_capacity(self.colors.len());
+        for color in &self.colors {
+            if !color.position.is_nan() {
+                colors.entry(key(color.vertical, color.position)).or_insert(color.rgb);
+            }
+        }
+        move |vertical, position| colors.get(&key(vertical, position)).copied()
     }
 
     /// Give the guide at `position` its own colour (`None` returns it to the preference colour).
@@ -1034,6 +1076,10 @@ pub struct Metadata {
     /// Raw PSD global additional-layer-info blocks: (signature, key, data),
     /// e.g. `lnk2` embedded smart-object files, `Patt` patterns, `Txt2`.
     pub psd_global_blocks: Vec<PsdGlobalBlock>,
+    /// Each linked smart object file's size and modification time (nanoseconds since 1970) when
+    /// its layers last read it, by stored path. Saved with the document, so a file that changed
+    /// while the document was closed makes its layers out of date when it is opened (#18180).
+    pub linked_stamps: std::collections::BTreeMap<String, (u64, u128)>,
 }
 
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
@@ -1243,8 +1289,9 @@ impl Document {
     }
 
     /// Every pixel surface the document holds: layer pixels and caches, masks, smart filter
-    /// masks, video frames (including the originals), channels, the quick mask, the Color Table
-    /// indices, patterns and the selection. History snapshots and saves cover exactly these tiles.
+    /// masks, video frames (including the originals), generative variations, channels, the quick
+    /// mask, the Color Table indices, patterns and the selection. History snapshots and saves
+    /// cover exactly these tiles.
     pub fn for_each_surface(&self, mut visit: impl FnMut(&Surface)) {
         for (_, _, layer) in self.walk() {
             if let Some(surface) = layer.surface() {
@@ -1264,6 +1311,11 @@ impl Document {
             if let Some(video) = &layer.video {
                 for frame in video.frames.iter().chain(video.original_frames.iter().flatten()) {
                     visit(frame);
+                }
+            }
+            if let Some(generative) = &layer.generative {
+                for variation in &generative.variations {
+                    visit(variation);
                 }
             }
         }

@@ -8,6 +8,8 @@ use photocraft_algo::{
     self as algo, Distribution, FilterParams, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize, SpherizeMode, UndefinedAreas, WaveType,
 };
 use photocraft_doc::{Layer, LayerContent, SmartFilter};
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -85,6 +87,17 @@ pub(crate) const LENS_BLUR_CHANNEL_ON_SMART: &str = "Lens Blur can't read an alp
 /// (Photoshop dialog units). Stored smart filters and previews retain their tolerant decoding;
 /// new command invocations pass through `validate_params` before any document changes.
 pub fn params_for(id: &str, p: &Value) -> Option<FilterParams> {
+    plain_params(id, p).or_else(|| crate::filters_ext::params_for(id, p))
+}
+
+/// Whether `id` is one of the plain filters of [`specs`], whose precondition is
+/// [`has_filterable_layer`].
+pub(crate) fn is_plain_filter(id: &str) -> bool {
+    plain_params(id, &Value::Null).is_some()
+}
+
+/// [`params_for`] for the plain filters of [`specs`].
+fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
     if let Some((_, fp)) = preset(id) {
         return Some(fp);
     }
@@ -177,7 +190,7 @@ pub fn params_for(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.distort.polarCoordinates" => FilterParams::PolarCoordinates {
             mode: if s(p, "mode", "rectangularToPolar") == "polarToRectangular" { PolarMode::PolarToRectangular } else { PolarMode::RectangularToPolar },
         },
-        _ => return crate::filters_ext::params_for(id, p),
+        _ => return None,
     })
 }
 
@@ -212,9 +225,13 @@ pub(crate) fn apply_filter_to_surface_in(
     // Replays bypass command dispatch; nested paths must still obey the requesting session's
     // authority, including adjustment LUTs and plug-ins, before any resolver can read them.
     crate::jobs::authorize_render_command(id, params)?;
-    // Liquify / Puppet Warp / Perspective Warp smart filters (distort_cmds).
-    if let Some(out) = crate::distort_cmds::apply_to_surface(id, params, surf, canvas) {
-        return Ok(Some(out));
+    // The stack owns progress across filters; the operations below only inherit cancellation.
+    let cancelled = || ctx.cancelled();
+    let ctl = photocraft_raster::Interrupt::cancel_only(&cancelled);
+    // Liquify / Puppet Warp / Perspective Warp smart filters (distort_cmds), interrupted mid-warp
+    // by the job's Cancel (#210).
+    if let Some(out) = crate::distort_cmds::apply_to_surface_with(id, params, surf, canvas, &ctl) {
+        return out.map(Some);
     }
     // Lens Correction / Adaptive Wide Angle / Camera Raw smart filters (lens_cmds).
     if let Some(out) = crate::lens_cmds::apply_to_surface(id, params, surf, canvas) {
@@ -231,9 +248,6 @@ pub(crate) fn apply_filter_to_surface_in(
     let Some(mut fp) = params_for(id, params) else { return Ok(None) };
     // A map that can no longer be read (moved or deleted since) leaves the pixels alone, like an
     // unknown filter; the command itself already refused an unreadable map when it was added.
-    // The stack owns progress across filters; this operation only inherits cancellation.
-    let cancelled = || ctx.cancelled();
-    let ctl = photocraft_raster::Interrupt::cancel_only(&cancelled);
     match crate::filters_ext::resolve_map_path(&mut fp, params, &ctl) {
         Err(EngineError::Cancelled) => return Err(EngineError::Cancelled),
         Err(e) if matches!(fp, FilterParams::CustomShapeBlur { .. }) => return Err(e),
@@ -242,9 +256,24 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     let sel_bounds = selection.map(photocraft_raster::Surface::content_bounds);
     let content = surf.content_bounds();
-    let area = algo::output_area(&fp, content, bounds, sel_bounds);
-    let frame = distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
+    let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
+    let frame = if id == "filter.distort.displace" && params["__mockupSurface"] == true {
+        crate::smart_cmds::mockup::sampling_frame(params, bounds)
+    } else {
+        distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
+    };
     algo::try_apply_in_with(surf, &fp, area, frame, selection, canvas.union(&content), &ctl).map(Some).map_err(filter_error)
+}
+
+/// Average uses the layer's pixel rectangle inside the canvas or selection. The implicit
+/// transparent black beyond it would dilute the mean and write colour into empty padding.
+fn pixel_filter_area(surf: &Surface, params: &FilterParams, content: Rect, bounds: Rect, selection: Option<Rect>) -> Rect {
+    let bounds = if matches!(params, FilterParams::Average) && surf.format().alpha && surf.default_pixel().iter().all(|&sample| sample == 0.0) {
+        bounds.intersect(&content)
+    } else {
+        bounds
+    };
+    algo::output_area(params, content, bounds, selection)
 }
 
 /// Preserve checked native diagnostics; legacy kernels retain their working-data failure.
@@ -265,6 +294,13 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
+    pixel_layer_filterable(s)
+}
+
+/// [`has_filterable_layer`] for a filter on the active layer's pixels, whatever the Channels panel
+/// targets: a call that names the layer's pixels while the panel targets a channel is judged on
+/// the layer (`channel_cmds::mask_target_enabled`, #17243).
+pub(crate) fn pixel_layer_filterable(s: &Session) -> std::result::Result<(), String> {
     if let Some(why) = crate::ink_background_refusal(s) {
         return Err(why.into());
     }
@@ -272,16 +308,19 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
     let id = d.active_layer.ok_or("no active layer")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;
     match &l.content {
+        // A filter would change only the variation showing, and picking another one would lose
+        // it: a generative layer is rasterized first, as for painting (#17243).
+        LayerContent::Raster(_) if l.generative.is_some() => Err(crate::generative_cmds::PAINT_REFUSAL.into()),
         LayerContent::Raster(_) => Ok(()),
         LayerContent::Smart(sm) if sm.cache.is_some() => Ok(()),
         other => Err(format!("filters need a pixel layer (active layer is {} {} layer)", other.article(), other.kind_name())),
     }
 }
 
-/// A filter's `"rasterize"` param (#8490): with `true`, a shape, type or fill layer the filter can't
-/// run on is rasterized first (its `layer.rasterize.*` command), then filtered, as the reference
-/// application's Rasterize answer does. Both are their own history steps and journal entries, so a
-/// recorded action replays them as two steps. A filter refused right after the rasterize step
+/// A filter's `"rasterize"` param (#8490): with `true`, a shape, type, fill or generative layer
+/// the filter can't run on is rasterized first (its `layer.rasterize.*` command), then filtered,
+/// as the reference application's Rasterize answer does. Both are their own history steps and
+/// journal entries, so a recorded action replays them as two steps. A filter refused right after the rasterize step
 /// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
 /// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
 /// before anything is rasterized.
@@ -337,7 +376,8 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
         && let Some((index, state)) = checkpoint
         && s.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
     {
-        s.docs[index] = state;
+        // In place, so the document keeps its identity (`Tracked::source`) for the UI state keyed by it.
+        *s.docs[index] = state.into_inner();
         s.journal.truncate(journal);
         s.typed_layer = typed_layer;
         if let Some((idx, automation)) = provenance {
@@ -367,10 +407,13 @@ fn runs_on_layer(s: &mut Session, id: &str, params: &Value, layer: photocraft_do
     ok
 }
 
-/// The command that rasterizes the layer a filter call targets, when it is a shape, type or fill layer.
+/// The command that rasterizes the layer a filter call targets, when it is a shape, type, fill or
+/// generative layer.
 fn rasterize_command(s: &Session, params: &Value) -> Option<(&'static str, photocraft_doc::LayerId)> {
     let layer = crate::commands::layer_param(s, params).ok()?;
-    let command = match &s.active()?.doc.layer(layer)?.content {
+    let l = s.active()?.doc.layer(layer)?;
+    let command = match &l.content {
+        LayerContent::Raster(_) if l.generative.is_some() => "layer.rasterize.layer",
         LayerContent::Shape(_) => "layer.rasterize.shape",
         LayerContent::Text(_) => "layer.rasterize.type",
         LayerContent::Fill(_) => "layer.rasterize.fillContent",
@@ -389,9 +432,14 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
 }
 
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
+    if id == "filter.distort.displace" {
+        crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
+    }
     validate_params(id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
+    // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.
+    crate::filters_ext::resolve_render_seed(id, &mut prepared);
     if id == "filter.distort.displace" {
         prepared = crate::filters_ext::displace_request(&prepared);
     }
@@ -400,6 +448,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
     let layer = crate::commands::layer_param(s, p)?;
+    // A filter on a generative layer's pixels waits for Rasterize (#17243), on the layer the call
+    // names and whatever the Channels panel targets: the precondition judges the active layer, and
+    // the filter would change only the variation showing, which picking another one would lose.
+    // Its mask, an alpha channel or the Quick Mask are filtered as on any layer.
+    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)))
+    {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();
@@ -419,7 +476,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             ctx.check()?;
             let prepare_kernel = |fp: &mut FilterParams| ctx.stage(0.0, 0.1, "Preparing filter", |ctl| crate::filters_ext::resolve_shape_kernel(fp, &p, ctl));
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
-                let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes(fp, area, bounds, surf.format().channels()))
+                let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(fp, area, bounds, surf.format().channels(), extent))
                     .map_err(EngineError::Other)?;
                 let apply = if ctx.fast_filter_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_in_with };
                 ctx.stage(0.1, 1.0, &msg, |ctl| apply(surf, fp, area, bounds, sel, extent, ctl)).map_err(filter_error)
@@ -499,7 +556,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let extent = doc_bounds.union(&content);
                 let opaque_default = !surf.format().alpha || surf.default_pixel().last().is_some_and(|alpha| *alpha > 0.0);
                 let support = if opaque_default { extent } else { content };
-                let mut area = algo::output_area(&fp, support, bounds, sel_bounds).intersect(&extent);
+                let mut area = pixel_filter_area(surf, &fp, support, bounds, sel_bounds).intersect(&extent);
                 // Colour-only writes cannot create opacity, so generators need not materialize
                 // invisible samples across empty parts of a transparent layer.
                 if !opaque_default && fp.renders_from_nothing() {
@@ -516,7 +573,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             }
             let before = locks.transparency.then(|| surf.clone());
             let content = surf.content_bounds();
-            let area = algo::output_area(&fp, content, bounds, sel_bounds);
+            let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
             let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer

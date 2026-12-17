@@ -10,6 +10,7 @@
 - **Style:** `cargo fmt`, and `cargo clippy -- -D warnings`. Match surrounding code. Comments explain *why*.
 - **UI:** use `theme::Tokens` and the framework components (`Button`, `NumberField`, `Select`, `Slider`). Verify visually (offscreen `snapshot` example or the control channel) before submitting, and attach before/after screenshots to PRs.
 - **Commits:** small, focused, with a clear subject line.
+- **Claim before you work (#3561):** before writing code for a GitHub issue, say so in a one-line comment on it (for example "I'm working on this") and search open PRs for `#N` (`gh pr list --repo storytold/photocraft --state open --search "\"#N\""`). If an open PR already addresses it, pick a different one. A claim without a commit after 24 hours is up for grabs again, so a maintainer can un-claim stale ones. Several open PRs can "fix" the same issue when the comment went unseen, which costs reviewer time — the check takes seconds.
 
 ## Adding a command
 
@@ -84,7 +85,7 @@ Priorities: important infrastructure first, then low-hanging parity, then the lo
    settings that do nothing. Its numbers are measured; prefer them to estimates.
 2. `docs/roadmap.md` → **Current focus**.
 3. `cargo xtask parity` → `docs/parity-checklist.md` lists every missing menu item, grouped by menu. Low-hanging fruit is usually a missing command whose algorithm already exists in `algo`, `paint`, `vector` or `text`.
-4. `log/devlog.md` → the "Still open" bullets of recent entries.
+4. Open issues and PR descriptions are the shared record of unfinished work. On the same machine, also check the "Still open" entries in the local dev log.
 
 When parity rises, raise `FLOOR` in `crates/ui-egui/src/parity.rs` (never lower it).
 
@@ -111,7 +112,7 @@ While iterating, run less and keep the full commands above as the final gate: `c
 
 **Test corpora.** Real-file corpora live in `corpus/` (gitignored, never committed), fetched at pinned commits and sha256-verified by `cargo xtask corpus --all`: our Photoshop- and GIMP-authored oracles from https://github.com/storytold/photocraft-corpus plus psd-tools, ag-psd and PngSuite from their upstreams. Pins: `xtask/src/corpus_pins.rs`. The corpus tests are opt-in (cargo feature `corpus`): plain `cargo test` skips them, and with the feature on a missing corpus fails ("run `cargo xtask corpus --all`"). `cargo xtask test-corpus` fetches and runs them all. `cargo xtask test-corpus` runs each directory's fixed sample; `PHOTOCRAFT_FULL_SWEEP=1` runs every file. CI always runs them: the samples on pull requests and main, every file nightly. Never commit corpus files; new oracles go to photocraft-corpus (its `AGENTS.md`), then a pin bump here. Details: `docs/development.md` › Test corpora.
 
-The dev log is `log/devlog.md` (local, gitignored).
+The dev log is `log/devlog.md` (local, gitignored). For contributed work, put the handoff in the PR description: what changed, what you verified (including checks you did not run), and what remains open. Update it when later commits change the status. Link related issues or PRs so a contributor with a fresh clone can pick up the work.
 
 ### Where things are tracked
 

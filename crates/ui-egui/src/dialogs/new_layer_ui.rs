@@ -43,9 +43,52 @@ pub(crate) fn opacity_param() -> Param {
 }
 
 /// New Layer's opacity row (#17373): a whole-percent field whose arrow opens a 0-100 % slider, as in the reference
-/// application. The arrow is no Tab stop.
+/// application. The arrow is no Tab stop. Its keys step as the reference application's do (#19639): Shift+arrow adds
+/// or takes ten from the value as it is, Alt+arrow steps by one (Alt+Down opens no slider), Page Up and Page Down do
+/// nothing, in the field and in its slider. Up and Down over typed text step the typed number and select the whole
+/// text (#19641). The slider opens as a strip with its knob under the arrow at the field's value (#19642).
+/// Hovering the field or the slider's knob shows the range (#19643). Enter in the open slider only closes it,
+/// keeping its value, and gives the field back its focus with the text selected (#19644); Escape there closes it and
+/// undoes only its last drag or arrow step (#19645).
 pub(crate) fn layer_opacity_param() -> Param {
-    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider()
+    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider_under_thumb()
+        .popup_slider_close_on_enter()
+        .popup_slider_escape_undoes_step()
+        .dialog_step_keys()
+        .step_from_typed()
+        .tooltip(tl!("Minimum: 0%, Maximum: 100%"))
+}
+
+/// New Layer's Opacity field reads typed text as the field does by default (the region's decimal mark, "50%"), and a
+/// cleared field as 0 %, as the reference application does (#17372). Text the region's number format does not read
+/// is read as [`unread_opacity`] does (#19646).
+fn new_layer_opacity_param(ctx: &egui::Context) -> Param {
+    let reader = craft::ui::runtime::env::Env::of_root(ctx).units().reader(Some(UnitKind::Percent));
+    let decimal = reader.decimal_separator();
+    layer_opacity_param().codec(craft::behavior::NumberCodec::new(reader, 0).empty_as(0.0).or_parse(move |text| unread_opacity(text, decimal)))
+}
+
+/// What New Layer's Opacity field makes of typed text the region's number format does not read, as the reference
+/// application does (#19646): a number in exponent form ("1e2") is that number, other text with a digit ("33.6" where
+/// the decimal mark is a comma, "1,2,3") is 0 %, and text without a digit is no number, so the field keeps its value.
+fn unread_opacity(text: &str, decimal: char) -> Option<f64> {
+    exponent_form(text, decimal).or_else(|| text.chars().any(|c| c.is_ascii_digit()).then_some(0.0))
+}
+
+/// `text` as a number in exponent form, its mantissa written with the region's `decimal` mark: "1e2", "-2,5E1".
+fn exponent_form(text: &str, decimal: char) -> Option<f64> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let (mantissa, exponent) = text.trim().split_once(['e', 'E'])?;
+    let (sign, unsigned) = mantissa.strip_prefix('-').map_or(("", mantissa.strip_prefix('+').unwrap_or(mantissa)), |rest| ("-", rest));
+    let (whole, fraction) = unsigned.split_once(decimal).unwrap_or((unsigned, "0"));
+    let power = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
+    if !(digits(whole) && digits(fraction) && digits(power)) {
+        return None;
+    }
+    format!("{sign}{whole}.{fraction}e{exponent}").parse::<f64>().ok().filter(|number| number.is_finite())
 }
 
 pub(crate) fn layer_mode_param(doc: &Document) -> Param {
@@ -75,23 +118,37 @@ pub(crate) fn open_from_footer(app: &mut PhotocraftApp, request: &Value) -> Resu
     open_with_origin(app, request.clone())
 }
 
+/// The character of "Use previous layer to create clipping mask" its access key P underlines: the first "p" of
+/// "clipping", as in the reference application (#18168).
+const CLIPPING_P: usize = 32;
+
 fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, String> {
     let doc = &app.session.active().ok_or("no document open")?.doc;
+    if let Some(reason) = photocraft_engine::new_layer::mode_refusal(doc.mode) {
+        return Err(reason.to_string());
+    }
     let name = doc.next_layer_suggestion();
     let mode_row = layer_mode_param(doc);
+    let opacity_row = new_layer_opacity_param(app.ctx());
     Ok(params::open_param(app, COMMAND, DialogFields::new(), origin, move |fields: &mut DialogFields| {
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
         // The rows of the reference application: Name and Color, the clipping check box, Mode and Opacity, then the
-        // neutral fill and its swatch; OK and Cancel stand in a column on the right.
+        // neutral fill and its swatch; OK and Cancel stand in a column on the right. Each row has the reference
+        // application's Alt+letter access key (#18168); Name and the neutral fill share N, and a press reaches the
+        // next enabled one after the focused row.
         let rows = vec![
             // Layer names are not limited to the single-line field's default 1024 characters.
-            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next(),
-            color_param(),
-            Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)),
-            mode_row.clone(),
-            layer_opacity_param(),
-            Param::new("fillNeutral", tl!("Fill with neutral color"), ParamKind::bool(false)).enabled_when_in("mode", neutral_modes).beside_next(),
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next().access_key('N'),
+            color_param().access_key('C'),
+            // The underline sits on the first "p" of "clipping", not on the "p" of "previous".
+            Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)).access_key_at('P', CLIPPING_P),
+            mode_row.clone().access_key('M'),
+            opacity_row.clone().access_key('O'),
+            Param::new("fillNeutral", tl!("Fill with neutral color"), ParamKind::bool(false))
+                .enabled_when_in("mode", neutral_modes)
+                .beside_next()
+                .access_key('N'),
             neutral_swatch(),
         ];
         ParamDialog::command(COMMAND, tl!("New Layer"), rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
@@ -122,7 +179,8 @@ fn flag(f: &DialogFields, k: &str) -> bool {
 /// The `layer.new.layer` params the dialog stands for (opacity is a percentage in the dialog).
 pub fn params(f: &DialogFields) -> Value {
     let mode = mode(f);
-    let opacity = f.number("opacity").filter(|o| o.is_finite()).unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
+    // Whole percents (#17372): a value set with a fraction, as automation can, is rounded as a typed one is.
+    let opacity = f.number("opacity").filter(|o| o.is_finite()).unwrap_or(100.0).round().clamp(0.0, 100.0) / 100.0;
     let mut p = json!({
         "clipToPrevious": flag(f, "clipToPrevious"),
         "color": f.text("color").and_then(LabelColor::from_id).unwrap_or_default().id(),
@@ -197,6 +255,10 @@ mod new_layer_layout_tests;
 #[cfg(test)]
 #[path = "new_layer_greyed_modes_tests.rs"]
 mod new_layer_greyed_modes_tests;
+
+#[cfg(test)]
+#[path = "new_layer_access_keys_tests.rs"]
+mod new_layer_access_keys_tests;
 
 #[cfg(test)]
 mod tests {
@@ -295,3 +357,35 @@ mod tests {
 #[cfg(test)]
 #[path = "new_layer_opacity_slider_tests.rs"]
 mod new_layer_opacity_slider_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_field_tests.rs"]
+mod new_layer_opacity_field_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_step_keys_tests.rs"]
+mod new_layer_opacity_step_keys_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_typed_step_tests.rs"]
+mod new_layer_opacity_typed_step_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_popup_placement_tests.rs"]
+mod new_layer_opacity_popup_placement_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_popup_enter_tests.rs"]
+mod new_layer_opacity_popup_enter_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_popup_escape_tests.rs"]
+mod new_layer_opacity_popup_escape_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_invalid_text_tests.rs"]
+mod new_layer_opacity_invalid_text_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_tooltip_tests.rs"]
+mod new_layer_opacity_tooltip_tests;
