@@ -270,6 +270,84 @@ fn the_flip_buttons_mirror_the_line_while_the_quick_mask_is_on() {
     assert!(near(t[0] - f[0], -(to[0] - from[0]), 1e-6), "mirrored left to right: {f:?} {t:?}");
 }
 
+/// The content of layer `id`, to compare before and after.
+fn content(app: &crate::PhotocraftApp, id: LayerId) -> String {
+    format!("{:?}", app.session.active().unwrap().doc.layer(id).unwrap().content)
+}
+
+/// A rectangle (x 100..300, y 100..250), then a line drawn after it (so the line is on top), as
+/// two shape layers.
+fn rect_and_line(app: &mut crate::PhotocraftApp) -> (LayerId, LayerId) {
+    app.run("shape.create", json!({"kind": "rect", "rect": [100, 100, 200, 150], "fill": "#3366cc"})).unwrap();
+    let rect = app.session.active().unwrap().active_layer.unwrap();
+    app.run("shape.create", json!({"kind": "line", "from": [400, 300], "to": [600, 400], "weight": 4})).unwrap();
+    let line = app.session.active().unwrap().active_layer.unwrap();
+    (rect, line)
+}
+
+/// #24703: with another layer selected as well, Properties still shows the active line's Transform
+/// row, and its Flip buttons mirror that line alone, not every selected layer.
+#[test]
+fn the_flip_buttons_flip_only_the_line_with_other_layers_selected() {
+    let mut app = doc();
+    let (rect, line) = rect_and_line(&mut app);
+    app.run("layer.select", json!({"layer": rect.0})).unwrap();
+    app.run("layer.select", json!({"layer": line.0, "mode": "add"})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!((st.selected_layers().len(), st.active_layer), (2, Some(line)), "both selected, the line active");
+    let rect_before = content(&app, rect);
+    // The Properties panel itself, not just the layer section: with two layers selected it shows
+    // the active line's Transform row.
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(420.0, 2400.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::properties::panel(app, ui), app);
+    h.run_steps(4);
+    assert!(has_button(&h, "Flip Horizontal"), "the line's row shows with two layers selected");
+    let (from, to, ..) = live(&h, line);
+    let n = steps(&h);
+
+    click_button(&mut h, "Flip Horizontal");
+    assert_eq!(steps(&h), n + 1, "one step");
+    let (f, t, ..) = live(&h, line);
+    assert!(near(f[0] + t[0], from[0] + to[0], 1e-6), "the line is mirrored about its own centre: {f:?} {t:?}");
+    assert!(near(t[0] - f[0], -(to[0] - from[0]), 1e-6) && near(t[1] - f[1], to[1] - from[1], 1e-6), "mirrored left to right: {f:?} {t:?}");
+    assert_eq!(content(h.state(), rect), rect_before, "the other selected layer is not flipped");
+    let st = h.state().session.active().unwrap();
+    assert_eq!((st.selected_layers().len(), st.active_layer), (2, Some(line)), "the selection is kept");
+}
+
+/// A layer linked to the line flips with it, about the line's box, as `edit.transform` takes a named
+/// layer's linked layers along (#11217).
+#[test]
+fn the_flip_buttons_take_a_linked_layer_along() {
+    let linked = || {
+        let mut app = doc();
+        let (rect, line) = rect_and_line(&mut app);
+        app.run("layer.select", json!({"layer": rect.0})).unwrap();
+        app.run("layer.select", json!({"layer": line.0, "mode": "add"})).unwrap();
+        app.run("layer.linkLayers", json!({})).unwrap();
+        app.run("layer.select", json!({"layer": line.0})).unwrap();
+        (app, rect)
+    };
+    let (mut reference, reference_rect) = linked();
+    let (app, rect) = linked();
+    let reference_line = reference.session.active().unwrap().active_layer.unwrap();
+    reference.run("edit.transform.flipHorizontal", json!({"layer": reference_line.0, "target": "pixels"})).unwrap();
+    let expected = content(&reference, reference_rect);
+    let rect_before = content(&app, rect);
+    let mut h = panel(app);
+    click_button(&mut h, "Flip Horizontal");
+    let rect_after = content(h.state(), rect);
+    assert_ne!(rect_after, rect_before, "the linked rectangle flips too");
+    assert_eq!(rect_after, expected, "as the flip command with the line named");
+    // The mirror axis is the line's centre, x = 500, not the box around both layers: the
+    // rectangle at x 100..300 goes to 700..900.
+    let LayerContent::Shape(sh) = &h.state().session.active().unwrap().doc.layer(rect).unwrap().content else { panic!("a shape") };
+    let (x0, _, x1, _) = sh.path.control_bounds().unwrap();
+    assert!(near(x0, 700.0, 1.0) && near(x1, 900.0, 1.0), "mirrored about the line's box: x {x0}..{x1}");
+}
+
 /// #24702: typed angles were not measured, so the Angle field only shows the line's angle. It is
 /// read-only: typing into it shows nothing, adds no step and leaves the line, while W, H, X and Y
 /// stay editable.
