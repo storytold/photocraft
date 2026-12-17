@@ -235,7 +235,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
     let selection = st.selected_layers();
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &doc, active);
     let (targets, picked) = {
-        let tree = PhotoLayers::new(app, st, &app.ui.layer_filter, false, picked);
+        let tree = PhotoLayers::new(app, st, crate::layer_filter_ui::listing(&app.ui), false, picked);
         (tree.targets(), tree.selected_filter())
     };
     let layer = |id: &LayerId| doc.layer(*id);
@@ -601,7 +601,7 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
         return None;
     }
     let p = targets_param(targets);
-    let filtered = app.ui.layer_filter.active();
+    let filtered = crate::layer_filter_ui::listing(&app.ui).active();
     let is_opacity = matches!(edit, LayerPropertyEdit::Opacity(_));
     match edit {
         LayerPropertyEdit::Blend(e) => {

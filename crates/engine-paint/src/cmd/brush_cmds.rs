@@ -2147,8 +2147,19 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let mut b = (*s.tools.brush).clone();
     let mut picked = None;
     let mut picked_color = None;
+    // Which of the presets sharing `preset`'s name: 0 the first (#25070, the picker's Escape puts back the one it had).
+    let occurrence = match p.get("presetOccurrence") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`presetOccurrence` must be a whole number"))?,
+    };
     if let Some(name) = p.get("preset").and_then(Value::as_str) {
-        let preset = find_preset(s, name, cmd)?;
+        let preset = s
+            .tools
+            .presets
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case(name))
+            .nth(occurrence)
+            .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))?;
         b = preset.picked_over(&s.tools.brush);
         picked_color = preset.captures.color.then_some(preset.brush.color);
         picked = Some(name.to_string());
@@ -2163,7 +2174,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut patch = p.clone();
     if let Some(o) = patch.as_object_mut() {
-        for k in ["preset", "reset", "coalesce", "allowZeroOpacity"] {
+        for k in ["preset", "presetOccurrence", "reset", "coalesce", "allowZeroOpacity"] {
             o.remove(k);
         }
         if let Some(inner) = o.remove("brush") {
@@ -2205,7 +2216,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.pending_preset_entry = None;
     } else if let Some(name) = picked {
         s.tools.current_preset = Some(name);
-        s.tools.current_preset_occurrence = 0;
+        s.tools.current_preset_occurrence = occurrence;
         s.tools.pending_preset_entry = None;
         // A preset saved with Include Color brings its colour as the foreground (Photoshop).
         if let Some(c) = picked_color {
@@ -2510,7 +2521,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "tools.setBrush",
             "Set Brush",
-            r##"{"preset":name?,"reset":bool?,…BrushSettings fields (camelCase, deep-merged; pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
+            r##"{"preset":name?,"presetOccurrence":n?=0 (which of the presets named `preset`, 0 the first),"reset":bool?,…BrushSettings fields (camelCase, deep-merged; pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
             always,
             set_brush,
             true

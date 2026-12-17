@@ -181,6 +181,8 @@ struct ShownFacts<'a> {
     free_transform_path: bool,
     /// View › Pixel Aspect Ratio's list: the deleted factory entries and the saved ratios, folded into one value.
     pixel_aspects: u64,
+    /// The menu shown with every row for this open (#14333).
+    show_all: Option<&'a str>,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -219,6 +221,7 @@ impl<'a> MenuFacts<'a> {
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),
                 pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
+                show_all: app.menu_show_all.full.as_deref(),
             },
         }
     }

@@ -18,13 +18,13 @@ use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, SaveKey
 use craft::ui::patterns::presets::PresetSource;
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
-use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
+use photocraft_engine::{BrushSettings, RoleModel};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::brush_panel::brushes::{BrushKey, brush_source, current_key, run_picks, tip_paint};
-use crate::brush_panel::commit_keyed;
+use crate::brush_panel::{brush_patch, commit_keyed};
 use crate::state::{Tool, ToolOptions};
 
 /// Everything one pass of the picker reads from the app, built once so the canvas popup and the bar field show the same
@@ -201,6 +201,12 @@ fn commit_edits<T>(app: &mut PhotocraftApp, events: &EditEvents<T>, set: impl Fn
 /// of range (the picker stays open under it, #11817), the saved view and the picks. `keys` are every row's key in list
 /// order (a reorder pick is placed by them); `ui` words the alert's range.
 pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], out: BrushPresetPickerOutput<BrushKey>) {
+    if out.first_pick {
+        remember_before_pick(app, ui.ctx());
+    }
+    if let Some(preset) = &out.reverted_preset {
+        restore_before_pick(app, ui.ctx(), preset.as_ref());
+    }
     commit_edits(app, &out.diameter, |b, v| b.size = *v as f32);
     commit_edits(app, &out.hardness, |b, v| b.hardness = *v as f32);
     commit_edits(app, &out.tip, |b, v| {
@@ -224,6 +230,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], o
     if let Some(alert) = &out.out_of_range {
         crate::tools::option_cells::range_alert(app, ui, alert);
     }
+    // Text that is no number in Size or Hardness: the value stayed and the picker closed (#25073).
+    if let Some(alert) = &out.invalid_entry {
+        crate::tools::option_cells::invalid_entry_alert(app, ui, alert);
+    }
     if let Some(settings) = &out.settings {
         save(app, settings);
     }
@@ -231,6 +241,95 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], o
         match pick {
             BrushPick::OpenSettings => open_settings(app, ui.ctx()),
             other => run_picks(app, vec![other], keys),
+        }
+    }
+}
+
+/// The brush, the current preset and the foreground as the open picker found them before the first preset was picked in
+/// it: what Escape puts back (#25070). The foreground keeps the inks and the model it was picked as, so putting it back
+/// after a preset saved with Include Color loses neither.
+#[derive(Clone, Default)]
+struct BeforePick {
+    brush: BrushSettings,
+    preset: Option<String>,
+    /// Which of the presets sharing `preset`'s name, so a later update overwrites the one the user had.
+    occurrence: usize,
+    foreground: [f32; 4],
+    foreground_cmyk: Option<[f32; 4]>,
+    foreground_model: Option<(RoleModel, [f32; 3])>,
+}
+
+fn before_pick_id() -> egui::Id {
+    egui::Id::unique("photocraft.brush_picker.before_pick")
+}
+
+/// Notes the brush before the first pick of an opening, replacing the note of an earlier opening.
+fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
+    let tools = &app.session.tools;
+    let before = BeforePick {
+        brush: (*tools.brush).clone(),
+        preset: tools.current_preset.clone(),
+        occurrence: tools.current_preset_occurrence,
+        foreground: tools.foreground,
+        foreground_cmyk: tools.picked_role_cmyk(0),
+        foreground_model: tools.picked_role_model(0),
+    };
+    ctx.data_mut(|data| data.insert_temp(before_pick_id(), before));
+}
+
+/// Escape after a pick: the brush and the current preset the picker opened with come back, `preset` being the preset
+/// the picker reports (the one it opened with). A tool setting, so no history step.
+fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Option<&BrushKey>) {
+    let Some(before) = ctx.data_mut(|data| data.remove_temp::<BeforePick>(before_pick_id())) else { return };
+    let named = match preset {
+        Some(BrushKey::Preset(name)) => Some(name.clone()),
+        _ => before.preset.clone(),
+    };
+    let known = named.as_ref().filter(|name| app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)));
+    let params = match known {
+        Some(name) => {
+            // The same one of the presets sharing the name, when it is still there.
+            let same = before.preset.as_ref().is_some_and(|b| b.eq_ignore_ascii_case(name));
+            let count = app.session.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).count();
+            let occurrence = if same && before.occurrence < count { before.occurrence } else { 0 };
+            json!({ "preset": name, "presetOccurrence": occurrence })
+        }
+        None => json!({ "reset": true }),
+    };
+    if let Err(e) = app.run("tools.setBrush", params) {
+        app.ui.status = e;
+        return;
+    }
+    // The preset brings its own values; the brush the user had goes over them, a 0 % opacity from the HUD drag included
+    // (#17618): the 1 % floor is for typed values, not for putting back one the brush held.
+    let mut patch = brush_patch(&app.session.tools.brush, &before.brush);
+    // A size without a dual size rescales the dual tip to the new size: the dual size the brush had goes with it.
+    if patch.get("size").is_some() {
+        patch["dualBrush"]["size"] = json!(before.brush.dual_brush.size);
+    }
+    // The patch leaves out a square tip that is off (it serialises only when on), so a preset's square tip would stay.
+    if app.session.tools.brush.square != before.brush.square {
+        patch["square"] = json!(before.brush.square);
+    }
+    if patch.as_object().is_some_and(|o| !o.is_empty())
+        && let Err(e) = app.run("tools.setBrush", json!({ "brush": patch, "allowZeroOpacity": true }))
+    {
+        app.ui.status = e;
+        return;
+    }
+    // A preset saved with Include Color brings its colour as the foreground: the one the picker opened with comes back.
+    if app.session.tools.foreground != before.foreground {
+        let mut colors = json!({ "foreground": before.foreground });
+        if let Some(inks) = before.foreground_cmyk {
+            colors["foregroundCmyk"] = json!(inks);
+        }
+        match before.foreground_model {
+            Some((RoleModel::Hsb, values)) => colors["foregroundHsb"] = json!(values),
+            Some((RoleModel::Lab, values)) => colors["foregroundLab"] = json!(values),
+            None => {}
+        }
+        if let Err(e) = app.run("tools.setColors", colors) {
+            app.ui.status = e;
         }
     }
 }
