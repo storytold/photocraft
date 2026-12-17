@@ -501,7 +501,9 @@ pub(crate) fn set_blending_fields(b: &mut Blending, layer: &Layer, mode: photocr
     b.blend_if = (first..=n)
         .map(|i| {
             let [this, under] = layer.blend_if.get(i);
-            BlendIf { channel: i, this_layer: BlendIfRange::ordered(this.to_bytes()), underlying: BlendIfRange::ordered(under.to_bytes()) }
+            // Each pair is already ordered within itself; the black pair may run past the white
+            // pair (#23998), so the dialog shows the stored values as they are.
+            BlendIf { channel: i, this_layer: BlendIfRange(this.to_bytes()), underlying: BlendIfRange(under.to_bytes()) }
         })
         .collect();
 }
