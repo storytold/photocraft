@@ -143,9 +143,10 @@ fn the_dialog_and_the_engine_refuse_the_same_commands_a_bare_key() {
 
 #[test]
 fn moved_menu_commands_keep_the_menu_key_rule() {
+    // The engine command registry is installed by the app harness.
+    let h = harness();
     assert!(photocraft_engine::prefs::is_menu_command("layer.mergeVisible"));
     assert!(!photocraft_engine::prefs::is_menu_command("layersPanel:showFilters"));
-    let h = harness();
     assert!(accept(h.state(), "layer.mergeVisible", "A").is_err());
     assert!(accept(h.state(), "layer.mergeVisible", "Ctrl+A").is_ok());
     assert!(accept(h.state(), "layer.mergeVisible", "F12").is_ok());

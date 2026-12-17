@@ -112,13 +112,24 @@ fn rendered_panel_headings_are_alphabetical() {
     super::shortcuts::search(h.state_mut(), &ctx, "Options").expect("search");
     h.run_steps(3);
     let roster = crate::panels::panel_docking::shortcut_panel_rows(h.state());
-    let headings: Vec<_> = h
+    // The app also exposes headings from the docked panels behind the dialog.
+    // Identify the common ancestor of two shortcut-table headings, then read
+    // only its descendants in screen order.
+    let nodes: Vec<_> = h
         .query_all_by_role(Role::Heading)
         .filter_map(|node| {
             let label = node.accesskit_node().label()?.to_string();
-            roster.iter().any(|(panel, _, _)| panel == &label).then_some(label)
+            roster.iter().any(|(panel, _, _)| panel == &label).then_some((node, label))
         })
         .collect();
+    let find_heading = |name: &str| nodes.iter().rev().find(|(_, label)| label == name).expect("table heading").0;
+    let ancestors = |node: egui_kittest::Node<'_>| std::iter::successors(node.parent(), |n| n.parent()).map(|n| n.accesskit_node().id()).collect::<Vec<_>>();
+    let other = ancestors(find_heading("Channels"));
+    let table = ancestors(find_heading("Actions")).into_iter().find(|id| other.contains(id)).expect("shared table");
+    let mut headings: Vec<_> =
+        nodes.into_iter().filter(|(node, _)| ancestors(*node).contains(&table)).map(|(node, label)| (node.rect().top(), label)).collect();
+    headings.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let headings: Vec<_> = headings.into_iter().map(|(_, label)| label).collect();
     assert!(headings.len() >= 2, "multiple panel headings are visible: {headings:?}");
     assert!(headings.windows(2).all(|pair| pair[0] <= pair[1]), "{headings:?}");
 }

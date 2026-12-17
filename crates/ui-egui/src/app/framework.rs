@@ -145,6 +145,7 @@ pub struct Framework {
     /// moving forward.
     catalog_rows: Vec<craft::keymap::CommandDef>,
     catalog_actions: Vec<String>,
+    catalog_layout: Option<CatalogLayout>,
     catalog_rows_rev: Option<(u64, u64)>,
     catalog_generation: u64,
     /// How many times the rows and the overrides were built, for the count trials.
@@ -364,6 +365,28 @@ fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn F
     builder.build()
 }
 
+/// Preferences that can change catalog rows. Shared tool letters consult all
+/// assignments, including overrides which remove a command's default key.
+#[derive(PartialEq)]
+struct CatalogLayout {
+    tools: std::collections::BTreeMap<String, String>,
+    shared: Option<(std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, Vec<String>>)>,
+    toolbar: photocraft_engine::prefs::ToolbarCustomization,
+    legacy_undo: bool,
+}
+
+impl CatalogLayout {
+    fn of(app: &PhotocraftApp) -> Self {
+        let prefs = app.session.prefs();
+        Self {
+            tools: prefs.shortcuts.iter().filter(|(id, _)| crate::tool_shortcuts::tool(id).is_some()).map(|(id, key)| (id.clone(), key.clone())).collect(),
+            shared: (!crate::tool_shortcuts::shared_letters(app).is_empty()).then(|| (prefs.shortcuts.clone(), prefs.alternate_shortcuts.clone())),
+            toolbar: prefs.toolbar.clone(),
+            legacy_undo: prefs.legacy_undo_keys,
+        }
+    }
+}
+
 impl Framework {
     /// The host the framework's components read services from. A window that previews another language
     /// takes a copy with `Host::with_lang`.
@@ -389,6 +412,7 @@ impl Framework {
             catalog: None,
             catalog_rows: Vec::new(),
             catalog_actions: Vec::new(),
+            catalog_layout: None,
             catalog_rows_rev: None,
             catalog_generation: 0,
             #[cfg(test)]
@@ -816,7 +840,10 @@ impl PhotocraftApp {
             let seen = self.framework.catalog_rows_rev;
             let same_names =
                 seen.is_some() && self.framework.catalog_actions.iter().map(String::as_str).eq(list.actions().iter().map(|action| action.name.as_str()));
-            if same_names && seen.is_some_and(|(_, prefs_rev)| prefs_rev == rows_key.1) {
+            let layout = CatalogLayout::of(self);
+            let same_layout = self.framework.catalog_layout.as_ref() == Some(&layout);
+            self.framework.catalog_layout = Some(layout);
+            if same_names && same_layout {
                 self.framework.catalog_rows_rev = Some(rows_key);
             } else {
                 let actions: Vec<String> = list.actions().iter().map(|action| action.name.clone()).collect();
