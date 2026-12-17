@@ -179,7 +179,7 @@ fn already_fitted(m: &Affine) -> bool {
 }
 
 /// The fit's other half: `w`, the warp of the replaced contents, carried into the new contents'
-/// source space over the box `box_new`, with `inv` the fit's inverse (the warp's output space
+/// source space, with `inv` the fit's inverse (the warp's output space
 /// steps back while the placement carries the whole fit), so the warped art keeps spanning the
 /// warped frame it spanned before instead of a fraction of it.
 ///
@@ -192,8 +192,13 @@ fn already_fitted(m: &Affine) -> bool {
 /// its mesh. A cylinder stays a cylinder under a fit, since a fit is axis-aligned and
 /// [`crate::warp_cmds::cylinder_in_source`] follows the change of aspect in the ellipses' depth, so
 /// a PSD save still writes `warpCylinder`.
-fn fit_warp(w: &Warp, inv: &Affine, box_new: [f64; 4]) -> Option<Warp> {
+fn fit_warp(w: &Warp, inv: &Affine) -> Option<Warp> {
     let at = |p: [f64; 2]| [inv.m[0] * p[0] + inv.m[2] * p[1] + inv.m[4], inv.m[1] * p[0] + inv.m[3] * p[1] + inv.m[5]];
+    // The warp can cover just part of the source. Fit its domain with its control points.
+    let [x0, y0, x1, y1] = w.bounds;
+    let [left, top] = at([x0, y0]);
+    let [right, bottom] = at([x1, y1]);
+    let box_new = [left, top, right, bottom];
     let stretched = (inv.m[0] - inv.m[3]).abs() > 1e-9 || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9;
     match w.style {
         WarpStyle::None => Some(Warp::none(box_new)),
@@ -232,7 +237,7 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
     // The frame's shape against the contents': the fit is per-axis (a stretch) only when these differ.
     let shape = ((ow / oh) / (nw / nh) - 1.0).abs();
     let sm = smart_mut(doc, id)?;
-    let warp_kept = compose_fit(sm, &m, new);
+    let warp_kept = compose_fit(sm, &m);
     let mut notes = Vec::new();
     if shape > SHAPE_SLACK {
         notes.push(format!(
@@ -247,15 +252,15 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
     Ok(notes)
 }
 
-/// Composes fit `m` (from the contents' box `new` onto the frame) under `sm`'s placement, and its
+/// Composes fit `m` (from the contents' box onto the frame) under `sm`'s placement, and its
 /// warp with it ([`fit_warp`]). Returns true when the fit has no inverse, so the warp was kept as
 /// it was and still spans the old source space: the caller says so.
-pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, new: [f64; 4]) -> bool {
+pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine) -> bool {
     // A fit this extreme leaves the warp's source space: keep the warp and say so, rather than
     // leave it silently spanning the replaced contents' pixels.
     let inverse = m.inverse();
     let warp = match (&sm.warp, inverse) {
-        (Some(w), Some(inv)) => fit_warp(w, &inv, new),
+        (Some(w), Some(inv)) => fit_warp(w, &inv),
         (Some(w), None) => Some(w.clone()),
         (None, _) => None,
     };
@@ -281,19 +286,19 @@ pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, new: [f64; 4]) -> bo
 /// `None` when there is nothing to restate: no `SoLd` record, contents that can't be measured, or
 /// a stored size that already is the contents' pixel size (every file PhotoCraft writes), so the
 /// placement stays exactly as it was.
-pub(super) fn psd_units_fit(doc: &Document, sm: &SmartObject) -> Option<(Affine, [f64; 4])> {
+pub(super) fn psd_units_fit(doc: &Document, sm: &SmartObject) -> Option<Affine> {
     let stored = placed_frame(sm)?;
     // A native vector's preview frame is the exact (possibly fractional) size PhotoCraft stores;
     // its rounded display canvas must not stand in for it.
     let pixels = preview_frame_box(doc, sm).or_else(|| source_box(doc, sm))?;
     let m = fit_map(stored, pixels)?;
-    (!already_fitted(&m) && m.inverse().is_some()).then_some((m, pixels))
+    (!already_fitted(&m) && m.inverse().is_some()).then_some(m)
 }
 
 /// [`psd_units_fit`] applied to smart object `id` of `doc`, before its PSD record is dropped.
 fn restate_psd_placement(doc: &mut Document, id: LayerId) -> Result<()> {
-    if let Some((m, pixels)) = psd_units_fit(doc, smart(doc, id)?) {
-        compose_fit(smart_mut(doc, id)?, &m, pixels);
+    if let Some(m) = psd_units_fit(doc, smart(doc, id)?) {
+        compose_fit(smart_mut(doc, id)?, &m);
     }
     Ok(())
 }
@@ -455,7 +460,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
                 && !already_fitted(&m)
                 && m.inverse().is_some()
             {
-                compose_fit(sm, &m, new);
+                compose_fit(sm, &m);
             }
             let name = match &sm.source {
                 SmartSource::Embedded { file_name, .. } => file_name.as_str(),

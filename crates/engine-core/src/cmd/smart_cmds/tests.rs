@@ -1021,6 +1021,33 @@ fn filters_follow_transforms() {
 }
 
 #[test]
+fn resized_contents_preserve_inset_warp() {
+    use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
+
+    let bounds = [2.0, 1.0, 9.0, 6.0];
+    for warp in [Warp::preset(WarpStyle::Arc, 20.0, bounds), Warp::custom(BezierMesh::identity(bounds, 1, 1), bounds)] {
+        let mut s = session(8);
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 12, 8), &[0.0, 0.4, 0.8, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let id = LayerId(convert(&mut s));
+        s.edit("inset warp", |doc, _| {
+            smart_mut(doc, id)?.warp = Some(warp.clone());
+            Ok(())
+        })
+        .unwrap();
+        let placed = |s: &Session| crate::warp_cmds::smart_warp_doc_space(s.documents()[0].doc.layer(id).unwrap()).unwrap();
+        let before = placed(&s);
+        s.execute("layer.smartObjects.editContents", json!({"layer": id.0})).unwrap();
+        s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+        s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+        assert_eq!(placed(&s).bounds, before.bounds);
+    }
+}
+
+#[test]
 fn resized_contents_keep_each_parent_frame() {
     let mut s = session(8);
     s.edit("paint", |doc, active| {
