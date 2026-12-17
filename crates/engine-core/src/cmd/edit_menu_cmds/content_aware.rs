@@ -224,6 +224,106 @@ fn legacy_fill_coverage(in_hole: bool, selected: f32) -> f32 {
     }
 }
 
+/// Whether an edit needs fractional coverage: an antialiased or feathered lasso.
+fn has_soft_edits(edits: &[FillEdit]) -> bool {
+    edits.iter().any(|e| match e {
+        FillEdit::Lasso { anti_alias, feather, .. } => *anti_alias || *feather > 0.0,
+        FillEdit::Grow(_) => false,
+    })
+}
+
+/// `r` grown to hold a lasso's points, and the reach of its feather around them.
+fn lasso_reach(r: Rect, points: &[[f64; 2]], feather: f32) -> Rect {
+    use photocraft_algo::selection;
+    let bounds = points.iter().fold(Rect::EMPTY, |b, q| {
+        let (x, y) = (q[0].floor() as i32, q[1].floor() as i32);
+        b.union(&Rect::new(x, y, x + 1, y + 1))
+    });
+    if bounds.is_empty() { r } else { r.union(&bounds.inflate(selection::feather_reach(feather) as i32)) }
+}
+
+/// Sets each coverage value of the fill area to what its hole gives it ([`legacy_fill_coverage`]).
+fn fill_legacy_coverage(cover: &mut [f32], hole: &[bool]) {
+    for (value, &h) in cover.iter_mut().zip(hole) {
+        *value = legacy_fill_coverage(h, *value);
+    }
+}
+
+/// The coverage of one lasso over the fill window `er` (`size` is its width and height), antialiased and feathered as asked.
+fn lasso_incoming(points: &[[f64; 2]], canvas: Rect, er: Rect, size: (usize, usize), feather: f32, anti_alias: bool) -> Vec<f32> {
+    use photocraft_algo::selection;
+    let points: Vec<(f32, f32)> = points.iter().map(|[x, y]| (*x as f32, *y as f32)).collect();
+    let incoming = selection::polygon_window(&points, canvas, er, anti_alias);
+    if feather > 0.0 { selection::feather(&incoming, size.0, size.1, feather) } else { incoming }
+}
+
+/// Combines a soft lasso's coverage into the fill area's coverage and hole.
+fn apply_soft_lasso(cover: &mut [f32], hole: &mut [bool], op: SelOp, incoming: Vec<f32>) {
+    for ((value, h), incoming) in cover.iter_mut().zip(hole.iter_mut()).zip(incoming) {
+        *value = lasso_coverage(*value, incoming, op);
+        *h = *value > 0.0;
+    }
+}
+
+/// Combines a hard lasso's hits into the fill area. With `soft` (some edit is fractional) the hits
+/// go through the byte-grid coverage; otherwise only the hole changes.
+fn apply_hard_lasso(cover: &mut [f32], hole: &mut [bool], op: SelOp, hits: Vec<bool>, soft: bool) {
+    if soft {
+        for ((value, h), hit) in cover.iter_mut().zip(hole.iter_mut()).zip(hits) {
+            *value = lasso_coverage(*value, f32::from(u8::from(hit)), op);
+            *h = *value > 0.0;
+        }
+    } else {
+        for (h, hit) in hole.iter_mut().zip(hits) {
+            *h = match op {
+                SelOp::New => hit,
+                SelOp::Add => *h || hit,
+                SelOp::Subtract => *h && !hit,
+                SelOp::Intersect => *h && hit,
+            };
+        }
+    }
+}
+
+/// Applies the lasso and grow edits, in order, to the fill area over `er` and returns its hole.
+/// Once any edit needs fractional coverage, every edit runs on the byte grid from the start, so hard
+/// edits do not depend on whether a soft edit came first.
+fn apply_fill_edits(
+    edits: &[FillEdit],
+    er: Rect,
+    canvas: Rect,
+    size: (usize, usize),
+    cover: &mut [f32],
+    mut hole: Vec<bool>,
+    stop: impl Fn() -> Result<()>,
+) -> Result<Vec<bool>> {
+    use photocraft_algo::content_aware::{grow_mask, polygon_mask};
+    let soft = has_soft_edits(edits);
+    if soft {
+        fill_legacy_coverage(cover, &hole);
+    }
+    for e in edits {
+        stop()?;
+        match e {
+            FillEdit::Lasso { op, points, feather, anti_alias } => {
+                if *anti_alias || *feather > 0.0 {
+                    let incoming = lasso_incoming(points, canvas, er, size, *feather, *anti_alias);
+                    apply_soft_lasso(cover, &mut hole, *op, incoming);
+                } else {
+                    apply_hard_lasso(cover, &mut hole, *op, polygon_mask(er, points), soft);
+                }
+            }
+            FillEdit::Grow(by) => {
+                hole = grow_mask(&hole, size.0, size.1, *by);
+                if soft {
+                    fill_legacy_coverage(cover, &hole);
+                }
+            }
+        }
+    }
+    Ok(hole)
+}
+
 fn sampling_strokes(p: &Value, cmd: &str, budget: &mut usize) -> Result<Vec<photocraft_algo::content_aware::SamplingStroke>> {
     edits_param(p, "samplingStrokes", cmd)?
         .iter()
@@ -300,8 +400,7 @@ pub fn content_aware_plan(doc: &Document, id: LayerId, p: &Value, cmd: &str) -> 
 
 /// [`content_aware_plan`], asking `ctl` row by row whether to stop ([`EngineError::Cancelled`]).
 pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str, ctl: &photocraft_raster::Interrupt) -> Result<CafPlan> {
-    use photocraft_algo::content_aware::{auto_sampling_with, grow_mask, paint_strokes, polygon_mask};
-    use photocraft_algo::selection;
+    use photocraft_algo::content_aware::{auto_sampling_with, paint_strokes};
     use rayon::prelude::*;
 
     use crate::content_sampling::{read_window, read_window_mask};
@@ -312,71 +411,15 @@ pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str
     // The fill area: the selection, then the lasso edits, over a rectangle that holds them all.
     let grow: i32 = edits.iter().map(|e| if let FillEdit::Grow(b) = e { b.max(&0) } else { &0 }).sum();
     let reach = edits.iter().fold(sb, |r, e| match e {
-        FillEdit::Lasso { points, feather, .. } => {
-            let bounds = points.iter().fold(Rect::EMPTY, |r, q| {
-                let (x, y) = (q[0].floor() as i32, q[1].floor() as i32);
-                r.union(&Rect::new(x, y, x + 1, y + 1))
-            });
-            if bounds.is_empty() { r } else { r.union(&bounds.inflate(selection::feather_reach(*feather) as i32)) }
-        }
+        FillEdit::Lasso { points, feather, .. } => lasso_reach(r, points, *feather),
         FillEdit::Grow(_) => r,
     });
     let er = reach.inflate(grow.saturating_add(1)).intersect(&canvas);
     let (ew, eh) = crate::content_sampling::window_size(er)?;
     let mut ecover = read_window_mask(sel, er, &cancel).ok_or(EngineError::Cancelled)?;
-    let mut ehole: Vec<bool> = ecover.par_iter().map(|c| *c > 0.0).collect();
-    // Keep the old all-hard path. If any edit needs fractional coverage, track every edit on the
-    // same byte grid from the start so hard edits do not depend on whether a soft edit came first.
-    let has_soft_edits = edits.iter().any(|e| match e {
-        FillEdit::Lasso { anti_alias, feather, .. } => *anti_alias || *feather > 0.0,
-        FillEdit::Grow(_) => false,
-    });
-    if has_soft_edits {
-        for (value, &hole) in ecover.iter_mut().zip(&ehole) {
-            *value = legacy_fill_coverage(hole, *value);
-        }
-    }
-    for e in &edits {
-        stop()?;
-        match e {
-            FillEdit::Lasso { op, points, feather, anti_alias } => {
-                if *anti_alias || *feather > 0.0 {
-                    let points: Vec<_> = points.iter().map(|[x, y]| (*x as f32, *y as f32)).collect();
-                    let incoming = selection::polygon_window(&points, canvas, er, *anti_alias);
-                    let incoming = if *feather > 0.0 { selection::feather(&incoming, ew, eh, *feather) } else { incoming };
-                    for ((value, hole), incoming) in ecover.iter_mut().zip(&mut ehole).zip(incoming) {
-                        *value = lasso_coverage(*value, incoming, *op);
-                        *hole = *value > 0.0;
-                    }
-                } else {
-                    let incoming = polygon_mask(er, points);
-                    if has_soft_edits {
-                        for ((value, hole), hit) in ecover.iter_mut().zip(&mut ehole).zip(incoming) {
-                            *value = lasso_coverage(*value, f32::from(u8::from(hit)), *op);
-                            *hole = *value > 0.0;
-                        }
-                    } else {
-                        for (hole, hit) in ehole.iter_mut().zip(incoming) {
-                            *hole = match op {
-                                SelOp::New => hit,
-                                SelOp::Add => *hole || hit,
-                                SelOp::Subtract => *hole && !hit,
-                                SelOp::Intersect => *hole && hit,
-                            };
-                        }
-                    }
-                }
-            }
-            FillEdit::Grow(by) => {
-                ehole = grow_mask(&ehole, ew, eh, *by);
-                if has_soft_edits {
-                    for (value, &hole) in ecover.iter_mut().zip(&ehole) {
-                        *value = legacy_fill_coverage(hole, *value);
-                    }
-                }
-            }
-        }
-    }
+    let ehole: Vec<bool> = ecover.par_iter().map(|c| *c > 0.0).collect();
+    let ehole = apply_fill_edits(&edits, er, canvas, (ew, eh), &mut ecover, ehole, &stop)?;
+    let soft = has_soft_edits(&edits);
     let (bx0, by0, bx1, by1) = mask_bounds(ew, eh, &ehole);
     if bx1 <= bx0 {
         return Err(bad(cmd, "the fill area is empty"));
@@ -434,7 +477,7 @@ pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str
                 let j = (dy - er.y0) as usize * ew + (dx - er.x0) as usize;
                 let (eh, ec) = (ehole[j], ecover[j]);
                 *hl = eh;
-                *c = if has_soft_edits { ec } else { legacy_fill_coverage(eh, ec) };
+                *c = if soft { ec } else { legacy_fill_coverage(eh, ec) };
             }
         }
         Ok::<(), EngineError>(())
