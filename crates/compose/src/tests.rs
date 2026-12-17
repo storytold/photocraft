@@ -1864,7 +1864,7 @@ fn off_canvas_child_source_keeps_gradient_frame_for_translated_parent_shadow() {
     assert!(close4(px(&off_canvas, 110, 30), [0.0, 0.0, 0.0, 1.0]), "the translated parent shadow remains visible");
 }
 
-/// A plain group's gradient stroke reads the same in a small render as in the whole canvas: a tile
+/// A plain group's gradient stroke has the same frame in a tile as in the whole canvas: a tile
 /// that sees the source but not its distant shadow keeps the canvas frame (#24131), not a frame laid
 /// out over what that tile samples.
 #[test]
@@ -1885,14 +1885,18 @@ fn a_plain_groups_gradient_stroke_is_the_same_in_a_tile_as_in_the_whole_render()
         fill: Default::default(),
     };
     let mut group = Layer::group("plain group", vec![child]);
-    group.effects.items = vec![Effect::Stroke(st)];
+    group.effects.items = vec![Effect::Stroke(st.clone())];
     d.layers.push(group);
     purge_effect_cache();
-    let whole = render(&d, d.bounds());
-    let at = |x: i32, y: i32| whole.px[(y as usize) * d.bounds().width() as usize + x as usize];
-    for (x, y) in [(698, 40), (722, 40), (710, 28)] {
-        assert!(close4(px(&d, x, y), at(x, y)), "the stroke at ({x},{y}): tile {:?}, whole {:?}", px(&d, x, y), at(x, y));
-    }
+    let patterns = pattern::PreparedPatterns::new(&d.patterns, pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let group = &d.layers[1];
+    let frame = |rect: Rect| crate::fx_cache::effect_maps_with(group, rect, &cx, &InfallibleBufferAlloc).unwrap().stroke_frame(&st);
+    // A 256 px tile over the source only, not its shadow at x 100..120.
+    let tile = Rect::new(640, 0, 896, 100);
+    assert_eq!(frame(d.bounds()), Some(d.bounds()), "the whole render lays the gradient over the canvas");
+    assert_eq!(frame(tile), frame(d.bounds()), "the tile uses the same frame");
+    assert_eq!(stroke_frame(&d, group, &st), Some(d.bounds()), "and so does the GPU lookup");
 }
 
 #[test]
