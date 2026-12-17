@@ -329,7 +329,8 @@ fn taken_letters(app: &PhotocraftApp) -> HashMap<char, String> {
             let chord = Chord::parse(&letter.to_string()).ok()?;
             let holder = keymap.holders(&chord).into_iter().find_map(|command| {
                 let def = keymap.bindable(&command)?;
-                (!matches!(def.kind, CommandKind::Tool { .. })).then(|| def.label.to_string())
+                // A key used inside a workspace (Select and Mask's V) works only there and leaves the letter free.
+                (!matches!(def.kind, CommandKind::Tool { .. }) && def.scope.is_app()).then(|| def.label.to_string())
             })?;
             Some((letter, holder))
         })

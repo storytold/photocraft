@@ -10,6 +10,7 @@ use super::shortcuts::{
     BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, alternate_keys, bindable, bindable_items, conflicts, default_alternates, drop_invalid_tool_keys,
     is_default_key, is_menu_command, is_tool, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed, tool_key_stored,
 };
+use super::taskspaces::{TASKSPACE_KEYS, same_tool, taskspace_key, taskspace_name};
 use super::{MenuCustomization, PANEL_ITEM_PREFIX, Preferences, Result, Session, Value, json};
 use crate::keymap_defs;
 
@@ -170,6 +171,9 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
             (id.clone(), stored.map_or_else(|| v.clone(), Value::String))
         })
         .collect();
+    // Apply to All Commands (#25170): a key given to a tool goes to the same tool in every workspace, and the keys it
+    // takes there from the workspace's other commands are named in the reply.
+    let (set, changed_in_use) = if p.get("applyToAll").and_then(Value::as_bool).unwrap_or(false) { apply_to_all(&next, set) } else { (set, Vec::new()) };
     changed |= apply_shortcut_changes(&mut next, p, &set, alts, cmd)?;
     // Then the sets are saved, deleted or switched, from the bindings as they now stand.
     changed |= crate::shortcut_sets::store(&mut next, p).map_err(|e| bad(cmd, e))?;
@@ -200,6 +204,22 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
             v
         })
         .collect();
+    // The keys used inside the workspaces, listed the same way with the workspace and group they are filed under.
+    let list_all = p.get("list").and_then(Value::as_bool).unwrap_or(false);
+    let list: Vec<Value> = list
+        .into_iter()
+        .chain(
+            TASKSPACE_KEYS
+                .iter()
+                .filter(|k| filter.as_ref().is_none_or(|f| k.id.to_ascii_lowercase().contains(f) || k.label.to_ascii_lowercase().contains(f)))
+                .filter(|k| list_all || filter.is_some() || prefs.shortcuts.contains_key(k.id) || prefs.alternate_shortcuts.contains_key(k.id))
+                .map(|k| {
+                    let main = prefs.shortcut(k.id, k.defaults.first().copied());
+                    json!({"id": k.id, "label": k.label, "taskspace": taskspace_name(k.scope), "section": k.section, "default": k.defaults.first(),
+                        "shortcut": main, "alternates": prefs.alternates(k.id, main), "tool": k.is_tool()})
+                }),
+        )
+        .collect();
     let mut bindings: Vec<(&str, String)> = Vec::new();
     for (id, def) in bindable() {
         let main = prefs.shortcut(id, def);
@@ -213,6 +233,9 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|(sc, ids)| json!({"shortcut": sc, "commands": ids}))
         .collect();
     let mut out = json!({"overrides": prefs.shortcuts, "alternateOverrides": prefs.alternate_shortcuts, "commands": list, "conflicts": conflicts});
+    if !changed_in_use.is_empty() {
+        out["changedInUse"] = json!(changed_in_use);
+    }
     if let (Some(o), Value::Object(sets)) = (out.as_object_mut(), crate::shortcut_sets::describe(prefs)) {
         o.extend(sets);
     }
@@ -330,13 +353,13 @@ fn apply_shortcut_changes(
         return Err(bad(cmd, format!("`{k}` (for `{id}`) is reserved by the system and can't be assigned")));
     }
     for (id, v) in set {
-        if !bindable().any(|(b, _)| b == id) && !allow_unknown {
+        if !bindable().any(|(b, _)| b == id) && taskspace_key(id).is_none() && !allow_unknown {
             return Err(bad(cmd, format!("unknown command `{id}`")));
         }
         next.set(&format!("shortcuts.{id}"), v.clone()).map_err(|e| bad(cmd, e))?;
     }
     for (id, v) in alts {
-        if !bindable().any(|(b, _)| b == id) && default_alternates(id).next().is_none() && !allow_unknown {
+        if !bindable().any(|(b, _)| b == id) && taskspace_key(id).is_none() && default_alternates(id).next().is_none() && !allow_unknown {
             return Err(bad(cmd, format!("unknown command `{id}`")));
         }
         next.set(&format!("alternateShortcuts.{id}"), v.clone()).map_err(|e| bad(cmd, e))?;
@@ -350,7 +373,16 @@ fn apply_shortcut_changes(
             .chain(alts.iter().flat_map(|(id, v)| alternate_keys(v).unwrap_or_default().into_iter().map(move |k| (id.as_str(), k))))
             .collect();
         for (id, sc) in assigned {
-            for (c, def) in bindable() {
+            // A key used inside a workspace is taken only from the same workspace's other commands, and any other key
+            // only from the commands outside the workspaces (#25170).
+            let workspace = taskspace_key(id);
+            let others: Vec<(&str, Option<&str>)> = match workspace {
+                Some(k) => {
+                    TASKSPACE_KEYS.iter().filter(|o| o.scope == k.scope && !(o.is_tool() && k.is_tool())).map(|o| (o.id, o.defaults.first().copied())).collect()
+                }
+                None => bindable().collect(),
+            };
+            for (c, def) in others {
                 // Tools may share a key: they cycle with Shift, as Photoshop's groups do.
                 if is_tool(id) && is_tool(c) {
                     continue;
@@ -374,6 +406,31 @@ fn apply_shortcut_changes(
         }
     }
     Ok(true)
+}
+
+/// Apply to All Commands (#25170): `set` with each tool's key also given to the same tool in every workspace (unless
+/// the call gives that one a key itself), and the workspace commands the key will be taken from, as the dialog's
+/// warning names them ("Taskspaces > Select and Mask > Black & White").
+fn apply_to_all(prefs: &Preferences, set: serde_json::Map<String, Value>) -> (serde_json::Map<String, Value>, Vec<String>) {
+    let mut out = set.clone();
+    let mut in_use = Vec::new();
+    for (id, v) in &set {
+        let Some(key) = v.as_str() else { continue };
+        let Some(&(_, label, _)) = crate::shell_commands::TOOLS.iter().find(|t| t.0 == id.as_str()) else { continue };
+        let wanted = normalize_shortcut(key);
+        for twin in same_tool(label).filter(|t| !set.contains_key(t.id)) {
+            out.insert(twin.id.to_owned(), v.clone());
+            let Some(wanted) = wanted.as_deref() else { continue };
+            for other in TASKSPACE_KEYS.iter().filter(|o| o.scope == twin.scope && !o.is_tool()) {
+                let main = prefs.shortcut(other.id, other.defaults.first().copied());
+                let held = main.and_then(normalize_shortcut).as_deref() == Some(wanted) || prefs.alternates(other.id, main).iter().any(|k| k == wanted);
+                if held && !in_use.contains(&other.place()) {
+                    in_use.push(other.place());
+                }
+            }
+        }
+    }
+    (out, in_use)
 }
 
 /// Edit › Menus colour ids, in the reference application's order (#14336): none, then the eleven

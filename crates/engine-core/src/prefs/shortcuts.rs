@@ -278,9 +278,10 @@ pub fn replaced_by_legacy_channel_keys(id: &str) -> bool {
         || id.starts_with("channel.load.slot")
 }
 
-/// A command's default alternate keys ([`ALTERNATE_SHORTCUTS`]).
+/// A command's default alternate keys ([`ALTERNATE_SHORTCUTS`], and a workspace key's further defaults).
 pub fn default_alternates(id: &str) -> impl Iterator<Item = &'static str> + '_ {
-    ALTERNATE_SHORTCUTS.iter().filter(move |(c, _)| *c == id).map(|(_, sc)| *sc)
+    let taskspace = super::taskspaces::taskspace_key(id).map(|k| k.defaults.get(1..).unwrap_or_default()).unwrap_or_default();
+    ALTERNATE_SHORTCUTS.iter().filter(move |(c, _)| *c == id).map(|(_, sc)| *sc).chain(taskspace.iter().copied())
 }
 
 /// Keys the system takes before the app sees them (switching apps, closing the window, force

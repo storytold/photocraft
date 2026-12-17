@@ -35,6 +35,7 @@ use craft::ui::runtime::windows;
 use craft::ui::text::TextField;
 use photocraft_engine::keymap_defs;
 use photocraft_engine::menu_sets::{self, MenuSet};
+use photocraft_engine::prefs::taskspaces;
 use photocraft_engine::prefs::{MENU_COLORS, MenuCustomization, Preferences};
 use photocraft_engine::shortcut_sets::{DEFAULTS_NAME, set_name};
 use serde_json::{Map, Value, json};
@@ -60,21 +61,19 @@ fn is_tool(b: &craft::keymap::CommandDef) -> bool {
     matches!(b.kind, craft::keymap::CommandKind::Tool { .. })
 }
 
-/// The commands of the panels' own flyout menus, and the keys used inside a workspace: PhotoCraft has
-/// no rows for either yet (#25169 brings the flyout rows, #25170 the keys used
-/// inside a workspace), so these two categories are empty. The panel toggles and the commands that
-/// open a workspace stay under Application Menus, in the menu that lists them.
+/// The commands of the panels' own flyout menus: PhotoCraft has no rows for them yet (#25169 brings the flyout
+/// rows), so that category is empty. The panel toggles and the commands that open a workspace stay under
+/// Application Menus, in the menu that lists them.
 const PANEL_ROWS: [&str; 0] = [];
-const TASKSPACE_ROWS: [&str; 0] = [];
 
 /// Whether the command is one of the panel flyout commands.
 fn is_panel(b: &craft::keymap::CommandDef) -> bool {
     PANEL_ROWS.contains(&b.command.id.as_str())
 }
 
-/// Whether the command is a key used inside one of the workspaces.
+/// Whether the command is a key used inside one of the workspaces (Select and Mask, Content-Aware Fill, #25170).
 fn is_taskspace(b: &craft::keymap::CommandDef) -> bool {
-    TASKSPACE_ROWS.contains(&b.command.id.as_str())
+    taskspaces::taskspace_key(&b.command.id).is_some()
 }
 
 /// Whether the command belongs to the tool rail: a tool, or one of its keys (the group's next tool,
@@ -84,18 +83,18 @@ fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
 }
 
 /// The Shortcuts For category a catalog row belongs to.
-/// One row lands in one category: the tool rail wins over a menu path, then the panel commands, then
-/// the workspaces. Application Menus is the last of the four and takes every other row, including a
+/// One row lands in one category: a workspace's keys (its tools too) are the workspace's, then the tool rail wins
+/// over a menu path, then the panel commands. Application Menus is the last of the four and takes every other row, including a
 /// command the menu catalog and the tool rail both leave out (`prefs.get`, `channel.list`, ...): with
 /// only these four categories offered, a row without a home would be unreachable in the dialog.
 /// `every_row_of_the_catalog_has_exactly_one_category` keeps it that way.
 pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
-    if on_the_tool_rail(b) {
+    if is_taskspace(b) {
+        TASKSPACES_AREA
+    } else if on_the_tool_rail(b) {
         TOOL_AREA
     } else if is_panel(b) {
         PANEL_AREA
-    } else if is_taskspace(b) {
-        TASKSPACES_AREA
     } else {
         // The application menus, and everything PhotoCraft has no menu row for.
         MENU_AREA
@@ -470,7 +469,12 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
     if app.session.prefs().legacy_undo_keys {
         legacy_undo_rows(&mut rows);
     }
-    Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
+    // The keys used inside the workspaces, each in its workspace's scope, so a key given there clashes only with the
+    // same workspace's keys (#25170).
+    rows.extend(keymap_defs::taskspace_defs());
+    Keymap::new(rows, keymap_defs::taskspace_scopes(Scopes::new()), platform)
+        .with_reserved(reserved::system(platform))
+        .with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
 }
 
 /// A run started with Use Legacy Undo Shortcuts lists, under Edit, ⌘Z's command as Undo/Redo, then Step Forward and
@@ -615,7 +619,7 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 /// out, the summary, one Undo button that steps the last change and turns into Redo (#14314), and
 /// a pressed key that waits in its cell for Accept, with the instructions under the list while no
 /// cell is being edited (#14310), and a Match Case box beside Search (#14317).
-fn options() -> Options {
+fn options(apply_to_all: bool, keymap: &Keymap) -> Options {
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
         o.title = Some(tl!("Keyboard Shortcuts and Menus").to_string());
@@ -633,7 +637,14 @@ fn options() -> Options {
         o.match_case = true;
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
-        o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
+        // A free key: the workspace keys Apply to All Commands takes, else the function key's action warning (#25170).
+        let note = taskspace_note(apply_to_all, keymap);
+        let free = note.clone();
+        o.pending_note = Some(Box::new(move |def, binding| free(def, binding).or_else(|| action_key_note(binding))));
+        o.conflict_note = Some(Box::new(move |def, binding| note(def, binding)));
+        if apply_to_all {
+            o.after_edit = Some(Box::new(give_to_taskspaces));
+        }
         o.accept = Some(Box::new(command_key));
         o.stored_key = Some(Box::new(tool_stored_key));
         o.instructions = Some(
@@ -690,6 +701,69 @@ pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<()
     Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts."), &[("key", &key)]))
 }
 
+/// The tooltip of Apply to All Commands (#25170).
+const APPLY_TO_ALL_TIP: &str = "Update shortcuts for shared commands across tools and taskspaces";
+
+/// Whether `def` is one of the toolbar's tools, the rows Apply to All Commands shares with the workspaces.
+fn is_toolbar_tool(def: &CommandDef) -> bool {
+    matches!(def.kind, CommandKind::Tool { .. }) && def.scope.is_app()
+}
+
+/// A note on a key waiting in a shortcut cell, shared by the free-key and the conflict warnings.
+type KeyNote = std::sync::Arc<dyn Fn(&CommandDef, &Binding) -> Option<String> + Send + Sync>;
+
+/// The workspace keys a toolbar tool's key would take with Apply to All Commands on, as the reference application
+/// warns of them (#25170): "If you continue, you will change these shortcuts already in use:" and a line per command,
+/// "- Taskspaces > Select and Mask > Black & White". The dialog shows it for a free key and under the conflict
+/// message of a key other commands hold. Off, it says nothing.
+fn taskspace_note(apply_to_all: bool, keymap: &Keymap) -> KeyNote {
+    // The workspaces' other commands with their keys as this pass starts: (scope, place, triggers).
+    let held: Vec<(String, String, Vec<craft::keymap::Trigger>)> = if apply_to_all {
+        taskspaces::TASKSPACE_KEYS
+            .iter()
+            .filter(|k| !k.is_tool())
+            .map(|k| (k.scope.to_owned(), k.place(), keymap.bindings(&CommandRef::new(k.id)).into_iter().map(|b| b.trigger).collect()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    std::sync::Arc::new(move |def, binding| {
+        if !is_toolbar_tool(def) {
+            return None;
+        }
+        let scopes: Vec<&str> = taskspaces::same_tool(&def.label).map(|k| k.scope).collect();
+        let lines: String = held
+            .iter()
+            .filter(|(scope, _, keys)| scopes.contains(&scope.as_str()) && keys.contains(&binding.trigger))
+            .map(|(_, place, _)| format!("\n- {place}"))
+            .collect();
+        (!lines.is_empty()).then(|| format!("{}{lines}", tl!("If you continue, you will change these shortcuts already in use:")))
+    })
+}
+
+/// Apply to All Commands (#25170): a toolbar tool's new keys go to the same tool in every workspace, taken from the
+/// workspace's other commands that held them. It runs inside the edit, so one Undo takes both back.
+fn give_to_taskspaces(keymap: &mut Keymap, command: &CommandRef, before: &Keymap) {
+    let Some(def) = keymap.bindable(command).filter(|def| is_toolbar_tool(def)) else { return };
+    let keys = keymap.bindings(command);
+    if keys == before.bindings(command) {
+        return;
+    }
+    let twins: Vec<CommandRef> = taskspaces::same_tool(&def.label).map(|k| CommandRef::new(k.id)).collect();
+    for twin in &twins {
+        // A key the workspace cannot take leaves that workspace's tool as it was.
+        let _ = keymap.set_bindings(twin, keys.clone(), craft::keymap::Policy::Steal);
+    }
+}
+
+/// Apply to All Commands, under the legacy rows while Tools or Taskspaces is shown (#25170).
+fn apply_to_all_row(ui: &mut egui::Ui, on: &mut bool) {
+    let shown = Checkbox::new(Bind::given(*on)).label(tl!("Apply to All Commands").to_string()).tooltip(tl!(APPLY_TO_ALL_TIP).to_string()).show(ui);
+    if let Some(&value) = shown.events.value() {
+        *on = value;
+    }
+}
+
 /// The warning on a free function key with modifiers waiting in a shortcut cell: an action can be
 /// given the same key, and the action's key then wins over the command's (#14310).
 fn action_key_note(binding: &Binding) -> Option<String> {
@@ -717,7 +791,8 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let session_id = session.id;
     let rows = crate::menus::base_rows(app);
     let panel_rows = panel_menu_rows(app, ui.ctx());
-    let options = options();
+    let mut apply_to_all = app.prefs_rt.apply_to_all_commands;
+    let options = options(apply_to_all, &session.keymap);
     let builtins = builtins();
     let ShortcutsSession {
         id: _,
@@ -749,14 +824,22 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let mut tabs = [menus_tab(lists, menus, menus_search, menus_tree, menus_for)];
     let was_legacy = app.session.prefs().use_legacy_undo_shortcuts;
     let mut legacy = was_legacy;
+    // Apply to All Commands is offered only for Tools and Taskspaces (#25170).
+    let shown_area = state.snapshot(keymap).map(|snapshot| snapshot.area);
+    let tools_shown = shown_area.as_deref().is_some_and(|area| area == TOOL_AREA || area == TASKSPACES_AREA);
     let output = dialog(keymap, profiles, &builtins, &options)
         .tabs(&mut tabs)
         .under_sets(|ui| {
             legacy_undo_row(ui, &mut legacy);
             legacy_channel_row(ui, legacy_channel);
+            if tools_shown {
+                apply_to_all_row(ui, &mut apply_to_all);
+            }
         })
         .show(ui, state);
     drop(tabs);
+    // The tick is there again on the next opening, Cancel and OK alike (#25170).
+    app.prefs_rt.apply_to_all_commands = apply_to_all;
     // The Menu For choice is there again on the next opening, Cancel and OK alike (#14447).
     app.prefs_rt.menus_for = *menus_for;
     if legacy != was_legacy {
@@ -1806,7 +1889,7 @@ pub(crate) fn rebind(
 #[cfg(test)]
 pub(crate) fn set_field(app: &mut PhotocraftApp, ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
     let Some(mut session) = app.prefs_rt.shortcuts.take() else { return Err("the dialog is closed".to_owned()) };
-    let options = options();
+    let options = options(app.prefs_rt.apply_to_all_commands, &session.keymap);
     let builtins = builtins();
     let mut out = Err("the dialog drew no pass".to_owned());
     crate::testing::run_ui(ctx, Default::default(), |ui| {
