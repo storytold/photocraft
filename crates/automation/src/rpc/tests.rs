@@ -597,6 +597,8 @@ fn doc_replace_smart_object_reads_through_the_read_root_and_never_outside_it() {
         (json!({"path": absolute}), "must be inside an automation read root"),
         (json!({"path": "logo.png", "layer": 999_999}), "no such layer"),
         (json!({}), "needs `path`"),
+        // A bad `fit` is refused before the file is read, so a missing file can't hide it (#8065).
+        (json!({"path": "missing.png", "layer": layer, "fit": true}), "`fit` is"),
     ] {
         let refused = h.handle("doc.replaceSmartObject", params).unwrap_err().to_string();
         assert!(refused.contains(reason), "{refused}");
@@ -624,7 +626,10 @@ fn doc_export_layers_reports_skips_in_workspace_and_trusted_sessions() {
     for trusted in [false, true] {
         let base = std::env::temp_dir().join(format!("pc-export-skips-{}-{trusted}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
+        // Layers to Files writes only into an existing folder (#13969).
+        for folder in ["out", "all"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
         let mut h =
             if trusted { Headless::trusted_local() } else { Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&base), Some(&base)).unwrap()) };
         h.handle("doc.new", json!({"width": 4, "height": 4, "background": "white", "name": "card"})).unwrap();

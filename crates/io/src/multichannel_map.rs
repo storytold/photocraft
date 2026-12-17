@@ -191,12 +191,23 @@ pub(crate) fn layerless_file(
     if let Some(e) = &doc.metadata.exif {
         resources.push(ImageResource::new(ids::EXIF, photocraft_codecs::export_exif(e, ppi).into_owned()));
     }
+    // The timeline: the preserved resource while it still reads as the document's, else
+    // regenerated (a deleted timeline is written with `hasMotion` cleared), as in the layered export.
+    let timeline = crate::timeline_map::export_resource(doc);
+    let timeline_regenerated = timeline.is_some();
+    resources.extend(timeline.flatten().map(|data| ImageResource::new(crate::timeline_map::TIMELINE, data)));
     // Every other imported resource (print settings, IPTC, the layer-id seed, ...), except the
     // ones that only describe layers and any already written above.
     let written: Vec<u16> = resources.iter().map(|r| r.id).collect();
     let clipping_flatness = crate::psd_export::imported_clipping_flatness_edit(doc);
     for (id, name, data) in &doc.metadata.psd_resources {
-        if LAYER_ONLY_RESOURCES.contains(id) || written.contains(id) || !crate::psd_export::keep_imported_resource(doc, *id, data) || !keep(*id, data) {
+        let regenerated = timeline_regenerated && *id == crate::timeline_map::TIMELINE;
+        if regenerated
+            || LAYER_ONLY_RESOURCES.contains(id)
+            || written.contains(id)
+            || !crate::psd_export::keep_imported_resource(doc, *id, data)
+            || !keep(*id, data)
+        {
             continue;
         }
         let mut r = ImageResource::new(*id, crate::psd_export::imported_resource_data(*id, data, clipping_flatness));

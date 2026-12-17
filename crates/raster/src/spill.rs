@@ -208,8 +208,23 @@ impl Drop for Cell {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the byte count the next reload on this thread asks the allocator for instead
+    /// of the tile's length, to make that allocation fail.
+    static RELOAD_ALLOC_LEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Decode a tile read back from the scratch file. A buffer that can't be allocated is an error
+/// (the tile is then unreadable, like a failed read), never an abort.
 fn unpack(packed: &[u8], len: usize) -> Result<Vec<u8>, String> {
-    let mut bytes = crate::scratch::take_exact(len, 0u8);
+    #[cfg(test)]
+    let alloc = RELOAD_ALLOC_LEN.with(|c| c.take()).unwrap_or(len);
+    #[cfg(not(test))]
+    let alloc = len;
+    let Some(mut bytes) = crate::scratch::try_take_exact(alloc, 0u8) else {
+        return Err(format!("not enough memory to read back a {len}-byte tile"));
+    };
     match lz4_flex::block::decompress_into(packed, &mut bytes) {
         Ok(n) if n == len => Ok(bytes),
         Ok(n) => {
@@ -286,6 +301,12 @@ const RESERVE_MIN: u64 = 1 << 30;
 /// How long a caller waits for the scratch folder to answer. A healthy disk answers in far less;
 /// the query goes on after this and its answer still counts when it comes.
 const QUERY_WAIT: Duration = Duration::from_secs(2);
+static QUERY_WAIT_OVERRIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn query_wait() -> Duration {
+    let ms = QUERY_WAIT_OVERRIDE_MS.load(Ordering::Relaxed);
+    if ms == 0 { QUERY_WAIT } else { Duration::from_millis(ms) }
+}
 /// Most folder queries in flight at once. A system call on a dead hard mount can't be cancelled,
 /// so each stuck one keeps its thread, and every other folder tried on that mount adds one.
 const MAX_QUERIES: usize = 16;
@@ -453,11 +474,11 @@ impl Manager {
         }
     }
 
-    /// Open the scratch file and check its volume's room, waiting up to [`QUERY_WAIT`]; an answer
+    /// Open the scratch file and check its volume's room, waiting up to `wait`; an answer
     /// that comes later is applied by [`Manager::settle`]. Pauses (and says why) on failure or
     /// silence. The caller holds no lock.
-    fn prepare(&self, dir: &Path) {
-        let done = ask(dir, true);
+    fn prepare(&self, dir: &Path, wait: Duration) {
+        let done = ask(dir, true, wait);
         let mut c = self.config();
         if c.dir.as_deref() != Some(dir) || done.as_ref().is_some_and(|d| d.finished()) {
             return;
@@ -472,7 +493,7 @@ impl Manager {
 
     /// Measure the volume's free space, waiting up to [`QUERY_WAIT`]. The caller holds no lock.
     fn measure(&self, dir: &Path) {
-        let done = ask(dir, false);
+        let done = ask(dir, false, query_wait());
         let mut c = self.config();
         if c.dir.as_deref() != Some(dir) || done.as_ref().is_some_and(|d| d.finished()) {
             return;
@@ -510,7 +531,7 @@ impl Manager {
             p.retry_at = Instant::now().checked_add(wait).unwrap_or_else(Instant::now);
         }
         drop(c);
-        self.prepare(&dir);
+        self.prepare(&dir, query_wait());
     }
 
     /// The scratch file, if spilling is on and the volume still has room.
@@ -534,7 +555,7 @@ impl Manager {
         if used < self.space_limit.load(Ordering::Relaxed) {
             // Ask in the background: this can be any thread, the UI's too. The answer moves the limit.
             drop(c);
-            let query = start_query(&dir, false);
+            let query = start_query(&dir, false, query_wait());
             let c = self.config();
             // A rejected request must remain due. Don't overwrite a new folder's state or an
             // answer that arrived before this lock was reacquired.
@@ -641,7 +662,7 @@ fn not_responding(dir: &Path) -> String {
 
 /// Start (or join) a query about `dir`: the same question is never asked by a second thread, and
 /// at most [`MAX_QUERIES`] run at once. `None` if no thread could be started.
-fn start_query(dir: &Path, prepare: bool) -> Option<(Arc<QueryDone>, Instant)> {
+fn start_query(dir: &Path, prepare: bool, wait: Duration) -> Option<(Arc<QueryDone>, Instant)> {
     let mut queries = QUERIES.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(q) = queries.iter().find(|q| q.prepare == prepare && q.dir.as_path() == dir) {
         return Some((q.done.clone(), q.deadline));
@@ -650,7 +671,7 @@ fn start_query(dir: &Path, prepare: bool) -> Option<(Arc<QueryDone>, Instant)> {
         return None;
     }
     let now = Instant::now();
-    let deadline = now.checked_add(QUERY_WAIT).unwrap_or(now);
+    let deadline = now.checked_add(wait).unwrap_or(now);
     let done = Arc::new(QueryDone::default());
     queries.push(Query { dir: dir.to_path_buf(), prepare, deadline, done: done.clone() });
     let (job_dir, job_done) = (dir.to_path_buf(), done.clone());
@@ -664,9 +685,9 @@ fn start_query(dir: &Path, prepare: bool) -> Option<(Arc<QueryDone>, Instant)> {
     Some((done, deadline))
 }
 
-/// Ask about `dir` and wait up to [`QUERY_WAIT`] for the answer. The caller holds no lock.
-fn ask(dir: &Path, prepare: bool) -> Option<Arc<QueryDone>> {
-    let (done, deadline) = start_query(dir, prepare)?;
+/// Ask about `dir` and wait for the answer up to the query deadline. The caller holds no lock.
+fn ask(dir: &Path, prepare: bool, wait: Duration) -> Option<Arc<QueryDone>> {
+    let (done, deadline) = start_query(dir, prepare, wait)?;
     done.wait_until(deadline);
     Some(done)
 }
@@ -937,6 +958,10 @@ pub fn set_size_cap(cap: Option<u64>) {
 /// retried with backoff (spilling stays paused meanwhile); the error is returned and reported.
 /// Waits up to 2 s for the folder; a folder that doesn't answer counts as unusable until it does.
 pub fn configure(dir: Option<&Path>, budget_bytes: usize) -> Result<(), String> {
+    configure_with_wait(dir, budget_bytes, query_wait())
+}
+
+fn configure_with_wait(dir: Option<&Path>, budget_bytes: usize, wait: Duration) -> Result<(), String> {
     let dir = dir.filter(|_| budget_bytes > 0).map(Path::to_path_buf);
     let mut c = M.config();
     let old = if dir != c.dir {
@@ -956,11 +981,11 @@ pub fn configure(dir: Option<&Path>, budget_bytes: usize) -> Result<(), String> 
     let start = Instant::now();
     let closing = old.map(retire);
     if let Some(dir) = &dir {
-        M.prepare(dir);
+        M.prepare(dir, wait);
     }
     // One wait for the whole change: closing the old file gets what the new folder left over.
     if let Some(closing) = closing {
-        closing.wait_until(start.checked_add(QUERY_WAIT).unwrap_or(start));
+        closing.wait_until(start.checked_add(wait).unwrap_or(start));
     }
     let c = M.config();
     if c.dir != dir {
@@ -1137,6 +1162,14 @@ pub fn scratch_handle_for_tests() -> Option<std::fs::File> {
     M.config().file.as_ref().and_then(|f| f.duplicate_handle().ok())
 }
 
+/// Configure a real scratch file for a test that needs spilled tiles, not a deadline check.
+/// Allow slower test runners to complete the single filesystem query, without retrying it or
+/// ignoring a real setup error. Tests for unresponsive folders must use the production API.
+#[doc(hidden)]
+pub fn configure_for_tests(dir: &Path, budget_bytes: usize) -> Result<(), String> {
+    configure_with_wait(Some(dir), budget_bytes, Duration::from_secs(15))
+}
+
 /// Use a volume with ample space for scratch tests. Missing folders still report unknown space.
 #[doc(hidden)]
 pub fn use_test_volume_space() {
@@ -1155,10 +1188,25 @@ pub fn set_query_hook_for_tests(hook: Option<fn(&Path)>) {
     *QUERY_HOOK.write().unwrap_or_else(PoisonError::into_inner) = hook;
 }
 
+/// Overrides [`QUERY_WAIT`] in isolated tests so stalled-folder waits finish in milliseconds.
+#[doc(hidden)]
+pub fn set_query_wait_for_tests(wait: Option<Duration>) {
+    let ms = wait.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX).max(1));
+    QUERY_WAIT_OVERRIDE_MS.store(ms, Ordering::Relaxed);
+}
+
 /// Query threads still alive, so a test can wait until a stalled query has fully settled.
 #[doc(hidden)]
 pub fn query_threads_for_tests() -> usize {
     QUERY_THREADS.load(Ordering::Acquire)
+}
+
+/// Drive a bounded sweep to zero resident bytes for a small scratch fixture. The active budget
+/// is not changed, so the session's background memory refresh cannot cancel the sweep.
+#[cfg(feature = "testgen")]
+#[doc(hidden)]
+pub fn evict_all_for_tests() {
+    M.sweep(0, 1 << 16);
 }
 
 /// Evict down to the budget now, on this thread (tests, and before a measurement).
@@ -1180,7 +1228,7 @@ fn log_error(msg: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1338,12 +1386,12 @@ mod tests {
     fn query_threads_stay_capped_and_single_flight() {
         set_query_hook_for_tests(Some(hold_capped));
         let base = std::env::temp_dir().join(format!("photocraft-capped-{}", std::process::id()));
-        let first = start_query(&base, false).unwrap();
-        let again = start_query(&base, false).unwrap();
+        let first = start_query(&base, false, QUERY_WAIT).unwrap();
+        let again = start_query(&base, false, QUERY_WAIT).unwrap();
         assert!(Arc::ptr_eq(&first.0, &again.0) && first.1 == again.1, "the same question must not start a second thread");
         let mut started = 1;
         for i in 0..2 * MAX_QUERIES {
-            if start_query(&base.join(format!("photocraft-capped-{i}")), false).is_some() {
+            if start_query(&base.join(format!("photocraft-capped-{i}")), false, QUERY_WAIT).is_some() {
                 started += 1;
             }
         }
@@ -1397,8 +1445,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Held by tests that make a tile unreadable: the process-wide failure count they assert on
+    /// must not see another such test's tile. Tests elsewhere in the crate that need
+    /// [`any_failed`] to stay false (the solid-selection proof) take it too (#24481).
+    pub(crate) static READ_FAILURES: Mutex<()> = Mutex::new(());
+
     #[test]
     fn failed_read_retains_backing_and_blocks_commit_until_repaired() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("photocraft-read-failure-{}", std::process::id()));
         let file = Arc::new(ScratchFile::create(&dir).unwrap());
         let mut tile = crate::Tile { cell: Cell::new(vec![73; 1024]) };
@@ -1436,6 +1490,116 @@ mod tests {
         drop((snapshot, tile, file));
         assert!(check_integrity().is_ok());
         assert!(check_since(dropped_generation).is_err(), "dropping the failed tile must also reject its placeholder result");
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    // #22716: the reload got its buffer from the infallible `scratch::take_exact`, so an
+    // allocation that failed there aborted the process.
+    #[test]
+    fn a_reload_that_cannot_allocate_is_an_unreadable_tile_not_an_abort() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-reload-alloc-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let tile = crate::Tile { cell: Cell::new(vec![42; 1024]) };
+        assert_eq!(tile.cell.evict(&file).unwrap(), 1024);
+
+        // No allocator can hand out isize::MAX bytes.
+        RELOAD_ALLOC_LEN.with(|c| c.set(Some(isize::MAX as usize)));
+        let Err(error) = tile.try_bytes() else { panic!("a reload with no memory must fail") };
+        assert!(error.contains("not enough memory"), "{error}");
+        assert!(tile.cell.data.read().unwrap().is_none(), "no pixels were loaded");
+        assert!(tile.cell.slot.lock().unwrap().is_some(), "the disk copy is kept");
+        assert!(tile.scratch_health().is_err());
+        assert!(check_integrity().is_err(), "editing and saving are blocked");
+
+        // With memory available again the same tile reads back and is healthy.
+        assert_eq!(&*tile.try_bytes().unwrap(), &[42; 1024]);
+        assert!(tile.scratch_health().is_ok());
+        assert!(check_integrity().is_ok());
+        drop((tile, file));
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    // #22716 review: when the reload fails to allocate, `try_bytes` returned the error only after
+    // `bytes()` had built a zeroed placeholder of the tile's full length, an allocation that can
+    // fail (and abort) just like the reload's. Here the length is past `isize::MAX`, so the
+    // placeholder's `vec!` panics with a capacity overflow where real memory pressure would abort.
+    #[test]
+    fn try_bytes_reports_a_failed_reload_without_building_a_placeholder() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-reload-placeholder-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let extent = file.write(&lz4_flex::block::compress(&[42; 1024])).unwrap();
+        // A spilled tile too long for any buffer, built by hand: `Cell::new` would need its bytes.
+        let cell = Cell {
+            data: RwLock::new(None),
+            len: isize::MAX as usize + 1,
+            error: Mutex::new(None),
+            slot: Mutex::new(Some((file.clone(), extent))),
+            referenced: AtomicBool::new(true),
+        };
+        M.live.fetch_add(1, Ordering::Relaxed);
+        let tile = crate::Tile { cell: Arc::new(cell) };
+
+        let Err(error) = tile.try_bytes() else { panic!("a reload with no memory must fail") };
+        assert!(error.contains("not enough memory"), "{error}");
+        assert!(tile.scratch_health().is_err());
+        drop((tile, file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // #22716 follow-up: `bytes()` and `bytes_mut()` built their placeholder for an unreadable tile
+    // with an infallible `vec![0; len]`, an allocation that can abort under the same memory
+    // pressure that failed the reload. Here the length is past `isize::MAX`, so that `vec!`
+    // panics with a capacity overflow where real memory pressure would abort.
+    #[test]
+    fn placeholders_of_an_unreadable_tile_never_abort_on_allocation() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-placeholder-alloc-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let extent = file.write(&lz4_flex::block::compress(&[42; 1024])).unwrap();
+        let cell = Cell {
+            data: RwLock::new(None),
+            len: isize::MAX as usize + 1,
+            error: Mutex::new(None),
+            slot: Mutex::new(Some((file.clone(), extent))),
+            referenced: AtomicBool::new(true),
+        };
+        M.live.fetch_add(1, Ordering::Relaxed);
+        let mut tile = crate::Tile { cell: Arc::new(cell) };
+
+        assert!(tile.bytes().is_empty(), "no placeholder fits: the read sees no bytes");
+        assert!(tile.bytes_mut().is_empty(), "no placeholder fits: the write sees no bytes");
+        assert!(tile.scratch_health().is_err(), "the tile still reports it is unreadable");
+        drop((tile, file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A tile whose reload failed for lack of memory reads as zeros from a shared buffer, with no
+    // allocation of its own, and a write goes to a placeholder of the tile's length.
+    #[test]
+    fn an_unreadable_tile_reads_zeros_without_allocating() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-placeholder-zeros-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let mut tile = crate::Tile { cell: Cell::new(vec![42; 1024]) };
+        assert_eq!(tile.cell.evict(&file).unwrap(), 1024);
+
+        RELOAD_ALLOC_LEN.with(|c| c.set(Some(isize::MAX as usize)));
+        {
+            let bytes = tile.bytes();
+            assert_eq!(&*bytes, &[0; 1024][..]);
+            assert!(crate::placeholder_is_shared(&bytes), "the zeros are the shared buffer, not a new allocation");
+        }
+        assert!(tile.scratch_health().is_err());
+        RELOAD_ALLOC_LEN.with(|c| c.set(Some(isize::MAX as usize)));
+        {
+            let mut bytes = tile.bytes_mut();
+            assert_eq!(bytes.len(), 1024);
+            bytes.fill(7);
+        }
+        assert_eq!(&*tile.try_bytes().unwrap(), &[42; 1024], "with memory back the real pixels read again");
+        drop((tile, file));
         let _ = std::fs::remove_dir(&dir);
     }
 }

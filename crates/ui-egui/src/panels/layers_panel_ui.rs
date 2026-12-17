@@ -130,6 +130,23 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         return crop_rows();
     }
     let command = |id: &str| PanelRow::Command(CommandRef::new(id));
+    // Transparent Indexed documents have an Index layer rather than an opaque Background.
+    if app.session.active().is_some_and(|st| {
+        st.doc.mode == photocraft_doc::ColorMode::Indexed
+            && st.active_layer.is_some_and(|id| !crate::layer_menu_ui::menu_background(&st.doc, id) && st.doc.layer(id).is_some_and(|l| !l.is_group()))
+            && st.selected_layers().len() == 1
+    }) {
+        let mut rows = vec![
+            command("layer.quickExportAsPng"),
+            command("layer.exportAs"),
+            PanelRow::Separator,
+            command("layer.new.artboardFromLayers"),
+            PanelRow::Separator,
+        ];
+        let words = Env::of_root(app.ctx()).words::<LayersPanelWords>();
+        rows.extend(craft::layers::ui::panel::panel_rows(&words));
+        return rows;
+    }
     let any_hidden = app.session.active().is_some_and(|st| st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| !l.visible)));
     // With the Background active the menu starts with Layer from Background…, the Layer › New entry (#16765).
     let background_active = app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.is_background(id)));
@@ -177,9 +194,13 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         command("layer.renameLayer"),
         if any_hidden { keyed(CommandRef::new("layer.showLayers"), "layer.hideLayers") } else { command("layer.hideLayers") },
         PanelRow::Separator,
-        command("layer.new.artboard"),
-        PanelRow::Separator,
     ]);
+    // The reference's Harmonize (#19634) follows the Hide block on one pixel layer or smart object (not the Background).
+    let single = st.is_some_and(|st| st.selected_layers().len() == 1);
+    if !background_active && active.is_some_and(|l| crate::layer_menu_ui::offers_blend_into_scene(l, !single)) {
+        rows.extend([command(photocraft_engine::layer_menu_cmds::blend_into_scene::ID), PanelRow::Separator]);
+    }
+    rows.extend([command("layer.new.artboard"), PanelRow::Separator]);
     let words = Env::of_root(app.ctx()).words::<LayersPanelWords>();
     rows.extend(craft::layers::ui::panel::panel_rows(&words));
     rows
@@ -223,6 +244,16 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         };
         if let Some(title) = title {
             states.push((CommandRef::new("layer.mergeLayers"), CommandState::new().enabled(crate::menus::is_enabled(app, "layer.mergeLayers")).title(title)));
+        }
+    }
+    // The other Layer menu rows grey as they do there (#24209): New Layer… in Indexed Color would only show an error.
+    for row in panel_rows(app) {
+        if let PanelRow::Command(c) | PanelRow::Shortcut(c, _) = row
+            && crate::menu_catalog::CATALOG.iter().any(|m| m.3 == c.id)
+            && !states.iter().any(|(set, _)| *set == c)
+        {
+            let enabled = crate::menus::is_enabled(app, &c.id);
+            states.push((c, CommandState::new().enabled(enabled)));
         }
     }
     states
@@ -372,6 +403,12 @@ pub(crate) fn preview_reorder(app: &mut PhotocraftApp, payload: &serde_json::Val
     });
 }
 
+/// What the canvas shows of the reorder preview, for its version (`region_versions::canvas`): its key changes with the
+/// drop target, which can change while the hovered layer stays the same (above or below one row).
+pub(crate) fn reorder_canvas_key(app: &PhotocraftApp) -> Option<u64> {
+    app.reorder_preview.as_ref().map(|cache| cache.key)
+}
+
 /// The cached reorder preview and its compositor cache key for document `index`, if it was built for that document's current revision.
 pub(crate) fn display_reorder(app: &PhotocraftApp, index: usize) -> Option<(std::sync::Arc<Document>, u64)> {
     if !app.ui.layers_settings.options.preview_on_canvas_when_reordering {
@@ -381,6 +418,10 @@ pub(crate) fn display_reorder(app: &PhotocraftApp, index: usize) -> Option<(std:
     let cached = app.reorder_preview.as_ref()?;
     (cached.source == st.doc.id && cached.revision == st.revision).then(|| (cached.document.clone(), cached.key))
 }
+
+#[cfg(test)]
+#[path = "layers_reorder_canvas_key_tests.rs"]
+mod layers_reorder_canvas_key_tests;
 
 #[cfg(test)]
 #[path = "layers_menu_duplicate_tests.rs"]

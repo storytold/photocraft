@@ -21,7 +21,7 @@ fn px(doc: &Document, x: i32, y: i32) -> [f32; 4] {
 }
 
 fn stroke(size: f32, position: StrokePosition, paint: FxPaint) -> Effect {
-    Effect::Stroke(StrokeFx { common: FxCommon::new(BlendMode::Normal, 1.0), size, position, paint, overprint: false })
+    Effect::Stroke(StrokeFx { common: FxCommon::new(BlendMode::Normal, 1.0), size, position, paint, overprint: false, fill: Default::default() })
 }
 
 fn blue() -> FxPaint {
@@ -293,6 +293,115 @@ fn vector_stroke_stays_above_interior_effects_and_below_the_stroke_effect() {
     assert!(close4(px(&d, 20, 20), [0.0, 0.0, 1.0, 1.0]), "overlay on the fill: {:?}", px(&d, 20, 20));
 }
 
+/// A Multiply shape layer with a drop shadow merges into the backdrop before its interior
+/// effects. Its vector stroke is still the layer's own pixels, so it multiplies too: a white
+/// stroke leaves a mid-grey backdrop grey, at full and reduced Fill (#21901).
+#[test]
+fn a_premerged_layers_vector_stroke_takes_the_layer_blend_mode() {
+    let grey = [0.5, 0.5, 0.5, 1.0];
+    let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+    let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::WHITE), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::WHITE), Some(vs));
+    l.blend = BlendMode::Multiply;
+    l.effects.items = vec![Effect::DropShadow(Shadow {
+        common: FxCommon::new(BlendMode::Multiply, 0.75),
+        color: Color::BLACK,
+        angle: 90.0,
+        distance: 3.0,
+        size: 0.0,
+        use_global_light: false,
+        spread: 0.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    })];
+    d.layers.push(l);
+    assert!(effects::premerges_layer(&d.layers[1]));
+    for fill in [1.0, 0.5] {
+        d.layers[1].fill_opacity = fill;
+        assert!(close4(px(&d, 20, 20), grey), "Fill {fill}: white fill multiplies to the backdrop: {:?}", px(&d, 20, 20));
+        assert!(close4(px(&d, 12, 20), grey), "Fill {fill}: white stroke multiplies to the backdrop: {:?}", px(&d, 12, 20));
+    }
+}
+
+/// The premerged layer's vector stroke covers an opaque colour overlay (it sits above the
+/// interior effects) and blends against the backdrop, not the overlay; the Stroke effect stays
+/// on top, and the layer Opacity and mask apply once (#21901).
+#[test]
+fn a_premerged_layers_vector_stroke_covers_interior_effects_in_the_layer_mode() {
+    let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+    let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.5, 1.0, 1.0)), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::WHITE), Some(vs));
+    l.blend = BlendMode::Multiply;
+    l.effects.items = vec![
+        Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 0.0, 1.0) },
+        stroke(1.0, StrokePosition::Inside, FxPaint::Color(Color::rgb(1.0, 1.0, 0.0))),
+    ];
+    d.layers.push(l);
+    assert!(close4(px(&d, 10, 20), [1.0, 1.0, 0.0, 1.0]), "stroke effect on top: {:?}", px(&d, 10, 20));
+    assert!(close4(px(&d, 20, 20), [0.0, 0.0, 1.0, 1.0]), "overlay on the fill: {:?}", px(&d, 20, 20));
+    // (0.5, 1, 1) multiplied onto grey: (0.25, 0.5, 0.5), with no trace of the blue overlay.
+    assert!(close4(px(&d, 12, 20), [0.25, 0.5, 0.5, 1.0]), "vector stroke multiplied onto the backdrop: {:?}", px(&d, 12, 20));
+
+    // Opacity 50 % and a 50 % mask: a quarter of the way from the backdrop to the stroke.
+    d.layers[1].opacity = 0.5;
+    let mut m = LayerMask::reveal_all();
+    m.surface = photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[0.5]);
+    d.layers[1].mask = Some(m);
+    let p = px(&d, 12, 20);
+    assert!(close4(p, [0.4375, 0.5, 0.5, 1.0]), "mask and opacity once: {p:?}");
+}
+
+#[test]
+fn interior_effects_cover_the_stroke_of_a_shape_without_a_fill() {
+    // #16271: a stroke-only ring with a Gradient Overlay shows the gradient, not the stroke colour.
+    let mut d = doc(40, 40);
+    let vs = ShapeStroke { width: 6.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.0, 1.0, 0.0)), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(vs));
+    if let LayerContent::Shape(sh) = &mut l.content {
+        sh.fill = None;
+        sh.cache = Some(photocraft_vector::render_shape(sh, PixelFormat::RGBA8, Rect::new(0, 0, 40, 40)));
+    }
+    let gradient = Gradient { stops: vec![(0.0, Color::rgb(0.0, 0.0, 1.0)), (1.0, Color::rgb(1.0, 0.0, 1.0))], ..Gradient::default() };
+    l.effects.items = vec![Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither: false, interpolation: None }];
+    d.layers.push(l);
+    let (top, bottom) = (px(&d, 20, 12), px(&d, 20, 27));
+    assert!(top[1] < E && bottom[1] < E, "the overlay hides the green stroke: {top:?} {bottom:?}");
+    assert!((top[0] - bottom[0]).abs() > 0.5, "the ring carries the gradient: {top:?} {bottom:?}");
+    assert!(close4(px(&d, 20, 20), [1.0, 1.0, 1.0, 1.0]), "the hollow middle shows the background: {:?}", px(&d, 20, 20));
+}
+
+#[test]
+fn grouped_interior_fill_keeps_the_stroke_of_a_shape_without_a_fill() {
+    // Blend Interior Effects as Group at Fill 0 scales the interior group away, not the vector stroke.
+    let mut d = doc(40, 40);
+    let vs = ShapeStroke { width: 6.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.0, 1.0, 0.0)), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(vs));
+    if let LayerContent::Shape(sh) = &mut l.content {
+        sh.fill = None;
+        sh.cache = Some(photocraft_vector::render_shape(sh, PixelFormat::RGBA8, Rect::new(0, 0, 40, 40)));
+    }
+    l.fill_opacity = 0.0;
+    l.advanced.blend_interior = true;
+    l.effects.items = vec![Effect::DropShadow(Shadow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        color: Color::rgb(0.0, 0.0, 1.0),
+        angle: 180.0,
+        distance: 6.0,
+        size: 0.0,
+        use_global_light: false,
+        spread: 0.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    })];
+    d.layers.push(l);
+    let ring = px(&d, 20, 12);
+    assert!(close4(ring, [0.0, 1.0, 0.0, 1.0]), "the green stroke stays: {ring:?}");
+}
+
 #[test]
 fn a_stroked_shapes_mask_applies_to_fill_and_stroke_together() {
     let mut d = Document::new("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8);
@@ -340,6 +449,32 @@ fn gradient_stroke_spans_the_strokes_extent() {
         assert!((p[0] - t_in(stroke_frame, 20, y)).abs() <= 0.01, "row {y}: {p:?}");
     }
     assert!((t_in(stroke_frame, 20, 9) - t_in(layer_frame, 20, 9)).abs() > 0.05);
+}
+
+/// Align with Layer off (#16766): the stroke's gradient leaves the stroke's extent and spans the
+/// layer's effects frame instead, as an unaligned Gradient Overlay does.
+#[test]
+fn unaligned_gradient_stroke_spans_the_layer_frame() {
+    let mut d = doc(40, 40);
+    let mut l = Layer::raster("sq", PixelFormat::RGBA8);
+    l.surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+    let g = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle: 90.0, align: false, ..Gradient::default() };
+    l.effects.items = vec![stroke(4.0, StrokePosition::Outside, FxPaint::Gradient(g.clone()))];
+    d.layers.push(l);
+    let unaligned: Vec<[f32; 4]> = [7, 9, 31, 32].iter().map(|&y| px(&d, 20, y)).collect();
+    let mut aligned = d.clone();
+    if let Some(Effect::Stroke(st)) = aligned.layers[1].effects.items.first_mut() {
+        st.paint = FxPaint::Gradient(Gradient { align: true, ..g });
+    }
+    let t_in = |frame: Rect, x: i32, y: i32| {
+        let (a, s, o) = crate::fill_layout::gradient_layout(GradientStyle::Linear, 90.0, 1.0, (0.0, 0.0), frame);
+        effects::gradient_t(GradientStyle::Linear, a, s, false, o, frame, x as f32 + 0.5, y as f32 + 0.5)
+    };
+    let layer_frame = Rect::new(10, 10, 30, 30);
+    for (p, y) in unaligned.iter().zip([7, 9, 31, 32]) {
+        assert!((p[0] - t_in(layer_frame, 20, y)).abs() <= 0.01, "row {y}: {p:?}");
+    }
+    assert!((unaligned[1][0] - px(&aligned, 20, 9)[0]).abs() > 0.05, "turning Align with Layer on moves the gradient");
 }
 
 #[test]
@@ -464,6 +599,56 @@ fn outside_stroke_on_partial_fill_raster_layer_keeps_interior_free_of_stroke() {
     assert!(close4(center, [1.0, 0.0, 0.0, 0.5]), "interior must be 50% red: {center:?}");
     let stroke_pixel = px(&d, 13, 20);
     assert!(close4(stroke_pixel, [0.0, 0.0, 1.0, 1.0]), "outside stroke must be blue: {stroke_pixel:?}");
+}
+
+/// An open line (no fill) with an outside stroke: the stroke fills the rest of every anti-aliased
+/// edge pixel beneath the line, so the backdrop never shows between them (#9659). Rendered one
+/// pixel at a time, as a tile would: the edge coverage comes from the whole layer.
+#[test]
+fn outside_stroke_fills_the_edge_pixels_beneath_an_unfilled_line() {
+    let mut d = doc(80, 50);
+    let red = ShapeStroke { width: 6.0, paint: Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), align: StrokeAlign::Center, ..ShapeStroke::default() };
+    let path = Path::new(vec![Subpath::polyline(&[(5.0, 12.3), (40.0, 22.7), (75.0, 30.1)])]);
+    let mut sh = ShapeLayer { path, fill: None, stroke: Some(red), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+    sh.cache = Some(photocraft_vector::render_shape(&sh, PixelFormat::RGBA8, Rect::new(0, 0, 80, 50)));
+    let mut layer = Layer::new("line", LayerContent::Shape(sh));
+    layer.effects.items = vec![stroke(4.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.1, 0.0, 0.0)))];
+    d.layers.push(layer);
+    let mut light = Vec::new();
+    for y in 0..50 {
+        for x in 8..72 {
+            let xf = x as f32;
+            let centre = if xf < 40.0 { 12.3 + (xf - 5.0) * 10.4 / 35.0 } else { 22.7 + (xf - 40.0) * 7.4 / 35.0 };
+            // On the line and its stroke: red and the stroke's dark red have no green, the white backdrop does.
+            let p = px(&d, x, y);
+            if (y as f32 + 0.5 - centre).abs() < 3.6 && p[1] > 0.12 {
+                light.push((x, y, p));
+            }
+        }
+    }
+    assert!(light.is_empty(), "the backdrop shows between the line and its stroke at {:?}", &light[..light.len().min(6)]);
+}
+
+/// A feathered vector mask on an unfilled line fades the line out in a soft ramp: that ramp is no
+/// edge, so an outside stroke leaves the line's faded inside alone.
+#[test]
+fn outside_stroke_does_not_tint_the_feathered_mask_ramp_of_an_unfilled_line() {
+    let mut d = doc(80, 50);
+    let red = ShapeStroke { width: 10.0, paint: Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), align: StrokeAlign::Center, ..ShapeStroke::default() };
+    let path = Path::new(vec![Subpath::polyline(&[(0.0, 25.0), (80.0, 25.0)])]);
+    let mut sh = ShapeLayer { path, fill: None, stroke: Some(red), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+    sh.cache = Some(photocraft_vector::render_shape(&sh, PixelFormat::RGBA8, Rect::new(0, 0, 80, 50)));
+    let mut layer = Layer::new("line", LayerContent::Shape(sh));
+    let reveal = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (40.0, 0.0), (40.0, 50.0), (0.0, 50.0)])]);
+    let mut mask = photocraft_doc::vector::VectorMask::new(reveal);
+    mask.feather = 6.0;
+    layer.vector_mask = Some(mask);
+    layer.effects.items = vec![stroke(3.0, StrokePosition::Outside, blue())];
+    d.layers.push(layer);
+    for x in 30..52 {
+        let p = px(&d, x, 25);
+        assert!(p[2] - p[1] < 0.02, "the stroke tints the line's faded inside at x={x}: {p:?}");
+    }
 }
 
 /// #9048: an inverted shape fills on past the canvas, so its canvas border is no edge. With
@@ -667,4 +852,20 @@ fn inverted_shape_masked_short_of_the_border_strokes_the_mask_edge() {
             ((20, 20), WHITE),
         ],
     );
+}
+
+/// A feathered fill has no hard edge to fill beneath: an outside stroke leaves its soft ramp alone.
+#[test]
+fn outside_stroke_does_not_show_through_a_feathered_fill() {
+    let mut d = doc(120, 120);
+    let path = Path::new(vec![Subpath::polygon(&[(30.0, 30.0), (90.0, 30.0), (90.0, 90.0), (30.0, 90.0)])]);
+    let mut sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), feather: 6.0, ..ShapeLayer::default() };
+    sh.cache = Some(photocraft_vector::render_shape(&sh, PixelFormat::RGBA8, Rect::new(0, 0, 120, 120)));
+    let mut layer = Layer::new("soft", LayerContent::Shape(sh));
+    layer.effects.items = vec![stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)))];
+    d.layers.push(layer);
+    for x in [26, 30, 34] {
+        let p = px(&d, x, 60);
+        assert!(p[0] - p[1] < 0.02, "the stroke tints the soft edge at x={x}: {p:?}");
+    }
 }
