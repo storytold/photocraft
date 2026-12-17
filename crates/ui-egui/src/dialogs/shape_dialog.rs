@@ -33,6 +33,9 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
     if kind == ShapeKind::Ellipse {
         options = ellipse_prefill(app, options);
     }
+    if kind == ShapeKind::Triangle {
+        options = triangle_prefill(app, options);
+    }
     // Create Rectangle opens at 100 × 100 px with From Center off every time, whatever the last OK was, and its Width
     // takes 0, which creates nothing (#13339). Its radii still start from the options bar's Radius (not measured).
     if kind == ShapeKind::Rectangle {
@@ -60,6 +63,25 @@ fn ellipse_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> Crea
         _ => options.size = (100.0, 100.0),
     }
     options.from_center = false;
+    options.recalled()
+}
+
+/// Create Triangle opens on the active triangle's outline dimensions or the standard size (#13357).
+/// A different shape keeps the dialog's remembered values.
+fn triangle_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> CreateShapeOptions {
+    use photocraft_doc::{LayerContent, LiveShape};
+
+    let active = app.session.active().and_then(|state| state.active_layer.and_then(|id| state.doc.layer(id)));
+    if let Some(LayerContent::Shape(shape)) = active.map(|layer| &layer.content) {
+        if !matches!(shape.live, Some(LiveShape::Triangle { .. })) {
+            return options;
+        }
+        if let Some(bounds) = crate::vector_ui::outline_bounds(&shape.path) {
+            let range = CreateShapeOptions::SIZE;
+            let fit = |size: f64| size.clamp(*range.start(), *range.end());
+            options.size = (fit(bounds.width()), fit(bounds.height()));
+        }
+    }
     options.recalled()
 }
 
@@ -115,9 +137,16 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         return;
     }
 
-    if let Err(e) = crate::vector_ui::create_geometry(app, &shape.geometry, shape.kind, crate::vector_ui::tool_history_name(shape.kind)) {
-        app.ui.status = e;
-        app.ui.status_error = true;
+    match crate::vector_ui::create_geometry(app, &shape.geometry, shape.kind, crate::vector_ui::tool_history_name(shape.kind)) {
+        Ok(_) => {
+            if let craft::draw::geometry::shape::ShapeGeometry::Triangle { corner_radius, .. } = shape.geometry {
+                app.ui.tool_options.triangle_corner_radius = corner_radius as f32;
+            }
+        }
+        Err(error) => {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -134,3 +163,7 @@ mod create_ellipse_prefill_tests;
 #[cfg(test)]
 #[path = "shape_dialog/create_ellipse_range_alert_tests.rs"]
 mod create_ellipse_range_alert_tests;
+
+#[cfg(test)]
+#[path = "shape_dialog/create_triangle_fields_tests.rs"]
+mod create_triangle_fields_tests;
