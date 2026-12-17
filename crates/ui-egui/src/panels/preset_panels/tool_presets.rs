@@ -122,6 +122,7 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
         }
         return Err(photocraft_engine::EngineError::Other("A deferred tool preset is already being validated".into()));
     }
+<<<<<<< HEAD
     let brush_revision_before_command = app.session.tools.brush_rev;
     let result = crate::jobs_ui::run_typed(app, "tool.presets.select", params);
     app.session.clear_staged_tool_preset_brush_base(&preset_name);
@@ -199,6 +200,35 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
                 (Some(Value::Object(have)), Value::Object(set)) => have.extend(set),
                 (_, value) => {
                     c.insert(key, value);
+=======
+    if let Some(stored) = r["options"].get("toolOptions").filter(|o| o.is_object()) {
+        // A preset saved by an older build holds the old option keys: read them once, here.
+        let mut stored = stored.clone();
+        // PLAN: `tool_memory::upgrade(&mut Value)` per cx.P6 (tools-w71) does not exist at the base.
+        crate::tool_memory::upgrade(&mut stored);
+        // A Pen preset from before #12905 holds one `pen_path_op` for both modes: clear the
+        // Path-mode pick so Path mode falls back to it.
+        if let Some(o) = stored.as_object_mut().filter(|o| o.contains_key("pen_path_op")) {
+            o.entry("pen_path_mode_op").or_insert(Value::Null);
+        }
+        // Resize Windows to Fit is the preference, not a ToolOptions field (#18192).
+        let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool);
+        let show_reference_point = stored
+            .get_mut("transform")
+            .and_then(Value::as_object_mut)
+            .and_then(|transform| transform.remove("showReferencePoint"))
+            .and_then(|value| value.as_bool());
+        let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
+        if let (Some(c), Some(o)) = (cur.as_object_mut(), stored.as_object()) {
+            for (k, v) in o.iter().filter(|(k, _)| !NOT_IN_PRESETS.contains(&k.as_str()) && k.as_str() != ZOOM_RESIZES_WINDOWS) {
+                // An object option (`sample_all`, one per tool) takes only the entries the
+                // preset stored, so the other tools' keep theirs (#5524).
+                match (c.get_mut(k), v) {
+                    (Some(Value::Object(have)), Value::Object(set)) => have.extend(set.clone()),
+                    _ => {
+                        c.insert(k.clone(), v.clone());
+                    }
+>>>>>>> refs/sm/24007
                 }
             }
         }
