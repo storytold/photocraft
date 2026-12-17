@@ -325,6 +325,14 @@ impl SavedPrefsExt for Session {
         // Apply from another Preferences tab, which validates every value, would reject it.
         prefs.performance.effect_cache_mb = accepted_effect_cache_mb(prefs.performance.effect_cache_mb, SMALL_ADDRESS_SPACE);
         prefs.global_light = super::normalize_global_light(prefs.global_light);
+        // Open Recent slots change with the file list. Old bindings must not reserve keys,
+        // even after switching to a saved shortcut set.
+        let active = (&mut prefs.shortcuts, &mut prefs.alternate_shortcuts);
+        let sets = prefs.shortcut_sets.values_mut().map(|set| (&mut set.shortcuts, &mut set.alternate_shortcuts));
+        for (main, alternates) in std::iter::once(active).chain(sets) {
+            main.retain(|id, _| !id.starts_with("file.openRecent."));
+            alternates.retain(|id, _| !id.starts_with("file.openRecent."));
+        }
         invalid.extend(settle_tool_keys(&mut prefs));
         self.color_mut().settings = color_settings;
         // A number outside 0..MAX reads, but `validate_settings` would then refuse every later
