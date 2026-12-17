@@ -200,6 +200,9 @@ mod layer_style_check_marks_tests;
 mod quick_mask_check_tests;
 
 #[cfg(test)]
+mod menu_colors_greyed_rows_tests;
+
+#[cfg(test)]
 mod export_submenu_separator_tests;
 
 #[cfg(test)]
