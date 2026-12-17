@@ -10,7 +10,7 @@ use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, Wor
 use craft::keymap::{CommandRef, Mods};
 use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
 use craft::ui::contract::{Bind, CommandSet as _, Entry};
-use craft::ui::dialog::{DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{ButtonPlace, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
@@ -924,6 +924,7 @@ fn open_delete_par(app: &mut PhotocraftApp) -> Result<Value, String> {
             .values(Bind::bound(fields))
             .layout(ParamLayout::Stacked)
             .ok_label(Label::from(tl!("Delete")))
+            .shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     });
     Ok(json!({"dialog": id.value().to_string()}))
 }
