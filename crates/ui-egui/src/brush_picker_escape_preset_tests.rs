@@ -180,3 +180,25 @@ fn escape_after_a_pick_puts_back_a_square_tip_that_was_off() {
     assert_eq!(brush(&h).2.as_deref(), Some("Block"), "the preset is back");
     assert!(!h.state().session.tools.brush.square, "with the square tip off, as the brush had it");
 }
+
+#[test]
+fn escape_after_a_pick_puts_back_the_dual_tip_size_with_the_size() {
+    let mut h = harness();
+    reopen_after(&mut h, |app| {
+        let mut duo = app.session.tools.presets.iter().find(|p| p.name == "Soft Round").unwrap().clone();
+        (duo.name, duo.builtin, duo.brush.size) = ("Duo".into(), false, 10.0);
+        (duo.brush.dual_brush.enabled, duo.brush.dual_brush.size) = (true, 5.0);
+        std::sync::Arc::make_mut(&mut *app.session.tools.presets).push(duo);
+        app.run("tools.setBrush", json!({"preset": "Duo"})).unwrap();
+        // A size other than the preset's, with the dual tip as the preset has it.
+        app.run("tools.setBrush", json!({"brush": {"size": 20, "dualBrush": {"size": 5}}})).unwrap();
+    });
+    let opened = h.state().session.tools.brush.dual_brush.size;
+    h.get_by_label_contains("Hard Round").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let b = &h.state().session.tools.brush;
+    assert_eq!(b.size, 20.0, "the size is back");
+    assert_eq!(b.dual_brush.size, opened, "and the dual tip keeps the size it had, not one scaled to the size");
+}

@@ -303,6 +303,10 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
     // The preset brings its own values; the brush the user had goes over them, a 0 % opacity from the HUD drag included
     // (#17618): the 1 % floor is for typed values, not for putting back one the brush held.
     let mut patch = brush_patch(&app.session.tools.brush, &before.brush);
+    // A size without a dual size rescales the dual tip to the new size: the dual size the brush had goes with it.
+    if patch.get("size").is_some() {
+        patch["dualBrush"]["size"] = json!(before.brush.dual_brush.size);
+    }
     // The patch leaves out a square tip that is off (it serialises only when on), so a preset's square tip would stay.
     if app.session.tools.brush.square != before.brush.square {
         patch["square"] = json!(before.brush.square);
