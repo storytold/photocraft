@@ -561,6 +561,95 @@ struct Win {
     fw: usize,
 }
 
+struct SourceWindows {
+    top_regions: Regions,
+    top: Vec<Option<Win>>,
+    below_regions: Regions,
+    below: Vec<Option<Win>>,
+}
+
+impl SourceWindows {
+    fn empty() -> Self {
+        let empty = || Regions { origin: [0.0; 2], cell: 1.0, cols: 0, rows: 0, of_cell: Vec::new(), rects: Vec::new() };
+        Self { top_regions: empty(), top: Vec::new(), below_regions: empty(), below: Vec::new() }
+    }
+}
+
+/// Select and read the source windows for the top and folded layers of one tile.
+fn source_windows(
+    src: &Surface,
+    src_rect: Rect,
+    uv: &[[f64; 2]],
+    owner: &[u32],
+    under: &[([f64; 2], u32, u32)],
+    jac: &[([f64; 4], usize, usize)],
+    policy: MeshPolicy,
+) -> Result<SourceWindows, AllocationError> {
+    let n = src.format().channels();
+    let a = n - 1;
+    // Where the covered pixels sample the source, with the spread of their subsamples, in
+    // regions read apart ([`Regions`]): the top layer's and, apart, those of the fold layers
+    // under it.
+    let spread = |(q, k): ([f64; 2], u32)| {
+        let j = jac[k as usize].0;
+        (q, [0.5 * (j[0].abs() + j[2].abs()), 0.5 * (j[1].abs() + j[3].abs())])
+    };
+    // Sparse components far apart in the source can land in one region: the dense window
+    // between them is not read (it stays transparent). The pixel-area cap is checked first:
+    // `has_tiles_in` walks the source tile grid, so an oversized footprint must return
+    // without paying for that scan.
+    let window = |foot: Rect| -> Result<Option<Win>, AllocationError> {
+        if foot.is_empty() || foot.size().area() > MAX_FOOTPRINT_PIXELS || !src.has_tiles_in(foot) {
+            return Ok(None);
+        }
+        let mut px = if policy == MeshPolicy::Legacy { src.read_region(foot) } else { src.try_read_region(foot)? };
+        for p in px.chunks_exact_mut(n) {
+            let al = p[a];
+            for v in &mut p[..a] {
+                *v *= al;
+            }
+        }
+        Ok(Some(Win { px, foot, fw: foot.width() as usize }))
+    };
+    // A top layer over an empty part of the source has no window: it is transparent there,
+    // and the fold layers under it still show. Too much to read leaves the tile empty, as
+    // without folds: what is under it can't show through where it may be opaque.
+    let top_regions = Regions::new(
+        &|f| {
+            for (q, &k) in uv.iter().zip(owner).filter(|(q, _)| !q[0].is_nan()) {
+                let (q, e) = spread((*q, k));
+                f(q, e);
+            }
+        },
+        src_rect,
+    );
+    if top_regions.area() > MAX_FOOTPRINT_PIXELS {
+        if policy == MeshPolicy::Checked {
+            return Err(AllocationError::SizeOverflow);
+        }
+        return Ok(SourceWindows::empty());
+    }
+    let top: Vec<Option<Win>> = top_regions.rects.iter().map(|&r| window(r)).collect::<Result<_, _>>()?;
+    // Fold layers whose source can't be read in windows of their own, within the one cap for
+    // both, are left out (the top one stays).
+    let below_regions = Regions::new(
+        &|f| {
+            for &(q, k, _) in under.iter().filter(|e| !e.0[0].is_nan()) {
+                let (q, e) = spread((q, k));
+                f(q, e);
+            }
+        },
+        src_rect,
+    );
+    let room = MAX_FOOTPRINT_PIXELS.saturating_sub(top_regions.area());
+    if policy == MeshPolicy::Checked && !under.is_empty() && below_regions.area() > room {
+        return Err(AllocationError::SizeOverflow);
+    }
+    let below: Vec<Option<Win>> =
+        if !under.is_empty() && below_regions.area() <= room { below_regions.rects.iter().map(|&r| window(r)).collect::<Result<_, _>>()? } else { Vec::new() };
+    Ok(SourceWindows { top_regions, top, below_regions, below })
+}
+
 /// `stack`: the picture can fold over itself, and gives each triangle's rank in the order a fold
 /// stacks them (asked once, when a tile first needs it). A tile is drawn in `tris`' order; where
 /// two parts of the source meet at a pixel (a fold), the tile is drawn again in rank order, and
@@ -793,77 +882,13 @@ fn triangles(
             }
             break;
         }
-        // Where the covered pixels sample the source, with the spread of their subsamples, in
-        // regions read apart ([`Regions`]): the top layer's and, apart, those of the fold layers
-        // under it.
-        let spread = |(q, k): ([f64; 2], u32)| {
-            let j = jac[k as usize].0;
-            (q, [0.5 * (j[0].abs() + j[2].abs()), 0.5 * (j[1].abs() + j[3].abs())])
-        };
-        // Sparse components far apart in the source can land in one region: the dense window
-        // between them is not read (it stays transparent). The pixel-area cap is checked first:
-        // `has_tiles_in` walks the source tile grid, so an oversized footprint must return
-        // without paying for that scan.
-        let window = |foot: Rect| -> Option<Win> {
-            if foot.is_empty() || foot.size().area() > MAX_FOOTPRINT_PIXELS || !src.has_tiles_in(foot) {
+        let SourceWindows { top_regions, top, below_regions, below } = match source_windows(src, src_rect, &uv, &owner, &under, &jac, policy) {
+            Ok(windows) => windows,
+            Err(error) => {
+                refuse(error);
                 return None;
             }
-            let mut px = if policy == MeshPolicy::Legacy {
-                src.read_region(foot)
-            } else {
-                match src.try_read_region(foot) {
-                    Ok(px) => px,
-                    Err(error) => {
-                        refuse(error);
-                        return None;
-                    }
-                }
-            };
-            for p in px.chunks_exact_mut(n) {
-                let al = p[a];
-                for v in &mut p[..a] {
-                    *v *= al;
-                }
-            }
-            Some(Win { px, foot, fw: foot.width() as usize })
         };
-        // A top layer over an empty part of the source has no window: it is transparent there,
-        // and the fold layers under it still show. Too much to read leaves the tile empty, as
-        // without folds: what is under it can't show through where it may be opaque.
-        let top_regions = Regions::new(
-            &|f| {
-                for (q, &k) in uv.iter().zip(&owner).filter(|(q, _)| !q[0].is_nan()) {
-                    let (q, e) = spread((*q, k));
-                    f(q, e);
-                }
-            },
-            src_rect,
-        );
-        if top_regions.area() > MAX_FOOTPRINT_PIXELS {
-            if policy == MeshPolicy::Checked {
-                refuse(AllocationError::SizeOverflow);
-            }
-            return None;
-        }
-        let top: Vec<Option<Win>> = top_regions.rects.iter().map(|&r| window(r)).collect();
-        // Fold layers whose source can't be read in windows of their own, within the one cap for
-        // both, are left out (the top one stays).
-        let below_regions = Regions::new(
-            &|f| {
-                for &(q, k, _) in under.iter().filter(|e| !e.0[0].is_nan()) {
-                    let (q, e) = spread((q, k));
-                    f(q, e);
-                }
-            },
-            src_rect,
-        );
-        let room = MAX_FOOTPRINT_PIXELS.saturating_sub(top_regions.area());
-        if policy == MeshPolicy::Checked && !under.is_empty() && below_regions.area() > room {
-            refuse(AllocationError::SizeOverflow);
-            return None;
-        }
-        let below: Vec<Option<Win>> =
-            if !under.is_empty() && below_regions.area() <= room { below_regions.rects.iter().map(|&r| window(r)).collect() } else { Vec::new() };
         if below.iter().all(Option::is_none) {
             under.clear();
         }
