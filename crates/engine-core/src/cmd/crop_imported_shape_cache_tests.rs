@@ -1,0 +1,125 @@
+use photocraft_doc::{Color, Fill, Layer, LayerContent, LayerId, ShapeLayer};
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+use serde_json::json;
+
+use crate::Session;
+
+const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const IMPORTED_EDGE: [f32; 4] = [0.0, 0.0, 1.0, 0.5];
+
+fn scene(r: Rect, width: i32, height: i32, imported_cache: bool) -> (Session, LayerId) {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": width, "height": height, "background": "white"})).unwrap();
+    let id = session
+        .edit("Imported shape fixture", |doc, _| {
+            let path = photocraft_vector::shapes::rect(f64::from(r.x0), f64::from(r.y0), f64::from(r.width()), f64::from(r.height()));
+            let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::rgb(0.0, 0.0, 1.0))), ..Default::default() };
+            if imported_cache {
+                let format = doc.pixel_format();
+                let mut cache = Surface::new(format);
+                cache.fill_rect(r, &photocraft_raster::from_rgba(&format, BLUE));
+                cache.fill_rect(Rect::new(r.x0, r.y0, r.x0 + 1, r.y1), &photocraft_raster::from_rgba(&format, IMPORTED_EDGE));
+                shape.cache = Some(cache);
+            }
+            let layer = Layer::new("Imported shape", LayerContent::Shape(shape));
+            let id = layer.id;
+            doc.layers.push(layer);
+            Ok(id)
+        })
+        .unwrap();
+    (session, id)
+}
+
+fn shape_alpha(session: &Session, id: LayerId, x: i32, y: i32) -> Option<f32> {
+    let doc = &session.active()?.doc;
+    let LayerContent::Shape(shape) = &doc.layer(id)?.content else { return None };
+    let cache = shape.cache.as_ref()?;
+    Some(photocraft_raster::to_rgba(&cache.format(), &cache.pixel(x, y))[3])
+}
+
+#[test]
+fn trimming_keeps_imported_shape_edge_coverage() {
+    let (mut session, shape) = scene(Rect::new(8, 10, 28, 26), 40, 80, true);
+    let before = shape_alpha(&session, shape, 8, 14);
+    assert!(before.is_some_and(|alpha| (alpha - 128.0 / 255.0).abs() < 0.001), "expected imported shape alpha, got {before:?}");
+
+    session.execute("image.crop", json!({"x": 0, "y": 0, "width": 40, "height": 40})).unwrap();
+
+    assert_eq!(shape_alpha(&session, shape, 8, 14), before);
+}
+
+#[test]
+fn cropping_a_shape_boundary_keeps_inside_coverage_and_clips_the_old_cache() {
+    let (mut session, shape) = scene(Rect::new(8, 10, 28, 26), 40, 80, true);
+    let before = shape_alpha(&session, shape, 8, 14);
+
+    session.execute("image.crop", json!({"x": 0, "y": 0, "width": 40, "height": 18})).unwrap();
+
+    assert_eq!(shape_alpha(&session, shape, 8, 14), before);
+    assert_eq!(shape_alpha(&session, shape, 8, 20), Some(0.0), "the cache stays clipped to the cropped canvas");
+    let doc = &session.active().unwrap().doc;
+    let cache_bounds_inside = doc.layer(shape).and_then(|layer| match &layer.content {
+        LayerContent::Shape(cropped) => cropped.cache.as_ref().map(|cache| doc.bounds().contains_rect(&cache.content_bounds())),
+        _ => None,
+    });
+    assert_eq!(cache_bounds_inside, Some(true), "shape cache bounds stay inside the cropped canvas");
+}
+
+#[test]
+fn shifting_a_crop_keeps_imported_coverage_with_the_shape() {
+    let (mut session, shape) = scene(Rect::new(8, 10, 28, 26), 40, 80, true);
+    let before = shape_alpha(&session, shape, 8, 14);
+
+    session.execute("image.crop", json!({"x": 4, "y": 5, "width": 36, "height": 60})).unwrap();
+
+    assert_eq!(shape_alpha(&session, shape, 4, 9), before);
+}
+
+#[test]
+fn an_ordinary_crop_still_populates_a_missing_shape_cache() {
+    let (mut session, shape) = scene(Rect::new(8, 10, 28, 26), 40, 80, false);
+
+    session.execute("image.crop", json!({"x": 0, "y": 0, "width": 40, "height": 40})).unwrap();
+
+    let alpha = shape_alpha(&session, shape, 15, 15);
+    assert!(alpha.is_some_and(|value| value > 0.99), "expected rendered shape cache, got {alpha:?}");
+}
+
+#[test]
+fn clipping_a_sparse_shape_cache_keeps_only_its_materialized_tiles() {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
+    let format = session.active().unwrap().doc.pixel_format();
+    let mut sparse = Surface::new(format);
+    let first = [1.0, 0.0, 0.0, 1.0];
+    let second = [0.0, 1.0, 0.0, 1.0];
+    sparse.fill_rect(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&format, first));
+    sparse.fill_rect(Rect::new(1792, 1792, 1793, 1793), &photocraft_raster::from_rgba(&format, second));
+    assert_eq!(sparse.tile_count(), 2);
+
+    let clipped = crate::canvas_geom::crop_shape_cache(&sparse, Rect::new(0, 0, 2048, 2048));
+
+    assert_eq!(clipped.tile_count(), sparse.tile_count());
+    assert_eq!(clipped.pixel(0, 0), sparse.pixel(0, 0));
+    assert_eq!(clipped.pixel(1792, 1792), sparse.pixel(1792, 1792));
+}
+
+#[test]
+fn extending_a_crop_renders_shape_geometry_past_the_old_canvas() {
+    let (mut session, shape) = scene(Rect::new(35, 10, 45, 30), 40, 40, false);
+    session
+        .edit("Render the original visible shape", |doc, _| {
+            crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
+            Ok(())
+        })
+        .unwrap();
+    let original_edge = shape_alpha(&session, shape, 37, 20);
+    assert!(original_edge.is_some_and(|alpha| alpha > 0.99), "expected an original cached edge, got {original_edge:?}");
+
+    session.execute("image.crop", json!({"x": 0, "y": 0, "width": 50, "height": 40})).unwrap();
+
+    assert_eq!(shape_alpha(&session, shape, 37, 20), original_edge);
+    let alpha = shape_alpha(&session, shape, 42, 20);
+    assert!(alpha.is_some_and(|value| value > 0.99), "expected extended shape geometry, got {alpha:?}");
+}

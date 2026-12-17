@@ -378,6 +378,9 @@ fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_re
 pub enum Refresh {
     /// Shapes only (their pixels are clipped to the canvas, which may have grown).
     Shapes,
+    /// After a crop: keep existing shape cache pixels inside the canvas, clip pixels outside it,
+    /// and render only shapes without a cache.
+    CropShapes,
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
     /// so does imported type set in a font that isn't installed ([`keeps_own_pixels`]), which
@@ -389,6 +392,24 @@ pub enum Refresh {
 /// origin retain their pixels too, since a redraw could replace the original glyphs.
 pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
     t.cache.is_some() && t.cache_from_file != Some(false) && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
+}
+
+/// Clip a shape cache without materializing the rectangle between sparse tiles.
+pub(crate) fn crop_shape_cache(cache: &Surface, keep: Rect) -> Surface {
+    let mut out = Surface::with_default(cache.format(), &cache.default_pixel());
+    for (coord, tile) in cache.tiles() {
+        let tile_rect = coord.rect();
+        let retained = tile_rect.intersect(&keep);
+        if retained.is_empty() {
+            continue;
+        }
+        if retained == tile_rect {
+            out.put_tiles([(*coord, tile.clone())]);
+            continue;
+        }
+        out.write_interleaved(retained, &cache.to_interleaved(retained));
+    }
+    out
 }
 
 pub fn refresh(doc: &mut Document, what: Refresh) {
@@ -404,7 +425,16 @@ fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
         for l in layers {
             match &mut l.content {
                 LayerContent::Group(g) => rec(snapshot, &mut g.children, what, defer_mockups),
-                LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(snapshot, sh),
+                LayerContent::Shape(sh) => match what {
+                    Refresh::CropShapes => {
+                        if let Some(cache) = &mut sh.cache {
+                            *cache = crop_shape_cache(cache, snapshot.bounds());
+                        } else {
+                            crate::vector_cmds::refresh_shape(snapshot, sh);
+                        }
+                    }
+                    Refresh::Shapes | Refresh::All => crate::vector_cmds::refresh_shape(snapshot, sh),
+                },
                 LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
                 LayerContent::Smart(sm)
                     if what == Refresh::All
