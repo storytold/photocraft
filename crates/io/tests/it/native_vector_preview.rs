@@ -190,16 +190,25 @@ fn one_hundred_shared_native_instances_keep_source_bytes_and_preview_through_psd
     }
     let check = |bytes: &[u8]| {
         let back = import("shared.psd", bytes).unwrap().document;
+        let expected_preview = smart(&doc).vector_preview.clone();
+        let expected_transform = smart(&doc).transform;
         assert_eq!(back.layers.len(), 100);
         let file = PsdFile::from_bytes(bytes).unwrap();
         assert!(file.layers().iter().all(|layer| layer.block(&vector_preview::PSD_KEY).is_some()));
+        let mut shared_source_path = None;
         for layer in &back.layers {
             let LayerContent::Smart(sm) = &layer.content else { panic!("native vector was rasterized") };
-            assert_eq!(sm.vector_preview, smart(&doc).vector_preview);
-            assert_eq!(sm.transform, smart(&doc).transform);
+            assert_eq!(sm.vector_preview, expected_preview);
+            assert_eq!(sm.transform, expected_transform);
             let SmartSource::Linked { path } = &sm.source else { panic!("expected PSD embedded-table source") };
-            assert_eq!(linked::embedded_payload(&back.metadata, path).unwrap(), ("Artwork.ai".to_string(), PDF));
+            if let Some(shared_path) = shared_source_path {
+                assert_eq!(path, shared_path, "all instances retain the shared source identity");
+            } else {
+                shared_source_path = Some(path.as_str());
+            }
         }
+        let (file_name, source_bytes) = linked::embedded_payload(&back.metadata, shared_source_path.unwrap()).unwrap();
+        assert_eq!((file_name.as_str(), source_bytes), ("Artwork.ai", PDF));
         back
     };
     let back = check(&export(&doc, "psd", &Default::default()).unwrap().bytes);
