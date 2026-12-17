@@ -540,8 +540,9 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     cx.layer_keys.identity(layer, cx).hash(&mut h);
-    // A plain group's gradient stroke spans the canvas, which cropping changes.
-    if let Some(c) = group_stroke_canvas(layer, cx) {
+    // A plain group's gradient stroke spans the canvas, which cropping changes: so do the maps of a
+    // group whose descendant has one (its shadow follows that stroke's alpha).
+    if let Some(c) = canvas_framed_stroke(layer, cx) {
         (c.x0, c.y0, c.x1, c.y1).hash(&mut h);
     }
     // Converting a layer can reuse its exact tiles and ID but change how its stroke reads alpha.
@@ -569,6 +570,15 @@ fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
         return None;
     }
     Some(cx.canvas)
+}
+
+/// The canvas when `layer` or a group below it has a gradient stroke framed by it ([`group_stroke_canvas`]).
+fn canvas_framed_stroke(layer: &Layer, cx: &Ctx) -> Option<Rect> {
+    if let Some(c) = group_stroke_canvas(layer, cx) {
+        return Some(c);
+    }
+    let LayerContent::Group(group) = &layer.content else { return None };
+    group.children.iter().find_map(|c| canvas_framed_stroke(c, cx))
 }
 
 /// Builds `layer`'s maps over `region` from its `shape` there and fills `slot` with them (see
