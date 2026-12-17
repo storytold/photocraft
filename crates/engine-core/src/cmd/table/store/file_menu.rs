@@ -53,6 +53,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     d
                 };
                 doc.resolution_dpi = res;
+                doc.global_light = crate::prefs::normalize_global_light(s.prefs().global_light);
                 // Photoshop's New Document › Color Profile: tag the document with another profile
                 // than the working space (#321). Checked before the document opens.
                 if let Some(spec) = p.get("profile").and_then(Value::as_str).filter(|spec| !matches!(*spec, "working" | "none")) {
@@ -65,6 +66,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     doc.icc_profile = Some(prof.to_bytes());
                 }
+                doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
                 let i = s.add_document(doc, None);
                 // A new document's first History state is "New"; opened files keep "Open" (#14029).
                 if let Some(st) = s.active_mut() {

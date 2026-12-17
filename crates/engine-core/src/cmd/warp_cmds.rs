@@ -26,6 +26,35 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
+/// Edit › Transform › Warp takes one layer: not several, not one that linked layers move with, and not a group, the
+/// targets the menu greys (#18500). Artboards keep their state, as in the menu rule. Not measured, so as before: a
+/// smart object, type or shape layer among several selected layers, and a linked partner that is hidden or locked.
+fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
+    const ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
+    has_layer(s)?;
+    let st = s.active().ok_or("no document")?;
+    let doc = &st.doc;
+    // A group is refused whatever is selected with it.
+    if st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|layer| layer.is_group() && layer.artboard().is_none()) {
+        return Err("Warp doesn't work on a group".into());
+    }
+    let targets = crate::transform_cmds::selection_targets(st);
+    if targets.len() > 1 {
+        let unmeasured =
+            |id: &LayerId| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_) | LayerContent::Text(_) | LayerContent::Shape(_)));
+        return if targets.iter().any(unmeasured) { Ok(()) } else { Err(ONE_LAYER.into()) };
+    }
+    if targets.first() != st.active_layer.as_ref() {
+        return Err(ONE_LAYER.into());
+    }
+    let plain = |id: &LayerId| doc.path_of(*id).is_some_and(|path| doc.shown_at(&path) && doc.locks_at(&path) == Locks::default());
+    let mut partners = crate::transform_cmds::box_targets(doc, &targets).into_iter().filter(|id| !targets.contains(id)).peekable();
+    if partners.peek().is_some() && partners.all(|id| plain(&id)) {
+        return Err(ONE_LAYER.into());
+    }
+    Ok(())
+}
+
 fn active_smart(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document")?;
     match d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
@@ -181,7 +210,7 @@ fn cylinder_through(w: &Warp, h: &Homography, b: [f64; 4]) -> Option<Warp> {
 /// whose warp box `w.bounds` lands on `sb` in source space. A placement that only scales and
 /// moves keeps it a cylinder (written to PSD as one, [`cylinder_through`]). Otherwise (rotated,
 /// skewed, flipped, in perspective) it becomes its mesh, a custom warp.
-fn cylinder_in_source(w: &Warp, inv: &Homography, sb: [f64; 4]) -> Option<Warp> {
+pub(crate) fn cylinder_in_source(w: &Warp, inv: &Homography, sb: [f64; 4]) -> Option<Warp> {
     if let Some(c) = cylinder_through(w, inv, sb) {
         return Some(c);
     }
@@ -240,6 +269,8 @@ fn warp_layer(
     if locks.position || locks.all {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
+    // The layer's own pixels decide the kernel (#17577); a group passes the choice on to each child.
+    let interp = l.surface().map_or(interp, |s| photocraft_algo::warp::warp_interp(interp, s.format()));
     let map = |x: f64, y: f64| w.map(x, y);
     // A selection limits the linked mask exactly as it limits the pixels (#4175, as Free Transform
     // and Perspective Warp do, #3083); a layer that moves whole takes its whole mask along.
@@ -442,8 +473,10 @@ fn target(s: &Session, cmd: &str, p: &Value) -> Result<(LayerId, Rect)> {
 fn type_warp(cmd: &str, w: &Warp) -> Result<Option<photocraft_doc::text::TextWarp>> {
     let clamp = |v: f64| if v.is_finite() { v.clamp(-100.0, 100.0) as f32 } else { 0.0 };
     match w.style {
+        // A style with no bend or distortion is no Warp Text (#12499): over type the bar offers no
+        // None, so Bend, H and V at 0 is how a stored Warp Text is taken off.
         WarpStyle::None => Ok(None),
-        WarpStyle::Custom if w.is_identity() => Ok(None),
+        _ if w.is_identity() => Ok(None),
         WarpStyle::Custom => Err(bad(cmd, "type can only take a warp style (arc, flag, …); a custom mesh needs rasterized type")),
         WarpStyle::Cylinder => Err(bad(cmd, "type can only take a warp style (arc, flag, …); a cylinder needs rasterized type")),
         s => Ok(Some(photocraft_doc::text::TextWarp {
@@ -514,7 +547,8 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // a large layer runs on a worker with progress, and can be cancelled.
     crate::jobs::edit_job(
         s,
-        label,
+        // A smart object's warp is a Free Transform step in the reference; the rest stay Warp (#12492).
+        if is_smart { "Free Transform" } else { label },
         move |doc, _, ctx| ctx.stage(0.0, 1.0, "Warping", |ctl| warp_doc(doc, id, &w, rect, (interp, outline), content_knots, ctl)),
         move |()| json!({"layer": id.0, "changed": true, "rect": [rect.x0, rect.y0, rect.x1, rect.y1]}),
     )
@@ -531,6 +565,7 @@ fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, look: (Interp
         f
     });
     let is_group = doc.layer(id).is_some_and(Layer::is_group);
+    let carries = crate::transform_cmds::carries_selection(doc, &[id]);
     let group = crate::transform_cmds::group_locks(doc, id);
     crate::extra_cmds::background_to_layer(doc, id);
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -539,7 +574,7 @@ fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, look: (Interp
     if let Some(l) = doc.layer_mut(id) {
         crate::transform_cmds::refresh_text(&snapshot, l);
     }
-    if let Some(sel) = &doc.selection {
+    if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
         doc.selection = Some(warp_mesh_gray_with(sel, &|x, y| w.map(x, y), Fold::IN_PLACE, Interp::Bilinear)).filter(|s| !s.content_bounds().is_empty());
     }
     Ok(())
@@ -693,6 +728,9 @@ fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
         let out = split_warp_inner(&w, at, how, picked).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
         return Ok(json!({"warp": out}));
     }
+    if let Some(key) = ["rect", "grid", "bend", "hDistort", "vDistort", "vertical", "values", "_pickedAnchor"].into_iter().find(|key| p.get(*key).is_some()) {
+        return Err(bad(cmd, format!("parameter `{key}` requires an inline warp (`warp`, `mesh` or `style`)")));
+    }
     // The active smart object's stored warp.
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = st.active_layer.ok_or(EngineError::Other("no active layer".into()))?;
@@ -722,7 +760,7 @@ fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
 /// Square preset size. `"default"` is 1. Numbers outside 1..=64 are rejected, not clamped.
 fn grid_size(cmd: &str, p: &Value) -> Result<usize> {
     let Some(v) = p.get("size").or_else(|| p.get("grid")) else {
-        return Err(bad(cmd, "pass `size` (1, 3, 4, 5 or \"default\")"));
+        return Err(bad(cmd, "pass `size` (1, 3, 4, 5 or \"default\"), or `columns` and `rows`"));
     };
     if v.as_array().is_some() {
         return Err(bad(cmd, "pass `size` as a number or \"default\", \"3\", \"4\" or \"5\""));
@@ -744,18 +782,43 @@ fn grid_size(cmd: &str, p: &Value) -> Result<usize> {
     Ok(n as usize)
 }
 
-/// Even `n`×`n` patches fitted to `w`. The surface stays; knots sit at `i/n`.
-fn resize_warp(w: &Warp, n: usize) -> Warp {
+/// The most columns or rows the Custom Grid Size dialog takes (the reference's 1…50).
+const CUSTOM_GRID_MAX: u64 = 50;
+
+/// The grid a call asks for, as (columns, rows): `columns` and `rows` together (Grid › Custom…,
+/// whole numbers 1…50, refused outside, not clamped), or the square `size`.
+fn grid_counts(cmd: &str, p: &Value) -> Result<(usize, usize)> {
+    let (columns, rows) = (p.get("columns"), p.get("rows"));
+    if columns.is_none() && rows.is_none() {
+        let n = grid_size(cmd, p)?;
+        return Ok((n, n));
+    }
+    if p.get("size").is_some() || p.get("grid").is_some() {
+        return Err(bad(cmd, "pass either `size` or `columns` and `rows`, not both"));
+    }
+    let count = |key: &str, v: Option<&Value>| -> Result<usize> {
+        let v = v.ok_or_else(|| bad(cmd, format!("pass `columns` and `rows` together (`{key}` is missing)")))?;
+        match v.as_u64() {
+            Some(n) if (1..=CUSTOM_GRID_MAX).contains(&n) => Ok(n as usize),
+            _ => Err(bad(cmd, format!("`{key}` must be a whole number from 1 to {CUSTOM_GRID_MAX}"))),
+        }
+    };
+    Ok((count("columns", columns)?, count("rows", rows)?))
+}
+
+/// Even `columns`×`rows` patches fitted to `w`. The surface stays; knots sit at `i/columns` across
+/// and `j/rows` down.
+fn resize_warp(w: &Warp, columns: usize, rows: usize) -> Warp {
     let mesh = w.to_mesh(1, 1);
-    let knots: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
-    Warp::custom(BezierMesh::fit(&|s, t| mesh.eval(s, t), knots.clone(), knots), w.bounds)
+    let knots = |n: usize| -> Vec<f64> { (0..=n).map(|i| i as f64 / n as f64).collect() };
+    Warp::custom(BezierMesh::fit(&|s, t| mesh.eval(s, t), knots(columns), knots(rows)), w.bounds)
 }
 
 fn grid(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "edit.transform.warpGrid";
-    let n = grid_size(CMD, p)?;
+    let (columns, rows) = grid_counts(CMD, p)?;
     if let Some(w) = inline_warp(CMD, p)? {
-        return Ok(json!({"warp": resize_warp(&w, n)}));
+        return Ok(json!({"warp": resize_warp(&w, columns, rows)}));
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = st.active_layer.ok_or(EngineError::Other("no active layer".into()))?;
@@ -775,7 +838,7 @@ fn grid(s: &mut Session, p: &Value) -> Result<Value> {
         };
         Warp::none(c.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]))
     });
-    let out = resize_warp(&w, n);
+    let out = resize_warp(&w, columns, rows);
     s.edit("Warp Grid", |doc, _| {
         if let Some(Layer { content: LayerContent::Smart(sm), .. }) = doc.layer_mut(id) {
             sm.warp = Some(out.clone());
@@ -787,8 +850,8 @@ fn grid(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub fn specs() -> Vec<CommandSpec> {
     const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (warp box; default = layer content ∩ selection),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused)} — on a type layer a style (or none) sets its Warp Text and the type stays editable"##;
-    const S: &str = r##"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"at":[x,y]? (document point; default = middle of the patch)} — without `warp`, edits the active smart object's warp. A 1×1 custom mesh is divided at the thirds first (the guides drawn on the default grid), so splitWarpCrosswise on an identity custom warp returns a 4×4 mesh (knots at 0, 1/3, 1/2, 2/3 and 1), not a 2×2. A preset is fitted as one patch and split without that step."##;
-    const G: &str = r##"{"warp":{…}? (the warp being edited; returned with the new mesh),"rect":[x0,y0,x1,y1]?,"size":n|"default"|"3"|"4"|"5" (square patches, 1..=64; 1 and "default" are the single-patch grid)} — without `warp`/`style`/`mesh`, edits the active smart object's warp. The surface is kept and the new lines are real splits at i/n."##;
+    const S: &str = r##"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"style":str?,"mesh":{…}?,"grid":[cols,rows]? (with custom style),"bend":%?,"hDistort":%?,"vDistort":%?,"vertical":bool?,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder),"at":[x,y]? (document point; default = middle of the patch)} — pass only `at` or no options to edit the active smart object's warp; the other options require `warp`, `style` or `mesh`. A 1×1 custom mesh is divided at the thirds first (the guides drawn on the default grid), so splitWarpCrosswise on an identity custom warp returns a 4×4 mesh (knots at 0, 1/3, 1/2, 2/3 and 1), not a 2×2. A preset is fitted as one patch and split without that step."##;
+    const G: &str = r##"{"warp":{…}? (the warp being edited; returned with the new mesh),"rect":[x0,y0,x1,y1]?,"size":n|"default"|"3"|"4"|"5" (square patches, 1..=64; 1 and "default" are the single-patch grid),"columns":n?,"rows":n? (Grid › Custom…: columns × rows patches, both together, whole numbers 1..=50, instead of `size`)} — without `warp`/`style`/`mesh`, edits the active smart object's warp. The surface is kept and the new lines are real splits at i/n."##;
     vec![
         CommandSpec {
             id: "edit.transform.warp",
@@ -796,7 +859,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit", "Transform"],
             shortcut: None,
             params: P,
-            enabled: has_layer,
+            enabled: one_warp_target,
             journal: true,
             run: |s, p| apply(s, p, "edit.transform.warp"),
         },
@@ -865,6 +928,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "warp_smart_history_name_tests.rs"]
+mod warp_smart_history_name_tests;
 
 #[cfg(test)]
 #[path = "warp_history_name_tests.rs"]
@@ -881,3 +947,11 @@ mod warp_remove_split_default_grid_tests;
 #[cfg(test)]
 #[path = "warp_pref_hard_edge_tests.rs"]
 mod warp_pref_hard_edge_tests;
+
+#[cfg(test)]
+#[path = "warp_custom_grid_tests.rs"]
+mod warp_custom_grid_tests;
+
+#[cfg(test)]
+#[path = "warp_several_targets_refused_tests.rs"]
+mod warp_several_targets_refused_tests;

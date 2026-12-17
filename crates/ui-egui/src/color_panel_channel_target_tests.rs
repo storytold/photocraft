@@ -58,7 +58,7 @@ fn an_alpha_target_shows_one_k_slider_and_the_composite_its_own_mode() {
     let mut h = color_tab(app);
     assert_eq!(letters(&h), ["Gray"], "one K slider");
     assert_eq!(h.state().ui.color_panel.panel.mode, ColorPanelMode::RgbSliders, "the stored mode stays");
-    assert_eq!(h.state().session.tools.foreground, [0.0, 200.0 / 255.0, 0.0, 1.0], "the stored foreground stays");
+    assert_eq!(h.state().session.tools.foreground, photocraft_engine::ToolState::MASK_COLORS[0], "Alpha uses the mask foreground");
 
     // Drag along the K slider: the foreground becomes a grey.
     let rect = h.query_all_by_role(Role::Slider).find(|n| n.accesskit_node().label().is_some_and(|l| l == "Gray")).expect("the K slider").rect();
@@ -80,6 +80,7 @@ fn an_alpha_target_shows_one_k_slider_and_the_composite_its_own_mode() {
     h.state_mut().run("channel.target", json!({"channel": "composite"})).unwrap();
     h.run_steps(3);
     assert_eq!(letters(&h), ["Red", "Green", "Blue"], "the composite shows RGB Sliders again");
+    assert_eq!(h.state().session.tools.foreground, [0.0, 200.0 / 255.0, 0.0, 1.0], "the composite foreground is restored");
 }
 
 #[test]
@@ -113,4 +114,20 @@ fn settings_changed_while_forced_keep_the_stored_mode() {
     reported.mode = ColorPanelMode::LabSliders;
     state.take(reported, false);
     assert_eq!(state.panel.mode, ColorPanelMode::LabSliders);
+}
+
+#[test]
+fn inks_edited_in_the_panel_stay_the_colours_inks() {
+    use craft::behavior::EditEvent;
+    use craft::color_ui::ui::{PanelTarget, PickedColor};
+
+    let mut app = app();
+    app.run("tools.setColors", json!({"foreground": [1.0, 0.0, 0.5], "foregroundCmyk": [0.0, 1.0, 0.0, 0.0]})).unwrap();
+    let before = PickedColor::in_model(super::srgba(app.session.tools.foreground), crate::color_picker_ui::inks_model([0.0, 1.0, 0.0, 0.0]));
+    // The same display colour with another K: only the inks differ.
+    let edited = [0.0, 1.0, 0.0, 0.1];
+    let after = PickedColor::in_model(super::srgba(app.session.tools.foreground), crate::color_picker_ui::inks_model(edited));
+    super::set_color(&mut app, PanelTarget::Foreground, &EditEvent::set(craft::behavior::Mixed::Same(before), after, "Color".into(), None));
+    let kept = app.session.tools.picked_role_cmyk(0).expect("the edited inks are kept");
+    assert!(crate::color_picker_ui::same_inks(kept, edited), "{kept:?}");
 }

@@ -4,13 +4,14 @@ use craft::behavior::{EditEvent, Mixed};
 use craft::color_ui::ui::{Paint, PaintChip};
 use craft::draw::stroke::StrokeStyle;
 use craft::draw::ui::RADIUS_RANGE;
-use craft::draw::ui::shape::{ShapeAppearance, ShapeBar, ShapeChange, ShapePaint, ShapeToolSettings, ShapeWords};
+use craft::draw::ui::shape::{LINE_WEIGHT_RANGE, ShapeAppearance, ShapeBar, ShapeChange, ShapePaint, ShapeToolSettings, ShapeWords};
 use craft::draw::ui::shape_drag::ShapeKind;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, bind_tracked};
 use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::runtime::env::{Env, Label};
+use craft::ui::text::RangeAlert;
 use photocraft_doc::{Fill, LayerContent};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
@@ -91,12 +92,13 @@ fn field_of(change: &ShapeChange) -> &'static str {
 
 /// Whether a cancelled gesture's restore value is already what the bar shows: no `Update` of the gesture
 /// reached the document, so a restore would add an empty history step and a cancelled pick must not run.
-fn already_shown(change: &ShapeChange, appearance: &ShapeAppearance, settings: &ShapeToolSettings) -> bool {
+fn already_shown(change: &ShapeChange, kind: ShapeKind, appearance: &ShapeAppearance, settings: &ShapeToolSettings) -> bool {
     match change {
         ShapeChange::Fill(p) => appearance.fill == *p,
         ShapeChange::Stroke { paint, .. } => appearance.stroke == *paint,
         ShapeChange::StrokeWidth(w) => appearance.stroke_width == *w,
         ShapeChange::StrokeStyle { style, .. } => appearance.stroke_style == *style,
+        ShapeChange::CornerRadius(r) if kind == ShapeKind::Triangle => settings.triangle_corner_radius == *r,
         ShapeChange::CornerRadius(r) => settings.corner_radius == *r,
         ShapeChange::Sides(n) => settings.sides == *n,
         ShapeChange::Weight(w) => settings.line_weight == *w,
@@ -116,8 +118,8 @@ fn paint_change(paint: &craft::color_ui::ui::Paint, gradient: &Fill) -> Option<P
 }
 
 /// Applies a paint change to the tool defaults; false when the engine refused it.
-fn apply_tool_paint(app: &mut PhotocraftApp, stroke: bool, change: &PaintChange) -> bool {
-    match set_tool_paint(app, stroke, change.clone()) {
+fn apply_tool_paint(app: &mut PhotocraftApp, stroke: bool, change: &PaintChange, inks: Option<[f32; 4]>) -> bool {
+    match set_tool_paint_with_inks(app, stroke, change.clone(), inks) {
         Ok(()) => true,
         Err(e) => {
             app.ui.status = e;
@@ -128,13 +130,13 @@ fn apply_tool_paint(app: &mut PhotocraftApp, stroke: bool, change: &PaintChange)
 }
 
 /// The `shape.edit` parameters for a paint change of the fill or the stroke (`width` the stroke width in force).
-fn paint_edit(stroke: bool, change: &PaintChange, width: f32) -> Value {
+fn paint_edit(stroke: bool, change: &PaintChange, width: f32, inks: Option<[f32; 4]>) -> Value {
     match (stroke, change) {
         (false, PaintChange::None) => json!({"fill": null}),
-        (false, PaintChange::Color(c)) => json!({"fill": c}),
+        (false, PaintChange::Color(c)) => json!({"fill": crate::shape_paint_ui::solid_param(*c, inks)}),
         (false, PaintChange::Gradient(g)) => json!({"fill": paint_param(g)}),
         (true, PaintChange::None) => json!({"stroke": null}),
-        (true, PaintChange::Color(c)) => json!({"stroke": {"color": c, "width": enabled_stroke_width(width)}}),
+        (true, PaintChange::Color(c)) => json!({"stroke": {"color": crate::shape_paint_ui::solid_param(*c, inks), "width": enabled_stroke_width(width)}}),
         (true, PaintChange::Gradient(g)) => json!({"stroke": {"color": paint_param(g), "width": enabled_stroke_width(width)}}),
     }
 }
@@ -153,6 +155,8 @@ fn tool_settings(o: &crate::state::ToolOptions, kind: ShapeKind, live: Option<&p
         Some(photocraft_doc::LiveShape::Rect { radii, .. }) if rect_target => radii[0],
         _ => f64::from(o.corner_radius),
     };
+    // The Triangle tool's own radius (#13355).
+    settings.triangle_corner_radius = f64::from(o.triangle_corner_radius);
     // The Star tool's points are its own, apart from the Polygon tool's sides (#16867).
     settings.sides = if kind == ShapeKind::Star { o.star_points } else { o.polygon_sides };
     settings.line_weight = f64::from(o.line_weight);
@@ -223,7 +227,18 @@ fn star_points_range_alert(title: String, env: &Env) -> Alert<'static> {
     Alert::new(title, words.range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]))
 }
 
-/// The title of the alert for a number typed outside its range.
+/// The shared bar reports the clamped range, even if the value was already at the limit.
+fn bar_range_alert(kind: ShapeKind, range: RangeAlert, env: &Env) -> Alert<'static> {
+    let is_geometry = match kind {
+        ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Triangle => range.range == RADIUS_RANGE,
+        ShapeKind::Line => range.range == LINE_WEIGHT_RANGE,
+        ShapeKind::Polygon | ShapeKind::Star => range.whole,
+        _ => false,
+    };
+    if is_geometry { Alert::range(range_title(kind), &star_range(kind, range), env) } else { Alert::range(tl!("PhotoCraft"), &range, env) }
+}
+
+/// The title of the alert for a geometry field typed outside its range.
 fn range_title(kind: ShapeKind) -> String {
     match kind {
         ShapeKind::Polygon | ShapeKind::Star => tl!("Sides"),
@@ -242,6 +257,23 @@ fn paint_dialog_target<C>(which: ShapePaint, fg: C, bg: C) -> Option<(crate::sha
     }
 }
 
+/// Stores the bar's Radius `r` for `kind` and returns the edit for the selected shape, if any. The Triangle
+/// tool's Radius is the next triangle's own (#13355) and never edits the active shape; the Rectangle's sets the
+/// selected rectangle's four radii when the bar targets one (`rect_target`).
+fn corner_radius_change(o: &mut crate::state::ToolOptions, kind: ShapeKind, rect_target: bool, r: f64) -> Option<Value> {
+    let r = r as f32;
+    if kind == ShapeKind::Triangle {
+        o.triangle_corner_radius = r;
+        return None;
+    }
+    o.corner_radius = r;
+    let rf = f64::from(r);
+    rect_target.then(|| json!({"radii": [rf, rf, rf, rf]}))
+}
+
+/// The Line tool's W and H range in pixels, as the reference's Shape W/H (#19759).
+const LINE_SIZE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=300_000.0;
+
 /// The value a W or H field's event proposes, as [`proposal`] reads the bar's events.
 fn number_proposal(event: &EditEvent<Option<f64>>) -> Option<f64> {
     match event {
@@ -256,15 +288,16 @@ fn number_proposal(event: &EditEvent<Option<f64>>) -> Option<f64> {
 /// rotated frame, 0 px with no live line. A typed W or H resizes the line along or across itself
 /// (`shape.edit {transform}`, one "Scale Paths" step per gesture); the tool's own Weight and
 /// arrowhead settings for the next line stay as they are. What the link does was not measured: it
-/// shows off and changes nothing.
-fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<&SelectedShape>) {
+/// shows off and changes nothing. Each takes 1 to 300000 px, decimals kept (#19759); a typed value past that
+/// becomes the closest end, and its range alert comes back for the bar to show.
+fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<&SelectedShape>) -> Option<RangeAlert> {
     use craft::ui::contract::{ShowContainer as _, SideLabel};
     use craft::ui::form::Field;
     use craft::ui::runtime::env::{Label, UnitKind};
     use craft::ui::text::NumberField;
 
     if tool != Tool::Line {
-        return;
+        return None;
     }
     let live = target.and_then(|s| s.live.as_ref().map(|l| (s.doc, s.layer, l.clone())));
     let size = live.as_ref().and_then(|(_, _, l)| photocraft_engine::vector_cmds::line_frame_size(l));
@@ -277,16 +310,28 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
             .show(ui, |ui, _| {
                 // Two decimals, as the reference shows a line's length (223.61 px); a whole number shows none.
                 let codec = craft::behavior::NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Pixels)), 2);
-                NumberField::new(caption.clone(), Bind::given(Some(value))).unit_kind(UnitKind::Pixels).codec(codec).scrub_by_label().show(ui).edit.events
+                let shown = NumberField::new(caption.clone(), Bind::given(Some(value)))
+                    .range(LINE_SIZE_RANGE)
+                    .unit_kind(UnitKind::Pixels)
+                    .codec(codec)
+                    // Up/Down step from the value as it is: 12.37 Up gives 13.37 (#19754).
+                    .step_keeps_decimals()
+                    // Only the caption scrubs; a drag on the field selects its text (#16814).
+                    .label_scrub_only()
+                    // Typing and Up/Down change only the text; the line changes when it commits (#19757).
+                    .applies_on_commit()
+                    .show(ui);
+                (shown.edit.events, shown.out_of_range)
             })
             .inner
             .unwrap_or_default()
     };
     Divider::vertical().show(ui);
-    let w_events = field(ui, "line-w", tl!("W:"), w);
+    let (w_events, w_alert) = field(ui, "line-w", tl!("W:"), w);
     let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
-    let h_events = field(ui, "line-h", tl!("H:"), h);
-    let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return };
+    let (h_events, h_alert) = field(ui, "line-h", tl!("H:"), h);
+    let alert = w_alert.or(h_alert);
+    let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return alert };
     for (axis, events) in [("w", w_events), ("h", h_events)] {
         for event in &events {
             let Some(value) = number_proposal(event) else { continue };
@@ -302,8 +347,19 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                 app.ui.status_error = true;
             }
             // The first value applied changes the line: later events of this pass would scale from stale sizes.
-            return;
+            return alert;
         }
+    }
+    alert
+}
+
+/// Keeps the unit the bar's stroke width or Radius was switched to, from its units menu or a typed length (#16812).
+fn keep_length_units(app: &mut PhotocraftApp, out: &craft::draw::ui::shape::ShapeBarOutput) {
+    if let Some(unit) = out.stroke_width_unit {
+        app.ui.tool_options.shape_stroke_width_unit = unit;
+    }
+    if let Some(unit) = out.radius_unit {
+        app.ui.tool_options.shape_radius_unit = unit;
     }
 }
 
@@ -312,8 +368,9 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let target = if paint { selected_shape(&app.session) } else { None };
     let Some(kind) = kind_of(tool, target.as_ref()) else { return };
     // Fill and Stroke edit the selected shape layer too (#3347), and still set the next shape's.
-    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    // The tool's own colours (#6695): the foreground and background are not the next shape's paint.
     let o = &app.ui.tool_options;
+    let (fg, bg) = (o.shape_fill_color, o.shape_stroke_color);
     let (fill, stroke) = match &target {
         Some(s) => (s.fill.clone(), s.stroke.clone()),
         None => {
@@ -343,12 +400,19 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let sampled = [ShapePaint::Fill, ShapePaint::Stroke].into_iter().find_map(|p| crate::screen_picker::take(app, ("shape-bar", p)).map(|c| (p, c)));
     let recent_colors: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| srgba([c[0], c[1], c[2], 1.0])).collect();
-    let groups = ShapeGradients::groups_of(&app.session.presets().gradients, fg, bg);
-    let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg, bg };
+    // A gradient preset's Foreground / Background stops still take the foreground and background
+    // colours, as in Photoshop; only solid paint uses the tool's own colours (#6695).
+    let (session_fg, session_bg) = (app.session.tools.foreground, app.session.tools.background);
+    let groups = ShapeGradients::groups_of(&app.session.presets().gradients, session_fg, session_bg);
+    let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg: session_fg, bg: session_bg };
     let current = [fill.clone(), stroke.as_ref().map(|s| s.paint.clone())];
+    let cmyk_document = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk);
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
+    // The stroke width and the Radius each show their own unit (#16812); the values stay in pixels.
+    let units = (app.ui.tool_options.shape_stroke_width_unit, app.ui.tool_options.shape_radius_unit);
     let out = ShapeBar::new(kind, &settings, &appearance, ppi)
+        .length_units(units.0, units.1)
         .paint(paint)
         .fallbacks(srgba(fg), srgba(bg))
         .sampled(sampled)
@@ -356,7 +420,9 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         .chips(|which, chip, chip_ui| decorate_chip(chip, which, &mut library, chip_ui))
         .show(ui);
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
-    line_size_fields(app, ui, tool, target.as_ref());
+    let inks = library.inks(cmyk_document);
+    keep_length_units(app, &out);
+    let line_size_alert = line_size_fields(app, ui, tool, target.as_ref());
     tool_extras(app, ui, tool);
 
     let mut recent: Option<[f32; 3]> = None;
@@ -364,7 +430,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let mut star_points_alert = false;
     for event in &out.events {
         let Some(change) = proposal(event) else { continue };
-        if matches!(event, EditEvent::Cancel { .. }) && already_shown(change, &appearance, &settings) {
+        if matches!(event, EditEvent::Cancel { .. }) && already_shown(change, kind, &appearance, &settings) {
             continue;
         }
         let committed = !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. });
@@ -374,15 +440,15 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         match change {
             ShapeChange::Fill(p) => {
                 if let Some(pc) = paint_change(p, &fill_gradient) {
-                    applied = apply_tool_paint(app, false, &pc);
-                    edit = Some(paint_edit(false, &pc, width));
+                    applied = apply_tool_paint(app, false, &pc, inks[0].filter(|_| committed));
+                    edit = Some(paint_edit(false, &pc, width, inks[0].filter(|_| committed)));
                     picked = Some((false, pc));
                 }
             }
             ShapeChange::Stroke { paint: p, .. } => {
                 if let Some(pc) = paint_change(p, &stroke_gradient) {
-                    applied = apply_tool_paint(app, true, &pc);
-                    edit = Some(paint_edit(true, &pc, width));
+                    applied = apply_tool_paint(app, true, &pc, inks[1].filter(|_| committed));
+                    edit = Some(paint_edit(true, &pc, width, inks[1].filter(|_| committed)));
                     picked = Some((true, pc));
                 }
             }
@@ -416,14 +482,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
                 app.ui.tool_options.stroke_width = enabled_stroke_width(app.ui.tool_options.stroke_width);
                 edit = Some(json!({"stroke": p}));
             }
-            ShapeChange::CornerRadius(r) => {
-                let r = *r as f32;
-                app.ui.tool_options.corner_radius = r;
-                if rect_target {
-                    let rf = f64::from(r);
-                    edit = Some(json!({"radii": [rf, rf, rf, rf]}));
-                }
-            }
+            ShapeChange::CornerRadius(r) => edit = corner_radius_change(&mut app.ui.tool_options, kind, rect_target, *r),
             ShapeChange::Radii(r) => {
                 app.ui.tool_options.corner_radius = r[0] as f32;
                 if rect_target {
@@ -468,8 +527,8 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     if let Some((which, gesture)) = out.screen_pick {
         crate::screen_picker::hold(app, ui.ctx(), ("shape-bar", which), gesture);
     }
-    let alert = match out.out_of_range {
-        Some(range) => Some(Alert::range(range_title(kind), &star_range(kind, range), &Env::of(ui))),
+    let alert = match out.out_of_range.or(line_size_alert) {
+        Some(range) => Some(bar_range_alert(kind, range, &Env::of(ui))),
         None => star_points_alert.then(|| star_points_range_alert(range_title(kind), &Env::of(ui))),
     };
     if let Some(alert) = alert {
@@ -498,8 +557,8 @@ fn paint_proposal(event: &EditEvent<Paint>) -> Option<&Paint> {
 /// document command: as in the Shape tools' bar with no shape layer selected, only the tool
 /// changes.
 pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let o = &app.ui.tool_options;
+    let (fg, bg) = (o.shape_fill_color, o.shape_stroke_color);
     // The same tool-default paints the Shape tools' bar shows when no shape layer is selected.
     let fill = o.shape_fill_gradient.clone().unwrap_or_else(|| solid(fg));
     let stroke_paint = o.shape_stroke_gradient.clone().unwrap_or_else(|| solid(bg));
@@ -509,9 +568,13 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let sampled = [ShapePaint::Fill, ShapePaint::Stroke].into_iter().find_map(|p| crate::screen_picker::take(app, ("pen-bar", p)).map(|c| (p, c)));
     let recent_colors: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| srgba([c[0], c[1], c[2], 1.0])).collect();
-    let groups = ShapeGradients::groups_of(&app.session.presets().gradients, fg, bg);
-    let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg, bg };
+    // A gradient preset's Foreground / Background stops still take the foreground and background
+    // colours, as in Photoshop; only solid paint uses the tool's own colours (#6695).
+    let (session_fg, session_bg) = (app.session.tools.foreground, app.session.tools.background);
+    let groups = ShapeGradients::groups_of(&app.session.presets().gradients, session_fg, session_bg);
+    let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg: session_fg, bg: session_bg };
     let current = [fill.clone(), stroke.as_ref().map(|s| s.paint.clone())];
+    let cmyk_document = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk);
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
     let words = Env::of(ui).words::<ShapeWords>();
@@ -534,6 +597,7 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
     let mut recent: Option<[f32; 3]> = None;
     let mut remembered: Vec<Fill> = Vec::new();
+    let inks = library.inks(cmyk_document);
     for (is_stroke, gradient, out) in [(false, fill_gradient, fill_out.inner), (true, stroke_gradient, stroke_out.inner)] {
         let Some(out) = out else { continue };
         let which = if is_stroke { ShapePaint::Stroke } else { ShapePaint::Fill };
@@ -545,7 +609,8 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 continue;
             }
             let Some(change) = paint_change(paint, &gradient) else { continue };
-            let applied = apply_tool_paint(app, is_stroke, &change);
+            let original = inks[usize::from(is_stroke)].filter(|_| !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }));
+            let applied = apply_tool_paint(app, is_stroke, &change, original);
             if applied && !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }) {
                 match &change {
                     PaintChange::Color(c) => recent = Some([c[0], c[1], c[2]]),
@@ -573,6 +638,8 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// Tool-bar paint changes affect the next shape; Properties edits the selected shape instead.
+/// The tool keeps its own colours: the foreground and background colours are left alone (#6695).
+#[cfg(test)]
 pub(crate) fn set_tool_paint(app: &mut PhotocraftApp, stroke: bool, change: PaintChange) -> Result<(), String> {
     set_tool_paint_with_inks(app, stroke, change, None)
 }
@@ -587,12 +654,12 @@ pub(crate) fn set_tool_paint_with_inks(app: &mut PhotocraftApp, stroke: bool, ch
         PaintChange::None => {}
     }
     if let PaintChange::Color(color) = change {
-        let role = if stroke { "background" } else { "foreground" };
-        let mut params = json!({role: color});
-        if let Some(inks) = inks {
-            params[format!("{role}Cmyk")] = json!(inks);
+        let o = &mut app.ui.tool_options;
+        if stroke {
+            (o.shape_stroke_color, o.shape_stroke_cmyk) = (color, inks);
+        } else {
+            (o.shape_fill_color, o.shape_fill_cmyk) = (color, inks);
         }
-        app.run("tools.setColors", params)?;
     }
     if stroke {
         app.ui.tool_options.stroke_width = if change == PaintChange::None { 0.0 } else { enabled_stroke_width(app.ui.tool_options.stroke_width) };
@@ -619,9 +686,21 @@ mod polygon_sides_alert_tests;
 mod line_wh_fields_tests;
 
 #[cfg(test)]
+#[path = "../line_tool_wh_range_tests.rs"]
+mod line_tool_wh_range_tests;
+
+#[cfg(test)]
+#[path = "../shape_fields_arrow_step_decimals_tests.rs"]
+mod shape_fields_arrow_step_decimals_tests;
+
+#[cfg(test)]
 #[path = "star_points_field_tests.rs"]
 mod star_points_field_tests;
 
 #[cfg(test)]
 #[path = "polygon_corner_radius_field_tests.rs"]
 mod polygon_corner_radius_field_tests;
+
+#[cfg(test)]
+#[path = "triangle_radius_own_tests.rs"]
+mod triangle_radius_own_tests;

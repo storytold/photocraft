@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use photocraft_color::ColorMode;
-use photocraft_doc::Document;
+use photocraft_doc::{ColorTable, Document, Layer, LayerId};
+use photocraft_raster::Surface;
 use serde_json::Value;
 
 use crate::{DocState, EngineError, Result, history_source_cmds};
@@ -51,6 +52,27 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
     Ok(Ok(doc))
 }
 
+/// Only a canvas-size refusal, for the Eraser's temporary availability rule. A missing source,
+/// invalid source reference, colour-mode difference or missing target keeps its own handling.
+pub fn canvas_size_mismatch(st: &DocState) -> bool {
+    matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Err(SourceRefusal::CanvasSize { .. })))
+}
+
+/// The Eraser's other availability rule (#17692): layer `id` did not exist in a source of this canvas size and colour
+/// mode that holds two or more layers, so Erase to History has nothing to restore it from. A source holding a single
+/// layer restores into any layer (#12620), and a source in another colour mode keeps its own refusal.
+pub fn eraser_source_lacks_layer(st: &DocState, id: LayerId) -> bool {
+    matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Ok(source)) if source.mode == st.doc.mode && source.layers.len() >= 2 && source.layer(id).is_none())
+}
+
+/// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
+/// the document's colour mode and bit depth. The Fill dialog greys History in Contents when not (#17464); asking the
+/// checks `edit.fill` runs ([`checked_source`], [`same_mode_and_depth`]) keeps the dropdown and the command from
+/// disagreeing.
+pub fn fill_source_usable(st: &DocState) -> bool {
+    matches!(checked_source(st, &Value::Null, "edit.fill"), Ok(Ok(source)) if same_mode_and_depth(st, &source))
+}
+
 /// Fill › History's rule beyond the canvas size: the source must have the document's colour mode
 /// and bit depth, whatever happened in between (8 to 16 to 8 bit fills again). Document modes are
 /// compared, so an Indexed document refuses its RGB source. Unlike [`refuse_other_format`], every
@@ -58,6 +80,9 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
 pub fn same_mode_and_depth(st: &DocState, source: &Document) -> bool {
     source.mode == st.doc.mode && source.depth == st.doc.depth
 }
+
+/// Shown by the Eraser when its history source is in another document colour mode.
+pub const ERASER_MODE_MISMATCH: &str = "Choose a history source in the current color mode to use Erase to History.";
 
 /// The History Brush's refusals after Image › Mode, with Photoshop's alert texts (#12842): only
 /// the History Brush's pairs were measured (RGB to Grayscale, a depth change, and any other mode
@@ -78,6 +103,64 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
     Ok(())
 }
 
+/// The History Brush's source layer of an Indexed document, repainted with the current colour table
+/// after Image › Mode converted the document to Indexed Color again (#17840). Each source pixel
+/// keeps its palette index and takes that index's colour in `to`: the recorded index where it holds,
+/// else the nearest entry of the source's own table. An index past the end of `to` reads as black,
+/// and the flag says one was written. Pixels that were transparent stay as they are. The second
+/// surface holds each mapped pixel's index ([`ColorIndices`](photocraft_doc::ColorIndices)'s gray
+/// 8-bit form), so what is painted can keep it (#22247). `None` if
+/// either document has no colour table, or the layer's pixels are not RGB(A) (a damaged file can
+/// say so). With `within`, only the tiles that touch it are mapped: a stroke reads only its own
+/// region, so the work follows the brush, not the layer.
+pub fn indexed_with_current_table(
+    source: &Document,
+    layer: &Layer,
+    to: &ColorTable,
+    within: Option<photocraft_geom::Rect>,
+) -> Option<(Surface, bool, Surface)> {
+    let from = source.color_table.as_ref()?;
+    let surface = layer.surface()?;
+    let fmt = surface.format();
+    let n = fmt.channels();
+    if n < 3 {
+        return None;
+    }
+    let alpha = fmt.alpha.then_some(n - 1);
+    let known = source.color_indices.as_ref().filter(|c| c.holds(layer.id, surface));
+    let mut cache = std::collections::HashMap::<[u8; 3], usize>::new();
+    let mut past_end = false;
+    let mut out = surface.clone();
+    let mut map = Surface::new(photocraft_color::PixelFormat::GRAY8);
+    for tc in source.bounds().tiles() {
+        let r = tc.rect().intersect(&source.bounds());
+        if r.is_empty() || !surface.has_tiles_in(r) || within.is_some_and(|w| w.intersect(&r).is_empty()) {
+            continue;
+        }
+        let mut data = surface.read_region(r);
+        let indices = known.map(|c| c.indices.to_interleaved(r));
+        let mut mapped = vec![0u8; data.len() / n];
+        for (i, q) in data.chunks_exact_mut(n).enumerate() {
+            if alpha.is_some_and(|a| q[a] < 0.5) {
+                continue;
+            }
+            let key = [0, 1, 2].map(|c| (q[c].clamp(0.0, 1.0) * 255.0).round() as u8);
+            let index = match indices.as_ref().and_then(|v| v.get(i)) {
+                Some(&k) => usize::from(k),
+                None => *cache.entry(key).or_insert_with(|| from.nearest(key.map(|v| f32::from(v) / 255.0))),
+            };
+            past_end |= index >= to.colors.len();
+            if let Some(m) = mapped.get_mut(i) {
+                *m = u8::try_from(index).unwrap_or(u8::MAX);
+            }
+            q[..3].copy_from_slice(&to.rgb(index));
+        }
+        out.write_region(r, &data);
+        map.write_interleaved(r, &mapped);
+    }
+    Some((out, past_end, map))
+}
+
 #[cfg(test)]
 #[path = "history_brush_format_mismatch_tests.rs"]
 mod history_brush_format_mismatch_tests;
@@ -89,3 +172,7 @@ mod fill_history_mode_depth_tests;
 #[cfg(test)]
 #[path = "history_brush_indexed_bitmap_mode_alert_tests.rs"]
 mod history_brush_indexed_bitmap_mode_alert_tests;
+
+#[cfg(test)]
+#[path = "eraser_history_mode_mismatch_tests.rs"]
+mod eraser_history_mode_mismatch_tests;
