@@ -267,7 +267,8 @@ pub(super) fn merge_down(s: &mut Session, upper: LayerId) -> Result<Value> {
                 *active = Some(lower);
                 Ok(())
             })?;
-            Ok(Value::Null)
+            // The merged layer: the one below, which keeps its id.
+            Ok(json!({ "layer": lower.0 }))
         },
     )
 }

@@ -235,6 +235,7 @@ mod tone_target_picker;
 mod transform_again_enabled_type_tests;
 mod transform_again_history_name_tests;
 mod transform_budget_unclamped;
+mod type_create_in_place;
 mod type_format_targets;
 mod type_ideographic_space_wrap;
 mod type_multichannel_commit;

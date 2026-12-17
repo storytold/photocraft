@@ -252,6 +252,10 @@ class WebPackage(unittest.TestCase):
             f'import * as import1 from "./{self.SNIPPET}"\n', encoding="utf-8")
         (app / self.SNIPPET).parent.mkdir(parents=True)
         (app / self.SNIPPET).write_text("export function egui_text_agent_activate() {}\n", encoding="utf-8")
+        # The script Worker the build writes beside the page (packaging/web/README.md › Scripts).
+        (app / "photocraft-script-worker_loader.js").write_text("import init from './photocraft-script-worker.js';\n", encoding="utf-8")
+        (app / "photocraft-script-worker.js").write_text("export default function init() {}\n", encoding="utf-8")
+        (app / "photocraft-script-worker_bg.wasm").write_bytes(b"\0asm worker fixture")
         (boot / "index.html").write_text('<script type="module" src="./boot.js"></script>', encoding="utf-8")
         (boot / "boot.js").write_text("import init from './app/photocraft-web.js';\n", encoding="utf-8")
         self.app = app
@@ -271,6 +275,7 @@ class WebPackage(unittest.TestCase):
             self.assertIn("photocraft-web-9.9.9/app/photocraft-web.js", names)
             self.assertIn(f"photocraft-web-9.9.9/app/{self.SNIPPET}", names)
             self.assertEqual(archive.read(f"photocraft-web-9.9.9/app/{self.SNIPPET}"), (self.app / self.SNIPPET).read_bytes())
+            self.assertIn("photocraft-web-9.9.9/photocraft-script-worker_loader.js", names)
 
     def test_a_relative_import_missing_from_the_site_fails_the_package(self):
         (self.app / self.SNIPPET).unlink()

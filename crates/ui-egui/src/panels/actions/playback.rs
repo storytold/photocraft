@@ -79,6 +79,28 @@ pub(super) fn pace(app: &mut PhotocraftApp, action: &str, i: usize, id: &str, ra
     json!({"step": i, "id": id, "dialog": PLAYBACK_TIMER})
 }
 
+/// Wait `wait` before the paused playback `token` goes on, as after a step that ran: a script
+/// step that ended under Step by Step or Pause For. Its own step counts when it resumes.
+pub(super) fn resume_after(app: &mut PhotocraftApp, token: u64, wait: Duration) {
+    let rev = app.session.actions().list.revision();
+    let due = Instant::now().checked_add(wait).unwrap_or_else(Instant::now);
+    let pb = &mut app.paused_playbacks;
+    // One paced playback at a time, as `pace` keeps it.
+    if let Some(old) = pb.timer.replace(Timer { token, due, rev })
+        && old.token != token
+    {
+        super::runner::stopped(app, old.token);
+    }
+}
+
+/// End a playback waiting at a script step, and the script with it (the run ends at its next
+/// frame). Returns whether one was waiting.
+pub(crate) fn stop_script_step(app: &mut PhotocraftApp) -> bool {
+    let Some(token) = app.scripts.resume_token() else { return false };
+    super::runner::stopped(app, token);
+    true
+}
+
 /// The token of the paced playback that is waiting, if any.
 pub(super) fn waiting(app: &PhotocraftApp) -> Option<u64> {
     app.paused_playbacks.timer.map(|t| t.token)

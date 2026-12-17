@@ -171,6 +171,8 @@ struct ShownFacts<'a> {
     /// The Window menu's ticks: which panels are shown ([`window_ticks`]).
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
+    /// File › Scripts lists the scripts folder's scripts.
+    scripts_folder: u64,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
@@ -212,6 +214,7 @@ impl<'a> MenuFacts<'a> {
                 arrangement: ui.document_windows.arrangement,
                 ticks: window_ticks(app),
                 recent_files: &ui.recent_files,
+                scripts_folder: crate::scripts::folder_revision(app),
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),
                 pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
