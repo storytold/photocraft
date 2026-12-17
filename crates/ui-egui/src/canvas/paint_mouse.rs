@@ -509,6 +509,8 @@ pub(crate) enum ContextPopup {
     Menu(MenuKind),
     /// The Brush Preset picker.
     BrushPicker,
+    /// The gradient preset picker of the Gradient tool (#12013).
+    GradientPicker,
 }
 
 fn type_background_click_id(app: &PhotocraftApp) -> Option<(egui::Id, egui::Id)> {
@@ -555,6 +557,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     use crate::canvas_tool_menu as menu;
     // Puppet Warp's pin menu, opened earlier in the pass, takes the right-click (#16734).
     if crate::puppet_ui::menu_open(app) {
+        return None;
+    }
+    // Over the warp grid the transform menu in its Warp form opens instead (#12493).
+    if crate::transform_tool::warp_grid_menu(app) {
         return None;
     }
     if crate::brush_mode_menu::opens_on(app, tool, mods, Some(doc)) {
@@ -609,6 +615,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     if menu::pasteboard_at(app, tool, doc) {
         return Some(ContextPopup::Menu(MenuKind::Pasteboard));
     }
+    // A pending Perspective Crop quad: Crop / Cancel (#11805).
+    if tool == Tool::PerspectiveCrop && crate::perspective_crop_ui::quad(app).is_some() {
+        return Some(ContextPopup::Menu(MenuKind::PerspectiveCrop));
+    }
     // #19567: Alt alone over the image does not open the marquee or lasso selection menu.
     if source == ContextSource::Pointer
         && mods == Mods::ALT
@@ -632,6 +642,11 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     // A waiting Remove stroke takes no right-click: nothing opens over its tint (#12551).
     if right_click_picker(tool) && !crate::retouch_ui::remove_pending_live(app) {
         return Some(ContextPopup::BrushPicker);
+    }
+    // The Gradient tool opens its preset picker, in both modes, whatever the layer but a live gradient fill, also on
+    // the pasteboard (#12013, #17508).
+    if tool == Tool::Gradient && crate::gradient_ui::right_click_picks_preset(app) {
+        return Some(ContextPopup::GradientPicker);
     }
     if menu::editing_text(app, tool) {
         if source == ContextSource::Pointer && mods == Mods::NONE && take_type_background_release(app, doc) {

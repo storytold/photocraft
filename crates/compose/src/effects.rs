@@ -421,11 +421,15 @@ mod outer_glow_precise_alpha_tests;
 mod inner_shadow_noise_tests;
 
 #[cfg(test)]
+mod inner_glow_jitter_tests;
+#[cfg(test)]
 mod outer_glow_jitter_tests;
 #[cfg(test)]
 mod outer_glow_noise_tests;
 #[cfg(test)]
 mod outer_glow_precise_edge_tests;
+#[cfg(test)]
+mod outer_glow_softer_edge_tests;
 
 #[cfg(test)]
 mod outer_glow_size_one_tests;

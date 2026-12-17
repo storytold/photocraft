@@ -137,9 +137,11 @@ fn mask_samples(app: &PhotocraftApp) -> Vec<f32> {
 
 fn command_samples(mode: &str, opacity: u32) -> Vec<f32> {
     let mut app = masked_pixels();
+    // The bar's drag sends its method too, whose mask levels differ by method since #18668.
+    let method = app.ui.tool_options.gradient_method.clone();
     app.run(
         "paint.gradient",
-        json!({"from": [20.0, 60.0], "to": [180.0, 60.0], "target": "mask", "classic": false, "mode": mode, "opacity": opacity, "dither": false}),
+        json!({"from": [20.0, 60.0], "to": [180.0, 60.0], "target": "mask", "classic": false, "method": method, "mode": mode, "opacity": opacity, "dither": false}),
     )
     .unwrap();
     mask_samples(&app)
