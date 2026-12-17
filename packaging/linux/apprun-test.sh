@@ -112,6 +112,12 @@ export APPIMAGE="$TMP/another version.AppImage"
 "$APPDIR/AppRun" >/dev/null
 grep -Fxq "$expected_wrapper" "$DESKTOP" || fail "wrapper argument mistaken for managed executable"
 
+# An invalid boolean in a shipped key is repaired, not kept as a customization.
+sed -i 's|^StartupNotify=.*|StartupNotify=ture|' "$DESKTOP"
+"$APPDIR/AppRun" >/dev/null
+grep -Fxq 'StartupNotify=false' "$DESKTOP" || fail "invalid StartupNotify value preserved"
+grep -q '^StartupNotify=ture' "$DESKTOP" && fail "invalid StartupNotify value kept"
+
 # Existing launchers from before snapshots: bootstrap without losing edits.
 rm -f "$XDG_DATA_HOME/applications/.$APP_ID.generated"
 cp "$DESKTOP" "$TMP/legacy.desktop"
