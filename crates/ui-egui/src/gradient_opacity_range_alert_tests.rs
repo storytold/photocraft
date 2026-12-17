@@ -108,14 +108,9 @@ fn a_value_in_range_applies_without_an_alert() {
 
 #[test]
 fn fractions_round_before_the_range_alert() {
-    for (typed, kept, alert) in [
-        ("0.4", 1.0, true),
-        ("100.5", 100.0, true),
-        ("0.5", 1.0, false),
-        ("1.5", 2.0, false),
-        ("50.5", 51.0, false),
-        ("100.4", 100.0, false),
-    ] {
+    for (typed, kept, alert) in
+        [("0.4", 1.0, true), ("100.5", 100.0, true), ("0.5", 1.0, false), ("1.5", 2.0, false), ("50.5", 51.0, false), ("100.4", 100.0, false)]
+    {
         let mut h = bar();
         type_into(&mut h, typed);
         assert_eq!(h.state().ui.tool_options.fill_opacity, kept, "{typed}");
