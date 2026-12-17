@@ -172,7 +172,7 @@ fn manual_pen_pressure_does_not_switch_on_the_options_bar_toggle() {
 
 #[test]
 fn other_tools_keep_their_saved_control_editable() {
-    let mut h = harness(1, Tool::Brush);
+    let mut h = harness(1, Tool::CloneStamp);
     h.state_mut().session.tools.brush.pressure_size = true;
     h.run_steps(2);
     assert_controller(&h, "Fade", false);
