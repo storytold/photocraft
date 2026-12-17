@@ -248,6 +248,9 @@ fn psd_export_reports_paint_net_blend_loss() {
     let result = crate::export(&doc, "sample.psd", &Default::default()).unwrap();
     assert!(result.warnings.iter().any(|s| s.contains("Reflect") && s.contains("no PSD equivalent")));
     assert!(result.warnings.iter().any(|s| s.contains("Color Overlay") && s.contains("Glow") && s.contains("no PSD equivalent")));
+    let losses = crate::psd_losses(&doc);
+    assert!(losses.iter().any(|s| s.contains("Reflect")));
+    assert!(losses.iter().any(|s| s.contains("Color Overlay") && s.contains("Glow")));
     let native = crate::export(&doc, "sample.pcraft", &Default::default()).unwrap();
     assert_eq!(crate::import("sample.pcraft", &native.bytes).unwrap().document.layers, doc.layers);
 }

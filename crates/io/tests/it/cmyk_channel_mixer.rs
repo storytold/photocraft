@@ -67,6 +67,7 @@ fn unedited_cmyk_mixer_blocks_are_saved_back_as_read() {
         assert!(matches!(adj, Adjustment::ChannelMixer { cmyk: Some(_), monochrome: m, .. } if m == monochrome), "{adj:?}");
         assert_eq!(mixr(&exported(&imp.document)), Some(block.clone()), "monochrome {monochrome}: saved back as read");
 
+        assert!(photocraft_io::psd_losses(&imp.document).is_empty(), "the imported mixer is preserved");
         let mut doc = imp.document;
         for l in &mut doc.layers {
             if let LayerContent::Adjustment(Adjustment::ChannelMixer { cmyk: Some(rows), .. }) = &mut l.content {
@@ -77,6 +78,7 @@ fn unedited_cmyk_mixer_blocks_are_saved_back_as_read() {
         let edited = mixr(&PsdFile::from_bytes(&r.bytes).unwrap());
         let skipped = r.warnings.iter().any(|w| w.contains("monochrome CMYK Channel Mixer is not written"));
         assert_eq!(skipped, monochrome, "{:?}", r.warnings);
+        assert_eq!(photocraft_io::psd_losses(&doc).iter().any(|w| w.contains("Channel Mixer")), skipped);
         if monochrome {
             // No Photoshop sample confirms the layout: an edited one is not regenerated.
             assert_eq!(edited, None, "monochrome: edited");
