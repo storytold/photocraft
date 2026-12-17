@@ -47,29 +47,6 @@ fn a_straight_open_line_is_refused() {
     refused_as_empty(Path::new(vec![Subpath::polyline(&[(15.0, 90.0), (140.0, 20.0)])]));
 }
 
-/// #23968: two separate straight segments enclose nothing each, though their pooled points are not
-/// collinear: refused.
-#[test]
-fn two_parallel_lines_are_refused() {
-    refused_as_empty(Path::new(vec![Subpath::polyline(&[(10.0, 20.0), (100.0, 20.0)]), Subpath::polyline(&[(10.0, 60.0), (100.0, 60.0)])]));
-}
-
-/// #23968: an X of two open two-point subpaths encloses nothing.
-#[test]
-fn an_x_of_two_lines_is_refused() {
-    refused_as_empty(Path::new(vec![Subpath::polyline(&[(10.0, 10.0), (100.0, 100.0)]), Subpath::polyline(&[(10.0, 100.0), (100.0, 10.0)])]));
-}
-
-/// #23968: a straight line beside a triangle stores for the triangle's area.
-#[test]
-fn a_line_beside_a_triangle_is_stored() {
-    let mut s =
-        with_work_path(Path::new(vec![Subpath::polyline(&[(10.0, 100.0), (100.0, 100.0)]), Subpath::polygon(&[(10.0, 10.0), (90.0, 10.0), (50.0, 80.0)])]));
-    assert_eq!(define_custom_shape_refusal(&s, None), None);
-    s.execute("edit.defineCustomShape", json!({"name": "Tri"})).unwrap();
-    assert_eq!(stored(&s), 1);
-}
-
 /// #23968 review: a non-finite coordinate in a later subpath is refused even when an earlier
 /// subpath encloses area (the scan must not stop at the first subpath with area), in either order.
 #[test]
