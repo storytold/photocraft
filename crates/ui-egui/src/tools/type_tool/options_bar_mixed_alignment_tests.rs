@@ -9,7 +9,6 @@ use photocraft_doc::{
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::app::framework::BuildApp;
 use crate::state::Tool;
 
 pub(crate) fn fixture() -> (Box<PhotocraftApp>, [LayerId; 3]) {
