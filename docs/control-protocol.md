@@ -361,8 +361,10 @@ painting and other cursors, zoom with scroll wheel, Use Shift Key for Tool Switc
 Nudges and Nudge Bundle Pause (arrow keys sent with `ui.key` that follow each other within the pause
 nudge the layers, selection outline or Free Transform box as one history step; an agent calling
 `layer.translate` or `select.transformSelection` itself gets the same with a shared `coalesce` key),
-keyboard shortcuts, hidden and coloured menu items, autosave interval and crash recovery, and the history
-log text file. GPU on/off and the GPU tile size apply at the next launch.
+keyboard shortcuts, hidden and coloured menu items, autosave interval and crash recovery, Save Changes to
+File Automatically (`fileHandling.saveToFileAutomatically`, off by default: the desktop app saves the document in
+front to its own `.pcraft` file every `fileHandling.saveToFileMinutes` minutes while it has unsaved changes, as File ›
+Save does; agents save with `doc.save`), and the history log text file. GPU on/off and the GPU tile size apply at the next launch.
 
 The desktop app stores them in `config.toml` (read from an older `preferences.json` until the first save) in the platform config directory (macOS
 `~/Library/Application Support/Photocraft`, Windows `%APPDATA%\Photocraft`, Linux
