@@ -851,6 +851,26 @@ fn untouched_warp_of_a_cylinder_copy_keeps_its_own_step() {
     assert_eq!(warp(&app, layers - 1), Some(WarpStyle::Cylinder));
 }
 
+#[test]
+fn opening_and_restoring_a_stored_smart_warp_does_not_prompt() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.warp", json!({"style": "cylinder", "values": [8, 24, 24, 8, 0.3, 0.3, 0.5], "rect": [8, 8, 24, 24]})).unwrap();
+    begin_warp(&mut app, &ctx).unwrap();
+    assert!(
+        app.transform_preview.as_ref().is_some_and(|preview| preview.doc.id == app.session.active().unwrap().doc.id),
+        "the active document has a mounted transform preview"
+    );
+    assert!(super::unsaved_transform(&app).is_none(), "opening the stored Warp is clean");
+    let opening = session_warp(&app).clone();
+    assert!(opening.stored, "the existing Smart Warp is stored");
+    set_warp(&mut app, Warp::none(opening.warp.bounds));
+    assert_eq!(super::unsaved_transform(&app), Some(app.session.active().unwrap().doc.id), "a different stored Warp is dirty");
+    set_warp(&mut app, opening.warp);
+    assert!(super::unsaved_transform(&app).is_none(), "authoring the opening Warp values restores the clean draft");
+}
+
 /// #1099: cancel, frame cleanup and a commit before the next frame all belong to the
 /// original document, including after tab reordering and with shared layer IDs.
 #[test]
@@ -2594,6 +2614,7 @@ fn warp_on_type_takes_a_style_and_keeps_the_type_editable() {
     let before = past(&app);
     crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
     assert!(!app.dialog_open(), "no prompt");
+    assert!(super::unsaved_transform(&app).is_none(), "opening the default identity Warp is not an edit");
     let w0 = session_warp(&app).warp.clone();
     assert!(session_warp(&app).on_type, "type takes only the styles");
     // Unwarped type opens as Arc at Bend 0 (#12499).
@@ -2603,6 +2624,7 @@ fn warp_on_type_takes_a_style_and_keeps_the_type_editable() {
     assert_eq!(session_warp(&app).warp, w0, "the refused split changed nothing");
     // Pick Flag in the options bar, then Enter.
     set_warp(&mut app, Warp { style: WarpStyle::Flag, bend: 40.0, ..Warp::none(w0.bounds) });
+    assert_eq!(super::unsaved_transform(&app), Some(app.session.active().unwrap().doc.id), "a changed Warp is unsaved");
     commit(&mut app);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     let st = app.session.active().unwrap();
