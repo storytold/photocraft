@@ -170,6 +170,11 @@ fn other_toolbar_edges_and_the_f_key_keep_their_existing_routes() {
     tap(&mut h, Key::F, Modifiers::NONE);
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
     assert!(h.state().framework.dialogs.is_empty(), "F and Shift+F enter Full Screen without the notice");
+
+    let mut h = app_harness(app(ScreenMode::Standard, false));
+    tap(&mut h, Key::F, Modifiers::SHIFT);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    assert!(h.state().framework.dialogs.is_empty());
 }
 
 #[test]
