@@ -84,6 +84,67 @@ fn behind_on_a_transparent_layer_still_fills_and_records_history() {
 }
 
 #[test]
+fn behind_with_new_layer_paints_the_new_layer_and_leaves_the_background() {
+    let mut s = white();
+    let background = s.active().unwrap().active_layer.unwrap();
+    let before = past(&s);
+    let r = s.execute("paint.outlineFill", fill(json!({"mode": "behind", "newLayer": true}))).unwrap();
+    assert_eq!(r["filled"], true, "{r}");
+    assert!(red(&px(&s, 4, 4)), "the new layer takes the fill: {:?}", px(&s, 4, 4));
+    let bg = s.active().unwrap().doc.layer(background).unwrap().surface().unwrap().pixel(4, 4);
+    assert!(white_px(&bg), "the Background is untouched: {bg:?}");
+    assert_eq!(past(&s), before + 1, "one history state");
+}
+
+#[test]
+fn behind_with_a_transparent_colour_changes_nothing_and_keeps_redo() {
+    let mut s = white();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let before = past(&s);
+    assert!(s.active().unwrap().history.can_redo());
+    let r = s.execute("paint.outlineFill", fill(json!({"mode": "behind", "color": "#ff000000"}))).unwrap();
+    assert_eq!(r["filled"], false, "{r}");
+    assert_eq!(past(&s), before, "no state");
+    assert!(s.active().unwrap().history.can_redo(), "the redo step is kept");
+    assert!(px(&s, 4, 4)[3] < 0.01, "nothing is painted: {:?}", px(&s, 4, 4));
+}
+
+#[test]
+fn behind_over_opaque_and_clear_pixels_is_one_undo_step() {
+    let mut s = white();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 20, "antiAlias": false})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    let before = past(&s);
+    let r = s.execute("paint.outlineFill", fill(json!({"mode": "behind"}))).unwrap();
+    assert_eq!(r["filled"], true, "{r}");
+    assert_eq!(past(&s), before + 1, "one history state");
+    assert!(red(&px(&s, 15, 3)), "a clear pixel takes the fill: {:?}", px(&s, 15, 3));
+    let blue = px(&s, 4, 4);
+    assert!(blue[2] > 0.99 && blue[0] < 0.01, "an opaque pixel keeps its colour: {blue:?}");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(px(&s, 15, 3)[3] < 0.01, "one Undo restores the clear pixel");
+    assert!(px(&s, 4, 4)[2] > 0.99, "and keeps the opaque one");
+}
+
+#[test]
+fn indexed_stroke_and_fill_with_stroke_are_refused_too() {
+    let mut s = white();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
+    let before = past(&s);
+    let doc = s.active().unwrap().doc.clone();
+    for extra in [json!({"style": "stroke"}), json!({"style": "fillStroke"}), json!({"erase": true})] {
+        let err = s.execute("paint.outlineFill", fill(extra.clone())).unwrap_err();
+        assert!(err.to_string().contains("Indexed Color"), "{extra}: {err}");
+    }
+    assert_eq!(past(&s), before);
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc), "no pixel leaves the palette");
+}
+
+#[test]
 fn indexed_pixel_fill_does_not_mutate_the_document() {
     let mut s = white();
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
@@ -108,6 +169,57 @@ fn outline_does_not_add_layers_in_nonlayered_color_modes() {
         assert_eq!(past(&s), before);
         assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
     }
+}
+
+#[test]
+fn dissolve_paints_each_pixel_whole_at_full_strength() {
+    let mut s = white();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let r = s.execute("paint.outlineFill", fill(json!({"mode": "dissolve", "opacity": 50}))).unwrap();
+    assert_eq!(r["filled"], true, "{r}");
+    let (mut inner_painted, mut inner_clear) = (0, 0);
+    for y in 0..20 {
+        for x in 0..20 {
+            let a = px(&s, x, y)[3];
+            assert!(a < 0.01 || a > 0.99, "({x}, {y}) is painted whole or not at all: {a}");
+            if x >= 3 && y >= 3 && x + y <= 15 {
+                if a > 0.99 { inner_painted += 1 } else { inner_clear += 1 }
+            }
+        }
+    }
+    assert!(inner_painted > 0 && inner_clear > 0, "the dissolve takes some of the outline's interior: {inner_painted} painted, {inner_clear} clear");
+    assert!(px(&s, 16, 16)[3] < 0.01, "outside the outline stays clear");
+}
+
+#[test]
+fn dissolve_strokes_are_whole_pixels_too() {
+    let mut s = white();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let r = s.execute("paint.outlineFill", fill(json!({"mode": "dissolve", "opacity": 50, "style": "stroke", "strokeWidth": 4}))).unwrap();
+    assert_eq!(r["filled"], true, "{r}");
+    let mut painted = 0;
+    for y in 0..20 {
+        for x in 0..20 {
+            let a = px(&s, x, y)[3];
+            assert!(a < 0.01 || a > 0.99, "({x}, {y}) is painted whole or not at all: {a}");
+            if a > 0.99 {
+                painted += 1;
+            }
+        }
+    }
+    assert!(painted > 0, "the stroke paints some pixels");
+}
+
+#[test]
+fn an_outline_with_too_many_edges_is_refused_before_it_is_rasterized() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 20, "height": 6000, "background": "white"})).unwrap();
+    let before = past(&s);
+    // Twenty thousand edges, each 6,000 rows tall: far past the edge-sample limit the Lasso also uses.
+    let points: Vec<[f32; 2]> = (0..20_000).map(|i| if i % 2 == 0 { [1.0, 0.0] } else { [18.0, 6000.0] }).collect();
+    let err = s.execute("paint.outlineFill", json!({"points": points})).unwrap_err();
+    assert!(err.to_string().contains("too many edges"), "{err}");
+    assert_eq!(past(&s), before, "no state");
 }
 
 /// The whole 20x20 canvas.
@@ -245,6 +357,24 @@ mod stroke_feather_layer {
         let r = s.execute("paint.outlineFill", boxed(json!({"style": "fillStroke", "strokeColor": "#00ff00"}))).unwrap();
         assert_eq!(r["filled"], true);
         assert!(px(&s, 5, 10)[1] > 0.99, "an explicit stroke colour wins: {:?}", px(&s, 5, 10));
+    }
+
+    #[test]
+    fn behind_with_a_transparent_fill_still_strokes_an_opaque_outline() {
+        let mut s = white();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let before = past(&s);
+        let r = s
+            .execute(
+                "paint.outlineFill",
+                boxed(json!({"mode": "behind", "color": "#ff000000", "style": "fillStroke", "strokeColor": "#00ff00", "strokeWidth": 1, "strokeLocation": "inside"})),
+            )
+            .unwrap();
+        assert_eq!(r["filled"], true, "{r}");
+        assert_eq!(past(&s), before + 1, "one history state");
+        let edge = px(&s, 5, 10);
+        assert!(edge[1] > 0.99 && edge[0] < 0.01 && edge[2] < 0.01, "the opaque stroke paints: {edge:?}");
+        assert!(px(&s, 10, 10)[3] < 0.01, "the transparent fill paints nothing: {:?}", px(&s, 10, 10));
     }
 
     #[test]

@@ -264,8 +264,14 @@ pub(crate) fn clear_off_on_background(app: &mut PhotocraftApp, tool: Tool) {
     {
         app.ui.tool_options.bucket_behind = false;
     }
-    // Outline Fill shares the Paint Bucket's Mode list, so its Behind turns off there the same way.
-    if tool == Tool::OutlineFill && app.ui.tool_options.outline_fill_behind && on_background && paint_target(app) == json!("pixels") {
+    // Outline Fill shares the Paint Bucket's Mode list, so its Behind turns off there the same way. New Layer paints a
+    // new layer above the Background, not the Background itself, so its Behind stays.
+    if tool == Tool::OutlineFill
+        && app.ui.tool_options.outline_fill_behind
+        && on_background
+        && paint_target(app) == json!("pixels")
+        && !app.ui.tool_options.outline_fill_makes_layer()
+    {
         app.ui.tool_options.outline_fill_behind = false;
     }
 }

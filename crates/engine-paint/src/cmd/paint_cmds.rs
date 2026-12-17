@@ -326,11 +326,18 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    // The polygon's edge work is bounded before anything is rasterized, as the Lasso's is: a bounded
+    // canvas window does not bound the edges walked over its rows.
+    let sub = if anti_alias { 4 } else { 1 };
+    if photocraft_algo::selection::polygon_edge_samples(&pts, doc.bounds(), sub) > photocraft_algo::selection::MAX_EDGE_SAMPLES {
+        return Err(bad("the outline has too many edges over too many rows to rasterize"));
+    }
     let expanded = stroke || feather > 0.0;
     let sample_average = average && fill && mode != FillMode::Clear;
-    // Expanded masks already rasterize the polygon. Only Average also needs its
-    // unfeathered interior; without expansion the fill region doubles as that interior.
-    let inside = if expanded && sample_average { outline_region(&pts, doc.bounds(), anti_alias) } else { None };
+    let dissolve = mode == FillMode::Blend(photocraft_color::BlendMode::Dissolve);
+    // Expanded masks already rasterize the polygon. Average also needs its unfeathered interior, and
+    // Dissolve's resolved masks must not change its weights; without either, the fill region doubles as that interior.
+    let inside = if sample_average && (expanded || dissolve) { outline_region(&pts, doc.bounds(), anti_alias) } else { None };
     let (fill_region, stroke_region) = if expanded {
         outline_masks(&pts, doc.bounds(), anti_alias, fill, stroke.then_some((width, location)), feather)
     } else {
@@ -338,6 +345,14 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let clip = |r: Option<Region>| r.filter(|r| doc.selection.as_ref().is_none_or(|m| overlaps(r, m)));
     let (fill_region, stroke_region) = (clip(fill_region), clip(stroke_region));
+    // Dissolve (#17526) paints each pixel whole or not at all. The decision is taken on the outline's coverage
+    // with the selection and opacity, and the pixels it accepts paint at full strength.
+    let (fill_region, stroke_region, paint_opacity, paint_sel) = if dissolve {
+        let resolve = |r: Option<Region>| r.and_then(|r| dissolve_region(&r, opacity, doc.selection.as_ref()));
+        (resolve(fill_region), resolve(stroke_region), 1.0, None)
+    } else {
+        (fill_region, stroke_region, opacity, doc.selection.clone())
+    };
     // An outline that covers no canvas pixel, or none the selection takes in, fills nothing and
     // adds no history state, as a Paint Bucket click outside the selection does (#12535).
     if fill_region.is_none() && stroke_region.is_none() {
@@ -348,32 +363,11 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return Ok(json!({ "filled": false }));
     }
-    // Behind skips every pixel that is already opaque (and every pixel when transparency
-    // is locked). An outline that can only skip pixels must not count as an Undo step.
-    if mode == FillMode::Behind && !new_layer {
-        doc.scratch_health().map_err(EngineError::Other)?;
-        let generation = photocraft_raster::spill::read_error_generation();
-        let mut probe = (**doc).clone();
-        let (surface, lock) = crate::channel_cmds::target_surface(&mut probe, layer, p)?;
-        let fmt = surface.format();
-        let can_paint = !lock
-            && fmt.alpha
-            && [fill_region.as_ref(), stroke_region.as_ref()].into_iter().flatten().any(|region| {
-                any_outline_pixel(region, |x, y| {
-                    doc.selection.as_ref().is_none_or(|mask| mask.sample_channel(x, y, 0) > 0.0)
-                        && surface.sample_channel(x, y, fmt.mode.color_channels()) < 1.0
-                })
-            });
-        photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
-        if !can_paint {
-            return Ok(json!({ "filled": false }));
-        }
-    }
     // Average colours the fill only: a stroke alone keeps the foreground colour, and an empty interior is no reason to refuse it.
     let (c, inks) = if sample_average {
         // Each pixel counts as much as the outline covers it (unfeathered), clipped by the selection.
         let sel = doc.selection.as_ref();
-        let sample = if expanded { inside.as_ref() } else { fill_region.as_ref() };
+        let sample = if expanded || dissolve { inside.as_ref() } else { fill_region.as_ref() };
         let avg = sample
             .and_then(|r| crate::sample_cmds::average_over(doc, layer, which, r.bbox, |x, y| r.at(x, y) * sel.map_or(1.0, |m| m.sample_channel(x, y, 0))))
             .ok_or_else(|| EngineError::Other(OUTLINE_AVERAGE_EMPTY.into()))?;
@@ -382,11 +376,34 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
         (c, inks)
     };
     let (sc, stroke_inks) = stroke_paint.unwrap_or((c, inks));
+    // Behind skips every pixel that is already opaque (and every pixel when transparency is locked). A region
+    // paints only with its own paint's alpha, so a transparent fill leaves an opaque stroke eligible. An outline
+    // that can only skip pixels must not count as an Undo step.
+    if mode == FillMode::Behind && !new_layer {
+        doc.scratch_health().map_err(EngineError::Other)?;
+        let generation = photocraft_raster::spill::read_error_generation();
+        let mut probe = (**doc).clone();
+        let (surface, lock) = crate::channel_cmds::target_surface(&mut probe, layer, p)?;
+        let fmt = surface.format();
+        let paints = |region: Option<&Region>, alpha: f32| {
+            alpha > 0.0
+                && region.is_some_and(|region| {
+                    any_outline_pixel(region, |x, y| {
+                        doc.selection.as_ref().is_none_or(|mask| mask.sample_channel(x, y, 0) > 0.0)
+                            && surface.sample_channel(x, y, fmt.mode.color_channels()) < 1.0
+                    })
+                })
+        };
+        let can_paint = !lock && fmt.alpha && (paints(fill_region.as_ref(), c[3]) || paints(stroke_region.as_ref(), sc[3]));
+        photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+        if !can_paint {
+            return Ok(json!({ "filled": false }));
+        }
+    }
     let pixels = Value::Null;
     let doc_mode = Some(doc.mode);
     let made = photocraft_algo::paint::in_document_mode(doc_mode, || {
         s.edit("Outline Fill", |doc, active| {
-            let sel = doc.selection.clone();
             let (target, tp) = if new_layer {
                 let l = photocraft_doc::Layer::raster(doc.next_layer_name("Layer"), doc.pixel_format());
                 let id = crate::layer_place::insert_new(doc, layer, l, crate::layer_place::Place::Auto);
@@ -397,10 +414,10 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let (surf, lock) = crate::channel_cmds::target_surface(doc, target, tp)?;
             if let Some(r) = &fill_region {
-                bucket_fill_region_inks(surf, r, opacity, sel.as_ref(), lock, |_, _| c, inks, mode);
+                bucket_fill_region_inks(surf, r, paint_opacity, paint_sel.as_ref(), lock, |_, _| c, inks, mode);
             }
             if let Some(r) = &stroke_region {
-                bucket_fill_region_inks(surf, r, opacity, sel.as_ref(), lock, |_, _| sc, stroke_inks, mode);
+                bucket_fill_region_inks(surf, r, paint_opacity, paint_sel.as_ref(), lock, |_, _| sc, stroke_inks, mode);
             }
             surf.prune();
             Ok(target.filter(|_| new_layer))
@@ -529,6 +546,20 @@ fn outline_region(pts: &[(f32, f32)], canvas: Rect, anti_alias: bool) -> Option<
     let coverage = photocraft_algo::selection::polygon_window(pts, canvas, window, anti_alias);
     let mask: Vec<u8> = coverage.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
     mask.iter().any(|&v| v > 0).then_some(Region { bbox: window, mask })
+}
+
+/// `region` with Dissolve's decision made per pixel (#17526): a pixel takes the fill, at full strength, when its coverage
+/// × opacity × selection passes the fixed canvas map, and none otherwise. `None` when no pixel passes.
+fn dissolve_region(region: &Region, opacity: f32, selection: Option<&photocraft_raster::Surface>) -> Option<Region> {
+    let bbox = region.bbox;
+    let mask: Vec<u8> = (bbox.y0..bbox.y1)
+        .flat_map(|y| (bbox.x0..bbox.x1).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let strength = opacity * region.at(x, y) * selection.map_or(1.0, |m| m.sample_channel(x, y, 0));
+            if strength > 0.0 && photocraft_color::dissolve_paints(x, y, strength) { 255 } else { 0 }
+        })
+        .collect();
+    mask.iter().any(|&v| v > 0).then_some(Region { bbox, mask })
 }
 
 /// Whether any pixel `region` covers is at least partly selected in `selection`.

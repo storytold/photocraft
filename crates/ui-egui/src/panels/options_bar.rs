@@ -321,7 +321,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) 
     }
     let _ = paint::members(app, ui, tool) || selection::members(app, ui, tool);
     fill::members(app, ui, tool);
-    fill::outline_fill_members(app, ui);
+    fill::outline_fill_members(app, ui, tool);
     navigate::members(app, ui, tool);
 }
 

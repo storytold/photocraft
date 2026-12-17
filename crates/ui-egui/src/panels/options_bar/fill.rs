@@ -151,8 +151,21 @@ fn bucket_indexed(app: &PhotocraftApp) -> bool {
 /// Dissolve are enabled, Behind and Clear greyed too, as the reference shows it; the stored mode is unchanged
 /// (#17748). Other modes keep the list as it was.
 pub(crate) fn bucket_mode_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> {
+    bucket_mode_entries_with(app, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind))
+}
+
+/// The Outline Fill's Mode list: the Paint Bucket's, with Behind open on the Background too when New Layer paints a new
+/// layer there, as the engine paints that layer and not the Background.
+fn outline_fill_mode_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> {
+    let behind = app.ui.tool_options.outline_fill_makes_layer() || crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind);
+    bucket_mode_entries_with(app, behind)
+}
+
+/// [`bucket_mode_entries`] with Behind enabled as `behind` says. Indexed Color still greys everything but Normal and
+/// Dissolve.
+fn bucket_mode_entries_with(app: &PhotocraftApp, behind: bool) -> Vec<Entry<PaintMode>> {
     let indexed = bucket_indexed(app);
-    let entries = mode_entries(Tool::PaintBucket, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), indexed);
+    let entries = mode_entries(Tool::PaintBucket, behind, indexed);
     if !indexed {
         return entries;
     }
@@ -279,11 +292,12 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
 /// stroked), Fill (Foreground or Average), Mode (the Paint Bucket's list), Opacity, Feather, Anti-alias, All Layers
 /// (what Average reads; greyed for Foreground) and New Layer (greyed for Clear). Its options are its own, so changing
 /// them leaves the Paint Bucket as it was; Anti-alias is the shared one, as on every selection-shaped tool.
-pub(super) fn outline_fill_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if app.ui.tool != Tool::OutlineFill {
+pub(super) fn outline_fill_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
+    // The shown tool, not the selected one: while Fill samples a colour the bar is the Eyedropper's (`shown_tool`).
+    if tool != Tool::OutlineFill {
         return;
     }
-    let entries = bucket_mode_entries(app);
+    let entries = outline_fill_mode_entries(app);
     let shapes = [
         Entry::new("freehand".to_owned(), tl!("Freehand").to_owned()),
         Entry::new("rectangle".to_owned(), tl!("Rectangle").to_owned()),
