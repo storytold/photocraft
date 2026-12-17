@@ -933,6 +933,17 @@ fn preview_pixels(proxy: &Document, f: &Map<String, Value>, estimate: Option<u64
     PreviewPixels { estimate, width: img.width as usize, height: img.height as usize, rgba: img.pixels, output_pixels: false }
 }
 
+/// A proxy can match the export when no resize occurs or both paths use the same resampler.
+fn proxy_uses_export_resampling(doc: &Document, output: (f64, f64), fields: &Map<String, Value>) -> bool {
+    let source_size = (f64::from(doc.size.width), f64::from(doc.size.height));
+    if output == source_size {
+        return true;
+    }
+    let export = resample_method(fields, None).ok();
+    let proxy = resample_method(fields, Some(PREVIEW_PROXY_SIDE)).ok();
+    export.is_some() && export == proxy
+}
+
 /// Reuses the size estimate's encoded proxy so lossy WebP displays the pixels the selected quality actually writes.
 fn preview_from_proxy(
     doc: &Document,
@@ -948,10 +959,9 @@ fn preview_from_proxy(
     }
     let (width, height) = (proxy.size.width, proxy.size.height);
     let output = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), fields, None)?;
-    // A reduced proxy can have the output dimensions while using a different resampler.
-    // Only an unchanged source can bypass the full export's selected resampler.
-    let unresized = output == (f64::from(doc.size.width), f64::from(doc.size.height));
-    decoded_webp_preview(&encoded?, width, height, estimate, unresized && output == (f64::from(width), f64::from(height)))
+    let same_size = output == (f64::from(width), f64::from(height));
+    let exact = same_size && proxy_uses_export_resampling(doc, output, fields);
+    decoded_webp_preview(&encoded?, width, height, estimate, exact)
 }
 
 fn decoded_webp_preview(encoded: &[u8], width: u32, height: u32, estimate: Option<u64>, output_pixels: bool) -> Result<PreviewPixels, String> {
@@ -1086,10 +1096,9 @@ fn exact_preview(doc: &Document, f: &Map<String, Value>, source_profile: &Profil
     let encoded = photocraft_io::export(&full, &format!("estimate.{format}"), &options.io_options()).ok()?.bytes;
     let bytes = u64::try_from(encoded.len()).ok()?;
     let (w, h) = (full.size.width, full.size.height);
-    let fitted_proxy_already_exact = options.webp_quality.is_some()
-        && w.max(h) <= PREVIEW_PROXY_SIDE
-        && w == doc.size.width
-        && h == doc.size.height;
+    let proxy_fits = w.max(h) <= PREVIEW_PROXY_SIDE;
+    let same_resampling = proxy_uses_export_resampling(doc, (f64::from(w), f64::from(h)), f);
+    let fitted_proxy_already_exact = options.webp_quality.is_some() && proxy_fits && same_resampling;
     let output = (format == "webp" && !fitted_proxy_already_exact && w.max(h) <= texture_side && u64::from(w) * u64::from(h) <= ACTUAL_WEBP_PREVIEW_PIXELS)
         .then(|| decoded_webp_preview(&encoded, w, h, Some(bytes), true).ok())
         .flatten();

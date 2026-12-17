@@ -888,10 +888,8 @@ fn resized_webp_uses_the_selected_resampler_for_actual_pixels() {
             surface.fill_rect(photocraft_geom::Rect::new(x, y, x + 1, y + 1), &[red, green, 1.0 - red, 1.0]);
         }
     }
-    let fields = json!({"format": "webp", "quality": 80, "lossless": false, "scale": 50, "resample": "bicubicSharper"})
-        .as_object()
-        .unwrap()
-        .clone();
+    let fields = json!({"format": "webp", "quality": 80, "lossless": false, "scale": 50, "resample": "bicubicSharper"});
+    let fields = fields.as_object().unwrap().clone();
     let profile = photocraft_engine::color_cmds::document_profile(&doc);
     let proxy = preview_proxy(&doc, &fields, &profile).unwrap();
     let fast = preview_from_proxy(&doc, &proxy, &fields, encode_preview_native).unwrap();
@@ -904,6 +902,15 @@ fn resized_webp_uses_the_selected_resampler_for_actual_pixels() {
     let expected = decoded_webp_preview(&bytes, 48, 32, None, true).unwrap();
     assert_eq!(exact.rgba, expected.rgba, "actual pixels use the export's selected resampler");
     assert_ne!(fast.rgba, exact.rgba, "the detailed source distinguishes the two resamplers");
+
+    for resample in ["nearest", "bilinear"] {
+        let mut fields = fields.clone();
+        fields.insert("resample".into(), json!(resample));
+        let proxy = preview_proxy(&doc, &fields, &profile).unwrap();
+        let fast = preview_from_proxy(&doc, &proxy, &fields, encode_preview_native).unwrap();
+        assert!(fast.output_pixels, "{resample} uses the export resampler");
+        assert!(exact_preview(&doc, &fields, &profile, 1024).unwrap().output.is_none());
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
