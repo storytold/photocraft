@@ -2608,7 +2608,14 @@ fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
         if colors.is_empty() {
             return [0.0; 4];
         }
-        photocraft_algo::quantize::quantize(&mut px, 1, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, photocraft_algo::quantize::AlphaMode::carries(table.transparent));
+        photocraft_algo::quantize::quantize(
+            &mut px,
+            1,
+            &table.colors,
+            photocraft_algo::quantize::Dither::None,
+            0.0,
+            photocraft_algo::quantize::AlphaMode::carries(table.transparent),
+        );
     }
     let [c] = px;
     // Indexed paints nothing below 50 % opacity (#17602): the cleared pixel is the surface default
@@ -2655,7 +2662,14 @@ pub(crate) fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surf
             continue;
         }
         let w = px.len();
-        photocraft_algo::quantize::quantize(&mut px, w, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, photocraft_algo::quantize::AlphaMode::carries(table.transparent));
+        photocraft_algo::quantize::quantize(
+            &mut px,
+            w,
+            &table.colors,
+            photocraft_algo::quantize::Dither::None,
+            0.0,
+            photocraft_algo::quantize::AlphaMode::carries(table.transparent),
+        );
         let mut mapped = changed.into_iter().zip(px).peekable();
         for (i, q) in data.chunks_exact_mut(n).enumerate() {
             if let Some((_, c)) = mapped.next_if(|(j, _)| *j == i) {
