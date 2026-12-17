@@ -28,6 +28,7 @@ const TAG: u64 = 1 << 60;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PreviewOwner {
     OptionsBar,
+    TaskBar,
     CharacterPanel,
     PropertiesPanel,
 }
@@ -98,6 +99,7 @@ pub(crate) fn owner_shown(app: &PhotocraftApp) -> bool {
                 && crate::puppet_ui::bar_key(app).is_none()
                 && crate::perspective_ui::bar_key(app).is_none()
         }
+        PreviewOwner::TaskBar => crate::type_tool::task_bar::eligible(app),
         PreviewOwner::CharacterPanel => panel_shown(app, chrome, "character"),
         PreviewOwner::PropertiesPanel => {
             panel_shown(app, chrome, "properties")

@@ -3,7 +3,7 @@
 //!
 //! Left to right:
 //! 1. the grip (the widget's);
-//! 2. font family dropdown;
+//! 2. font family picker, whose hovered family previews on the text;
 //! 3. font size field, held to the engine's type size range (an entry outside it is clamped, with the range alert);
 //! 4. text colour swatch, disabled while type mask text is edited;
 //! 5. Left / Center / Right alignment toggles, the active one shown on;
@@ -18,18 +18,18 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{EditEvent, IconId};
+use craft::font_manager::picker::FontPicker;
 use craft::keymap::CommandRef;
 use craft::text::ui::character::CharacterWords;
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
 use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, Entry, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::Divider;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::PanelRow;
-use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::MixedMark;
 use craft::ui::runtime::env::{Env, Label};
@@ -169,7 +169,7 @@ fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
 /// The bar's contents for type layer `layer`: font family, size, colour, three alignments, More text options, ⋯ menu.
 fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, layer: u64) {
     use super::defaults::{apply, shown_scale};
-    use super::fonts::{families, selected_style, styles};
+    use super::fonts::{selected_style, styles};
     use super::options_bar::styles_at;
 
     // Current styles — font, size, colour.
@@ -183,14 +183,34 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     };
     let mut alert: Option<RangeAlert> = None;
 
-    // 1. Font family dropdown
-    let font_families = families();
-    let entries: Vec<Entry<String>> = font_families.iter().map(|f| Entry::new(f.clone(), f.clone())).collect();
-    let pick = Select::new(label(tl!("Font")), Bind::bound(&mut fam), &entries).show(ui);
-    if pick.events.committed().is_some() {
+    // 1. Font family: the options bar's font picker, so a hovered family previews on the text as there (#23441).
+    let mut font_state = super::fonts::font_state(app);
+    let pick = {
+        let source = font_state.source();
+        let mut field = FontPicker::new(label(tl!("Font")), Bind::bound(&mut fam), source.catalog).served(source.served).scripts(source.scripts);
+        if let Some(settings) = source.settings {
+            field = field.settings(settings);
+        }
+        if let Some(filters) = source.filters {
+            field = field.filters(filters);
+        }
+        if let Some(text) = source.preview_text {
+            field = field.preview_text(text);
+        }
+        field.show(ui)
+    };
+    super::fonts::finish_font_state(app, font_state);
+    super::values::follow_family(app, crate::type_font_preview::PreviewOwner::TaskBar, pick.preview, pick.rested.as_deref());
+    if let Some(picked) = pick.picked {
+        fam = picked;
         app.ui.tool_options.type_font = fam.clone();
         let st = styles(&fam);
-        if !st.contains(&style) {
+        // A style row picked in an expanded family names its style; a family row keeps the current style if it has it.
+        if let Some(picked_style) = pick.picked_style.filter(|s| st.contains(s)) {
+            style = picked_style;
+            app.ui.tool_options.type_style = style.clone();
+            apply(app, json!({"font": fam, "fontStyle": style}), None);
+        } else if !st.contains(&style) {
             style = st.first().cloned().unwrap_or_else(|| "Regular".into());
             app.ui.tool_options.type_style = style.clone();
             apply(app, json!({"font": fam, "fontStyle": style}), None);
@@ -582,3 +602,7 @@ mod size_field_tests;
 #[cfg(test)]
 #[path = "task_bar_mask_swatch_tests.rs"]
 mod mask_swatch_tests;
+
+#[cfg(test)]
+#[path = "task_bar_font_preview_tests.rs"]
+mod font_preview_tests;
