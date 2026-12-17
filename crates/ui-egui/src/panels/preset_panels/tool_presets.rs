@@ -385,7 +385,7 @@ mod tests {
         app.session.presets_mut().tool_presets.swap(0, 1);
         assert!(!selection_is_current(&app));
         reconcile_selection(&mut app);
-        assert!(app.ui.presets_ui.selected.get("toolPresets").is_none());
+        assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"));
     }
     #[test]
     fn tool_preset_switches_tool_and_options() {
