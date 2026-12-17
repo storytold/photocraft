@@ -128,7 +128,8 @@ fn opentype_id(command: C) -> Option<&'static str> {
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     let command = |c: C| PanelRow::Command(CommandRef::from(c));
     // A submenu PhotoCraft has no entries for yet: greyed, with its arrow, opening nothing. Its key names it in Edit ›
-    // Menus (`panel_item_id`), as the command row it was before, so a saved hidden or colour setting still applies.
+    // Menus (`panel_item_id`), as the command row it was before, so a saved hidden setting still applies. A saved colour
+    // is stored but not drawn: the pinned craft-libs gives submenu rows no tint.
     let greyed_submenu = |key: &str, label: &str| PanelRow::keyed(key.to_string(), PanelRow::SubmenuEnabled(label.to_string().into(), false, Vec::new()));
     let mut rows = vec![
         command(C::ChangeTextOrientation),
