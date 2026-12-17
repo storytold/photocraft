@@ -276,6 +276,20 @@ fn bitmaps_a_reader_would_refuse_are_refused() {
     assert!(nearly_full.add(&preset("Full", full()), Vec::new()).is_err());
 }
 
+/// A brush can bring two tips, so the tips reach a reader's limit before the brushes do. Tips the
+/// file already has take no more room.
+#[test]
+fn more_tips_than_a_reader_keeps_are_refused() {
+    let mut w = AbrWriter::default();
+    w.add(&preset("First", full()), Vec::new()).unwrap();
+    let sample = w.samples[0].clone();
+    w.samples.resize(abr::MAX_BRUSHES, sample);
+    w.add(&preset("Same tips", full()), Vec::new()).unwrap();
+    let other = BrushSettings { tip: TipShape::Sampled(tile(2, 2, 9)).into(), ..Default::default() };
+    let e = w.add(&preset("One more", other), Vec::new()).unwrap_err();
+    assert!(e.contains("\"One more\"") && e.contains("brush tips"), "{e}");
+}
+
 /// A stored tip whose bitmap isn't loaded holds only a small preview, which must never be written as
 /// the brush's tip.
 #[test]

@@ -44,6 +44,10 @@ fn require_interactive_save(app: &PhotocraftApp) -> Result<(), String> {
 
 fn save(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
     require_interactive_save(app)?;
+    // An open dialog refuses another: let it, before building a file that would be thrown away.
+    if app.file_dialog_open() {
+        return app.ask_file(save_request(), |_, _| Ok(Value::Null));
+    }
     let exported = app.run(COMMAND, params)?;
     let bytes = exported["data"]
         .as_str()
@@ -55,25 +59,21 @@ fn save(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let count = exported["count"].as_u64().unwrap_or_default();
+        let done = status(count, &path);
         app.ui.status_error = false;
-        app.ui.status = status(count, &path, exported["warnings"].as_array().map_or(&[], Vec::as_slice));
+        app.ui.status.clone_from(&done);
+        // A notice lists everything the file could not hold.
+        crate::notices::io_result_warnings(app, &exported, &done);
         Ok(json!({"path": path, "count": count, "warnings": exported["warnings"]}))
     })
 }
 
-/// The status line of a finished export; it names what the file could not hold.
-fn status(count: u64, path: &str, warnings: &[Value]) -> String {
-    let message = crate::i18n::fmt(
+/// What a finished export says it did.
+fn status(count: u64, path: &str) -> String {
+    crate::i18n::fmt(
         &crate::i18n::trn(crate::i18n::current(), count, "Exported {n} brush to {file}", "Exported {n} brushes to {file}"),
         &[("file", &crate::file_open::display_name(path))],
-    );
-    match warnings.first().and_then(Value::as_str) {
-        Some(warning) => {
-            let template = "{message} (notes: {n}; {warning})";
-            crate::i18n::fmt(tl!(template), &[("message", &message), ("n", &warnings.len().to_string()), ("warning", warning)])
-        }
-        None => message,
-    }
+    )
 }
 
 fn save_request() -> PickRequest {

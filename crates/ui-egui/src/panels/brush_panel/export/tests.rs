@@ -96,9 +96,34 @@ fn automation_cannot_open_the_save_dialog() {
     assert!(files.requests().is_empty() && written.borrow().is_empty());
 }
 
-/// What the file can't hold is in the status line, not dropped in silence.
+/// A notice lists every setting the file can't hold, not only the first.
 #[test]
-fn the_status_names_what_was_lost() {
-    let line = status(1, "a.abr", &[json!("The blend mode can't be saved in an .abr file: \"X\"")]);
-    assert!(line.contains("a.abr") && line.contains("blend mode"), "{line}");
+fn a_notice_names_everything_that_was_lost() {
+    let (mut app, files, written) = app();
+    let chalk = Arc::make_mut(&mut *app.session.tools.presets).iter_mut().find(|p| p.name == "Chalk").unwrap();
+    chalk.captures.color = true;
+    chalk.brush.aliased = true;
+    save(&mut app, json!({"presets": ["Chalk"]})).unwrap();
+    files.answer(Picked::Paths(vec![PathBuf::from("chalk.abr")])).unwrap();
+    app.poll_file_dialog();
+
+    assert_eq!(written.borrow().len(), 1);
+    assert!(app.ui.status.contains("chalk.abr"), "{}", app.ui.status);
+    let [notice] = app.ui.notices.as_slice() else { panic!("{} notices", app.ui.notices.len()) };
+    for lost in ["color", "smooth edges"] {
+        assert!(notice.lines.iter().any(|line| line.contains(lost)), "{lost}: {:?}", notice.lines);
+    }
+}
+
+/// While a save dialog is open, another export is refused before it is built: the dialog's refusal
+/// comes back, not the export's complaint about the unknown brush.
+#[test]
+fn an_open_dialog_refuses_before_the_export_is_built() {
+    let (mut app, files, _) = app();
+    let unknown = json!({"presets": ["No such brush"]});
+    let from_export = save(&mut app, unknown.clone()).unwrap_err();
+    save(&mut app, json!({"presets": ["Chalk"]})).unwrap();
+    let refused = save(&mut app, unknown).unwrap_err();
+    assert_ne!(refused, from_export);
+    assert_eq!(files.requests().len(), 1);
 }

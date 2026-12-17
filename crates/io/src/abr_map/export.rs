@@ -228,6 +228,10 @@ impl AbrWriter {
         let (depth, data) = encode(tile);
         let id = tile_id(tile, &data);
         if self.sample_ids.insert(id.clone()) {
+            // A reader skips the tips past its limit, and the brushes that use them.
+            if self.samples.len() >= abr::MAX_BRUSHES {
+                return Err(format!("an .abr file holds at most {} brush tips: export fewer brushes at a time", abr::MAX_BRUSHES));
+            }
             self.charge(data.len())?;
             self.samples.push(AbrSample { id: id.clone(), width: tile.width, height: tile.height, depth, data });
         }
