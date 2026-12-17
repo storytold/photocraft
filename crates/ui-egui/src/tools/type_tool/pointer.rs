@@ -1,5 +1,6 @@
-//! The Type tool on the canvas host: a press on shown type edits it, a press elsewhere starts new text
-//! on release (a point, a paragraph box dragged out, or text on or in a path).
+//! The Type tool on the canvas host: a press on shown type edits it (type set in a font that is not installed asks
+//! the missing-font question first), a press elsewhere starts new text on release (a point, a paragraph box dragged
+//! out, or text on or in a path).
 //!
 //! While a session is open the text editor, the text frame and the type transform's move zone take their
 //! presses first (`controls.rs`, shown before the tool runs); the editor commits on a background press.
@@ -349,7 +350,8 @@ fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bo
 }
 
 /// A press at document `(x, y)`: edits the type under it, or answers `Claimed` for a press that makes new text on
-/// release. With a session open the press is not the tool's (the editor, the frame or the move zone had it first).
+/// release. Type set in a font that is not installed is not edited at once: the press opens the missing-font question
+/// and answers `Done`, and the answer starts the edit or not. With a session open the press is not the tool's (the editor, the frame or the move zone had it first).
 /// With no session open a ⌘ press is the Move stand-in's (`Ignored`): ⌘ is the Move tool once the text is committed.
 fn press_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64, mods: Mods) -> ToolAction {
     if app.ui.text_edit.is_some() {
@@ -380,7 +382,6 @@ fn press_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64, mods: 
     if !app.ui.tool.is_type_mask() && super::missing_font_alert::ask(app, id, x, y) {
         return ToolAction::Done;
     }
-
     start_edit_at(app, ctx, id, x, y, false);
     ToolAction::Done
 }
@@ -393,10 +394,12 @@ pub(super) fn start_edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, id: La
     // The caret goes where the click landed in the layout the user saw: a replaced font moves the glyphs. The
     // replacement changes no characters, so the offset still names the same place.
     let seen = replace_missing.then(|| offset_at(app, id, x, y));
+    // The layer is active before the replacement opens the edit's history step, so undo, redo and cancel return to
+    // a step that has it active.
+    let _ = app.session.select_layer(id);
     if replace_missing && !super::missing_font_alert::replace_in_session(app, id, &key) {
         return;
     }
-    let _ = app.session.select_layer(id);
     if begin_edit(app, ctx, id, &key).is_err() {
         return;
     }
