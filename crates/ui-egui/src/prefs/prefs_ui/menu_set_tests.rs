@@ -1397,7 +1397,10 @@ fn a_landed_replacement_stays_saved_when_the_old_file_cannot_be_removed() {
     button(&h, DELETE).click();
     h.run_steps(2);
     answer(&mut h, YES);
-    show_all(&mut h);
+    // The recreated set differs from the deleted one: it hides Layers › Merge Visible instead.
+    let draft = &mut h.state_mut().prefs_rt.shortcuts.as_mut().expect("the dialog is open").menus;
+    draft.hidden = ["layer.mergeVisible".to_string()].into();
+    h.run_steps(2);
     button(&h, SAVE).click();
     h.run_steps(4);
     assert_eq!(row_value(&h), "Painting");
@@ -1407,7 +1410,7 @@ fn a_landed_replacement_stays_saved_when_the_old_file_cannot_be_removed() {
     let line = h.state().ui.status.clone();
     assert!(h.state().ui.status_error && line.contains("not deleted"), "the failed removal is said: {line}");
     let p = h.state().session.prefs();
-    assert!(p.menu_sets["Painting"].hidden.is_empty(), "the saved replacement, not the deleted set: {:?}", p.menu_sets["Painting"]);
+    assert_eq!(p.menu_sets["Painting"].hidden, ["layer.mergeVisible"], "the saved replacement, not the deleted set");
 }
 
 /// A Save that cannot write must not cost the user the file of the set they deleted: only a write that
