@@ -6873,6 +6873,7 @@ dependencies = [
  "craft-metadata",
  "craft-xml",
  "criterion",
+ "fearless_simd",
  "photocraft-color",
  "photocraft-geom",
  "photocraft-raster",
