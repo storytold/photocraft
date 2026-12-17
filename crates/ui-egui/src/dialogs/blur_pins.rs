@@ -221,7 +221,7 @@ pub(crate) fn pins_of(fields: &DialogFields, kind: BlurKind, bounds: [f64; 4]) -
         && let Some(index) = pins.selected
         && let Some(pin) = pins.pins.get_mut(index)
     {
-        if let Some(value) = fields.number("blur").filter(|v| v.is_finite()) {
+        if let Some(value) = fields.number(amount_key(kind)).filter(|v| v.is_finite()) {
             pin.amount = value;
         }
         if let Some(value) = fields.number("centerX").filter(|v| v.is_finite()) {

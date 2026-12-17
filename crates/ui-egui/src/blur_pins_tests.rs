@@ -234,6 +234,13 @@ fn numeric_blur_fields_update_the_selected_pin_payload() {
             "feather": 0.5,
         })
     );
+
+    let mut spin_fields = DialogFields::new();
+    let mut spin = BlurPins::new(BlurKind::Spin, bounds, BlurPin::new(0.5, 0.5, 15.0));
+    spin.pins[0].iris = Some(IrisShape::spin());
+    write_pins(&spin, |k, v| spin_fields.set(k, v));
+    spin_fields.set("blurAngle", FieldValue::Number(37.0));
+    assert_eq!(pins_of(&spin_fields, BlurKind::Spin, bounds).pins[0].amount, 37.0);
 }
 
 /// A smart object over the (100,50)-(300,150) block of a 400x300 document, left as the active layer.
