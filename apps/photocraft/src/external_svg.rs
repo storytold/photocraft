@@ -1417,7 +1417,7 @@ mod native {
             assert!(matches!(updates.try_recv(), Err(mpsc::TryRecvError::Disconnected)), "exactly one delivery");
         }
 
-        /// Exercise burst replacement and queue backpressure independently of the forced read.
+        /// Exercise burst replacement independently of the forced read.
         /// Every delivered snapshot must be complete and the final stable save must arrive.
         #[cfg(unix)]
         #[test]
@@ -1428,6 +1428,8 @@ mod native {
             let mut session = start(owned, initial, None, Duration::from_millis(1), Duration::ZERO).unwrap();
             let final_svg = b"<svg>final</svg>".to_vec();
             let expected = final_svg.clone();
+            let final_renamed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let writer_renamed = final_renamed.clone();
             let writer = thread::spawn(move || {
                 let next = file.with_extension("next");
                 for i in 0..300usize {
@@ -1438,12 +1440,22 @@ mod native {
                 }
                 std::fs::write(&next, &final_svg).unwrap();
                 std::fs::rename(&next, &file).unwrap();
+                writer_renamed.store(true, std::sync::atomic::Ordering::Release);
             });
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut deliveries = 0usize;
             loop {
-                match update(&mut session, deadline) {
-                    Ok(bytes) => {
+                let now = Instant::now();
+                let received = if now >= deadline { Err(mpsc::RecvTimeoutError::Timeout) } else { session.updates.recv_timeout(deadline - now) };
+                let update = received.unwrap_or_else(|error| {
+                    panic!(
+                        "waiting for final SVG: {error:?}, final rename completed: {}, complete deliveries: {deliveries}",
+                        final_renamed.load(std::sync::atomic::Ordering::Acquire)
+                    )
+                });
+                match update {
+                    Ok(save) => {
+                        let bytes = save.bytes;
                         deliveries += 1;
                         assert!(bytes.starts_with(b"<svg>") && bytes.ends_with(b"</svg>"), "a torn save was delivered");
                         // Only the writer's last save has this content.
