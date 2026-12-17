@@ -155,16 +155,20 @@ mod tests {
         assert!(played.is_err() || played.as_ref().is_ok_and(|v| v.get("failed").is_some()), "{text}");
     }
 
-    /// A Photoshop `.atn` file has no PhotoCraft script step: Save Actions refuses an action
-    /// holding one and names the step, rather than writing a file that silently lacks it, and
-    /// `skipUnsupported` leaves it out on request.
+    /// Save Actions keeps a script step as PhotoCraft's own `.atn` step, so loading the file back
+    /// gives the same step with the script it runs; `"skipUnsupported": true` leaves it out.
     #[test]
-    fn an_atn_save_names_the_script_step_it_cannot_write() {
+    fn an_atn_save_keeps_the_script_step_for_photocraft() {
         let mut s = crate::session();
         let steps = recorded(&mut s, "Run A");
         assert_eq!(steps[0][0], "file.scripts.run");
-        let err = s.execute("actions.save", json!({})).unwrap_err().to_string();
-        assert!(err.contains("file.scripts.run") && err.contains("skipUnsupported"), "{err}");
+        let saved = s.execute("actions.save", json!({})).unwrap();
+        assert_eq!(saved["skipped"], json!([]), "{saved}");
+        let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
+        let loaded = crate::cmd::atn_cmds::import(&bytes).unwrap();
+        let step = &loaded.actions[0].steps[0];
+        assert_eq!(step.command, "file.scripts.run");
+        assert_eq!(step.params, json!({"name": "a.js", "source": "1"}));
         let saved = s.execute("actions.save", json!({"skipUnsupported": true})).unwrap();
         assert_eq!(saved["skipped"][0]["id"], "file.scripts.run", "{saved}");
     }

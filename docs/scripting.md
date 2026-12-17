@@ -188,8 +188,9 @@ Where an action is played to its end before the answer comes back (`engine.execu
 `actions.play`, the command line, an agent's headless engine), the step fails with its reason
 rather than leaving a script running behind a reply that says the action finished.
 
-A Photoshop `.atn` file has no PhotoCraft script step: Save Actions refuses an action that holds
-one and names the step, and `"skipUnsupported": true` leaves it out on request.
+Save Actions writes a script step to an `.atn` file as a PhotoCraft step, with the script's
+name and source, so PhotoCraft loads it back as the same step; Photoshop does not run it.
+`"skipUnsupported": true` leaves it out.
 
 ## Scripts that check the app's name
 
