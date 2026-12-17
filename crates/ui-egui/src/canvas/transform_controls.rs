@@ -15,10 +15,10 @@ use super::{Color32, LayerContent, Pos2, Rect, Stroke, Vec2, vec2};
 /// View › Show › Layer Edges: a closed subpath for each targeted layer's content bounds.
 /// During a Move drag the outline follows the offset of the displayed pixels (#2413).
 pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
-    if !app.ui.view.shows(app.ui.view.show.layer_edges) {
+    let st = app.session.documents().get(idx)?;
+    if !app.ui.view.shows(app.document_show(Some(st.doc.id)).layer_edges) {
         return None;
     }
-    let st = app.session.documents().get(idx)?;
     let mut path = BezPath::new();
     for &id in st.selected_layers() {
         if st.doc.is_background(id) {
@@ -81,6 +81,8 @@ fn controls_visible(app: &PhotocraftApp, pressed: bool) -> bool {
         && app.ui.transform.is_none()
         && !app.canvas_tools.mover.dragging()
         && (pressed || !crate::shape_controls::editing(app))
+        // A Blur Gallery dialog's canvas presses are its pins': the box would sit above them and transform the layer.
+        && !crate::blur_pins::gallery_open(app)
 }
 
 fn quick_mask_frame(app: &PhotocraftApp, idx: usize, layer: Option<&BoxState>) -> Option<kurbo::Rect> {
@@ -103,7 +105,20 @@ pub(crate) fn frame(app: &PhotocraftApp) -> Option<kurbo::Rect> {
 fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let st = app.session.active()?;
     let layers = framed_layers(app, pressed);
-    let b = layers.iter().map(|l| photocraft_engine::transform_cmds::transform_frame(&st.doc, l)).filter(|b| !b.is_empty()).reduce(|a, b| a.union(&b))?;
+    // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
+    // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
+    if let [l] = layers.as_slice()
+        && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
+    {
+        return None;
+    }
+    // The box Free Transform opens on them: a lone point type layer's text box, else the
+    // content's frames joined (#20036).
+    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
+    let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
+    if b.is_empty() {
+        return None;
+    }
     // Floating selected pixels are framed by their outline, as their ants are (#7538), not by the
     // selection they were cut with; a frame round other selected layers too keeps them all.
     let alone = matches!(layers.as_slice(), [l] if photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id));

@@ -12,7 +12,7 @@ use photocraft_engine::type_cmds::leading_step_base;
 use photocraft_text::warp::{Placement, Warp};
 
 use super::editing::{kern_pair, selected_styles, step_char_metric, toggle_char_style, toggle_hyphenate};
-use super::layout::{doc_point, hit_at, is_vertical, layout, path_warp};
+use super::layout::{deform, doc_point, hit_at, is_vertical, layout};
 use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
 /// A type layer's text, layout and formatting for one editing session. Geometry is in document units.
@@ -37,7 +37,7 @@ impl<'a> LayerHost<'a> {
 
     fn laid_out(&mut self) -> Option<Laid> {
         let (l, aff, text) = layout(self.app, self.layer)?;
-        let warp = path_warp(self.app, self.layer, &l);
+        let warp = deform(self.app, self.layer, &l);
         Some(Laid { l, aff, text, warp })
     }
 }
@@ -134,6 +134,13 @@ fn next_word_start(text: &str, offset: usize) -> Option<usize> {
     Some(offset + suffix.chars().count() + 1)
 }
 
+/// Whether this line contains a complete nonempty paragraph, including in clipped or wrapped text.
+fn whole_paragraph_line(text: &str, range: &Range<usize>) -> bool {
+    !range.is_empty()
+        && (range.start == 0 || matches!(text.as_bytes().get(range.start - 1), Some(b'\r' | b'\n')))
+        && matches!(text.as_bytes().get(range.end), None | Some(b'\r' | b'\n'))
+}
+
 impl TabKeys for LayerHost<'_> {
     fn tab(&mut self, _: TextSelection, _: bool) -> Option<TextSelection> {
         // Use the editor's default text actions: Tab inserts a character and Shift+Tab does nothing.
@@ -142,6 +149,15 @@ impl TabKeys for LayerHost<'_> {
 }
 
 impl TextEditorHost for LayerHost<'_> {
+    fn plain_page_keys_move_caret(&self) -> bool {
+        // Only point type was measured; paragraph text keeps the shared editor's paging.
+        self.app
+            .session
+            .active()
+            .and_then(|st| text_layer(&st.doc, self.layer))
+            .is_none_or(|text| !matches!(text.shape, photocraft_doc::text::TextShape::Point))
+    }
+
     fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
         Some(self)
     }
@@ -201,16 +217,23 @@ impl TextEditorHost for LayerHost<'_> {
                 g.l.clusters.iter().filter(|c| c.line == li && c.range.start >= a && c.range.end <= b).map(|c| (c.x, c.x + c.advance)).collect();
             let (mut x0, mut x1) = xs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), (p, q)| (lo.min(*p), hi.max(*q)));
             // A selected line break shows as a small sliver past the line end.
+            let mut sliver = None;
             if b > ln.range.end && a <= ln.range.end {
-                x1 = x1.max(ln.x1 + (ln.ascent + ln.descent) * 0.25);
+                let end = ln.x1 + (ln.ascent + ln.descent) * 0.25;
+                x1 = x1.max(end);
                 x0 = x0.min(ln.x1);
+                sliver = Some((ln.x1, end));
             }
             let baseline = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end));
             let (top, bot) = (baseline - ln.ascent, baseline + ln.descent);
             let quad = |p: f32, q: f32| [g.at(p, top), g.at(q, top), g.at(q, bot), g.at(p, bot)];
             if let Some(w) = &g.warp {
-                // On a path each glyph turns on its own; glyphs past the path's end are not drawn, so neither is their highlight.
+                // On a path or warped each glyph bends on its own; glyphs past the path's end are not drawn, so neither is their highlight.
                 for (p, q) in xs.into_iter().filter(|&(p, q)| w.place_glyph(f64::from(p + q) / 2.0) != Placement::Hidden) {
+                    out.push(quad(p, q));
+                }
+                // The break has no glyph of its own: its sliver bends with the line, so a selected break or empty line shows.
+                if let Some((p, q)) = sliver.filter(|&(p, q)| w.place_glyph(f64::from(p + q) / 2.0) != Placement::Hidden) {
                     out.push(quad(p, q));
                 }
             } else if x0 < x1 {
@@ -234,7 +257,7 @@ impl TextEditorHost for LayerHost<'_> {
                 continue;
             }
             let y = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end)) + ln.descent * 0.5;
-            // On a path the run is cut into short pieces so the line bends with it.
+            // On a path or warped the run is cut into short pieces so the line bends with it.
             let n = if g.warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
             for i in 0..n {
                 let (p, q) = (x0 + (x1 - x0) * i as f32 / n as f32, x0 + (x1 - x0) * (i + 1) as f32 / n as f32);
@@ -324,10 +347,16 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
-        if !forward || stop != CaretStop::Word || self.vertical() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
-            return None;
+        match stop {
+            CaretStop::Paragraph => {
+                // The shared editor's paragraph hook does not say whether the key extends the selection, so read Shift
+                // from the frame's input: Ctrl+Shift+Up/Down keep their line selection.
+                let extend = self.app.ctx().input(|i| i.modifiers.shift);
+                self.paragraph_stop(offset, forward, extend)
+            }
+            CaretStop::Word if forward && !self.vertical() && self.app.ctx().os() != egui::os::OperatingSystem::Mac => next_word_start(self.text(), offset),
+            _ => None,
         }
-        next_word_start(self.text(), offset)
     }
 
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
@@ -355,6 +384,36 @@ impl TextEditorHost for LayerHost<'_> {
     }
 }
 
+impl LayerHost<'_> {
+    /// Ctrl+Up to the current paragraph's start and Ctrl+Down to the next one's, on the measured horizontal Type path
+    /// off the Mac. `None` keeps the shared line move: with Shift, in wrapped paragraphs and at unmeasured endpoints.
+    fn paragraph_stop(&mut self, offset: usize, forward: bool, extend: bool) -> Option<usize> {
+        if extend || self.vertical() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
+            return None;
+        }
+        let (layout, _, text) = layout(self.app, self.layer)?;
+        let byte = byte_of(&text, offset);
+        let index = photocraft_text::line_index(&layout, byte);
+        let current = layout.lines.get(index)?;
+        if byte < current.range.start || byte > current.range.end || !whole_paragraph_line(&text, &current.range) {
+            return None;
+        }
+        let target = if forward {
+            let next = layout.lines.get(index + 1)?;
+            if next.paragraph != current.paragraph + 1 || !whole_paragraph_line(&text, &next.range) {
+                return None;
+            }
+            next.range.start
+        } else {
+            if byte == current.range.start {
+                return None;
+            }
+            current.range.start
+        };
+        Some(chars_before(&text, target))
+    }
+}
+
 /// Typed `s` over the session's selection, as the editor's typing does: the caret ends after the new text.
 #[cfg(test)]
 pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
@@ -373,3 +432,11 @@ mod leading_baseline_step_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_right_word_tests.rs"]
 mod ctrl_right_word_tests;
+
+#[cfg(test)]
+#[path = "page_keys_caret_tests.rs"]
+mod page_keys_caret_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "ctrl_up_down_paragraph_tests.rs"]
+mod ctrl_up_down_paragraph_tests;
