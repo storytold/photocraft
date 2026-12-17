@@ -306,3 +306,45 @@ fn headless_keyboard_shortcuts_sets_workspace_keys_and_applies_to_all() {
     assert!(reply.get("changedInUse").is_none());
     assert!(!s.prefs().shortcuts.contains_key("selectMask.hand"), "without applyToAll the workspaces keep their keys");
 }
+
+/// Headless `applyToAll` carries exactly the change the call makes to the toolbar tool's keys, read from the stored
+/// keys after the call: a further key on a tool without a main key, a `null` reset, a workspace key the same call gives
+/// another command, and a workspace key kept on purpose with `removeConflicts: false`.
+#[test]
+fn headless_apply_to_all_carries_only_the_change() {
+    fn keys(s: &photocraft_engine::Session, id: &str, default: &str) -> (Option<String>, Vec<String>) {
+        let prefs = s.prefs();
+        let main = prefs.shortcut(id, Some(default)).map(str::to_owned);
+        let further = prefs.alternates(id, main.as_deref());
+        (main, further)
+    }
+    let run = |s: &mut photocraft_engine::Session, call: serde_json::Value| s.execute("edit.keyboardShortcuts", call).expect("the call");
+
+    // A tool with no main key and K as a further key: clearing K takes it from the workspaces too.
+    let mut s = photocraft_engine::Session::new();
+    run(&mut s, json!({"set": {"tools.select.hand": ""}, "alternates": {"tools.select.hand": ["K"]}, "applyToAll": true}));
+    assert_eq!(keys(&s, "selectMask.hand", "H"), (Some("K".to_owned()), vec![]));
+    run(&mut s, json!({"alternates": {"tools.select.hand": []}, "applyToAll": true}));
+    assert_eq!(keys(&s, "selectMask.hand", "H"), (None, vec![]), "K left the workspace Hand with the toolbar's");
+
+    // A `null` reset of the further keys still carries the new main key.
+    let mut s = photocraft_engine::Session::new();
+    run(&mut s, json!({"set": {"tools.select.hand": "K"}, "alternates": {"tools.select.hand": null}, "applyToAll": true}));
+    assert_eq!(keys(&s, "selectMask.hand", "H"), (Some("K".to_owned()), vec![]));
+    assert_eq!(keys(&s, "fill.hand", "H"), (Some("K".to_owned()), vec![]));
+
+    // The same call gives Black & White the workspace Hand's Q: Hand loses Q as it would without the tick, and gets G.
+    let mut s = photocraft_engine::Session::new();
+    run(&mut s, json!({"set": {"selectMask.hand": "Q"}}));
+    run(&mut s, json!({"set": {"tools.select.hand": "G", "maskView.black_and_white": "Q"}, "applyToAll": true}));
+    assert_eq!(keys(&s, "selectMask.hand", "H"), (Some("G".to_owned()), vec![]));
+    assert_eq!(keys(&s, "maskView.black_and_white", "K"), (Some("Q".to_owned()), vec![]));
+
+    // A workspace key shared on purpose stays shared: only G is new, so only G can take anything.
+    let mut s = photocraft_engine::Session::new();
+    run(&mut s, json!({"set": {"selectMask.hand": "K"}, "removeConflicts": false}));
+    let reply = run(&mut s, json!({"set": {"tools.select.hand": "G"}, "applyToAll": true}));
+    assert!(reply.get("changedInUse").is_none(), "nothing was taken: {reply}");
+    assert_eq!(keys(&s, "selectMask.hand", "H"), (Some("K".to_owned()), vec!["G".to_owned()]));
+    assert_eq!(keys(&s, "maskView.black_and_white", "K"), (Some("K".to_owned()), vec![]), "Black & White keeps K");
+}
