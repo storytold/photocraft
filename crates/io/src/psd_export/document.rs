@@ -26,7 +26,9 @@ fn document_to_psd_with_pattern_limit(doc: &Document, limit: u64) -> Result<PsdF
 
 /// Converts a document to a PSD/PSB file model, returning warnings about
 /// anything that could not be represented. The merged composite is rendered
-/// with `photocraft_compose::flatten`.
+/// with `photocraft_compose::flatten`, unless `keep_opened_merged` is on and the document still
+/// shows what the PSD it was opened from showed: then that file's stored merged image is written
+/// back as it was, whatever `merged_matte` and `merged_compression` say.
 pub fn document_to_psd_with(doc: &Document, opts: &PsdExportOptions) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     document_to_psd_sized(doc, opts, 0, &Interrupt::NONE, PSD_MAX_FILE_SIZE)
 }
@@ -369,6 +371,13 @@ fn prepare_merged_planes<'a>(
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
     let real_merged = opts.maximize_compatibility || ex.records.is_empty() || duotone;
+    if real_merged
+        && opts.keep_opened_merged
+        && let Some(kept) = kept_merged_image(doc, ex, fmt)
+    {
+        ctl.progress(1.0);
+        return kept;
+    }
     let (mut planes, has_alpha) = merged_image(doc, opts, ctl, &fmt, real_merged, layers_share);
     if !has_alpha {
         planes.truncate(cc * doc.size.area() as usize * sample.bytes());
@@ -389,6 +398,45 @@ fn prepare_merged_planes<'a>(
     };
     ctl.progress(1.0);
     MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged }
+}
+
+/// The merged image of the file the document was opened from, written back as it was stored
+/// while the document still shows what it showed then (#4089): the composite the file's author
+/// saw, where our render of the same layers can differ, and the image other programs show. Any
+/// edit since, or a save to another version, depth or mode, renders it again. The extra channels
+/// are written from the document, so the kept ones must be the same planes. The import checked
+/// only the stored image's sizes when it had no extra channels to read from it, so the image must
+/// decode here: one that does not is rendered again, as a save did before.
+fn kept_merged_image<'a>(doc: &'a Document, ex: &mut Ex<'_>, fmt: PixelFormat) -> Option<MergedExport<'a>> {
+    let kept = photocraft_doc::PsdMergedImage::for_unchanged(doc)?;
+    let (mode, depth) = (psd_mode(fmt.mode), psd_depth(fmt.sample));
+    if fmt.mode != doc.mode || kept.version != ex.version.as_u16() || kept.depth != depth || kept.mode != mode.as_u16() {
+        return None;
+    }
+    // A 32-bit merged image is written raw only, as the render does.
+    if fmt.sample == SampleType::F32 && Compression::from_u16(kept.compression) != Compression::Raw {
+        return None;
+    }
+    let has_alpha = kept.has_alpha;
+    let warnings = ex.warnings.len();
+    let mut extra_planes = Vec::new();
+    let (extra, quick_mask_id) = append_extra_channels(doc, ex, &mut extra_planes, has_alpha, fmt.sample);
+    let channels = ex.cc + usize::from(has_alpha) + extra.len();
+    let image_data = ImageData::new(Compression::from_u16(kept.compression), kept.data.to_vec());
+    let header = u16::try_from(channels)
+        .ok()
+        .filter(|&n| n == kept.channels)
+        .map(|n| Header::new(ex.version, doc.size.width, doc.size.height, n, depth, mode))
+        .filter(|header| image_data.decode(header).is_ok_and(|planes| planes.ends_with(&extra_planes)));
+    let Some(header) = header else {
+        ex.warnings.truncate(warnings);
+        return None;
+    };
+    let image_data = match &ex.stage {
+        Some(stage) => stage.image(image_data),
+        None => image_data,
+    };
+    Some(MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged: true })
 }
 
 fn append_extra_channels<'a>(
