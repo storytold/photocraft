@@ -487,14 +487,14 @@ fn find_prompts_obey_the_dialog_backdrop_preference() {
         command(h.state_mut(), "changeAll").unwrap();
         h.run_steps(5);
         assert_eq!(inspect(h.state()).unwrap()["warning"]["layer"], hidden);
-        assert_eq!(warning.get().map(|color| color.a() > 0), Some(dim), "layer warning scrim");
+        assert_eq!(warning.get().is_some_and(|color| color.a() > 0), dim, "layer warning scrim");
         click_behind(&h, behind_pos.get().unwrap());
         h.run_steps(3);
         assert_eq!(behind.get(), 0, "the warning blocks the window even when clear");
         h.key_press(egui::Key::Enter);
         h.run_steps(5);
         assert!(!inspect(h.state()).unwrap()["endMessage"].is_null());
-        assert_eq!(end.get().map(|color| color.a() > 0), Some(dim), "end message scrim");
+        assert_eq!(end.get().is_some_and(|color| color.a() > 0), dim, "end message scrim");
         click_behind(&h, behind_pos.get().unwrap());
         h.run_steps(3);
         assert_eq!(behind.get(), 0, "the end message blocks the window even when clear");
