@@ -275,9 +275,10 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     }
 }
 
-/// The Outline Fill tool's members: Fill (Foreground or Average), Mode (the Paint Bucket's list), Opacity, Anti-alias
-/// and All Layers (what Average reads; greyed for Foreground). Its options are its own, so changing them leaves the
-/// Paint Bucket as it was; Anti-alias is the shared one, as on every selection-shaped tool.
+/// The Outline Fill tool's members: Shape, Style, and the stroke's Width and Position (greyed unless the outline is
+/// stroked), Fill (Foreground or Average), Mode (the Paint Bucket's list), Opacity, Feather, Anti-alias, All Layers
+/// (what Average reads; greyed for Foreground) and New Layer (greyed for Clear). Its options are its own, so changing
+/// them leaves the Paint Bucket as it was; Anti-alias is the shared one, as on every selection-shaped tool.
 pub(super) fn outline_fill_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if app.ui.tool != Tool::OutlineFill {
         return;
@@ -300,7 +301,7 @@ pub(super) fn outline_fill_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     ];
     labelled(ui, tl!("Style"), |ui| {
         Select::new(tl!("Style").to_owned(), bind_tracked!(app.ui.tool_options => outline_fill_style), &styles)
-            .tooltip(tl!("Fill the outline, stroke it, or both (the stroke takes the background color)").to_owned())
+            .tooltip(tl!("Fill the outline, stroke it, or both (Fill & Stroke strokes in the background color)").to_owned())
             .show(ui)
     });
     let stroked = app.ui.tool_options.outline_fill_style != "fill";

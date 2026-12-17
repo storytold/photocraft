@@ -5,8 +5,8 @@
 use std::cell::RefCell;
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{CancelReason, Cursor, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::behavior::kurbo::Rect;
+use craft::behavior::{CancelReason, Cursor, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{LassoTool, MarqueeKind, MarqueeTool, SelectEvent, SelectPhase, SelectionProbe, SelectionShape};
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
