@@ -22,7 +22,7 @@ use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
-use super::panel::{OPENTYPE_BUTTONS, toggle_opentype};
+use super::panel::{opentype_command, toggle_opentype};
 use super::{LayerId, PhotocraftApp, byte_of, json, text_layer};
 use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, digit_name, paragraph_values as style_paragraph_values};
 
@@ -656,7 +656,7 @@ fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
             }
             Step::Kerning(v) => apply_kerning(app, v, key),
             Step::OpenType { tag, on } => {
-                if let Some((_, id, _)) = OPENTYPE_BUTTONS.iter().find(|(t, _, _)| *t == tag) {
+                if let Some(id) = opentype_command(tag) {
                     // The toggle takes the state the button showed.
                     toggle_opentype(app, id, !on);
                 }
