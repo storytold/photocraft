@@ -262,7 +262,7 @@ pub(crate) fn takes_time(cmd: &str, brush: &BrushSettings) -> bool {
 }
 
 /// #18659 was measured for Erase to History in Brush mode on RGB/8 layer pixels.
-fn history_eraser_takes_time(s: &Session, p: &Value, cmd: &str) -> bool {
+pub fn history_eraser_takes_time(s: &Session, p: &Value, cmd: &str) -> bool {
     cmd == "paint.historyBrush"
         && flag(p, "eraseToHistory", false)
         && !flag(p, "pencil", false)

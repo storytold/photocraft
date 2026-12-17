@@ -8,6 +8,7 @@ use egui::{Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use photocraft_doc::{LayerContent, LayerId, TextLayer};
 use photocraft_geom::Affine;
+use photocraft_text::fonts::{DEFAULT_FAMILY, MONO_FAMILY};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -94,6 +95,71 @@ fn assert_affine(a: Affine, b: Affine) {
         // Translations around 100 doc px at a fitted ppp cancel to ~1e-4 in f32 rounding.
         assert!((x - y).abs() < 1e-3, "{a:?} != {b:?}");
     }
+}
+
+fn typed_fallback_harness() -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
+    let mut app = new_app(Tool::Type);
+    app.run("type.create", json!({"text": "x", "font": MONO_FAMILY, "size": 48})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    // `edit_active` begins at the start of this existing layer; append after `x` so this
+    // fixture exercises fallback insertion without replacing its seed character.
+    let edit = app.ui.text_edit.as_mut().unwrap();
+    edit.caret = 1;
+    edit.anchor = 1;
+    let mut h = harness(app);
+    h.event(egui::Event::Text("\u{250}".into()));
+    h.run_steps(2);
+    assert_eq!(text(h.state(), id).text, "x\u{250}");
+    (h, id)
+}
+
+#[test]
+fn transform_move_preserves_requested_font_for_next_typing_after_fallback() {
+    let (mut h, id) = typed_fallback_harness();
+    hold(&mut h, type_command());
+    let f = crate::type_transform::frame(h.state_mut()).expect("the Type text transform frame");
+    let a = to_screen(h.state(), [f.state.pivot.x, f.state.pivot.y]);
+    transform_drag(&mut h, a, a + vec2(40.0, 20.0), type_command());
+    h.event(egui::Event::Text("a".into()));
+    h.run_steps(2);
+
+    let layer = text(h.state(), id);
+    assert_eq!(layer.text, "x\u{250}a");
+    let families: Vec<_> = layer.char_runs().into_iter().map(|run| run.style.font_family).collect();
+    assert_eq!(families, [MONO_FAMILY.to_owned(), DEFAULT_FAMILY.to_owned(), MONO_FAMILY.to_owned()]);
+}
+
+#[test]
+fn transform_move_does_not_retarget_pending_font_after_caret_changes() {
+    let (mut h, id) = typed_fallback_harness();
+    let prior_revision = h.state().ui.type_insertion_style.as_ref().unwrap().revision;
+    hold(&mut h, type_command());
+    let f = crate::type_transform::frame(h.state_mut()).expect("the Type text transform frame");
+    let a = to_screen(h.state(), [f.state.pivot.x, f.state.pivot.y]);
+    let b = a + vec2(40.0, 20.0);
+    h.hover_at(a);
+    h.run_steps(1);
+    transform_press(&mut h, a, true, type_command());
+    for k in 1..=6 {
+        h.hover_at(a + (b - a) * (k as f32 / 6.0));
+        h.run_steps(1);
+    }
+    // A different caret must not inherit the pending style captured for the original caret.
+    let edit = h.state_mut().ui.text_edit.as_mut().unwrap();
+    edit.caret = 1;
+    edit.anchor = 1;
+    transform_press(&mut h, b, false, type_command());
+    hold(&mut h, Modifiers::NONE);
+
+    let state = h.state();
+    let pending = state.ui.type_insertion_style.as_ref().unwrap();
+    assert_eq!(pending.revision, prior_revision, "the old caret style was not retargeted");
+    assert_ne!(state.session.active().unwrap().revision, prior_revision, "the transform committed a new document revision");
+    assert!(crate::tools::type_tool::insertion_style::pending(state).is_none(), "a stale style is not valid at the moved caret");
+    assert!(state.ui.text_edit.as_ref().is_some_and(|edit| edit.layer == id.0 && edit.caret == 1));
 }
 
 /// Done-when 1: the frame (and with it the 8-handle box the overlay draws from it) exists over a

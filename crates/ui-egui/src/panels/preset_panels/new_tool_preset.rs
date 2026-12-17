@@ -1,6 +1,6 @@
 //! The Tool Presets panel's New button (#17816): a name dialog instead of an immediate preset.
 //!
-//! The dialog has a Name field, filled with `<tool name> <n>` (`<tool name> <brush tip> <n>` for the brush tools; `n` is
+//! The dialog has a Name field, filled with `<tool name> <n>` (`<tool name> <brush tip> <size> <n>` for the brush tools; `n` is
 //! the first free number), and, for the tools that stroke with a brush, Include Color, ticked. OK runs `tool.presets.new`
 //! with that name; Cancel adds nothing. The Brush tool first asks whether to make a brush preset instead: Yes opens the
 //! New Brush dialog, No goes on to this one, Cancel stops. A ticked "Don't show again" is kept on No and from then on
@@ -12,6 +12,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use photocraft_engine::paint::brush::TipShape;
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -39,22 +40,20 @@ fn brush_tool(tool: Tool) -> bool {
     tool.is_brushlike()
 }
 
-/// The name the dialog starts with: `<tool name> <tip> <n>` when `tip` is given, else `<tool name> <n>`, with the first
-/// `n` from 1 that no name in `taken` has (the dialog compares names without regard to case, which is stricter than the
-/// engine, whose tool presets compare names exactly).
-pub fn suggested_name(taken: &[String], tool: &str, tip: Option<&str>) -> String {
-    let base = match tip {
-        Some(tip) => format!("{tool} {tip}"),
-        None => tool.to_string(),
+/// The name the dialog starts with, including a saved brush's tip and diameter when present.
+/// The number is the first free one under the dialog's case-insensitive name comparison.
+pub fn suggested_name(taken: &[String], tool: &str, tip: Option<(&str, f32)>) -> String {
+    let (base, size) = match tip {
+        Some((tip, size)) => (format!("{tool} {tip}"), format!(" {size}")),
+        None => (tool.to_string(), String::new()),
     };
-    // The name stays within the presets' limit: the tip's name gives way to the number, and the number is picked on
-    // the name as shortened.
+    // Trim the base before the size and number so a long tip name cannot hide either.
     let limit = photocraft_engine::brush_preset_cmds::MAX_NAME;
     let named = |n: usize| {
-        let number = format!(" {n}");
-        let room = limit.saturating_sub(number.chars().count());
+        let suffix = format!("{size} {n}");
+        let room = limit.saturating_sub(suffix.chars().count());
         let kept: String = base.chars().take(room).collect();
-        format!("{}{number}", kept.trim_end())
+        format!("{}{suffix}", kept.trim_end())
     };
     (1..).map(named).find(|name| !taken.iter().any(|t| t.eq_ignore_ascii_case(name))).unwrap_or_else(|| base.chars().take(limit).collect())
 }
@@ -65,20 +64,26 @@ fn keeps_brush(tool: Tool) -> bool {
     brush_tool(tool) && !matches!(tool, Tool::PatternStamp | Tool::Remove | Tool::AdjustmentBrush)
 }
 
-/// The name of the brush tip a new preset of `tool` is named after: the current brush preset's, when it still exists.
-/// None for a tool whose preset keeps no brush, since the name would name a tip the preset does not have.
-fn tip_name(app: &PhotocraftApp, tool: Tool) -> Option<String> {
-    if !keeps_brush(tool) {
-        return None;
+/// Use the selected preset's name, or describe the current tip when there is no named preset.
+fn tip_name(app: &PhotocraftApp) -> &str {
+    let tools = &app.session.tools;
+    if let Some(preset) = tools.current_preset.as_deref().and_then(|name| tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name))) {
+        return &preset.name;
     }
-    let current = app.session.tools.current_preset.as_deref()?;
-    app.session.tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(current)).map(|p| p.name.clone())
+    let brush = &tools.brush;
+    match &*brush.tip {
+        TipShape::Round if brush.hardness <= 0.0 => tl!("Soft Round"),
+        TipShape::Round if brush.hardness >= 1.0 => tl!("Hard Round"),
+        TipShape::Round => tl!("Round"),
+        TipShape::Sampled(_) | TipShape::Stored(_) => tl!("Sampled Brush"),
+    }
 }
 
 /// The name the dialog suggests for a new preset of `tool` now.
 pub(crate) fn default_name(app: &PhotocraftApp, tool: Tool) -> String {
     let taken: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
-    suggested_name(&taken, tool.label(), tip_name(app, tool).as_deref())
+    let tip = keeps_brush(tool).then(|| (tip_name(app), app.session.tools.brush.size));
+    suggested_name(&taken, tool.label(), tip)
 }
 
 /// The New button: the Brush tool is asked about a brush preset first (unless that was dismissed), every tool then gets

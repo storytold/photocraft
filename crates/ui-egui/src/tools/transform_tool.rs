@@ -42,20 +42,21 @@ pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, leave_warp, warps_active_layer,
     warps_type,
 };
-pub(crate) use begin::{begin_content_aware, begin_from_controls};
+pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, before_save, commit_for_save, committing, unsaved_transform};
+pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, unsaved_transform};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 pub use draw::{SessionShown, show_in_canvas};
-pub(crate) use draw::{moves_selection, selection_map};
-pub(crate) use options_bar::{bar_key, bar_layout_key};
+pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
+pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
-pub(crate) use preview::solo_layer;
-use preview::{Above, composite_image, show_only};
+pub(crate) use preview::show_only;
+use preview::{Above, composite_image, detach_unkept_clips};
 #[cfg(test)]
 use preview::{covering, preview_image};
+pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
@@ -168,6 +169,9 @@ pub struct OpenPreview {
     /// letters that draw outside its text box, or point type's ink past its text box (faux italic,
     /// baseline shift, overhanging glyphs, #20036). They are mapped through the frame's transform.
     texture_rect: Option<photocraft_geom::Rect>,
+    /// The layers under a moving layer whose blend mode reaches them, rendered for its composite
+    /// (#11588).
+    backdrop: crate::transform_fx::Backdrop,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -204,7 +208,12 @@ impl OpenPreview {
             several: None,
             clip: None,
             texture_rect: None,
+            backdrop: crate::transform_fx::Backdrop::default(),
         }
+    }
+
+    pub(crate) fn backdrop(&self) -> &crate::transform_fx::Backdrop {
+        &self.backdrop
     }
 }
 
@@ -226,6 +235,11 @@ struct Several {
     /// The document area the texture covers: the frame grown by the reach of the moving layers'
     /// styles, so a shadow, glow or outside stroke past their content moves with the box.
     rect: photocraft_geom::Rect,
+    /// Each moving layer on its own over `rect`, from the bottom up, when a shown layer that
+    /// stays lies between two of them in the stack (#17842): the preview then composites the
+    /// stack with them where the box puts them ([`preview::StackSource`]), so the layer between
+    /// keeps its place. `None` otherwise: one texture moves over the layers it covers.
+    stack: Option<Vec<(LayerId, egui::ColorImage)>>,
 }
 
 /// Preview preparation can outlive the automation request that opened the box. Respect the
@@ -236,23 +250,21 @@ fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::Automat
 
 impl Several {
     /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers'.
-    /// Unclipped: a clipping base that isn't moving would clip them away (#5239).
+    /// Clipped layers whose clipping base is not moving are detached so the hidden base does not
+    /// clip them away (#5239); clipping groups whose base moves with them stay clipped (#22617), except those
+    /// moving whole over a base that lifts only its selected pixels: the rest of that base stays on
+    /// the canvas, so clipped to the lifted part they would vanish over it.
     fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)]) -> Document {
         let mut d = live.clone();
+        // Before `show_only`: whether a group base moves whole reads its children's own visibility.
+        let lifted_ids: Vec<LayerId> = lifted.iter().map(|(id, _)| *id).collect();
+        detach_unkept_clips(&mut d.layers, ids, &lifted_ids);
         show_only(&mut d.layers, ids);
         for id in ids {
-            if let Some(path) = d.path_of(*id) {
-                for n in 1..path.len() {
-                    if let Some(ancestor) = path.get(..n).and_then(|p| d.layer_at_mut(p)) {
-                        ancestor.clipped = false;
-                    }
-                }
-            }
-            if let Some(l) = d.layer_mut(*id) {
-                l.clipped = false;
-                if l.visible {
-                    let _ = preview::use_unfiltered_smart_pixels(live, l);
-                }
+            if let Some(l) = d.layer_mut(*id)
+                && l.visible
+            {
+                let _ = preview::use_unfiltered_smart_pixels(live, l);
             }
         }
         for (id, surf) in lifted {
@@ -297,6 +309,10 @@ impl Several {
             .filter(|b| !b.is_empty())
             .fold(extent, |a, b| a.union(&b));
         self.rect = ink.inflate(style_reach(&self.moving, &self.ids));
+        if self.stack.is_some() {
+            let alone = self.ids.iter().map(|id| (*id, composite_image(&preview::alone(&self.moving, *id), self.rect, self.max_side).0)).collect();
+            self.stack = Some(alone);
+        }
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
         PreviewPixels::new(image, uv)
     }

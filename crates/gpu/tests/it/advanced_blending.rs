@@ -1265,6 +1265,7 @@ fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
     let mut d = doc(SampleType::F32, true);
     d.layers.push(underlay(&d, 2));
     let gradient = Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::WHITE), (1.0, Color::WHITE)],
         opacity_stops: vec![(0.0, 0.0), (0.5, 1.0), (1.0, 1.0)],
         angle: 0.0,

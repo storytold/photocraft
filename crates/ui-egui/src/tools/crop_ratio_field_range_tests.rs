@@ -34,6 +34,9 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
 
 /// Types `text` into the first ratio field, then Tabs out of it.
 fn type_ratio_width(h: &mut Harness<'static, Box<PhotocraftApp>>, text: &str) {
+    // Typed with the system's decimal mark, as a user types it (a comma locale reads "0.125" as no number).
+    let mark = craft::i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
+    let text = &text.replace('.', &mark.to_string());
     h.query_all_by_role(egui::accesskit::Role::SpinButton)
         .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Width")))
         .expect("the ratio's Width field")

@@ -124,6 +124,24 @@ impl AuthorizedWorkspace {
         Some(root.configured_path.join(relative))
     }
 
+    /// Whether a scoped write would replace the tracked source.
+    pub fn replaces_file(&self, requested: &str, source: &Path) -> bool {
+        #[cfg(windows)]
+        if let Some(entry) = self.unc_replacement_location(requested) {
+            let source = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+            return entry == source || entry.to_string_lossy().eq_ignore_ascii_case(&source.to_string_lossy());
+        }
+        self.write_location(requested).is_some_and(|target| photocraft_engine::file_cmds::same_destination(target, source))
+    }
+
+    /// A UNC write replaces the named entry without following its final component.
+    #[cfg(windows)]
+    pub(crate) fn unc_replacement_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref().filter(|root| is_unc_root(root))?;
+        let relative = scoped_path(path, root).ok()??;
+        Some(below_root(root, &relative))
+    }
+
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
             return Err(AutomationError::PathNotAuthorized(format!("{DENIED}: read authority is absent")));
@@ -923,14 +941,17 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "swatches.import"
         | "style.presets.importAsl"
         | "layer.layerStyle.contours.load"
-        | "curves.presets.load" => {
+        | "curves.presets.load"
+        | "tool.presets.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" => {
+        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" | "tool.presets.save" => {
             params.get("path").is_some()
         }
+        // GRD treats a null path as a request for data, just like an omitted path.
+        "gradient.presets.exportGrd" => params.get("path").is_some_and(|path| !path.is_null()),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
