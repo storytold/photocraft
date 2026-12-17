@@ -5,8 +5,6 @@
 //! A pass applies only the edit events of its own input (the controls report only those), so a second pass in one
 //! frame never applies an earlier pass's events again.
 
-use std::sync::PoisonError;
-
 use craft::behavior::{EditEvent, Mixed, Preview};
 use craft::font_manager::axes::{FontAxis, NamedInstance};
 use craft::text::ui::DocUnit;
@@ -317,13 +315,28 @@ pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
 /// Every character style at the target is in a font the font database cannot supply: the family and style then show
 /// in square brackets, as the reference application marks a missing font. A selection that mixes missing and
 /// installed fonts keeps the plain names (not measured), as do the tool defaults and the wait for the font scan.
+///
+/// Read every frame, so it never waits for the shared text engine: while a background job sets type with it (the
+/// Free Transform box's sharpened type, #25135), the answer last read for the same styles and fonts stands.
 fn fonts_missing(app: &PhotocraftApp, chars: &[CharStyle]) -> bool {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(u64, Vec<CharStyle>, bool)>> = const { std::cell::RefCell::new(None) };
+    }
     if target(app).is_none() {
         return false;
     }
     let Some(engine) = photocraft_text::try_shared() else { return false };
-    let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
-    chars.iter().all(|c| photocraft_engine::type_extra_cmds::style_font_missing(&mut engine.fonts, c))
+    let generation = photocraft_text::fonts::shared_generation();
+    let mut engine = match engine.try_lock() {
+        Ok(engine) => engine,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return LAST.with_borrow(|last| last.as_ref().is_some_and(|(g, styles, missing)| *g == generation && styles == chars && *missing));
+        }
+    };
+    let missing = chars.iter().all(|c| photocraft_engine::type_extra_cmds::style_font_missing(&mut engine.fonts, c));
+    LAST.with_borrow_mut(|last| *last = Some((generation, chars.to_vec(), missing)));
+    missing
 }
 
 /// A missing font's family or style name as the type controls show it.
