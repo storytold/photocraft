@@ -57,6 +57,22 @@ fn kind_label(layer: &Layer) -> String {
     }
 }
 
+/// Whether the Properties panel shows a type layer's Character section on this pass: an
+/// unmasked, non-artboard, non-frame text layer active (or a type edit target), as
+/// [`layer_body`] and [`crate::type_tool::type_properties`] require. Read outside the memoized
+/// panel body so a replay still counts as the owner being available (`type_font_preview`).
+pub(super) fn shows_character(app: &PhotocraftApp) -> bool {
+    if crate::type_tool::target(app).is_none() {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return false };
+    if crate::mask_props_ui::targeted(app, layer) || crate::mask_props_ui::vector_targeted(app, layer) {
+        return false;
+    }
+    matches!(layer.content, LayerContent::Text(_)) && layer.artboard().is_none() && layer.frame.is_none()
+}
+
 /// The Properties panel body: the document and layer properties, mask properties when a mask
 /// thumbnail is targeted, and an adjustment layer's controls. The target (document, active layer,
 /// mask targets, the layer the panel was opened for) keys the inspector, so a field's typing or

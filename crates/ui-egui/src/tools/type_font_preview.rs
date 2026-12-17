@@ -28,14 +28,17 @@ pub struct TypeFontPreview {
     absent_passes: u32,
 }
 
-/// Which font control owns the live preview: the Type options bar's font list, or the Character
-/// panel's. Each drawn pass stamps its control in `PhotocraftApp::font_preview_drawn`;
-/// [`end_if_owner_absent`] ends a preview whose owner stopped drawing (its bar was hidden).
+/// Which font control owns the live preview: the Type options bar's font list, the Properties
+/// panel's Character section, or the standalone Character panel's. Each drawn pass stamps its
+/// control as available in `PhotocraftApp::font_preview_available`; [`end_if_owner_absent`] ends
+/// a preview whose owner stopped showing (its bar was hidden).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FontPreviewOwner {
     /// The options bar's Type bar (`type_tool::options_bar`).
     OptionsBar,
-    /// The Character panel (`type_tool::panel`).
+    /// The Properties panel's Character section (`type_tool::panel` via `type_properties`).
+    PropertiesPanel,
+    /// The Character panel (`type_tool::panel` via `character_panel`).
     CharacterPanel,
 }
 
@@ -43,25 +46,30 @@ impl FontPreviewOwner {
     fn index(self) -> usize {
         match self {
             FontPreviewOwner::OptionsBar => 0,
-            FontPreviewOwner::CharacterPanel => 1,
+            FontPreviewOwner::PropertiesPanel => 1,
+            FontPreviewOwner::CharacterPanel => 2,
         }
     }
 }
 
-/// Stamp that `owner`'s font control drew this pass.
-pub(crate) fn note_drawn(app: &mut PhotocraftApp, owner: FontPreviewOwner) {
-    app.font_preview_drawn[owner.index()] = true;
+/// Number of font control owners; the availability stamps have one slot per owner.
+pub(crate) const OWNERS: usize = 3;
+
+/// Stamp that `owner`'s font control is available this pass: it drew its controls, or its panel
+/// body was shown (outside the memoized body, so a replayed panel still counts as available).
+pub(crate) fn note_available(app: &mut PhotocraftApp, owner: FontPreviewOwner) {
+    app.font_preview_available[owner.index()] = true;
 }
 
 /// End the preview when its owning control is gone: the options bar hidden by its Window toggle
-/// (a flag, checked directly), or the Character panel unseen for two chrome passes in a row (its
-/// dock visibility has no such flag; one ownerless pass alone is a relayout pass and keeps the
-/// preview). Hiding the bar mid-hover means no `Preview::Ended` will ever arrive from it (#23896).
-/// Another control's absence never ends it (#5152).
+/// (a flag, checked directly), or a panel unseen for two chrome passes in a row (one ownerless
+/// pass alone is a relayout pass and keeps the preview). Hiding the bar mid-hover means no
+/// `Preview::Ended` will ever arrive from it (#23896). Another control's absence never ends it
+/// (#5152). The sweep runs after the frame painted, so an ended preview asks for a repaint.
 pub(crate) fn end_if_owner_absent(app: &mut PhotocraftApp) {
     let chrome = app.font_chrome_drawn;
-    let drawn = app.font_preview_drawn;
-    app.font_preview_drawn = [false; 2];
+    let available = app.font_preview_available;
+    app.font_preview_available = [false; OWNERS];
     app.font_chrome_drawn = false;
     let mut end = false;
     if let Some(p) = app.type_font_preview.as_mut() {
@@ -69,11 +77,11 @@ pub(crate) fn end_if_owner_absent(app: &mut PhotocraftApp) {
             FontPreviewOwner::OptionsBar => {
                 end = !app.ui.panels.options_bar;
             }
-            FontPreviewOwner::CharacterPanel => {
-                if chrome && !drawn[p.owner.index()] {
+            FontPreviewOwner::PropertiesPanel | FontPreviewOwner::CharacterPanel => {
+                if chrome && !available[p.owner.index()] {
                     p.absent_passes += 1;
                     end = p.absent_passes >= 2;
-                } else if drawn[p.owner.index()] {
+                } else if available[p.owner.index()] {
                     p.absent_passes = 0;
                 }
             }
@@ -81,6 +89,7 @@ pub(crate) fn end_if_owner_absent(app: &mut PhotocraftApp) {
     }
     if end {
         clear(app);
+        app.ctx().request_repaint();
     }
 }
 
@@ -281,6 +290,9 @@ mod tests {
 
     /// A preview ends when its owning control is hidden (its bar hidden mid-hover, so no
     /// `Ended` arrives), and only then: another control ending, or merely not drawing, keeps it (#23896, #5152).
+    /// Properties and the Character panel are separate owners: hiding Property's Character section
+    /// does not end the Character panel's preview and the reverse, and a panel whose body replays
+    /// still counts as available.
     #[test]
     fn a_preview_ends_when_its_owner_stops_drawing() {
         let mut app = app_with_type_layer();
@@ -290,21 +302,47 @@ mod tests {
         // Another control reports its preview ended: not the owner, so the preview stands.
         follow(&mut app, None, None, FontPreviewOwner::CharacterPanel);
         assert_eq!(previewed(&app), Some("JetBrains Mono"));
+        follow(&mut app, None, None, FontPreviewOwner::PropertiesPanel);
+        assert_eq!(previewed(&app), Some("JetBrains Mono"));
 
         // The options bar hidden (Window › Options off): the sweep ends its preview.
         app.ui.panels.options_bar = false;
         end_if_owner_absent(&mut app);
         assert_eq!(previewed(&app), None);
 
-        // The Character panel as owner: a drawn pass keeps it, two chrome passes without it end it.
+        // The Character panel as owner: a shown pass keeps it, two chrome passes without it end it.
         app.ui.panels.options_bar = true;
         follow(&mut app, Some("JetBrains Mono"), None, FontPreviewOwner::CharacterPanel);
         assert_eq!(previewed(&app), Some("JetBrains Mono"));
+        note_available(&mut app, FontPreviewOwner::CharacterPanel);
+        app.font_chrome_drawn = true;
+        end_if_owner_absent(&mut app);
+        assert_eq!(previewed(&app), Some("JetBrains Mono"), "a shown panel keeps the preview");
+        // Properties drawing instead of Character does not count for the Character panel's preview.
+        note_available(&mut app, FontPreviewOwner::PropertiesPanel);
         app.font_chrome_drawn = true;
         end_if_owner_absent(&mut app);
         assert_eq!(previewed(&app), Some("JetBrains Mono"), "one ownerless chrome pass is a relayout pass");
+        note_available(&mut app, FontPreviewOwner::PropertiesPanel);
         app.font_chrome_drawn = true;
         end_if_owner_absent(&mut app);
-        assert_eq!(previewed(&app), None);
+        assert_eq!(previewed(&app), None, "two chrome passes without the Character panel end its preview");
+
+        // Properties as owner: the Character panel's availability does not keep it alive.
+        follow(&mut app, Some("JetBrains Mono"), None, FontPreviewOwner::PropertiesPanel);
+        note_available(&mut app, FontPreviewOwner::CharacterPanel);
+        app.font_chrome_drawn = true;
+        end_if_owner_absent(&mut app);
+        assert_eq!(previewed(&app), Some("JetBrains Mono"));
+        note_available(&mut app, FontPreviewOwner::CharacterPanel);
+        app.font_chrome_drawn = true;
+        end_if_owner_absent(&mut app);
+        assert_eq!(previewed(&app), None, "the Character panel drawing does not keep the Properties preview");
+        // A panel whose body replays still stamps its owner as available.
+        follow(&mut app, Some("JetBrains Mono"), None, FontPreviewOwner::PropertiesPanel);
+        note_available(&mut app, FontPreviewOwner::PropertiesPanel);
+        app.font_chrome_drawn = true;
+        end_if_owner_absent(&mut app);
+        assert_eq!(previewed(&app), Some("JetBrains Mono"), "a replayed Properties panel counts as available");
     }
 }

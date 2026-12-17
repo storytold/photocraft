@@ -63,16 +63,18 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
         return;
     }
     let unit = values::doc_unit(app);
+    let owner =
+        if standalone_panel { crate::type_font_preview::FontPreviewOwner::CharacterPanel } else { crate::type_font_preview::FontPreviewOwner::PropertiesPanel };
     if character {
         // Only the Character panel has the anti-aliasing select; Properties has it in Type Options.
-        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, standalone_panel));
+        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, standalone_panel, owner));
     }
     if paragraph {
         Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit, standalone_panel));
     }
 }
 
-fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
+fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool, owner: crate::type_font_preview::FontPreviewOwner) {
     let shown = values::character_values(app);
     let families = fonts::families();
     let styles = values::style_names(app, &shown);
@@ -88,12 +90,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     let mut out = controls.show(ui);
     fonts::finish_font_state(app, font_state);
     values::apply_character_events(app, &out.edits);
-    values::follow_family(
-        app,
-        std::mem::take(&mut out.preview_family),
-        out.rested_family.as_deref(),
-        crate::type_font_preview::FontPreviewOwner::CharacterPanel,
-    );
+    values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref(), owner);
     if let Some(request) = out.requests.take_color() {
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
     }

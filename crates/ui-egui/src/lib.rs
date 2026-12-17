@@ -706,11 +706,12 @@ pub struct PhotocraftApp {
     pub(crate) type_box_preview: Option<type_box_preview::TypeBoxPreview>,
     /// A font hovered in the Type tool's font picker, shown live (`type_font_preview`).
     pub(crate) type_font_preview: Option<type_font_preview::TypeFontPreview>,
-    /// Which font controls drew this pass, by `type_font_preview::FontPreviewOwner` index: the
-    /// frame's sweep ends a preview whose owner stopped drawing (#23896).
-    pub(crate) font_preview_drawn: [bool; 2],
+    /// Which font controls were available this pass, by `type_font_preview::FontPreviewOwner`
+    /// index: their menus drew, or their panel showed (outside its memoized body). The frame's
+    /// sweep ends a preview whose owner stopped being available (#23896).
+    pub(crate) font_preview_available: [bool; crate::tools::type_font_preview::OWNERS],
     /// Whether the app chrome drew this pass (`ui_body` ran): a pass without it says nothing
-    /// about either font control, so the sweep keeps the preview then.
+    /// about the font controls, so the sweep keeps the preview then.
     pub(crate) font_chrome_drawn: bool,
     /// The colour under a text or gradient stop Color Picker, shown live before OK (`color_picker_preview`).
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,

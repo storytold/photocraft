@@ -34,6 +34,15 @@ struct PanelBody<'a> {
 
 /// Panel `id`'s body, replaying while [`panel`]'s version holds.
 pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
+    // A panel that shows this pass is available even when its memoized body replays: the font
+    // hover preview's owner sweep must not mistake a replay for the panel having been hidden.
+    match id {
+        "properties" if super::properties::shows_character(app) => {
+            crate::type_font_preview::note_available(app, crate::type_font_preview::FontPreviewOwner::PropertiesPanel);
+        }
+        "character" => crate::type_font_preview::note_available(app, crate::type_font_preview::FontPreviewOwner::CharacterPanel),
+        _ => {}
+    }
     let version = panel(app, id);
     let body = PanelBody { id, version, app };
     let _ = MemoView::new(("photocraft.panel", id), body, |body: &mut PanelBody<'_>, ui: &mut egui::Ui| {
