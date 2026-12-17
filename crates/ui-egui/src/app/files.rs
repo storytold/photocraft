@@ -1343,4 +1343,105 @@ mod tests {
             assert!(!app.saving(), "the save finished");
         }
     }
+
+    /// An app whose automation saves record their file through `location` and run in the background until the
+    /// returned flag is set, with a new document open.
+    fn app_with_held_automation_saves(
+        location: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> (Box<PhotocraftApp>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let release = Arc::new(AtomicBool::new(false));
+        let save = {
+            let release = release.clone();
+            Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                while !release.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(Vec::new())
+            }) as crate::AutomationSaveFn
+        };
+        let services = crate::Services {
+            export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+            write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            automation_save: Some(save),
+            automation_write_location: Some(Box::new(location)),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.background_jobs = true;
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        (app, release)
+    }
+
+    fn finish_held_saves(app: &mut PhotocraftApp, release: &std::sync::atomic::AtomicBool) {
+        release.store(true, std::sync::atomic::Ordering::Release);
+        let ctx = app.ctx().clone();
+        for _ in 0..200 {
+            if !app.saving() {
+                break;
+            }
+            jobs_ui::tick(app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.saving(), "the saves finished");
+    }
+
+    /// A running save is compared by the file it resolved when it started. Once the write root's link points at
+    /// another folder, a second save of the same name still writes through the held folder (its location now
+    /// spelled by the canonical root), so it waits; the link's spelling resolved again would name the other folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_save_keeps_its_file_after_the_write_root_link_is_retargeted() {
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let (held, other, alias) = (dir.path().join("held"), dir.path().join("other"), dir.path().join("alias"));
+        std::fs::create_dir_all(&held).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&held, &alias).unwrap();
+        let root = Arc::new(Mutex::new(alias.clone()));
+        let (mut app, release) = {
+            let root = root.clone();
+            app_with_held_automation_saves(move |path| root.lock().ok().map(|root| root.join(path).to_string_lossy().into_owned()))
+        };
+        app.save_automation(Some("t.psd".into())).unwrap();
+        assert_eq!(app.jobs.saves.len(), 1, "the automation save is running");
+
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+        *root.lock().unwrap() = std::fs::canonicalize(&held).unwrap();
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        assert!(app.save_automation(Some("t.psd".into())).is_err(), "the second save writes the running save's file");
+        assert!(app.save_automation(Some("u.psd".into())).is_ok(), "another file in the folder is written");
+        finish_held_saves(&mut app, &release);
+    }
+
+    /// Two names that differ only in case are one file in a folder that ignores case, also before either save has
+    /// written it; in a folder that keeps case they are two files.
+    #[test]
+    fn a_save_to_a_case_variant_of_a_running_save_s_new_file_follows_the_folder_s_case_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let ignores_case = {
+            std::fs::write(work.join("Probe"), b"").unwrap();
+            let ignores = work.join("probe").exists();
+            std::fs::remove_file(work.join("Probe")).unwrap();
+            ignores
+        };
+        let root = work.to_string_lossy().into_owned();
+        let (mut app, release) = app_with_held_automation_saves(move |path| Some(std::path::Path::new(&root).join(path).to_string_lossy().into_owned()));
+        app.save_automation(Some("Draft.psd".into())).unwrap();
+        assert_eq!(app.jobs.saves.len(), 1, "the automation save is running");
+        assert!(!work.join("Draft.psd").exists(), "the running save has not written its file yet");
+
+        app.background_jobs = false;
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let variant = work.join("draft.psd").to_string_lossy().into_owned();
+        assert_eq!(app.write_document(variant, &ExportSettings::default(), true).is_err(), ignores_case, "draft.psd waits only where it names Draft.psd");
+        let other = work.join("other.psd").to_string_lossy().into_owned();
+        assert!(app.write_document(other, &ExportSettings::default(), true).is_ok(), "another file in the folder is written");
+        finish_held_saves(&mut app, &release);
+    }
 }

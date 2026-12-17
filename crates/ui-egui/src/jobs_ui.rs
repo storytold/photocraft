@@ -159,6 +159,10 @@ pub struct SaveJob {
     /// Where an automation save's file is on disk, recorded instead of `path` (its request path,
     /// relative to the write root as it was when the save started; #21863).
     pub location: Option<String>,
+    /// The file the save writes, resolved when it started ([`file_written`]): a later save is
+    /// compared with this, not with `location` resolved again, which a retargeted link in the write
+    /// root's spelling would point elsewhere.
+    written: Option<std::path::PathBuf>,
     pub state: Arc<SaveState>,
     /// The job has ended (cancelled, say) but its worker may still be running: kept until it
     /// returns, so quitting and another save to the same file wait for it.
@@ -499,13 +503,13 @@ fn file_written(path: &str, location: Option<&str>, automation: bool) -> Option<
 
 /// Why a write to `path` (an automation save's file also by its `location`) must wait: a running save writes
 /// the same file. One writer per file, so an older snapshot can't land after a newer one; saves are compared by
-/// the file they write, which a document an automation save recorded names by its location (#21863). Without a
-/// location, the request paths are compared. Inline writes ask too, as a recorded File › Save does while a
-/// background save runs.
+/// the file they write, which a document an automation save recorded names by its location (#21863), a running
+/// save by the file it resolved when it started. Without a location, the request paths are compared. Inline
+/// writes ask too, as a recorded File › Save does while a background save runs.
 pub(crate) fn save_running_to(app: &PhotocraftApp, path: &str, location: Option<&str>, automation: bool) -> Option<String> {
     let file = file_written(path, location, automation);
-    let same = |s: &SaveJob| match (&file, file_written(&s.path, s.location.as_deref(), s.automation)) {
-        (Some(file), Some(running)) => photocraft_engine::file_cmds::same_file(file, running),
+    let same = |s: &SaveJob| match (&file, &s.written) {
+        (Some(file), Some(running)) => photocraft_engine::file_cmds::same_resolved_destination(file, running),
         _ => s.path == path,
     };
     let name = crate::file_open::display_name(path);
@@ -573,7 +577,21 @@ fn start_save_typed(
         Started::Job(job) => {
             // Preferences › File Handling › Save in Background, read when the save starts.
             let foreground = !app.session.prefs().file_handling.save_in_background;
-            app.jobs.saves.push(SaveJob { job, doc, revision, path, copy, automation, location, state, ended: false, foreground, close_when_saved: false });
+            let written = file_written(&path, location.as_deref(), automation);
+            app.jobs.saves.push(SaveJob {
+                job,
+                doc,
+                revision,
+                path,
+                copy,
+                automation,
+                location,
+                written,
+                state,
+                ended: false,
+                foreground,
+                close_when_saved: false,
+            });
             // Control and MCP requests wait on it, as for other jobs.
             app.jobs.last_started = Some(job);
             // The status bar's progress readout names the save; clear any old message.
