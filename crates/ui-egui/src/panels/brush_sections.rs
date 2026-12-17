@@ -311,10 +311,6 @@ impl Pane<'_> {
         let mut steps = f64::from(d.fade_steps);
         // The chooser restricts new selections, not editing a loaded Rotation response curve.
         let preserve_rotation_curve = !angle && transfer;
-        let mut row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped);
-        if preserve_rotation_curve {
-            row = row.curve_for_unoffered(Control::Rotation);
-        }
         let mut curve_toggled = false;
         if pressure_override {
             Row::new().show(ui, |ui, _| {
@@ -327,6 +323,10 @@ impl Pane<'_> {
                 });
             });
         } else {
+            let mut row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped);
+            if preserve_rotation_curve {
+                row = row.curve_for_unoffered(Control::Rotation);
+            }
             let result = row.show(ui);
             if self.out.note_events(&result.steps) {
                 d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
