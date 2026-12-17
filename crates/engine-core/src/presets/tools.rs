@@ -69,7 +69,7 @@ fn cut_name(name: &str, cmd: &str) -> Result<String> {
 }
 
 /// Read saved tool presets entry by entry, preserving duplicate names and order.
-/// Exactly empty names created by inline rename survive reload; whitespace-only names still do not.
+/// One exactly empty name created by inline rename survives reload; whitespace-only names still do not.
 pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
     let Some(entries) = value.as_array() else { return Vec::new() };
     let mut presets: Vec<ToolPreset> = Vec::new();
@@ -84,7 +84,7 @@ pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
             let Ok(name) = checked_name(&preset.name, "") else { continue };
             name
         };
-        if preset.tool.trim().is_empty() {
+        if preset.tool.trim().is_empty() || (name.is_empty() && presets.iter().any(|p| p.name.is_empty())) {
             continue;
         }
         if !preset.options.is_object() {
