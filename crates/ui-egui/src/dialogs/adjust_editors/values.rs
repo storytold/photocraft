@@ -328,6 +328,7 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
             let method = if v.get("method").and_then(Value::as_str) == Some("absolute") { SelectiveMethod::Absolute } else { SelectiveMethod::Relative };
             AdjustValue::SelectiveColor { value: SelectiveColor::new(ranges, method) }
         }
+        "hueCurves" => AdjustValue::HueCurves { curves: super::hue_curves::read(&v) },
         other => return Err(format!("no editor for adjustment `{other}`")),
     })
 }
@@ -443,6 +444,7 @@ pub(crate) fn kind_name(value: &AdjustValue) -> &'static str {
         AdjustValue::Threshold { .. } => "threshold",
         AdjustValue::GradientMap { .. } => "gradientMap",
         AdjustValue::SelectiveColor { .. } => "selectiveColor",
+        AdjustValue::HueCurves { .. } => "hueCurves",
     }
 }
 
@@ -554,6 +556,7 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
                 out.insert((*key).into(), json!(row));
             }
         }
+        AdjustValue::HueCurves { curves } => super::hue_curves::write(&mut out, curves),
     }
     let out = Value::Object(out);
     if matches!(value, AdjustValue::Levels { .. } | AdjustValue::Curves { .. }) && cx.gray() { neutral_colour_records(kind_name(value), &out) } else { out }

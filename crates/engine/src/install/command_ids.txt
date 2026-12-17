@@ -84,6 +84,8 @@ layer.newAdjustmentLayer.selectiveColor
 image.adjustments.selectiveColor
 layer.newAdjustmentLayer.colorLookup
 image.adjustments.colorLookup
+layer.newAdjustmentLayer.hueCurves
+image.adjustments.hueCurves
 layer.layerStyle.dropShadow
 layer.layerStyle.innerShadow
 layer.layerStyle.outerGlow
