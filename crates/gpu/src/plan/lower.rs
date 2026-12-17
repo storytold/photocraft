@@ -6,9 +6,13 @@ use photocraft_color::SampleType;
 pub(super) enum Paint<'a> {
     None,
     Color([f32; 3]),
-    Gradient(&'a Gradient),
-    /// A glow's gradient with its opacity gain (`effects::paint_glow`).
-    GlowGradient(&'a Gradient, f32),
+    /// A gradient, dithered when the flag is set (Gradient Overlay's Dither, `effects::paint_gradient`).
+    Gradient(&'a Gradient, bool),
+    /// A Gradient Overlay's gradient (`effects::paint_gradient_overlay`), dithered when the flag is set.
+    OverlayGradient(&'a Gradient, bool),
+    /// A glow's gradient with its opacity gain, Jitter and whether it colours the whole shape, as
+    /// an inner glow's does (`effects::paint_glow`).
+    GlowGradient(&'a Gradient, f32, f32, bool),
     Pattern(&'a Pattern, Placement),
 }
 
@@ -28,6 +32,13 @@ pub(super) fn placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale
     let inv_scale = if s.is_finite() && s > 0.0 { 1.0 / s.max(photocraft_compose::pattern::MIN_PLACEMENT_SCALE) } else { 1.0 };
     let a = f64::from(angle).to_radians();
     Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
+}
+
+/// `Placement::overlay`: a Pattern Overlay's placement, read from compose so the shader samples
+/// the same tile coordinates as `effects::paint_pattern` (#14961).
+pub(super) fn overlay_placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+    let (origin, cs, inv_scale) = photocraft_compose::pattern::Placement::overlay(anchor, link, phase, scale, angle).parts();
+    Placement { origin, cs, inv_scale }
 }
 
 /// Whether `layer` blends with the special eight taking its own alpha as Fill: Transparency
@@ -278,7 +289,7 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             p[0][3] = if adjust::float_tone_extrapolates(adj, Some(depth), mode) { 1.0 } else { 0.0 };
             (7, p, Some(cached_rows(adj, depth, || adjust::tone_luts_depth(adj, Some(depth)).iter().take(3).map(|t| to_row(t)).collect())))
         }
-        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
             let sat = adjust::colorize_saturation(saturation / 100.0, lightness / 100.0, *colorize, Some(depth));
             p[0] = [*hue, sat, lightness / 100.0, if *colorize { 1.0 } else { 0.0 }];
             if !*colorize && ranges.iter().any(|r| !r.is_neutral()) {
@@ -289,7 +300,17 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
                 (8, p, None)
             }
         }
-        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if adjust::vibrance_modern::applies(*vibrance, *saturation, *use_legacy, Some(depth), mode)
+                && let Some(table) = adjust::vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): one measured table (Temperature, Tint and the slider) in
+            // the LUT rows, as for Temperature and Tint alone, with the older maths' sliders at 0.
+            p[0] = [0.0, 0.0, transfer_exponent(transfer), 1.0];
+            p[3][0] = 1.0;
+            (9, p, Some(table))
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             // compose::adjust::vibrance_px; 32-bit samples aren't clipped at 1.
             let hi = if depth == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
             p[0] = [vibrance / 100.0, saturation / 100.0, transfer_exponent(transfer), hi];
@@ -378,8 +399,9 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither { 1.0 } else { 0.0 }, 0.0];
             (16, p, Some(rows))
         }
-        // Identity on the CPU too (not evaluated there).
-        Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => (0, p, None),
+        // Identity on the CPU too (not evaluated there). RAW Develop is never planned: the planner
+        // leaves it to the CPU (`Planner::adjust`).
+        Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } | Adjustment::RawDevelop { .. } => (0, p, None),
     }
 }
 

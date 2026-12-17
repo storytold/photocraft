@@ -17,7 +17,7 @@ use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
-use crate::type_cmds::{apply_char_props, apply_para_props, refresh_at};
+use crate::type_cmds::{apply_char_props, apply_para_props, check_list, check_list_marker, refresh_at};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
@@ -130,6 +130,11 @@ fn perturbed_para() -> ParagraphStyle {
         direction: TextDirection::Rtl,
         hyphenate: true,
         style_sheet: None,
+        list: Some(photocraft_doc::text::ListStyle {
+            tier: 7,
+            start: 7,
+            ..photocraft_doc::text::ListStyle::numbered(photocraft_doc::text::Numbering::UpperRoman, "\u{1}")
+        }),
     }
 }
 
@@ -161,7 +166,13 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
         // Names shared by the model and the panels (`color`, `align`, `caps`, …) are read as
         // model values when they parse as such, else as panel values ("#ff0000", "center").
         let one: StyleAttrs = std::iter::once((k.clone(), x.clone())).collect();
-        if char_keys.contains(k) && ts::validate::<CharStyle>(&one).is_ok() {
+        // A `list` object without `marker` is the `type.setStyle` form (which refuses a typo or
+        // an empty object): the model form would read it as the default bullet, since it
+        // ignores unknown keys.
+        let list_command_form = k == "list" && x.as_object().is_some_and(|o| !o.contains_key("marker"));
+        if list_command_form {
+            friendly.insert(k.clone(), x.clone());
+        } else if char_keys.contains(k) && ts::validate::<CharStyle>(&one).is_ok() {
             c.insert(k.clone(), x.clone());
         } else if para_keys.contains(k) && ts::validate::<ParagraphStyle>(&one).is_ok() {
             pa.insert(k.clone(), x.clone());
@@ -171,9 +182,22 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     }
     if !friendly.is_empty() {
         let f = Value::Object(friendly.clone());
-        let fc = touched(perturbed_char(), |st| {
+        check_list(&f).map_err(|m| bad(cmd, m))?;
+        let mut fc = touched(perturbed_char(), |st| {
             apply_char_props(st, &f);
         });
+        let family = f.get("font").or_else(|| f.get("family")).and_then(Value::as_str);
+        if let Some(family) = family
+            && fc.get("font_family").and_then(Value::as_str) == Some(family)
+            && f.get("fontStyle").and_then(Value::as_str).is_none()
+            && f.get("postscriptName").and_then(Value::as_str).is_none()
+        {
+            // Choosing a family for text can resolve or clear its face. A sparse style stores
+            // only the chosen family. An exact PostScript alias is a face choice and is
+            // normalized to its actual family. Model fields already in `c` stay authored.
+            fc.remove("font_style");
+            fc.remove("postscript_name");
+        }
         let fp = touched(perturbed_para(), |st| {
             apply_para_props(st, &f);
         });
@@ -185,6 +209,14 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     }
     ts::validate::<CharStyle>(&c).map_err(|e| bad(cmd, e))?;
     ts::validate::<ParagraphStyle>(&pa).map_err(|e| bad(cmd, e))?;
+    // A model-form list (`{"marker":{"Bullet":{"marker":…}}}`) bypasses `check_list`: its marker
+    // and suffix are held to the same one-line rule here.
+    if let Some(list) = pa.get("list") {
+        let list: Option<photocraft_doc::text::ListStyle> = serde_json::from_value(list.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+        if let Some(list) = &list {
+            check_list_marker(list).map_err(|m| bad(cmd, m))?;
+        }
+    }
     Ok((c, pa))
 }
 

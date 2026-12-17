@@ -172,6 +172,12 @@ fn enter_over_a_fraction_raises_the_alert_and_does_not_fill() {
     assert!(is_open(&h, super::COMMAND), "the dialog is still open after the alert");
     assert_eq!(value(&h), Some(21.0), "it shows the rounded value");
 
+    // The dialog opens on Content-Aware; choose Foreground so OK measures the foreground opacity.
+    let id = h.state().framework.dialogs.stack().top().expect("the Fill dialog");
+    let ctx = h.state().ctx().clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "contents", json!("foreground")).unwrap();
+    h.run_steps(4);
+
     h.get_by_label("OK").click();
     h.run_steps(4);
     assert!(!is_open(&h, super::COMMAND), "OK applies");

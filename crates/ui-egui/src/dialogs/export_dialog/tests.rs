@@ -130,20 +130,21 @@ fn export_as_opens_with_the_settings_used_last() {
     h.run_steps(2);
     let mut chosen = dialog_options(&h);
     chosen.format = "jpg".into();
-    chosen.quality = 88;
+    // A step of JPG's 1..7 Quality scale (#13722).
+    chosen.quality = 3;
     chosen.size = DialogSize::Scale(37.0);
     chosen.transparency = false;
-    chosen.metadata = ExportMetadata::All;
+    chosen.metadata = ExportMetadata::Copyright;
     chosen.bits = 24;
     export_with(&mut h, id, &chosen);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
 
     let again = reopen(&mut h, open);
     assert_eq!(again.format, "jpg");
-    assert_eq!(again.quality, 88);
+    assert_eq!(again.quality, 3);
     assert_eq!(again.size, DialogSize::Scale(37.0));
     assert!(!again.transparency);
-    assert_eq!(again.metadata, ExportMetadata::All);
+    assert_eq!(again.metadata, ExportMetadata::Copyright);
     assert_eq!(again.bits, 24);
 }
 
@@ -163,7 +164,7 @@ fn a_replayed_export_needs_a_path_and_a_known_format() {
     // A setting of the wrong type or out of the dialog's range is an error, not its default.
     for (key, v) in [
         ("scale", json!("50")),
-        ("scale", json!(5000)),
+        ("scale", json!(9000)),
         ("quality", json!(0)),
         ("transparency", json!("yes")),
         ("metadata", json!("some")),
@@ -256,14 +257,14 @@ fn a_remembered_pixel_size_keeps_this_images_proportions() {
     assert_eq!(*sizes.borrow(), [(20, 15)]);
 }
 
-/// A remembered linked width this image can't take within the Scale field's 1..=1000 %
-/// (2000 px on a 100 px image) opens at 100 %.
+/// A remembered linked width this image can't take within the Scale field's 1..=7500 % (#13738)
+/// (20000 px on a 100 px image) opens at 100 %.
 // PLAN: production fell back to the remembered percent; `ExportOptions::fitted` falls back to 100 % (phase 6 compares).
 #[test]
 fn a_remembered_pixel_size_out_of_scale_falls_back_to_the_percent() {
     let mut h = harness(export_app(100, 100));
     remember_options(&h, |o| {
-        o.size = DialogSize::pixels(2000, 1500);
+        o.size = DialogSize::pixels(20_000, 15_000);
         o.lock_aspect = true;
     });
     let options = reopen(&mut h, open);
@@ -310,10 +311,13 @@ fn remembering_keeps_only_the_dialog_settings() {
     let source = PixelSize::new(1200, 800);
     let mut options = ExportOptions::default();
     options.format = "jpg".into();
-    options.quality = 40;
+    // #13722: JPG's quality is a step of the dialog's 1..7 scale, so a remembered one reads back as
+    // itself; the old 1..100 values are mapped by `jpg_quality_tests`.
+    options.quality = 4;
     options.size = DialogSize::pixels(600, 400);
     options.lock_aspect = false;
-    options.metadata = ExportMetadata::Exif;
+    // #13729: Metadata is None or Copyright and Contact Info.
+    options.metadata = ExportMetadata::Copyright;
     options.profile = ExportProfile::Srgb;
     options.embed_profile = false;
     options.bits = 32;
@@ -331,8 +335,13 @@ fn remembering_keeps_only_the_dialog_settings() {
 
 /// A red/blue checkerboard at `depth`, one pixel per square.
 fn checker_doc(depth: photocraft_doc::SampleType) -> Document {
+    checker_doc_sized(depth, 5, 3)
+}
+
+/// [`checker_doc`] at `width` × `height`.
+fn checker_doc_sized(depth: photocraft_doc::SampleType, width: u32, height: u32) -> Document {
     use photocraft_doc::{Color, ColorMode, Size};
-    let mut doc = Document::with_background("checker", Size::new(5, 3), ColorMode::Rgb, depth, Color::WHITE);
+    let mut doc = Document::with_background("checker", Size::new(width, height), ColorMode::Rgb, depth, Color::WHITE);
     let b = doc.bounds();
     let surf = doc.layers[0].surface_mut().unwrap();
     let fmt = surf.format();
@@ -388,6 +397,25 @@ fn nearest_neighbor_doubles_each_pixel_into_an_exact_block() {
         assert!(blended, "{depth:?}: Bicubic Automatic blends neighbouring squares");
         assert!(!nearest(&f));
     }
+}
+
+/// Export As › Resample › Nearest Neighbor: the preview shows the export's own pixels, so a
+/// one-pixel checkerboard stays pure red and blue instead of greying where squares average (#23168).
+#[test]
+fn nearest_neighbor_preview_keeps_pixels_unblended() {
+    let doc = checker_doc_sized(photocraft_doc::SampleType::U8, 512, 512);
+    let mut f = Map::new();
+    f.insert("format".into(), json!("png"));
+    f.insert("scale".into(), json!(100));
+    let blended = |f: &Map<String, Value>| {
+        let proxy = default_preview_proxy(&doc, f).unwrap();
+        let pixels = preview_pixels(&proxy, f, None);
+        pixels.rgba.as_chunks::<4>().0.iter().any(|p| p[0] > 0 && p[2] > 0)
+    };
+    f.insert("resample".into(), json!("nearest"));
+    assert!(!blended(&f), "Nearest Neighbor's preview keeps hard pixels");
+    f.insert("resample".into(), json!("bilinear"));
+    assert!(blended(&f), "a smoothing method's preview is reduced by averaging");
 }
 
 /// Resample is remembered with the other settings: OK with Nearest Neighbor, and the next dialog
@@ -481,7 +509,7 @@ fn the_estimate_is_the_exported_files_size() {
         Map::from_iter([("format".into(), json!("jpg")), ("scale".into(), json!(100)), ("quality".into(), json!(32)), ("embedProfile".into(), json!(false))]);
     let actual = photocraft_io::export(&default_export_document(&doc, &f, None).unwrap(), "x.jpg", &settings(&f).io_options()).unwrap().bytes.len() as u64;
     let proxy = default_preview_proxy(&doc, &f).unwrap();
-    let old = estimate_native(&doc, &proxy, &f).unwrap();
+    let old = preview_from_proxy(&doc, &proxy, &f, encode_preview_native).unwrap().estimate.unwrap();
     assert!((old as f64 / actual as f64 - 1.0).abs() > 0.1, "the proxy estimate was off: {old} vs {actual}");
 
     let ctx = egui::Context::default();
@@ -584,7 +612,7 @@ fn export_document_scales_and_flattens() {
     assert_eq!(out.layers.len(), 1);
     let proxy = default_export_document(&doc, &f, Some(40)).unwrap();
     assert_eq!(proxy.size.width, 40);
-    assert_eq!(settings(&f).jpeg_quality, Some(85));
+    assert_eq!(settings(&f).jpeg_quality, Some(93), "no quality key: the scale's step 6, the default of #13722");
 }
 
 /// Read the main JPEG frame, skipping complete segments rather than searching marker bytes:
@@ -640,7 +668,7 @@ fn jpeg_export_sampling_skips_embedded_thumbnail() {
 }
 
 /// High-quality JPEG must keep the colour detail of a transparent graphic over its background;
-/// lower qualities use chroma subsampling, including at the quality-50 boundary.
+/// the lower steps of Export As's 1..7 Quality scale subsample the chroma (#7985, #13722).
 #[test]
 fn jpeg_export_preserves_fine_colour_edges() {
     use photocraft_doc::{Color, ColorMode, Layer, SampleType, Size};
@@ -658,7 +686,7 @@ fn jpeg_export_preserves_fine_colour_edges() {
             let fields = json!({"format": "jpg", "quality": quality, "scale": 100}).as_object().unwrap().clone();
             let out = default_export_document(&doc, &fields, None).unwrap();
             let encoded = photocraft_io::export(&out, "detail.jpg", &settings(&fields).io_options()).unwrap();
-            let expected_sampling = if quality <= 50 { [(2, 2), (1, 1), (1, 1)] } else { [(1, 1); 3] };
+            let expected_sampling = if jpg_quality_step(u8::try_from(quality).unwrap()) <= 4 { [(2, 2), (1, 1), (1, 1)] } else { [(1, 1); 3] };
             assert_eq!(jpeg_sampling_factors(&encoded.bytes), expected_sampling, "{depth:?}, quality {quality}: JPEG sampling");
             let decoded = photocraft_codecs::decode(&encoded.bytes).unwrap().convert(photocraft_codecs::ChannelLayout::Rgb, photocraft_codecs::SampleType::U8);
             assert_eq!(decoded.dimensions(), (32, 16), "{depth:?}, quality {quality}");
@@ -679,12 +707,25 @@ fn jpeg_export_preserves_fine_colour_edges() {
 }
 
 #[test]
-fn jpeg_export_settings_follow_quality_sampling_cutoff() {
-    for quality in 1..=100 {
-        let fields = json!({"format": "jpg", "quality": quality}).as_object().unwrap().clone();
+fn jpeg_export_settings_follow_the_quality_scale() {
+    // #13722: each of the seven steps writes its fixed encoder quality, and the 4:2:0 / 4:4:4 split
+    // follows the step. A quality an older setting still carries takes the nearest step.
+    for (carried, want_quality, want_sampled) in [
+        (1u32, 20u8, true),
+        (2, 35, true),
+        (3, 50, true),
+        (4, 65, true),
+        (5, 75, false),
+        (6, 93, false),
+        (7, 100, false),
+        (43, 50, true),
+        (85, 93, false),
+        (100, 100, false),
+    ] {
+        let fields = json!({"format": "jpg", "quality": carried}).as_object().unwrap().clone();
         let options = settings(&fields).io_options();
-        assert_eq!(options.encode.jpeg_quality, quality);
-        assert_eq!(options.encode.jpeg_chroma_subsampling, quality <= 50, "quality {quality}");
+        assert_eq!(options.encode.jpeg_quality, want_quality, "quality {carried}");
+        assert_eq!(options.encode.jpeg_chroma_subsampling, want_sampled, "quality {carried}");
     }
     // Save As retains the codec's existing sampling default.
     assert!(ExportSettings::default().io_options().encode.jpeg_chroma_subsampling);
@@ -762,11 +803,51 @@ fn layered_preview_runs_outside_the_ui_frame() {
     let proxy = default_preview_proxy(&doc, &tiff_fields).unwrap();
     let options = photocraft_io::ExportOptions { tiff_layers: true, xmp: photocraft_io::XmpEmbed::None, ..Default::default() };
     let actual_bytes = photocraft_io::export(&proxy, "estimate.tif", &options).unwrap().bytes.len();
-    assert_eq!(estimate_native(&doc, &proxy, &tiff_fields), Some(scaled_estimate(actual_bytes, &doc, &proxy, &tiff_fields)));
+    let preview = preview_from_proxy(&doc, &proxy, &tiff_fields, encode_preview_native).unwrap();
+    assert_eq!(preview.estimate, Some(scaled_estimate(actual_bytes, &doc, &proxy, &tiff_fields)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn lossy_webp_preview_displays_the_decoded_estimate_once_per_quality() {
+    let mut doc =
+        Document::with_background("detail", photocraft_doc::Size::new(48, 32), ColorMode::Rgb, photocraft_doc::SampleType::U8, photocraft_doc::Color::WHITE);
+    let id = doc.layers[0].id;
+    let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+    for y in 0..32 {
+        for x in 0..48 {
+            let red = ((x * 23 + y * 13) % 32) as f32 / 31.0;
+            let green = ((x * 5 + y * 17) % 16) as f32 / 15.0;
+            surface.fill_rect(photocraft_geom::Rect::new(x, y, x + 1, y + 1), &[red, green, 1.0 - red, 1.0]);
+        }
+    }
+    let mut previous = None;
+    for quality in [40, 80] {
+        let fields = json!({"format": "webp", "quality": quality, "lossless": false}).as_object().unwrap().clone();
+        let proxy = default_preview_proxy(&doc, &fields).unwrap();
+        let mut encoded = Vec::new();
+        let preview = preview_from_proxy(&doc, &proxy, &fields, |proxy, name, settings| {
+            assert_eq!(settings.webp_quality, Some(quality));
+            encoded = encode_preview_native(proxy, name, settings)?;
+            Ok(encoded.clone())
+        })
+        .unwrap();
+        let decoded = photocraft_codecs::decode_with(&encoded, &Default::default())
+            .unwrap()
+            .convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+        assert_eq!((preview.width, preview.height), (48, 32));
+        assert_eq!(preview.rgba, decoded.data(), "the picture uses the encoded pixels");
+        assert_eq!(preview.estimate, Some(encoded.len() as u64));
+        if let Some(low) = previous.take() {
+            assert_ne!(low, preview.rgba, "quality changes the preview pixels");
+        }
+        previous = Some(preview.rgba);
+    }
 }
 
 /// Picking a format in the dialog's list gives it the quality its Export preference holds, JPEG
-/// and WebP each their own.
+/// and WebP each their own. JPEG's preference carries the old 1..100 scale, so it opens on the
+/// nearest step of the 1..7 Quality scale and writes that step's encoder quality (#13722).
 #[test]
 fn switching_export_formats_uses_independent_quality_preferences() {
     let mut app = export_app(20, 10);
@@ -779,7 +860,7 @@ fn switching_export_formats_uses_independent_quality_preferences() {
     open(h.state_mut()).unwrap();
     h.run_steps(3);
     let size = PixelSize::new(20, 10);
-    for (label, jpeg, webp) in [("WebP", None, Some(72)), ("JPG", Some(43), None)] {
+    for (label, jpeg, webp) in [("WebP", None, Some(72)), ("JPG", Some(50), None)] {
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Format").click();
         h.run_steps(3);
         h.get_by_label(label).click();
@@ -1069,7 +1150,8 @@ fn profile_and_metadata_follow_the_existing_exporter() {
     f.insert("metadata".into(), json!("all"));
     f.insert("embedProfile".into(), json!(true));
     let all = settings(&f);
-    assert!(all.xmp_all && all.embed_metadata && all.embed_icc);
+    // The earlier All loads as Copyright and Contact Info (#13729).
+    assert!(!all.xmp_all && all.xmp_contact && all.embed_metadata && all.embed_icc);
 
     let mut doc = Document::with_background(
         "x",
@@ -1096,7 +1178,7 @@ fn profile_and_metadata_follow_the_existing_exporter() {
     f.insert("embedProfile".into(), json!(true));
     let kept = photocraft_io::export(&converted, "out.jpg", &settings(&f).io_options()).unwrap().bytes;
     assert!(kept.windows(b"ICC_PROFILE".len()).any(|w| w == b"ICC_PROFILE"));
-    assert!(kept.windows(b"secret".len()).any(|w| w == b"secret"));
+    assert!(!kept.windows(b"secret".len()).any(|w| w == b"secret"), "no copyright or contact field to keep");
     assert_eq!(doc, before);
 }
 
@@ -1121,7 +1203,7 @@ fn a_panorama_previews_at_its_own_proportions_with_no_transparent_bands() {
         photocraft_doc::Color::WHITE,
     );
     let f = Map::from_iter([("format".into(), json!("jpg")), ("scale".into(), json!(100))]);
-    let pixels = super::preview_pixels(&default_preview_proxy(&doc, &f).unwrap(), None);
+    let pixels = super::preview_pixels(&default_preview_proxy(&doc, &f).unwrap(), &f, None);
     assert_eq!(pixels.rgba.len(), pixels.width * pixels.height * 4);
     assert!(pixels.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255), "every preview pixel of an opaque image is opaque");
 }

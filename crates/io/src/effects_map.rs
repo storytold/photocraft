@@ -9,7 +9,7 @@ use photocraft_doc::adjust::CurvePoint;
 use photocraft_doc::effects::GradientInterpolation;
 use photocraft_doc::{
     Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, Contour, Effect, FxCommon, FxPaint, Glow, GlowSource, GlowTechnique, Gradient, Satin,
-    Shadow, StrokeFx, StrokePosition,
+    Shadow, StrokeFill, StrokeFx, StrokePosition,
 };
 
 use crate::blocks::{
@@ -162,7 +162,7 @@ fn psd_contour_points(points: &[CurvePoint]) -> Vec<usize> {
 /// The most points Photoshop reads in an effect's contour (`ShpC` › `Crv `): a layer whose effects
 /// carry a longer one fails to load ("A problem was encountered reading layer … program error"),
 /// and Photoshop then drops all of its effects; 16 loads (#9556).
-const PSD_CONTOUR_POINTS: usize = 16;
+pub const PSD_CONTOUR_POINTS: usize = 16;
 fn contour_value(c: &Contour) -> Value {
     let (name, points) = match c {
         Contour::Linear => ("Linear".to_string(), vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }]),
@@ -233,14 +233,33 @@ fn parse_glow(d: &Descriptor, inner: bool) -> Glow {
 }
 
 fn parse_stroke(d: &Descriptor) -> StrokeFx {
+    let mut fill = StrokeFill::default();
     let paint = match enum_of(d, "PntT") {
-        Some(b"GrFl") => FxPaint::Gradient(gradient_from(d)),
+        Some(b"GrFl") => {
+            let mut gradient = gradient_from(d);
+            // The reference application's own gradient (stops, midpoints, Smoothness, method) behind the baked
+            // stops, as a Gradient Overlay keeps it, so the Method shows and a save writes it (#16766).
+            fill.interpolation = get_desc(d, "Grad").and_then(|g| crate::blocks::gradient_interpolation(g, crate::blocks::gradient_method(d), false));
+            if let Some(src) = &fill.interpolation {
+                gradient.stops = crate::gradient_bake::bake_interpolation(src);
+                if let Some(opacity) = crate::gradient_bake::bake_interpolation_opacity(src) {
+                    gradient.opacity_stops = opacity;
+                }
+            }
+            fill.dither = bool_of(d, "Dthr");
+            FxPaint::Gradient(gradient)
+        }
         Some(b"Ptrn") => {
             let p = get_desc(d, "Ptrn");
             let text = |k: &str| match p.and_then(|p| p.get(k)) {
                 Some(Value::Text(t)) => t.to_string_lossy(),
                 _ => String::new(),
             };
+            // Link with Layer (`Lnkd`, on unless false) and the phase, as the Layer Style page edits them (#16766).
+            fill.link = !matches!(d.get("Lnkd"), Some(Value::Boolean(false)));
+            // A non-finite phase would render as NaN and make the document unsavable: that axis reads as 0.
+            let axis = |p: &Descriptor, k: &str| Some(f(p, k, 0.0)).filter(|v| v.is_finite()).unwrap_or(0.0);
+            fill.phase = get_desc(d, "phase").map_or((0.0, 0.0), |p| (axis(p, "Hrzn"), axis(p, "Vrtc")));
             FxPaint::Pattern { name: text("Nm  "), id: text("Idnt"), scale: pct(d, "Scl ", 1.0) }
         }
         _ => FxPaint::Color(color(d, "Clr ")),
@@ -255,6 +274,7 @@ fn parse_stroke(d: &Descriptor) -> StrokeFx {
         },
         paint,
         overprint: bool_of(d, "overprint"),
+        fill,
     }
 }
 
@@ -392,6 +412,11 @@ pub fn effects_from_descriptor(d: &Descriptor) -> (bool, Vec<Effect>) {
             }
         }
     }
+    // The layer stores its effects in Photoshop's canonical dialog list order (drop shadow last),
+    // not the descriptor's key order — the Layers panel's rows then match the Layer Style dialog.
+    // Export groups by kind whatever the order, and the unchanged-effects verbatim path compares
+    // two parses, so re-saving a file Photoshop wrote still passes through byte-identically.
+    photocraft_doc::sort_effects_canonical(&mut out);
     (master, out)
 }
 
@@ -486,7 +511,10 @@ fn write_one(e: &Effect) -> (&'static str, Descriptor) {
                 FxPaint::Color(c) => {
                     d.with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("SClr") }).with("Clr ", Value::Descriptor(color_to_desc(c)))
                 }
-                FxPaint::Gradient(g) => gradient_keys(d.with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("GrFl") }), g, None),
+                FxPaint::Gradient(g) => {
+                    gradient_keys(d.with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("GrFl") }), g, s.fill.interpolation.as_ref())
+                        .with("Dthr", Value::Boolean(s.fill.dither))
+                }
                 FxPaint::Pattern { name, id, scale } => d
                     .with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("Ptrn") })
                     .with(
@@ -497,7 +525,16 @@ fn write_one(e: &Effect) -> (&'static str, Descriptor) {
                                 .with("Idnt", Value::Text(UnicodeString::new_nul(id))),
                         ),
                     )
-                    .with("Scl ", unit(b"#Prc", scale * 100.0)),
+                    .with("Scl ", unit(b"#Prc", scale * 100.0))
+                    .with("Lnkd", Value::Boolean(s.fill.link))
+                    .with(
+                        "phase",
+                        Value::Descriptor(
+                            Descriptor::new("Pnt ")
+                                .with("Hrzn", Value::Double(f64::from(s.fill.phase.0)))
+                                .with("Vrtc", Value::Double(f64::from(s.fill.phase.1))),
+                        ),
+                    ),
             };
             ("FrFX", d)
         }
@@ -697,6 +734,8 @@ pub fn parse_lrfx(data: &[u8]) -> Option<(bool, Vec<Effect>)> {
         }
         at = b + size;
     }
+    // Canonical dialog list order, as `effects_from_descriptor` does.
+    photocraft_doc::sort_effects_canonical(&mut out);
     Some((true, out))
 }
 

@@ -13,6 +13,9 @@ use crate::PhotocraftApp;
 /// The display name of a smart filter (its command's label without the ellipsis). A Photoshop
 /// filter PhotoCraft doesn't implement shows its own name and is marked as kept as is.
 pub(crate) fn filter_label(f: &photocraft_doc::SmartFilter) -> String {
+    if f.params["__mockupSurface"] == true {
+        return tl!("Mockup Settings").to_string();
+    }
     let command = f.command.as_str();
     if command == photocraft_engine::smart_cmds::UNSUPPORTED_FILTER {
         let name = f.params.get("name").and_then(Value::as_str).unwrap_or("Smart filter");
@@ -165,6 +168,39 @@ pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm:
             return;
         }
     };
+    if f.params["__mockupSurface"] == true {
+        let settings = [
+            ("depth", "__mockupDepth", 100),
+            ("perspective", "__mockupPerspective", 100),
+            ("environmentLighting", "__mockupLighting", 75),
+            ("fineTexture", "__mockupTexture", 65),
+            ("accentHighlightsAndShadows", "__mockupAccent", 0),
+            ("surfaceNormals", "__mockupNormals", 0),
+            ("colorSegmentation", "__mockupSegmentation", 0),
+            ("colorMasking", "__mockupColorMask", 0),
+            ("colorTolerance", "__mockupColorTolerance", 25),
+        ];
+        let mut recorded: serde_json::Map<String, Value> =
+            settings.into_iter().map(|(key, stored, default)| (key.to_owned(), f.params.get(stored).cloned().unwrap_or(json!(default)))).collect();
+        recorded.insert("surface".into(), f.params.get("__mockupMode").cloned().unwrap_or(json!("architecture")));
+        recorded.insert("color".into(), f.params.get("__mockupMaskColor").cloned().unwrap_or(json!("#808080")));
+        crate::filter_dialog::open_smart_edit_with_spec(
+            app,
+            "filter.mockup.settings",
+            tl!("Mockup Settings"),
+            r#"{"surface":"architecture|fabric","depth":0..200=100,"perspective":0..100=100,"environmentLighting":0..100=75,"fineTexture":0..100=65,"accentHighlightsAndShadows":0..100=0,"surfaceNormals":0..100=0,"colorSegmentation":0..100=0,"colorMasking":0..100=0,"color":color,"colorTolerance":0..100=25}"#,
+            &recorded,
+            target,
+        );
+        return;
+    }
+    // A plug-in's dialog is generated from its manifest, not from an engine command spec.
+    if f.command == photocraft_engine::plugin_cmds::RUN {
+        if let Err(e) = crate::plugin_ui::open_smart_filter(app, &f.params, target) {
+            crate::notices::error(app, e);
+        }
+        return;
+    }
     match crate::adjust_dialog::open_smart_filter_checked(app, &f.command, &f.params, target.clone()) {
         Ok(_) => return,
         // The editor refuses these parameters (a CMYK Channel Mixer, #8047): say why instead of opening nothing.
@@ -191,6 +227,8 @@ pub fn preview_command<'a>(key: &str, command: &'a str, captured: &Value) -> &'a
         crate::smart_filter_dialog::COMMAND
     } else if crate::smart_filter_dialog::is_target(captured) {
         "layer.smartFilter.setParams"
+    } else if crate::filter_layer_dialog::is_target(captured) {
+        photocraft_engine::filter_layer::SET
     } else {
         command
     }
@@ -201,6 +239,10 @@ pub fn confirm_command(app: &PhotocraftApp, captured: &Value, command: String, p
     // One builder for the preview and for OK, so the two cannot differ.
     if crate::smart_filter_dialog::is_target(captured) {
         return crate::smart_filter_dialog::params_command(app, captured, &command, params);
+    }
+    // A filter layer's editor sets the layer's parameters (#11408).
+    if crate::filter_layer_dialog::is_target(captured) {
+        return crate::filter_layer_dialog::params_command(app, captured, params);
     }
     Ok((command, params))
 }
