@@ -35,9 +35,10 @@ pub struct SliceUi {
     /// Slice Select options bar › Hide Auto Slices.
     pub hide_auto: bool,
     /// The slice a Move or Resize gesture is dragging, with its proposed rectangle: the overlay paints
-    /// the items it is given, so the gesture's value is fed back until it ends.
+    /// the items it is given, so the gesture's value is fed back until it ends. The document is the
+    /// one that began the gesture: a preview never applies to another document (#23875 review).
     #[serde(skip)]
-    pub preview: Option<(usize, DocRect)>,
+    pub preview: Option<(photocraft_doc::DocId, usize, DocRect)>,
     /// The open Slice Options dialog and the slice it is for.
     #[serde(skip)]
     pub options: Option<(DialogId, SliceTarget)>,
@@ -86,7 +87,11 @@ fn origin_of(origin: SliceOrigin) -> ItemOrigin {
 /// the dragged slice at its proposed rectangle while that document is the active one.
 fn items(app: &PhotocraftApp, idx: usize) -> Vec<SliceItem> {
     let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
-    let preview = (app.session.active_index() == Some(idx)).then_some(app.ui.slices.preview).flatten();
+    let preview = (app.session.active_index() == Some(idx))
+        .then_some(app.ui.slices.preview)
+        .flatten()
+        .filter(|(doc, _, _)| *doc == st.doc.id)
+        .map(|(_, n, rect)| (n, rect));
     slices::resolve(&st.doc)
         .iter()
         .map(|r| {
@@ -97,6 +102,15 @@ fn items(app: &PhotocraftApp, idx: usize) -> Vec<SliceItem> {
             SliceItem::new(r.number, r.id, rect, origin_of(r.origin))
         })
         .collect()
+}
+
+/// Drops a drag preview whose document is no longer active, so another document's same-numbered
+/// slice never shows the stale proposal (#23875 review).
+pub(crate) fn each_pass(app: &mut PhotocraftApp) {
+    let active = app.session.active().map(|st| st.doc.id);
+    if app.ui.slices.preview.is_some_and(|(doc, _, _)| Some(doc) != active) {
+        app.ui.slices.preview = None;
+    }
 }
 
 /// The Style, Width and Height of the options bar as the marquee's constraint, with Hide Auto Slices.
@@ -238,7 +252,9 @@ fn draw(app: &mut PhotocraftApp, rect: DocRect) {
 fn edit_slice(app: &mut PhotocraftApp, number: usize, event: EditEvent<DocRect>) {
     match event {
         EditEvent::Begin { .. } => {}
-        EditEvent::Update { value, .. } => app.ui.slices.preview = Some((number, value)),
+        EditEvent::Update { value, .. } => {
+            app.ui.slices.preview = app.session.active().map(|st| (st.doc.id, number, value));
+        }
         EditEvent::Cancel { .. } => app.ui.slices.preview = None,
         EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. } => {
             app.ui.slices.preview = None;

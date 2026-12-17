@@ -81,6 +81,8 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::layer_picker::prune(app);
     // A crop left pending when another tool was picked is applied or dropped.
     crate::crop_ui::each_pass(app);
+    // A slice drag preview belongs to the document that began it; another document's activation drops it.
+    crate::slice_ui::each_pass(app);
 }
 
 /// Where each pane of Window › Arrange's n-up or Tile arrangement is in `rect`, with the document it shows: pane `i` is

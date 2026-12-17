@@ -590,6 +590,9 @@ fn with_rig<R>(
     // Tools that own state the app lends nobody are built before the scope takes the app. The Crop tool edits the active
     // document's frame, so only that document's canvas runs it (#18368); a gesture keeps it to its cancel.
     let crops_here = app.session.active_index() == Some(host.idx) || in_gesture;
+    // The Slice tool edits the active document's slices: only that document's own canvas runs it
+    // (#23875 review), like Crop (#18368); a gesture keeps it to its cancel.
+    let slices_here = (app.session.active_index() == Some(host.idx) && primary) || in_gesture;
     let crop_run = (fam == Family::Crop && crops_here).then(|| crate::crop_ui::CropRun::of(app)).flatten();
     let mut crop_tool = crop_run.as_ref().map(|_| std::mem::take(&mut tools.crop.tool));
     if in_gesture && tools.gesture_pick == GesturePick::Dialog {
@@ -709,7 +712,13 @@ fn with_rig<R>(
                 Family::Analysis => dynamic(boxed.insert(crate::analysis::canvas::tool(&scope, analysis, host))),
                 Family::Artboard => dynamic(boxed.insert(crate::artboard_tool::tool(&scope, artboard, host))),
                 Family::Frame => dynamic(boxed.insert(crate::frame_tool::tool(&scope, frame, host))),
-                Family::Slice => dynamic(boxed.insert(crate::slice_ui::tool(&scope, slice, host))),
+                Family::Slice => {
+                    if !slices_here {
+                        dynamic(boxed.insert(Box::new(NoTool)))
+                    } else {
+                        dynamic(boxed.insert(crate::slice_ui::tool(&scope, slice, host)))
+                    }
+                }
                 Family::Retouch => match retouch.take() {
                     Some(state) => dynamic(boxed.insert(retouch::tool(&scope, state, host))),
                     None => dynamic(boxed.insert(Box::new(NoTool))),
