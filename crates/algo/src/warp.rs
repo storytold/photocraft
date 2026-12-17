@@ -650,6 +650,24 @@ fn source_windows(
     Ok(SourceWindows { top_regions, top, below_regions, below })
 }
 
+/// Encode a rendered tile, dropping transparent results and reporting checked write failures.
+fn encode_mesh_tile(rect: Rect, fmt: PixelFormat, pixels: &[f32], any: bool, policy: MeshPolicy) -> Result<Option<(TileCoord, Arc<Tile>)>, AllocationError> {
+    if !any {
+        return Ok(None);
+    }
+    let mut one = Surface::new(fmt);
+    if policy == MeshPolicy::Legacy {
+        one.write_region(rect, pixels);
+    } else {
+        one.try_write_region(rect, pixels)?;
+    }
+    one.prune();
+    if one.tile_count() == 0 {
+        return Ok(None);
+    }
+    Ok(one.take_tiles(rect).pop())
+}
+
 /// `stack`: the picture can fold over itself, and gives each triangle's rank in the order a fold
 /// stacks them (asked once, when a tile first needs it). A tile is drawn in `tris`' order; where
 /// two parts of the source meet at a pixel (a fold), the tile is drawn again in rank order, and
@@ -1058,23 +1076,13 @@ fn triangles(
             }
             outp[b + a] = al as f32;
         }
-        if !any {
-            return None;
+        match encode_mesh_tile(*t, fmt, &outp, any, policy) {
+            Ok(tile) => tile,
+            Err(error) => {
+                refuse(error);
+                None
+            }
         }
-        // Encoded (and dropped if fully transparent) here, in parallel, rather than one tile at
-        // a time once all are done. `t` lies in one tile.
-        let mut one = Surface::new(fmt);
-        if policy == MeshPolicy::Legacy {
-            one.write_region(*t, &outp);
-        } else if let Err(error) = one.try_write_region(*t, &outp) {
-            refuse(error);
-            return None;
-        }
-        one.prune();
-        if one.tile_count() == 0 {
-            return None;
-        }
-        one.take_tiles(*t).pop()
     };
     #[cfg(not(target_arch = "wasm32"))]
     let done: Vec<(TileCoord, Arc<Tile>)> = {
