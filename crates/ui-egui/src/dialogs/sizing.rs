@@ -282,8 +282,8 @@ fn recorded_percent(params: &Value) -> Option<&Value> {
 }
 
 /// A recorded step's size in the pixels the dialog opens on (#24997): Image Size's `pt` sides and a `percent` beside one
-/// side, and Canvas Size's `percent` and `relative` sizes, resolved against `d` as the commands resolve them, so an unchanged OK
-/// applies what the step plays without its dialog.
+/// side, and Canvas Size's `percent` and `relative` sizes, resolved against `d` as the commands resolve them, so an
+/// unchanged OK applies what the step plays without its dialog.
 fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) -> Value {
     let Some(object) = params.as_object() else { return params.clone() };
     let mut p = object.clone();
