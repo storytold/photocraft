@@ -64,8 +64,11 @@ def quoted(text):
 
 def scalar(block):
     head, rest = block[0].strip(), [line.strip() for line in block[1:]]
-    if uncommented(head) in ('>', '>-', '|', '|-'):
-        return (' ' if head[0] == '>' else '\n').join(rest)
+    indicator = uncommented(head)
+    if indicator in ('>', '>-', '|', '|-'):
+        # `>` and `|` keep one final newline; `>-` and `|-` strip it.
+        text = (' ' if indicator[0] == '>' else '\n').join(rest)
+        return text + '\n' if text and not indicator.endswith('-') else text
     if head[:1] in ('"', "'"):
         return quoted(' '.join([head, *rest]))
     return ' '.join(filter(None, map(uncommented, [head, *rest])))
