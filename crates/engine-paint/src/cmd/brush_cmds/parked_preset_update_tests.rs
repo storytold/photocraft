@@ -14,13 +14,21 @@ fn updating_a_builtin_keeps_parked_tools_on_their_exact_rows() {
         RememberedToolPreset { tool: "brush".into(), entry: Some(PresetEntryIdentity { group: None, occurrence: 0 }) },
         RememberedToolPreset { tool: "eraser".into(), entry: Some(PresetEntryIdentity { group: Some(group.clone()), occurrence: 0 }) },
     ];
-    s.execute("brush.presets.update", json!({"name": builtin.name})).unwrap();
+    s.execute("brush.presets.update", json!({"name": builtin.name, "brush": {"size": 83}})).unwrap();
     assert_eq!(s.tools.tool_preset_entries[0].entry, Some(PresetEntryIdentity { group: Some(group.clone()), occurrence: 0 }));
     assert_eq!(s.tools.tool_preset_entries[1].entry, Some(PresetEntryIdentity { group: Some(group), occurrence: 1 }));
     let entry = s.tools.tool_preset_entries[0].entry.as_ref().unwrap();
     s.tools.current_preset = Some(builtin.name);
     s.tools.pending_preset_entry = Some((entry.group.clone(), entry.occurrence));
     s.tools.resolve_pending_preset();
-    assert!(s.tools.current_preset.is_some());
-    s.execute("brush.presets.update", json!({})).unwrap();
+    assert_eq!(s.tools.current_preset.as_deref(), Some("Hard Round"));
+    let picked = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case("Hard Round")).nth(s.tools.current_preset_occurrence).unwrap();
+    assert!(!picked.builtin);
+    assert_eq!(picked.brush.size, 83.0);
+    let sibling = &s.tools.tool_preset_entries[1].entry.as_ref().unwrap();
+    s.tools.current_preset = Some("Hard Round".into());
+    s.tools.pending_preset_entry = Some((sibling.group.clone(), sibling.occurrence));
+    s.tools.resolve_pending_preset();
+    let picked = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case("Hard Round")).nth(s.tools.current_preset_occurrence).unwrap();
+    assert_eq!(picked.brush.size, builtin.brush.size);
 }
