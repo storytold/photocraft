@@ -47,6 +47,18 @@ pub(crate) fn formatting_params(app: &PhotocraftApp) -> Option<serde_json::Value
     (!layers.is_empty()).then(|| json!({"layers": layers}))
 }
 
+/// The type layers `formatting_params` formats, each with the character range it covers (`None`: all of it): the edit
+/// layer with its selected range, else every selected type layer (the representative [`target_text`] when none is
+/// selected). What a Type menu row can change, where [`target`] only shows what one run has.
+pub(crate) fn formatting_targets(app: &PhotocraftApp) -> Vec<(&TextLayer, Option<[usize; 2]>)> {
+    if app.ui.text_edit.is_some() {
+        return target(app).and_then(|(_, range)| target_text(app).map(|t| (t, range))).into_iter().collect();
+    }
+    let Some(st) = app.session.active() else { return Vec::new() };
+    let selected: Vec<_> = st.selected_layers().iter().filter_map(|id| text_layer(&st.doc, *id)).map(|t| (t, None)).collect();
+    if selected.is_empty() { target_text(app).map(|t| (t, None)).into_iter().collect() } else { selected }
+}
+
 /// Scale of the target layer's transform ([`TextLayer::shown_scale`]). Like Photoshop, sizes show
 /// and edit as the layer appears: a 12 pt layer scaled 200% (common in PSDs) reads 24 pt.
 pub(super) fn shown_scale(app: &PhotocraftApp) -> f32 {

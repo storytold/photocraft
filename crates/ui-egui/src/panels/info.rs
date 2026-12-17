@@ -386,9 +386,11 @@ pub(crate) fn tool_color_picker_open(app: &PhotocraftApp) -> bool {
 }
 
 /// The Info panel's hint line: while the foreground or background Color Picker is open, a click on the image picks
-/// its new colour (#19717). The longer text the 32-bit picker first shows is not measured, so it is left out.
+/// its new colour (#19717), and so does Edit › Fill (#14654). The longer text the 32-bit picker first shows is not measured, so it is left out.
 pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
-    tool_color_picker_open(app).then(|| Label::from(tl!("Click image to choose new color")))
+    // Edit › Fill open: the Eyedropper it shows picks the Foreground colour with a click (#14654).
+    let fill_pick = crate::dialogs::canvas_input::armed(app) == Some(crate::dialogs::canvas_input::DialogPick::FillForeground);
+    (tool_color_picker_open(app) || fill_pick).then(|| Label::from(tl!("Click image to choose new color")))
 }
 
 /// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size,
