@@ -89,12 +89,45 @@ fn thirty_two_bits_multiply_too() {
 fn one_setting_alone_passes_through_unchanged() {
     let c = hsl_to_rgb(2.0 / 360.0, 0.6, 0.45);
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-        for k in -20..=20 {
-            let v = k as f32 * 5.0;
+        for v in (-20..=20).map(|k| k as f32 * 5.0).chain([99.5, 99.9, -99.9]) {
             let range = run(&hue_sat(0.0, v), c, depth).map(f32::to_bits);
             let master = run(&hue_sat(v, 0.0), c, depth).map(f32::to_bits);
             assert_eq!(range, master, "{depth:?}, {v}");
         }
+    }
+}
+
+/// Ranges that overlap add the changes their saturations make to the saturation's factor, not
+/// their amounts: Cyans +89 and Blues -92 over the same hues scale a dull blue's saturation about
+/// 8 times, where adding the amounts gave -3 and left it almost as it was. The colours are
+/// Photoshop's merged image of psd-tools' adjustments/huesaturation_saturation_rgb.psd.
+#[test]
+fn overlapping_ranges_add_their_saturation_factors() {
+    let mut ranges = HueRange::defaults();
+    for (range, saturation) in ranges[3..5].iter_mut().zip([89.0, -92.0]) {
+        *range = HueRange { hue: 0.0, saturation, lightness: 0.0, bounds: [188.0, 195.0, 286.0, 294.0] };
+    }
+    let adj = Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges, inactive: None };
+    for (input, want) in [([117.0, 132.0, 155.0], [17.0, 111.0, 255.0]), ([72.0, 76.0, 94.0], [0.0, 30.0, 166.0])] {
+        let got = run(&adj, input.map(|v| v / 255.0), SampleType::U8);
+        assert!(within(got, want.map(|v| v / 255.0), 1.0), "{input:?}: {:?}, want {want:?}", levels(got));
+    }
+}
+
+/// A +100 range counts as a large but limited factor where it adds to others: fading in over a
+/// -61 range under a -97 master, it raises pale greens only slightly. The settings and colours
+/// are "Hue/Saturation 3" of psd-tools' adjustments/huesaturation_rgb.psd and Photoshop's merged
+/// image there.
+#[test]
+fn a_full_range_adds_a_limited_factor_over_others() {
+    let mut ranges = HueRange::defaults();
+    for (i, saturation, bounds) in [(3, -61.0, [-81.0, 46.0, 107.0, 147.0]), (5, 100.0, [82.0, 133.0, 151.0, 171.0])] {
+        ranges[i] = HueRange { hue: 0.0, saturation, lightness: 0.0, bounds };
+    }
+    let adj = Adjustment::HueSaturation { hue: 0.0, saturation: -97.0, lightness: 0.0, colorize: false, ranges, inactive: None };
+    for (input, want) in [([224.0, 232.0, 222.0], [221.0, 237.0, 217.0]), ([218.0, 229.0, 219.0], [205.0, 242.0, 208.0])] {
+        let got = run(&adj, input.map(|v| v / 255.0), SampleType::U8);
+        assert!(within(got, want.map(|v| v / 255.0), 1.5), "{input:?}: {:?}, want {want:?}", levels(got));
     }
 }
 
