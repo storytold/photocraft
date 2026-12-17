@@ -2828,10 +2828,9 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
             for event in &out.events {
                 if let PresetEvent::Rename { key: PresetKey::Item(from), text, .. } = event
                     && current(app, ui) == Some(PresetKey::Item(from.clone()))
+                    && let Some(renamed) = renamed_row_key(from, text, from, true, false)
                 {
-                    if let Some(renamed) = renamed_row_key(from, text, from, true, false) {
-                        set_current(app, ui, renamed);
-                    }
+                    set_current(app, ui, renamed);
                 }
             }
         }
