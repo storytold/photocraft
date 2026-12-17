@@ -550,7 +550,7 @@ pub(crate) fn validate_mockup_dependencies(doc: &Document, id: LayerId) -> Resul
     mockup_dependency_order(doc, &[id], false, true).map(|_| ())
 }
 
-fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
+pub(crate) fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
     let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();

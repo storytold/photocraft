@@ -130,6 +130,51 @@ fn mockup_move_refreshes_reordered_dependencies_and_translates_calibration() {
 }
 
 #[test]
+fn mockup_recalibration_preserves_legacy_maps_and_updates_inactive_depth_maps() {
+    let mut doc = Document::new("mockup", Size::new(64, 48), ColorMode::Rgb, SampleType::U8);
+    let mut base = Layer::raster("Base", doc.pixel_format());
+    let mut depth = Layer::raster("Depth", doc.pixel_format());
+    let canvas = doc.bounds();
+    base.surface_mut().unwrap().fill_rect(canvas, &[0.5, 0.5, 0.5, 1.0]);
+    depth.surface_mut().unwrap().fill_rect(canvas, &[0.0, 0.0, 0.0, 1.0]);
+    depth.visible = false;
+    let (base_id, depth_id) = (base.id, depth.id);
+    let make = |refresh: bool| {
+        let surface = Surface::new(doc.pixel_format());
+        let mut sm = SmartObject::new(SmartSource::Linked { path: "unavailable.png".into() }, Affine::IDENTITY, Some(surface));
+        sm.filters_enabled = false;
+        let params = json!({
+            "__mockupSurface": true, "__mockupRefreshMap": refresh,
+            "__mockupBaseLayer": base_id.0, "__mockupDepthLayer": depth_id.0,
+            "__mockupFrame": [0, 0, 64, 48],
+        });
+        let mut map = photocraft_algo::Image::new(Rect::new(0, 0, 1, 1), 3);
+        map.data.fill(0.5);
+        sm.smart_filters.push(SmartFilter {
+            command: "filter.distort.displace".into(),
+            params: photocraft_io::smart_map::displace_embed_map(&params, &map).unwrap(),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        Layer::new("Mockup", LayerContent::Smart(sm))
+    };
+    let (legacy, live) = (make(false), make(true));
+    let (legacy_id, live_id) = (legacy.id, live.id);
+    doc.layers = vec![base, depth, legacy, live].into();
+    let before = doc.clone();
+    doc.layer_mut(depth_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(28, 0, 64, 48), &[1.0, 1.0, 1.0, 1.0]);
+
+    mockup::refresh_changed_calibration(&before, &mut doc).unwrap();
+
+    let params = |doc: &Document, id| super::filters::smart(doc, id).unwrap().smart_filters[0].params.clone();
+    assert_eq!(params(&before, legacy_id), params(&doc, legacy_id));
+    let map = photocraft_io::smart_map::displace_embedded_map(&params(&doc, live_id)).unwrap();
+    assert_eq!(map.rect, Rect::new(0, 0, 64, 48));
+    assert!(map.data.iter().any(|&value| (value - 0.5).abs() > 0.1));
+}
+
+#[test]
 fn displace_requests_cannot_create_or_replace_mockup_inputs() {
     let incoming = json!({"__mockupSurface": true, "__mockupBaseLayer": 1});
     let settings = json!({"__mockupDepth": 40});

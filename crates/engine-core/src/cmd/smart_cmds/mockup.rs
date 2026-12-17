@@ -70,13 +70,8 @@ pub(super) fn convert(s: &mut Session) -> Result<Value> {
             return Err(other("The base layer has no visible pixels on the canvas."));
         }
         let (map, depth_source) = if let Some(depth) = depth {
-            let mut layer = doc.layer(depth).ok_or(EngineError::NoLayer(depth))?.clone();
-            layer.visible = true;
-            let height = photocraft_compose::render_layer_in(doc, &layer, area);
-            if height.rect != area || !height.px.iter().any(|p| p[3] > 0.0) {
-                return Err(other("The depth map has no pixels on the canvas."));
-            }
-            (fold_map(&height, true), "layer")
+            let map = depth_map(doc, depth, area).ok_or_else(|| other("The depth map has no pixels on the canvas."))?;
+            (map, "layer")
         } else {
             (fold_map(&pixels, false), "image")
         };
@@ -89,7 +84,7 @@ pub(super) fn convert(s: &mut Session) -> Result<Value> {
         let seed = if bounds.is_empty() { area } else { bounds };
         let (color, segment) = surface_segment(&pixels, ((seed.x0 + seed.x1) / 2, (seed.y0 + seed.y1) / 2));
         let settings = json!({
-            "horizontal": scale, "vertical": scale, "__mockupSurface": true,
+            "horizontal": scale, "vertical": scale, "__mockupSurface": true, "__mockupRefreshMap": true,
             "__mockupBaseLayer": base.0, "__mockupFrame": frame_json(area),
             "__mockupDepth": 80, "__mockupLighting": 0, "__mockupTexture": 50,
             "__mockupAccent": 50, "__mockupNormals": 50, "__mockupSegmentation": 0,
@@ -203,58 +198,100 @@ fn fold_surface(w: usize, h: usize, luma: &[f32]) -> Image {
     map
 }
 
-pub(super) fn calibrate_image(doc: &super::Document, artwork: LayerId, params: &Value) -> Result<Value> {
-    let base = params["__mockupBaseLayer"].as_u64().map(LayerId).and_then(|id| doc.layer(id)).ok_or_else(|| other("The mockup base layer is missing."))?;
+fn depth_map(doc: &super::Document, depth: LayerId, canvas: Rect) -> Option<Image> {
+    let mut layer = doc.layer(depth)?.clone();
+    layer.visible = true;
+    let height = photocraft_compose::render_layer_in(doc, &layer, canvas);
+    (height.rect == canvas && height.px.iter().any(|pixel| pixel[3] > 0.0)).then(|| fold_map(&height, true))
+}
+
+fn calibrate_image(doc: &super::Document, artwork: LayerId, params: &Value) -> Result<Option<Value>> {
+    let Some(base) = params["__mockupBaseLayer"].as_u64().map(LayerId).and_then(|id| doc.layer(id)).filter(|layer| layer.visible) else {
+        return Ok(None);
+    };
     let canvas = doc.bounds();
-    if u64::from(canvas.width()) * u64::from(canvas.height()) > MAX_SURFACE_PIXELS {
-        return Err(other("The mockup preview supports up to 8 megapixels."));
-    }
     let pixels = photocraft_compose::render_layer_in(doc, base, canvas);
     if pixels.rect != canvas || !pixels.px.iter().any(|p| p[3] > 0.0) {
-        return Ok(params.clone());
+        return Ok(None);
     }
+    let map = if let Some(depth) = params["__mockupDepthLayer"].as_u64().map(LayerId) {
+        let Some(map) = depth_map(doc, depth, canvas) else { return Ok(None) };
+        map
+    } else {
+        fold_map(&pixels, false)
+    };
     let mut params = params.clone();
     params["__mockupFrame"] = frame_json(canvas);
     let bounds = doc.layer(artwork).and_then(|layer| layer.surface()).map(super::Surface::content_bounds).unwrap_or(canvas).intersect(&canvas);
     let seed = if bounds.is_empty() { canvas } else { bounds };
     let (_, segment) = surface_segment(&pixels, (seed.x0 + seed.width() as i32 / 2, seed.y0 + seed.height() as i32 / 2));
     params["__mockupSegmentMap"] = json!(segment);
-    if params["__mockupDepthLayer"].is_number() {
-        return Ok(params);
-    }
-    let map = fold_map(&pixels, false);
-    params["__mockupDepthSource"] = json!("image");
-    photocraft_io::smart_map::displace_embed_map(&params, &map).ok_or_else(|| other("Could not embed the mockup displacement map."))
+    photocraft_io::smart_map::displace_embed_map(&params, &map).map(Some).ok_or_else(|| other("Could not embed the mockup displacement map."))
+}
+
+fn calibration_inputs(params: &Value) -> impl Iterator<Item = LayerId> + '_ {
+    ["__mockupBaseLayer", "__mockupDepthLayer"].into_iter().filter_map(|key| params[key].as_u64().map(LayerId))
+}
+
+fn refreshes_map(params: &Value) -> bool {
+    // Older documents retain their embedded maps when saved in this version.
+    params["__mockupSurface"] == true && params["__mockupRefreshMap"] == true
 }
 
 /// Keep the mockup map aligned with its source layer.
 pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut super::Document) -> Result<()> {
+    use std::collections::BTreeSet;
+
     let canvas = doc.bounds();
     if u64::from(canvas.width()) * u64::from(canvas.height()) > MAX_SURFACE_PIXELS {
         return Ok(());
     }
-    let mut dirty = Vec::new();
-    for (_, _, layer) in doc.walk() {
-        let LayerContent::Smart(sm) = &layer.content else { continue };
+    let canvas_changed = before.bounds() != canvas;
+    let inputs: BTreeSet<_> = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, layer)| match &layer.content {
+            LayerContent::Smart(sm) if before.layer(layer.id).is_some() => Some(sm),
+            _ => None,
+        })
+        .flat_map(|sm| sm.smart_filters.iter())
+        .filter(|filter| refreshes_map(&filter.params))
+        .flat_map(|filter| calibration_inputs(&filter.params))
+        .collect();
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    let mut dirty: BTreeSet<_> = inputs
+        .into_iter()
+        .filter(|&id| doc.layer(id).is_some_and(|layer| before.layer(id).is_none_or(|old| !crate::damage::layer_pixels_equal(old, layer))))
+        .collect();
+    if dirty.is_empty() && !canvas_changed {
+        return Ok(());
+    }
+    let roots: Vec<_> = dirty.iter().copied().collect();
+    for id in crate::layer_multi_cmds::mockup_dependency_order(doc, &roots, canvas_changed, true)? {
+        if before.layer(id).is_none() {
+            continue;
+        }
+        let sm = super::filters::smart(doc, id)?;
+        let mut updates = Vec::new();
+        let mut redraw = false;
         for (index, filter) in sm.smart_filters.iter().enumerate() {
-            let params = &filter.params;
-            if params["__mockupSurface"] != true {
-                continue;
-            }
-            let Some(base_id) = params["__mockupBaseLayer"].as_u64().map(LayerId) else { continue };
-            let Some(base) = doc.layer(base_id).filter(|base| base.visible) else { continue };
-            if before.layer(layer.id).is_some()
-                && (before.bounds() != doc.bounds() || before.layer(base_id).is_none_or(|old| !crate::damage::layer_pixels_equal(old, base)))
+            if refreshes_map(&filter.params)
+                && (canvas_changed || calibration_inputs(&filter.params).any(|source| dirty.contains(&source)))
+                && let Some(params) = calibrate_image(doc, id, &filter.params)?
             {
-                dirty.push((layer.id, index));
+                updates.push((index, params));
+                redraw |= sm.filters_enabled && filter.visible;
             }
         }
-    }
-    for (id, index) in dirty {
-        let params = &super::filters::smart(doc, id)?.smart_filters[index].params;
-        let calibrated = calibrate_image(doc, id, params)?;
-        super::filters::smart_mut(doc, id)?.smart_filters[index].params = calibrated;
-        super::rendering::refresh_or_fail(doc, id)?;
+        for (index, params) in updates {
+            super::filters::smart_mut(doc, id)?.smart_filters[index].params = params;
+        }
+        if redraw {
+            super::rendering::refresh_or_fail(doc, id)?;
+            dirty.insert(id);
+        }
     }
     Ok(())
 }
