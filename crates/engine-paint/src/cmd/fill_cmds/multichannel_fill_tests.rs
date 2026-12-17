@@ -127,13 +127,12 @@ fn one_targeted_channel_takes_the_fill_alone() {
 }
 
 #[test]
-fn deeper_multichannel_refuses_without_changing_anything() {
-    for depth in [16, 32] {
-        let mut s = session(depth);
-        let before = (tones(&s, RED), tones(&s, BLUE), s.active().unwrap().history.past_len());
-        assert!(s.execute("edit.fill", json!({"contents": "black"})).is_err(), "{depth}-bit");
-        assert_eq!((tones(&s, RED), tones(&s, BLUE), s.active().unwrap().history.past_len()), before, "{depth}-bit");
-    }
+fn a_32_bit_multichannel_refuses_without_changing_anything() {
+    // 16 bits fill every channel since #25358 (fill_multichannel_16_bit_tests).
+    let mut s = session(32);
+    let before = (tones(&s, RED), tones(&s, BLUE), s.active().unwrap().history.past_len());
+    assert!(s.execute("edit.fill", json!({"contents": "black"})).is_err());
+    assert_eq!((tones(&s, RED), tones(&s, BLUE), s.active().unwrap().history.past_len()), before);
 }
 
 #[test]
