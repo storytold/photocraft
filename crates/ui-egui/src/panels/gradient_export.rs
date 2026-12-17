@@ -69,9 +69,7 @@ fn export_keys(library: &[photocraft_engine::presets::Group<photocraft_engine::p
             PresetKey::GradientFolder(path) => {
                 if let Some((root, folder)) = path.split_first() {
                     let root = super::panel_group_parts(GRADIENTS, root).0;
-                    let exists = library.iter().any(|group| {
-                        group.name == root && group.items.iter().any(|preset| preset.folder.starts_with(folder))
-                    });
+                    let exists = library.iter().any(|group| group.name == root && group.items.iter().any(|preset| preset.folder.starts_with(folder)));
                     if exists {
                         let mut path = path.clone();
                         path[0] = root;

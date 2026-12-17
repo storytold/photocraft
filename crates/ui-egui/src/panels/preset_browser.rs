@@ -1098,11 +1098,7 @@ pub(crate) fn shape_name(key: &str) -> String {
 
 fn panel_group_parts(panel: PresetPanel, key: &str) -> (String, Option<String>) {
     let (name, parent) = group_key_parts(key);
-    if panel.id == GRADIENTS.id {
-        (gradient_decode(&name), parent.as_deref().map(gradient_decode))
-    } else {
-        (name, parent)
-    }
+    if panel.id == GRADIENTS.id { (gradient_decode(&name), parent.as_deref().map(gradient_decode)) } else { (name, parent) }
 }
 
 /// `params` with the fields of `more` added (both objects).
@@ -2028,11 +2024,8 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                         PresetKey::Group(name) if !name.contains(SUBGROUP_SEP) => Some(name.clone()),
                         PresetKey::Group(_) | PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
                     });
-                    let (from, before) = if panel.id == GRADIENTS.id {
-                        (gradient_decode(from), before.as_deref().map(gradient_decode))
-                    } else {
-                        (from.clone(), before)
-                    };
+                    let (from, before) =
+                        if panel.id == GRADIENTS.id { (gradient_decode(from), before.as_deref().map(gradient_decode)) } else { (from.clone(), before) };
                     Some(Act::MoveFolder { from, before })
                 }
                 PresetKey::Item(key) => {
