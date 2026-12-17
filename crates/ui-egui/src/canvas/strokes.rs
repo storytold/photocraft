@@ -550,7 +550,7 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         }
     } else if d.tool == Tool::BackgroundEraser {
         // The params `eraser_ui::finish_stroke` commits (layer pixels only).
-        let mut p = crate::eraser_ui::background_eraser_params(app, &d.points);
+        let mut p = crate::eraser_ui::background_eraser_params(app, &d.points, d.line, crate::eraser_ui::mouse_stroke(&app.stylus, d.pen));
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Dab(Box::new(photocraft_engine::eraser_cmds::live_background_eraser(&app.session, &p).ok()?))
     } else if let Some(cmd) = live_retouch_command(d.tool) {
@@ -602,10 +602,15 @@ pub(super) fn feed_live_stroke_waiting(app: &mut PhotocraftApp, stroke: &PaintSt
     if l.preview_failed {
         return;
     }
+    // The Background Eraser's samples as its commit gets them (`eraser_ui::background_eraser_sample`).
+    let mouse = (stroke.tool == Tool::BackgroundEraser).then(|| crate::eraser_ui::mouse_stroke(&app.stylus, stroke.pen));
     let pts: Vec<_> = (l.fed..stroke.points.len())
         .filter_map(|i| {
             let p = stroke.points.get(i)?;
-            Some(app.stylus.stroke_point(i, p))
+            Some(match mouse {
+                Some(mouse) => crate::eraser_ui::background_eraser_sample(&app.stylus, i, p, mouse),
+                None => app.stylus.stroke_point(i, p),
+            })
         })
         .collect();
     l.fed = stroke.points.len();
@@ -682,10 +687,6 @@ pub(super) fn offer_live_retouch(app: &mut PhotocraftApp, d: &PaintStroke) {
     if steps.iter().any(Result::is_err) {
         return;
     }
-    // The same times `feed_live_stroke` gave the points before them, so the points the live stroke
-    // rendered are the points the committing command parses from its params - the one point the
-    // release frame adds would otherwise be missing a time, and the command would render the stroke
-    // itself instead of taking these pixels.
     let rest = d.points.get(fed..).unwrap_or_default();
     // A refused offer (the brush changed mid-stroke, say) leaves the commit to render the stroke.
     match stroke {
@@ -695,6 +696,10 @@ pub(super) fn offer_live_retouch(app: &mut PhotocraftApp, d: &PaintStroke) {
             offer_retouch(app, live, &rest);
         }
         EngineStroke::Dab(live) if dab => {
+            // The same times `feed_live_stroke` gave the points before them, so the points the live
+            // stroke rendered are the points the committing command parses from its params - the
+            // one point the release frame adds would otherwise be missing a time, and the command
+            // would render the stroke itself instead of taking these pixels.
             let t0 = app.stylus.point_ms(0);
             let rest: Vec<_> = rest
                 .iter()
@@ -818,7 +823,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         app.live_stroke = None;
     }
     let finished = crate::adjustment_brush::finish_stroke(app, d.tool, &d.points, d.line)
-        || crate::eraser_ui::finish_stroke(app, d.tool, &d.points, d.line, d.background_mouse_line)
+        || crate::eraser_ui::finish_stroke(app, d.tool, &d.points, d.line, d.background_mouse_line, crate::eraser_ui::mouse_stroke(&app.stylus, d.pen))
         || crate::retouch_ui::finish_stroke_with(app, d.tool, &d.points, d.modifiers, d.line, d.history_params.clone());
     app.session.clear_live_stroke();
     if finished {
@@ -1048,6 +1053,7 @@ fn paint_target_for_document_with_mixer_load(app: &PhotocraftApp, st: &photocraf
             || !(app.ui.tool == crate::state::Tool::MixerBrush
                 && crate::app::mixer_refuses_adjustment_content(st)
                 && !app.ui.mask_target
+                && !app.vector_mask_targeted()
                 && st.channel_view.target != ChannelTarget::LayerMask
                 && photocraft_engine::mask_view_cmds::current(st).is_none()));
     let mask = app.ui.mask_target || viewing || adjustment_mask;
@@ -1080,8 +1086,12 @@ mod eraser_shift_click_mode_change_tests;
 mod eraser_block_anchor_tests;
 
 #[cfg(test)]
-mod live_gradient_tests;
+#[path = "eraser_shift_click_tool_switch_tests.rs"]
+mod eraser_shift_click_tool_switch_tests;
 
 #[cfg(test)]
 #[path = "eraser_history_build_up_tests.rs"]
 mod eraser_history_build_up_tests;
+
+#[cfg(test)]
+mod live_gradient_tests;
