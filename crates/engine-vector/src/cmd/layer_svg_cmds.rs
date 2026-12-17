@@ -410,15 +410,16 @@ impl Writer<'_> {
         let color = style.map_or(t.color, |s| s.color);
         let layout = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner).layout(t, dpi);
         // The lines as laid out; type the engine can't lay out (no font) is one line at its origin.
-        let lines: Vec<(&str, Point)> = if layout.lines.is_empty() {
-            vec![(t.text.as_str(), t.transform.apply(Point::new(0.0, 0.0)))]
+        // A list item's first line leads with its marker, which the layout draws and the layer text lacks.
+        let lines: Vec<(String, Point)> = if layout.lines.is_empty() {
+            vec![(t.text.clone(), t.transform.apply(Point::new(0.0, 0.0)))]
         } else {
             layout
                 .lines
                 .iter()
                 .filter_map(|line| {
                     let text = t.text.get(line.range.clone())?;
-                    Some((text, t.transform.apply(Point::new(f64::from(line.x0), f64::from(line.baseline)))))
+                    Some((format!("{}{text}", line.marker), t.transform.apply(Point::new(f64::from(line.x0), f64::from(line.baseline)))))
                 })
                 .collect()
         };

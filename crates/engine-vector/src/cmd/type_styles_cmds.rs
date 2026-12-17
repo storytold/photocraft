@@ -118,7 +118,7 @@ fn perturbed_char() -> CharStyle {
 }
 
 fn perturbed_para() -> ParagraphStyle {
-    use photocraft_doc::text::{TextAlign, TextDirection};
+    use photocraft_doc::text::{ListKind, ParagraphList, TextAlign, TextDirection};
     ParagraphStyle {
         align: TextAlign::JustifyAll,
         first_line_indent_pt: -1.0,
@@ -129,6 +129,7 @@ fn perturbed_para() -> ParagraphStyle {
         auto_leading: -1.0,
         direction: TextDirection::Rtl,
         hyphenate: true,
+        list: Some(ParagraphList { kind: ListKind::Bullet('\u{0}'), tier: u8::MAX }),
         style_sheet: None,
     }
 }
@@ -171,6 +172,7 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     }
     if !friendly.is_empty() {
         let f = Value::Object(friendly.clone());
+        crate::type_cmds::check_list(&f).map_err(|m| bad(cmd, m))?;
         let mut fc = touched(perturbed_char(), |st| {
             apply_char_props(st, &f);
         });

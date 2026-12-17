@@ -1054,6 +1054,18 @@ fn a_type_layer_without_a_writable_tysh_drops_its_imported_block() {
     assert!(warnings.iter().any(|w| w.contains("no TySh data")), "{warnings:?}");
 }
 
+/// A paragraph list (#6725) has no PSD key yet: saving a type layer with one says its markers are lost.
+#[test]
+fn a_type_layer_with_a_list_warns_that_psd_does_not_keep_it() {
+    use photocraft_doc::text::{ListKind, ParagraphList, ParagraphRun, ParagraphStyle};
+    let mut doc = Document::new("t", photocraft_geom::Size::new(8, 6), ColorMode::Rgb, SampleType::U8);
+    let list = ParagraphStyle { list: Some(ParagraphList { kind: ListKind::Numbered, tier: 0 }), ..Default::default() };
+    let text = photocraft_doc::TextLayer { text: "a".into(), paragraphs: vec![ParagraphRun { len: 1, style: list }], ..Default::default() };
+    doc.layers.push(Layer::new("T", LayerContent::Text(text)));
+    let (_, warnings) = document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("list markers are not saved to PSD")), "{warnings:?}");
+}
+
 /// `embed_icc: false` leaves the ICC profile resource out of the file (the document keeps it);
 /// on (the default), the file carries it.
 #[test]

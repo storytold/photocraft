@@ -348,6 +348,22 @@ fn paragraph_type_has_a_tspan_per_line_and_its_text_once() {
     assert!(next.iter().all(|x| *x != "0px\"" && x.ends_with("px\"")), "the paragraph's offset in the group, not 0: {svg}");
 }
 
+/// A list item's marker is drawn by the layout and is not in the layer's text, so the copy writes it at the start of the
+/// item's first line: typing "1. aa", Enter, "bb" and copying keeps "1. " and "2. ".
+#[test]
+fn list_markers_are_written_at_the_start_of_each_items_first_line() {
+    let mut s = document();
+    s.execute("type.create", json!({"x": 20, "y": 60, "text": "aa\nbb", "size": 24, "list": "numbered"})).unwrap();
+    let svg = copy(&mut s);
+    let written: Vec<&str> = svg.split("<tspan").skip(1).filter_map(|t| t.split_once('>')?.1.split("</tspan>").next()).collect();
+    assert_eq!(written, ["1.&#32;aa", "2.&#32;bb"], "{svg}");
+    assert_well_formed(&svg);
+    // A paragraph that is no item has none.
+    let mut s = document();
+    s.execute("type.create", json!({"x": 20, "y": 60, "text": "aa\nbb", "size": 24})).unwrap();
+    assert!(!copy(&mut s).contains("1."), "no marker without a list");
+}
+
 /// Running it changes nothing: the same document and no history state.
 #[test]
 fn copying_changes_nothing() {

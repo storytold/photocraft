@@ -215,6 +215,25 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// What a list paragraph's marker shows (#6725): its number, its letter or a bullet character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum ListKind {
+    /// "1. ", "2. ", … counted over the list's consecutive numbered paragraphs.
+    Numbered,
+    /// "a) ", "b) ", … counted over the list's consecutive lettered paragraphs.
+    Lettered,
+    /// The character followed by a space, the same on every item.
+    Bullet(char),
+}
+
+/// A paragraph's list style: the marker drawn before its first line, which is not part of the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct ParagraphList {
+    pub kind: ListKind,
+    /// Nesting level; 0 is the outermost list.
+    pub tier: u8,
+}
+
 /// Paragraph style (Photoshop's Paragraph panel).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
@@ -229,6 +248,8 @@ pub struct ParagraphStyle {
     pub auto_leading: f32,
     pub direction: TextDirection,
     pub hyphenate: bool,
+    /// The list this paragraph is an item of; `None` for an ordinary paragraph.
+    pub list: Option<ParagraphList>,
     /// Applied paragraph style (id in [`crate::TextStyles`]); `None` = Basic Paragraph.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style_sheet: Option<u32>,
@@ -246,6 +267,7 @@ impl Default for ParagraphStyle {
             auto_leading: 1.2,
             direction: TextDirection::Auto,
             hyphenate: false,
+            list: None,
             style_sheet: None,
         }
     }

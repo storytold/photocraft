@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::text::{
-    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection,
-    TextRun, TextShape,
+    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, ListKind, Orientation, ParagraphList, ParagraphRun, ParagraphStyle,
+    TextAlign, TextDirection, TextRun, TextShape,
 };
 use photocraft_doc::{Affine, Document, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_geom::Rect;
@@ -562,6 +562,24 @@ fn style_label(p: &Value) -> &'static str {
     }
 }
 
+/// Validates the paragraph list keys: `list` is `none`, `numbered`, `lettered` or `bullet` (a typo would otherwise clear
+/// the list), and a `listBullet` starts with a character that draws, not a line break, tab or space.
+pub fn check_list(p: &Value) -> std::result::Result<(), String> {
+    match p.get("list") {
+        None => {}
+        Some(Value::String(v)) if matches!(v.as_str(), "none" | "numbered" | "lettered" | "bullet") => {}
+        Some(_) => return Err("list must be \"none\", \"numbered\", \"lettered\" or \"bullet\"".into()),
+    }
+    match p.get("listBullet") {
+        None => Ok(()),
+        Some(Value::String(b)) => match b.chars().next() {
+            Some(c) if c.is_control() || c.is_whitespace() => Err("listBullet must start with a visible character, not a control or white-space one".into()),
+            _ => Ok(()),
+        },
+        Some(_) => Err("listBullet must be a string".into()),
+    }
+}
+
 /// Applies paragraph-style keys from JSON. Returns true if any key was present.
 pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     let mut any = false;
@@ -600,6 +618,19 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     }
     if let Some(v) = p.get("hyphenate").and_then(Value::as_bool) {
         s.hyphenate = v;
+        any = true;
+    }
+    if let Some(v) = p.get("list").and_then(Value::as_str) {
+        // A bullet list's marker is the first character of `listBullet`, else a bullet (`check_list` refused a control
+        // or white-space character, which would break the item's line).
+        let bullet = p.get("listBullet").and_then(Value::as_str).and_then(|b| b.chars().next()).unwrap_or('\u{2022}');
+        let kind = match v {
+            "numbered" => Some(ListKind::Numbered),
+            "lettered" => Some(ListKind::Lettered),
+            "bullet" => Some(ListKind::Bullet(bullet)),
+            _ => None,
+        };
+        s.list = kind.map(|kind| ParagraphList { kind, tier: 0 });
         any = true;
     }
     any
@@ -641,6 +672,20 @@ pub fn style_range(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut CharSt
     }
     t.runs = out.into_iter().map(|(len, style)| TextRun { len, style }).collect();
     t.sync_summary();
+}
+
+/// The style of the paragraph at byte `at`: the last paragraph run starting at or before it.
+fn paragraph_style_at(t: &TextLayer, at: usize) -> ParagraphStyle {
+    let mut start = 0usize;
+    let mut style = ParagraphStyle::default();
+    for r in t.paragraph_runs() {
+        if start > at {
+            break;
+        }
+        style = r.style;
+        start = start.saturating_add(r.len);
+    }
+    style
 }
 
 /// Applies `f` to every paragraph touching bytes `a..b` (paragraph runs follow paragraphs).
@@ -1108,6 +1153,7 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     };
     check_kerning(p).map_err(|m| bad(cmd, m))?;
     check_size_tracking(p).map_err(|m| bad(cmd, m))?;
+    check_list(p).map_err(|m| bad(cmd, m))?;
     let text = norm_text(p.get("text").and_then(Value::as_str).unwrap_or(""));
     // Type › Save Default Type Styles sets the starting styles; the colour is always
     // the foreground colour, as in Photoshop.
@@ -1333,7 +1379,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}?,"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1341,6 +1387,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = p.get("name").and_then(Value::as_str).map(str::to_string);
                 check_kerning(p).map_err(|m| bad("type.edit", m))?;
                 check_size_tracking(p).map_err(|m| bad("type.edit", m))?;
+                if let Some(para) = p.get("paragraph") {
+                    check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
+                }
                 let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
                     let styles = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles.character;
@@ -1420,7 +1469,20 @@ pub fn specs() -> Vec<CommandSpec> {
                         let a = byte_at(&t.text, r.get("start").and_then(Value::as_u64).unwrap_or(0) as usize);
                         let b = byte_at(&t.text, r.get("end").and_then(Value::as_u64).map_or(usize::MAX, |x| x as usize));
                         let new = r.get("text").and_then(Value::as_str).unwrap_or("");
+                        // A replacement inside one paragraph keeps it the same paragraph, with its own style, even when it
+                        // removes all of the last paragraph's text (whose style run goes with it).
+                        let within = !new.contains(['\r', '\n']) && !t.text.get(a..b.max(a)).unwrap_or("").contains(['\r', '\n']);
+                        let own = within.then(|| paragraph_style_at(t, a));
                         replace_text(t, a, b.max(a), new);
+                        // The paragraph keys go in the same step: they style the paragraph the replacement is at.
+                        if let Some(para) = p.get("paragraph") {
+                            style_paragraphs(t, a, a, &|st| {
+                                if let Some(own) = &own {
+                                    st.clone_from(own);
+                                }
+                                apply_para_props(st, para);
+                            });
+                        }
                     }
                     if let Some(Value::Array(runs)) = p.get("runs") {
                         for (r, (pasted, sheet)) in runs.iter().zip(&pasted_styles) {
@@ -1477,13 +1539,14 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":%,"direction":"auto|ltr|rtl","hyphenate":bool}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":%,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|numbered|lettered|bullet" (list tier 0),"listBullet":str? (a bullet list's marker, its first character; default •)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
             journal: true,
             run: |s, p| {
                 check_kerning(p).map_err(|m| bad("type.setStyle", m))?;
+                check_list(p).map_err(|m| bad("type.setStyle", m))?;
                 check_steps(p).map_err(|m| bad("type.setStyle", m))?;
                 if only_zero_vertical_scale(p) {
                     // A vertical scale of 0 % is ignored: nothing changes, so there is no state.
