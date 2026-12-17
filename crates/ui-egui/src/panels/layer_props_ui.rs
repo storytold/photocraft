@@ -9,12 +9,15 @@ use craft::behavior::{ColumnWidth, EditEvent, EditEvents, IconId, Mixed, RulerUn
 use craft::draw::ui::{SizeUnit, TransformFields, TransformGroups, TransformRow};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{CanvasRulers, RulerText};
-use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, Entry, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::form::Field;
 use craft::ui::layout_components::{Grid, Row};
+use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::sections::Section;
 use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
 use photocraft_engine::prefs::Unit;
+use photocraft_geom::Interpolation;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -139,7 +142,7 @@ fn run(app: &mut PhotocraftApp, id: &str, params: Value) {
 }
 
 /// The layer's Transform box as it is now, read again after an edit of the same pass.
-fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64; 4]> {
+pub(crate) fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64; 4]> {
     let doc = app.session.active()?.doc.clone();
     let layer = doc.layer(id)?;
     let surface = layer.surface()?;
@@ -451,11 +454,12 @@ pub(crate) fn changed_type_box_key(app: &PhotocraftApp) -> Option<[u64; 4]> {
 /// Properties body for a non-adjustment layer: Transform, Align and Distribute, the kind's own
 /// sections (Character/Paragraph/Type Options for type, Appearance/Shape for shapes), then Quick
 /// Actions, all with the same collapsible headers (#155). `components`: the Transform of selected path components is
-/// already shown, in place of the layer's.
-pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
+/// already shown, in place of the layer's. `several`: the box of several selected layers together, which the Transform
+/// section shows in place of the active layer's own (#17862).
+pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
     if !components && let Some(s) = layer.surface() {
-        match changed_type_box(app, layer) {
-            Some(bb) => transform_section(app, ui, layer, bb, true),
+        match several.map(|bb| (bb, false)).or_else(|| changed_type_box(app, layer).map(|bb| (bb, true))) {
+            Some((bb, type_box)) => transform_section(app, ui, layer, bb, type_box),
             None => {
                 let bb = frame(layer, app.layer_frame_bounds(layer, s));
                 transform_section(app, ui, layer, bb, false);
@@ -469,11 +473,20 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
         align_and_distribute(app, ui);
     }
     match &layer.content {
-        LayerContent::Text(_) => crate::type_tool::type_properties(app, ui),
+        LayerContent::Text(_) => {
+            // While a Type Mask is edited, Properties shows the layer that stayed active (#12078), so its
+            // Character and Paragraph rows read and edit that layer, not the mask's hidden working layer.
+            let mask = app.ui.text_edit.take_if(|ed| ed.mask && ed.layer != layer.id.0);
+            crate::type_tool::type_properties(app, ui);
+            if app.ui.text_edit.is_none() {
+                app.ui.text_edit = mask;
+            }
+        }
         LayerContent::Shape(_) => {
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
+        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.interpolation),
         _ => {}
     }
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
@@ -572,6 +585,40 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
     }
 }
 
+/// The command that sets a smart object's interpolation.
+const SMART_INTERPOLATION: &str = "layer.smartObjects.setInterpolation";
+
+/// A smart object's interpolation choices, as (sampler, the name the command takes, label). The Free Transform options
+/// bar lists them the other way round (Bicubic, Bilinear, Nearest Neighbor); this menu goes from the hardest edge to the
+/// smoothest.
+const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
+    (Interpolation::Nearest, "nearest", "Nearest Neighbor"),
+    (Interpolation::Bilinear, "bilinear", "Bilinear"),
+    (Interpolation::Bicubic, "bicubic", "Bicubic"),
+];
+
+/// The Smart Object section: the resampling the placement is rendered with (#12802). The reference application's
+/// Free Transform bar has no Interpolation menu for a smart object, so this is the one place it changes afterwards. A
+/// pick runs `layer.smartObjects.setInterpolation`, which re-renders the object from its source in one undo step;
+/// `current` is the sampler stored on the object. With none stored (a new or imported object) the menu shows Bicubic,
+/// the default, but no entry is picked, so choosing Bicubic is a choice like any other and is stored. The menu is greyed
+/// while Free Transform is open: its Done stores the transform's own sampler on the object, which would undo a pick here.
+fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Option<Interpolation>) {
+    let entries: Vec<Entry<Option<Interpolation>>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(Some(*i), tl!(*label).to_string())).collect();
+    let enabled = app.ui.transform.is_none() && app.session.is_enabled(SMART_INTERPOLATION);
+    let mut picked = current;
+    Section::new(tl!("Smart Object")).show(ui, |ui, _| {
+        Field::new(tl!("Interpolation")).enabled(enabled).show(ui, |ui, _| {
+            Select::new(tl!("Interpolation"), Bind::bound(&mut picked), &entries).unlisted_label(tl!("Bicubic")).enabled(enabled).show(ui);
+        });
+    });
+    if picked != current
+        && let Some((_, name, _)) = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| Some(*i) == picked)
+    {
+        run(app, SMART_INTERPOLATION, json!({"layer": id.0, "interpolation": name}));
+    }
+}
+
 /// The Align and Distribute section: the framework's align bar. The align commands are app commands
 /// that `crate::align_bar` states and runs, so the section only shows the bar.
 fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
@@ -627,7 +674,7 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
         ],
         LayerContent::Group(_) => &[("Ungroup Layers", "layer.ungroupLayers"), ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject")],
         LayerContent::Fill(_) => &[("Rasterize Fill Content", "layer.rasterize.fillContent")],
-        LayerContent::Adjustment(_) => &[],
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => &[],
     }
 }
 

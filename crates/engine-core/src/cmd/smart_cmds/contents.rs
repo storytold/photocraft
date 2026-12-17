@@ -1,6 +1,6 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
-use super::rendering::{preview_frame_box, refresh, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
+use super::rendering::{preview_frame_box, refresh_link_or_fail, refresh_modified, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
     Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
@@ -17,9 +17,43 @@ fn instances(doc: &Document, contents_id: SmartContentsId) -> Vec<LayerId> {
     doc.walk().into_iter().filter_map(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if sm.contents_id == contents_id).then_some(l.id)).collect()
 }
 
+/// How Replace Contents places the new contents against the frame the replaced ones filled
+/// (`fit`, #8065).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// Fill the frame exactly, per axis when the shapes differ: the reference application's
+    /// Replace Contents, and the default.
+    Contents,
+    /// Scale uniformly until the frame is covered, centred on it; what spills past the frame is
+    /// not cropped.
+    Cover,
+    /// Scale uniformly until the contents fit inside the frame, centred on it.
+    Contain,
+    /// Keep the placement as it is: the new contents are mapped by the old transform, at their
+    /// own pixel size from the source origin.
+    None,
+}
+
+impl Fit {
+    /// The `fit` parameter: absent or null means [`Fit::Contents`]; anything else but the four
+    /// names is refused, before the document changes.
+    pub fn from_params(cmd: &str, p: &Value) -> Result<Fit> {
+        match p.get("fit") {
+            None | Some(Value::Null) => Ok(Fit::Contents),
+            Some(v) => match v.as_str() {
+                Some("contents") => Ok(Fit::Contents),
+                Some("cover") => Ok(Fit::Cover),
+                Some("contain") => Ok(Fit::Contain),
+                Some("none") => Ok(Fit::None),
+                _ => Err(bad(cmd, "`fit` is \"contents\", \"cover\", \"contain\" or \"none\"")),
+            },
+        }
+    }
+}
+
 /// Swaps shared contents, keeping each instance's transform and filters, and re-renders.
-/// `fit` scales the new contents into the frame they replace (as Photoshop's Replace Contents
-/// does); the commands that only re-point at the *same* artwork pass `false`.
+/// `fit` places the new contents against the frame they replace ([`Fit`]); the commands that only
+/// re-point at the *same* artwork pass `None`.
 pub(super) fn set_source(
     s: &mut Session,
     p: &Value,
@@ -30,11 +64,15 @@ pub(super) fn set_source(
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let new = make(&doc.metadata, &smart(doc, id)?.source)?;
-    set_shared_source(s, id, label, keep_psd, new, false)
+    set_shared_source(s, id, label, keep_psd, new, None)
 }
 
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
-fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: bool) -> Result<Value> {
+fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>) -> Result<Value> {
+    // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
+    // left on the replaced contents' box.
+    let keep_placement = fit == Some(Fit::None);
+    let fit = fit.filter(|f| *f != Fit::None);
     let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
         let changed = instances(doc, contents_id);
@@ -43,17 +81,28 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
             }
+            let sm = smart(doc, instance)?;
+            let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
             // The frame the replaced contents filled, measured while they are still the source.
-            let frame = if fit { contents_frame(doc, smart(doc, instance)?) } else { None };
-            smart_mut(doc, instance)?.source = new.clone();
+            let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
+            let sm = smart_mut(doc, instance)?;
+            sm.source = new.clone();
+            sm.source_size = None;
             if !keep_psd {
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             }
-            if fit {
-                warnings.extend(fit_replaced_contents(doc, instance, frame)?);
+            if let Some(fit) = fit {
+                warnings.extend(fit_replaced_contents(doc, instance, frame, fit)?);
+            }
+            if kept_warp {
+                warnings.extend(kept_warp_warning(doc, instance, frame)?);
             }
             warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
-            refresh_or_fail(doc, instance)?;
+            if matches!(new, SmartSource::Linked { .. }) {
+                refresh_link_or_fail(doc, instance, false)?;
+            } else {
+                refresh_or_fail(doc, instance)?;
+            }
         }
         Ok((doc.id, contents_id, changed, warnings))
     })?;
@@ -65,42 +114,75 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
+/// What [`Fit::None`] must say about warped smart object `id`: its warp stays normalised over the
+/// box of the replaced contents (`frame`, measured before the source was swapped), so new contents
+/// with another box are warped by bounds that aren't theirs. `None` when both boxes were measured
+/// and are the same.
+fn kept_warp_warning(doc: &Document, id: LayerId, frame: Option<[f64; 4]>) -> Result<Option<String>> {
+    if let (Some(old), Some(new)) = (frame, contents_frame(doc, smart(doc, id)?))
+        && old.iter().zip(&new).all(|(a, b)| (a - b).abs() < 1e-9)
+    {
+        return Ok(None);
+    }
+    let name = doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
+    Ok(Some(format!(
+        "layer \"{name}\": its warp was kept as it is and still spans the replaced contents' source pixels, so new contents of another size are warped by the old contents' box: check Edit ▸ Transform ▸ Warp"
+    )))
+}
+
 /// Embed Linked: every linked smart object that shares this layer's file path becomes embedded in
 /// one history step (#18182). Copies that share `contents_id` are included because they share the
 /// path; other spellings of the same file are not measured and stay as they are.
 pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    convert_to_embedded_layers(s, &[id])
+}
+
+/// Embed Linked for several linked smart objects in one history step (with several layers
+/// selected, #18459), each with every layer that links to its file (#18182). Every file is read
+/// first, so one that can't be read refuses the whole step. The output's `layer` is `ids[0]`.
+pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Result<Value> {
+    let first = *ids.first().ok_or_else(|| other("no smart object to embed"))?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let src = &smart(doc, id)?.source;
-    let path = match src {
-        SmartSource::Linked { path } => path.clone(),
-        SmartSource::Embedded { .. } => return Err(other("the smart object is not linked")),
-    };
-    let (file_name, bytes) = source_bytes(&doc.metadata, src).ok_or_else(|| other("the linked file can't be read"))?;
-    let new = SmartSource::Embedded { file_name, bytes };
-    let changed: Vec<LayerId> = doc
+    let mut sources: Vec<(String, SmartSource)> = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let src = &smart(doc, id)?.source;
+        let path = match src {
+            SmartSource::Linked { path } => path.clone(),
+            SmartSource::Embedded { .. } => return Err(other("the smart object is not linked")),
+        };
+        if sources.iter().any(|(known, _)| known == &path) {
+            continue;
+        }
+        let (file_name, bytes) = source_bytes(&doc.metadata, src).ok_or_else(|| other("the linked file can't be read"))?;
+        sources.push((path, SmartSource::Embedded { file_name, bytes }));
+    }
+    let changed: Vec<(LayerId, SmartSource)> = doc
         .walk()
         .into_iter()
         .filter_map(|(_, _, l)| match &l.content {
             LayerContent::Smart(sm) => match &sm.source {
-                SmartSource::Linked { path: linked } if linked == &path => Some(l.id),
+                SmartSource::Linked { path: linked } => sources.iter().find(|(path, _)| path == linked).map(|(_, new)| (l.id, new.clone())),
                 _ => None,
             },
             _ => None,
         })
         .collect();
-    let contents: Vec<SmartContentsId> = changed.iter().map(|layer| smart(doc, *layer).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
+    let contents: Vec<SmartContentsId> = changed.iter().map(|(layer, _)| smart(doc, *layer).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
     let (parent, warnings) = s.edit("Embed Linked Smart Object", |doc, _| {
         let mut warnings = std::collections::BTreeSet::new();
-        for &instance in &changed {
-            smart_mut(doc, instance)?.source = new.clone();
+        for (instance, new) in &changed {
+            let instance = *instance;
+            let sm = smart_mut(doc, instance)?;
+            sm.source = new.clone();
+            sm.source_size = None;
             warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             refresh_or_fail(doc, instance)?;
         }
         Ok((doc.id, warnings))
     })?;
     s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
-    Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
+    Ok(json!({"layer": first.0, "instances": changed.iter().map(|(l, _)| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
 /// How much a replacement's shape may differ from the frame's before the stretch is reported:
@@ -111,10 +193,11 @@ const SHAPE_SLACK: f64 = 1e-3;
 /// the art stands in. Contents PhotoCraft can't decode itself (a native AI, PDF or EPS vector
 /// with no display preview, #11529) keep the frame their PSD placed layer recorded.
 ///
-/// This is also why the frame needs no extra state on the object: [`fit_map`] maps each
-/// replacement's box exactly onto the box the previous contents filled, so the frame stays the
-/// placement of the current source box — a fixed point of Replace Contents, and as durable across
-/// `.pcraft` and PSD saves as the transform and source it is read from.
+/// This is also why the frame needs no extra state on the object: it is the placement of the current
+/// source box, as durable across `.pcraft` and PSD saves as the transform and source it is read
+/// from. With [`Fit::Contents`] [`fit_map`] maps each replacement's box exactly onto the box the
+/// previous contents filled, so the frame is a fixed point of Replace Contents; with [`Fit::Cover`]
+/// and [`Fit::Contain`] the next frame is the covering or contained box.
 fn contents_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     source_box(doc, sm).or_else(|| placed_frame(sm))
 }
@@ -130,11 +213,13 @@ fn placed_frame(sm: &SmartObject) -> Option<[f64; 4]> {
 /// source pixels, so composing it under the placement keeps the document frame exactly as it was
 /// — position, rotation, size — for this replacement *and for every one after it*.
 ///
-/// The scale is uniform when the two shapes match, and per-axis when they don't: Photoshop's
-/// Replace Contents fills the frame, and the caller who wants the shape kept scales the object
-/// afterwards ([`fit_replaced_contents`] reports the stretch). `None` when a box is degenerate, so
-/// the caller keeps the placement and says so.
-fn fit_map(old: [f64; 4], new: [f64; 4]) -> Option<Affine> {
+/// With [`Fit::Contents`] the scale is uniform when the two shapes match, and per-axis when they
+/// don't: Photoshop's Replace Contents fills the frame ([`fit_replaced_contents`] reports the
+/// stretch). [`Fit::Cover`] and [`Fit::Contain`] keep the new contents' shape, taking the larger or
+/// the smaller of the two axis scales and centring the result on the frame; the frame a later
+/// Replace Contents fills is then the box these contents were placed in. `None` when a box is
+/// degenerate, so the caller keeps the placement and says so.
+fn fit_map(old: [f64; 4], new: [f64; 4], fit: Fit) -> Option<Affine> {
     let [x0, y0, x1, y1] = old;
     let [u0, v0, u1, v1] = new;
     let (ow, oh, nw, nh) = (x1 - x0, y1 - y0, u1 - u0, v1 - v0);
@@ -145,7 +230,15 @@ fn fit_map(old: [f64; 4], new: [f64; 4]) -> Option<Affine> {
     if [kx, ky].iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return None;
     }
-    Some(Affine { m: [kx, 0.0, 0.0, ky, x0 - kx * u0, y0 - ky * v0] })
+    let (kx, ky) = match fit {
+        Fit::Contents => (kx, ky),
+        Fit::Cover => (kx.max(ky), kx.max(ky)),
+        Fit::Contain => (kx.min(ky), kx.min(ky)),
+        Fit::None => return Some(Affine::IDENTITY),
+    };
+    // Centred on the frame: for `Contents` the slack is zero on both axes.
+    let (ex, ey) = ((ow - kx * nw) / 2.0, (oh - ky * nh) / 2.0);
+    Some(Affine { m: [kx, 0.0, 0.0, ky, x0 + ex - kx * u0, y0 + ey - ky * v0] })
 }
 
 /// Whether the fit changes the placement at all: the new contents already sit in the frame, so
@@ -160,60 +253,101 @@ fn already_fitted(m: &Affine) -> bool {
 /// steps back while the placement carries the whole fit), so the warped art keeps spanning the
 /// warped frame it spanned before instead of a fraction of it.
 ///
+/// `rebase` maps the replaced contents' frame onto `box_new`. A custom mesh and a cylinder store
+/// output points, so they are mapped by `rebase`: under the placement the warped outline then
+/// lands on the box the fit placed the new contents in. With [`Fit::Contents`] that box is the
+/// frame and `rebase` is `inv`. With [`Fit::Cover`] and [`Fit::Contain`] mapping by `inv` would
+/// cancel the fit and stretch the new contents over the old outline, so the warped outline is
+/// carried from the frame onto the covering or contained box instead.
+///
 /// [`photocraft_geom::warp`] stores its mesh knots normalised over `bounds` and its control points
-/// as output coordinates, so re-basing `bounds` and mapping the points by `inv` is the exact
-/// conjugation of the fit: the mesh's relative shape holds over the new contents, and a uniform fit
-/// leaves a preset's percentage bend exact too. A preset is one Bezier patch (`to_mesh` splits it
-/// exactly), so a *stretched* fit stores it as that mesh rather than keeping a bend percentage
-/// that would now measure the wrong axis — the same way a rotated Warp commit stores a cylinder as
-/// its mesh. A cylinder stays a cylinder under a fit, since a fit is axis-aligned and
+/// as output coordinates, so a custom mesh and a cylinder have both mapped by `rebase`: the mesh's
+/// relative shape holds over the new contents, and with [`Fit::Contents`] that is the exact
+/// conjugation of the fit. A uniform fit leaves a preset's percentage bend exact too. A preset is
+/// one Bezier patch (`to_mesh` splits it exactly), so a *stretched* fit stores it as that mesh, its
+/// points mapped by `inv`, rather than keeping a bend percentage that would now measure the wrong
+/// axis — the same way a rotated Warp commit stores a cylinder as its mesh. A cylinder stays a
+/// cylinder under a fit, since a fit is axis-aligned and
 /// [`crate::warp_cmds::cylinder_in_source`] follows the change of aspect in the ellipses' depth, so
 /// a PSD save still writes `warpCylinder`.
-fn fit_warp(w: &Warp, inv: &Affine, box_new: [f64; 4]) -> Option<Warp> {
-    let at = |p: [f64; 2]| [inv.m[0] * p[0] + inv.m[2] * p[1] + inv.m[4], inv.m[1] * p[0] + inv.m[3] * p[1] + inv.m[5]];
+fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4]) -> Option<Warp> {
+    let by = |a: &Affine, p: [f64; 2]| [a.m[0] * p[0] + a.m[2] * p[1] + a.m[4], a.m[1] * p[0] + a.m[3] * p[1] + a.m[5]];
     let stretched = (inv.m[0] - inv.m[3]).abs() > 1e-9 || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9;
+    // A custom mesh's knots are normalised over its own bounds, which a PSD may store wider or
+    // narrower than the contents' frame: they move with the points, so every source pixel keeps
+    // the mesh parameter it had. `rebase` is axis-aligned with positive scales, so the mapped
+    // corners stay ordered. Bounds that were the frame land on `box_new` up to rounding, and stay
+    // exactly `box_new`.
+    let [b0, b1] = by(rebase, [w.bounds[0], w.bounds[1]]);
+    let [b2, b3] = by(rebase, [w.bounds[2], w.bounds[3]]);
+    let rebased = [b0, b1, b2, b3];
+    let tol = 1e-9 * (1.0 + box_new.iter().fold(0.0f64, |a, v| a.max(v.abs())));
+    let rebased = if rebased.iter().zip(&box_new).all(|(a, b)| (a - b).abs() <= tol) { box_new } else { rebased };
     match w.style {
         WarpStyle::None => Some(Warp::none(box_new)),
         WarpStyle::Custom => match w.mesh.as_ref() {
-            Some(m) => Some(Warp::custom(m.map_points(at), box_new)),
-            None => Some(Warp { bounds: box_new, ..w.clone() }),
+            Some(m) => Some(Warp::custom(m.map_points(|p| by(rebase, p)), rebased)),
+            None => Some(Warp { bounds: rebased, ..w.clone() }),
         },
-        WarpStyle::Cylinder => crate::warp_cmds::cylinder_in_source(w, &affine_homography(inv), box_new),
-        _ if stretched => Some(Warp::custom(w.to_mesh(4, 4).map_points(at), box_new)),
-        _ => Some(Warp { bounds: box_new, mesh: None, ..w.clone() }),
+        WarpStyle::Cylinder => crate::warp_cmds::cylinder_in_source(w, &affine_homography(rebase), rebased),
+        _ if stretched => Some(Warp::custom(w.to_mesh(4, 4).map_points(|p| by(inv, p)), rebased)),
+        _ => Some(Warp { bounds: rebased, mesh: None, ..w.clone() }),
     }
 }
 
-/// Scales smart object `id`'s new contents into the frame its old contents filled, keeping the
-/// frame's position, rotation and size ([`fit_map`]) and its warp with them ([`fit_warp`]):
-/// Photoshop's Replace Contents puts the new art where the old art stood (#11529). `frame` is the
-/// old box, measured before the source was swapped. Every instance gets its own fit, since copies
-/// of one contents differ in placement.
+/// Places smart object `id`'s new contents against the frame its old contents filled, as `fit` says
+/// ([`fit_map`]), and its warp with them ([`fit_warp`]). [`Fit::Contents`] fills the frame, keeping
+/// its position, rotation and size: Photoshop's Replace Contents puts the new art where the old art
+/// stood (#11529). [`Fit::Cover`] and [`Fit::Contain`] keep the new contents' shape and centre them
+/// on the frame, at another size when the shapes differ. `frame` is the old box, measured before the
+/// source was swapped. Every instance gets its own fit, since copies of one contents differ in
+/// placement.
 ///
 /// Returns what the caller must be told: a placement that had to be kept because a box couldn't be
 /// measured, art of another shape being stretched to fill the frame, and a warp that could not
 /// follow the fit. Contents whose shape matches the frame, and a replacement that changes nothing,
 /// say nothing.
-fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]>) -> Result<Vec<String>> {
+fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]>, fit: Fit) -> Result<Vec<String>> {
     let name = doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
     let kept =
         format!("layer \"{name}\": the frame of the replaced contents could not be measured, so its transform was kept: the new contents may not fit it");
     let (Some(old), Some(new)) = (frame, contents_frame(doc, smart(doc, id)?)) else { return Ok(vec![kept]) };
     let [x0, y0, x1, y1] = old;
     let [u0, v0, u1, v1] = new;
-    let Some(m) = fit_map(old, new) else { return Ok(vec![kept]) };
+    let Some(m) = fit_map(old, new, fit) else { return Ok(vec![kept]) };
     if already_fitted(&m) {
         return Ok(Vec::new());
     }
     let (ow, oh, nw, nh) = (x1 - x0, y1 - y0, u1 - u0, v1 - v0);
     // The frame's shape against the contents': the fit is per-axis (a stretch) only when these differ.
     let shape = ((ow / oh) / (nw / nh) - 1.0).abs();
+    // The frame onto the new contents' box, per axis: what a mesh's or a cylinder's output points
+    // are carried by ([`fit_warp`]). `None` for `Contents`, where it is the fit's inverse itself.
+    let rebase = match fit {
+        Fit::Contents => None,
+        _ => match fit_map(old, new, Fit::Contents).and_then(|c| c.inverse()) {
+            Some(r) => Some(r),
+            None => {
+                return Ok(vec![format!(
+                    "layer \"{name}\": the new contents' size is too far from the frame they replace to rescale the placement, so its transform was kept: the new contents may not fit it"
+                )]);
+            }
+        },
+    };
     let sm = smart_mut(doc, id)?;
-    let warp_kept = compose_fit(sm, &m, new);
+    let warp_kept = compose_fit(sm, &m, rebase.as_ref(), new);
     let mut notes = Vec::new();
-    if shape > SHAPE_SLACK {
+    if shape > SHAPE_SLACK && fit == Fit::Contents {
         notes.push(format!(
             "layer \"{name}\": the new contents are {nw:.0} × {nh:.0} px and the frame they replace is {ow:.0} × {oh:.0} px, so they are stretched to fill the frame"
+        ));
+    }
+    if shape > SHAPE_SLACK && fit == Fit::Cover {
+        let k = m.m[0];
+        notes.push(format!(
+            "layer \"{name}\": the new contents are {nw:.0} × {nh:.0} px and the frame they replace is {ow:.0} × {oh:.0} px, so at {pw:.0} × {ph:.0} px they cover it and extend past it; what extends past the frame is not cropped",
+            pw = k * nw,
+            ph = k * nh
         ));
     }
     if warp_kept {
@@ -225,14 +359,16 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
 }
 
 /// Composes fit `m` (from the contents' box `new` onto the frame) under `sm`'s placement, and its
-/// warp with it ([`fit_warp`]). Returns true when the fit has no inverse, so the warp was kept as
-/// it was and still spans the old source space: the caller says so.
-pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, new: [f64; 4]) -> bool {
+/// warp with it ([`fit_warp`]). `rebase` maps the frame onto `new` for a [`Fit::Cover`] or
+/// [`Fit::Contain`] fit; `None` takes the fit's own inverse, as a [`Fit::Contents`] fit does.
+/// Returns true when the fit has no inverse, so the warp was kept as it was and still spans the old
+/// source space: the caller says so.
+pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, rebase: Option<&Affine>, new: [f64; 4]) -> bool {
     // A fit this extreme leaves the warp's source space: keep the warp and say so, rather than
     // leave it silently spanning the replaced contents' pixels.
     let inverse = m.inverse();
     let warp = match (&sm.warp, inverse) {
-        (Some(w), Some(inv)) => fit_warp(w, &inv, new),
+        (Some(w), Some(inv)) => fit_warp(w, &inv, rebase.unwrap_or(&inv), new),
         (Some(w), None) => Some(w.clone()),
         (None, _) => None,
     };
@@ -263,36 +399,43 @@ pub(super) fn psd_units_fit(doc: &Document, sm: &SmartObject) -> Option<(Affine,
     // A native vector's preview frame is the exact (possibly fractional) size PhotoCraft stores;
     // its rounded display canvas must not stand in for it.
     let pixels = preview_frame_box(doc, sm).or_else(|| source_box(doc, sm))?;
-    let m = fit_map(stored, pixels)?;
+    let m = fit_map(stored, pixels, Fit::Contents)?;
     (!already_fitted(&m) && m.inverse().is_some()).then_some((m, pixels))
 }
 
 /// [`psd_units_fit`] applied to smart object `id` of `doc`, before its PSD record is dropped.
 fn restate_psd_placement(doc: &mut Document, id: LayerId) -> Result<()> {
     if let Some((m, pixels)) = psd_units_fit(doc, smart(doc, id)?) {
-        compose_fit(smart_mut(doc, id)?, &m, pixels);
+        compose_fit(smart_mut(doc, id)?, &m, None, pixels);
     }
     Ok(())
 }
 
 pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.replaceContents", p)?.to_string();
+    Fit::from_params("layer.smartObjects.replaceContents", p)?; // refuse a bad `fit` before reading the file
     let bytes = photocraft_format::read_file(std::path::Path::new(&path)).map_err(|e| other(format!("can't read {path}: {e}")))?;
-    let id = layer_param(s, p)?;
-    replace_contents_bytes(s, id, &base_name(&path), bytes)
+    replace_contents_from_bytes(s, p, &base_name(&path), bytes)
 }
 
 /// Replace Contents with a file the caller already read, for the smart object `p` names (`layer`,
-/// else the active layer): the body of the command minus its ambient path read (#8061).
+/// else the active layer) and placed as its `fit` says ([`Fit`]): the body of the command minus its
+/// ambient path read (#8061).
 pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
+    let fit = Fit::from_params("layer.smartObjects.replaceContents", p)?;
     let id = layer_param(s, p)?;
-    replace_contents_bytes(s, id, file_name, bytes)
+    replace_contents_fit(s, id, file_name, bytes, fit)
 }
 
 /// Replace Contents from a file's name and bytes: what the desktop and web file pickers hand over.
 pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
+    replace_contents_fit(s, id, file_name, bytes, Fit::Contents)
+}
+
+/// [`replace_contents_bytes`] with the new contents placed as `fit` says.
+pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>, fit: Fit) -> Result<Value> {
     decode_source(file_name, &bytes)?; // fail before touching the document
-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, true)
+    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit))
 }
 
 /// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its
@@ -343,7 +486,8 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"path": path, "fileName": name, "bytes": r.bytes.len(), "converted": true, "warnings": r.warnings}))
 }
 
-pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
+/// The smart object Edit Contents opens: `layer`, else the top-most selected smart object.
+pub(super) fn edit_target(s: &Session, p: &Value) -> Result<LayerId> {
     fn holds_smart(l: &photocraft_doc::Layer) -> bool {
         l.children().is_some_and(|c| c.iter().any(|l| matches!(l.content, LayerContent::Smart(_)) || holds_smart(l)))
     }
@@ -357,10 +501,16 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
         }
         layers.iter().rev().find(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id)
     });
-    let id = match top_selected {
-        Some(id) => id,
-        None => layer_param(s, p)?,
-    };
+    match top_selected {
+        Some(id) => Ok(id),
+        None => layer_param(s, p),
+    }
+}
+
+pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = edit_target(s, p)?;
+    // Refused before anything opens (#18460).
+    super::lock_all(s, &[id])?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let parent = st.doc.id;
     let contents_id = smart(&st.doc, id)?.contents_id;
@@ -411,6 +561,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
             };
             let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
             sm.source = SmartSource::Embedded { file_name: format!("{stem}.pcraft"), bytes: bytes.clone() };
+            sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             refresh_or_fail(doc, id)?;
         }
@@ -457,7 +608,7 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
     let mut updated = Vec::new();
     s.edit("Update All Modified Smart Objects", |doc, _| {
         for id in &ids {
-            if refresh(doc, *id)? {
+            if refresh_modified(doc, *id)? {
                 updated.push(id.0);
             }
         }

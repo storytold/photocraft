@@ -1,7 +1,7 @@
 //! Type tool: click to add point text, drag to add paragraph text, edit inline with a caret.
 //!
 //! Every edit is an engine `type.*` command carrying the session's `coalesce` key, so a whole
-//! typing session is one "Edit Type" history step and automation sees exactly what the user does.
+//! typing session is one "Edit Type Layer" history step and automation sees exactly what the user does.
 //! Offsets in [`TextEdit`] are character indices (the engine's unit); the layout works in bytes.
 
 use std::sync::{Arc, PoisonError};
@@ -22,10 +22,10 @@ mod editing;
 mod fonts;
 mod glyph_alternates;
 mod host;
-mod insertion_style;
+pub(crate) mod insertion_style;
 mod layout;
+pub(crate) mod missing_font_alert;
 mod options_bar;
-#[cfg(test)]
 pub(crate) use defaults::apply_defaults;
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
@@ -42,11 +42,11 @@ use defaults::apply;
 #[cfg(test)]
 use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
-pub(crate) use defaults::{formatting_params, target, target_text};
+pub(crate) use defaults::{formatting_params, formatting_targets, target, target_text};
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
-    active_edit, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, name_edit_history,
-    paste_from_menu, step_bare_caret_size, typing_mask_rows,
+    active_edit, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing,
+    name_edit_history, paste_from_menu, step_bare_caret_size, typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
@@ -56,6 +56,7 @@ pub(crate) use fonts::families_key;
 use fonts::preview_text;
 pub use fonts::{families, style_label, styles, warm_fonts};
 pub(crate) use fonts::{finish_font_state, font_state, selected_style};
+pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
 pub use layout::layout;
 pub(crate) use layout::{hit_layer, offset_at, shows_own_layout};
@@ -135,6 +136,12 @@ mod saved_path_tests;
 
 #[cfg(test)]
 mod font_commit_tests;
+#[cfg(test)]
+mod font_field_escape_tests;
+#[cfg(test)]
+mod font_picker_first_style_tests;
+#[cfg(test)]
+mod font_picker_recent_tests;
 #[cfg(test)]
 mod font_picker_stack_tests;
 #[cfg(test)]
@@ -224,3 +231,12 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     app.ui.vector_mask_target = false;
     Some((session, anchor, caret))
 }
+
+#[cfg(test)]
+mod mask_active_layer_tests;
+
+#[cfg(test)]
+mod mask_nested_query_tests;
+
+#[cfg(test)]
+mod mask_overlay_colour_tests;

@@ -153,7 +153,14 @@ pub fn holds(doc: &photocraft_doc::Document, ext: &str) -> bool {
 
 fn losses(doc: &photocraft_doc::Document, ext: &str) -> Vec<String> {
     match ext {
-        "psd" | "psb" => photocraft_io::psd_losses(doc),
+        "psd" | "psb" => {
+            let mut losses = photocraft_io::psd_losses(doc);
+            if has_surface_mockups(doc) {
+                losses.push("editable surface mockups".into());
+            }
+            losses
+        }
+        "tif" | "tiff" if has_surface_mockups(doc) => vec!["editable surface mockups".into()],
         "ora" => photocraft_io::ora_losses(doc),
         _ => Vec::new(),
     }
@@ -167,6 +174,17 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
 /// What the layered format at this path would discard.
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
     extension(path).map_or_else(Vec::new, |ext| losses(doc, &ext))
+}
+
+/// A surface mockup remains editable only in the native format.
+pub fn mockup_export_loses_editability(doc: &photocraft_doc::Document, ext: Option<&str>) -> bool {
+    ext != Some(photocraft_format::EXTENSION) && has_surface_mockups(doc)
+}
+
+fn has_surface_mockups(doc: &photocraft_doc::Document) -> bool {
+    doc.walk().iter().any(|(_, _, layer)| {
+        matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.params["__mockupSurface"] == true))
+    })
 }
 
 /// Whether `path` names a document template (.psdt). A template opens as a new untitled document

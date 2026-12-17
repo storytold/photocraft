@@ -5,7 +5,8 @@ use super::fields::{Mapped, step};
 use super::{D, Descriptor, Value, json};
 use crate::perspective_crop_cmds::{CMD, MAX_RESOLUTION, MAX_SIDE};
 
-pub(crate) const CROP_SOURCE: &str = "__atnPerspectiveCrop";
+/// The key an imported step keeps its recorded descriptor under.
+pub const CROP_SOURCE: &str = "__atnPerspectiveCrop";
 pub(crate) const CROP_EXPORT_CENTER: &str = "__atnPerspectiveCropCenter";
 pub(crate) const CROP_MAX_RESOLUTION: f64 = 32_768.0;
 const RESOLUTION: [u8; 4] = *b"#Rsl";
@@ -119,7 +120,9 @@ fn source(p: &Value) -> Option<Descriptor> {
     Descriptor::from_bytes(&bytes).ok()
 }
 
-pub(crate) fn crop_playback_params(p: &Value, source_dpi: f64) -> Option<Value> {
+/// The `image.perspectiveCrop` params an imported step stands for, physical units read at `source_dpi`; `None` for
+/// settings playback refuses. Read-only: the step keeps its descriptor.
+pub fn crop_playback_params(p: &Value, source_dpi: f64) -> Option<Value> {
     parameters(&source(p)?, source_dpi)
 }
 

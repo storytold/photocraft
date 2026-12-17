@@ -15,6 +15,7 @@ pub mod blend_if;
 pub mod comps;
 pub mod effects;
 pub mod frame;
+pub mod generative;
 pub mod import_conversion;
 pub mod layer_tree;
 pub mod mode;
@@ -36,9 +37,10 @@ pub use blend_if::{BlendIf, BlendRange};
 pub use comps::{Artboard, ArtboardBackground, CompAppearance, CompLayerState, LayerComp};
 pub use effects::{
     Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, CANONICAL_KINDS, Contour, Effect, FxCommon, FxPaint, GlobalLight, Glow, GlowSource,
-    GlowTechnique, Gradient, GradientStyle, Satin, Shadow, StrokeFx, StrokePosition, sort_effects_canonical,
+    GlowTechnique, Gradient, GradientStyle, Satin, Shadow, StrokeFill, StrokeFx, StrokePosition, sort_effects_canonical,
 };
 pub use frame::Frame;
+pub use generative::Generative;
 pub use mode::{ColorIndices, ColorTable, Duotone, DuotoneInk, StackMode};
 pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
@@ -351,6 +353,9 @@ pub enum Fill {
         stops: Vec<(f32, Color)>,
         angle: f32,
         scale: f32,
+        /// Radius along the gradient divided by the perpendicular radius (Radial/Diamond).
+        #[serde(default = "gradient_aspect_default")]
+        aspect_ratio: f32,
         style: GradientStyle,
         reverse: bool,
         /// Opacity stops `(location, opacity)` (both `0..=1`); empty = each colour stop's alpha.
@@ -395,6 +400,10 @@ pub enum Fill {
     },
 }
 
+fn gradient_aspect_default() -> f32 {
+    1.0
+}
+
 impl Fill {
     /// A gradient fill with the classic settings: opaque stops at their alpha, 50 % midpoints,
     /// centred, no dither, aligned with the layer.
@@ -403,6 +412,7 @@ impl Fill {
             stops,
             angle,
             scale,
+            aspect_ratio: 1.0,
             style,
             reverse,
             opacity_stops: Vec::new(),
@@ -448,13 +458,13 @@ impl std::hash::Hash for Fill {
         std::mem::discriminant(self).hash(h);
         match self {
             Fill::Solid(c) => color(h, c),
-            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
+            Fill::Gradient { stops, angle, scale, aspect_ratio, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
                 stops.len().hash(h);
                 for (at, c) in stops {
                     bits(*at).hash(h);
                     color(h, c);
                 }
-                [*angle, *scale, offset.0, offset.1].map(bits).hash(h);
+                [*angle, *scale, *aspect_ratio, offset.0, offset.1].map(bits).hash(h);
                 std::mem::discriminant(style).hash(h);
                 (reverse, dither, align).hash(h);
                 opacity_stops.len().hash(h);
@@ -512,6 +522,22 @@ pub struct TextLayer {
     pub antialias: text::AntiAlias,
     /// Warp Text settings (applied to the glyph outlines when rendering).
     pub warp: Option<text::TextWarp>,
+    /// Fractional widths: characters advance by their exact widths. Off, each character's
+    /// spacing (advance, tracking and kerning) is a whole number of document pixels along the line
+    /// (text-space pixels divided by the transform's scale in that direction), as the reference
+    /// application lays out a type layer it saved with the setting off. Some spacing stays
+    /// fractional with it off:
+    /// - the word spaces of a justified line, which take back the other characters' rounding and
+    ///   the line's justification slack;
+    /// - the last character of a line or stretch rounded by pen position (a justified line of one
+    ///   word or with narrow word spaces, an unjustified line that rounding would push past its
+    ///   box, text that rounding would push past a tab stop), which takes back its rounding
+    ///   error, and a character before it that would otherwise round past it;
+    /// - the last character of a Justify All paragraph's last line, when the line has no word
+    ///   space, which moves to the exact line end;
+    /// - tabs, which advance to their tab stop, and a line's trailing whitespace, which keeps its
+    ///   exact advance.
+    pub fractional_widths: bool,
     /// Dynamic Text layout read from or written to a PSD. `None` = ordinary type.
     pub dynamic: Option<text::DynamicText>,
 }
@@ -533,6 +559,7 @@ impl Default for TextLayer {
             orientation: text::Orientation::Horizontal,
             antialias: text::AntiAlias::Smooth,
             warp: None,
+            fractional_widths: true,
             dynamic: None,
         }
     }
@@ -629,6 +656,8 @@ pub struct SmartObject {
     pub contents_id: SmartContentsId,
     /// Embedded source file bytes (PSD, PNG, …) or linked path.
     pub source: SmartSource,
+    /// Canvas size recorded when a linked source was placed or updated.
+    pub source_size: Option<Size>,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
     /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
@@ -667,6 +696,7 @@ impl SmartObject {
         Self {
             contents_id: SmartContentsId::fresh(),
             source,
+            source_size: None,
             vector_preview: None,
             svgz_as_vector: false,
             transform,
@@ -711,6 +741,17 @@ pub struct SmartFilter {
     pub visible: bool,
 }
 
+/// A filter layer (#11408): a filter, as a `filter.*` command id and its parameters (data, not
+/// code), applied non-destructively to the composite of everything beneath it in its stack (its
+/// group's layers below it, or the document's), like an adjustment layer. The layer's own
+/// opacity, blend mode and masks mix the result back in; the layers beneath keep their pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct FilterLayer {
+    pub command: String,
+    #[plain_data(assume = "JSON value: plain data")]
+    pub params: serde_json::Value,
+}
+
 /// Pixels rendered by another application (Photoshop) for a fill layer.
 ///
 /// Used by the compositor instead of rendering [`Fill`] itself, but only while
@@ -733,6 +774,7 @@ pub enum LayerContent {
     Text(TextLayer),
     Shape(ShapeLayer),
     Smart(SmartObject),
+    Filter(FilterLayer),
 }
 
 impl LayerContent {
@@ -745,6 +787,7 @@ impl LayerContent {
             LayerContent::Text(_) => "Type",
             LayerContent::Shape(_) => "Shape",
             LayerContent::Smart(_) => "Smart Object",
+            LayerContent::Filter(_) => "Filter",
         }
     }
 
@@ -816,6 +859,10 @@ pub struct Layer {
     /// embedding apps keep data about the layer under their own namespaces. Copied by
     /// [`Layer::duplicate`], as in Photoshop. PSD `shmd` › `cust` › `layerXMP`.
     pub xmp: Option<Arc<str>>,
+    /// Edit › Generative Fill's generative layer: the prompt and every variation, the pixels
+    /// showing being the selected one's (None for any other layer). Shared, so a document
+    /// snapshot doesn't copy the variations; an edit detaches it (`Arc::make_mut`).
+    pub generative: Option<Arc<Generative>>,
 }
 
 impl Layer {
@@ -852,6 +899,7 @@ impl Layer {
             advanced: AdvancedBlending::default(),
             video: None,
             xmp: None,
+            generative: None,
         }
     }
     pub fn raster(name: impl Into<String>, format: PixelFormat) -> Self {
@@ -916,8 +964,7 @@ impl Layer {
 pub struct Guides {
     pub horizontal: Vec<f64>,
     pub vertical: Vec<f64>,
-    /// Guides given their own colour (View › Guides › New Guide… › Color). The rest use
-    /// Preferences › Guides, Grid & Slices › Guide colour.
+    /// Stored guide colours. Older files without a colour entry use the current guide preference.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colors: Vec<GuideColor>,
 }
@@ -937,6 +984,18 @@ impl Guides {
     /// The guide's own colour, if it has one.
     pub fn color(&self, vertical: bool, position: f64) -> Option<[u8; 3]> {
         self.colors.iter().find(|c| c.vertical == vertical && c.position == position).map(|c| c.rgb)
+    }
+
+    /// Build one lookup for callers enumerating many guides during a canvas pass.
+    pub fn color_lookup(&self) -> impl Fn(bool, f64) -> Option<[u8; 3]> {
+        let key = |vertical, position: f64| (vertical, if position == 0.0 { 0 } else { position.to_bits() });
+        let mut colors = std::collections::HashMap::with_capacity(self.colors.len());
+        for color in &self.colors {
+            if !color.position.is_nan() {
+                colors.entry(key(color.vertical, color.position)).or_insert(color.rgb);
+            }
+        }
+        move |vertical, position| colors.get(&key(vertical, position)).copied()
     }
 
     /// Give the guide at `position` its own colour (`None` returns it to the preference colour).
@@ -1047,6 +1106,10 @@ pub struct Metadata {
     /// Raw PSD global additional-layer-info blocks: (signature, key, data),
     /// e.g. `lnk2` embedded smart-object files, `Patt` patterns, `Txt2`.
     pub psd_global_blocks: Vec<PsdGlobalBlock>,
+    /// Each linked smart object file's size and modification time (nanoseconds since 1970) when
+    /// its layers last read it, by stored path. Saved with the document, so a file that changed
+    /// while the document was closed makes its layers out of date when it is opened (#18180).
+    pub linked_stamps: std::collections::BTreeMap<String, (u64, u128)>,
 }
 
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
@@ -1256,8 +1319,9 @@ impl Document {
     }
 
     /// Every pixel surface the document holds: layer pixels and caches, masks, smart filter
-    /// masks, video frames (including the originals), channels, the quick mask, the Color Table
-    /// indices, patterns and the selection. History snapshots and saves cover exactly these tiles.
+    /// masks, video frames (including the originals), generative variations, channels, the quick
+    /// mask, the Color Table indices, patterns and the selection. History snapshots and saves
+    /// cover exactly these tiles.
     pub fn for_each_surface(&self, mut visit: impl FnMut(&Surface)) {
         for (_, _, layer) in self.walk() {
             if let Some(surface) = layer.surface() {
@@ -1277,6 +1341,11 @@ impl Document {
             if let Some(video) = &layer.video {
                 for frame in video.frames.iter().chain(video.original_frames.iter().flatten()) {
                     visit(frame);
+                }
+            }
+            if let Some(generative) = &layer.generative {
+                for variation in &generative.variations {
+                    visit(variation);
                 }
             }
         }
