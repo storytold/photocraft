@@ -966,6 +966,17 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if !t.session.allows().warp || t.session.warp().is_some() {
         return;
     }
+    // Back from a box mode with the warp held (#12493): go on with it as the box has moved it.
+    let quad = t.quad_array();
+    if let Some(pv) = app.transform_preview.as_mut()
+        && let Some(held) = pv.held.take()
+    {
+        let warp = held.carried(quad);
+        pv.resumed.push((warp.clone(), held));
+        report_warp(app, warp, false, false);
+        return;
+    }
+    let Some(t) = app.ui.transform.as_ref() else { return };
     let (layer, untouched) = (t.layer, t.untouched() && !t.selection && t.path.is_none());
     if warps_type(app) {
         return enter_type_warp(app, ctx);
@@ -1160,6 +1171,27 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // A paragraph's box is not the warp's bounds: the session takes them as its frame while in Warp
     // and gives the box back on leaving it, as for a smart object's stored warp.
     report_warp(app, warp, true, reframed);
+}
+
+/// Edit › Transform's box modes (Free Transform, Scale, Rotate, Skew, Distort, Perspective) picked in Warp mode, from
+/// the Edit menu or Warp's right-click menu (#12493): Warp mode ends and the box comes back with the warp held
+/// ([`super::HeldWarp`]), as the reference application does. The warp then moves with the box, Warp mode goes on with
+/// it and the commit applies both. A warp still flat in its box is no warp: it is left as Warp's toggle leaves it.
+/// Warp Text, a smart object's stored warp and a box over a smart object's source have no hold yet: they keep Warp
+/// mode.
+pub fn hold_warp(app: &mut PhotocraftApp) {
+    let now = app.nudge_bundle.now;
+    let plain_preview = app.transform_preview.as_ref().is_some_and(|pv| pv.texture_frame.is_none() && pv.other_texels.is_none());
+    let Some(t) = app.ui.transform.as_mut() else { return };
+    let Some(w) = t.session.warp().filter(|w| !w.on_type && !w.stored && t.placed.is_none() && plain_preview) else { return };
+    let warp = w.warp.clone();
+    let flat = super::warp::flat_in_box(&warp, t.rect_array(), t.quad_array());
+    t.session.apply(TransformEdit::LeaveWarp, now);
+    let start = t.quad_array();
+    if let Some(pv) = app.transform_preview.as_mut() {
+        pv.split = None;
+        pv.held = (!flat).then_some(super::HeldWarp { warp, start });
+    }
 }
 
 /// Leave Warp mode (back to the box; warp edits are dropped, like Photoshop's mode toggle on an

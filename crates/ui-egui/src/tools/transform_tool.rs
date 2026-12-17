@@ -39,8 +39,8 @@ pub(crate) use begin::moving_layers;
 pub(crate) use begin::moving_texel;
 pub(crate) use begin::show_held_notice;
 pub use begin::{
-    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, leave_warp, warps_active_layer,
-    warps_type,
+    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, hold_warp, leave_warp,
+    warps_active_layer, warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
@@ -172,6 +172,14 @@ pub struct OpenPreview {
     /// The layers under a moving layer whose blend mode reaches them, rendered for its composite
     /// (#11588).
     backdrop: crate::transform_fx::Backdrop,
+    /// A warp kept while the box is in a box mode picked in Warp mode ([`hold_warp`], #12493).
+    held: Option<HeldWarp>,
+    /// One entry per Undo that came back into Warp mode, newest last: whether it undid a hold, so its Redo holds the
+    /// warp again instead of dropping it (commit.rs `step`). Emptied once the session has nothing to redo.
+    redo_holds: Vec<bool>,
+    /// Each warp Warp mode went on as from a held one, with that hold ([`enter_warp`]): an Undo of that step holds
+    /// it again.
+    resumed: Vec<(Warp, HeldWarp)>,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -209,6 +217,9 @@ impl OpenPreview {
             clip: None,
             texture_rect: None,
             backdrop: crate::transform_fx::Backdrop::default(),
+            held: None,
+            redo_holds: Vec::new(),
+            resumed: Vec::new(),
         }
     }
 
@@ -355,6 +366,46 @@ fn swap_mode_texels(pv: &mut OpenPreview) {
         std::mem::swap(&mut pv.textures, &mut o.texture);
         std::mem::swap(&mut pv.texture_rect, &mut o.texture_rect);
     }
+}
+
+/// A warp kept when Edit › Transform's box modes are picked in Warp mode (#12493): the reference application keeps
+/// the warp, shows it moving with the box, goes on with it when Warp mode comes back and applies both together.
+#[derive(Clone, Debug)]
+struct HeldWarp {
+    /// The warp as Warp mode left it: its control points in the document, over its bounds.
+    warp: Warp,
+    /// The box when the warp was held; the warp moves with the box from there.
+    start: [[f64; 2]; 4],
+}
+
+impl HeldWarp {
+    /// The warp moved with the box from where it was held to `quad`: its control points carried through the box's
+    /// map (exact for an affine move; under Distort or Perspective the curves between the points are carried as
+    /// the points are).
+    fn carried(&self, quad: [[f64; 2]; 4]) -> Warp {
+        match quad_to_quad(self.start, quad).filter(|_| quad != self.start) {
+            Some(h) => Warp::custom(
+                self.warp.to_mesh(1, 1).map_points(|p| {
+                    let (x, y) = h.apply(p[0], p[1]);
+                    [x, y]
+                }),
+                self.warp.bounds,
+            ),
+            None => self.warp.clone(),
+        }
+    }
+}
+
+/// The map taking quad `from` onto quad `to`, corner for corner; `None` when either is degenerate.
+fn quad_to_quad(from: [[f64; 2]; 4], to: [[f64; 2]; 4]) -> Option<Homography> {
+    let unit = [0.0, 0.0, 1.0, 1.0];
+    Some(Homography::rect_to_quad(unit, to)?.mul(&Homography::rect_to_quad(unit, from)?.inverse()?))
+}
+
+/// The warp held under the open box's mode, carried to where the box is now ([`HeldWarp`]); `None` in Warp mode or
+/// with no warp held.
+pub(crate) fn held_warp(t: &FreeTransform, pv: &OpenPreview) -> Option<Warp> {
+    pv.held.as_ref().filter(|_| t.session.warp().is_none()).map(|h| h.carried(t.quad_array()))
 }
 
 /// What [`follow_edits`] needs to rebuild the preview document.
