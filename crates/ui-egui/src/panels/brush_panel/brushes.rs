@@ -414,6 +414,14 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
 /// reorder's position counts in. Errors go to the status line.
 pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<BrushKey>>, rows: &[BrushKey]) {
     for event in events {
+        if let PresetEvent::Delete(BrushKey::Folder { group, folder }) = &event
+            && folder.is_empty()
+            && let Some(preset) = app.session.tools.presets.iter().find(|p| p.group == *group)
+        {
+            let label = group_display(&app.session.tools.presets, group_label(preset)).to_owned();
+            crate::dialogs::delete_brush_group_alert::ask(app, group, &label);
+            continue;
+        }
         if let Some((id, params)) = command_of(app, event, rows) {
             if id == "tools.setBrush"
                 && let Some(name) = params.get("preset").and_then(Value::as_str)
@@ -648,6 +656,9 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
     }
 }
 
+#[cfg(test)]
+#[path = "brushes_delete_group_confirm_tests.rs"]
+mod brushes_delete_group_confirm_tests;
 #[cfg(test)]
 #[path = "brushes_settings_tab_tests.rs"]
 mod brushes_settings_tab_tests;
