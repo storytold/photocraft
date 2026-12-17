@@ -70,7 +70,8 @@ fn moves_as_move_tool(app: &PhotocraftApp) -> bool {
 }
 
 fn moving_pixels(app: &PhotocraftApp) -> Option<bool> {
-    moves_as_move_tool(app)
+    // A guide drag moves no layer, so the selected layers are targets for it as the other layers are.
+    (!app.guide_dragging && moves_as_move_tool(app))
         .then(|| app.canvas_tools.mover.drag_moves_selection().unwrap_or_else(|| crate::move_ui::moves_selected_pixels_with(app, Tool::Move)))
 }
 

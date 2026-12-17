@@ -262,6 +262,7 @@ impl PhotocraftApp {
             tip_cell: None,
             ring_backdrop: Default::default(),
             snap_cache: Default::default(),
+            guide_dragging: false,
             doc_queries: Default::default(),
             workspaces: Default::default(),
             // Off until `prefs_ui::load` sets the saved interval.
