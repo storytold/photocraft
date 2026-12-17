@@ -93,6 +93,7 @@ fn texts_cmp(a: &photocraft_doc::TextLayer, b: &photocraft_doc::TextLayer, surf:
         && a.orientation == b.orientation
         && a.antialias == b.antialias
         && a.warp == b.warp
+        && a.fractional_widths == b.fractional_widths
         && blobs_equal(&a.psd_raw, &b.psd_raw)
         && match (&a.cache, &b.cache) {
             (None, None) => true,
