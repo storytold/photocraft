@@ -232,7 +232,7 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
     matches!(app.ui.tool, Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::PathSelection)
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
-        && app.ui.view.shows(app.ui.view.show.target_path)
+        && app.ui.view.shows(app.active_show().target_path)
         && matches!(target_path(app), Some((PathRef::Work, _)))
 }
 
@@ -253,7 +253,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && app.ui.direct_selection.editing.is_none()
-        && app.ui.view.shows(app.ui.view.show.target_path)
+        && app.ui.view.shows(app.active_show().target_path)
     {
         return match crate::path_components::selected(app) {
             Some((target @ (PathRef::Layer(_) | PathRef::Saved(_)), _, heads)) => {
@@ -273,7 +273,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && ds.editing.is_none()
-        && app.ui.view.shows(app.ui.view.show.target_path);
+        && app.ui.view.shows(app.active_show().target_path);
     usable.then_some(())?;
     let holds = crate::direct_select::still_valid(app, ds);
     if holds
@@ -381,6 +381,34 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
         return None;
     }
     let (target, path) = target_path(app)?;
+    path.control_bounds()?;
+    let mut params = target.params(app);
+    if let Some(anchors) = free_transform_anchor_selection(app, target, &path) {
+        params.as_object_mut()?.insert("anchors".into(), json!(anchors));
+    }
+    Some((params, path))
+}
+
+/// The path the image task bar's Free Transform icon transforms instead of the layer, whatever the
+/// tool (#19686), and `path.transform`'s params that name it, as [`free_transform_path`] builds them.
+/// On the Background, the work or saved path active in the Paths panel; on another pixel layer, the
+/// work or saved path a selected component belongs to (the one Path Selection edits). Other layers
+/// and states were not measured and give `None`, so the icon keeps transforming the layer.
+pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
+    let st = app.session.active()?;
+    let id = st.active_layer?;
+    if !matches!(st.doc.layer(id)?.content, LayerContent::Raster(_)) {
+        return None;
+    }
+    let (target, path) = target_path(app)?;
+    if !matches!(target, PathRef::Work | PathRef::Saved(_)) {
+        return None;
+    }
+    if st.doc.is_background(id) {
+        selected_document_geometry(app)?;
+    } else if crate::path_components::selected(app)?.0 != target {
+        return None;
+    }
     path.control_bounds()?;
     let mut params = target.params(app);
     if let Some(anchors) = free_transform_anchor_selection(app, target, &path) {
@@ -590,8 +618,8 @@ fn snapped_offset(start: [f64; 2], end: [f64; 2], snap: [f64; 2]) -> Option<[f64
     Some([(dx + snap[0]).round(), (dy + snap[1]).round()])
 }
 
-/// The bounds of `path`'s outline (its curves, not their handles), which a Path Selection drag snaps.
-fn outline_bounds(path: &Path) -> Option<craft::behavior::kurbo::Rect> {
+/// The tight bounds of a path's outline, including Bézier extrema.
+pub(crate) fn outline_bounds(path: &Path) -> Option<craft::behavior::kurbo::Rect> {
     use craft::behavior::kurbo::{CubicBez, ParamCurveExtrema, Rect};
     let point = |p: photocraft_geom::Point| EditPoint::new(p.x, p.y);
     let mut bounds: Option<Rect> = None;
@@ -895,7 +923,7 @@ impl PathSelectionPass<'_> {
     }
 
     fn show_drag_readout(&self, drag: &PathSelectionDrag, cx: &mut craft::ui::canvas::ToolContext<'_>) {
-        let Some(offset) = snapped_offset(drag.start, drag.last, drag.snap).filter(|o| o.iter().all(|v| v.is_finite())) else { return };
+        let Some(offset) = path_selection_drag_offset(drag) else { return };
         let can_move = self.scope.with_app(|app| {
             if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
                 return false;
@@ -915,9 +943,16 @@ impl PathSelectionPass<'_> {
 
 impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     fn each_pass(&mut self, cx: &mut craft::ui::canvas::ToolContext<'_>) {
-        // ⇧ pressed or let go with the pointer still changes the constrained move (#13285).
-        if let Some(d) = &mut self.tool.drag {
-            d.shift = cx.mods.shift;
+        // The lock can change on a modifier-only pass; update the readout without waiting for pointer travel.
+        let lock_changed = if let Some(drag) = &mut self.tool.drag {
+            let was_locked = drag.locked();
+            drag.shift = cx.mods.shift;
+            was_locked != drag.locked()
+        } else {
+            false
+        };
+        if lock_changed && let Some(drag) = &self.tool.drag {
+            self.show_drag_readout(drag, cx);
         }
         if cx.gesture_id().is_some()
             && let Some(owner) = self.tool.drag.as_ref().and_then(|drag| drag.owner.as_ref())
@@ -1038,6 +1073,12 @@ pub(crate) enum MovedPath {
     Mask(u64),
 }
 
+/// Match the outline and readout, including whole-pixel rounding and the lock's disabled snap pull.
+fn path_selection_drag_offset(drag: &PathSelectionDrag) -> Option<[f64; 2]> {
+    let snap = if drag.locked() { [0.0; 2] } else { drag.snap };
+    snapped_offset(drag.start, path_selection_end(drag, drag.last), snap).filter(|offset| offset.iter().all(|v| v.is_finite()))
+}
+
 /// The outline of a Path Selection drag, moved to the offset used by [`path_selection_finish`].
 /// The preview never edits the document. A vector mask keeps its ordinary outline during a plain drag; an ⌥-drag shows
 /// its copies.
@@ -1046,8 +1087,7 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     if app.session.active().is_none_or(|st| st.doc.id != doc.id) {
         return None;
     }
-    let snap = if d.locked() { [0.0; 2] } else { d.snap };
-    let [dx, dy] = snapped_offset(d.start, path_selection_end(d, d.last), snap).filter(|o| o.iter().all(|v| v.is_finite()))?;
+    let [dx, dy] = path_selection_drag_offset(d)?;
     if duplicates(d.mods)
         && let Some((r, path)) = crate::path_components::duplicated_selected(app, [dx, dy])
     {

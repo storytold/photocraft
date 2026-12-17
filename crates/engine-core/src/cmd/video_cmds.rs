@@ -106,6 +106,12 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
 
+/// Render Video needs a layer other than the Background, in any mode and depth (#18258).
+fn render_video_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document")?;
+    if d.doc.layers.iter().any(|l| !d.doc.is_background(l.id)) { Ok(()) } else { Err(crate::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY.into()) }
+}
+
 /// Grow the timeline to at least `frames` frames (never shrink it). Only a work area that reached
 /// the old end follows the new end; a narrowed one stays where the user put it (#4170).
 fn grow_duration(t: &mut Timeline, frames: usize) {
@@ -659,7 +665,7 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
                 *surf = f;
             }
             above = Some(crate::layer_place::insert_new(doc, above, l, place));
-            place = crate::layer_place::Place::Above;
+            place = crate::layer_place::Place::AboveNew;
         }
         *active = above;
         Ok(())
@@ -954,7 +960,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             params: r##"{"dir":folder,"format":"png|jpg|psd|tiff|…|gif"="png","alpha":"none|straight|premultipliedBlack|premultipliedWhite|premultipliedColor"="none" (png sequences only; none writes no alpha, transparent areas black),"matte":color=#000000 (premultipliedColor),"range":"all|workArea"="all" (or an object with start and end frames, both included)} → {frames, dir}|{frames, file}"##,
-            ..spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], has_doc, |s, p| render_video(s, p))
+            ..spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], render_video_enabled, |s, p| render_video(s, p))
         },
     ]
 }
@@ -967,3 +973,7 @@ mod tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_alpha_tests.rs"]
 mod render_video_alpha_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/render_video_enabled_tests.rs"]
+mod render_video_enabled_tests;

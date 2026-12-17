@@ -577,6 +577,19 @@ fn a_panicking_svg_clipboard_read_is_reported_and_can_be_retried() {
     assert_eq!(get().unwrap().unwrap(), HALF_RED.as_bytes());
 }
 
+#[test]
+fn a_panicking_text_clipboard_read_is_reported_and_can_be_retried() {
+    let panics = Cell::new(true);
+    let mut read = guarded_clipboard_text(move || {
+        if panics.replace(false) {
+            panic!("text clipboard reader bug");
+        }
+        Ok(Some("plain text".into()))
+    });
+    assert!(read().unwrap_err().contains("Paste failed"));
+    assert_eq!(read().unwrap().as_deref(), Some("plain text"));
+}
+
 fn pixel(img: &(u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 4] {
     let at = ((y * img.0 + x) * 4) as usize;
     img.2[at..at + 4].try_into().unwrap()

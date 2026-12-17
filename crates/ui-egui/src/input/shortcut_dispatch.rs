@@ -337,6 +337,11 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         def.defaults.extend(shortcut.and_then(binding));
         push_row(&mut rows, &mut index, def);
     }
+    // Keep these commands in the Keyboard Shortcuts dialog and in imports of existing sets.
+    for &(id, label) in crate::view_cmds::OVERLAY_COMMANDS_WITHOUT_MENU_ROWS {
+        let def = app_row(id, label).with_path(vec!["View".into(), "Show".into(), label.into()]);
+        push_row(&mut rows, &mut index, def);
+    }
     // Recorded actions run on their own key (the user's assignment is an override).
     for action in app.session.actions().list.actions() {
         let id = crate::actions::shortcut_id(&action.name);
@@ -761,6 +766,7 @@ fn label(id: &str) -> String {
         .find(|c| c.3 == id)
         .map(|c| c.1)
         .or_else(|| crate::menus::UI_COMMANDS.iter().find(|c| c.0 == id).map(|c| c.1))
+        .or_else(|| crate::view_cmds::OVERLAY_COMMANDS_WITHOUT_MENU_ROWS.iter().find(|c| c.0 == id).map(|c| c.1))
         .or_else(|| photocraft_engine::commands::find(id).map(|c| c.label))
         .or_else(|| crate::tool_shortcuts::tool(id).map(|tool| tool.label()))
         .unwrap_or(id)
@@ -865,6 +871,13 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         }
         // A tool command a key fired: its letter picks within the group; a click or a menu row selects the tool itself.
         let keyed_tool = || (f.source == FireSource::Key).then(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command)).flatten();
+        // The tool does not change while a menu is open: a letter none of its rows takes (a greyed one) picks no tool
+        // behind it (#20022).
+        let tool_key =
+            f.source == FireSource::Key && (crate::tool_shortcuts::tool(id).is_some() || keyed_tool().is_some() || next_in_group_letter(id).is_some());
+        if tool_key && f.phase == FirePhase::Press && menu_open(ctx) {
+            continue;
+        }
         if let Some(tool) = crate::tool_shortcuts::tool(id).or_else(|| keyed_tool().map(crate::panels::tool_commands::tool_of)) {
             match f.phase {
                 // A key the user gave this tool alone selects exactly it (#4086); a letter tools share picks
@@ -893,6 +906,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             run_pressed(app, ctx, f);
         }
     }
+}
+
+/// Whether a menu is open: one of the bar's, or any menu the keyboard is in.
+fn menu_open(ctx: &egui::Context) -> bool {
+    craft::ui::menu::bar::is_open(ctx) || craft::ui::runtime::focus::keyboard_in_menu(ctx)
 }
 
 const BRUSH_TIP_STEPS: [&str; 4] = ["tools.decreaseBrushSize", "tools.increaseBrushSize", "tools.decreaseBrushHardness", "tools.increaseBrushHardness"];

@@ -64,7 +64,7 @@ impl Desktop {
             let mut desktop = shared.borrow_mut();
             desktop.shown.push(id);
             if !desktop.windows.iter().any(|(seen, _, _)| *seen == id) {
-                let window = viewport.builder.title.as_deref().and_then(|title| title.rsplit_once("window ")?.1.parse::<u64>().ok()).unwrap();
+                let window = crate::canvas::document_windows::window_of_viewport(id).unwrap();
                 let rect = Rect::from_min_size(viewport.builder.position.unwrap_or(Pos2::new(30.0, 120.0)), size);
                 desktop.windows.push((id, window, rect));
                 desktop.keyboard = Some(id);

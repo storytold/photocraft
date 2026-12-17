@@ -23,7 +23,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 
 /// Applies `f` to every pixel surface of a layer tree: content (raster or
 /// cached text/shape/smart pixels), fill caches, stored video frames (current and original),
-/// and (if `masks`) masks.
+/// a generative layer's variations, and (if `masks`) masks.
 pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
     for l in layers {
         if masks && let Some(m) = &mut l.mask {
@@ -37,6 +37,12 @@ pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn Fn
         if let Some(v) = &mut l.video {
             for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
                 f(frame, false);
+            }
+        }
+        // Likewise a generative layer's variations: picking another one shows it (#17243).
+        if let Some(g) = &mut l.generative {
+            for v in &mut std::sync::Arc::make_mut(g).variations {
+                f(v, false);
             }
         }
         match &mut l.content {
@@ -448,6 +454,7 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     let k = ((sx + sy) / 2.0) as f32;
     for_each_layer(&mut doc.layers, &mut |l| {
         l.psd_rect = None;
+        crate::smart_cmds::mockup::scale_calibration(l, canvas, sx, sy);
         if scale_styles {
             scale_effects(&mut l.effects, k);
         }
@@ -468,8 +475,11 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     // Vector geometry, guides and marks scale with the pixels; vectors re-render sharp.
     crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     doc.size = Size::new(nw, nh);
-    crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::All);
+    crate::canvas_geom::refresh_before_mockups(doc);
     let Ok(()) = crate::smart_cmds::restore_unrendered(doc, taken, |c, _| Ok::<_, Infallible>(resize_surface_in_canvas(c, sx, sy, filter, canvas)));
+    for id in crate::layer_multi_cmds::affected_mockups(doc, &[], true) {
+        crate::smart_cmds::refresh(doc, id)?;
+    }
     Ok(())
 }
 
@@ -489,6 +499,11 @@ fn check_hidden_resample_budget(cmd: &str, doc: &mut Document, sx: f64, sy: f64,
         clipped.extend(l.fill_cache.as_ref().map(|fc| std::ptr::from_ref(&fc.surface)));
         if let Some(v) = &l.video {
             clipped.extend(v.frames.iter().chain(v.original_frames.iter().flatten()).map(std::ptr::from_ref));
+        }
+        // Detached here, as `for_each_surface` detaches them below, so the addresses recorded
+        // are the ones visited there (#17243).
+        if let Some(g) = &mut l.generative {
+            clipped.extend(std::sync::Arc::make_mut(g).variations.iter().map(std::ptr::from_ref));
         }
         if let LayerContent::Raster(s) = &l.content {
             clipped.insert(std::ptr::from_ref(s));
@@ -591,8 +606,12 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
         return Err(bad(cmd, format!("moving the document by ({dx}, {dy}) would push its pixels outside the 32-bit coordinate range")));
     }
     for_each_surface(&mut doc.layers, true, &mut |surf, _| *surf = translate_surface(surf, dx, dy));
-    // The stored PSD rects move with the pixels they were read around.
-    for_each_layer(&mut doc.layers, &mut |l| l.psd_rect = l.psd_rect.map(|r| r.translate(dx, dy)));
+    // The stored PSD rects and mockup calibration move with their document coordinates.
+    let canvas = doc.bounds();
+    for_each_layer(&mut doc.layers, &mut |l| {
+        l.psd_rect = l.psd_rect.map(|r| r.translate(dx, dy));
+        crate::smart_cmds::mockup::offset_calibration(l, canvas, dx, dy);
+    });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = translate_surface(&ch.surface, dx, dy);
     }
@@ -617,6 +636,12 @@ fn delete_cropped_pixels(layers: &mut [Layer], r: Rect) {
         if let Some(v) = &mut l.video {
             for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
                 *frame = crop_surface(frame, r);
+            }
+        }
+        // A generative layer's variations are its pixels too (#17243).
+        if let Some(g) = &mut l.generative {
+            for v in &mut std::sync::Arc::make_mut(g).variations {
+                *v = crop_surface(v, r);
             }
         }
         if let LayerContent::Raster(s) = &mut l.content {
@@ -667,23 +692,36 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
     // A Background cannot hold transparent pixels: like an opaque Canvas Size extension, the area
     // an extending Crop adds is filled with the extension (background) colour.
     let bitmap = doc.mode == ColorMode::Bitmap;
-    if extends
-        && let Some(bg) = doc.background_mut()
-        && let LayerContent::Raster(surf) = &mut bg.content
-    {
+    if extends && let Some(bg) = doc.background_mut() {
         let old = old_canvas.translate(dx, dy);
-        let mut px = photocraft_raster::from_rgba(&surf.format(), [extension[0], extension[1], extension[2], 1.0]);
-        // A Bitmap image holds only black and white: the colour's grey is thresholded at 50 % (#17679).
-        if bitmap && let Some(grey) = px.first_mut() {
-            *grey = if *grey < 0.5 { 0.0 } else { 1.0 };
+        for surf in background_surfaces(bg) {
+            let mut px = photocraft_raster::from_rgba(&surf.format(), [extension[0], extension[1], extension[2], 1.0]);
+            // A Bitmap image holds only black and white: the colour's grey is thresholded at 50 % (#17679).
+            if bitmap && let Some(grey) = px.first_mut() {
+                *grey = if *grey < 0.5 { 0.0 } else { 1.0 };
+            }
+            fill_background_extension(surf, Rect::from_xywh(0, 0, r.width(), r.height()), old, &px);
         }
-        fill_background_extension(surf, Rect::from_xywh(0, 0, r.width(), r.height()), old, &px);
     }
     if extends {
         drop_fill_caches(&mut doc.layers);
     }
     crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     Ok(())
+}
+
+/// The Background's pixels and, when it is a generative layer, every variation (#17243): what
+/// a change to the Background's own pixels (an extension, a cut to the canvas) reaches, so that
+/// picking another variation doesn't undo it.
+pub fn background_surfaces(bg: &mut Layer) -> Vec<&mut Surface> {
+    let mut out: Vec<&mut Surface> = match &mut bg.generative {
+        Some(g) => std::sync::Arc::make_mut(g).variations.iter_mut().collect(),
+        None => Vec::new(),
+    };
+    if let LayerContent::Raster(surf) = &mut bg.content {
+        out.push(surf);
+    }
+    out
 }
 
 /// Fills the area an extension adds to the Background's `canvas` (all of it outside the `old`
@@ -781,7 +819,7 @@ const ANCHORS: [(&str, (f64, f64)); 9] = [
 /// Resolves an anchor name to its (x, y) factors, matching the nine documented values exactly.
 /// Anything else is an error naming `anchor` and listing them, rather than resolving the two axes
 /// independently (which let a misspelling like `"topleft"` land between two valid anchors, #2946).
-fn anchor_factors(cmd: &str, a: &str) -> Result<(f64, f64)> {
+pub(crate) fn anchor_factors(cmd: &str, a: &str) -> Result<(f64, f64)> {
     ANCHORS.iter().find(|(name, _)| *name == a).map(|&(_, f)| f).ok_or_else(|| {
         let names = ANCHORS.iter().map(|&(n, _)| n).collect::<Vec<_>>().join("|");
         bad(cmd, format!("`anchor` must be one of {names}"))
@@ -882,9 +920,10 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
             && doc.mode != ColorMode::Indexed
             && doc.artboards().is_empty()
             && let Some(bg) = doc.background_mut()
-            && let LayerContent::Raster(surf) = &mut bg.content
         {
-            *surf = crop_surface(surf, canvas);
+            for surf in background_surfaces(bg) {
+                *surf = crop_surface(surf, canvas);
+            }
         }
         // A Background cannot contain transparent pixels. When a transparent
         // extension adds canvas area, make it a normal paintable layer first.
@@ -898,10 +937,11 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
         // The locked Background layer is extended with the extension colour.
         if ext[3] > 0.0
             && let Some(bg) = doc.background_mut()
-            && let LayerContent::Raster(surf) = &mut bg.content
         {
-            let px = photocraft_raster::from_rgba(&surf.format(), ext);
-            fill_background_extension(surf, canvas, old, &px);
+            for surf in background_surfaces(bg) {
+                let px = photocraft_raster::from_rgba(&surf.format(), ext);
+                fill_background_extension(surf, canvas, old, &px);
+            }
         }
         Ok(())
     })?;
