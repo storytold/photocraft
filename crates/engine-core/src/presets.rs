@@ -730,6 +730,12 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             } else {
                 Dest::NewTop
             };
+            if cmd == "gradient.presets.edit" && matches!(loc, Loc::Sub(..)) && matches!(dest, Dest::Top(_) | Dest::NewTop) {
+                let collision = groups.iter().any(|group| group.items.iter().any(|item| item.name() == name));
+                if collision {
+                    return Err(bad(cmd, format!("a top-level gradient named \"{name}\" already exists")));
+                }
+            }
             let item = loc.take(groups);
             let at = p.get("index").and_then(Value::as_u64).map(|i| i as usize);
             let items = match dest {
