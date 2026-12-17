@@ -105,14 +105,17 @@ fn tip_only() -> BrushCardParts {
 
 /// Notes the brush in use in the picker's recent row, once per frame, so a preset chosen anywhere (the picker, the
 /// Brushes panel, a key, the control channel) joins it with the size it is used at and the painting tool it is used
-/// in (#25077); a deleted preset leaves it. A tool without a brush picker notes nothing. The state is written only
+/// in (#25077); a deleted preset leaves it. A tool without a brush picker notes nothing, nor does a tool whose brush
+/// is not loaded yet (a toolbar switch loads it later in the frame), so the outgoing tool's brush is not noted under
+/// the new tool. The size is noted as used, fractions too; the row rounds it for display. The state is written only
 /// when it changes, so the picker's views replay at rest.
 pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let tools = &app.session.tools;
     let tool = app.ui.tool;
-    let current = current_key(tools).filter(|_| crate::paint_mouse::has_brush_picker(tool)).map(|key| {
-        RecentBrush::new(key).size(f64::from(tools.brush.size).round()).tool(RecentTool::new(tool.id(), tl!(tool.label()), crate::icons::tool_icon(tool)))
-    });
+    let owns_brush = crate::paint_mouse::has_brush_picker(tool) && app.ui.brush_tool == tool;
+    let current = current_key(tools)
+        .filter(|_| owns_brush)
+        .map(|key| RecentBrush::new(key).size(f64::from(tools.brush.size)).tool(RecentTool::new(tool.id(), tl!(tool.label()), crate::icons::tool_icon(tool))));
     let exists = |key: &BrushKey| matches!(key, BrushKey::Preset(name) if tools.presets.iter().any(|p| &p.name == name));
     let mut state = (*app.ui.brush_picker_state).clone();
     if state.note_recent(current, exists) {

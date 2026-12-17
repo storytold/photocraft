@@ -64,6 +64,34 @@ fn an_entry_keeps_its_size_and_tool_and_names_the_tool() {
 }
 
 #[test]
+fn a_tool_switch_notes_no_entry_from_the_outgoing_tools_brush() {
+    let mut h = canvas(Tool::Eraser);
+    use_brush(&mut h, "Soft Round", 13);
+    choose(&mut h, Tool::Brush);
+    use_brush(&mut h, "Hard Round", 100);
+    // The toolbar's and the keys' route: the tool changes now, its brush loads later in the next frame.
+    crate::tool_memory::select(h.state_mut(), Tool::Eraser);
+    h.run_steps(3);
+    let recent = &h.state().ui.brush_picker_state.recent;
+    let stray = recent.iter().find(|e| e.tool.as_ref().is_some_and(|t| t.id == Tool::Eraser.id()) && e.size == Some(100.0));
+    assert!(stray.is_none(), "the Brush's 100 px brush is not noted as the Eraser's: {recent:?}");
+}
+
+#[test]
+fn an_entry_keeps_a_fractional_size_and_restores_it() {
+    let mut h = canvas(Tool::Eraser);
+    h.state_mut().run("tools.setBrush", json!({"preset": "Hard Round"})).unwrap();
+    h.state_mut().run("tools.setBrush", json!({"brush": {"size": 12.5}})).unwrap();
+    h.run_steps(3);
+    choose(&mut h, Tool::Brush);
+    use_brush(&mut h, "Soft Round", 30);
+    assert_eq!(h.state().ui.brush_picker_state.recent[1].size, Some(12.5), "the size as used");
+    let at = tile(&h, "Hard Round (").center();
+    click_at(&mut h, at);
+    assert_eq!(h.state().session.tools.brush.size, 12.5, "the entry restores the size it was used at");
+}
+
+#[test]
 fn a_click_on_an_entry_applies_it_at_its_size_and_switches_to_its_tool() {
     let mut h = canvas(Tool::Eraser);
     use_brush(&mut h, "Hard Round", 100);
