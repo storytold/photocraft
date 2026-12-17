@@ -66,7 +66,7 @@ const F_TEXT_GAMMA: u32 = 8192u; // blend / atop / fx merge: type layer, mix cov
 const F_LAYER_SHAPE: u32 = 1048576u; // fx merge: B is the shape; layer = its colour at fill p0.x inside it × its alpha
 const F_SHAPELESS: u32 = 8388608u;   // blend / layer blend: Transparency Shapes Layer off, special eight (content alpha joins Fill; coverage = opacity × mask)
 const F_COVER: u32 = 16777216u;      // content: coverage record, k = alpha × mask × opacity (r: k >= 1, g: k <= 0, b: (1 − k) × 1024, a: k × 1024)
-const F_PREMERGE: u32 = 33554432u;   // fx merge / fx stroke: premerged layer (B already holds backdrop; mix A towards B by layer_tex.a)
+const F_PREMERGE: u32 = 67108864u;   // fx merge / fx stroke: premerged layer (B already holds backdrop; mix A towards B by layer_tex.a)
 
 @group(0) @binding(0) var<uniform> chunk: Chunk;
 @group(0) @binding(1) var<uniform> op: Op;

@@ -175,7 +175,7 @@ pub const F_LAYER_SHAPE: u32 = 1_048_576;
 /// layer already blended onto the backdrop, so `FxMerge` mixes A towards B by the shape's alpha
 /// (in `layer_tex`) instead of compositing over A a second time (#23867), and `FxStroke` keeps its
 /// full outside band beneath that mix.
-pub const F_PREMERGE: u32 = 33_554_432;
+pub const F_PREMERGE: u32 = 67_108_864;
 
 /// `Blend` / `LayerBlend` of a special-eight layer with Transparency Shapes Layer off: the pass
 /// carries the layer's mask (`MaskUse`) beside the already masked content. Coverage is Opacity ×
