@@ -6935,8 +6935,9 @@ fn blend_if_with_the_recorded_effects_scale_saves_back_unchanged() {
     assert_eq!(imp.actions[0].steps.iter().map(|st| st.command.as_str()).collect::<Vec<_>>(), [PHOTOSHOP_STEP], "{:?}", imp.actions[0].steps);
 }
 
-/// #10771: Blend If entries that are not whole levels, out of order, with half the Underlying
-/// sliders or an unknown key stay Photoshop steps.
+/// #10771: Blend If entries that are not whole levels, with an inverted pair, with half the
+/// Underlying sliders or an unknown key stay Photoshop steps. A crossing black/white pair is
+/// valid (#23998) and plays.
 #[test]
 fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
     let with = |key: &str| match blend_if_entry("gray", [0, 0, 255, 255], None) {
@@ -6944,7 +6945,7 @@ fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
         e => e,
     };
     let (half, unknown) = (with("DstB"), with("Zzzz"));
-    let inverted = blend_if_entry("gray", [0, 200, 100, 255], None);
+    let inverted = blend_if_entry("gray", [0, 200, 150, 100], None);
     for e in [blend_if_entry("gray", [0, 0, 300, 255], None), inverted, half, unknown] {
         let imp = import(&atn::write(&one_action(vec![layer_set(desc("Lyr ").with("Blnd", D::List(vec![e])))])).unwrap()).unwrap();
         assert_eq!(imp.actions[0].steps[0].command, PHOTOSHOP_STEP);
@@ -6952,11 +6953,28 @@ fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
     for p in [
         json!({"blendIf": null}),
         json!({"blendIf": {"channel": 2, "thisLayer": [0, 255]}}),
-        json!({"blendIf": {"channel": "gray", "thisLayer": [200, 100]}}),
+        json!({"blendIf": {"channel": "gray", "thisLayer": [0, 255, 10, 5]}}),
         json!({"blendIf": {"channel": "gray", "underlying": [0, 255]}}),
     ] {
         assert!(export_item("layer.layerStyle.blendingOptions", &p, "S").is_none(), "{p}");
     }
+}
+
+/// #23998: a Blend If range whose black pair runs past its white pair (`[100, 200, 50, 150]`) is
+/// valid, so an ATN Blnd carrying it imports, plays and saves back unchanged.
+#[test]
+fn blend_if_crossing_pairs_import_and_play() {
+    let blnd = D::List(vec![blend_if_entry("gray", [100, 200, 50, 150], None)]);
+    let mut s = blend_layers(8);
+    let loaded =
+        s.execute("actions.load", json!({"data": b64(&atn::write(&one_action(vec![layer_set(desc("Lyr ").with("Blnd", blnd.clone()))])).unwrap())})).unwrap();
+    assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
+    assert_eq!(s.actions().list.actions()[0].steps[0].command, "layer.layerStyle.blendingOptions");
+    let played = s.execute("actions.play", json!({"action": "A"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(active_info(&s)["blendIf"][0]["thisLayer"], json!([100, 200, 50, 150]));
+    let (_, d) = saved_first(&mut s);
+    assert_eq!(get_obj(d.as_ref().unwrap(), "T   ").unwrap().get("Blnd"), Some(&blnd));
 }
 
 /// Save one action of steps through `actions.save`, returning the skipped list and the steps

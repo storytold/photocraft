@@ -365,10 +365,11 @@ fn blend_if_from(list: &[D]) -> Option<Value> {
                 .collect();
             match v.iter().flatten().count() {
                 0 if keys.iter().all(|k| e.get(k).is_none()) => Some(None),
-                // In order, as the command takes them; an inverted range stays a Photoshop step.
+                // Each pair ordered on its own, as the command takes them; an inverted pair stays a
+                // Photoshop step.
                 4 => {
                     let q: Vec<i32> = v.into_iter().flatten().collect();
-                    q.windows(2).all(|w| w[0] <= w[1]).then(|| Some(json!(q)))
+                    (q[0] <= q[1] && q[2] <= q[3]).then(|| Some(json!(q)))
                 }
                 _ => None,
             }
@@ -417,7 +418,7 @@ fn blend_if_to(v: &Value) -> Option<D> {
                 [a, b, c, w] => [*a, *b, *c, *w],
                 _ => return None,
             };
-            if !q.iter().all(|x| (0.0..=255.0).contains(x) && x.fract() == 0.0) || !q.windows(2).all(|w| w[0] <= w[1]) {
+            if !q.iter().all(|x| (0.0..=255.0).contains(x) && x.fract() == 0.0) || q[0] > q[1] || q[2] > q[3] {
                 return None;
             }
             for (k, x) in keys.iter().zip(q) {
