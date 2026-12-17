@@ -62,14 +62,32 @@ pub(super) fn position_locked(doc: &Document, sel: &[LayerId], lock_all: bool) -
     (!pixel_selection).then(|| format!("layer \"{}\" is position-locked", held.name))
 }
 
+/// The layers linked to the selected ones that join an alignment as if they were selected (#18445). Not measured
+/// together with a pixel selection or with links that reach into groups: there none join, and linked layers keep
+/// travelling with their partner.
+pub(super) fn joining_partners(doc: &Document, sel: &[LayerId]) -> Vec<LayerId> {
+    if doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty()) {
+        return Vec::new();
+    }
+    let all = with_links(doc, sel);
+    let linked_in_group = all.iter().any(|id| doc.layer(*id).is_some_and(|l| l.link_group.is_some()) && doc.layers.index().parent(*id).is_some());
+    if linked_in_group {
+        return Vec::new();
+    }
+    all.into_iter().filter(|id| !sel.contains(id)).collect()
+}
+
 pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let cmd = format!("layer.align.{kind}");
     let edge = Edge::parse(kind).ok_or_else(|| bad(&cmd, "unknown edge"))?;
     let sel = selected(s);
     let to = p.get("to").and_then(Value::as_str).unwrap_or("auto").to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    // Refused before anything moves, also when the locked layer would stay where it is.
-    if let Some(refusal) = position_locked(&before, &sel, true) {
+    let partners = if to == "canvas" { Vec::new() } else { joining_partners(&before, &sel) };
+    // Refused before anything moves, also when the locked layer would stay where it is. A joining
+    // linked layer counts as a selected one (#18445).
+    let held: Vec<LayerId> = sel.iter().chain(&partners).copied().collect();
+    if let Some(refusal) = position_locked(&before, &held, true) {
         return Err(EngineError::Other(refusal));
     }
     // The History state is named after the entry (#18283).
@@ -92,6 +110,11 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         }
         // The selection, when the layers align to it.
         let mut reference = None;
+        // Linked layers join the alignment as if they were selected (#18445): each is aligned
+        // to the reference by itself, and its bounds widen the reference.
+        let linked_join = !partners.is_empty();
+        let mut align_items = items.clone();
+        align_items.extend(bounded_layers(doc, partners.clone()));
         let target = match to.as_str() {
             "canvas" => doc.bounds(),
             "selection" => {
@@ -105,32 +128,47 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                     reference = Some(m);
                     m.content_bounds()
                 }
-                // One layer with no selection aligns to the canvas (otherwise it would align to
-                // itself), or to the artboard it sits in, as in Photoshop (#7945).
-                (None, 1) if to == "auto" => items.first().map_or_else(|| doc.bounds(), |(id, _)| board_or_canvas(doc, *id)),
-                _ => items.iter().fold(Rect::EMPTY, |a, (_, b)| a.union(b)),
+                // One layer with no selection aligns to the artboard it sits in, as in Photoshop
+                // (#7945); an artboard itself aligns to the canvas; otherwise, two layers or a
+                // selection are needed (#18442). With a linked partner it aligns to its own
+                // bounds, and the partner to it (#18445).
+                (None, 1) if to == "auto" => {
+                    let id = sel[0];
+                    if let (true, Some((_, own))) = (linked_join, items.first()) {
+                        *own
+                    } else {
+                        match doc.artboard_of(id) {
+                            Some(b) if b != id => board_or_canvas(doc, id),
+                            Some(_) => doc.bounds(),
+                            None => return Err(EngineError::Other("select two or more layers or make a selection to align to".into())),
+                        }
+                    }
+                }
+                _ => align_items.iter().fold(Rect::EMPTY, |a, (_, b)| a.union(b)),
             },
             other => return Err(bad(&cmd, format!("`to` must be auto|layers|selection|canvas, not `{other}`"))),
         };
         if target.is_empty() {
             return Err(EngineError::Other("nothing to align to".into()));
         }
-        if matches!(edge, Edge::Left | Edge::Right) && sel.iter().filter_map(|id| doc.layer(*id)).any(has_position_locked_descendant) {
+        if matches!(edge, Edge::Left | Edge::Right) && sel.iter().chain(&partners).filter_map(|id| doc.layer(*id)).any(has_position_locked_descendant) {
             // Left and Right Edges still record their History step when a group cannot move.
             return Ok(0);
         }
         let t2 = edge.value2(&target);
         // A centre can fall on a half pixel, which rounds towards +x / +y (#18282). A selection that is not a plain
         // rectangle was not measured as the reference and keeps rounding the other way.
-        let half_pixel = items.iter().any(|(_, r)| (t2 - edge.value2(r)) % 2 != 0);
+        let half_pixel = align_items.iter().any(|(_, r)| (t2 - edge.value2(r)) % 2 != 0);
         let round_up = !(half_pixel && reference.is_some_and(|m| !plain_rectangle(m, target)));
-        let moves: Vec<(LayerId, i32, i32)> = items
+        let moves: Vec<(LayerId, i32, i32)> = align_items
             .iter()
             .flat_map(|(id, r)| {
                 let d = (t2 - edge.value2(r) + i64::from(round_up)).div_euclid(2) as i32;
                 let (dx, dy) = edge.delta(d);
-                // Linked layers travel with the layer they are linked to.
-                with_links(doc, &[*id]).into_iter().map(move |l| (l, dx, dy))
+                // Joining linked layers move by their own delta; otherwise linked layers travel with
+                // the layer they are linked to.
+                let ids = if linked_join { vec![*id] } else { with_links(doc, &[*id]) };
+                ids.into_iter().map(move |l| (l, dx, dy))
             })
             .collect();
         let moves = dedup_moves(doc, moves);
@@ -241,3 +279,7 @@ mod align_half_pixel_tests;
 #[cfg(test)]
 #[path = "align_position_lock_enabled_tests.rs"]
 mod align_position_lock_enabled_tests;
+
+#[cfg(test)]
+#[path = "align_linked_layers_tests.rs"]
+mod align_linked_layers_tests;

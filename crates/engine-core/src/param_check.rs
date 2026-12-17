@@ -20,39 +20,30 @@ use crate::{EngineError, Result};
 /// crate lists its own commands and hands the list to the install ([`crate::registry::Install::incomplete`]).
 pub(crate) const INCOMPLETE: &[&str] = &[
     "actions.photoshopStep",
-    "actions.play",
-    "actions.record",
-    "brush.presets.move",
-    "brush.presets.moveGroup",
-    "edit.transform.flipVertical",
     "file.automate.batch",
     "file.automate.createDroplet",
     "file.export.renderVideo",
-    "file.import.videoFramesToLayers",
     "file.printOneCopy",
-    "file.printers",
     "file.scripts.browse",
-    "image.adjustments.colorLookup",
     "image.adjustments.curves",
-    "image.adjustments.levels",
-    "layer.groupLayers",
     "layer.layerStyle.innerShadow",
     "layer.layerStyle.stroke",
     "layer.new.artboard",
-    "layer.select",
     "layer.videoLayers.newVideoLayerFromFile",
-    "layer.videoLayers.replaceFootage",
     "path.stroke",
     "path.transform",
     "plugin.run",
-    "prefs.reset",
     "prefs.set",
-    "select.object",
     "shape.create",
     "shape.edit",
     "type.edit",
     "type.setStyle",
 ];
+
+/// Check documented parameter keys before a caller handles a registered command itself.
+pub fn check_command_parameter_keys(id: &str, params: &Value) -> Result<()> {
+    check(crate::registry::spec(id)?, params)
+}
 
 /// Err when `params` has a key the command's schema does not document.
 pub(crate) fn check(spec: &CommandSpec, params: &Value) -> Result<()> {
@@ -73,22 +64,24 @@ pub(crate) fn check(spec: &CommandSpec, params: &Value) -> Result<()> {
 }
 
 /// Keys accepted beyond the docs: every pixel filter runs on a named `"layer"` (the Filter
-/// Gallery and Smart Filters record it), every adjustment on a `"layer"` and a
-/// `"channel"`/`"targetChannel"` (`adjust_params` reads them for all kinds), and `_`-prefixed
-/// keys are the engine's own bookkeeping (a PSD-embedded displacement map, an imported action's
-/// descriptor), never typed by a caller.
+/// Gallery and Smart Filters record it) and takes `"rasterize"` (`filters::rasterize_then_filter`),
+/// every adjustment on a `"layer"` and a `"channel"`/`"targetChannel"` (`adjust_params` reads them
+/// for all kinds), and `_`-prefixed keys are the engine's own bookkeeping (a PSD-embedded
+/// displacement map, an imported action's descriptor), never typed by a caller.
 /// Whether `id` is on the incomplete-docs list: unknown keys are not rejected yet.
 pub fn is_incomplete(id: &str) -> bool {
     crate::registry::is_incomplete(id)
 }
 
 fn implied(id: &str, key: &str) -> bool {
-    (key == "layer" && id.starts_with("filter."))
+    (matches!(key, "layer" | "rasterize") && id.starts_with("filter."))
         || (id.starts_with("image.adjustments.") && matches!(key, "layer" | "channel" | "targetChannel"))
         // Shared Select > Modify callers can send this flag. Border always uses the canvas edge.
         || (id == "select.modify.border" && key == "applyAtCanvasBounds")
         // Older Replace Color dialogs could put these UI-only values in Actions and saved filters.
         || (id == "image.adjustments.replaceColor" && matches!(key, "sampleTool" | "resultPicked"))
+        // Older Color Lookup dialogs could put these UI-only values in Actions and saved filters.
+        || (id == "image.adjustments.colorLookup" && matches!(key, "lutCube" | "lutSize" | "lutPicked" | "lutError"))
         || key.starts_with('_')
 }
 

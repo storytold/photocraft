@@ -16,6 +16,7 @@ use photocraft_doc::DocId;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::state::ViewKey;
 
 /// The main window on the stand-in's desktop.
 const MAIN: Vec2 = vec2(1000.0, 760.0);
@@ -173,6 +174,7 @@ fn shown(h: &Harness<'static, App>, window: u64) -> Option<DocId> {
         .iter()
         .find(|(group, _)| group.id == window)
         .and_then(|(group, _)| group.shown.or_else(|| group.documents.first().copied()))
+        .map(|key| key.doc)
 }
 
 /// The document of the window the system holds the keyboard in.
@@ -208,7 +210,8 @@ fn float_all_in_windows_asks_the_system_to_focus_only_the_active_documents_windo
     let active_id = h.state().session.documents()[0].doc.id;
     arrange(&mut h, &host, "floatAllInWindows", json!({})).unwrap();
     let windows = &h.state().ui.document_windows.floating;
-    let want = windows.iter().find(|(group, _)| group.shown == Some(active_id)).map(|(group, _)| group.id).expect("the active document has a window");
+    let want =
+        windows.iter().find(|(group, _)| group.shown == Some(ViewKey::first(active_id))).map(|(group, _)| group.id).expect("the active document has a window");
     let asked = host.borrow().raised.clone();
     assert!(!asked.is_empty(), "the app asked the system to focus the active document's window");
     assert!(asked.iter().all(|window| *window == want), "every request was for that window: {asked:?}, and it is {want}");
@@ -263,9 +266,11 @@ fn consolidate_after_float_all_keeps_the_active_document_shown() {
     assert_eq!(h.state().session.active_index(), Some(before), "Float All in Windows keeps it active");
 
     arrange(&mut h, &host, "consolidateAllToTabs", json!({})).unwrap();
-    assert_eq!(h.state().session.active_index(), Some(before), "and Consolidate All to Tabs keeps it active");
+    // Its window was in front, so its tab leads the strip: the same document, at another place in the list.
+    let active = h.state().session.active().map(|st| st.doc.id);
+    assert_eq!(active, Some(active_id), "and Consolidate All to Tabs keeps it active");
     let shown = h.state().ui.document_windows.docked.first().and_then(|group| group.shown);
-    assert_eq!(shown, Some(active_id), "and the one strip shows that document");
+    assert_eq!(shown, Some(ViewKey::first(active_id)), "and the one strip shows that document");
 }
 
 /// Float in Window with a document and a place, the path a tab torn off the strip runs: that document is the user's
@@ -290,7 +295,7 @@ fn window_holding(h: &Harness<'static, App>, doc: DocId) -> u64 {
         .document_windows
         .floating
         .iter()
-        .find(|(group, _)| group.documents.contains(&doc))
+        .find(|(group, _)| group.documents.contains(&ViewKey::first(doc)))
         .map(|(group, _)| group.id)
         .expect("the document has a window of its own")
 }
@@ -311,3 +316,11 @@ fn a_document_opened_while_windows_stand_is_the_active_one_as_before() {
     // not a window of its own: the count of windows above is the same.
     assert!(crate::view_cmds::document_is_floating(h.state(), new_id), "the new document joins a window that stood");
 }
+
+/// #19781: the tab order Consolidate All to Tabs gives, on this stand-in window system where windows are involved.
+#[path = "arrange_consolidate_tab_order_tests.rs"]
+mod arrange_consolidate_tab_order_tests;
+
+/// #19780: the n-up layouts from panes split up already, with floating windows read in the order they stand.
+#[path = "arrange_from_split_panes_tests.rs"]
+mod arrange_from_split_panes_tests;

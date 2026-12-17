@@ -38,21 +38,21 @@ const BLACK_INK: f32 = 0.1;
 /// A canvas-sized layer: the scene seen from (`ox`, `oy`), darkened towards the corners by `exp(falloff · r²)`
 /// (r = 1 at a corner), as a lens does. `look` is the document's mode, or `cmyk-k` for the scene in grey in K alone; in
 /// `cmyk` the scene's light is printed in C, M and Y over [`BLACK_INK`].
-fn photo_layer(s: &mut Session, look: &str, name: &str, ox: i32, oy: i32, falloff: f32) -> LayerId {
-    let px = scene();
+fn photo_layer(s: &mut Session, look: &str, name: &str, (ox, oy): (i32, i32), falloff: f32, scene: &[[f32; 3]], pixels: &mut Vec<f32>) -> LayerId {
     s.execute("layer.new.layer", json!({"name": name})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
     s.edit("photo", |doc, _| {
         let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
         let fmt = surf.format();
         let n = fmt.channels();
-        let mut row = vec![0.0f32; W as usize * n];
+        pixels.resize(W as usize * H as usize * n, 0.0);
         for y in 0..H {
             for x in 0..W {
                 let (dx, dy) = (x as f32 + 0.5 - W as f32 / 2.0, y as f32 + 0.5 - H as f32 / 2.0);
                 let v = (falloff * (dx * dx + dy * dy) / ((W * W + H * H) as f32 / 4.0)).exp();
-                let c = px[((y + oy) * (W + 120) + x + ox) as usize];
-                let q = &mut row[x as usize * n..(x as usize + 1) * n];
+                let c = scene[((y + oy) * (W + 120) + x + ox) as usize];
+                let start = (y * W + x) as usize * n;
+                let q = &mut pixels[start..start + n];
                 let c = c.map(|c| c * v);
                 match look {
                     "cmyk" => q.copy_from_slice(&[1.0 - c[0], 1.0 - c[1], 1.0 - c[2], BLACK_INK, 1.0]),
@@ -64,8 +64,8 @@ fn photo_layer(s: &mut Session, look: &str, name: &str, ox: i32, oy: i32, fallof
                     _ => q.copy_from_slice(&[c[0], c[1], c[2], 1.0]),
                 }
             }
-            surf.write_region(Rect::new(0, y, W, y + 1), &row);
         }
+        surf.write_region(Rect::new(0, 0, W, H), pixels);
         Ok(())
     })
     .unwrap();
@@ -82,8 +82,10 @@ fn pair_in(look: &str, falloff: f32, shift: (i32, i32)) -> (Session, [LayerId; 2
     let mut s = crate::session();
     let mode = look.split('-').next().unwrap_or(look);
     s.execute("file.new", json!({"width": W, "height": H, "mode": mode, "background": "transparent"})).unwrap();
-    let a = photo_layer(&mut s, look, "A", 0, 0, falloff);
-    let b = photo_layer(&mut s, look, "B", shift.0, shift.1, falloff);
+    let scene = scene();
+    let mut pixels = Vec::new();
+    let a = photo_layer(&mut s, look, "A", (0, 0), falloff, &scene, &mut pixels);
+    let b = photo_layer(&mut s, look, "B", shift, falloff, &scene, &mut pixels);
     s.execute("layer.select", json!({"layer": a.0})).unwrap();
     s.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
     (s, [a, b])
