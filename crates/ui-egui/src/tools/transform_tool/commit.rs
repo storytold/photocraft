@@ -43,7 +43,10 @@ pub fn commit(app: &mut PhotocraftApp) {
     let source_box_result = (t.placed.is_some() && !untouched && t.session.warp().is_none() && t.session.is_untouched())
         .then(|| (t.session.rect(), *t.session.state(), t.session.interpolation(), None));
     // A warp held under a box mode (#12493) is applied as the box has moved it, moved or not: the session sees only
-    // its box, which may be untouched.
+    // its box, which may be untouched. A degenerate box carries it nowhere: refused, as `edit.transform` refuses it.
+    if preview.as_ref().is_some_and(|pv| super::holds_warp(&t, pv) && super::held_warp(&t, pv).is_none()) {
+        return keep_open(app, t, preview, DEGENERATE_BOX.into());
+    }
     let held = preview
         .as_ref()
         .and_then(|pv| super::held_warp(&t, pv))

@@ -381,18 +381,18 @@ struct HeldWarp {
 impl HeldWarp {
     /// The warp moved with the box from where it was held to `quad`: its control points carried through the box's
     /// map (exact for an affine move; under Distort or Perspective the curves between the points are carried as
-    /// the points are).
-    fn carried(&self, quad: [[f64; 2]; 4]) -> Warp {
-        match quad_to_quad(self.start, quad).filter(|_| quad != self.start) {
-            Some(h) => Warp::custom(
-                self.warp.to_mesh(1, 1).map_points(|p| {
-                    let (x, y) = h.apply(p[0], p[1]);
-                    [x, y]
-                }),
-                self.warp.bounds,
-            ),
-            None => self.warp.clone(),
+    /// the points are). `None` when the box has no such map (a Distort corner on the line through its neighbours) or
+    /// it sends a point to infinity: there is no warp to apply, as `edit.transform` refuses that box.
+    fn carried(&self, quad: [[f64; 2]; 4]) -> Option<Warp> {
+        if quad == self.start {
+            return Some(self.warp.clone());
         }
+        let h = quad_to_quad(self.start, quad)?;
+        let mesh = self.warp.to_mesh(1, 1).map_points(|p| {
+            let (x, y) = h.apply(p[0], p[1]);
+            [x, y]
+        });
+        mesh.points.iter().flatten().all(|v| v.is_finite()).then(|| Warp::custom(mesh, self.warp.bounds))
     }
 }
 
@@ -402,10 +402,15 @@ fn quad_to_quad(from: [[f64; 2]; 4], to: [[f64; 2]; 4]) -> Option<Homography> {
     Some(Homography::rect_to_quad(unit, to)?.mul(&Homography::rect_to_quad(unit, from)?.inverse()?))
 }
 
-/// The warp held under the open box's mode, carried to where the box is now ([`HeldWarp`]); `None` in Warp mode or
-/// with no warp held.
+/// The warp held under the open box's mode, carried to where the box is now ([`HeldWarp`]); `None` in Warp mode, with
+/// no warp held, or when the box is degenerate ([`holds_warp`] tells that apart).
 pub(crate) fn held_warp(t: &FreeTransform, pv: &OpenPreview) -> Option<Warp> {
-    pv.held.as_ref().filter(|_| t.session.warp().is_none()).map(|h| h.carried(t.quad_array()))
+    pv.held.as_ref().filter(|_| holds_warp(t, pv)).and_then(|h| h.carried(t.quad_array()))
+}
+
+/// Whether the open box holds a warp under its mode ([`HeldWarp`]), wherever the box is.
+fn holds_warp(t: &FreeTransform, pv: &OpenPreview) -> bool {
+    pv.held.is_some() && t.session.warp().is_none()
 }
 
 /// What [`follow_edits`] needs to rebuild the preview document.

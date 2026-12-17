@@ -971,7 +971,13 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(pv) = app.transform_preview.as_mut()
         && let Some(held) = pv.held.take()
     {
-        let warp = held.carried(quad);
+        // A degenerate box carries the warp nowhere: Warp mode stays off and the warp stays held.
+        let Some(warp) = held.carried(quad) else {
+            pv.held = Some(held);
+            app.ui.status = DEGENERATE_BOX.into();
+            app.ui.status_error = true;
+            return;
+        };
         pv.resumed.push((warp.clone(), held));
         report_warp(app, warp, false, false);
         return;

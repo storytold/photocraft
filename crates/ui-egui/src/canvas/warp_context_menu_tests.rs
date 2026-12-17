@@ -315,3 +315,25 @@ fn a_flat_warp_is_not_held() {
     assert!(h.state().ui.transform.as_ref().is_some_and(|t| t.session.phase() == TransformPhase::Box), "the box is back");
     assert!(held(&h).is_none(), "an untouched grid is no warp");
 }
+
+#[test]
+fn a_degenerate_box_refuses_the_held_warp_instead_of_dropping_the_distortion() {
+    let mut h = warping();
+    pull(&mut h);
+    pick_scale(&mut h);
+    let steps = h.state().session.active().expect("a document").history.past_len();
+    // A Distort corner on the line through its two neighbours: the box has no map to carry the warp through.
+    let session = &mut h.state_mut().ui.transform.as_mut().expect("the box is open").session;
+    let before = *session.state();
+    let mut flat = before;
+    flat.quad[2] = before.quad[1].midpoint(before.quad[3]);
+    session.apply(TransformEdit::Box(EditEvent::set(Mixed::Same(before), flat, "Distort".into(), None)), 0.0);
+    session.settle(0.0, false);
+    h.run_steps(2);
+    assert!(held(&h).is_none(), "the box carries the warp nowhere");
+    crate::transform_tool::commit(h.state_mut());
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_some(), "the box stays open");
+    assert!(h.state().ui.status_error, "the commit is refused with a message");
+    assert_eq!(h.state().session.active().expect("a document").history.past_len(), steps, "nothing was applied");
+}
