@@ -101,6 +101,12 @@ pub struct FadeSource {
     pub before: Option<u64>,
     pub target: FadeTarget,
     pub label: String,
+    /// History id of the faded step's own state: Fade is available again when an Undo of its Fade
+    /// makes it current (#13804).
+    pub op_state: Option<u64>,
+    /// The Fade applied to this step: its history id and the document revision right after it.
+    /// Fading again right after it replaces it (#13804).
+    pub faded: Option<(u64, u64)>,
 }
 
 /// What the faded command changed, and so what Fade blends back.
@@ -346,8 +352,16 @@ impl LiveCommit {
         self.cmd == cmd
             && base == Some(self.base)
             && p.get("seed").and_then(Value::as_u64) == self.seed
-            && self.points == pts
+            && self.points.len() == pts.len()
+            && self.points.iter().zip(pts).all(|(a, b)| Self::rendered_point(a) == Self::rendered_point(b))
             && Self::settings(p) == Self::settings(&self.params)
+    }
+
+    /// A point as the renderer reads it: an unknown rotation reading (`None`) counts as present
+    /// when its angle is nonzero, so a point pushed live and the same point parsed from the
+    /// commit's params match when they paint the same dab.
+    fn rendered_point(p: &StrokePoint) -> StrokePoint {
+        StrokePoint { rotation_present: Some(p.rotation_present.unwrap_or(p.rotation != 0.0)), ..*p }
     }
 }
 

@@ -111,7 +111,7 @@ fn a_retained_history_brush_mode_is_refused_on_the_canvas_press() {
 #[test]
 fn restricted_lists_keep_the_other_blend_groups_and_disable_unavailable_entries() {
     let rgb = fill::history_brush_mode_entries(Some(ColorMode::Rgb));
-    let order: Vec<_> = rgb.iter().map(|e| e.value().copied()).collect();
+    let order: Vec<_> = rgb.iter().map(|e| e.value().copied()).filter(|v| *v != Some(PaintMode::Behind)).collect();
     for mode in [ColorMode::Indexed, ColorMode::Bitmap] {
         let entries = fill::history_brush_mode_entries(Some(mode));
         let common: Vec<_> = entries.iter().map(|e| e.value().copied()).filter(|v| *v != Some(PaintMode::Behind)).collect();

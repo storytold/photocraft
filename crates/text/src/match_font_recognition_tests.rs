@@ -8,7 +8,7 @@ use photocraft_geom::{Affine, Rect};
 use photocraft_raster::{Interrupt, Surface};
 
 use crate::TextEngine;
-use crate::match_font::{FontMatch, MatchFontError, MatchFontJob, MatchScript, recognize_among, recognize_fonts};
+use crate::match_font::{FontMatch, MatchFontError, MatchFontJob, MatchScript, recognize_fonts};
 
 const CANVAS: Rect = Rect::new(0, 0, 1000, 500);
 
@@ -128,7 +128,8 @@ fn hostile_boxes_and_no_fonts_never_panic() {
     let huge = Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
     assert_eq!(recognize_fonts(&mut engine, &s, huge, huge, MatchScript::Japanese, &Interrupt::NONE), Err(MatchFontError::TooLarge));
     // No fonts to rank.
-    assert_eq!(recognize_among(&mut engine, &s, CANVAS, CANVAS, &[], &Interrupt::NONE), Ok(Vec::new()));
+    engine.fonts.match_cache = Some(Box::new(crate::match_font::MatchCache::new(MatchScript::Roman, Vec::new())));
+    assert_eq!(recognize_fonts(&mut engine, &s, CANVAS, CANVAS, MatchScript::Roman, &Interrupt::NONE), Ok(Vec::new()));
 }
 
 #[test]
@@ -164,4 +165,60 @@ fn the_japanese_option_ranks_only_fonts_with_japanese() {
     let found = found.unwrap_or_else(|e| panic!("search failed: {e}"));
     assert!(found.len() <= 10);
     assert!(found.iter().all(|m| m.family != "Inter" && m.family != "JetBrains Mono"), "{found:?}");
+}
+
+#[test]
+fn changing_the_box_reuses_shapes_but_not_scores() {
+    use crate::match_font::TEMPLATE_DRAWS;
+    let s = composite(&[("Inter", 400, 72.0, 120.0), ("JetBrains Mono", 400, 72.0, 360.0)]);
+    let top = Rect::new(0, 0, 1000, 200);
+    let bottom = Rect::new(0, 200, 1000, 500);
+    let expected = search(&s, bottom);
+    let mut engine = TextEngine::new();
+    let first = recognize_fonts(&mut engine, &s, CANVAS, top, MatchScript::Roman, &Interrupt::NONE).unwrap();
+    let draws = TEMPLATE_DRAWS.get();
+    let second = recognize_fonts(&mut engine, &s, CANVAS, bottom, MatchScript::Roman, &Interrupt::NONE).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(second, expected);
+    assert_eq!(TEMPLATE_DRAWS.get(), draws, "a new box redrew the same faces");
+}
+
+#[test]
+fn changing_boxes_during_the_scan_only_returns_the_latest_result() {
+    let s = composite(&[("Inter", 400, 72.0, 120.0)]);
+    let empty = Rect::new(0, 300, 1000, 500);
+    let (started, scanning) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut job = MatchFontJob::spawn(
+        move || {
+            started.send(()).unwrap();
+            gate.recv().unwrap();
+            TextEngine::new()
+        },
+        s.clone(),
+        CANVAS,
+        empty,
+        MatchScript::Roman,
+    );
+    scanning.recv().unwrap();
+    job.restart(s.clone(), CANVAS, CANVAS, MatchScript::Japanese);
+    job.restart(s.clone(), CANVAS, CANVAS, MatchScript::Roman);
+    release.send(()).unwrap();
+    assert_eq!(job.wait(), Ok(search(&s, CANVAS)));
+    job.restart(s.clone(), CANVAS, empty, MatchScript::Roman);
+    assert_eq!(job.wait(), Ok(Vec::new()));
+    job.restart(s, CANVAS, CANVAS, MatchScript::Japanese);
+    assert!(job.wait().unwrap().iter().all(|m| m.family != "Inter"));
+}
+
+#[test]
+fn registering_another_face_invalidates_the_search() {
+    let s = composite(&[("Inter", 400, 72.0, 120.0)]);
+    let mut engine = TextEngine::new();
+    let find = |engine: &mut TextEngine| recognize_fonts(engine, &s, CANVAS, CANVAS, MatchScript::Roman, &Interrupt::NONE).unwrap();
+    let before = find(&mut engine);
+    let alias = "A Newly Registered Face";
+    engine.register_font_data_as(crate::fonts::INTER_REGULAR.to_vec(), alias);
+    assert!(!before.iter().any(|m| m.family == alias));
+    assert!(find(&mut engine).iter().any(|m| m.family == alias));
 }

@@ -48,11 +48,11 @@ fn a_save_document_script_that_edits_the_document_keeps_the_prompt_up() {
         }];
     });
     let doc = doc_id(&app, 0);
-    assert!(!save(&mut app, &ctx, doc), "the script's layer was never written");
+    assert!(!save(&mut app, &ctx, doc, false).unwrap(), "the script's layer was never written");
     assert!(app.session.documents()[0].is_dirty());
     // Without the script the same save releases the prompt.
     app.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
-    assert!(save(&mut app, &ctx, doc));
+    assert!(save(&mut app, &ctx, doc, false).unwrap());
 }
 
 #[test]
@@ -675,7 +675,11 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
         Ok(())
     }));
     app.services.automation_command =
-        Some(Box::new(|id: &str, _: &Value| if id == "file.save" { Err(format!("automation command `{id}` is disabled")) } else { Ok(()) }));
+        Some(Box::new(
+            |id: &str, _: &Value| {
+                if id == "file.save" { Err(photocraft_engine::EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+            },
+        ));
     let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
     // S as synthetic input: the window host injects it, and the passes carrying it act for the
     // automation client.

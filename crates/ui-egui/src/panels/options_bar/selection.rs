@@ -10,8 +10,8 @@ use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
-use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, clicked};
+use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
@@ -94,7 +94,7 @@ fn number(
 ) -> Option<f64> {
     let mut edited = None;
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).id_salt(key).sizing(Sizing::Content).show(ui, |ui, _| {
-        let mut field = NumberField::new(caption.clone(), Bind::given(Some(value))).range(range.clone()).commit_decimals(0).scrub_by_label();
+        let mut field = NumberField::new(caption.clone(), Bind::given(Some(value))).range(range.clone()).commit_decimals(0).label_scrub_only().bar_steps();
         if let Some(kind) = unit {
             field = field.unit_kind(kind);
         }
@@ -119,7 +119,9 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let env = Env::of(ui);
     let (decimal, group) = env.format().separators();
     let units = env.units();
+    // A leading `+` sets the number instead of adding to the old value (#16813); arithmetic keeps working.
     let mut reader = Reader::new()
+        .leading_plus_absolute(true)
         .decimal(decimal)
         .unit("px", 1.0)
         .unit("pixels", 1.0)
@@ -166,7 +168,10 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 .commit_decimals(1)
                 .unit_kind(UnitKind::Pixels)
                 .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(feather_fallback(reader.clone(), other, edit_start)))
-                .scrub_by_label()
+                // Only the label scrubs; a drag on the field selects its text (#16814).
+                .label_scrub_only()
+                // Up and Down step 0.1 px from the value as it is, Shift 1 px (#16807).
+                .bar_steps()
                 .show(ui)
         })
         .inner;
@@ -337,11 +342,12 @@ fn anti_alias(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
 }
 
 /// The command the Select and Mask… button runs.
-const SELECT_AND_MASK: &str = "select.selectAndMask";
+pub(crate) const SELECT_AND_MASK: &str = "select.selectAndMask";
 
-/// The Select and Mask… button's state for the frame input: the command's, as the Select menu reads it.
+/// The Select and Mask… button's state for the frame input: live with a document open, even with no
+/// selection (the Select menu still follows `select.refineEdge`).
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    vec![(CommandRef::new(SELECT_AND_MASK), CommandState::new().enabled(crate::menus::is_enabled(app, SELECT_AND_MASK)))]
+    vec![(CommandRef::new(SELECT_AND_MASK), CommandState::new().enabled(app.session.active().is_some()))]
 }
 
 /// [`command_states`], derived from what the rules read.
@@ -349,12 +355,29 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     crate::app::framework::derived_states(app, name, &crate::menus::facts::RuleFacts::of(app), || command_states(app))
 }
 
-/// The Select and Mask… button; its enabled state is [`command_states`]'.
-fn select_and_mask(app: &PhotocraftApp, ui: &mut egui::Ui) {
-    if app.session.prefs().workspace.narrow_options_bar() {
-        IconButton::command(IconId::new("layer_mask"), SELECT_AND_MASK).tooltip(label("Select and Mask…")).show(ui);
+/// The Select and Mask… button; enabled from [`command_states`]. A click opens the workspace
+/// even with no selection (which greys the Select menu): with one it goes through `menus::invoke`. The narrow
+/// options bar keeps the icon form.
+fn select_and_mask(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let enabled = command_states(app).into_iter().find(|(c, _)| *c == CommandRef::new(SELECT_AND_MASK)).is_some_and(|(_, s)| s.is_enabled());
+    let out = if app.session.prefs().workspace.narrow_options_bar() {
+        IconButton::new(IconId::new("layer_mask")).label(label("Select and Mask…")).tooltip(label("Select and Mask…")).enabled(enabled).show(ui)
     } else {
-        Button::command(SELECT_AND_MASK).show(ui);
+        Button::new(label("Select and Mask…")).enabled(enabled).show(ui)
+    };
+    if clicked(&out.response) {
+        // With a selection or a layer mask it is the Select menu's own path. With neither, the menu is greyed and
+        // its path refuses, so the button opens the workspace itself (#18178).
+        let opened = if crate::menus::is_enabled(app, SELECT_AND_MASK) {
+            let ctx = app.ctx().clone();
+            crate::menus::invoke(app, &ctx, SELECT_AND_MASK, serde_json::json!({})).map(|_| ())
+        } else {
+            crate::select_mask_ui::open_without_selection(app).map(|_| ())
+        };
+        if let Err(e) = opened {
+            app.ui.status = crate::app::refusal_status(&e);
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -392,30 +415,7 @@ fn unit_name(kind: UnitKind) -> Option<String> {
 /// The Fixed Size cells: they keep exact pixels and show Width and Height each in its own stored unit (#18145).
 fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     if !enabled {
-        use craft::behavior::IconId;
-        use craft::ui::bars::BarWords;
-        use craft::ui::buttons::IconButton;
-        use craft::ui::contract::Gap;
-        use craft::ui::layout_components::Row;
-        use craft::ui::pickers::Select;
-
-        // A one-pixel line has no size constraint. Display disabled controls without exposing
-        // or writing the constraint stored for the editable marquees.
-        let words = Env::of(ui).words::<BarWords>();
-        Row::new().gap(Gap::Item).enabled(false).show(ui, |ui, _| {
-            Field::new(words.constraint_style.clone()).id_salt("style").show(ui, |ui, _| {
-                let choices = [Entry::new((), words.constraint_normal.clone())];
-                Select::new(words.constraint_style.clone(), Bind::given(()), &choices).show(ui);
-            });
-            let blank_side = |ui: &mut egui::Ui, key, caption: &Label| {
-                Field::new(caption.clone()).id_salt(key).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
-                    NumberField::new(caption.clone(), Bind::given(None::<f64>)).show(ui);
-                });
-            };
-            blank_side(ui, "width", &words.constraint_width);
-            IconButton::new(IconId::new("swap_horizontal")).label(words.constraint_swap.clone()).show(ui);
-            blank_side(ui, "height", &words.constraint_height);
-        });
+        ConstraintFields::new(Bind::given(Constraint::Free)).unavailable().show(ui);
         return;
     }
 
@@ -490,9 +490,10 @@ fn marquee(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     select_and_mask(app, ui);
 }
 
-/// A faint hint after the members.
+/// A faint hint after the members. It stays one line, cut at the end when the bar runs out of room: a wrapped hint
+/// makes the bar's line taller than the shell's options slot (#21965).
 fn hint(ui: &mut egui::Ui, text: String) {
-    Text::new(text).shade(Shade::Faint).show(ui);
+    Text::new(text).shade(Shade::Faint).elide(Elide::End).show(ui);
 }
 
 /// The lassos: operations, Feather, Anti-alias, the Magnetic Lasso's settings, Select and Mask and
@@ -730,3 +731,7 @@ mod selection_brush_options_tests;
 #[cfg(test)]
 #[path = "../../selection_brush_overlay_tests.rs"]
 mod selection_brush_overlay_tests;
+
+#[cfg(test)]
+#[path = "../../select_and_mask_button_enabled_tests.rs"]
+mod select_and_mask_button_enabled_tests;

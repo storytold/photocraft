@@ -156,12 +156,13 @@ fn camera_value_node(node: &egui_kittest::kittest::AccessKitNode<'_>, label: &st
         (node.role() == Role::MultilineTextInput && node.is_hidden()) || node.children().any(value_input)
     }
 
-    // The selectable value part owns both this label and its folded text input.
+    // The selectable value part owns both this label and its folded text input. The framework's row is a labelled group
+    // (a generic container in older ones) around the caption, the value and the input.
     // A side caption has only its label; stay inside the immediate part container.
     node.role() == Role::Label
         && node.label().as_deref() == Some(label)
         && node.value().is_some()
-        && node.parent().is_some_and(|part| part.role() == Role::GenericContainer && part.children().any(value_input))
+        && node.parent().is_some_and(|part| matches!(part.role(), Role::GenericContainer | Role::Group) && part.children().any(value_input))
 }
 
 fn camera_value(h: &H, label: &str) -> String {
@@ -448,15 +449,24 @@ fn command_control_held_ok_keeps_captured_document_and_retries_after_both_author
     h.run_steps(4);
     h.get_by_role_and_label(Role::Dialog, "first");
     let before: Vec<_> = h.state().session.documents().iter().map(|state| (state.doc.clone(), state.revision, state.history.entries())).collect();
-    h.state_mut().services.automation_command = Some(Box::new(|id, _| if id == "file.fileInfo" { Err("command denied".into()) } else { Ok(()) }));
+    h.state_mut().services.automation_command = Some(Box::new(|id, _| {
+        if id == "file.fileInfo" {
+            Err(photocraft_engine::EngineError::Automation {
+                code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+                message: "command denied".into(),
+            })
+        } else {
+            Ok(())
+        }
+    }));
     let denied = call(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}));
-    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(denied, json!({"ok":false, "error":"command denied", "errorCode":"path_not_authorized"}));
     assert_eq!(dialog(&mut h)["fields"]["title"], "Captured title");
     h.state_mut().services.automation_command = None;
     h.state_mut().services.automation_authorize =
         Some(|id, _| if id == "file.fileInfo" { Err(photocraft_engine::EngineError::Other("engine denied".into())) } else { Ok(()) });
     let failed = call(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}));
-    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed, json!({"ok":false, "error":"engine denied", "errorCode":"internal_error"}));
     assert_eq!(dialog(&mut h)["fields"]["title"], "Captured title");
     for (state, (doc, revision, history)) in h.state().session.documents().iter().zip(&before) {
         assert!(Arc::ptr_eq(doc, &state.doc));

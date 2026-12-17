@@ -1,5 +1,5 @@
 use super::*;
-use photocraft_doc::{Adjustment, BlendRange, Color, Fill, LayerMask};
+use photocraft_doc::{Adjustment, BlendRange, Color, Fill, LayerMask, Path, Subpath, VectorMask};
 
 const CANVAS: Size = Size { width: 70, height: 50 };
 
@@ -539,6 +539,18 @@ fn lossy_documents() -> Vec<(&'static str, Document)> {
             l.mask = Some(LayerMask::reveal_all());
             with(&move |d| d.layers.push(l.clone()))
         }),
+        // A turned-off mask is kept by the document (Shift-click turns it back on); OpenRaster
+        // has nowhere to keep it.
+        ("disabled mask", {
+            let mut l = block("Masked", fmt, 0, 0, 20, 20, 9);
+            l.mask = Some(LayerMask { enabled: false, ..LayerMask::hide_all() });
+            with(&move |d| d.layers.push(l.clone()))
+        }),
+        ("disabled group mask", with(&|d| d.layers[3].mask = Some(LayerMask { enabled: false, ..LayerMask::hide_all() }))),
+        ("disabled vector mask", {
+            let square = Path::new(vec![Subpath::polygon(&[(2.0, 2.0), (12.0, 2.0), (12.0, 12.0), (2.0, 12.0)])]);
+            with(&move |d| d.layers[1].vector_mask = Some(VectorMask { enabled: false, ..VectorMask::new(square.clone()) }))
+        }),
         ("clipped", with(&|d| d.layers[1].clipped = true)),
         ("channel blending", with(&|d| d.layers[0].excluded_channels = 1)),
         ("Blend If", with(&|d| d.layers[0].blend_if.set(0, [BlendRange { black: [128, 128], ..BlendRange::FULL }, BlendRange::FULL]))),
@@ -549,6 +561,19 @@ fn lossy_documents() -> Vec<(&'static str, Document)> {
         ("float", doc(SampleType::F32)),
         ("profile", with(&|d| d.icc_profile = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes()))),
         ("metadata", with(&|d| d.metadata.xmp = Some("<x/>".into()))),
+        // #23399: what the writer has no place for.
+        ("guides", with(&|d| d.guides.horizontal.push(10.0))),
+        ("slices", with(&|d| d.slices.list.push(photocraft_doc::Slice { id: 1, rect: Rect::from_xywh(0, 0, 10, 10), ..Default::default() }))),
+        ("notes", with(&|d| d.notes.push(photocraft_doc::Note::default()))),
+        ("colour label", with(&|d| d.layers[1].label = photocraft_doc::LabelColor::Red)),
+        ("layer links", with(&|d| d.layers[1].link_group = Some(1))),
+        ("layer XMP", with(&|d| d.layers[1].xmp = Some("<x/>".into()))),
+        ("video frames", {
+            let mut l = block("Video", fmt, 0, 0, 20, 20, 9);
+            let frame = l.surface().unwrap().clone();
+            l.video = Some(photocraft_doc::VideoData::new(vec![frame.clone(), frame], 30.0));
+            with(&move |d| d.layers.push(l.clone()))
+        }),
     ]
 }
 
