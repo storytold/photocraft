@@ -219,6 +219,21 @@ fn numeric_blur_fields_update_the_selected_pin_payload() {
     assert_eq!((pin.x, pin.y, pin.amount), (0.2, 0.8, 80.0));
     let shape = pin.iris.unwrap();
     assert_eq!((shape.radius_x, shape.radius_y), (0.1, 0.2));
+
+    let payload = crate::filter_dialog::command_params(IRIS, &fields);
+    assert_eq!(
+        payload["pins"][0],
+        json!({
+            "x": 0.2,
+            "y": 0.8,
+            "blur": 80.0,
+            "radiusX": 0.1,
+            "radiusY": 0.2,
+            "angle": 0.0,
+            "roundness": 0.0,
+            "feather": 0.5,
+        })
+    );
 }
 
 /// A smart object over the (100,50)-(300,150) block of a 400x300 document, left as the active layer.

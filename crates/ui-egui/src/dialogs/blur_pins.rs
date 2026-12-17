@@ -245,6 +245,34 @@ pub(crate) fn pins_of(fields: &DialogFields, kind: BlurKind, bounds: [f64; 4]) -
     pins
 }
 
+/// Mirrors numeric edits for the selected pin into the serialized command map used by preview and apply.
+pub(crate) fn sync_selected_pin_payload(kind: BlurKind, fields: &DialogFields, map: &mut serde_json::Map<String, Value>) {
+    if kind == BlurKind::TiltShift {
+        return;
+    }
+    let Some(index) = fields.int("selected").and_then(|i| usize::try_from(i).ok()) else { return };
+    let Some(pin) = map.get_mut("pins").and_then(Value::as_array_mut).and_then(|pins| pins.get_mut(index)).and_then(Value::as_object_mut) else {
+        return;
+    };
+    let set = |key: &str, value: Option<f64>, pin: &mut serde_json::Map<String, Value>| {
+        if let Some(value) = value.filter(|value| value.is_finite()) {
+            pin.insert(key.to_owned(), json!(value));
+        }
+    };
+    set("x", fields.number("centerX"), pin);
+    set("y", fields.number("centerY"), pin);
+    set(amount_key(kind), fields.number(amount_key(kind)), pin);
+    if matches!(kind, BlurKind::Iris | BlurKind::Spin) {
+        set("radiusX", fields.number("radiusX"), pin);
+        set("radiusY", fields.number("radiusY"), pin);
+        set("angle", fields.number("angle"), pin);
+        if kind == BlurKind::Iris {
+            set("roundness", fields.number("roundness"), pin);
+            set("feather", fields.number("feather"), pin);
+        }
+    }
+}
+
 /// Gives `set` each field the pins map to: the command's keys, the selected pin's amount (remembered for the next
 /// opening) and `selected`. The row writes with `DialogFields::set`, the overlay with `HostedParamDialog::set_field`.
 pub(crate) fn write_pins(pins: &BlurPins, mut set: impl FnMut(&'static str, FieldValue)) {

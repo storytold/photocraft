@@ -1251,6 +1251,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("centerX".into(), json!(fraction(x)));
         map.insert("centerY".into(), json!(fraction(y)));
     }
+    if let Some(kind) = crate::blur_pins::kind_of(command) {
+        crate::blur_pins::sync_selected_pin_payload(kind, fields, &mut map);
+    }
     if command == crate::dialogs::contact_sheet_ui::COMMAND {
         crate::dialogs::contact_sheet_ui::command_params(&mut map);
     }
