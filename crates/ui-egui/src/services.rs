@@ -385,6 +385,7 @@ pub struct AutomationServices {
     pub write: Option<AutomationWriteFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
+    pub replaces_file: Option<SameFileFn>,
     pub save: Option<AutomationSaveFn>,
     pub command: Option<AutomationCommandFn>,
     pub authorize: Option<AutomationAuthorizeFn>,
@@ -621,6 +622,7 @@ pub struct Services {
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation
     /// open is not listed there.
     pub automation_locate: Option<AutomationLocateFn>,
+    pub automation_replaces_file: Option<SameFileFn>,
     pub automation_command: Option<AutomationCommandFn>,
     /// Same policy as [`Self::automation_command`], as a function pointer the engine calls for
     /// each step of `actions.play`. Installed on the session only while a control request or
@@ -760,6 +762,7 @@ impl Services {
         self.automation_write = a.write;
         self.automation_open_pcraft = a.open_pcraft;
         self.automation_locate = a.locate;
+        self.automation_replaces_file = a.replaces_file;
         self.automation_save = a.save;
         self.automation_command = a.command;
         self.automation_authorize = a.authorize;

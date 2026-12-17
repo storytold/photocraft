@@ -1,5 +1,6 @@
 //! Capture clipboard provenance alongside eframe's plain-text paste event.
-use std::cell::Cell;
+use crate::paste_queue::PasteQueue;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast as _, closure::Closure};
 use web_sys::ClipboardEvent;
@@ -9,8 +10,7 @@ const MARKER: &str = "application/x-photocraft-type-copy";
 #[derive(Default)]
 pub(super) struct Browser {
     copying: Rc<Cell<Option<ClipboardEvent>>>,
-    pasted: Rc<Cell<Option<String>>>,
-    marker: Option<String>,
+    pub(super) pasted: Rc<RefCell<PasteQueue>>,
 }
 
 impl Browser {
@@ -21,7 +21,8 @@ impl Browser {
         let pasted = clipboard.pasted.clone();
         let listener = Closure::<dyn FnMut(ClipboardEvent)>::new(move |event: ClipboardEvent| {
             if event.type_() == "paste" {
-                pasted.set(event.clipboard_data().and_then(|data| data.get_data(MARKER).ok()));
+                let marker = event.clipboard_data().and_then(|data| data.get_data(MARKER).ok());
+                pasted.borrow_mut().captured(marker.as_deref());
             } else {
                 copying.set(Some(event));
             }
@@ -44,14 +45,12 @@ impl photocraft_ui_egui::TypeClipboard for Browser {
             return false;
         }
         let marker = js_sys::Math::random().to_string();
-        self.marker = data.set_data(MARKER, &marker).ok().map(|()| marker);
-        self.pasted.take();
+        self.pasted.borrow_mut().copied(data.set_data(MARKER, &marker).ok().map(|()| marker));
         event.prevent_default();
         true
     }
 
     fn owns_paste(&mut self) -> bool {
-        let pasted = self.pasted.take();
-        self.marker.is_some() && pasted == self.marker
+        self.pasted.borrow_mut().owns_paste()
     }
 }

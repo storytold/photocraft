@@ -31,6 +31,8 @@ fn smart_object_in_free_transform() -> AppHarness {
         app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         app
     });
+    // The Properties panel of a smart object has its own Interpolation menu (#12802); these tests look at the options bar.
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
     h.run_steps(4);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
