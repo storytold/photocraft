@@ -444,7 +444,14 @@ fn indexed_table(doc: &photocraft_doc::Document, p: &Value) -> Option<photocraft
 /// and the per-pixel table step maps what a partly transparent colour blends to.
 fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
     let mut px = [[c[0], c[1], c[2], 1.0]];
-    photocraft_algo::quantize::quantize(&mut px, 1, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
+    photocraft_algo::quantize::quantize(
+        &mut px,
+        1,
+        &table.colors,
+        photocraft_algo::quantize::Dither::None,
+        0.0,
+        photocraft_algo::quantize::AlphaMode::carries(table.transparent),
+    );
     let [[r, g, b, _]] = px;
     [r, g, b, c[3]]
 }

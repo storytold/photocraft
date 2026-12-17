@@ -541,7 +541,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
     }
-    if command == "image.mode.colorTable" {
+    if command == crate::color_table_ui::COMMAND {
         list.extend(crate::color_table_ui::rows(app));
     }
     // Convert to Shape offers only Tolerance; the remaining options are for command callers.
@@ -674,6 +674,22 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     }
     if command == super::rotate_canvas_ui::COMMAND {
         super::rotate_canvas_ui::open_values(&mut fields);
+    }
+    // The palette dialogs' tables: Color Table reflects the active document's table — never a
+    // remembered preset — and Indexed Color's Palette: Custom… starts from that table, else from
+    // the palette the dialog opens on. Seeding both means the grid always shows the table it edits,
+    // with the document's transparent entry marked on it.
+    if command == crate::color_table_ui::COMMAND
+        && let Some((colors, transparent)) = crate::dialogs::palette_file_ui::document_table(app)
+    {
+        crate::dialogs::palette_file_ui::set_table(&mut fields, crate::dialogs::palette_file_ui::COLORS_FIELD, &colors);
+        crate::dialogs::palette_file_ui::set_transparent(&mut fields, transparent);
+        fields.set("table", FieldValue::Text("custom".into()));
+    }
+    if command == rows::INDEXED_COLOR {
+        let colors = crate::dialogs::palette_file_ui::opening_table(app);
+        crate::dialogs::palette_file_ui::set_table(&mut fields, crate::dialogs::palette_file_ui::CUSTOM_FIELD, &colors);
+        crate::dialogs::palette_file_ui::set_transparent(&mut fields, crate::dialogs::palette_file_ui::document_table(app).and_then(|(_, t)| t));
     }
     fields
 }
@@ -965,7 +981,7 @@ fn builder(
         if let Some(canvas) = canvas {
             dialog = dialog.canvas(canvas);
         }
-        if key == "image.mode.colorTable" {
+        if key == crate::color_table_ui::COMMAND || key == rows::INDEXED_COLOR {
             dialog = dialog.extra_buttons(vec![
                 ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true)),
                 ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
@@ -1437,7 +1453,14 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         const KEEP: &[&str] = &["coalesce", "target", "layer", "channel", "targetChannel", "document"];
         map.retain(|key, _| key.starts_with('_') || KEEP.contains(&key.as_str()) || schema.has_key(key));
     }
-    params_of(&map)
+    let params = params_of(&map);
+    // The palette dialogs' tables: a preset picked after Load… replaces the loaded one, and
+    // Indexed Color's table belongs to Palette: Custom only.
+    match command {
+        crate::color_table_ui::COMMAND => crate::color_table_ui::command_params(fields, params),
+        rows::INDEXED_COLOR => crate::color_table_ui::indexed_color_params(fields, params),
+        _ => params,
+    }
 }
 
 /// The dialog values as the plain JSON map.
@@ -1912,6 +1935,7 @@ pub(super) fn finish(
             crate::paint_mouse::select_defined_brush(app, previous);
         }
         report_file_errors(app, command, r);
+        crate::color_table_ui::warn_flattened(app, command, r);
         crate::view_cmds::dialogs::photomerge_landed(app, &cmd, r);
         if command == "file.openExrParts"
             && let Some(path) = params["path"].as_str()

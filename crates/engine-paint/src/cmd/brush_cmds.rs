@@ -2608,10 +2608,20 @@ fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
         if colors.is_empty() {
             return [0.0; 4];
         }
-        photocraft_algo::quantize::quantize(&mut px, 1, &colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
+        photocraft_algo::quantize::quantize(
+            &mut px,
+            1,
+            &table.colors,
+            photocraft_algo::quantize::Dither::None,
+            0.0,
+            photocraft_algo::quantize::AlphaMode::carries(table.transparent),
+        );
     }
     let [c] = px;
-    c
+    // Indexed paints nothing below 50 % opacity (#17602): the cleared pixel is the surface default
+    // `[0,0,0,0]`, not the transparent entry's own colour (which the Indexed Color document
+    // conversion keeps, so Color Table can restore the entry).
+    if c[3] <= 0.0 { [0.0; 4] } else { c }
 }
 
 /// Map the pixels of `r` that the stroke changed (they differ from `pre`) to their nearest
@@ -2652,10 +2662,20 @@ pub(crate) fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surf
             continue;
         }
         let w = px.len();
-        photocraft_algo::quantize::quantize(&mut px, w, &colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
+        photocraft_algo::quantize::quantize(
+            &mut px,
+            w,
+            &table.colors,
+            photocraft_algo::quantize::Dither::None,
+            0.0,
+            photocraft_algo::quantize::AlphaMode::carries(table.transparent),
+        );
         let mut mapped = changed.into_iter().zip(px).peekable();
         for (i, q) in data.chunks_exact_mut(n).enumerate() {
             if let Some((_, c)) = mapped.next_if(|(j, _)| *j == i) {
+                // A pixel the stroke cleared (below 50 % opacity, #17602) is the surface default,
+                // not the transparent entry's colour.
+                let c = if c[3] <= 0.0 { [0.0; 4] } else { c };
                 photocraft_raster::from_rgba_into(&fmt, c, &mut enc);
                 q.iter_mut().zip(enc).for_each(|(d, v)| *d = v);
             }
@@ -2674,6 +2694,10 @@ mod pencil_behind_clear_refused_stroke_tests;
 #[cfg(test)]
 #[path = "brush_indexed_transparent_slot_tests.rs"]
 mod brush_indexed_transparent_slot_tests;
+
+#[cfg(test)]
+#[path = "brush_indexed_live_preview_tests.rs"]
+mod brush_indexed_live_preview_tests;
 
 #[cfg(test)]
 #[path = "brush_bitmap_threshold_tests.rs"]

@@ -244,6 +244,12 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(filter_dialog::offers_profile_load, filter_dialog::run)
         },
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            footer: Some(color_table_ui::footer_action),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == color_table_ui::INDEXED_COLOR, filter_dialog::run)
+        },
         ParamFamily { check: Some(filter_dialog::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(filter_dialog::owns, filter_dialog::run) },
     ];
 
@@ -1101,6 +1107,7 @@ pub mod new_layer_ui;
 mod number_field_letter_filter_tests;
 pub mod open_prompt;
 pub mod palette;
+pub(crate) mod palette_file_ui;
 pub mod paragraph_text_size;
 #[cfg(test)]
 mod paths_export_default_tests;

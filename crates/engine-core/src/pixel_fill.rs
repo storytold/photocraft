@@ -535,7 +535,7 @@ fn alpha_paint_tile(
 /// `keep_alpha` (Preserve Transparency, locked transparency) each pixel keeps its alpha and only its
 /// colour snaps, as if opaque; otherwise the table's transparent entry may take a mostly clear pixel.
 pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: &mut Surface, r: Rect, keep_alpha: bool) {
-    use photocraft_algo::quantize::{Dither, quantize};
+    use photocraft_algo::quantize::{AlphaMode, Dither, quantize};
     if table.colors.is_empty() {
         return;
     }
@@ -560,7 +560,7 @@ pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, su
         }
         let w = px.len();
         let alphas: Vec<f32> = if keep_alpha { px.iter_mut().map(|c| std::mem::replace(&mut c[3], 1.0)).collect() } else { Vec::new() };
-        quantize(&mut px, w, &table.colors, Dither::None, 0.0, table.transparent.map(usize::from));
+        quantize(&mut px, w, &table.colors, Dither::None, 0.0, AlphaMode::carries(table.transparent));
         if keep_alpha {
             px.iter_mut().zip(&alphas).for_each(|(c, a)| c[3] = *a);
         }

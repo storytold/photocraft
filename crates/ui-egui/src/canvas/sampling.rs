@@ -192,13 +192,25 @@ pub fn sample_color(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, sou
 /// [`sample_color`] at the view zoom `zoom` (screen pixels per document pixel) instead of the front view's: a second
 /// view of the active document can show another zoom (#16893).
 fn sample_color_at_zoom(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, zoom: f64) -> Option<[f32; 3]> {
+    sample_color_at_zoom_alpha(app, at, size, source, zoom).and_then(|[r, g, b, a]| (a > 0.0).then_some([r, g, b]))
+}
+
+/// The colour and alpha at document point `at` averaged over `size`, from the layers `source` names.
+/// `None` off the image. A clear pixel keeps alpha 0, which [`sample_color`] filters out: the palette
+/// eyedropper reads it, since a clear pixel is its transparent entry's, not a colour's.
+pub fn sample_color_alpha(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 4]> {
+    sample_color_at_zoom_alpha(app, at, size, source, f64::from(app.current_zoom()))
+}
+
+/// The colour and alpha at document point `at`, at the view zoom `zoom` (see [`sample_color_at_zoom`]).
+fn sample_color_at_zoom_alpha(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, zoom: f64) -> Option<[f32; 4]> {
     let [x, y] = at;
     if !(x.is_finite() && y.is_finite()) {
         return None;
     }
     let v = app.run("document.sampleColor", json!({"x": x, "y": y, "size": size.pixels(), "sampleLayer": source.id(), "zoom": zoom})).ok()?;
     match serde_json::from_value::<Vec<f32>>(v).ok()?[..] {
-        [r, g, b, a] if a > 0.0 => Some([r, g, b]),
+        [r, g, b, a] => Some([r, g, b, a]),
         _ => None,
     }
 }
@@ -270,6 +282,13 @@ pub fn eyedropper_color(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<[f32; 3
 pub fn composite_color(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<[f32; 3]> {
     let size = app.ui.tool_options.eyedropper.size;
     sample_color(app, [x, y], size, SampleSource::All)
+}
+
+/// The active document's composite colour and alpha at (x, y): [`composite_color`] with the alpha a
+/// clear pixel carries. The palette eyedropper reads it (see [`sample_color_alpha`]).
+pub fn composite_color_alpha(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<[f32; 4]> {
+    let size = app.ui.tool_options.eyedropper.size;
+    sample_color_alpha(app, [x, y], size, SampleSource::All)
 }
 
 /// [`composite_color`] at the zoom of the view `key` of the active document, which may not be its front view (#16893).
