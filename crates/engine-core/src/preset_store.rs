@@ -741,7 +741,8 @@ pub struct PresetStore {
     /// presets fail the same way (a group over its limits, an invalid tip), so no command before
     /// the next preset change tries again.
     stuck_rev: Option<u64>,
-    /// The last [`Self::sync`] had a failure that a retry may get past (a disk error, a full store).
+    /// The last [`Self::sync`] had a failure that a retry may get past (a disk error, or a full
+    /// store that the sync freed space in).
     retry_wanted: bool,
     /// Group file name → its last written content.
     groups: HashMap<String, Synced>,
@@ -1203,8 +1204,11 @@ impl PresetStore {
                         }
                     }
                     Err(e) => {
-                        full |= e.message.starts_with(STORE_FULL);
-                        self.retry_wanted |= e.retry;
+                        // A full store clears up only when `recover_full_store` frees space (below);
+                        // otherwise it stays full until the presets change.
+                        let is_full = e.message.starts_with(STORE_FULL);
+                        full |= is_full;
+                        self.retry_wanted |= e.retry && !is_full;
                         pending = true;
                         unsaved.insert(group);
                         let message = format!("Couldn't save brush presets `{}`: {}", if group.is_empty() { "(ungrouped)" } else { group }, e.message);
@@ -1240,7 +1244,11 @@ impl PresetStore {
         }
         for f in gone {
             match self.backend.remove(&f) {
-                Ok(()) => drop(self.groups.remove(&f)),
+                Ok(()) => {
+                    drop(self.groups.remove(&f));
+                    // The space it held may let the pending write fit.
+                    self.retry_wanted |= full;
+                }
                 Err(e) => self.warnings.push(format!("Couldn't delete brush presets file: {e}")),
             }
         }
@@ -1255,7 +1263,10 @@ impl PresetStore {
             self.tips.keys().filter(|h| !used.contains(h) && !pending_tips.contains(*h) && !self.fresh_tips.contains(*h)).cloned().collect();
         for h in unused {
             match self.backend.remove(&tip_file(&h)) {
-                Ok(()) => drop(self.tips.remove(&h)),
+                Ok(()) => {
+                    self.tips.remove(&h);
+                    self.retry_wanted |= full;
+                }
                 Err(e) => self.warnings.push(format!("Couldn't delete brush tip: {e}")),
             }
         }
@@ -1401,10 +1412,14 @@ impl PresetStore {
                 continue;
             }
             let mut items: Vec<_> = std::sync::Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
-            if let Err(e) = self.write_group(file, group, &mut items) {
-                let message = format!("Couldn't save brush presets `{group}`: {}", e.message);
-                if self.sync_warned.insert(message.clone()) {
-                    self.warnings.push(message);
+            match self.write_group(file, group, &mut items) {
+                // The rewrite dropped presets, so the pending write may fit now: try again.
+                Ok(()) => self.retry_wanted = true,
+                Err(e) => {
+                    let message = format!("Couldn't save brush presets `{group}`: {}", e.message);
+                    if self.sync_warned.insert(message.clone()) {
+                        self.warnings.push(message);
+                    }
                 }
             }
         }

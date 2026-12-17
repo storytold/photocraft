@@ -1522,6 +1522,8 @@ fn a_group_write_refused_for_a_full_store_does_not_rewrite_its_tips_on_every_syn
     assert_eq!(backend.tip_writes.load(SeqCst), writes, "no tip is encoded and written again");
     assert_eq!(backend.tip_removes.load(SeqCst), removes, "no tip is deleted");
     s.preset_store_mut().unwrap().groups.get_mut(&old).unwrap().bytes = real_bytes;
+    // The sync freed nothing, so only a preset change syncs again.
+    s.brush_presets_changed();
     s.sync_preset_store();
     assert_eq!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev), "the retry saves the group");
     assert_eq!(backend.tip_writes.load(SeqCst), writes, "the retry reuses the tips on disk");
@@ -1736,6 +1738,31 @@ fn deleting_presets_frees_the_space_a_full_store_needs() {
     assert!(photocraft_paint::presets::find(&t.tools.presets, "Big").is_none());
 }
 
+/// A full store that the sync could free nothing in is not synced again after every command: only
+/// a preset change (a deletion, say) can make room.
+#[test]
+fn a_full_store_nothing_was_freed_in_is_not_retried_until_the_presets_change() {
+    let dir = TempDir::new("full-store-stuck");
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Big", "Old", tip8(8, 8, 1)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    s.preset_store_mut().unwrap().groups.get_mut(&group_file_name("Old")).unwrap().bytes = MAX_STORE_BYTES;
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Fresh", "New", tip8(8, 8, 3)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let st = s.preset_store().unwrap();
+    assert_ne!(st.synced_rev, Some(s.tools.presets_rev));
+    assert!(!st.retry_wanted, "nothing was freed");
+    assert_eq!(st.stuck_rev, Some(s.tools.presets_rev), "later commands skip the sync");
+    // Deleting the big group frees the space: that is a preset change, which syncs again.
+    std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|p| p.name != "Big");
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    s.sync_preset_store();
+    assert_eq!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev));
+}
+
 #[test]
 fn deleting_one_preset_from_a_retained_group_frees_space() {
     let dir = TempDir::new("full-store-partial-delete");
@@ -1804,6 +1831,8 @@ fn a_full_store_keeps_the_tip_a_pending_preset_still_uses() {
     s.sync_preset_store();
     assert!(dir.files().contains(&old), "the group holding the tip the pending preset uses is kept");
     s.preset_store_mut().unwrap().groups.get_mut(&old).unwrap().bytes = real_bytes;
+    // The sync freed nothing, so only a preset change syncs again.
+    s.brush_presets_changed();
     s.sync_preset_store();
     assert_eq!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev), "the copy is saved");
     let (t, w) = session(&dir);
