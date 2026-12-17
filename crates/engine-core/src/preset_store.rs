@@ -89,6 +89,26 @@ pub const MAX_PATTERNS_BYTES: u64 = 256 << 20;
 pub const MAX_STORE_BYTES: u64 = 2 << 30;
 /// Start of the error of a group write that would take the store past [`MAX_STORE_BYTES`].
 const STORE_FULL: &str = "the preset store is full";
+
+/// Why a group write failed. `retry` is whether trying again with the same presets may succeed: a
+/// disk error or a full store can clear up, a group over its limits or a bad tip cannot.
+struct WriteError {
+    message: String,
+    retry: bool,
+}
+
+impl WriteError {
+    /// A failure the same presets will always hit again.
+    fn permanent(message: String) -> Self {
+        Self { message, retry: false }
+    }
+}
+
+impl From<String> for WriteError {
+    fn from(message: String) -> Self {
+        Self { message, retry: true }
+    }
+}
 /// Largest tip side accepted from disk.
 pub const MAX_TIP_SIDE: u32 = craft_pcraft_tip::tip::MAX_SIDE;
 /// Largest tip sample count accepted from disk (64 Mi samples).
@@ -717,6 +737,12 @@ pub struct PresetStore {
     backend: Box<dyn PresetBackend>,
     /// `tools.presets_rev` at the last sync.
     synced_rev: Option<u64>,
+    /// The `tools.presets_rev` whose sync left writes pending that a retry cannot make: the same
+    /// presets fail the same way (a group over its limits, an invalid tip), so no command before
+    /// the next preset change tries again.
+    stuck_rev: Option<u64>,
+    /// The last [`Self::sync`] had a failure that a retry may get past (a disk error, a full store).
+    retry_wanted: bool,
     /// Group file name → its last written content.
     groups: HashMap<String, Synced>,
     /// Group files that failed to load: left on disk untouched, so a sync never writes them.
@@ -850,6 +876,8 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     let mut store = PresetStore {
         backend,
         synced_rev: None,
+        stuck_rev: None,
+        retry_wanted: false,
         groups: HashMap::new(),
         skipped: HashSet::new(),
         tips: HashMap::new(),
@@ -1120,6 +1148,7 @@ impl PresetStore {
         // written (yet, or at all: a failed write, an unreadable file) keeps that preset in its file,
         // so the last saved copy is never dropped; every other change is still saved.
         let files: Vec<String> = order.iter().map(|(group, _)| group_file_name(group)).collect();
+        self.retry_wanted = false;
         let mut want = IndexFile::for_library(presets, files.clone());
         // Check before changing any group files, so the last readable library stays intact.
         if let Err(error) = want.encode() {
@@ -1174,10 +1203,11 @@ impl PresetStore {
                         }
                     }
                     Err(e) => {
-                        full |= e.starts_with(STORE_FULL);
+                        full |= e.message.starts_with(STORE_FULL);
+                        self.retry_wanted |= e.retry;
                         pending = true;
                         unsaved.insert(group);
-                        let message = format!("Couldn't save brush presets `{}`: {e}", if group.is_empty() { "(ungrouped)" } else { group });
+                        let message = format!("Couldn't save brush presets `{}`: {}", if group.is_empty() { "(ungrouped)" } else { group }, e.message);
                         if self.sync_warned.insert(message.clone()) {
                             self.warnings.push(message);
                         }
@@ -1248,14 +1278,14 @@ impl PresetStore {
     }
 
     /// Write one tip file (`others` bytes are already used by the rest of the store).
-    fn put_tip(&mut self, h: &str, t: &GrayTile, others: u64, new_bytes: &mut u64, name: &str) -> Result<(), String> {
+    fn put_tip(&mut self, h: &str, t: &GrayTile, others: u64, new_bytes: &mut u64, name: &str) -> Result<(), WriteError> {
         let bytes = encode_tip(t);
         if bytes.is_empty() || bytes.len() as u64 > MAX_TIP_BYTES {
-            return Err(format!("the tip of `{name}` is too large to save"));
+            return Err(WriteError::permanent(format!("the tip of `{name}` is too large to save")));
         }
         *new_bytes += bytes.len() as u64;
         if others + *new_bytes > MAX_STORE_BYTES {
-            return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20));
+            return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20).into());
         }
         self.backend.write(&tip_file(h), &bytes)?;
         self.tips.insert(h.to_string(), bytes.len() as u64);
@@ -1285,13 +1315,13 @@ impl PresetStore {
         idx: &[usize],
         presets: &mut Arc<Vec<BrushPreset>>,
         mut retained: Vec<(usize, BrushPreset)>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, WriteError> {
         let kept_any = !retained.is_empty();
         if kept_any {
             let current: Vec<&BrushPreset> = idx.iter().filter_map(|&i| presets.get(i)).collect();
             let want = with_retained(current, retained.iter().map(|(at, p)| (*at, p)));
             if want.len() > MAX_PRESETS_PER_GROUP {
-                return Err(format!("{} presets (limit {MAX_PRESETS_PER_GROUP})", want.len()));
+                return Err(WriteError::permanent(format!("{} presets (limit {MAX_PRESETS_PER_GROUP})", want.len())));
             }
             if self.groups.get(file).is_some_and(|s| !s.stale && s.presets.iter().eq(want.iter().copied())) {
                 return Ok(true);
@@ -1372,7 +1402,7 @@ impl PresetStore {
             }
             let mut items: Vec<_> = std::sync::Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
             if let Err(e) = self.write_group(file, group, &mut items) {
-                let message = format!("Couldn't save brush presets `{group}`: {e}");
+                let message = format!("Couldn't save brush presets `{group}`: {}", e.message);
                 if self.sync_warned.insert(message.clone()) {
                     self.warnings.push(message);
                 }
@@ -1384,10 +1414,10 @@ impl PresetStore {
     /// Write a group file (and any tip or preview file it needs that isn't on disk yet). Once it
     /// is written, the presets' bitmaps become stored tiles without their full bitmaps; on an
     /// error the presets are left unchanged.
-    fn write_group(&mut self, file: &str, group: &str, items: &mut [&mut BrushPreset]) -> Result<(), String> {
+    fn write_group(&mut self, file: &str, group: &str, items: &mut [&mut BrushPreset]) -> Result<(), WriteError> {
         // `open` skips a group file whose name is longer, so the presets would vanish on restart.
         if group.len() > MAX_GROUP_NAME_BYTES {
-            return Err(format!("group name of {} bytes (limit {MAX_GROUP_NAME_BYTES})", group.len()));
+            return Err(WriteError::permanent(format!("group name of {} bytes (limit {MAX_GROUP_NAME_BYTES})", group.len())));
         }
         let others: u64 = self.groups.iter().filter(|(f, _)| f.as_str() != file).map(|(_, g)| g.bytes).sum::<u64>() + self.tips.values().sum::<u64>();
         let mut stored = Vec::with_capacity(items.len());
@@ -1402,7 +1432,7 @@ impl PresetStore {
                     None => continue,
                     Some(Bitmap::Full(t)) => {
                         if !t.is_valid() {
-                            return Err(format!("preset `{}` has an invalid tip", p.name));
+                            return Err(WriteError::permanent(format!("preset `{}` has an invalid tip", p.name)));
                         }
                         let h = tip_hash(t);
                         if !self.tips.contains_key(&h) {
@@ -1412,7 +1442,7 @@ impl PresetStore {
                     }
                     Some(Bitmap::Stored(r)) => {
                         if !self.tips.contains_key(&r.key) {
-                            return Err(format!("the tip of `{}` is missing from the preset store", p.name));
+                            return Err(WriteError::permanent(format!("the tip of `{}` is missing from the preset store", p.name)));
                         }
                         StoredTile { full: None, ..r.clone() }
                     }
@@ -1438,12 +1468,12 @@ impl PresetStore {
             tiles.push(refs);
         }
         let gf = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true };
-        let bytes = serde_json::to_vec(&gf).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(&gf).map_err(|e| WriteError::permanent(e.to_string()))?;
         if bytes.len() as u64 > MAX_GROUP_BYTES {
-            return Err(format!("the group is too large to save ({} MB limit)", MAX_GROUP_BYTES >> 20));
+            return Err(WriteError::permanent(format!("the group is too large to save ({} MB limit)", MAX_GROUP_BYTES >> 20)));
         }
         if others + new_bytes + bytes.len() as u64 > MAX_STORE_BYTES {
-            return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20));
+            return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20).into());
         }
         self.backend.write(file, &bytes)?;
         for (p, refs) in items.iter_mut().zip(tiles) {
@@ -1710,10 +1740,13 @@ impl PresetStoreExt for Session {
         let rev = self.tools.presets_rev;
         // Out of its slot while it reads the session's presets, actions and patterns.
         let Some(mut st) = self.slot_mut::<Option<PresetStore>>().ok().and_then(Option::take) else { return };
-        if st.synced_rev != Some(rev) {
-            // A failed group write leaves the revision pending: the next command tries again.
+        if st.synced_rev != Some(rev) && st.stuck_rev != Some(rev) {
+            // A failed group write leaves the revision pending: the next command tries again, unless
+            // the write cannot succeed for these presets; that waits for the next preset change.
             if st.sync(&mut self.tools.presets) {
                 st.synced_rev = Some(rev);
+            } else if !st.retry_wanted {
+                st.stuck_rev = Some(rev);
             }
             if link_stored_tips(&st, &mut self.tools.brush) {
                 // An embedded tip became a store reference: what the last-brush

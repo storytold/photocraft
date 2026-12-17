@@ -1425,6 +1425,41 @@ impl PresetBackend for FlakyGroups {
     }
 }
 
+/// A group write that can never succeed (a group name over the limit) is not tried again after
+/// every command; one a disk error caused is, and the next preset change tries the first again.
+#[test]
+fn a_group_write_that_cannot_succeed_is_not_retried_until_the_presets_change() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let backend = FlakyGroups::default();
+    let mut s = crate::session();
+    s.attach_preset_store(open(Box::new(backend.clone())));
+    backend.fail.store(true, SeqCst);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Disk", "Fine", tip8(8, 8, 1)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(s.preset_store().unwrap().retry_wanted, "a disk error may clear up");
+    assert_eq!(s.preset_store().unwrap().stuck_rev, None, "so the next command tries again");
+    backend.fail.store(false, SeqCst);
+    s.sync_preset_store();
+    assert_eq!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev));
+
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Long", &"g".repeat(MAX_GROUP_NAME_BYTES + 1), tip8(8, 8, 2)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_eq!(s.preset_store().unwrap().stuck_rev, Some(s.tools.presets_rev), "the same presets fail the same way");
+    // Later commands skip the sync: a group file the store would now accept stays unwritten.
+    for p in std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().filter(|p| p.name == "Long") {
+        p.group = "Short".into();
+    }
+    s.sync_preset_store();
+    assert!(!s.preset_store().unwrap().groups.contains_key(&group_file_name("Short")), "no sync ran");
+    // A preset change syncs again.
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_eq!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev));
+    assert!(s.preset_store().unwrap().groups.contains_key(&group_file_name("Short")));
+}
+
 /// A group write that keeps failing doesn't write and delete the group's new tips again after
 /// every command; once it can be written, the tips are kept.
 #[test]
