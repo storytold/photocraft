@@ -724,7 +724,10 @@ impl PhotocraftApp {
         // Tracked sources identify open instances even when close/reopen preserves the document ID.
         let documents = self.session.documents();
         self.ui.type_size_overrides.retain(|source, _| documents.iter().any(|document| document.source() == *source));
+        // So does a document's Pattern Preview Tile Bounds choice, which a document reopened under its id doesn't take (#18315).
+        self.ui.view.tile_bounds_hidden.retain(|(id, source)| documents.iter().any(|document| document.doc.id == *id && document.source() == *source));
         crate::menus::retain_transform_modes(self);
+        crate::menus::remember_type_convert(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
             Some(id) => ids.iter().position(|d| d == id),

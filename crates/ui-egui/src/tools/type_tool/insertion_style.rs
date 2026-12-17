@@ -6,7 +6,7 @@ use super::options_bar::styles_at;
 use super::{LayerId, PhotocraftApp, json, text_layer};
 use crate::state::{StyledTextClipboard, TypeInsertionStyle};
 
-pub(super) fn pending(app: &PhotocraftApp) -> Option<&TypeInsertionStyle> {
+pub(in crate::tools) fn pending(app: &PhotocraftApp) -> Option<&TypeInsertionStyle> {
     let ed = app.ui.text_edit.as_ref()?;
     let p = app.ui.type_insertion_style.as_ref()?;
     let st = app.session.active()?;
@@ -122,7 +122,12 @@ pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, prop
     let Some((mut style, _)) = styles_at(app) else { return };
     let Some(st) = app.session.active() else { return };
     let chosen = &kept.style;
-    keep_requested_font(&mut style, chosen);
+    // A font the change itself sets replaces the requested one the caret was holding.
+    if props.get("font").is_some() || props.get("fontStyle").is_some() {
+        kept.show_run_font = false;
+    } else {
+        keep_requested_font(&mut style, chosen);
+    }
     if props.get("size").is_some() {
         kept.size_explicit = false;
     } else if kept.size_explicit {

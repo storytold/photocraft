@@ -471,9 +471,10 @@ pub(crate) fn start_automation_save(
     app: &mut PhotocraftApp,
     path: String,
     settings: ExportSettings,
+    copy: bool,
     save: crate::AutomationSaveFn,
 ) -> photocraft_engine::Result<Option<(String, Vec<String>)>> {
-    start_save_typed(app, path, settings, false, true, move |doc, path, settings, ctl| save(doc, path, settings, ctl))
+    start_save_typed(app, path, settings, copy, true, move |doc, path, settings, ctl| save(doc, path, settings, ctl))
 }
 
 fn start_save_typed(
