@@ -379,6 +379,7 @@ mod tests {
                 position: StrokePosition::Inside,
                 paint: FxPaint::Gradient(gradient),
                 overprint: false,
+                fill: Default::default(),
             })];
             group_id = group.id;
             let mut board = Layer::group("board", vec![group]);

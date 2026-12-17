@@ -388,6 +388,7 @@ mod tests {
                 position: StrokePosition::Inside,
                 paint: FxPaint::Gradient(gradient),
                 overprint: false,
+                fill: Default::default(),
             })];
             *active = Some(group.id);
             let base = Layer::raster("base", doc.pixel_format());
