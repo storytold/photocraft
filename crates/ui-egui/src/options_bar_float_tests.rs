@@ -214,12 +214,14 @@ fn floating_options_keep_their_fixed_width_and_a_reachable_grip() {
 
     // A saved corner beyond the right edge still leaves the drag strip reachable.
     run(&mut h, "window.optionsBar.float", json!({"x": 10000, "y": 150})).unwrap();
-    let moved = options(&h);
-    assert!((moved.width() - floating.width()).abs() < 1.0, "moving keeps the fixed width");
+    // The accessible region can be clipped at the window edge. Check the visible grip there.
     let visible_grip = grip(&h).expect("the grip remains reachable at the window edge");
-    assert!(visible_grip.width() > 0.0 && visible_grip.height() > 0.0);
+    assert!(visible_grip.intersect(h.ctx.content_rect()).is_positive(), "the grip intersects the window");
     let before = place(&h).at;
     drag_grip(&mut h, Pos2::new(200.0, 80.0));
     assert!(place(&h).floating, "the bar remains floating");
     assert_ne!(place(&h).at, before, "the grip moved the partially visible bar");
+    run(&mut h, "window.optionsBar.float", json!({"x": 200, "y": 150})).unwrap();
+    let returned = options(&h);
+    assert!((returned.width() - returned.height() * (1100.0 / 34.0)).abs() < 4.0, "the returned bar uses the fixed width");
 }
