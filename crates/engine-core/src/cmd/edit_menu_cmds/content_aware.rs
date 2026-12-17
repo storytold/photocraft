@@ -415,11 +415,11 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
                     *allowed &= pixel.get(alpha).is_some_and(|a| *a != 0.0);
                 });
             }
-            // Colour adaptation also adjusts alpha. When more than half the usable samples around
-            // the hole share one coverage, the fill keeps that coverage (opaque or partial), so a
-            // soft or anti-aliased edge does not make the fill see-through (#20157). Only the ring
-            // next to the hole votes: a larger region of another opacity elsewhere in the sampling
-            // window does not decide the hole's coverage. Without such a majority the existing
+            // Colour adaptation also adjusts alpha. When nearly all the usable samples around the
+            // hole share one coverage, the fill keeps that coverage (opaque or partial), so a soft
+            // or anti-aliased edge does not make the fill see-through (#20157). Only the ring next
+            // to the hole votes: a larger region of another opacity elsewhere in the sampling
+            // window does not decide the hole's coverage. Without such a share the existing
             // synthesis stays. With no usable sample in the ring, the fill keeps the coverage only
             // when every usable sample shares it.
             let source_alpha = if deselect && fmt.alpha {
@@ -433,15 +433,23 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
                             .zip(img.chunks(fmt.channels().max(1)))
                             .filter_map(|((allowed, near), pixel)| (*allowed && *near).then(|| pixel.get(alpha).copied()).flatten())
                     };
-                    // Boyer-Moore majority vote: the only value that can be shared by more than half.
+                    // Boyer-Moore majority vote: the only value that can be shared by more than half,
+                    // so the only one that can pass the stricter share below.
                     let (candidate, _) = samples().fold((None, 0usize), |(candidate, votes), sample| match candidate {
                         _ if votes == 0 => (Some(sample), 1),
                         Some(value) if value == sample => (candidate, votes + 1),
                         _ => (candidate, votes - 1),
                     });
+                    // The ring must be nearly uniform: more than 7/8 of it shares the value. A
+                    // one-pixel soft fringe along a side of the hole is under 1/9 of the usable
+                    // ring, so it still keeps the coverage. A boundary between two opacities that
+                    // crosses the hole gives the far side at least the ring's 8 px depth, which is
+                    // at least 1/8 of the ring unless the hole is more than about three times as
+                    // long as it is wide across that boundary; such a mixed ring keeps the
+                    // existing synthesis, which copies samples from each side.
                     candidate.filter(|value| {
                         let (same, total) = samples().fold((0usize, 0usize), |(same, total), sample| (same + usize::from(sample == *value), total + 1));
-                        value.is_finite() && same * 2 > total
+                        value.is_finite() && same * 8 > total * 7
                     })
                 } else {
                     let mut samples = source
