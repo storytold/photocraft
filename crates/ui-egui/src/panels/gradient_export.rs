@@ -21,7 +21,7 @@ pub(super) fn selection(ui: &PresetUi) -> Selection<PresetKey> {
 }
 
 pub(super) fn row_items(enabled: bool) -> Vec<Entry<String>> {
-    vec![Entry::new(COMMAND.to_owned(), tl!("Export Selected Gradients…").to_string()).enabled(enabled)]
+    vec![Entry::new(COMMAND.to_owned(), tl!("Export Selected Gradientsâ€¦").to_string()).enabled(enabled)]
 }
 
 pub(in crate::panels) fn panel_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
@@ -57,12 +57,19 @@ fn export_params(app: &PhotocraftApp, target: Option<&PresetKey>) -> Option<Valu
     for key in keys {
         match key {
             PresetKey::Item(name) if super::gradient_of_key(library, name).is_some() => presets.push(super::gradient_path(name)),
-            PresetKey::Group(name) if library.iter().any(|group| &group.name == name && !group.items.is_empty()) => groups.push(json!(name)),
+            PresetKey::Group(name) => {
+                let (name, _) = super::panel_group_parts(GRADIENTS, name);
+                if library.iter().any(|group| group.name == name && !group.items.is_empty()) {
+                    groups.push(json!(name));
+                }
+            },
             PresetKey::GradientFolder(path)
                 if path.split_first().is_some_and(|(root, folder)| {
-                    library.iter().any(|group| &group.name == root && group.items.iter().any(|preset| preset.folder.starts_with(folder)))
+                    library.iter().any(|group| group.name == super::panel_group_parts(GRADIENTS, root).0 && group.items.iter().any(|preset| preset.folder.starts_with(folder)))
                 }) =>
             {
+                let mut path = path.clone();
+                path[0] = super::panel_group_parts(GRADIENTS, &path[0]).0;
                 groups.push(json!(path))
             }
             _ => {}
