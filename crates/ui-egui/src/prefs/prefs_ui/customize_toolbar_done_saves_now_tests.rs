@@ -34,7 +34,10 @@ fn change(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId) {
 /// What a fresh launch on the same files reads: the stored toolbar and the Brush letter.
 fn on_disk(files: &Arc<MemoryFiles>) -> [Value; 2] {
     let mut fresh = launch(files);
-    ["toolbar", "shortcuts.tools.select.brush"].map(|path| fresh.run("prefs.get", json!({"path": path})).unwrap())
+    let toolbar = fresh.run("prefs.get", json!({"path": "toolbar"})).unwrap();
+    // A letter is stored only once it differs from the default, so an untouched Brush letter is absent (null).
+    let shortcuts = fresh.run("prefs.get", json!({"path": "shortcuts"})).unwrap();
+    [toolbar, shortcuts.get("tools.select.brush").cloned().unwrap_or(Value::Null)]
 }
 
 #[test]
