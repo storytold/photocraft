@@ -24,7 +24,8 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
         .active()
         .map_or((72.0, [1.0, 1.0]), |d| (f64::from(d.doc.resolution_dpi.max(1.0)), [f64::from(d.doc.size.width), f64::from(d.doc.size.height)]));
     let o = &app.ui.tool_options;
-    let radius = f64::from(o.corner_radius.max(0.0));
+    // Create Triangle starts from the Triangle tool's own radius (#13355).
+    let radius = f64::from(if kind == ShapeKind::Triangle { o.triangle_corner_radius } else { o.corner_radius }.max(0.0));
     let sides = o.polygon_sides.clamp(3, 100);
     let units = GuideUnits::new(ruler, size[0], size[1], dpi).points_per_inch(points);
     // The options bar has no star ratio: a polygon opens as a plain polygon.
@@ -32,7 +33,16 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
     if kind == ShapeKind::Ellipse {
         options = ellipse_prefill(app, options);
     }
-    Some(app.framework.dialogs.open(CreateShapeDialog::new(options).alert_title(tl!("PhotoCraft"))))
+    // Create Rectangle opens at 100 × 100 px with From Center off every time, whatever the last OK was, and its Width
+    // takes 0, which creates nothing (#13339). Its radii still start from the options bar's Radius (not measured).
+    if kind == ShapeKind::Rectangle {
+        options = options.recalled().zero_width();
+    }
+    let dialog = CreateShapeDialog::new(options);
+    // Create Ellipse's range alert carries the dialog's own title, "Create Ellipse", as the reference's does (#13230).
+    // The other kinds' alerts weren't measured and keep the app's name.
+    let dialog = if kind == ShapeKind::Ellipse { dialog } else { dialog.alert_title(tl!("PhotoCraft")) };
+    Some(app.framework.dialogs.open(dialog))
 }
 
 /// Create Ellipse opens as Photoshop's does (#13229): with the active ellipse layer's size, or 100 × 100 with a pixel
@@ -78,6 +88,21 @@ pub(crate) fn click_inside_active_rectangle(app: &PhotocraftApp, kind: ShapeKind
         .all(|((dx, dy), radius)| dx >= radius || dy >= radius || (radius - dx).hypot(radius - dy) <= radius)
 }
 
+/// Whether a click at `at` (document px) with the Ellipse tool in Shape mode lies inside the active live ellipse: the
+/// click leaves the shape alone (#13231); its bounding box corners outside the ellipse still open Create Ellipse.
+pub(crate) fn click_inside_active_ellipse(app: &PhotocraftApp, kind: ShapeKind, at: [f64; 2]) -> bool {
+    use photocraft_doc::{LayerContent, LiveShape};
+
+    if kind != ShapeKind::Ellipse || !matches!(app.ui.tool_options.shape_mode, craft::draw::ui::VectorMode::Shape) {
+        return false;
+    }
+    let Some(layer) = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))) else { return false };
+    let LayerContent::Shape(shape) = &layer.content else { return false };
+    let Some(LiveShape::Ellipse { rect: [x, y, w, h] }) = shape.live else { return false };
+    let (dx, dy) = ((at[0] - (x + w / 2.0)) / (w / 2.0), (at[1] - (y + h / 2.0)) / (h / 2.0));
+    dx.hypot(dy) <= 1.0
+}
+
 /// Opens the alert of a size typed past its range, once, then draws the shape of a Create Shape dialog that
 /// finished OK this pass.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
@@ -85,6 +110,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         let _ = super::alerts::show(app, alert);
     }
     let Some(DialogResult::Ok(shape)) = app.framework.dialogs.take::<CreateShapeDialog>() else { return };
+    // Create Rectangle's Width 0: OK closes the dialog and creates nothing (#13339).
+    if shape.empty {
+        return;
+    }
 
     if let Err(e) = crate::vector_ui::create_geometry(app, &shape.geometry, shape.kind, crate::vector_ui::tool_history_name(shape.kind)) {
         app.ui.status = e;
@@ -93,8 +122,15 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 }
 
 #[cfg(test)]
+mod create_rectangle_defaults_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 #[path = "shape_dialog/create_ellipse_prefill_tests.rs"]
 mod create_ellipse_prefill_tests;
+
+#[cfg(test)]
+#[path = "shape_dialog/create_ellipse_range_alert_tests.rs"]
+mod create_ellipse_range_alert_tests;

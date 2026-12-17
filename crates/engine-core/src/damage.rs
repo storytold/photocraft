@@ -93,6 +93,7 @@ fn texts_cmp(a: &photocraft_doc::TextLayer, b: &photocraft_doc::TextLayer, surf:
         && a.orientation == b.orientation
         && a.antialias == b.antialias
         && a.warp == b.warp
+        && a.fractional_widths == b.fractional_widths
         && blobs_equal(&a.psd_raw, &b.psd_raw)
         && match (&a.cache, &b.cache) {
             (None, None) => true,
@@ -136,7 +137,7 @@ fn alpha_channels_equal(a: &photocraft_doc::AlphaChannel, b: &photocraft_doc::Al
 /// compared here: the caller walks into them, so an edit inside a group damages only the
 /// edited child's extent, not the whole group's. The destructure is exhaustive, so a new
 /// `Layer` field fails to compile until it is classified: compared, or explicitly ignored
-/// (name, locks, label, `psd_blocks`, `psd_id`, link group, XMP — none of them composite; video
+/// (name, locks, label, `psd_blocks`, `psd_id`, `psd_rect`, link group, XMP — none of them composite; video
 /// bails out earlier in the walk).
 fn layer_pixels_equal(a: &Layer, b: &Layer) -> bool {
     layer_pixels_cmp(a, b, &mut |x, y, _| surfaces_equal(x, y))
@@ -163,6 +164,7 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         content,
         psd_blocks: _,
         psd_id: _,
+        psd_rect: _,
         fill_cache,
         link_group: _,
         excluded_channels,
@@ -170,6 +172,8 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         advanced,
         video: _,
         xmp: _,
+        // A generative layer draws the pixels of the variation it shows, compared as its content.
+        generative: _,
     } = a;
     *id == b.id
         && *visible == b.visible
@@ -238,6 +242,8 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         clipping_path: _,
         quick_mask,
         quick_mask_unselected: _,
+        // A display option: the canvas draws it from the session's copy.
+        mask_overlay: _,
         // Compared by `patterns_pixels_equal`.
         patterns: _,
         color_table,
@@ -389,6 +395,9 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         clipping_path,
         quick_mask: _,
         quick_mask_unselected,
+        // Kept outside history: the session writes its live copy into the current document, so a
+        // history state can hold an older value without the step having changed it.
+        mask_overlay: _,
         patterns: _,
         color_table: _,
         // Changes only with the layer pixels or the colour table, compared there.
@@ -586,7 +595,7 @@ pub fn step_damage(a: &Document, b: &Document) -> Option<Rect> {
                 // everywhere when it moves (#4053), so then the whole extents.
                 let frame_moved = around.spans_frame
                     || (photocraft_compose::effects::spans_frame(y)
-                        && photocraft_compose::effects_frame(x, a.bounds()) != photocraft_compose::effects_frame(y, b.bounds()));
+                        && photocraft_compose::effects_frames(x, a.bounds()) != photocraft_compose::effects_frames(y, b.bounds()));
                 let d = match tiles {
                     Some(t) if !frame_moved => t.inflate(around.reach).intersect(&whole).intersect(&b.bounds()),
                     _ => whole,
@@ -599,7 +608,7 @@ pub fn step_damage(a: &Document, b: &Document) -> Option<Rect> {
                     // hidden at its edge) lays effects spanning that frame out again over the
                     // whole group, beyond the change (#4053).
                     let spans = photocraft_compose::effects::spans_frame;
-                    if (spans(x) || spans(y)) && photocraft_compose::effects_frame(x, a.bounds()) != photocraft_compose::effects_frame(y, b.bounds()) {
+                    if (spans(x) || spans(y)) && photocraft_compose::effects_frames(x, a.bounds()) != photocraft_compose::effects_frames(y, b.bounds()) {
                         let (Some(bx), Some(by)) = (
                             photocraft_compose::change_bounds_in(xs, xk, px, depth, near(a.bounds())),
                             photocraft_compose::change_bounds_in(ys, yk, py, depth, near(b.bounds())),
@@ -842,7 +851,7 @@ fn unbounded_fill(sh: &photocraft_doc::ShapeLayer) -> bool {
 
 /// Largest area [`shape_pixel_bounds`] renders to find a shape's extent; beyond it the path and
 /// stroke bounds stand in.
-const SHAPE_BOUNDS_MAX_PX: u64 = 64 << 20;
+pub const SHAPE_BOUNDS_MAX_PX: u64 = 64 << 20;
 
 /// Pixels [`shape_pixel_bounds`] renders at a time.
 const SHAPE_BOUNDS_BAND_PX: u64 = 1 << 20;
@@ -853,7 +862,7 @@ const SHAPE_BOUNDS_BAND_PX: u64 = 1 << 20;
 /// everything it can draw (its path, stroke and feather), unclipped, and measured from that. A fill
 /// that shows everywhere (an inverted path, or below 100 % density) has no extent of its own and
 /// keeps the canvas-clipped measure (`None`).
-pub(crate) fn shape_pixel_bounds(sh: &photocraft_doc::ShapeLayer, canvas: Rect, sample: SampleType) -> Option<Rect> {
+pub fn shape_pixel_bounds(sh: &photocraft_doc::ShapeLayer, canvas: Rect, sample: SampleType) -> Option<Rect> {
     if unbounded_fill(sh) {
         return None;
     }

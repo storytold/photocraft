@@ -117,7 +117,9 @@ fn text_shape_smart_raw_blocks_survive() {
         LayerContent::Smart(SmartObject {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
+            svgz_as_vector: false,
             source: SmartSource::Linked { path: String::new() },
+            source_size: None,
             transform: photocraft_geom::Affine::IDENTITY,
             smart_filters: vec![],
             cache: Some(cache.clone()),
@@ -126,6 +128,7 @@ fn text_shape_smart_raw_blocks_survive() {
             filter_mask: None,
             warp: None,
             stack_mode: None,
+            interpolation: Default::default(),
             perspective: None,
         }),
     );
@@ -155,6 +158,86 @@ fn text_shape_smart_raw_blocks_survive() {
         assert_eq!(s.psd_raw.as_deref(), Some(&vec![7u8; 8]));
     }
     assert_eq!(bsh.psd_blocks, d.layers[n - 1].psd_blocks);
+}
+
+/// The private compressed-SVG block: a payload this version does not know is kept on an unchanged Smart Object, and the
+/// one it knows is written once, from the typed flag.
+#[test]
+fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
+    use photocraft_doc::*;
+    use std::sync::Arc;
+    let unknown = vec![0u8, 0, 0, 2];
+    let v1 = vec![0u8, 0, 0, 1];
+    for (flag, kept, expected) in [(false, unknown.clone(), vec![unknown.clone()]), (true, v1.clone(), vec![v1.clone()])] {
+        let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+        let cache = pattern(d.pixel_format(), photocraft_geom::Rect::new(1, 1, 6, 4), 42, true);
+        let mut smart = Layer::new(
+            "Smart",
+            LayerContent::Smart(SmartObject {
+                contents_id: SmartContentsId::fresh(),
+                vector_preview: None,
+                svgz_as_vector: flag,
+                source: SmartSource::Linked { path: String::new() },
+                transform: photocraft_geom::Affine::IDENTITY,
+                smart_filters: vec![],
+                cache: Some(cache),
+                psd_raw: Some(Arc::new(vec![1u8, 2, 3, 4])),
+                filters_enabled: true,
+                filter_mask: None,
+                warp: None,
+                stack_mode: None,
+                interpolation: None,
+                perspective: None,
+                source_size: None,
+            }),
+        );
+        smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"pcVz", Arc::new(kept))];
+        d.layers.push(smart);
+        let back = roundtrip(&d);
+        let layer = back.layers.last().unwrap();
+        let blocks: Vec<Vec<u8>> = layer.psd_blocks.iter().filter(|(k, _)| k == b"pcVz").map(|(_, data)| data.to_vec()).collect();
+        assert_eq!(blocks, expected, "pcVz blocks with svgz_as_vector = {flag}");
+        let LayerContent::Smart(sm) = &layer.content else { panic!("a smart object") };
+        assert_eq!(sm.svgz_as_vector, flag);
+    }
+}
+
+/// An unknown `pcVz` payload stored ahead of the marker does not hide the marker on reopen.
+#[test]
+fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
+    use photocraft_doc::*;
+    use std::sync::Arc;
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    let cache = pattern(d.pixel_format(), photocraft_geom::Rect::new(1, 1, 6, 4), 42, true);
+    let mut smart = Layer::new(
+        "Smart",
+        LayerContent::Smart(SmartObject {
+            contents_id: SmartContentsId::fresh(),
+            vector_preview: None,
+            svgz_as_vector: true,
+            source: SmartSource::Linked { path: String::new() },
+            transform: photocraft_geom::Affine::IDENTITY,
+            smart_filters: vec![],
+            cache: Some(cache),
+            psd_raw: Some(Arc::new(vec![1u8, 2, 3, 4])),
+            filters_enabled: true,
+            filter_mask: None,
+            warp: None,
+            stack_mode: None,
+            interpolation: None,
+            perspective: None,
+            source_size: None,
+        }),
+    );
+    smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"pcVz", Arc::new(vec![0u8, 0, 0, 2]))];
+    d.layers.push(smart);
+    let once = roundtrip(&d);
+    let LayerContent::Smart(sm) = &once.layers.last().unwrap().content else { panic!("a smart object") };
+    assert!(sm.svgz_as_vector, "the marker written after the unknown payload is read back");
+    // A second save and reopen keeps it.
+    let twice = roundtrip(&once);
+    let LayerContent::Smart(sm) = &twice.layers.last().unwrap().content else { panic!("a smart object") };
+    assert!(sm.svgz_as_vector);
 }
 
 #[test]
@@ -220,6 +303,65 @@ fn edited_adjustment_regenerates_block_unedited_keeps_raw() {
     let data = &f.layers().iter().find(|r| r.name() == "lv").unwrap().block(b"levl").unwrap().data;
     assert_ne!(data, &raw, "edited: regenerated");
     assert_eq!(data[3], 10);
+}
+
+/// #21294: Photoshop writes Grayscale Levels settings in record 1 with a neutral record 0.
+/// Importing must place them in `master` (with neutral `per_channel`) so the Properties panel
+/// shows the file's black/white/gamma values instead of 0 and 255, while rendering stays identical
+/// and an unedited save preserves the original `levl` block verbatim.
+#[test]
+fn grayscale_psd_levels_in_record_one_imports_into_master() {
+    use photocraft_doc::*;
+    let expected = adjust::LevelsChannel { in_black: 15.0 / 255.0, in_white: 230.0 / 255.0, gamma: 1.3, out_black: 10.0 / 255.0, out_white: 245.0 / 255.0 };
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut d = gen_doc(ColorMode::Grayscale, depth, Features::PIXELS);
+        let neutral = Adjustment::Levels {
+            master: adjust::LevelsChannel::default(),
+            per_channel: Default::default(),
+            space: adjust::ToneSpace::Rgb,
+            black: Default::default(),
+        };
+        d.layers.push(Layer::new("Levels 1", LayerContent::Adjustment(neutral)));
+        let mut psd = document_to_psd(&d).unwrap();
+        // Rewrite the `levl` block in Photoshop's Grayscale layout: neutral record 0, settings in record 1.
+        let rec = psd.layers_mut().iter_mut().find(|r| r.name() == "Levels 1").unwrap();
+        let levl = rec.blocks.iter_mut().find(|b| &b.key == b"levl").unwrap();
+        let mut data = levl.data.clone();
+        let write_rec = |buf: &mut [u8], idx: usize, vals: [u16; 5]| {
+            let off = 2 + idx * 10;
+            for (k, v) in vals.into_iter().enumerate() {
+                buf[off + k * 2..off + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
+            }
+        };
+        write_rec(&mut data, 0, [0, 255, 0, 255, 100]);
+        write_rec(&mut data, 1, [15, 230, 10, 245, 130]);
+        levl.data = data.clone();
+        let bytes = psd.to_bytes().unwrap();
+
+        let imported = import("gray.psd", &bytes).unwrap().document;
+        let layer = imported.layers.iter().find(|l| l.name == "Levels 1").unwrap();
+        match &layer.content {
+            LayerContent::Adjustment(Adjustment::Levels { master, per_channel, .. }) => {
+                assert_eq!(master, &expected, "{depth:?}: Properties reads `master`");
+                assert_eq!(per_channel, &<[adjust::LevelsChannel; 3]>::default(), "{depth:?}: per_channel stays neutral");
+            }
+            other => panic!("{depth:?}: unexpected content {other:?}"),
+        }
+
+        // Composite matches a document whose `master` carries those settings directly.
+        let mut ref_doc = d.clone();
+        if let LayerContent::Adjustment(Adjustment::Levels { master, .. }) = &mut ref_doc.layers.last_mut().unwrap().content {
+            *master = expected.clone();
+        }
+        let got_flat = photocraft_compose::flatten(&imported);
+        let ref_flat = photocraft_compose::flatten(&ref_doc);
+        assert!(max_diff(&got_flat.px, &ref_flat.px) < 1e-5, "{depth:?}: composite matches");
+
+        // Re-exporting without edits keeps Photoshop's original `levl` block verbatim.
+        let reexported = document_to_psd(&imported).unwrap();
+        let kept = reexported.layers().iter().find(|r| r.name() == "Levels 1").unwrap().block(b"levl").unwrap();
+        assert_eq!(kept.data, data, "{depth:?}: unedited re-export preserves original levl block");
+    }
 }
 
 #[test]
@@ -343,6 +485,7 @@ fn effects_roundtrip_typed_and_raw() {
             position: StrokePosition::Center,
             paint: FxPaint::Color(photocraft_color::Color::rgb(0.0, 1.0, 0.0)),
             overprint: false,
+            fill: Default::default(),
         }),
         Effect::Stroke(StrokeFx {
             common: FxCommon::new(photocraft_color::BlendMode::Normal, 0.5),
@@ -350,12 +493,20 @@ fn effects_roundtrip_typed_and_raw() {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(photocraft_color::Color::rgb(0.0, 0.0, 1.0)),
             overprint: false,
+            fill: Default::default(),
         }),
     ];
     let back = roundtrip(&d);
     assert_eq!(back.global_light, d.global_light);
     let fx = &back.layers[1].effects;
     assert_eq!(fx.items.len(), 3);
+    // Imported in Photoshop's canonical list order — the strokes above the drop shadow whatever
+    // order the in-memory document held them in.
+    assert!(
+        matches!(fx.items[0], Effect::Stroke(_)) && matches!(fx.items[1], Effect::Stroke(_)) && matches!(fx.items[2], Effect::DropShadow(_)),
+        "{:?}",
+        fx.items
+    );
     let raw = fx.psd_raw.clone().expect("lfx2 kept");
     // Unchanged → the same lfx2 bytes are written again.
     let f = document_to_psd(&back).unwrap();
@@ -363,7 +514,7 @@ fn effects_roundtrip_typed_and_raw() {
     assert_eq!(rec.block(b"lfx2").unwrap().data, *raw);
     // Edited → regenerated.
     let mut edited = back.clone();
-    if let Effect::DropShadow(s) = &mut edited.layers[1].effects.items[0] {
+    if let Some(Effect::DropShadow(s)) = edited.layers[1].effects.items.last_mut() {
         s.distance = 20.0;
     }
     let f = document_to_psd(&edited).unwrap();
@@ -371,7 +522,7 @@ fn effects_roundtrip_typed_and_raw() {
     let data = &rec.block(b"lfx2").unwrap().data;
     assert_ne!(data, &*raw);
     let (_, items) = photocraft_io::effects_map::parse_lfx2(data).unwrap();
-    assert!(matches!(&items[0], Effect::DropShadow(s) if s.distance == 20.0));
+    assert!(matches!(items.last(), Some(Effect::DropShadow(s)) if s.distance == 20.0), "{items:?}");
 }
 
 #[test]
@@ -726,4 +877,271 @@ fn an_invalidated_frame_stays_removed_after_psd_roundtrip() {
         assert!(reopened.layers[0].is_group());
         assert_eq!(reopened.layers[0].children().unwrap().len(), 1);
     }
+}
+
+/// A Shape Burst gradient stroke survives a PSD save and load with its style (#14999).
+#[test]
+fn shape_burst_stroke_gradient_roundtrips() {
+    use photocraft_doc::*;
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    let gradient = Gradient { style: GradientStyle::ShapeBurst, reverse: true, ..Gradient::default() };
+    d.layers[1].effects.items = vec![Effect::Stroke(StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 6.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Gradient(gradient),
+        overprint: false,
+        fill: Default::default(),
+    })];
+    let back = roundtrip(&d);
+    let Effect::Stroke(st) = &back.layers[1].effects.items[0] else { panic!("stroke lost") };
+    let FxPaint::Gradient(g) = &st.paint else { panic!("gradient lost") };
+    assert_eq!(g.style, GradientStyle::ShapeBurst);
+    assert!(g.reverse);
+}
+
+/// #17243: a generative layer keeps its prompt and every variation through a PSD, and shows the
+/// one it showed; a reader that doesn't know PhotoCraft's block sees the pixel layer it shows.
+#[test]
+fn a_generative_layer_keeps_its_prompt_and_variations() {
+    use photocraft_doc::{Document, Generative, Layer, Size};
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    let same = |a: &Surface, b: &Surface| {
+        let r = a.content_bounds().union(&b.content_bounds());
+        a.content_bounds() == b.content_bounds() && a.to_interleaved(r) == b.to_interleaved(r) && a.default_pixel() == b.default_pixel()
+    };
+    for (mode, depth) in
+        [(ColorMode::Rgb, SampleType::U8), (ColorMode::Rgb, SampleType::U16), (ColorMode::Rgb, SampleType::F32), (ColorMode::Grayscale, SampleType::U8)]
+    {
+        let mut d = Document::new("g", Size::new(64, 48), mode, depth);
+        let fmt = d.pixel_format();
+        let variation = |r: Rect, rgba: [f32; 4]| {
+            let mut v = Surface::new(fmt);
+            v.fill_rect(r, &photocraft_raster::from_rgba(&fmt, rgba));
+            v
+        };
+        // Different areas and colours, one half transparent, so each variation is told apart. The
+        // last is an opaque colour everywhere: no pixels of its own, only a default pixel.
+        let variations = vec![
+            variation(Rect::new(8, 8, 40, 30), [1.0, 0.2, 0.2, 1.0]),
+            variation(Rect::new(10, 6, 44, 32), [0.2, 0.9, 0.3, 0.5]),
+            variation(Rect::new(4, 12, 36, 40), [0.1, 0.2, 1.0, 1.0]),
+            Surface::with_default(fmt, &photocraft_raster::from_rgba(&fmt, [0.3, 0.6, 0.9, 1.0])),
+        ];
+        let mut g = Generative::new("a red ball on the grass", variations.clone());
+        g.selected = 1;
+        let mut layer = Layer::raster("a red ball on the grass", fmt);
+        *layer.surface_mut().unwrap() = variations[1].clone();
+        layer.generative = Some(std::sync::Arc::new(g));
+        d.layers = vec![layer].into();
+
+        let back = roundtrip(&d);
+        let l = &back.layers[0];
+        let g = l.generative.as_deref().unwrap_or_else(|| panic!("{mode:?} {depth:?}: the variations were dropped"));
+        assert_eq!(g.prompt, "a red ball on the grass", "{mode:?} {depth:?}");
+        assert_eq!(g.selected, 1, "{mode:?} {depth:?}");
+        assert_eq!(g.variations.len(), 4, "{mode:?} {depth:?}");
+        for (i, (a, b)) in variations.iter().zip(&g.variations).enumerate() {
+            assert!(same(a, b), "{mode:?} {depth:?}: variation {i} changed");
+        }
+        assert!(same(l.surface().unwrap(), &variations[1]), "{mode:?} {depth:?}: the layer shows the variation it showed");
+        assert!(l.psd_blocks.iter().all(|(k, _)| k != b"pcGn"), "{mode:?} {depth:?}: the block became the field");
+
+        // Saved again after Rasterize (the field cleared), the file has no variations left.
+        let mut flat = back.clone();
+        flat.layers[0].generative = None;
+        let again = roundtrip(&flat);
+        assert!(again.layers[0].generative.is_none(), "{mode:?} {depth:?}: stale variations came back");
+    }
+}
+
+/// A document holding one generative layer (#17243) that shows the first of `variations`.
+fn generative_doc(size: photocraft_doc::Size, variations: Vec<photocraft_raster::Surface>) -> photocraft_doc::Document {
+    use photocraft_doc::{Document, Generative, Layer};
+    let mut d = Document::new("g", size, ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("a cloud", variations[0].format());
+    *layer.surface_mut().unwrap() = variations[0].clone();
+    layer.generative = Some(std::sync::Arc::new(Generative::new("a cloud", variations)));
+    d.layers = vec![layer].into();
+    d
+}
+
+/// A variation filled with `rgba` over `r`, in `fmt`.
+fn generative_variation(fmt: photocraft_color::PixelFormat, r: photocraft_geom::Rect, rgba: [f32; 4]) -> photocraft_raster::Surface {
+    let mut v = photocraft_raster::Surface::new(fmt);
+    v.fill_rect(r, &photocraft_raster::from_rgba(&fmt, rgba));
+    v
+}
+
+/// #17243: a generative layer whose pixels have no alpha is saved with alpha, as every PSD layer
+/// is; its variations are saved in that same format, so they read back. Outside its pixels the
+/// layer shows opaque black (its all-zero default without alpha), and reopens showing it.
+#[test]
+fn a_generative_layer_without_alpha_keeps_its_variations() {
+    use photocraft_color::PixelFormat;
+    use photocraft_geom::Rect;
+    let opaque = PixelFormat { alpha: false, ..PixelFormat::RGBA8 };
+    let variations = vec![
+        generative_variation(opaque, Rect::new(4, 4, 20, 20), [1.0, 0.0, 0.0, 1.0]),
+        generative_variation(opaque, Rect::new(6, 2, 24, 18), [0.0, 0.0, 1.0, 1.0]),
+    ];
+    let d = generative_doc(photocraft_doc::Size::new(32, 24), variations.clone());
+    let back = roundtrip(&d);
+    let l = &back.layers[0];
+    let g = l.generative.as_deref().expect("the variations were kept");
+    let format = l.surface().unwrap().format();
+    for (i, (a, b)) in variations.iter().zip(&g.variations).enumerate() {
+        let a = a.convert(format);
+        let r = a.content_bounds().union(&b.content_bounds());
+        assert_eq!(a.to_interleaved(r), b.to_interleaved(r), "variation {i}");
+    }
+    let shown = l.surface().unwrap();
+    assert_eq!(shown.rgba(0, 0), [0.0, 0.0, 0.0, 1.0], "the layer reopens black outside its pixels");
+    assert_eq!(shown.rgba(30, 22), [0.0, 0.0, 0.0, 1.0], "to the canvas edge");
+    assert_eq!(shown.rgba(10, 10), [1.0, 0.0, 0.0, 1.0], "and shows its pixels");
+}
+
+/// #17243: what a PSD keeps of a generative layer doesn't depend on which variation it shows: a
+/// hidden variation far larger than the canvas and than the one showing reads back.
+#[test]
+fn a_hidden_variation_larger_than_the_canvas_reads_back() {
+    use photocraft_color::PixelFormat;
+    use photocraft_geom::Rect;
+    let small = generative_variation(PixelFormat::RGBA8, Rect::new(4, 4, 12, 12), [1.0, 0.0, 0.0, 1.0]);
+    let large = generative_variation(PixelFormat::RGBA8, Rect::new(-100, -80, 300, 260), [0.0, 0.0, 1.0, 1.0]);
+    let d = generative_doc(photocraft_doc::Size::new(32, 24), vec![small, large.clone()]);
+    let r = export(&d, "x.psd", &ExportOptions::default()).expect("export");
+    assert!(r.warnings.iter().all(|w| !w.contains("generative")), "{:?}", r.warnings);
+    let imp = import("x.psd", &r.bytes).expect("import");
+    let g = imp.document.layers[0].generative.as_deref().unwrap_or_else(|| panic!("the variations were dropped: {:?}", imp.warnings));
+    assert_eq!(g.variations[1].content_bounds(), large.content_bounds());
+}
+
+/// #17243: a generative layer a PSD can't take back whole (more variations than a block holds)
+/// is saved as the pixels it shows, and the save says so instead of writing a block that would
+/// be dropped on opening.
+#[test]
+fn too_many_variations_are_not_saved_silently() {
+    use photocraft_color::PixelFormat;
+    use photocraft_geom::Rect;
+    let one = generative_variation(PixelFormat::RGBA8, Rect::new(4, 4, 12, 12), [1.0, 0.0, 0.0, 1.0]);
+    let d = generative_doc(photocraft_doc::Size::new(32, 24), vec![one; 1025]);
+    let r = export(&d, "x.psd", &ExportOptions::default()).expect("export");
+    assert!(r.warnings.iter().any(|w| w.contains("generative variations were not saved")), "{:?}", r.warnings);
+    let file = PsdFile::from_bytes(&r.bytes).expect("parse");
+    assert!(file.layers().iter().all(|rec| rec.block(b"pcGn").is_none()), "no block is written");
+}
+
+/// #17243: a `pcGn` block of a later version, which this PhotoCraft can't read, stays in the
+/// layer's blocks through open and save, as any block it doesn't know does.
+#[test]
+fn a_later_generative_block_survives_a_round_trip() {
+    use photocraft_color::PixelFormat;
+    use photocraft_geom::Rect;
+    let mut d =
+        generative_doc(photocraft_doc::Size::new(32, 24), vec![generative_variation(PixelFormat::RGBA8, Rect::new(4, 4, 12, 12), [1.0, 0.0, 0.0, 1.0])]);
+    let later = vec![0, 0, 0, 99, 1, 2, 3, 4];
+    d.layers[0].generative = None;
+    d.layers[0].psd_blocks.push((*b"pcGn", std::sync::Arc::new(later.clone())));
+    let once = roundtrip(&d);
+    let kept = |doc: &photocraft_doc::Document| doc.layers[0].psd_blocks.iter().find(|(k, _)| k == b"pcGn").map(|(_, data)| data.to_vec());
+    assert_eq!(kept(&once).as_deref(), Some(later.as_slice()), "opening keeps it");
+    assert!(once.layers[0].generative.is_none());
+    assert_eq!(kept(&roundtrip(&once)).as_deref(), Some(later.as_slice()), "saving keeps it");
+}
+
+/// #17243: opening a PSD charges a generative layer's variations to the import budget, before
+/// any is inflated: each is a surface of its own, however well it compresses.
+#[test]
+fn the_import_budget_counts_generative_variations() {
+    use photocraft_color::PixelFormat;
+    use photocraft_geom::Rect;
+    let one = generative_variation(PixelFormat::RGBA8, Rect::new(0, 0, 600, 500), [1.0, 0.0, 0.0, 1.0]);
+    let with = generative_doc(photocraft_doc::Size::new(600, 500), vec![one; 8]);
+    let mut without = with.clone();
+    without.layers[0].generative = None;
+    let estimate = |d: &photocraft_doc::Document| {
+        let r = export(d, "x.psd", &ExportOptions::default()).expect("export");
+        estimate_psd_memory(&PsdFile::from_bytes(&r.bytes).expect("parse")).expect("estimate")
+    };
+    let (plain, generative) = (estimate(&without), estimate(&with));
+    // Eight variations of 600 × 500 RGBA8 pixels hold at least 8 × 1.2 MB of tiles.
+    assert!(generative.tile_bytes >= plain.tile_bytes + 8 * 600 * 500 * 4, "{plain:?} vs {generative:?}");
+}
+
+/// #17243: a `pcGn` block whose variations are in another format than the layer's (saved from a
+/// 16-bit layer, found on an 8-bit one) is not read, so the import budget doesn't charge it
+/// either: the file opens as the pixels it shows instead of being refused for memory it would
+/// never use.
+#[test]
+fn the_import_budget_skips_variations_the_layer_cannot_read() {
+    use photocraft_color::PixelFormat;
+    use photocraft_geom::Rect;
+    let wide = PixelFormat { sample: SampleType::U16, ..PixelFormat::RGBA8 };
+    let deep = generative_doc(photocraft_doc::Size::new(600, 500), vec![generative_variation(wide, Rect::new(0, 0, 600, 500), [1.0, 0.0, 0.0, 1.0]); 8]);
+    let mut deep16 = deep.clone();
+    deep16.depth = SampleType::U16;
+    let r = export(&deep16, "x.psd", &ExportOptions::default()).expect("export");
+    let file = PsdFile::from_bytes(&r.bytes).expect("parse");
+    let block = file.layers().iter().find_map(|rec| rec.block(b"pcGn").map(|b| b.data.to_vec())).expect("the 16-bit block");
+
+    let small = generative_variation(PixelFormat::RGBA8, Rect::new(0, 0, 600, 500), [1.0, 0.0, 0.0, 1.0]);
+    let mut plain = generative_doc(photocraft_doc::Size::new(600, 500), vec![small]);
+    plain.layers[0].generative = None;
+    let mut grafted = plain.clone();
+    grafted.layers[0].psd_blocks.push((*b"pcGn", std::sync::Arc::new(block)));
+    let estimate = |d: &photocraft_doc::Document| {
+        let r = export(d, "x.psd", &ExportOptions::default()).expect("export");
+        estimate_psd_memory(&PsdFile::from_bytes(&r.bytes).expect("parse")).expect("estimate")
+    };
+    let (without, with) = (estimate(&plain), estimate(&grafted));
+    assert_eq!(with.tile_bytes, without.tile_bytes, "{without:?} vs {with:?}");
+}
+
+/// #17243: a generative layer showing a variation that is one colour everywhere (only a default
+/// pixel, no pixels of its own) reopens showing that colour over the canvas, not clear.
+#[test]
+fn a_generative_layer_showing_a_default_only_variation_reopens_showing_it() {
+    use photocraft_color::PixelFormat;
+    use photocraft_geom::Rect;
+    let fmt = PixelFormat::RGBA8;
+    let red = generative_variation(fmt, Rect::new(4, 4, 12, 12), [1.0, 0.0, 0.0, 1.0]);
+    let blue = photocraft_raster::Surface::with_default(fmt, &[0.0, 0.0, 1.0, 1.0]);
+    let mut d = generative_doc(photocraft_doc::Size::new(32, 24), vec![red, blue.clone()]);
+    if let Some(g) = d.layers[0].generative.as_mut() {
+        std::sync::Arc::make_mut(g).selected = 1;
+    }
+    *d.layers[0].surface_mut().unwrap() = blue;
+    let back = roundtrip(&d);
+    let shown = back.layers[0].surface().unwrap();
+    for (x, y) in [(0, 0), (16, 12), (31, 23)] {
+        let px = shown.to_interleaved(Rect::new(x, y, x + 1, y + 1));
+        assert_eq!(px, vec![0, 0, 255, 255], "({x}, {y}) shows the variation's colour");
+    }
+    assert_eq!(back.layers[0].generative.as_deref().map(|g| g.selected), Some(1));
+}
+
+/// #17243: a generative layer showing a colour outside its pixels, with a pixel so far off the
+/// canvas that the canvas and its pixels would span more than a layer may, is saved showing the
+/// canvas as it is (with a warning) rather than as an empty layer; its variation keeps that pixel.
+#[test]
+fn a_default_with_pixels_far_off_the_canvas_reopens_showing_it() {
+    use photocraft_color::PixelFormat;
+    use photocraft_geom::Rect;
+    let fmt = PixelFormat::RGBA8;
+    let mut shown = photocraft_raster::Surface::with_default(fmt, &[0.0, 0.0, 1.0, 1.0]);
+    shown.fill_rect(Rect::new(400_000, 0, 400_001, 1), &[1.0, 0.0, 0.0, 1.0]);
+    let d = generative_doc(photocraft_doc::Size::new(16, 16), vec![shown.clone()]);
+    let r = export(&d, "x.psd", &ExportOptions::default()).expect("export");
+    assert!(r.warnings.iter().any(|w| w.contains("past the canvas")), "{:?}", r.warnings);
+    let back = import("x.psd", &r.bytes).expect("import").document;
+    let l = &back.layers[0];
+    let px = l.surface().unwrap();
+    for (x, y) in [(0, 0), (15, 15)] {
+        assert_eq!(px.to_interleaved(Rect::new(x, y, x + 1, y + 1)), vec![0, 0, 255, 255], "({x}, {y}) shows the colour");
+    }
+    let g = l.generative.as_deref().expect("the variation was kept");
+    assert!(g.variations[0].content_bounds().contains_rect(&Rect::new(400_000, 0, 400_001, 1)), "with its far pixel");
 }

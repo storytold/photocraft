@@ -19,9 +19,9 @@ fn ok(app: &mut PhotocraftApp, dialog: DialogId) -> Result<(), String> {
     if app.ui.status_error { Err(app.ui.status.to_string()) } else { Ok(()) }
 }
 
-/// The foreground colour as `"#rrggbb"`.
-fn foreground_hex(app: &PhotocraftApp) -> String {
-    let c = app.session.tools.foreground;
+/// The shape tools' own Fill colour as `"#rrggbb"`.
+fn tool_fill_hex(app: &PhotocraftApp) -> String {
+    let c = app.ui.tool_options.shape_fill_color;
     color_picker_ui::hex([c[0], c[1], c[2]])
 }
 
@@ -110,7 +110,8 @@ fn tool_only_picker_sets_the_next_shapes_colour() {
     testing::set_color(&mut app, dialog, "#ff8800");
     ok(&mut app, dialog).unwrap();
     assert!(app.ui.tool_options.shape_fill);
-    assert_eq!(foreground_hex(&app), "#ff8800");
+    assert_eq!(tool_fill_hex(&app), "#ff8800");
+    assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "the foreground is left alone (#6695)");
     assert_eq!(app.session.active().unwrap().history.past_len(), history);
 }
 
@@ -125,9 +126,9 @@ fn tool_only_picker_works_without_a_document() {
         ok(&mut app, dialog).unwrap();
     }
     assert!(app.ui.tool_options.shape_fill);
-    assert_eq!(foreground_hex(&app), "#ff8800");
-    let b = app.session.tools.background;
-    assert_eq!(color_picker_ui::hex([b[0], b[1], b[2]]), "#ff8800");
+    assert_eq!(tool_fill_hex(&app), "#ff8800");
+    let stroke = app.ui.tool_options.shape_stroke_color;
+    assert_eq!(color_picker_ui::hex([stroke[0], stroke[1], stroke[2]]), "#ff8800");
     // A picker for a shape layer still needs its document.
     let target = ShapeTarget { which: Paint::Fill, layer: Some(LayerId(3)), document: Some(DocId(1)), tool: false, thumbnail: false, alpha: 1.0, solid: true };
     let dialog = color_picker_ui::open_for(&mut app, "Color Picker (Fill Color)", Srgba::from_rgb_array([1.0, 0.53, 0.0]), None, PickTarget::Shape(target));
@@ -143,12 +144,12 @@ fn locked_shape_refuses_the_options_bar_picker_without_changing_the_next_shapes_
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
         let id = LayerId(app.run("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
         app.run("layer.lockLayers", json!({lock: true})).unwrap();
-        let (fg, options) = (app.session.tools.foreground, app.ui.tool_options.clone());
+        let (fg, options) = (app.ui.tool_options.shape_fill_color, app.ui.tool_options.clone());
         let history = app.session.active().unwrap().history.past_len();
         let dialog = open_paint(&mut app, Paint::Fill, Some(id), true, fg).unwrap();
         testing::set_color(&mut app, dialog, "#ff8800");
         assert_eq!(ok(&mut app, dialog).unwrap_err(), "shape layer is locked", "{lock}");
-        assert_eq!(app.session.tools.foreground, fg, "{lock}: the next shape's colour is unchanged");
+        assert_eq!(app.ui.tool_options.shape_fill_color, fg, "{lock}: the next shape's colour is unchanged");
         assert_eq!(app.ui.tool_options, options);
         assert_eq!(app.session.active().unwrap().history.past_len(), history);
         assert_eq!(fill(&app, id), Some(Fill::Solid(Color::rgb(0.2, 0.4, 0.6))));
@@ -165,7 +166,7 @@ fn a_refused_shape_edit_leaves_the_next_shapes_colour_alone() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
         let id = LayerId(app.run("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
-        let (tools, options) = (app.session.tools.clone(), app.ui.tool_options.clone());
+        let options = app.ui.tool_options.clone();
         let dialog = open_paint(&mut app, which, Some(id), true, [0.0, 0.0, 0.0, 1.0]).unwrap();
         testing::set_color(&mut app, dialog, "#ff8800");
         let gate = Arc::new(AtomicBool::new(false));
@@ -189,8 +190,8 @@ fn a_refused_shape_edit_leaves_the_next_shapes_colour_alone() {
             .unwrap();
         let photocraft_engine::jobs::Started::Job(job) = started else { panic!("the job ran inline") };
         assert!(ok(&mut app, dialog).unwrap_err().contains("still running"), "{which:?}");
-        assert_eq!(app.session.tools.foreground, tools.foreground, "{which:?}: the next shape's colours are unchanged");
-        assert_eq!(app.session.tools.background, tools.background);
+        let colours = |o: &crate::state::ToolOptions| (o.shape_fill_color, o.shape_stroke_color);
+        assert_eq!(colours(&app.ui.tool_options), colours(&options), "{which:?}: the next shape's colours are unchanged");
         assert_eq!(app.ui.tool_options, options, "{which:?}: the stroke stays off");
         gate.store(true, Ordering::Relaxed);
         app.session.cancel_job(job);

@@ -80,7 +80,8 @@ pub(super) fn prepare<'a>(layer: &'a TextLayer, mode: ColorMode, dpi: f32) -> Op
     if !straight_horizontal(layer, dpi) || channels(mode).is_none() {
         return None;
     }
-    if layer.text.is_empty() {
+    // Empty text draws nothing, unless it is a list item: its marker is drawn.
+    if layer.text.is_empty() && layer.paragraphs.iter().all(|p| p.style.list.is_none()) {
         return Some(PreparedText { layer, layout: photocraft_text::TextLayout::default() });
     }
     let mut engine = photocraft_text::TextEngine::new();
@@ -350,6 +351,14 @@ mod tests {
         assert!(ops.contains("/FSelect"));
         assert!(ops.contains("> Tj\nEMC\n"));
         assert!(ops.ends_with("ET\n"));
+    }
+
+    #[test]
+    fn an_empty_list_item_keeps_its_marker() {
+        let style = photocraft_doc::text::ParagraphStyle { list: Some(photocraft_doc::text::ListStyle::default()), ..Default::default() };
+        let layer = TextLayer { paragraphs: vec![photocraft_doc::text::ParagraphRun { len: 0, style }], ..Default::default() };
+        let prepared = prepare(&layer, ColorMode::Rgb, 72.0).expect("prepare accepts the layer");
+        assert!(!prepared.layout.glyphs.is_empty(), "the marker is drawn");
     }
 
     #[test]
