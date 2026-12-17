@@ -856,6 +856,10 @@ mod blur_bar_pressure_size_tests;
 #[cfg(test)]
 mod brush_mode_greyed_tests;
 #[cfg(test)]
+mod brush_picker_anchor_tests;
+#[cfg(test)]
+mod brush_picker_canvas_placement_tests;
+#[cfg(test)]
 mod brush_picker_escape_tests;
 #[cfg(test)]
 mod brush_preset_tool_switch_tests;
