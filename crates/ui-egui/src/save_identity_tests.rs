@@ -81,6 +81,75 @@ fn new_document_psd_and_subsequent_save_as_adopt_the_written_file_name() {
 }
 
 #[test]
+fn byte_opened_renamed_native_file_records_its_suggested_name_portably() {
+    let mut app = app();
+    let bytes = Rc::new(RefCell::new(Vec::new()));
+    let written = bytes.clone();
+    app.services.write = Some(Box::new(move |_, data| {
+        *written.borrow_mut() = data.to_vec();
+        Ok(())
+    }));
+    app.save_as(Some("stored-title.pcraft".into())).unwrap();
+    let native = bytes.borrow().clone();
+
+    app.open_bytes("renamed-file.pcraft", &native).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.name, "renamed-file.pcraft", "the imported document uses the opened file name");
+    assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("renamed-file.pcraft"));
+    assert_eq!(app.save_as_record("copies/renamed-file.pcraft"), json!({"folder": "copies", "extension": "pcraft"}));
+    assert_eq!(app.save_as_record("copies/custom-name.pcraft"), json!({"path": "copies/custom-name.pcraft"}));
+}
+
+#[test]
+fn adopted_save_replaces_byte_source_name_before_later_detachment() {
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
+    let mut app = app_over(Some(files.clone()));
+    let bytes = Rc::new(RefCell::new(Vec::new()));
+    let written = bytes.clone();
+    app.services.write = Some(Box::new(move |_, data| {
+        *written.borrow_mut() = data.to_vec();
+        Ok(())
+    }));
+    app.save_as(Some("seed.pcraft".into())).unwrap();
+    let native = bytes.borrow().clone();
+    app.open_bytes("A.pcraft", &native).unwrap();
+    let first = app.active_doc_id().unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("A.pcraft"));
+
+    app.write_document("copy.pcraft".into(), &ExportSettings::default(), true).unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("A.pcraft"), "a copy does not adopt its destination");
+
+    app.services.write = Some(Box::new(|_, _| Err("disk full".into())));
+    assert!(app.save_as(Some("B.pcraft".into())).is_err());
+    assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("A.pcraft"), "a failed save does not adopt its destination");
+
+    let written = bytes.clone();
+    app.services.write = Some(Box::new(move |_, data| {
+        *written.borrow_mut() = data.to_vec();
+        Ok(())
+    }));
+    app.save_as(Some("B.pcraft".into())).unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename, None);
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("B.pcraft"));
+
+    app.run("file.new", json!({"width": 4, "height": 4, "name": "Other"})).unwrap();
+    app.save_as(Some("B.pcraft".into())).unwrap();
+    let first_index = app.session.documents().iter().position(|st| st.doc.id == first).unwrap();
+    app.session.set_active(first_index);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.path, None, "the other document saved over B");
+    assert_eq!(st.doc.name, "B.pcraft");
+    assert_eq!(st.source_filename, None);
+    assert_eq!(app.save_as_record("copies/B.pcraft"), json!({"folder": "copies", "extension": "pcraft"}));
+
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    let request = files.requests().pop().expect("Save As picker request");
+    assert_eq!(request.file_name.as_deref(), Some("B.psd"), "a detached document with a dotted name defaults to PSD");
+    files.answer(craft::host::Picked::Cancelled).unwrap();
+    app.poll_file_dialog();
+}
+
+#[test]
 fn failed_encode_or_write_keeps_the_previous_name_path_and_dirty_state() {
     for saved_before in [false, true] {
         let mut app = app();
