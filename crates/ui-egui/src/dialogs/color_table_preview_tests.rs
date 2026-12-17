@@ -262,6 +262,45 @@ fn a_preset_picked_after_load_replaces_the_loaded_colours_and_clears_transparenc
     assert_eq!(table.transparent, None, "the document's old transparent entry is cleared");
 }
 
+/// #24019 review: a preset picked before Load… is replaced by the loaded table: Load… selects
+/// Custom and keeps the loaded colours and transparent entry in the params and the applied table.
+#[test]
+fn a_table_loaded_after_a_preset_keeps_custom_and_the_loaded_values() {
+    let files = Arc::new(ScriptedFiles::held());
+    let app = bars_app_with(crate::Services { files: Some(files.clone()), ..Default::default() });
+    let mut h = harness(app);
+    let id = opened(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "table", json!("blackBody")).expect("the Table menu takes a preset");
+    h.run_steps(3);
+    assert_eq!(fields_of(h.state(), id).text("table"), Some("blackBody"));
+
+    h.get_by_label("Load…").click();
+    h.run_steps(2);
+    let act = photocraft_engine::swatch_cmds::act_bytes(&[[255, 0, 0], [0, 255, 0], [0, 0, 255]], Some(1)).expect("an .act file");
+    files.answer(Picked::Contents(vec![("table.act".into(), act)])).expect("the Load… picker is open");
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    let loaded = fields_of(h.state(), id);
+    assert_eq!(loaded.text("table"), Some("custom"), "Load… replaces the picked preset with Custom: {loaded:?}");
+    assert_eq!(
+        loaded.get("colors"),
+        Some(&FieldValue::List(vec![FieldValue::Text("#ff0000".into()), FieldValue::Text("#00ff00".into()), FieldValue::Text("#0000ff".into()),])),
+        "Load… fills the colours: {loaded:?}"
+    );
+    assert_eq!(loaded.int("transparent"), Some(1), "Load… fills the transparent entry");
+    let params = params_of(h.state(), id);
+    assert_eq!(params["table"], json!("custom"));
+    assert_eq!(params["colors"], json!(["#ff0000", "#00ff00", "#0000ff"]), "the loaded colours reach the command: {params}");
+    assert_eq!(params["transparent"], json!(1), "the loaded transparent entry reaches the command: {params}");
+
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let table = h.state().session.active().expect("a document").doc.color_table.clone().expect("a table");
+    assert_eq!(table.colors, vec![[255, 0, 0], [0, 255, 0], [0, 0, 255]], "the loaded table replaced the preset");
+    assert_eq!(table.transparent, Some(1), "the loaded transparent entry was applied");
+}
+
 /// #24019 review: Load… then Reset in the dialog restores the opening values, so neither the
 /// loaded colours nor the transparent entry are sent.
 #[test]
