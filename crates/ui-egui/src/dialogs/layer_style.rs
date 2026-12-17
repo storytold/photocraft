@@ -65,6 +65,8 @@ mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod gradient_overlay_last_values_tests;
 #[cfg(test)]
+mod gradient_overlay_reset_alignment_tests;
+#[cfg(test)]
 mod inner_shadow_local_angle_tests;
 #[cfg(test)]
 mod opacity_alert_tests;
