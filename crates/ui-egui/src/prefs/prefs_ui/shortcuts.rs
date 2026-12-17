@@ -103,13 +103,20 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
 }
 
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
-/// menus, the panel commands, the tools, and the full-window workspaces.
+/// menus, the panel commands, the tools, and the full-window workspaces. Each names the command column
+/// after itself and says where the search field searches (#14315).
 pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
-        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA),
-        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA),
-        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA),
+        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA)
+            .heading(tl!("Application Menu Command"))
+            .search_hint(tl!("Search in Application Menus")),
+        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA)
+            .heading(tl!("Panel Menu Command"))
+            .search_hint(tl!("Search in Panel Menus")),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA).heading(tl!("Tool Panel Command")).search_hint(tl!("Search in Tools")),
+        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA)
+            .heading(tl!("Taskspace Command"))
+            .search_hint(tl!("Search in Taskspaces")),
     ]
 }
 

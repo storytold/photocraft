@@ -210,3 +210,34 @@ fn a_key_assigned_in_the_tools_category_lands_on_that_command() {
     open(&mut h);
     assert_eq!(area(h.state()), TOOL_AREA, "the category stays after OK");
 }
+
+/// The command column's header and the search field's placeholder name the category in use, and
+/// change with it: "Application Menu Command" and "Search in Application Menus" on opening, "Tool
+/// Panel Command" and "Search in Tools" once Tools is chosen.
+#[test]
+fn the_column_header_and_search_placeholder_follow_the_category() {
+    let mut h = harness();
+    open(&mut h);
+    let headers = |h: &mut Harness<'_, Box<PhotocraftApp>>| -> Vec<String> {
+        h.run_steps(2);
+        h.query_all_by_role(Role::ColumnHeader).map(|n| label(&n)).collect()
+    };
+    let placeholders = |h: &mut Harness<'_, Box<PhotocraftApp>>| -> Vec<String> {
+        h.query_all(by().role(Role::SearchInput))
+            .chain(h.query_all(by().role(Role::TextInput)))
+            .filter_map(|n| n.accesskit_node().placeholder().map(str::to_owned))
+            .collect()
+    };
+    let shown = headers(&mut h);
+    assert!(shown.iter().any(|c| c == "Application Menu Command"), "the menu category names the column: {shown:?}");
+    assert!(!shown.iter().any(|c| c == "Command"), "in place of the framework's word: {shown:?}");
+    assert!(placeholders(&mut h).iter().any(|p| p == "Search in Application Menus"), "the search says where it looks");
+
+    choose(&mut h, TOOL_AREA);
+    let shown = headers(&mut h);
+    assert!(shown.iter().any(|c| c == "Tool Panel Command"), "the column follows the category: {shown:?}");
+    assert!(!shown.iter().any(|c| c == "Application Menu Command"), "the old header is gone: {shown:?}");
+    let hints = placeholders(&mut h);
+    assert!(hints.iter().any(|p| p == "Search in Tools"), "and so does the search: {hints:?}");
+    assert!(!hints.iter().any(|p| p == "Search in Application Menus"), "the old placeholder is gone: {hints:?}");
+}
