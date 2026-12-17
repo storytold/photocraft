@@ -214,3 +214,11 @@ fn the_canvas_outlines_the_document_once_among_its_copies_while_checked() {
     menu(&mut app, TILE_BOUNDS).unwrap();
     assert_eq!(draw(&mut app), 0, "unchecked: no outline");
 }
+
+#[test]
+fn the_outline_is_the_reference_light_blue_and_opaque() {
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0)), Point::new(20.0, 15.0), 4.0);
+    let shapes = tile_bounds_shapes(&view, 1.0, 40, 30);
+    let [egui::Shape::Mesh(mesh)] = shapes.as_slice() else { panic!("one ring mesh, got {shapes:?}") };
+    assert!(mesh.vertices.iter().all(|v| v.color == egui::Color32::from_rgb(85, 142, 240)), "RGB (85, 142, 240), opaque");
+}
