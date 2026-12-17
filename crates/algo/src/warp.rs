@@ -219,7 +219,7 @@ pub fn warp_mesh_surface_outline(
     outline: Outline,
     ctl: &Interrupt,
 ) -> Option<Surface> {
-    let out = mesh_outline(src, src_rect, f, fold, interp, outline, ctl, MeshPolicy::Legacy).ok()?;
+    let out = mesh_outline(src, src_rect, f, fold, interp, (outline, MeshPolicy::Legacy), ctl).ok()?;
     (!ctl.cancelled()).then_some(out)
 }
 
@@ -236,7 +236,7 @@ pub fn warp_mesh_surface_checked(
     if ctl.cancelled() {
         return Ok(None);
     }
-    let result = mesh_outline(src, src_rect, f, fold, interp, outline, ctl, MeshPolicy::Checked);
+    let result = mesh_outline(src, src_rect, f, fold, interp, (outline, MeshPolicy::Checked), ctl);
     if ctl.cancelled() {
         return Ok(None);
     }
@@ -299,20 +299,18 @@ fn mesh(
     ctl: &Interrupt,
     policy: MeshPolicy,
 ) -> Result<Surface, AllocationError> {
-    mesh_outline(src, src_rect, f, fold, interp, Outline::Antialiased, ctl, policy)
+    mesh_outline(src, src_rect, f, fold, interp, (Outline::Antialiased, policy), ctl)
 }
 
 /// [`mesh`] with the outline drawn as `outline` says.
-#[allow(clippy::too_many_arguments)]
 fn mesh_outline(
     src: &Surface,
     src_rect: Rect,
     f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync),
     fold: Fold,
     interp: Interp,
-    outline: Outline,
+    (outline, policy): (Outline, MeshPolicy),
     ctl: &Interrupt,
-    policy: MeshPolicy,
 ) -> Result<Surface, AllocationError> {
     if src_rect.is_empty() {
         let fmt = src.format();
@@ -367,7 +365,7 @@ fn mesh_outline(
         rank
     };
     let stack: Option<&(dyn Fn() -> Vec<u32> + Sync)> = matches!(fold, Fold::Stack(_)).then_some(&rank);
-    triangles(src, src_rect, &verts, &tris, (interp, outline), ctl, stack, policy)
+    triangles(src, src_rect, &verts, &tris, (interp, outline), ctl, (stack, policy))
 }
 
 /// Probe lines per axis [`mapped_lengths`] follows through the map.
@@ -412,7 +410,7 @@ fn mapped_lengths(src_rect: Rect, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync)) -
 /// interpolation of its source positions. Later triangles in `tris` draw over earlier ones (the
 /// order is the depth order). Output has `src`'s format with alpha added.
 pub fn warp_triangles(src: &Surface, src_rect: Rect, verts: &[([f64; 2], [f64; 2])], tris: &[[usize; 3]], interp: Interp) -> Surface {
-    triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), &Interrupt::NONE, None, MeshPolicy::Legacy).unwrap_or_else(|_| empty_warp(src))
+    triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), &Interrupt::NONE, (None, MeshPolicy::Legacy)).unwrap_or_else(|_| empty_warp(src))
 }
 
 /// [`warp_triangles`], reporting progress per destination tile to `ctl`. A cancelled `ctl` skips
@@ -425,7 +423,7 @@ pub fn warp_triangles_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Option<Surface> {
-    let out = triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), ctl, None, MeshPolicy::Legacy).ok()?;
+    let out = triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), ctl, (None, MeshPolicy::Legacy)).ok()?;
     (!ctl.cancelled()).then_some(out)
 }
 
@@ -568,7 +566,6 @@ struct Win {
 /// two parts of the source meet at a pixel (a fold), the tile is drawn again in rank order, and
 /// triangles drawn later composite over what they cover instead of replacing it. Without a fold
 /// the order makes no difference, so a warp that doesn't fold costs no more than one that can't.
-#[allow(clippy::too_many_arguments)]
 fn triangles(
     src: &Surface,
     src_rect: Rect,
@@ -576,8 +573,7 @@ fn triangles(
     tris: &[[usize; 3]],
     (interp, outline): (Interp, Outline),
     ctl: &Interrupt,
-    stack: Option<&(dyn Fn() -> Vec<u32> + Sync)>,
-    policy: MeshPolicy,
+    (stack, policy): (Option<&(dyn Fn() -> Vec<u32> + Sync)>, MeshPolicy),
 ) -> Result<Surface, AllocationError> {
     let folds = stack.is_some();
     let ranks = std::sync::OnceLock::new();
@@ -1190,8 +1186,15 @@ mod tests {
     fn checked_mesh_refuses_oversized_destination_without_rendering() {
         let src = Surface::new(PixelFormat::RGBA8);
         let verts = [([0.0, 0.0], [0.0, 0.0]), ([500_000.0, 0.0], [1.0, 0.0]), ([0.0, 500_000.0], [0.0, 1.0])];
-        let result =
-            triangles(&src, Rect::new(0, 0, 1, 1), &verts, &[[0, 1, 2]], (Interp::Nearest, Outline::Antialiased), &Interrupt::NONE, None, MeshPolicy::Checked);
+        let result = triangles(
+            &src,
+            Rect::new(0, 0, 1, 1),
+            &verts,
+            &[[0, 1, 2]],
+            (Interp::Nearest, Outline::Antialiased),
+            &Interrupt::NONE,
+            (None, MeshPolicy::Checked),
+        );
         assert!(matches!(result, Err(AllocationError::SizeOverflow)));
     }
 

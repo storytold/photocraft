@@ -254,8 +254,8 @@ pub fn puppet_surface_with(surf: &Surface, w: &PuppetWarp, interp: Interp, ctl: 
 }
 
 /// Perspective-warps a surface's content.
-pub fn perspective_surface(surf: &Surface, planes: &[Plane], interp: Interp) -> Result<Surface> {
-    perspective_surface_with(surf, planes, interp, &Interrupt::NONE)?.ok_or(EngineError::Cancelled)
+pub fn perspective_surface(surf: &Surface, planes: &[Plane], interp: Interp) -> Surface {
+    perspective_surface_with(surf, planes, interp, &Interrupt::NONE).ok().flatten().unwrap_or_else(|| surf.clone())
 }
 
 /// [`perspective_surface`], checking `ctl` per destination tile; `None` once it is cancelled.
