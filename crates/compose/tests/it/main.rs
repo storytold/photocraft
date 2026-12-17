@@ -1,5 +1,10 @@
 //! The crate's integration tests, linked into one test binary.
 
+use std::sync::Mutex;
+
+// Hold this across tests' shape-split cache access so another test cannot purge or evict their tiles.
+static SHAPE_SPLIT_CACHE_LOCK: Mutex<()> = Mutex::new(());
+
 mod artboard;
 mod brightness_contrast_extreme_brightness;
 mod buffer_reuse;
