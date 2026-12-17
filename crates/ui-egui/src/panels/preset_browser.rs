@@ -1108,6 +1108,9 @@ fn item_ref(panel: PresetPanel, key: &str, with_position: bool) -> Value {
     if panel.id == SHAPES.id {
         return shape_ref(key, with_position);
     }
+    if panel.id == GRADIENTS.id {
+        return gradient_ref(json!({}), key);
+    }
     let (preset, subgroup, _) = item_key_parts(key);
     with_qualifier(json!({"preset": preset}), subgroup, None)
 }
@@ -1887,6 +1890,22 @@ fn item_key_parts(key: &str) -> (String, Option<String>, Option<String>) {
     }
 }
 
+/// The exact row path, with bare keys referring to top-level items.
+pub(super) fn gradient_path(key: &str) -> Value {
+    let (name, subgroup, parent) = item_key_parts(key);
+    match (parent, subgroup) {
+        (Some(parent), Some(subgroup)) => json!([parent, subgroup, name]),
+        _ => json!([name]),
+    }
+}
+
+fn gradient_ref(mut params: Value, key: &str) -> Value {
+    let (preset, subgroup, _) = item_key_parts(key);
+    params["preset"] = json!(preset);
+    params["presetPath"] = gradient_path(key);
+    with_qualifier(params, subgroup, None)
+}
+
 /// The gradient preset a picker row key names: a top group's preset by its bare name, or a subgroup's preset (a legacy
 /// gradient) by its qualified key `Parent<sep>Subgroup<sep>Preset` (#23542).
 pub(crate) fn gradient_of_key<'a>(
@@ -2027,10 +2046,7 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     Some(match panel.id {
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
         "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
-        "gradients" if select => {
-            let (preset, subgroup, _) = item_key_parts(key);
-            Act::Run("gradient.presets.select".into(), with_qualifier(json!({"preset": preset}), subgroup, None))
-        }
+        "gradients" if select => Act::Run("gradient.presets.select".into(), gradient_ref(json!({}), key)),
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
         "gradients" if at.is_none() => Act::Rename(key.clone()),
         "gradients" => {
@@ -2039,8 +2055,7 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
             if !app.session.active()?.doc.bounds().contains(x, y) {
                 return None;
             }
-            let (preset, subgroup, _) = item_key_parts(key);
-            Act::Run("gradient.presets.apply".into(), with_qualifier(json!({"preset": preset, "at": [x, y]}), subgroup, None))
+            Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": [x, y]}), key))
         }
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
@@ -2708,13 +2723,13 @@ pub(crate) fn answer_append_default_gradients(app: &mut PhotocraftApp, _ctx: &eg
 /// Export Selected Gradients…: `name`'s preset as a `.grd` (`gradient.presets.exportGrd`), written where the save
 /// dialog says, suggested under the preset's name.
 fn export_selected_gradient(app: &mut PhotocraftApp, name: &str) {
-    let Some(reply) = run(app, "gradient.presets.exportGrd", json!({"presets": [name]})) else { return };
+    let Some(reply) = run(app, "gradient.presets.exportGrd", json!({"presets": [gradient_path(name)]})) else { return };
     let Some(bytes) = reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode) else {
         crate::dialogs::alerts::report_error(app, tl!("The gradients could not be exported."));
         return;
     };
     let count = reply["count"].as_u64().unwrap_or(1);
-    let stem: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let stem: String = item_key_parts(name).0.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
     let stem = if stem.trim().is_empty() { "Gradients" } else { stem.trim() };
     let picked = app.pick_save(&format!("{stem}.grd"), move |app, path| {
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
@@ -2801,8 +2816,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         } else {
             // A picked row's key names a subgroup path (Parent<sep>Subgroup<sep>Preset) for a legacy gradient; the
             // engine command takes the preset name with the subgroup as its qualifier, as the panel's click does (#23542).
-            let (preset, subgroup, _) = item_key_parts(&name);
-            if run(app, "gradient.presets.select", with_qualifier(json!({"preset": preset, "applyToLayer": false}), subgroup, None)).is_some() {
+            if run(app, "gradient.presets.select", gradient_ref(json!({"applyToLayer": false}), &name)).is_some() {
                 app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
                 set_current(app, ui, name);
             }
@@ -2815,7 +2829,9 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
                 if let PresetEvent::Rename { key: PresetKey::Item(from), text, .. } = event
                     && current(app, ui) == Some(PresetKey::Item(from.clone()))
                 {
-                    set_current(app, ui, text.clone());
+                    if let Some(renamed) = renamed_row_key(from, text, from, true, false) {
+                        set_current(app, ui, renamed);
+                    }
                 }
             }
         }
@@ -2858,7 +2874,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         Some(GradientGear::Delete) => match (ring, selected) {
             // The ringed preset, leaving the panel's selection alone unless it was that preset.
             (Some(ring), Some(PresetKey::Item(name))) => {
-                if run(app, &format!("{}.edit", GRADIENTS.prefix), json!({"action": "delete", "preset": name})).is_some() {
+                if run(app, &format!("{}.edit", GRADIENTS.prefix), gradient_ref(json!({"action": "delete"}), &name)).is_some() {
                     ui.data_mut(|data| data.remove::<String>(ring));
                     if app.ui.presets_ui.selected.get(GRADIENTS.id) == Some(&name) {
                         app.ui.presets_ui.selected.remove(GRADIENTS.id);

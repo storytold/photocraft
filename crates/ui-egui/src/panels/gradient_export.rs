@@ -56,7 +56,9 @@ fn export_params(app: &PhotocraftApp, target: Option<&PresetKey>) -> Option<Valu
     let mut groups = Vec::new();
     for key in keys {
         match key {
-            PresetKey::Item(name) if library.iter().any(|group| group.items.iter().any(|preset| &preset.name == name)) => presets.push(name),
+            PresetKey::Item(name) if super::preset_browser::gradient_of_key(library, name).is_some() => {
+                presets.push(super::preset_browser::gradient_path(name))
+            }
             PresetKey::Group(name) if library.iter().any(|group| &group.name == name && !group.items.is_empty()) => groups.push(json!(name)),
             PresetKey::GradientFolder(path)
                 if path.split_first().is_some_and(|(root, folder)| {
@@ -138,10 +140,10 @@ mod tests {
         assert!(export_params(&app, None).is_none());
         assert!(export_params(&app, Some(&PresetKey::Group("Empty".into()))).is_none());
         app.ui.presets_ui.gradient_selection = Some(Selection::new(vec![folder.clone(), item.clone()], Some(item), Some(folder.clone())));
-        let expected = json!({"groups": [["Imported", "A"]], "presets": ["Black"]});
+        let expected = json!({"groups": [["Imported", "A"]], "presets": [["Black"]]});
         assert_eq!(export_params(&app, None), Some(expected.clone()));
         assert_eq!(export_params(&app, Some(&folder)), Some(expected));
-        assert_eq!(export_params(&app, Some(&unselected)), Some(json!({"groups": [], "presets": ["Cool"]})));
+        assert_eq!(export_params(&app, Some(&unselected)), Some(json!({"groups": [], "presets": [["Cool"]]})));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

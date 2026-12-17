@@ -579,6 +579,25 @@ pub(crate) fn find_loc<T: Named>(groups: &[Group<T>], name: &str, group: Option<
     None
 }
 
+/// Resolve an exact row path, retaining the legacy name/group lookup when absent.
+pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Value) -> Option<Loc> {
+    let Some(path) = p.get("presetPath") else {
+        return find_loc(groups, name, str_param(p, "group"));
+    };
+    let parts: Vec<&str> = path.as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
+    match parts.as_slice() {
+        [item] if *item == name => groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|i| i.name() == name).map(|ii| Loc::Top(gi, ii))),
+        [parent, subgroup, item] if *item == name => groups.iter().enumerate().filter(|(_, g)| g.name == *parent).find_map(|(gi, g)| {
+            g.subgroups
+                .iter()
+                .enumerate()
+                .filter(|(_, sub)| sub.name == *subgroup)
+                .find_map(|(si, sub)| sub.items.iter().position(|i| i.name() == name).map(|ii| Loc::Sub(gi, si, ii)))
+        }),
+        _ => None,
+    }
+}
+
 /// The preset named `name` in `groups` or their subgroups, optionally within `group`.
 pub(crate) fn find_item<'a, T: Named>(groups: &'a [Group<T>], name: &str, group: Option<&str>) -> Option<&'a T> {
     find_loc(groups, name, group).map(|loc| loc.item(groups))
@@ -647,7 +666,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         "rename" => {
             let name = req_str(p, "preset", cmd)?;
             let to = req_str(p, "name", cmd)?.to_string();
-            let loc = find_loc(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
+            let loc = find_param_loc(groups, name, p).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
             if name != to && find_loc(groups, &to, None).is_some() {
                 return Err(bad(cmd, format!("a preset named \"{to}\" already exists")));
             }
@@ -660,14 +679,14 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
                 _ => vec![req_str(p, "preset", cmd)?.to_string()],
             };
             // All or nothing: a missing name deletes none of the others.
-            if let Some(name) = names.iter().find(|n| find_loc(groups, n, group).is_none()) {
+            if let Some(name) = names.iter().find(|n| find_param_loc(groups, n, p).is_none()) {
                 return Err(bad(cmd, format!("no preset \"{name}\"")));
             }
             let mut names = names;
             names.sort();
             names.dedup();
             for name in &names {
-                if let Some(loc) = find_loc(groups, name, group) {
+                if let Some(loc) = find_param_loc(groups, name, p) {
                     loc.take(groups);
                 }
             }
@@ -688,7 +707,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
                 }
                 Loc::Top(gi, ii)
             } else {
-                find_loc(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?
+                find_param_loc(groups, name, p).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?
             };
             // The destination is a top group, a subgroup (named by `to` alone when no top group bears the name,
             // or by `parent` + `to`), or a new top group the missing-group fallback creates. Resolve it before

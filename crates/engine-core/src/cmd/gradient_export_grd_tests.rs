@@ -424,3 +424,26 @@ fn editor_set_keeps_hidden_opaque_opacity_stops_and_midpoints() {
     assert_eq!(edited.opacity, imported.opacity);
     assert_eq!(edited.opacity_midpoints, imported.opacity_midpoints);
 }
+
+#[test]
+fn qualified_rows_select_edit_and_export_only_the_named_subgroup() {
+    let mut session = crate::session();
+    let mut first = Group::new("First", vec![plain("Shared", &[])]);
+    first.subgroups = vec![Group::new("Legacy", vec![plain("Shared", &[])])];
+    let mut second = Group::new("Second", Vec::new());
+    second.subgroups = vec![Group::new("Legacy", vec![plain("Shared", &[])])];
+    session.presets_mut().gradients = vec![first, second];
+    let path = json!(["Second", "Legacy", "Shared"]);
+    let params = json!({"preset": "Shared", "presetPath": path, "applyToLayer": false});
+    session.execute("gradient.presets.select", params).unwrap();
+    let exported = decode(&session.execute(EXPORT_GRD, json!({"presets": [path]})).unwrap());
+    assert_eq!(names(&exported), ["Shared"]);
+    assert_eq!(exported.folders, [vec!["Second", "Legacy"]]);
+    session.execute("gradient.presets.edit", json!({"action": "rename", "preset": "Shared", "presetPath": path, "name": "Renamed"})).unwrap();
+    session.execute("gradient.presets.edit", json!({"action": "delete", "preset": "Renamed", "presetPath": ["Second", "Legacy", "Renamed"]})).unwrap();
+    let groups = &session.presets().gradients;
+    assert_eq!(groups[0].items[0].name, "Shared");
+    assert_eq!(groups[0].subgroups[0].items[0].name, "Shared");
+    assert!(groups[1].subgroups[0].items.is_empty());
+    assert!(session.execute("gradient.presets.select", json!({"preset": "Shared", "presetPath": path})).is_err());
+}
