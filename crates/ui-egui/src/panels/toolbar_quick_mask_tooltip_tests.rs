@@ -30,7 +30,7 @@ fn texts_outside(h: &Harness<'_, Box<PhotocraftApp>>, rect: egui::Rect) -> Vec<S
     shapes
         .iter()
         .filter_map(|shape| match shape {
-            egui::Shape::Text(text) if !rect.contains(text.pos) => Some(text.galley.text().to_owned()),
+            egui::Shape::Text(text) if !rect.contains_rect(text.visual_bounding_rect()) => Some(text.galley.text().to_owned()),
             _ => None,
         })
         .collect()
