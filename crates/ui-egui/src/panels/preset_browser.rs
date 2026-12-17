@@ -1371,7 +1371,7 @@ pub(crate) fn tool_preset_picker_row_run(app: &mut PhotocraftApp, ctx: &egui::Co
     if tool_presets::row_index(app, name).is_none() {
         return;
     }
-    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), name.to_owned());
+    tool_presets::remember_selection(app, name);
     let panel_command =
         [ToolPresetsCommand::New, ToolPresetsCommand::Rename, ToolPresetsCommand::Delete].into_iter().find(|known| CommandRef::from(*known).id == command);
     if let Some(command) = panel_command {
@@ -1385,6 +1385,7 @@ pub(crate) fn tool_preset_picker_row_run(app: &mut PhotocraftApp, ctx: &egui::Co
 /// Window › Tool Presets: a click applies the preset's tool and options. Current Tool Only lists the current tool's
 /// presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    tool_presets::reconcile_selection(app);
     let only = current_tool_only(app);
     let presets = tool_presets::listed(app);
     let source = PresetSource::new(presets.as_slice(), PresetFns::new(tool_preset_rows));
@@ -1579,6 +1580,9 @@ pub(crate) enum ToolPresetsCommand {
 /// The selected tool preset when the panel lists it: Rename and Delete act on it alone, so a preset that Current Tool
 /// Only hides is never renamed or deleted unseen.
 fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
+    if !tool_presets::selection_is_current(app) {
+        return None;
+    }
     let selected = app.ui.presets_ui.selected.get(TOOL_PRESETS.id)?;
     tool_presets::listed(app).iter().any(|(name, _)| name == selected).then(|| selected.clone())
 }
@@ -1889,7 +1893,7 @@ fn run_tool_preset_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: c
     if let Some(renamed) = reply["name"].as_str()
         && app.ui.presets_ui.selected.get(TOOL_PRESETS.id) == Some(&preset)
     {
-        app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), tool_presets::renamed_row_key(&preset, renamed));
+        tool_presets::remember_selection(app, &tool_presets::renamed_row_key(&preset, renamed));
     }
 }
 
@@ -2220,7 +2224,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         | PresetEvent::Activate { key: PresetKey::Item(key), .. }
         | PresetEvent::DropAt { key: PresetKey::Item(key), .. } = &event
         {
-            app.ui.presets_ui.selected.insert(panel.id.into(), key.clone());
+            if panel.id == TOOL_PRESETS.id {
+                tool_presets::remember_selection(app, key);
+            } else {
+                app.ui.presets_ui.selected.insert(panel.id.into(), key.clone());
+            }
             // The Custom Shape tool draws the shape the panel last used.
             if panel.id == SHAPES.id {
                 app.ui.presets_ui.custom_shape = key.clone();

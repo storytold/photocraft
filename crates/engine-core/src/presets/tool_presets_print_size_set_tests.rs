@@ -188,3 +188,23 @@ fn null_occurrence_preserves_legacy_delete_and_invalid_occurrence_is_atomic() {
     s.execute("tool.presets.edit", json!({"action": "delete", "preset": name, "occurrence": null})).unwrap();
     assert_eq!(s.presets().tool_presets, before[1..]);
 }
+
+#[test]
+fn deleting_an_occurrence_rejects_named_groups_without_mutation() {
+    let mut s = crate::session();
+    load(&mut s, "replace");
+    load(&mut s, "append");
+    let before = s.presets().tool_presets.clone();
+    let name = before[0].name.clone();
+    for occurrence in [None, Some(0), Some(1)] {
+        let mut params = json!({"action": "delete", "preset": name, "group": "Wrong group"});
+        if let Some(occurrence) = occurrence {
+            params["occurrence"] = json!(occurrence);
+        }
+        assert!(s.execute("tool.presets.edit", params).is_err());
+        assert_eq!(s.presets().tool_presets, before);
+    }
+    s.execute("tool.presets.edit", json!({"action": "delete", "preset": name})).unwrap();
+    assert_eq!(s.presets().tool_presets.len(), before.len() - 1);
+    assert_eq!(s.presets().tool_presets.iter().filter(|p| p.name == name).count(), 1);
+}

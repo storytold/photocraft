@@ -615,6 +615,9 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"name": name}));
     }
     if p.get("occurrence").is_some_and(|v| !v.is_null()) {
+        if str_param(p, "group").is_some() {
+            return Err(bad(CMD, "tool presets have no named groups"));
+        }
         let name = preset_key(p, CMD)?;
         let at = requested_index(&s.presets().tool_presets, name, p, CMD)?;
         s.presets_mut().tool_presets.remove(at);

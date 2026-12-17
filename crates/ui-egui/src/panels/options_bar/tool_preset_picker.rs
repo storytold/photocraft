@@ -22,7 +22,7 @@
 //! The view only draws and reports [`PickerEvent`]s; the options bar applies them through the panel's paths
 //! (`tool.presets.select`, and the panel menu's own commands for the gear, New and the row menu).
 
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::cell::{Cell, RefCell};
 
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{IconId, Selection, SelectionChange};
@@ -64,6 +64,8 @@ pub(super) struct PickerProps {
     only: bool,
     /// The presets listed, as (name, tool name).
     presets: Vec<(String, String)>,
+    /// Source and write count at render time.
+    revision: (u64, u64),
     /// The selected tool preset, which the list highlights.
     selected: Option<String>,
     /// The gear menu's rows: the Tool Presets panel menu's, with its enabled and checked states (#16797).
@@ -84,6 +86,7 @@ impl PickerProps {
             open: app.ui.tool_preset_picker,
             only: current_tool_only(app),
             presets: if app.ui.tool_preset_picker { tool_presets::listed(app) } else { Vec::new() },
+            revision: tool_presets::revision(app),
             selected: app.ui.presets_ui.selected.get("toolPresets").cloned(),
             gear: if app.ui.tool_preset_picker { tool_presets_menu_entries(app) } else { Vec::new() },
             size: app.ui.tool_preset_picker_size,
@@ -106,13 +109,19 @@ pub(super) enum PickerEvent {
     /// panel menu does.
     Command(ToolPresetsCommand),
     /// A row of a preset's right-click menu was picked: the browser key and command (#19787).
-    RowMenu(String, String),
+    RowMenu(String, String, (u64, u64)),
     /// The picker was shown at this size, in points, other than the one last reported (#19786).
     Size(egui::Vec2),
 }
 
-/// Where the picker keeps, between passes, what its keys need: its popover's layer and its controls' ids from the
-/// last pass, and a preset to scroll into view.
+/// Preserve the opening revision while the browser reports the same requested target.
+fn observe_menu(stamp: &mut Option<(String, (u64, u64))>, name: &str, revision: (u64, u64)) {
+    if !stamp.as_ref().is_some_and(|(target, _)| target == name) {
+        *stamp = Some((name.to_owned(), revision));
+    }
+}
+
+/// Where the picker's key state is stored between passes.
 fn keys_id() -> egui::Id {
     egui::Id::unique("photocraft.tool-preset-picker.keys")
 }
@@ -124,6 +133,8 @@ struct KeyState {
     popover: Option<egui::Id>,
     controls: Vec<egui::Id>,
     reveal: Option<String>,
+    /// The actual context-menu target and revision when its request first appeared.
+    menu_stamp: Option<(String, (u64, u64))>,
 }
 
 /// Whether `key` is a letter or a digit key.
@@ -138,6 +149,7 @@ fn key_is(key: egui::Key, letter: bool) -> bool {
 /// nothing; a letter goes on to the app and closes the picker; Home, End and Page Down go on to the document, the
 /// list's focus given up for them. Enter closes the picker; Escape is its own close.
 pub(crate) fn raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    tool_presets::reconcile_selection(app);
     if !app.ui.tool_preset_picker {
         return;
     }
@@ -192,7 +204,7 @@ pub(crate) fn raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut e
         if apply {
             tool_presets::pick(app, &name);
         } else {
-            app.ui.presets_ui.selected.insert("toolPresets".into(), name);
+            tool_presets::remember_selection(app, &name);
         }
     }
     if passed && let Some(id) = focused.filter(|id| !kept.controls.contains(id)) {
@@ -237,9 +249,10 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         // The list's view state (its open groups, search and zoom) lives with the opener for the session.
         let key = opener.id.with("tool-preset-picker");
         let mut state: PresetState<PresetKey> = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
-        let mut version = DefaultHasher::new();
-        props.presets.hash(&mut version);
-        let version = version.finish();
+        // The browser calls row_items for the requested target, including keyboard and
+        // accessibility requests. Keep the first revision until that target is gone.
+        let menu_stamp = RefCell::new(kept.menu_stamp.take());
+        let menu_seen = Cell::new(false);
         let reveal = kept.reveal.take();
         // The popover's layer, for its size: the size `ui.inspect` reports.
         let layer = std::cell::Cell::new(None);
@@ -298,8 +311,13 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                 let mut browser = PresetBrowser::new(tl!("Tool Presets").to_owned(), Bind::bound(&mut state), &source)
                                     .view_lock(PresetView::List)
                                     .row_menu(PresetRowMenu::Host)
-                                    .row_items(move |key: &PresetKey| tool_preset_picker_row_items(presets, key))
-                                    .host_version(version)
+                                    .row_items(|key: &PresetKey| {
+                                        if let PresetKey::Item(name) = key {
+                                            menu_seen.set(true);
+                                            observe_menu(&mut menu_stamp.borrow_mut(), name, props.revision);
+                                        }
+                                        tool_preset_picker_row_items(presets, key)
+                                    })
                                     // A right-click below the rows opens nothing (#19787).
                                     .row_menu_needs_row(true)
                                     // Room for six rows at the least, so a tool with fewer presets leaves empty room
@@ -388,8 +406,12 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         if let Some(command) = command {
             events.push(PickerEvent::Command(command));
         }
-        if let Some((name, command)) = row_menu {
-            events.push(PickerEvent::RowMenu(name, command));
+        kept.menu_stamp = if menu_seen.get() { menu_stamp.into_inner() } else { None };
+        if let Some((name, command)) = row_menu
+            && let Some((target, revision)) = kept.menu_stamp.take()
+            && target == name
+        {
+            events.push(PickerEvent::RowMenu(name, command, revision));
         }
     }
     if !open {
@@ -503,7 +525,49 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, event: PickerE
         PickerEvent::Command(command) => {
             let _ = tool_presets_run(app, ctx, &CommandRef::from(command));
         }
-        PickerEvent::RowMenu(name, command) => tool_preset_picker_row_run(app, ctx, &name, &command),
+        PickerEvent::RowMenu(name, command, revision) => {
+            if revision == tool_presets::revision(app) {
+                tool_preset_picker_row_run(app, ctx, &name, &command);
+            }
+        }
         PickerEvent::Size(size) => app.ui.tool_preset_picker_size = Some(size),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
+    use serde_json::json;
+
+    #[test]
+    fn menu_stamp_keeps_the_first_revision_for_the_same_target() {
+        let mut stamp = None;
+        observe_menu(&mut stamp, "Ink", (1, 2));
+        observe_menu(&mut stamp, "Ink", (1, 3));
+        assert_eq!(stamp, Some(("Ink".into(), (1, 2))));
+        observe_menu(&mut stamp, "Other", (1, 3));
+        assert_eq!(stamp, Some(("Other".into(), (1, 3))));
+        stamp = None;
+        observe_menu(&mut stamp, "Ink", (1, 3));
+        assert_eq!(stamp, Some(("Ink".into(), (1, 3))));
+    }
+
+    #[test]
+    fn delayed_row_menu_rejects_changed_occurrences() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.session.presets_mut().tool_presets =
+            [10, 80].map(|size| ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": size}) }).into();
+        let revision = tool_presets::revision(&app);
+        let key = tool_presets::row_key("Ink", 1);
+        app.run("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": 0})).unwrap();
+        let ctx = app.ctx().clone();
+        let command = CommandRef::from(ToolPresetsCommand::Delete).id.to_string();
+        apply(&mut app, &ctx, PickerEvent::RowMenu(key, command.clone(), revision));
+        assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"));
+        let revision = tool_presets::revision(&app);
+        apply(&mut app, &ctx, PickerEvent::RowMenu("Ink".into(), command, revision));
+        assert_eq!(app.ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Ink"));
+        assert!(tool_presets::selection_is_current(&app));
     }
 }

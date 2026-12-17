@@ -123,7 +123,7 @@ fn a_second_empty_inline_rename_quietly_keeps_the_name_and_selection() {
     let mut app = app();
     rename(&mut app, FIRST, "", true).unwrap();
     app.session.presets_mut().tool_presets[0].tool = "crop".into();
-    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), SECOND.into());
+    crate::panels::preset_panels::tool_presets::remember_selection(&mut app, SECOND);
     app.ui.status = "previous status".into();
     app.ui.status_error = false;
     let ctx = app.ctx().clone();

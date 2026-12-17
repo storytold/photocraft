@@ -1,6 +1,6 @@
 //! Tool Presets: choosing a preset applies its tool and options; the + button stores the current tool's own options.
 
-use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::{Value, json};
 
 use super::run;
@@ -27,6 +27,75 @@ pub(crate) fn row_parts(key: &str) -> (String, Option<usize>) {
         return (name, Some(occurrence));
     }
     (key.to_owned(), None)
+}
+
+/// A selected row and its uniqueness at the time its key was captured.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ToolSelection {
+    key: String,
+    row: ToolPreset,
+    unique: bool,
+    revision: (u64, u64),
+}
+
+/// The tracked library's source and write count.
+pub(crate) fn revision(app: &PhotocraftApp) -> (u64, u64) {
+    let revision = app.session.presets().revision();
+    (revision.source, revision.count)
+}
+
+/// Capture the raw occurrence before any external command can change its ordinal.
+pub(crate) fn remember_selection(app: &mut PhotocraftApp, key: &str) {
+    let (name, occurrence) = row_parts(key);
+    let presets = &app.session.presets().tool_presets;
+    let selected = preset_index(presets, &name, occurrence.unwrap_or(0)).map(|i| {
+        let row = &presets[i];
+        ToolSelection { key: key.to_owned(), row: row.clone(), unique: presets.iter().filter(|p| *p == row).count() == 1, revision: revision(app) }
+    });
+    app.ui.presets_ui.tool_selection = selected;
+    if app.ui.presets_ui.tool_selection.is_some() {
+        app.ui.presets_ui.selected.insert("toolPresets".into(), key.to_owned());
+    } else {
+        app.ui.presets_ui.selected.remove("toolPresets");
+    }
+}
+
+/// Follow a uniquely identifiable unchanged row through external library edits. Equal rows
+/// cannot be distinguished after a write, so discard the selection in that case.
+pub(crate) fn reconcile_selection(app: &mut PhotocraftApp) {
+    let Some(key) = app.ui.presets_ui.selected.get("toolPresets") else {
+        app.ui.presets_ui.tool_selection = None;
+        return;
+    };
+    if selection_is_current(app) {
+        return;
+    }
+    let next = app.ui.presets_ui.tool_selection.as_ref().filter(|s| &s.key == key && s.unique).and_then(|s| {
+        let current = &app.session.presets().tool_presets;
+        let mut matches = current.iter().enumerate().filter(|(_, p)| *p == &s.row);
+        let (index, found) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        let occurrence = current[..index].iter().filter(|p| p.name == found.name).count();
+        Some(row_key(&found.name, occurrence))
+    });
+    match next {
+        Some(key) => remember_selection(app, &key),
+        None => {
+            app.ui.presets_ui.selected.remove("toolPresets");
+            app.ui.presets_ui.tool_selection = None;
+        }
+    }
+}
+
+/// A menu can be invoked before the next paint reconciles a changed library.
+pub(crate) fn selection_is_current(app: &PhotocraftApp) -> bool {
+    app.ui.presets_ui.tool_selection.as_ref().is_some_and(|s| Some(&s.key) == app.ui.presets_ui.selected.get("toolPresets") && s.revision == revision(app))
+}
+
+fn preset_index(rows: &[photocraft_engine::presets::tools::ToolPreset], name: &str, occurrence: usize) -> Option<usize> {
+    photocraft_engine::presets::tools::preset_index(rows, name, occurrence)
 }
 
 pub(crate) fn row_params(key: &str) -> Value {
@@ -97,7 +166,7 @@ pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
 /// A pick of the preset `name` in the options bar's tool preset picker: it becomes the selected tool preset
 /// and [`select`] applies it.
 pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
-    app.ui.presets_ui.selected.insert("toolPresets".into(), name.to_owned());
+    remember_selection(app, name);
     select(app, name);
 }
 
