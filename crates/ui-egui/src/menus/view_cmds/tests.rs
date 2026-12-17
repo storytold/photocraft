@@ -4,7 +4,8 @@ use crate::menus::{invoke as menu, is_live, menu_rows, row};
 use craft::automation::actions::{Action, ActionStep};
 use craft::automation::ui::actions::ActionSelection;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog, ParamKind};
+use craft::ui::runtime::memory::{SaveKey, set_saved_value};
 use photocraft_engine::actions_cmds::ActionsExt;
 
 #[path = "print_size_whole_ppi_tests.rs"]
@@ -791,6 +792,283 @@ fn batch_menu_runs_the_action_chosen_in_the_form() {
     confirm(&mut app, &ctx, id).unwrap();
     assert!(app.ui.status_error && app.ui.status.contains("no action named"), "{}", app.ui.status);
     assert!(!cancelled.exists());
+}
+
+/// A fresh Batch form follows one unambiguous recorded PDF save until the user chooses a File Type.
+#[test]
+fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
+    let services = crate::Services {
+        export: Some(Box::new(|doc, path, settings| {
+            photocraft_io::export(doc, path, &settings.io_options()).map(|result| (result.bytes, result.warnings)).map_err(|error| error.to_string())
+        })),
+        write: Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|error| error.to_string()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("in");
+    std::fs::create_dir(&source).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    app.run("channel.newSpot", json!({"name": "Underbase", "color": "#ffffff"})).unwrap();
+    app.run("file.saveACopy", json!({"path": source.join("source.psd").to_string_lossy()})).unwrap();
+    let manual_pdf = dir.path().join("manual.pdf");
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": manual_pdf.to_string_lossy(), "pdfSpotPlates": false}))]))
+        .unwrap();
+    app.session.actions_mut().list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+
+    let first_output = dir.path().join("pdf-output");
+    // Shell Action playback dispatches a recorded Save As through the UI save path.
+    let manual = app.run("actions.play", json!({"action": "Export PDF"})).unwrap();
+    assert!(manual.get("failed").is_none(), "{manual}");
+    let manual_bytes = std::fs::read(&manual_pdf).unwrap();
+    assert!(manual_bytes.starts_with(b"%PDF-"));
+    assert!(!manual_bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "manual playback keeps recorded PDF options");
+    let manual_doc = photocraft_io::import_with_options("manual.pdf", &manual_bytes, &photocraft_io::ImportOptions { pdf_dpi: 72.0, ..Default::default() })
+        .unwrap()
+        .document;
+    assert_eq!((manual_doc.size.width, manual_doc.size.height), (8, 6));
+
+    // A recorded PDF without an explicit answer keeps the usual Save As default.
+    let default_pdf = dir.path().join("manual-default.pdf");
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new("Export PDF Default", vec![ActionStep::new("file.saveAs", json!({"path": default_pdf.to_string_lossy()}))]))
+        .unwrap();
+    app.run("actions.play", json!({"action": "Export PDF Default"})).unwrap();
+    let default_bytes = std::fs::read(&default_pdf).unwrap();
+    assert!(default_bytes.starts_with(b"%PDF-"));
+    assert!(default_bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "an omitted PDF option keeps spot plates");
+
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "pdf", "the only Save As is an explicit PDF destination");
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(first_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    let bytes = std::fs::read(first_output.join("source.pdf")).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "the inferred format selects PDF encoding");
+    assert!(!bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "recorded PDF options reach Batch");
+
+    let reopen_source = |app: &mut PhotocraftApp| {
+        while !app.session.documents().is_empty() {
+            app.session.close(0).unwrap();
+        }
+        let path = source.join("source.psd");
+        let bytes = std::fs::read(&path).unwrap();
+        let document = photocraft_io::import("source.psd", &bytes).unwrap().document;
+        app.session.add_document(document, Some(path.to_string_lossy().into_owned()));
+        app.sync_views();
+        assert_eq!(app.session.active().and_then(|state| state.path.as_deref()), Some(path.to_string_lossy().as_ref()));
+    };
+    reopen_source(&mut app);
+
+    // Changing to Opened Files and confirming without another frame recalculates the untouched
+    // default and does not carry Folder-only PDF options into the sibling mode.
+    let open_output = dir.path().join("open-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("open"));
+    set(&mut app, &ctx, id, "output", json!(open_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    assert!(std::fs::read(open_output.join("source.psd")).unwrap().starts_with(b"8BPS"), "Opened Files retains Same as Source");
+
+    let second_output = dir.path().join("same-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("folder"));
+    frame(&mut app, &ctx);
+    assert_eq!(fields(&app, id)["format"], "pdf", "the untouched inferred default remains recognizable");
+    set(&mut app, &ctx, id, "format", json!("same"));
+    cancel(&mut app, &ctx, id);
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("folder"));
+    frame(&mut app, &ctx);
+    assert_eq!(fields(&app, id)["format"], "pdf", "a cancelled programmatic edit does not persist Same");
+    set(&mut app, &ctx, id, "format", json!("same"));
+    set(&mut app, &ctx, id, "action", json!("Rotate"));
+    set(&mut app, &ctx, id, "action", json!("Export PDF"));
+    assert_eq!(fields(&app, id)["format"], "same", "an explicit choice survives action reselection");
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(second_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    assert!(std::fs::read(second_output.join("source.psd")).unwrap().starts_with(b"8BPS"), "explicit Same as Source keeps the PSD bytes");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "the programmatic explicit choice is remembered");
+    cancel(&mut app, &ctx, id);
+
+    reopen_source(&mut app);
+    let open_pdf_output = dir.path().join("open-pdf-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("open"));
+    set(&mut app, &ctx, id, "format", json!("pdf"));
+    set(&mut app, &ctx, id, "output", json!(open_pdf_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    let open_pdf = std::fs::read(open_pdf_output.join("source.pdf")).unwrap();
+    assert!(open_pdf.starts_with(b"%PDF-"));
+    assert!(open_pdf.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "sibling source mode keeps Batch's ordinary PDF spot-plate default");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "pdf", "the explicit setter choice survives another open");
+    cancel(&mut app, &ctx, id);
+}
+
+/// A custom File Type row carries a valid choice from the generic remembered fields used by older versions,
+/// then a successful newer choice takes precedence over that legacy value on the next opening.
+#[test]
+fn batch_form_restores_a_legacy_file_type_until_a_confirmed_choice_replaces_it() {
+    let (mut app, ctx) = app_with(0);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("in");
+    std::fs::create_dir(&source).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    app.run("file.saveACopy", json!({"path": source.join("source.psd").to_string_lossy()})).unwrap();
+    app.session.actions_mut().list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    app.sync_views();
+
+    let legacy_key = SaveKey::named(crate::dialogs::params::memory_scope("file.automate.batch"));
+    set_saved_value(&ctx, &legacy_key, Some(json!({"format": "png"})));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "png", "an old valid remembered value initializes the custom row");
+
+    let output = dir.path().join("out");
+    set(&mut app, &ctx, id, "format", json!("jpg"));
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    assert!(output.join("source.jpg").is_file(), "the confirmed File Type is used for the output");
+
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "jpg", "the current typed value wins over the untouched legacy value");
+    cancel(&mut app, &ctx, id);
+}
+
+/// Folder Batch carries a recorded PDF option through explicit Same, while Opened Files stays separate.
+#[test]
+fn batch_pdf_save_option_is_forwarded_for_same_folder_format_only() {
+    let (mut app, _) = app_with(0);
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
+        .unwrap();
+    let fields_for_source = |source: &str| {
+        craft::ui::patterns::form_dialogs::DialogFields::from_pairs([("source", FieldValue::from(source)), ("__batchFormatExplicit", FieldValue::Bool(true))])
+    };
+    let mut folder_params = serde_json::Map::new();
+    folder_params.insert("action".into(), json!("Export PDF"));
+    folder_params.insert("format".into(), json!("same"));
+    super::dialogs::batch_playback_params(&app, &fields_for_source("folder"), &mut folder_params);
+    assert_eq!(folder_params.get("format"), Some(&json!("same")), "the explicit format is unchanged");
+    assert_eq!(folder_params.get("pdfSpotPlates"), Some(&json!(false)), "the recorded PDF choice reaches Same-format Folder Batch");
+    assert_eq!(folder_params.get("overrideSaveAs"), Some(&json!(true)));
+
+    let mut opened_params = serde_json::Map::new();
+    opened_params.insert("action".into(), json!("Export PDF"));
+    opened_params.insert("format".into(), json!("same"));
+    super::dialogs::batch_playback_params(&app, &fields_for_source("open"), &mut opened_params);
+    assert!(!opened_params.contains_key("pdfSpotPlates"), "Opened Files does not inherit the folder-only option");
+    assert!(!opened_params.contains_key("overrideSaveAs"), "Opened Files does not redirect recorded Save As");
+}
+
+/// A fresh form leaves the documented `same` default when an action has multiple save points.
+#[test]
+fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {
+    let (mut app, ctx) = app_with(0);
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "Two Saves",
+            vec![ActionStep::new("file.saveAs", json!({"path": "first.pdf"})), ActionStep::new("file.saveAs", json!({"path": "second.png"}))],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "multiple save intents are ambiguous");
+
+    app.session.actions_mut().list.push(Action::new("Nested PDF Save", vec![ActionStep::new("file.saveAs", json!({"path": "nested.pdf"}))])).unwrap();
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "PDF Plus Nested Save",
+            vec![ActionStep::new("actions.play", json!({"action": "Nested PDF Save"})), ActionStep::new("file.saveAs", json!({"path": "direct.pdf"}))],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(2));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "nested save execution makes the direct PDF save ambiguous");
+
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "PDF Plus Conditional Save",
+            vec![
+                ActionStep::new("actions.conditional", json!({"if": "always", "then": "Nested PDF Save", "else": "Nested PDF Save"})),
+                ActionStep::new("file.saveAs", json!({"path": "direct.pdf"})),
+            ],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(3));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "conditional save execution also makes the direct PDF save ambiguous");
+
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "Script Plus PDF Save",
+            vec![ActionStep::new("file.scripts.browse", json!({"path": "batch.jsx"})), ActionStep::new("file.saveAs", json!({"path": "direct.pdf"}))],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(4));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "an opaque script can add saves, so its sibling PDF is not a unique intent");
+}
+
+/// Previewing another Batch File Type with ArrowUp and cancelling the Select with Escape keeps the inferred PDF.
+#[test]
+fn batch_file_type_escape_restores_the_inferred_pdf_choice() {
+    use egui::Key;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut app = app_with(0).0;
+    app.session.actions_mut().list.push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf"}))])).unwrap();
+    app.session.actions_mut().list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let ctx = app.ctx().clone();
+    let reply = menu(&mut app, &ctx, "file.automate.batch", json!({})).unwrap();
+    let dialog = opened(&app, &reply);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_max_steps(64)
+        .with_context(ctx.clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&harness.ctx, Default::default());
+    harness.run_steps(4);
+
+    let file_type = harness.get_by_role_and_label(Role::ComboBox, "File Type");
+    assert_eq!(file_type.accesskit_node().value().as_deref(), Some("PDF"));
+    file_type.click();
+    harness.run_steps(3);
+    harness.key_press(Key::ArrowUp);
+    harness.run_steps(2);
+    assert_ne!(harness.get_by_role_and_label(Role::ComboBox, "File Type").accesskit_node().value().as_deref(), Some("PDF"));
+    harness.key_press(Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(harness.get_by_role_and_label(Role::ComboBox, "File Type").accesskit_node().value().as_deref(), Some("PDF"));
+    assert_eq!(fields(harness.state(), dialog)["format"], "pdf", "Escape leaves the inferred form value untouched");
+
+    set(harness.state_mut(), &ctx, dialog, "action", json!("Rotate"));
+    harness.run_steps(3);
+    assert_eq!(fields(harness.state(), dialog)["format"], "same", "a cancelled preview does not set the explicit-choice marker");
 }
 
 /// #14479 review: a literal "---" is a name like any other in the lists the user's own names fill, never a

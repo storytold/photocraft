@@ -849,6 +849,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
+    }
 }
 
 /// What Fade's Reset remembers between the dialog's builds.
