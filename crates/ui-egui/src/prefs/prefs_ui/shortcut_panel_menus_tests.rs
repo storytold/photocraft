@@ -164,7 +164,7 @@ fn rendered_panel_headings_are_alphabetical() {
         // long group without a heading. Stop if the table reaches its end.
         let mut rows: Vec<_> =
             h.query_all_by_role(Role::Row).filter(|node| in_table(*node)).map(|node| (node.accesskit_node().id(), node.rect().top().to_bits())).collect();
-        rows.sort_by_key(|row| row.0.0);
+        rows.sort_by_key(|row| row.0);
         let progress = (rows, seen.len());
         unchanged = if previous.as_ref() == Some(&progress) { unchanged + 1 } else { 0 };
         assert!(unchanged < 3, "table stopped at step {step}; missing {:?}, observed {headings:?}", expected.difference(&seen).collect::<Vec<_>>());
