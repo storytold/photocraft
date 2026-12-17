@@ -23,17 +23,19 @@ def children(lines, indent):
     out, key = {}, None
     for line in lines:
         stripped = line.lstrip(' ')
+        depth = len(line) - len(stripped)
+        if key is not None and (not stripped or depth > indent):
+            # Blank and `#` lines too: inside a block scalar they are part of the value.
+            out[key].append(line)
+            continue
         if not stripped or stripped.startswith('#'):
             continue
-        depth = len(line) - len(stripped)
         if depth == indent:
             match = re.fullmatch(r'([\w-]+):(?:\s+(.*))?', stripped)
             if match is None:
                 raise ValueError(f'ci.yml: expected a key at {indent} spaces: {line!r}')
             key = match[1]
             out[key] = [match[2] or '']
-        elif depth > indent and key is not None:
-            out[key].append(line)
         else:
             raise ValueError(f'ci.yml: unexpected indentation: {line!r}')
     return out
@@ -63,9 +65,17 @@ def quoted(text):
 
 
 def scalar(block):
-    head, rest = block[0].strip(), [line.strip() for line in block[1:]]
+    head, body = block[0].strip(), block[1:]
+    while body and not body[-1].strip():
+        body = body[:-1]
+    rest = [line.strip() for line in body]
+    # YAML turns these into newlines the joins below do not make: refuse rather than misread.
+    if '' in rest:
+        raise ValueError(f'ci.yml: blank lines inside a value are not read: {head!r}')
     indicator = uncommented(head)
     if indicator in ('>', '>-', '|', '|-'):
+        if len({len(line) - len(line.lstrip(' ')) for line in body}) > 1:
+            raise ValueError(f'ci.yml: deeper-indented lines in a block value are not read: {head!r}')
         # `>` and `|` keep one final newline; `>-` and `|-` strip it.
         text = (' ' if indicator[0] == '>' else '\n').join(rest)
         return text + '\n' if text and not indicator.endswith('-') else text
