@@ -203,14 +203,16 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         };
         sel::wand_region_levels_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
     } else if lab_stored {
-        // #18067: the active-layer Lab case compares stored levels with the same metric.
+        // #18067/#23972: the active-layer Lab case compares stored levels with the reference's
+        // halved-pair distance (every channel within T and every halved pair within ⌊T/2⌋), not
+        // Spread: opposite changes do not add up the way spread counts them.
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
         let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
         let data = sel::stored_levels_planes(surf, area);
         let pixels = sel::WandPixels { area, data: &data, channels: surf.channels(), alpha: surf.format().alpha.then_some(3) };
         let mut matcher = sel::WandMatch::new(tolerance, contiguous, anti_alias, sel::WandBound::AtMost);
-        matcher.distance = sel::ColorDistance::Spread;
+        matcher.distance = sel::ColorDistance::HalvedPairs;
         sel::wand_region_on(&pixels, (x, y), &matcher)
     } else {
         let (area, img) = if sample_all {
