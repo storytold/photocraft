@@ -65,6 +65,8 @@ mod rulers_corner_menu_tests;
 #[cfg(test)]
 mod rulers_guide_outside_canvas_tests;
 pub mod sampling;
+#[cfg(test)]
+mod sampling_multichannel_alpha_tests;
 pub mod scroll_all_windows;
 pub mod select_mask_view;
 pub mod snap_ui;
