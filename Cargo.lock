@@ -7353,6 +7353,7 @@ dependencies = [
  "photocraft-raster",
  "rayon",
  "skrifa 0.47.0",
+ "unicode-normalization",
 ]
 
 [[package]]
