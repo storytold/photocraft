@@ -315,7 +315,7 @@ fn with_rows<'p>(picker: BrushPresetPicker<'p, BrushKey>, rows: Option<&'p mut C
 }
 
 /// Every input of the options bar's picker field: the presets, what it shows of the brush (its tip and face), the
-/// picker's view state and, for the Color Replacement tool and Quick Selection, the tool and the brush and tolerance its compact rows edit.
+/// picker's view state and, for a tool with the compact form, the tool, its brush and the tolerance its rows edit, if it has one.
 #[derive(MemoProps)]
 struct FieldProps<'a> {
     presets: &'a Tracked<Arc<Vec<BrushPreset>>>,
@@ -336,10 +336,11 @@ struct FieldProps<'a> {
 struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<CompactRows>);
 
 /// The closed picker field of the options bar, which opens the popover. `enabled` is false for the Eraser in Block
-/// mode, which paints with no brush. The Color Replacement tool's field opens the compact form, the same popup as its
-/// canvas right-click (#11931), and so do Quick Selection's (#12928) and the Healing Brush's (#12107); the Selection Brush's opens it with Size and
-/// Hardness alone (#16848). A memoized view: it runs when the presets, the brush's tip or face, the current preset,
-/// the picker's state or the compact rows' inputs change, while its popover is open, or when input reaches it.
+/// mode, which paints with no brush. The Background Eraser's and the Color Replacement tool's fields open the compact
+/// form, the same popup as their canvas right-click (#15857, #11931), and so do Quick Selection's (#12928) and the Healing
+/// Brush's (#12107); the Selection Brush's opens it with Size and Hardness alone (#16848). A memoized view: it runs when the
+/// presets, the brush's tip or face, the current preset, the picker's state or the compact rows' inputs change, while its
+/// popover is open, or when input reaches it.
 pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bool) {
     let mut sent = Vec::new();
     let tools = &app.session.tools;

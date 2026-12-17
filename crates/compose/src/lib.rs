@@ -7,6 +7,7 @@
 //! - clipping groups (clipped layers composite *atop* their base)
 //! - pass-through vs isolated groups
 //! - adjustment layers (applied to the composite below)
+//! - filter layers (a filter applied to the composite below, see [`filter_layer`])
 //! - fill layers, Dissolve
 //!
 //! This is the reference the GPU backend (milestone M5) must match within 1/255. Compositing
@@ -22,6 +23,7 @@ pub mod bounds;
 pub mod cmyk;
 pub mod effects;
 pub mod fill_layout;
+pub mod filter_layer;
 pub mod filter_mask;
 pub mod gradient_fill;
 pub mod gray_bands;
@@ -34,6 +36,7 @@ pub mod pattern;
 pub mod proxy;
 pub mod psblend;
 pub mod scripted_pattern;
+pub mod shape_paint;
 pub mod shape_split;
 pub mod smart_mix;
 mod uniform;
@@ -46,6 +49,7 @@ use photocraft_raster::{Rgba8Image, Surface};
 use psblend as blend;
 
 pub use advanced::advanced_active;
+pub use filter_layer::has_filter_layers;
 
 mod composite;
 mod content;
@@ -66,7 +70,8 @@ use content::render_content;
 #[cfg(test)]
 use content::render_fill;
 pub use content::{
-    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, render_fill_content, render_fill_content_in, stroke_frame, surface_to_buffer,
+    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_in,
+    stroke_frame, surface_to_buffer,
 };
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]
@@ -217,6 +222,11 @@ pub(crate) trait BufferAlloc {
     }
     /// Borrow metadata prepared once for a particular layer, without cloning it per tile.
     fn gradient(&self, _layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &gradient_fill::Ramp, bool)> {
+        None
+    }
+    /// Fill layers' pixels end at this rectangle (the canvas) instead of running on past it: the
+    /// shape a group holding fill layers gives its effects (`extents::fill_layer_ends_at_canvas`).
+    fn fills_end_at(&self) -> Option<Rect> {
         None
     }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;

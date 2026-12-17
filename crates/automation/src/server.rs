@@ -100,6 +100,10 @@ pub struct ReplaceSmartObjectParams {
     /// The Smart Object layer: an id or a name (default: the active layer).
     #[serde(default)]
     pub layer: Option<Value>,
+    /// How the new contents are placed against the frame they replace: `contents` (the default),
+    /// `cover`, `contain` or `none`, as in `layer.smartObjects.replaceContents`.
+    #[serde(default)]
+    pub fit: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -405,7 +409,8 @@ pub struct UiSetParams {
     /// Fields for the control method `ui.set`: tool, moveShowTransform (bool, the Move tool's
     /// Show Transform Controls option), panels, dock, dockTabs, dockWidth, colorPanel
     /// ({background: bool} picks which swatch the Color panel edits), maskTarget,
-    /// vectorMaskTarget, filterMaskTarget (paint the active smart object's filter mask), selectionMode, zoom, center, rotation (view angle in degrees), fit, theme (pro, proMedium, studio,
+    /// vectorMaskTarget, filterMaskTarget (paint the active smart object's filter mask), selectionMode, zoom, center, rotation (view angle in degrees),
+    /// rotateAllWindows (bool, the Rotate View tool's Rotate All Windows option), fit, theme (pro, proMedium, studio,
     /// studioLight, classic, solarizedDark, adwaita, adwaitaDark, breezeLight, breezeDark, softLight, softDark), brushSection, brushTab,
     /// brushesView, brushPicker ([x, y] opens the Brush Preset picker there, null closes it),
     /// brushPickerName, brushPickerStroke, brushPickerTip (the picker card's parts, at least one
@@ -902,12 +907,15 @@ impl PhotocraftMcp {
     }
 
     #[tool(
-        description = "Replace a Smart Object's contents with the file at `path` beneath the read root, keeping its transform and filters (the capability-scoped Replace Contents). `layer` is the Smart Object's id or name (default: the active layer)."
+        description = "Replace a Smart Object's contents with the file at `path` beneath the read root, keeping its filters (the capability-scoped Replace Contents). `layer` is the Smart Object's id or name (default: the active layer). `fit` places the new contents against the frame they replace: `contents` (default, fills it), `cover`, `contain` or `none` (keeps the transform as it is)."
     )]
     async fn doc_replace_smart_object(&self, Parameters(p): Parameters<ReplaceSmartObjectParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();
         if let Some(v) = p.layer {
             opts.insert("layer".into(), v);
+        }
+        if let Some(v) = p.fit {
+            opts.insert("fit".into(), Value::String(v));
         }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);
