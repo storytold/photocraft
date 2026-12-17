@@ -839,8 +839,9 @@ fn complement_constant(a: f32, b: f32, c: f32, k: f32) -> f32 {
 }
 
 /// Serializes an adjustment into its PSD blocks: `(key, data)` pairs
-/// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind has an
-/// encoding; the result is empty only for an [`Adjustment::Unsupported`] with a malformed key.
+/// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind but RAW Develop
+/// has an encoding; the result is empty for RAW Develop (#1755: no measured PSD layout yet) and
+/// for an [`Adjustment::Unsupported`] with a malformed key.
 pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
     let block = |key: &[u8; 4], data: Vec<u8>| vec![(*key, data)];
     match adj {
@@ -884,6 +885,8 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::ChannelMixer { matrix, monochrome, cmyk: None } => {
             return block(b"mixr", encode::channel_mixer(matrix, *monochrome));
         }
+        // No measured PSD layout yet: the PSD writer warns that it is not written.
+        Adjustment::RawDevelop { .. } => {}
         Adjustment::Unsupported { psd_key, raw } => {
             let k = psd_key.as_bytes();
             if k.len() == 4 {
@@ -891,7 +894,7 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
             }
         }
     }
-    // Only an `Unsupported` block whose key is not four bytes has no encoding.
+    // Only RAW Develop and an `Unsupported` block whose key is not four bytes have no encoding.
     Vec::new()
 }
 
