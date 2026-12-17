@@ -477,6 +477,25 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 /// more than the frame (the styles of a box over several layers, a paragraph's letters outside
 /// its text box, or point type's ink outside its text box, reach past it), where the frame's
 /// transform takes the texture's rect.
+/// The document columns the open session's layer keeps once committed, when the commit drops edge
+/// columns: a turned, skewed or distorted box with smooth interpolation keeps those from its rounded
+/// leftmost to its rounded rightmost corner (#17885). `None` when it keeps every column it covers:
+/// an axis-aligned box, Nearest Neighbor, a smart object (rendered from its source).
+pub(crate) fn committed_columns(app: &PhotocraftApp) -> Option<(f64, f64)> {
+    let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
+    if t.placed.is_some() || t.session.interpolation() == Interpolation::NearestNeighbor {
+        return None;
+    }
+    let quad = texture_quad(t, pv);
+    let axis_aligned = (0..4).all(|i| {
+        let (a, b) = (quad[i], quad[(i + 1) % 4]);
+        a.x == b.x || a.y == b.y
+    });
+    let left = quad.iter().map(|p| p.x).fold(f64::MAX, f64::min).round();
+    let right = quad.iter().map(|p| p.x).fold(f64::MIN, f64::max).round();
+    (!axis_aligned && left < right).then_some((left, right))
+}
+
 pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
     let quad = t.session.quad();
     // A smart object's box is over its source: the texture is the layer's pixels over the document
