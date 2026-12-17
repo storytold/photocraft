@@ -112,9 +112,13 @@ pub(super) fn adjust_mode(s: &Session, p: &Value) -> ColorMode {
     if crate::channel_cmds::gray_target(p).is_some() { ColorMode::Grayscale } else { doc_mode(s) }
 }
 
-/// Commands generated from a table share one `run` fn; the kind is recovered from the id.
+/// Commands generated from a table share one `run` fn; the kind is recovered from the id (for a
+/// new filter layer, its filter's id without `filter.`).
 pub(crate) fn inject_kind(id: &str, params: Value) -> Value {
-    let kind = id.strip_prefix("layer.newAdjustmentLayer.").or_else(|| id.strip_prefix("image.adjustments."));
+    let kind = id
+        .strip_prefix("layer.newAdjustmentLayer.")
+        .or_else(|| id.strip_prefix("image.adjustments."))
+        .or_else(|| id.strip_prefix(crate::filter_layer::NEW_PREFIX));
     match (kind, params) {
         (Some(k), Value::Object(mut m)) => {
             m.insert("__kind".into(), Value::String(k.into()));

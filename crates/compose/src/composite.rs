@@ -2,7 +2,10 @@ use super::content::{channel_weights, empty_in, render_content_with, restore_cha
 use super::ctx::Ctx;
 use super::extents::{effects_frame, effects_frames, effects_reach, mask_k, mask_vals, recycle_mask, shapeless_stroke_bounds};
 use super::fx_cache::effect_maps_with;
-use super::{BlendMode, Buffer, BufferAlloc, Fill, InfallibleBufferAlloc, Layer, LayerContent, Rect, Surface, advanced, blend, effects, psblend, shape_split};
+use super::{
+    BlendMode, Buffer, BufferAlloc, Fill, InfallibleBufferAlloc, Layer, LayerContent, Rect, Surface, advanced, blend, effects, filter_layer, psblend,
+    shape_split,
+};
 
 /// Composite a sibling list (bottom→top) onto `backdrop`; `scope` says where the stack sits (see
 /// [`advanced::Scope`]: it decides what knockouts reveal).
@@ -22,6 +25,8 @@ pub(crate) fn composite_stack_at_with<A: BufferAlloc>(
 ) -> Result<(), A::Error> {
     // Shallow knockouts stop at the bottom of this stack: the backdrop it starts from.
     let floor = if !scope.root && advanced::needs_floor(layers) { Some(alloc.clone(backdrop)?) } else { None };
+    // A filter layer reads the stack beneath it past this tile, recomposited from this backdrop.
+    let start = if filter_layer::root_filter(layers) { Some(alloc.clone(backdrop)?) } else { None };
     let mut i = 0;
     while i < layers.len() {
         let base = &layers[i];
@@ -32,9 +37,30 @@ pub(crate) fn composite_stack_at_with<A: BufferAlloc>(
         }
         let clipped = &layers[i + 1..j];
         if base.visible {
-            let ko = advanced::knockout_target_with(base, floor.as_ref(), backdrop.rect, cx, scope, alloc)?;
-            composite_layer_with(base, clipped, backdrop, cx, ko.as_deref(), scope, alloc)?;
-            if let (LayerContent::Adjustment(_), Some(q)) = (&base.content, adjustment_quantum(cx.depth)) {
+            match (&base.content, &start) {
+                (LayerContent::Filter(_), Some(start)) => {
+                    let stack = filter_layer::Stack { below: &layers[..i], start, scope };
+                    // Channel restrictions and Blend If hold back the filter's result as they
+                    // hold back a pixel layer's (`composite_layer_with`).
+                    let w = channel_weights(base, cx.mode);
+                    let blend_if = blend_if_active(base, cx.mode);
+                    let before = if w.is_some() || blend_if { Some(alloc.clone(backdrop)?) } else { None };
+                    let own = filter_layer::composite_with(base, clipped, stack, backdrop, cx, blend_if, alloc)?;
+                    if let Some(before) = &before {
+                        if let Some(w) = w {
+                            restore_channels(backdrop, before, w);
+                        }
+                        if blend_if {
+                            blend_if_mix(base, cx, own.as_ref(), before, backdrop);
+                        }
+                    }
+                }
+                _ => {
+                    let ko = advanced::knockout_target_with(base, floor.as_ref(), backdrop.rect, cx, scope, alloc)?;
+                    composite_layer_with(base, clipped, backdrop, cx, ko.as_deref(), scope, alloc)?;
+                }
+            }
+            if let (LayerContent::Adjustment(_) | LayerContent::Filter(_), Some(q)) = (&base.content, adjustment_quantum(cx.depth)) {
                 quantize(backdrop, q);
             }
         }
@@ -84,7 +110,9 @@ pub(crate) fn branchless_floor(x: f32) -> f32 {
 /// pixel by its coverage `ks` (opacity × mask) in blend mode `mode` at layer Fill `fill`: below
 /// 100% the special eight ([`psblend::fill_is_special`]) blend a result pulled toward the mode's
 /// neutral colour, as a pixel layer does (#9501); for every other mode Fill is in `ks`.
-fn blend_back(backdrop: &mut [[f32; 4]], adjusted: &[[f32; 4]], ks: impl Iterator<Item = f32>, mode: BlendMode, fill: f32) {
+/// `with_alpha`: the result has a coverage of its own (a filter layer's blur spreads it), mixed in
+/// with the colour; otherwise the backdrop keeps its alpha, as an adjustment leaves it.
+fn blend_back(backdrop: &mut [[f32; 4]], adjusted: &[[f32; 4]], ks: impl Iterator<Item = f32>, mode: BlendMode, fill: f32, with_alpha: bool) {
     for ((b, a), k) in backdrop.iter_mut().zip(adjusted).zip(ks) {
         if k <= 0.0 {
             continue;
@@ -96,8 +124,70 @@ fn blend_back(backdrop: &mut [[f32; 4]], adjusted: &[[f32; 4]], ks: impl Iterato
         // `b·(1−k) + s·k`, not `b + (s − b)·k`: with a huge 32-bit backdrop the difference loses a
         // small result to f32 rounding, so full coverage gave 0 instead of a lookup's 0.5 (#9483).
         let j = 1.0 - k;
+        if with_alpha && (b[3] < 1.0 || a[3] < 1.0) {
+            // Straight alpha: mix premultiplied colour and coverage, then divide back out.
+            let alpha = b[3] * j + a[3] * k;
+            if alpha <= 0.0 {
+                *b = [b[0], b[1], b[2], 0.0];
+                continue;
+            }
+            // Where the backdrop is partly or wholly transparent the mode has less to blend
+            // with: the source shows there as it is, `(1 − αb)·s + αb·B(b, s)`, as
+            // `blend::composite_with` mixes a pixel layer (a blur's halo in Multiply over nothing
+            // keeps its colour instead of turning black).
+            let blended = if mode == BlendMode::Normal { blended } else { std::array::from_fn(|c| s[c] * (1.0 - b[3]) + blended[c] * b[3]) };
+            let mix = |c: usize| (b[c] * b[3] * j + blended[c] * a[3] * k) / alpha;
+            *b = [mix(0), mix(1), mix(2), alpha];
+            continue;
+        }
         *b = [b[0] * j + blended[0] * k, b[1] * j + blended[1] * k, b[2] * j + blended[2] * k, b[3]];
     }
+}
+
+/// Blend an adjustment or filter layer's result `adjusted` (its backdrop, changed) back into
+/// `backdrop`, after compositing the layers `clipped` to it atop the result, by the layer's opacity,
+/// blend mode and mask values `mv` (which it gives back to the pool).
+pub(crate) fn blend_adjusted_with<A: BufferAlloc>(
+    layer: &Layer,
+    clipped: &[Layer],
+    mut adjusted: Buffer,
+    mv: Option<Vec<f32>>,
+    backdrop: &mut Buffer,
+    cx: &Ctx,
+    alloc: &A,
+) -> Result<(), A::Error> {
+    let rect = backdrop.rect;
+    let opacity = layer.opacity * layer.fill_opacity;
+    let with_alpha = filter_layer::is_filter(layer);
+    // Clipped layers onto an adjustment are uncommon; they composite atop the adjusted result.
+    if let Err(e) = advanced::composite_clipped_with(clipped, &mut adjusted, cx, alloc) {
+        recycle_mask(mv);
+        return Err(e);
+    }
+    if layer.blend == BlendMode::Dissolve {
+        // An adjustment has no standalone source alpha. Its effective coverage comes from its
+        // own opacity and mask, not a continuous RGB mix (#3050).
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                let i = ((y - rect.y0) as usize) * rect.width() as usize + (x - rect.x0) as usize;
+                let k = opacity * mask_k(&mv, i);
+                if k > 0.0 && dissolve_noise(x, y) < k {
+                    let a = adjusted.px[i];
+                    backdrop.px[i] = [a[0], a[1], a[2], if with_alpha { a[3] } else { backdrop.px[i][3] }];
+                }
+            }
+        }
+    } else {
+        // Fill below 100% in one of the special eight changes the blend itself and leaves
+        // coverage to Opacity, as for a pixel layer (psblend::composite_fill, #9501).
+        let (k, fill) = if layer.fill_opacity < 1.0 && psblend::fill_is_special(layer.blend) { (layer.opacity, layer.fill_opacity) } else { (opacity, 1.0) };
+        match &mv {
+            Some(m) => blend_back(&mut backdrop.px, &adjusted.px, m.iter().map(|v| k * v), layer.blend, fill, with_alpha),
+            None => blend_back(&mut backdrop.px, &adjusted.px, std::iter::repeat(k), layer.blend, fill, with_alpha),
+        }
+    }
+    recycle_mask(mv);
+    Ok(())
 }
 
 /// Deterministic hash for Dissolve (document-coordinate based, so it is stable under tiling).
@@ -242,8 +332,17 @@ fn apply_blend_if_with<A: BufferAlloc>(layer: &Layer, before: &Buffer, out: &mut
         BLEND_IF_GROUPS.with(|d| d.set(nested));
         own?
     };
+    blend_if_mix(layer, cx, own.as_ref(), before, out);
+    Ok(())
+}
+
+/// Mix `out` (the backdrop with `layer` drawn) back towards `before` (the backdrop without it)
+/// where `layer`'s Blend If ranges hide it. "This Layer" is the layer's own colour `own`, or the
+/// composite `out` without one.
+fn blend_if_mix(layer: &Layer, cx: &Ctx, own: Option<&Buffer>, before: &Buffer, out: &mut Buffer) {
+    let bounded = adjustment_quantum(cx.depth).is_some();
     for (i, (p, b)) in out.px.iter_mut().zip(&before.px).enumerate() {
-        let this = match &own {
+        let this = match own {
             Some(o) => Some(o.px[i]).filter(|q| q[3] > 0.0),
             None => Some(*p),
         };
@@ -254,13 +353,15 @@ fn apply_blend_if_with<A: BufferAlloc>(layer: &Layer, before: &Buffer, out: &mut
         }
         let a = b[3] + (p[3] - b[3]) * k;
         *p = if a > 0.0 {
-            let c = |c: usize| ((b[c] * b[3] + (p[c] * p[3] - b[c] * b[3]) * k) / a).clamp(0.0, 1.0);
+            let mix = |c: usize| (b[c] * b[3] + (p[c] * p[3] - b[c] * b[3]) * k) / a;
+            // Bounded depths hold 0..1; 32-bit keeps values past white, so a layer Blend If hides
+            // wholly leaves such a backdrop as it was.
+            let c = |c: usize| if bounded { mix(c).clamp(0.0, 1.0) } else { mix(c) };
             [c(0), c(1), c(2), a]
         } else {
             [0.0; 4]
         };
     }
-    Ok(())
 }
 
 /// Composite `layer` (plus its clipping group) onto `backdrop`, honouring its channel restrictions
@@ -435,6 +536,10 @@ fn composite_layer_plain_with<A: BufferAlloc>(
     // layers beneath (#9554).
     let clip_base_adjusts = clipped.iter().any(|c| c.visible)
         && matches!(&layer.content, LayerContent::Group(g) if g.children.iter().any(|c| c.visible && matches!(c.content, LayerContent::Adjustment(_))));
+    // A group with a visible filter layer among its own layers renders isolated too: the filter
+    // reads the layers beneath it in the group past each tile, recomposited from the group's
+    // transparent bottom (#11408). A filter layer deeper down is in a group of its own, which
+    // renders isolated in turn.
     if let LayerContent::Group(g) = &layer.content
         && layer.frame.is_none()
         && layer.blend == BlendMode::PassThrough
@@ -442,6 +547,7 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         && !effects::has_effects(layer)
         && !clip_base_adjusts
         && !blend_if_active(layer, cx.mode)
+        && !filter_layer::root_filter(&g.children)
     {
         let needs_mix = opacity < 1.0 || layer.mask.is_some() || layer.vector_mask.is_some();
         let has_clipped = clipped.iter().any(|c| c.visible);
@@ -515,33 +621,7 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         let mut adjusted = alloc.filled(rect, [0.0; 4])?;
         adjusted.px.copy_from_slice(&backdrop.px);
         cx.apply_adjustment(adj, &mut adjusted);
-        // Clipped layers onto an adjustment are uncommon; they composite atop the adjusted result.
-        advanced::composite_clipped_with(clipped, &mut adjusted, cx, alloc)?;
-        if layer.blend == BlendMode::Dissolve {
-            // An adjustment has no standalone source alpha. Its effective coverage comes from its
-            // own opacity and mask, not a continuous RGB mix (#3050).
-            for y in rect.y0..rect.y1 {
-                for x in rect.x0..rect.x1 {
-                    let i = ((y - rect.y0) as usize) * rect.width() as usize + (x - rect.x0) as usize;
-                    let k = opacity * mask_k(&mv, i);
-                    if k > 0.0 && dissolve_noise(x, y) < k {
-                        let a = adjusted.px[i];
-                        backdrop.px[i] = [a[0], a[1], a[2], backdrop.px[i][3]];
-                    }
-                }
-            }
-        } else {
-            // Fill below 100% in one of the special eight changes the blend itself and leaves
-            // coverage to Opacity, as for a pixel layer (psblend::composite_fill, #9501).
-            let (k, fill) =
-                if layer.fill_opacity < 1.0 && psblend::fill_is_special(layer.blend) { (layer.opacity, layer.fill_opacity) } else { (opacity, 1.0) };
-            match &mv {
-                Some(m) => blend_back(&mut backdrop.px, &adjusted.px, m.iter().map(|v| k * v), layer.blend, fill),
-                None => blend_back(&mut backdrop.px, &adjusted.px, std::iter::repeat(k), layer.blend, fill),
-            }
-        }
-        recycle_mask(mv);
-        return Ok(());
+        return blend_adjusted_with(layer, clipped, adjusted, mv, backdrop, cx, alloc);
     }
 
     if effects::has_effects(layer) {
@@ -708,19 +788,20 @@ pub(crate) fn composite_atop_with<A: BufferAlloc>(layer: &Layer, base: &mut Buff
 /// clipping group's content (the base and the layers clipped below it) instead of rendering
 /// isolated: a group holding an adjustment layer, which isolated has nothing to adjust (#12612).
 /// The isolating cases of an unclipped pass-through group (Fill below 100%, effects, Blend If, a
-/// Frame) keep it isolated.
+/// Frame) keep it isolated, and so does a visible filter layer among its own layers, which filters
+/// only the group's layers beneath it (#11408).
 pub fn clipped_group_passes_through(layer: &Layer, mode: photocraft_color::ColorMode) -> bool {
     fn holds_adjustment(children: &[Layer]) -> bool {
         children.iter().any(|c| {
             c.visible
                 && match &c.content {
                     LayerContent::Adjustment(_) => true,
-                    LayerContent::Group(g) => c.blend == BlendMode::PassThrough && holds_adjustment(&g.children),
+                    LayerContent::Group(g) => c.blend == BlendMode::PassThrough && !filter_layer::root_filter(&g.children) && holds_adjustment(&g.children),
                     _ => false,
                 }
         })
     }
-    matches!(&layer.content, LayerContent::Group(g) if g.artboard.is_none() && holds_adjustment(&g.children))
+    matches!(&layer.content, LayerContent::Group(g) if g.artboard.is_none() && !filter_layer::root_filter(&g.children) && holds_adjustment(&g.children))
         && layer.frame.is_none()
         && layer.blend == BlendMode::PassThrough
         && layer.fill_opacity >= 1.0
