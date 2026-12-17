@@ -8,6 +8,7 @@ static SHAPE_SPLIT_CACHE_LOCK: Mutex<()> = Mutex::new(());
 mod artboard;
 mod brightness_contrast_extreme_brightness;
 mod buffer_reuse;
+mod clarity_dehaze_tiles;
 mod clipped_pass_through_group;
 mod darker_lighter_levels;
 mod hdr_pass_through;

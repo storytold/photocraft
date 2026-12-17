@@ -637,12 +637,12 @@ impl LayerTree for PhotoLayers {
             const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
             let mut adjustments: Vec<Entry<String>> = photocraft_engine::command_specs()
                 .iter()
-                // The Adjustments panel's kinds: a RAW Develop layer is made by command only until the RAW Develop
-                // window edits it (#1755).
+                // The Adjustments panel's kinds and Clarity and Dehaze: a RAW Develop layer is made by command only
+                // until the RAW Develop window edits it (#1755).
                 .filter_map(|c| {
                     let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-                    let kind = AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?;
-                    Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(kind.icon())))
+                    let icon = adjustment_key_icon(key)?;
+                    Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
                 })
                 .collect();
             adjustments.push(Entry::separator());
@@ -930,7 +930,7 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
         if path != ["Layer", "New Adjustment Layer"] {
             return None;
         }
-        // Kinds the menu shows greyed for lack of a command (Clarity and dehaze, Grain) can't be a replacement.
+        // Kinds the menu shows greyed for lack of a command (Grain) can't be a replacement.
         photocraft_engine::commands::find(id)?;
         let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
         let caption = tl!(label).trim_end_matches('…').to_string();
@@ -1212,17 +1212,36 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         .collect()
 }
 
-/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, a camera for RAW Develop (#1755), which the
-/// Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment kept as imported.
-fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
-    match adj {
-        Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
-        _ => adjustment_kind(adj).map(AdjustmentKind::icon),
+/// The glyph of Clarity and Dehaze, which the Adjustments panel's kinds don't have yet: the catalog's contrast
+/// glyph, for the local contrast it adds (#22746).
+pub(super) const CLARITY_DEHAZE_ICON: &str = "contrast";
+
+/// The `layer.newAdjustmentLayer.{key}` key of an adjustment the panel's kinds don't have yet.
+fn adjustment_key(adj: &Adjustment) -> Option<&'static str> {
+    matches!(adj, Adjustment::ClarityDehaze { .. }).then_some("clarityDehaze")
+}
+
+/// The glyph of the `layer.newAdjustmentLayer.{key}` command, which the layers it makes show on their rows: the
+/// panel kind's, or the app's own for a kind the panel doesn't have yet.
+fn adjustment_key_icon(key: &str) -> Option<IconId> {
+    match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
+        Some(kind) => Some(kind.icon()),
+        None => (key == "clarityDehaze").then(|| IconId::new(CLARITY_DEHAZE_ICON)),
     }
 }
 
-/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for RAW Develop, which the
-/// Adjustments panel doesn't offer.
+/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, the app's own for Clarity and Dehaze
+/// ([`CLARITY_DEHAZE_ICON`]), a camera for RAW Develop (#1755), which the Adjustments panel doesn't offer, and none
+/// (the generic glyph) for an adjustment kept as imported.
+fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
+    match adj {
+        Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
+        _ => adjustment_kind(adj).map(AdjustmentKind::icon).or_else(|| adjustment_key_icon(adjustment_key(adj)?)),
+    }
+}
+
+/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported, for RAW Develop, which the
+/// Adjustments panel doesn't offer, and for Clarity and Dehaze, which it doesn't have yet.
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
         Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
@@ -1241,7 +1260,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
+        Adjustment::ClarityDehaze { .. } | Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 

@@ -989,6 +989,18 @@ fn damage_grows_by_nested_effect_reach() {
     assert_eq!(effect_reach(&[group]), 0);
 }
 
+#[test]
+fn damage_grows_by_every_clarity_layer_past_the_tile_margin_cap() {
+    // Eight Clarity and Dehaze layers reach further together than the margin a tile renders with:
+    // a stroke under them still changes the composite that far out (#22746).
+    use photocraft_doc::{Adjustment, Layer, LayerContent};
+    let adj = Adjustment::ClarityDehaze { clarity: 60.0, dehaze: 40.0 };
+    let layers: Vec<Layer> = (0..8).map(|i| Layer::new(format!("clarity {i}"), LayerContent::Adjustment(adj.clone()))).collect();
+    let summed = 8 * photocraft_compose::adjust::spatial_reach(&adj);
+    assert!(summed > photocraft_compose::MAX_SPATIAL_MARGIN, "the fixture reaches {summed} px");
+    assert!(effect_reach(&layers) >= summed, "{} < {summed}", effect_reach(&layers));
+}
+
 /// #11351: the canvas redraws a live Brush stroke step by step, each step's dab rect grown by
 /// [`effect_reach`] (`damage_since`). Painted into a feathered layer mask, the dabs blur past their
 /// rects, so the reach must include the feather: without it the canvas showed the stroke clipped to
