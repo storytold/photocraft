@@ -11,7 +11,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(size) = new_type_size(app) {
         character.size = Some(size);
     }
-    let paragraph = values::paragraph_values(app);
+    let paragraph = values::bar_paragraph_values(app);
     let families = fonts::families();
     let styles = values::style_names(app, &character);
     let methods = values::anti_alias_methods();
@@ -29,7 +29,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .vertical_orientation_icon(IconId::new(crate::icons::TYPE_ORIENTATION_VERTICAL))
         .can_warp(crate::menus::is_enabled(app, "type.warpText"));
     bar = bar.font_picker(font_state.source()).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
-    // A mixed selection leaves the anti-aliasing menu without a shown method.
+    // The bottommost selected type layer supplies the displayed method.
     if let Some(method) = values::anti_alias(app) {
         bar = bar.anti_alias(method);
     }
@@ -258,6 +258,10 @@ mod orientation_toggle_state_tests;
 #[cfg(test)]
 #[path = "vertical_mask_align_buttons_tests.rs"]
 mod vertical_mask_align_buttons_tests;
+
+#[cfg(test)]
+#[path = "options_bar_mixed_alignment_tests.rs"]
+pub(super) mod options_bar_mixed_alignment_tests;
 
 #[cfg(test)]
 #[path = "auto_font_size_tests.rs"]

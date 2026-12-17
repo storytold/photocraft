@@ -240,7 +240,9 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
 pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<bool>) {
     let (chars, _, roman) = target_styles_and_roman(app);
     let missing = fonts_missing(app, &chars);
-    (shown_character_values(app, &chars, missing), roman)
+    let mut values = shown_character_values(app, &chars, missing);
+    show_layer_toggles(app, &chars, &mut values);
+    (values, roman)
 }
 
 /// The language new text takes when the interface is in `code` (an `interface.language` code such as `en`, `pt-br` or
@@ -264,10 +266,24 @@ pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
     let missing = fonts_missing(app, &chars);
     let mut v = shown_character_values(app, &chars, missing);
+    show_layer_toggles(app, &chars, &mut v);
     if v.style.is_none() && several_type_layers(app) {
         v.family = None;
     }
     v
+}
+
+/// Present the measured layer-selection toggles in the Character controls.
+fn show_layer_toggles(app: &PhotocraftApp, chars: &[CharStyle], values: &mut CharacterValues) {
+    if !several_type_layers(app) {
+        return;
+    }
+    values.faux_bold = Some(chars.iter().any(|c| c.faux_bold));
+    values.faux_italic = Some(chars.iter().any(|c| c.faux_italic));
+    values.underline = Some(chars.iter().any(|c| c.underline));
+    if layer_caps(app).is_some_and(|(caps, _)| caps == Caps::AllCaps) {
+        values.caps = Some(Caps::AllCaps);
+    }
 }
 
 /// Outside a text edit, more than one type layer of the active document is selected: the controls then describe all
@@ -357,6 +373,11 @@ pub(super) fn paragraph_panel_values(app: &PhotocraftApp) -> ParagraphValues {
     values
 }
 
+/// Use the Paragraph panel's bottommost alignment only for measured ordinary layer selections.
+pub(super) fn bar_paragraph_values(app: &PhotocraftApp) -> ParagraphValues {
+    if ordinary_layer_selection(app) { paragraph_panel_values(app) } else { paragraph_values(app) }
+}
+
 /// Any of the formatted text is point text (no box): justification has no line width to fill.
 pub(crate) fn point_text(app: &PhotocraftApp) -> bool {
     let Some(p) = formatting_params(app) else { return false };
@@ -402,9 +423,28 @@ pub(crate) fn anti_alias_methods() -> Vec<TextAntiAlias> {
         .collect()
 }
 
+/// The measured layer-selection behavior applies to ordinary type, excluding paths and warps.
+fn ordinary_layer_selection(app: &PhotocraftApp) -> bool {
+    several_type_layers(app)
+        && super::defaults::formatting_targets(app).iter().all(|(t, _)| !matches!(t.shape, photocraft_doc::text::TextShape::Path { .. }) && t.warp.is_none())
+}
+
+/// Caps of the bottommost selected type layer, and whether selected layers mix caps.
+/// Text edits keep their existing run-based display and toggle behavior.
+pub(super) fn layer_caps(app: &PhotocraftApp) -> Option<(Caps, bool)> {
+    if !ordinary_layer_selection(app) {
+        return None;
+    }
+    let targets = super::defaults::formatting_targets(app);
+    let mut caps = targets.iter().filter_map(|(t, _)| t.char_runs().first().and_then(|r| style_character_values(&r.style).caps));
+    let first = caps.next()?;
+    Some((first, caps.any(|c| c != first)))
+}
+
 /// The target layer's anti-aliasing method, else the tool default.
 pub(crate) fn anti_alias(app: &PhotocraftApp) -> Option<TextAntiAlias> {
-    let name = match target_text(app) {
+    let bottom = if ordinary_layer_selection(app) { super::defaults::formatting_targets(app).first().map(|(t, _)| *t) } else { target_text(app) };
+    let name = match bottom {
         Some(t) => photocraft_engine::type_extra_cmds::aa_name(t.antialias).to_string(),
         None => app.ui.tool_options.type_aa.clone(),
     };
@@ -671,7 +711,12 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
     super::options_bar::begin_size_gestures(app, events);
     let mut pending = Vec::new();
     let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
-    collect(&mut pending, &accepted, character_step);
+    let mixed_capped = layer_caps(app).is_some_and(|(caps, mixed)| caps == Caps::AllCaps && mixed);
+    collect(&mut pending, &accepted, |change| match change {
+        // The displayed All Caps button was on. A mixed selection still sets all caps.
+        CharacterChange::Caps(Caps::Normal) if mixed_capped => character_step(&CharacterChange::Caps(Caps::AllCaps)),
+        _ => character_step(change),
+    });
     run(app, pending);
     super::options_bar::finish_size_gestures(app, events);
 }
