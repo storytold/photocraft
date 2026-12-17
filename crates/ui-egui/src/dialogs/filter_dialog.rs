@@ -50,6 +50,17 @@ pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
 const LENS_BLUR_DOCUMENT: &str = "lensBlurDocument";
 
+/// Round Corners' radius is required by the command (no default), so the dialog opens at 10 px: at the
+/// range's 1 px minimum the first preview would show almost no rounding (#9820).
+fn round_corners_default(command: &str, p: &mut Param) {
+    if command == "shape.roundCorners"
+        && p.key == "radius"
+        && let ParamKind::Range { default, .. } = &mut p.kind
+    {
+        *default = ROUND_CORNERS_RADIUS;
+    }
+}
+
 /// The decimals of the Rotate Canvas angle: it keeps hundredths of a degree, so the ruler's
 /// straightening angle reaches the dialog as 33.69 and not 33.7 (#12035).
 const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
@@ -483,14 +494,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return scale_effects_row(p);
             }
             p = range_unit(command, p);
-            // Round Corners' radius is required by the command (no default), so the dialog opens at 10 px: at the
-            // range's 1 px minimum the first preview would show almost no rounding (#9820).
-            if command == "shape.roundCorners"
-                && p.key == "radius"
-                && let ParamKind::Range { default, .. } = &mut p.kind
-            {
-                *default = ROUND_CORNERS_RADIUS;
-            }
+            round_corners_default(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
