@@ -335,6 +335,12 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let expanded = stroke || feather > 0.0;
     let sample_average = average && fill && mode != FillMode::Clear;
     let dissolve = mode == FillMode::Blend(photocraft_color::BlendMode::Dissolve);
+    // The masks are dense over the outline's window, which a sparse document does not bound: the
+    // working memory is checked before any of it is allocated.
+    let band = stroke.then(|| stroke_bands(width, location));
+    let window = outline_window(&pts, doc.bounds(), band.unwrap_or((0, 0)), feather);
+    let bytes_per_px = outline_bytes_per_px(fill, band.is_some(), feather > 0.0, sample_average && (expanded || dissolve), dissolve, sample_average);
+    crate::allocation::check_dense(window, bytes_per_px, "Outline Fill")?;
     // Expanded masks already rasterize the polygon. Average also needs its unfeathered interior, and
     // Dissolve's resolved masks must not change its weights; without either, the fill region doubles as that interior.
     let inside = if sample_average && (expanded || dissolve) { outline_region(&pts, doc.bounds(), anti_alias) } else { None };
@@ -449,23 +455,8 @@ fn outline_masks(
     feather: f32,
 ) -> (Option<Region>, Option<Region>) {
     use photocraft_algo::selection as sel;
-    // Whole-pixel bands: Center puts the odd pixel inside, as Edit › Stroke does.
-    let (out_px, in_px) = match stroke {
-        Some((w, StrokeAt::Inside)) => (0, w),
-        Some((w, StrokeAt::Outside)) => (w, 0),
-        Some((w, StrokeAt::Center)) => (w / 2, w.div_ceil(2)),
-        None => (0, 0),
-    };
-    let margin = (out_px.max(in_px) + sel::feather_reach(feather) + 2) as i32;
-    let grow = |r: Rect| Rect::new(r.x0 - margin, r.y0 - margin, r.x1 + margin, r.y1 + margin);
-    let reach = grow(canvas);
-    let (lo, hi) = pts.iter().fold(((f32::INFINITY, f32::INFINITY), (f32::NEG_INFINITY, f32::NEG_INFINITY)), |(lo, hi), &(x, y)| {
-        ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y)))
-    });
-    // Clamped before the cast, so a point far off the canvas can't wrap.
-    let cx = |v: f32| v.clamp(reach.x0 as f32, reach.x1 as f32) as i32;
-    let cy = |v: f32| v.clamp(reach.y0 as f32, reach.y1 as f32) as i32;
-    let window = grow(Rect::new(cx(lo.0.floor()), cy(lo.1.floor()), cx(hi.0.ceil()), cy(hi.1.ceil()))).intersect(&reach);
+    let (out_px, in_px) = stroke.map_or((0, 0), |(w, at)| stroke_bands(w, at));
+    let window = outline_window(pts, canvas, (out_px, in_px), feather);
     let area = window.intersect(&canvas);
     if area.is_empty() {
         return (None, None);
@@ -499,6 +490,46 @@ fn outline_masks(
     });
     let filled = if fill { crop(soften(cov)) } else { None };
     (filled, band.and_then(|b| crop(soften(b))))
+}
+
+/// The pixels a stroke of `width` at `at` reaches outside and inside the outline, in whole-pixel
+/// bands: Center puts the odd pixel inside, as Edit › Stroke does.
+fn stroke_bands(width: usize, at: StrokeAt) -> (usize, usize) {
+    match at {
+        StrokeAt::Inside => (0, width),
+        StrokeAt::Outside => (width, 0),
+        StrokeAt::Center => (width / 2, width.div_ceil(2)),
+    }
+}
+
+/// The window [`outline_masks`] works on: the outline's bounding box grown by the stroke's `bands`
+/// and the feather's reach, within the canvas grown the same way. It holds every window the command
+/// rasterizes or samples, so it sizes the working-memory check.
+fn outline_window(pts: &[(f32, f32)], canvas: Rect, bands: (usize, usize), feather: f32) -> Rect {
+    let margin = i32::try_from(bands.0.max(bands.1) + photocraft_algo::selection::feather_reach(feather) + 2).unwrap_or(i32::MAX / 4);
+    let grow = |r: Rect| Rect::new(r.x0 - margin, r.y0 - margin, r.x1 + margin, r.y1 + margin);
+    let reach = grow(canvas);
+    let (lo, hi) = pts.iter().fold(((f32::INFINITY, f32::INFINITY), (f32::NEG_INFINITY, f32::NEG_INFINITY)), |(lo, hi), &(x, y)| {
+        ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y)))
+    });
+    // Clamped before the cast, so a point far off the canvas can't wrap.
+    let cx = |v: f32| v.clamp(reach.x0 as f32, reach.x1 as f32) as i32;
+    let cy = |v: f32| v.clamp(reach.y0 as f32, reach.y1 as f32) as i32;
+    grow(Rect::new(cx(lo.0.floor()), cy(lo.1.floor()), cx(hi.0.ceil()), cy(hi.1.ceil()))).intersect(&reach)
+}
+
+/// The most bytes per window pixel an Outline Fill holds at once: the polygon's `f32` coverage and
+/// each region's 8-bit mask; the stroke's grown and shrunk copies and their difference; the
+/// feather's output and pass buffer; the unfeathered interior Average reads; Dissolve's resolved
+/// masks; and the composite Average renders with its weighted copy (`[f32; 4]` each).
+fn outline_bytes_per_px(fill: bool, stroke: bool, feather: bool, inside: bool, dissolve: bool, average: bool) -> u64 {
+    let regions = u64::from(fill) + u64::from(stroke);
+    4 + regions
+        + if stroke { 12 } else { 0 }
+        + if feather { 8 } else { 0 }
+        + if inside { 5 } else { 0 }
+        + if dissolve { regions } else { 0 }
+        + if average { 32 } else { 0 }
 }
 
 /// The Outline Fill's alert in a Bitmap document, worded as the Paint Bucket's.

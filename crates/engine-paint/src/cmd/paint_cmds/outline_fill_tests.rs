@@ -57,6 +57,35 @@ fn transparency_lock_keeps_empty_pixels_empty() {
 }
 
 #[test]
+fn an_outline_over_a_huge_sparse_canvas_is_refused_before_rasterizing() {
+    // A transparent canvas stores no tiles, so only the outline's dense masks could exhaust memory: an
+    // outline over the whole canvas needs more than the dense budget for its coverage and mask alone.
+    const WIDTH: u32 = 32768;
+    let height = (crate::allocation::MAX_DENSE_BYTES / (5 * u64::from(WIDTH))) as u32 + 1;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": WIDTH, "height": height, "background": "transparent"})).unwrap();
+    let before = past(&s);
+    let doc = s.active().unwrap().doc.clone();
+    let (w, h) = (f64::from(WIDTH), f64::from(height));
+    let corners = json!([[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
+    for extra in [json!({}), json!({"style": "fillStroke", "feather": 4}), json!({"source": "average", "sampleLayer": "all"})] {
+        let mut params = json!({"points": corners, "color": "#ff0000", "antiAlias": false});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let err = s.execute("paint.outlineFill", params).unwrap_err().to_string();
+        assert!(err.contains("Outline Fill would need") && err.contains("working memory"), "{err}");
+        assert_eq!(past(&s), before, "no history step");
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc), "the document is unchanged");
+    }
+}
+
+#[test]
+fn outline_working_memory_counts_every_buffer_held_at_once() {
+    assert_eq!(outline_bytes_per_px(true, false, false, false, false, false), 5, "coverage and the fill's mask");
+    assert_eq!(outline_bytes_per_px(true, true, true, false, false, false), 4 + 2 + 12 + 8);
+    assert_eq!(outline_bytes_per_px(true, true, false, true, true, true), 4 + 2 + 12 + 5 + 2 + 32);
+}
+
+#[test]
 fn behind_on_opaque_pixels_preserves_redo() {
     let mut s = white();
     s.execute("layer.new.layer", json!({})).unwrap();
