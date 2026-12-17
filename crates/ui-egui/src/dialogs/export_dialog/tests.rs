@@ -876,6 +876,38 @@ fn failed_requested_source_cannot_report_actual_pixels_or_exact_size() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn resized_webp_uses_the_selected_resampler_for_actual_pixels() {
+    let mut doc =
+        Document::with_background("detail", photocraft_doc::Size::new(96, 64), ColorMode::Rgb, photocraft_doc::SampleType::U8, photocraft_doc::Color::WHITE);
+    let id = doc.layers[0].id;
+    let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+    for y in 0..64 {
+        for x in 0..96 {
+            let red = ((x * 23 + y * 13) % 32) as f32 / 31.0;
+            let green = ((x * 5 + y * 17) % 16) as f32 / 15.0;
+            surface.fill_rect(photocraft_geom::Rect::new(x, y, x + 1, y + 1), &[red, green, 1.0 - red, 1.0]);
+        }
+    }
+    let fields = json!({"format": "webp", "quality": 80, "lossless": false, "scale": 50, "resample": "bicubicSharper"})
+        .as_object()
+        .unwrap()
+        .clone();
+    let profile = photocraft_engine::color_cmds::document_profile(&doc);
+    let proxy = preview_proxy(&doc, &fields, &profile).unwrap();
+    let fast = preview_from_proxy(&doc, &proxy, &fields, encode_preview_native).unwrap();
+    assert_eq!((fast.width, fast.height), (48, 32));
+    assert!(!fast.output_pixels, "the fast proxy uses bilinear resampling");
+    let exact = exact_preview(&doc, &fields, &profile, 1024).unwrap().output.unwrap();
+    assert!(exact.output_pixels);
+    let full = export_for_encoding(&doc, &fields, None, &profile).unwrap();
+    let bytes = encode_preview_native(&full, "estimate.webp", &source_scoped_settings(&doc, &fields)).unwrap();
+    let expected = decoded_webp_preview(&bytes, 48, 32, None, true).unwrap();
+    assert_eq!(exact.rgba, expected.rgba, "actual pixels use the export's selected resampler");
+    assert_ne!(fast.rgba, exact.rgba, "the detailed source distinguishes the two resamplers");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn full_webp_preview_is_available_only_within_the_texture_limit() {
     let doc =
         Document::with_background("detail", photocraft_doc::Size::new(600, 420), ColorMode::Rgb, photocraft_doc::SampleType::U8, photocraft_doc::Color::WHITE);
