@@ -38,7 +38,7 @@ fn hex(c: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
-/// Paints `areas` into a new RGB/8 document and converts it to Indexed Color with an Exact palette.
+/// Paints `areas` into a new RGB/8 document and converts it to Indexed Color with an exact palette.
 fn indexed(width: u32, height: u32, background: &str, areas: &[(Rect, [u8; 3])], transparency: bool) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": width, "height": height, "background": background})).unwrap();
@@ -50,7 +50,10 @@ fn indexed(width: u32, height: u32, background: &str, areas: &[(Rect, [u8; 3])],
         Ok(())
     })
     .unwrap();
-    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none", "transparency": transparency})).unwrap();
+    // With Transparency the palette is Adaptive, which keeps these few colours as exactly: since
+    // #20107 a transparent Exact conversion makes a Background, and these tests paint a layer.
+    let palette = if transparency { "adaptive" } else { "exact" };
+    s.execute("image.mode.indexedColor", json!({"palette": palette, "dither": "none", "forced": "none", "transparency": transparency})).unwrap();
     assert_eq!(s.active().unwrap().doc.mode, photocraft_color::ColorMode::Indexed);
     s
 }

@@ -18,6 +18,7 @@ pub(crate) mod selection;
 mod momentary_zoom_scrubby_tests;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use craft::behavior::geometry::SnapLine;
 use craft::behavior::kurbo::Size;
@@ -112,6 +113,9 @@ pub(crate) struct CanvasTools {
     gesture_on: Option<(u64, CanvasHost)>,
     /// The active document which an inactive Eyedropper gesture deliberately left active.
     inactive_eyedropper_from: Option<u64>,
+    /// Secondary angles before their first shared update, keyed by document identity. Keep these through an option
+    /// change so cancelling a live drag can still undo its earlier updates without changing any other camera state.
+    rotation_before: HashMap<photocraft_doc::DocId, f32>,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -146,12 +150,36 @@ impl Default for CanvasTools {
             crop: Default::default(),
             gesture_on: None,
             inactive_eyedropper_from: None,
+            rotation_before: HashMap::new(),
             #[cfg(test)]
             frames: None,
             #[cfg(test)]
             last_response: None,
         }
     }
+}
+
+/// The live overview belongs only to the document whose mouse gesture started it.
+pub(crate) fn birds_eye_view(app: &PhotocraftApp, idx: usize) -> Option<craft::ui::canvas::BirdsEyeView> {
+    let id = app.session.documents().get(idx)?.doc.id.0;
+    let (started, _) = app.canvas_tools.gesture_on?;
+    (started == id).then(|| app.canvas_tools.hand.birds_eye_view()).flatten()
+}
+
+/// A floating status readout uses raw canvas zoom, and only the canvas that owns the gesture
+/// may replace its shown Fit value with the captured zoom.
+pub(crate) fn floating_status_zoom(app: &PhotocraftApp, host: CanvasHost, shown_zoom: f64) -> f64 {
+    let Some(st) = app.session.documents().get(host.idx) else { return shown_zoom };
+    if app.canvas_tools.gesture_on != Some((st.doc.id.0, host)) {
+        return shown_zoom;
+    }
+    app.canvas_tools.hand.birds_eye_view().map_or(shown_zoom, |overview| overview.original().zoom)
+}
+
+/// The captured zoom remains in the title and status while the actual canvas is temporarily fitted.
+pub(crate) fn display_zoom(app: &PhotocraftApp, idx: usize) -> Option<f32> {
+    let overview = birds_eye_view(app, idx)?;
+    Some((overview.original().zoom * f64::from(app.canvas_ppp())) as f32)
 }
 
 /// The tool families: each has one module that builds its tool and drains what the host reported.
@@ -385,6 +413,9 @@ struct Preflight<'a, 'x> {
     command_yields: bool,
     /// Rotate View's primary drag can go to Move when the unmodified Command chord is held.
     rotate_view_stand_in: bool,
+    /// Only the active docked document owns the selected Rotate View tool's idle Escape. Other picks and floating
+    /// windows retain their key routing; cancelling a running gesture is handled separately by the host.
+    idle_rotation_document: Option<usize>,
     /// Perspective Crop with nothing pending gives a primary ⌘ press to Move; with ⌥ as well it still draws its box.
     perspective_stand_in: bool,
     /// The Ruler, Color Sampler, Count and Note tools give a primary ⌘ press to Move, as the painting tools do, so ⌘
@@ -472,6 +503,12 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        if matches!(key, ToolKey::Cancel)
+            && cx.gesture_id().is_none()
+            && self.idle_rotation_document.is_some_and(|index| self.scope.with_app(|app| app.session.active_index() != Some(index)))
+        {
+            return false;
+        }
         if self.inner.key(key, cx) {
             return true;
         }
@@ -769,7 +806,7 @@ fn with_rig<R>(
             && !dialog_picked
             && let Some(state) = eyedropper.take()
         {
-            alt_t = Some(super::eyedropper_tool::stand_in_tool(&scope, state, host));
+            alt_t = Some(crate::gradient_ui::tool::alt_stop_tool(&scope, host).unwrap_or_else(|| super::eyedropper_tool::stand_in_tool(&scope, state, host)));
         } else if source_wanted
             && !dialog_picked
             && let Some(state) = retouch.take()
@@ -779,6 +816,8 @@ fn with_rig<R>(
         let alt_stand_in = alt_t.is_some();
         let command_yields = command_t.is_some() && fam == Family::Zoom;
         let rotate_view_stand_in = rotate_view && command_t.is_some();
+        let idle_rotation_document =
+            (rotate_view && !dialog_picked && !transform_picked && !symmetry_picked && !scale_ruler && host.window.is_none()).then_some(host.idx);
         let perspective_stand_in = perspective_idle && command_t.is_some();
         // The Color Sampler keeps a plain ⌘ press that lands on one of its points (its own `takes`).
         let analysis_stand_in = fam == Family::Analysis && command_t.is_some() && tool != Tool::ColorSampler;
@@ -792,6 +831,7 @@ fn with_rig<R>(
             alt_stand_in,
             command_yields,
             rotate_view_stand_in,
+            idle_rotation_document,
             perspective_stand_in,
             analysis_stand_in,
             own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
@@ -985,7 +1025,7 @@ pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) ->
 /// first, so a fed stroke shows in the pass's picture), and a pan or a Zoom click follows into the other windows when
 /// Scroll All Windows or Zoom All Windows asks.
 pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
-    super::paint_tool::drain(app, &mut tools.paint, response);
+    super::paint_tool::drain(app, &mut tools.paint, host.is_primary(app));
     selection::drain(app, &mut tools.selection, response);
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
     crate::vector_ui::host::drain(app, &mut tools.vector, response);
@@ -1002,6 +1042,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
     crate::perspective_crop_ui::drain(app, &mut tools.perspective, response);
+    follow_rotation_gesture(app, tools, response);
     // The other views follow the canvas `host` the pass ran on: the main window's canvas or pane showing one view of
     // the document, or a document window.
     let source = host.window.map_or(Source::Main { idx: host.idx, view: host.view }, Source::Window);
@@ -1015,6 +1056,57 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     // framework gives a press no way to start a momentary tool, so the press stays ignored.
 }
 
+/// Applies an explicit Reset View angle without a gesture rollback journal. Typed angle edits and idle Escape
+/// stay local. Floating document windows retain their existing per-document behavior until measured.
+pub(crate) fn follow_rotation(app: &mut PhotocraftApp, angle: f64) {
+    rotate_windows(app, angle, None);
+}
+
+/// Follows live drag angles and restores each secondary view's own angle if that gesture is cancelled.
+fn follow_rotation_gesture(app: &mut PhotocraftApp, tools: &mut CanvasTools, response: &ToolHostResponse) {
+    if response.cancelled || response.gesture == Some(GesturePhase::Cancel) {
+        let before = std::mem::take(&mut tools.rotation_before);
+        for (document, view) in app.session.documents().iter().zip(app.ui.views.iter_mut()) {
+            if let Some(angle) = before.get(&document.doc.id) {
+                view.rotation = *angle;
+            }
+        }
+        return;
+    }
+    if let Some(angle) = response.rotation {
+        rotate_windows(app, angle, Some(&mut tools.rotation_before));
+    }
+    if response.gesture == Some(GesturePhase::Commit) {
+        tools.rotation_before.clear();
+    }
+}
+
+fn rotate_windows(app: &mut PhotocraftApp, angle: f64, mut before: Option<&mut HashMap<photocraft_doc::DocId, f32>>) {
+    if !app.ui.tool_options.rotate_all_windows || !angle.is_finite() {
+        return;
+    }
+    let documents = app.session.documents();
+    let Some(active) = app.session.active_index().and_then(|index| documents.get(index)) else { return };
+    let floating = &app.ui.document_windows.floating;
+    let extra_views = &app.ui.extra_views;
+    // `app.ui.views` holds each document's front view (#16893): it rotates while that view is docked.
+    let is_floating = |document| floating.iter().any(|(group, _)| group.documents.contains(&extra_views.front(document)));
+    if is_floating(active.doc.id) {
+        return;
+    }
+    let angle = craft::behavior::geometry::crop::normalized_angle(angle) as f32;
+    for (document, view) in documents.iter().zip(app.ui.views.iter_mut()) {
+        if !is_floating(document.doc.id) {
+            if document.doc.id != active.doc.id
+                && let Some(before) = before.as_deref_mut()
+            {
+                before.entry(document.doc.id).or_insert(view.rotation);
+            }
+            view.rotation = angle;
+        }
+    }
+}
+
 /// Ends the gesture of the canvas `host` now, without a commit: the tool or the document changed. Call it before the
 /// app replaces the tool, with `app.ui.tool` still the selected tool of the gesture's pass. The host is built with the
 /// pass's stand-ins and momentary set, so a gesture the ⌘ Move, an Alt stand-in or a held Hand runs is cancelled on
@@ -1023,10 +1115,10 @@ pub(crate) fn tool_changed(app: &mut PhotocraftApp, ctx: &egui::Context, host: C
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let id = host.canvas_id();
     let primary = host.is_primary(app);
-    with_rig(app, ctx, host, &mut tools, primary, BodyShown::default(), |selected, tool_host| {
-        // A cancel asks for nothing the app acts on: no PhotoCraft tool opens a link when its gesture is cancelled.
-        let _ = tool_host.cancel(ctx, id, selected, CancelReason::HostChanged);
+    let response = with_rig(app, ctx, host, &mut tools, primary, BodyShown::default(), |selected, tool_host| {
+        tool_host.cancel(ctx, id, selected, CancelReason::HostChanged)
     });
+    follow_rotation_gesture(app, &mut tools, &response);
     app.canvas_tools = tools;
 }
 

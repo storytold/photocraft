@@ -1273,6 +1273,85 @@ fn a_dialog_toggled_step_pauses_playback_and_resumes_on_ok() {
     assert!(v.get("paused").is_none());
 }
 
+/// Image Size and Canvas Size steps with the dialog toggle on stop at their dialog, filled with the recorded size (#24997).
+#[test]
+fn a_dialog_toggled_sizing_step_shows_its_dialog() {
+    for command in ["image.imageSize", "image.canvasSize"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+        let size = |app: &PhotocraftApp| app.session.active().unwrap().doc.size;
+        let before = size(&app);
+        let mut a = new_action("Size", vec![(command.into(), json!({"width": 20, "height": 15})), ("select.all".into(), json!({}))]);
+        a.dialogs.insert(0);
+        add_action(&mut app, a);
+        let v = play(&mut app, &json!({"action": "Size"})).unwrap();
+        let id = v["paused"]["dialog"].as_u64().unwrap_or_else(|| panic!("{command}: {v}"));
+        assert_eq!(dialog_fields(&app, id)["width"], 20, "{command}: the dialog opens on the recorded size");
+        assert_eq!(size(&app), before, "{command}: nothing is resized before OK");
+        answer_ok(&mut app, id).unwrap();
+        assert!(size(&app).width < before.width, "{command}: OK applies the dialog's size");
+        assert!(app.session.active().unwrap().doc.selection.is_some(), "{command}: the step after the dialog ran");
+        // Cancel stops the action there.
+        app.run("select.deselect", json!({})).unwrap();
+        let resized = size(&app);
+        let v = play(&mut app, &json!({"action": "Size"})).unwrap();
+        answer_cancel(&mut app, v["paused"]["dialog"].as_u64().unwrap()).unwrap();
+        assert_eq!(size(&app), resized, "{command}");
+        assert!(app.session.active().unwrap().doc.selection.is_none(), "{command}: Cancel stopped the action");
+    }
+}
+
+/// OK on an unchanged sizing dialog does what the step does without its dialog, whatever form the size was recorded in:
+/// a percentage, points, sides of another aspect ratio, a relative canvas, an anchor and an extension colour.
+#[test]
+fn an_unchanged_sizing_dialog_applies_the_recorded_step() {
+    let small = json!({"width": 40, "height": 30, "resolution": 144});
+    let large = json!({"width": 400, "height": 300, "resolution": 72});
+    let deep = json!({"width": 40, "height": 30, "depth": 32});
+    let cases = [
+        (&small, "image.imageSize", json!({"percent": 50})),
+        (&small, "image.imageSize", json!({"width": 18, "units": "pt"})),
+        // The sides round apart from the aspect ratio: 1.5 % is 6 x 4.5, and 1.5 pt is 1.5 x 1.125 px.
+        (&large, "image.imageSize", json!({"percent": 1.5})),
+        (&large, "image.imageSize", json!({"width": 1.5, "units": "pt"})),
+        (&small, "image.imageSize", json!({"width": 30, "height": 10})),
+        // Keep Print Size with only a resolution: the pixels follow it, whatever the ruler unit.
+        (&large, "image.imageSize", json!({"resolution": 144, "resample": "bicubic", "keepPrintSize": true})),
+        (&small, "image.canvasSize", json!({"width": 25, "units": "percent"})),
+        (&small, "image.canvasSize", json!({"width": 50, "units": "percent", "relative": true, "anchor": "topLeft", "extensionColor": "white"})),
+        (&small, "image.canvasSize", json!({"height": 10, "relative": true, "anchor": "bottom", "extensionColor": "foreground"})),
+        // The named Gray is not #808080 on a 32-bit document.
+        (&deep, "image.canvasSize", json!({"width": 60, "height": 30, "anchor": "left", "extensionColor": "gray"})),
+    ];
+    for (document, command, params) in cases {
+        let run = |dialog: bool| {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            // Pixel rulers: a dialog in a print unit would keep the print size by itself.
+            app.session.prefs.edit(|p| p.units_and_rulers.rulers = photocraft_engine::prefs::Unit::Pixels);
+            app.run("file.new", document.clone()).unwrap();
+            app.run("edit.fill", json!({"color": [0.25, 0.25, 0.25]})).unwrap();
+            let mut a = new_action("Size", vec![(command.into(), params.clone())]);
+            if dialog {
+                a.dialogs.insert(0);
+            }
+            add_action(&mut app, a);
+            let v = play(&mut app, &json!({"action": "Size"})).unwrap();
+            if dialog {
+                let id = v["paused"]["dialog"].as_u64().unwrap_or_else(|| panic!("{command} {params}: {v}"));
+                answer_ok(&mut app, id).unwrap();
+            }
+            let doc = &app.session.active().unwrap().doc;
+            let background = doc.background().unwrap().surface().unwrap();
+            let (w, h) = (doc.size.width as i32, doc.size.height as i32);
+            (doc.size, [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].map(|(x, y)| background.pixel(x, y)))
+        };
+        let played = run(false);
+        let size = |key: &str| document[key].as_u64().unwrap() as u32;
+        assert_ne!(played.0, photocraft_engine::doc::Size::new(size("width"), size("height")), "{command} {params} changes the size");
+        assert_eq!(run(true), played, "{command} {params}");
+    }
+}
+
 #[test]
 fn equalize_step_with_a_selection_opens_its_choices() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -2086,6 +2165,26 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
     app.automation_input = false;
     assert!(app.session.active().unwrap().doc.selection.is_none(), "the denied step did not run");
     assert!(app.ui.status.contains("select.all denied"), "{}", app.ui.status);
+}
+
+/// A shortcut-played action that fails on Exposure keeps its "Step N (id) failed" status line (the played action's
+/// status is not translated a second time on the shortcut path).
+#[test]
+fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    add_action(&mut app, new_action("Expose", vec![("image.adjustments.exposure".into(), json!({"exposure": -1}))]));
+    assign_shortcut(&mut app, "Expose", "F9").unwrap();
+    let ctx = app.ctx().clone();
+    let catalog = "\tExposure needs an RGB or Grayscale document (this one is {mode})\tL'exposition exige un document RVB (celui-ci est {mode})\n";
+    let cases = [
+        (crate::i18n::Lang::EN, "Exposure needs an RGB or Grayscale document (this one is CMYK Color)"),
+        (crate::i18n::fixture_lang("fr", catalog), "L'exposition exige un document RVB (celui-ci est CMYK Color)"),
+    ];
+    for (lang, expected) in cases {
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
+        assert_eq!(app.ui.status, format!("Step 1 (image.adjustments.exposure) failed: {expected}"));
+    }
 }
 
 #[test]

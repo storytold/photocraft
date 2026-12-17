@@ -31,8 +31,9 @@ photocraft-ui-egui = { workspace = true }
 craft-tablet = { workspace = true }
 # The framework facade: `craft::host` (Wake, window services), `craft::menu` (the macOS menu bar)
 # and `craft::automation` (the control server, the agent link and the launcher's agents switch);
-# `craft::platform::trash` for RAW Develop's Done (raws marked for deletion).
-craft = { workspace = true, features = ["ui", "menu", "automation-agents", "control-agents", "platform-trash"] }
+# `craft::platform::trash` for RAW Develop's Done (raws marked for deletion); `ui-app` for
+# `craft::ui::shell::embed::listed_monitors`, the window system that lists the connected monitors (#13599).
+craft = { workspace = true, features = ["ui", "ui-app", "menu", "automation-agents", "control-agents", "platform-trash"] }
 craft-nightly = { workspace = true }
 eframe = { workspace = true, features = ["wgpu", "accesskit", "wayland", "x11", "persistence", "clipboard"] }
 egui = { workspace = true }

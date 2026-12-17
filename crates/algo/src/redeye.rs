@@ -161,6 +161,99 @@ fn is_pupil_shaped(mask: &[bool], w: usize, h: usize, origin: (i32, i32), click:
     long <= 3.0 * short && n as f64 >= 0.25 * long * short
 }
 
+/// How red a pixel is: `(R − max(G, B)) / R`, 0..=1.
+fn redness(p: [f32; 4]) -> f32 {
+    let (r, g, b) = (p[0], p[1], p[2]);
+    if r > 1.0e-6 { ((r - g.max(b)) / r).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// Redness bars tried after the plain red mask, from the weakest. Pinkish skin under a flash
+/// (225,160,150) is about 0.29.
+const REDNESS_BARS: [f32; 11] = [0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80];
+
+/// The pupil region the click finds in the red mask `red`: the red pixels flood-filled from the
+/// one nearest the click, if shaped like a pupil. Flash-lit skin passes the red test too, and a
+/// pupil that touches it (an eyelid over the pupil, no white around the iris) floods into the skin
+/// and runs out of the search box (#25049). The reference still corrects that pupil, so the red
+/// mask is narrowed to ever redder pixels until the region is shaped like a pupil, less the skin
+/// it still holds ([`peel_skin`]).
+fn find_pupil(
+    px: &[[f32; 4]],
+    red: &[bool],
+    (w, h): (usize, usize),
+    origin: (i32, i32),
+    click: (i32, i32),
+    (radius, context): (f32, f32),
+) -> Option<Vec<bool>> {
+    let mut plain = red.to_vec();
+    let seed = nearest_seed(&plain, w, h, origin, click, radius)?;
+    flood_keep(&mut plain, w, h, seed);
+    if is_pupil_shaped(&plain, w, h, origin, click, context) {
+        return Some(plain);
+    }
+    for bar in REDNESS_BARS {
+        let mut mask: Vec<bool> = red.iter().zip(px).map(|(&on, &p)| on && redness(p) >= bar).collect();
+        let seed = nearest_seed(&mask, w, h, origin, click, radius)?;
+        flood_keep(&mut mask, w, h, seed);
+        if !is_pupil_shaped(&mask, w, h, origin, click, context) {
+            continue;
+        }
+        let leaked: Vec<bool> = plain.iter().zip(&mask).map(|(&p, &m)| p && !m).collect();
+        if !peel_skin(px, &mut mask, &leaked, w) {
+            continue;
+        }
+        // Peeling can split the region; keep only the part nearest the click.
+        let Some(seed) = nearest_seed(&mask, w, h, origin, click, radius) else { continue };
+        flood_keep(&mut mask, w, h, seed);
+        if is_pupil_shaped(&mask, w, h, origin, click, context) {
+            return Some(mask);
+        }
+    }
+    None
+}
+
+/// How much redder (median) than the left-out skin a narrowed region must be to be a pupil. A pale
+/// pink pupil (235,150,160 to 190,100,110) on flash-lit skin beats it by about 0.08; a redder patch
+/// of that skin (225,150,140) by 0.044.
+const PUPIL_OVER_SKIN: f32 = 0.05;
+
+fn median_redness(px: &[[f32; 4]], mask: &[bool]) -> Option<f32> {
+    let mut v: Vec<f32> = px.iter().zip(mask).filter(|(_, on)| **on).map(|(p, _)| redness(*p)).collect();
+    v.sort_by(f32::total_cmp);
+    v.get(v.len() / 2).copied()
+}
+
+/// Drops the skin the narrowed `region` still holds next to the skin it left out (`leaked`), such
+/// as a redder patch of lid against the pupil (#25049): from the region's pixels that touch the
+/// left-out skin, it removes those whose redness is nearer the skin's than the pupil's, and goes
+/// on inward through such pixels. The reference leaves such skin about as it was.
+///
+/// False when the region is no pupil: its median redness does not beat the skin's by
+/// [`PUPIL_OVER_SKIN`], as for that patch of lid alone on a second click.
+fn peel_skin(px: &[[f32; 4]], region: &mut [bool], leaked: &[bool], w: usize) -> bool {
+    let (Some(skin), Some(core)) = (median_redness(px, leaked), median_redness(px, region)) else { return false };
+    let n = region.len();
+    if w == 0 || core - skin < PUPIL_OVER_SKIN {
+        return false;
+    }
+    let near_skin = |i: usize| px.get(i).is_some_and(|p| (redness(*p) - skin).abs() < (redness(*p) - core).abs());
+    let neighbours = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), i.checked_add(w).filter(|&d| d < n)]
+    };
+    let on = |m: &[bool], i: usize| m.get(i).copied().unwrap_or(false);
+    let mut stack: Vec<usize> = (0..n).filter(|&i| on(region, i) && near_skin(i) && neighbours(i).into_iter().flatten().any(|j| on(leaked, j))).collect();
+    while let Some(i) = stack.pop() {
+        let Some(slot) = region.get_mut(i) else { continue };
+        if !*slot {
+            continue;
+        }
+        *slot = false;
+        stack.extend(neighbours(i).into_iter().flatten().filter(|&j| on(region, j) && near_skin(j)));
+    }
+    true
+}
+
 /// Darkening at the core for a Darken Amount fraction `t` in 0..=1 (before the redness weight).
 fn depth(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
@@ -187,10 +280,7 @@ fn measure(px: &[[f32; 4]], mask: &[bool], w: usize) -> Option<Pupil> {
         n += 1.0;
         sx += (i % w) as f64 + 0.5;
         sy += (i / w) as f64 + 0.5;
-        let (r, g, b) = (p[0], p[1], p[2]);
-        if r > 1.0e-6 {
-            red += f64::from(((r - g.max(b)) / r).clamp(0.0, 1.0));
-        }
+        red += f64::from(redness(*p));
     }
     if n < 1.0 {
         return None;
@@ -300,13 +390,9 @@ pub fn apply_in_window(px: &mut [[f32; 4]], (w, h): (usize, usize), click: (i32,
     if plain_skin {
         return soften_skin(px, w, origin, click, radius);
     }
-    let Some(seed) = nearest_seed(&hard, w, h, origin, click, radius) else {
+    let Some(hard) = find_pupil(px, &hard, (w, h), origin, click, (radius, context)) else {
         return 0;
     };
-    flood_keep(&mut hard, w, h, seed);
-    if !is_pupil_shaped(&hard, w, h, origin, click, context) {
-        return 0;
-    }
     let Some(pupil) = measure(px, &hard, w) else {
         return 0;
     };
@@ -501,3 +587,7 @@ mod neutral_result_tests;
 #[cfg(test)]
 #[path = "redeye_search_area_tests.rs"]
 mod search_area_tests;
+
+#[cfg(test)]
+#[path = "redeye_flash_skin_tests.rs"]
+mod flash_skin_tests;

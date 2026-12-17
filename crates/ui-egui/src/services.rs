@@ -385,6 +385,7 @@ pub struct AutomationServices {
     pub write: Option<AutomationWriteFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
+    pub replaces_file: Option<SameFileFn>,
     pub save: Option<AutomationSaveFn>,
     pub command: Option<AutomationCommandFn>,
     pub authorize: Option<AutomationAuthorizeFn>,
@@ -409,12 +410,15 @@ pub type ClipboardGetFn = Box<dyn FnMut() -> Result<Option<(u32, u32, Vec<u8>)>,
 /// Read original SVG markup for an explicit Paste As. A read error preserves the internal copy.
 pub type ClipboardGetSvgFn = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String>>;
 
-/// Read plain text from the OS clipboard for a type-edit paste that no window paste reply answers (automation).
-/// `Ok(None)`: no text there.
+/// Read plain text from the OS clipboard: for an explicit paste action, and for a type-edit paste that no window paste
+/// reply answers (automation). `Ok(None)`: no text there.
 pub type ClipboardGetTextFn = Box<dyn FnMut() -> Result<Option<String>, String>>;
 
 /// Whether the last clipboard read found no way to reach the OS clipboard at all.
 pub type ClipboardUnreadableFn = Box<dyn Fn() -> bool>;
+
+/// Whether the OS clipboard currently holds pasteable content of a given kind (#18253).
+pub type ClipboardHasFn = Box<dyn Fn() -> bool>;
 
 /// An editor selected by the user, never an executable supplied by document metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -582,8 +586,8 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
-    /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion);
-    /// `None` on the web and in tests that install none, where no file moves.
+    /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
+    /// menu set's `.mnu` file); `None` on the web and in tests that install none.
     pub trash: Option<TrashFn>,
     /// Size and modification time of a file (native); `None` on the web, where Save never
     /// writes back to a file.
@@ -609,6 +613,7 @@ pub struct Services {
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation
     /// open is not listed there.
     pub automation_locate: Option<AutomationLocateFn>,
+    pub automation_replaces_file: Option<SameFileFn>,
     pub automation_command: Option<AutomationCommandFn>,
     /// Same policy as [`Self::automation_command`], as a function pointer the engine calls for
     /// each step of `actions.play`. Installed on the session only while a control request or
@@ -649,13 +654,21 @@ pub struct Services {
     /// SVG text copied by another app: imported only by an explicit pixels/path/shape paste,
     /// and read after an ordinary paste too, only to remember which SVG came with that image.
     pub clipboard_get_svg: Option<ClipboardGetSvgFn>,
-    /// Plain text on the OS clipboard, read by a type-edit paste that no window paste reply answers: `ui.key` Ctrl+V and
-    /// `ui.menu.invoke edit.paste` under automation (#18254). `None` where the host has no reader: the paste then asks
-    /// the window.
+    /// Plain text on the OS clipboard, read only by explicit text pastes, never while drawing a menu; also by a type-edit
+    /// paste that no window paste reply answers: `ui.key` Ctrl+V and `ui.menu.invoke edit.paste` under automation
+    /// (#18254). `None` where the host has no reader: the type-edit paste then asks the window.
     pub clipboard_get_text: Option<ClipboardGetTextFn>,
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
+    /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
+    /// text from image content (#18253); `None` when the host can't probe.
+    pub clipboard_has_text: Option<ClipboardHasFn>,
+    /// Whether the OS clipboard holds content the image getter pastes although it also holds text (copied image
+    /// files, SVG source): a `true` keeps image Paste enabled beside text. `false` or `None`: enablement falls back
+    /// to `clipboard_get_image` being installed, except when [`Self::clipboard_has_text`] reports text (#18253).
+    /// Both probes run when the window gains focus or the app copies, never on idle frames.
+    pub clipboard_has_image: Option<ClipboardHasFn>,
     /// Preferences persistence: the platform config directory on native, browser storage on
     /// the web (see `prefs_ui`).
     #[cfg(target_arch = "wasm32")]
@@ -738,6 +751,7 @@ impl Services {
         self.automation_write = a.write;
         self.automation_open_pcraft = a.open_pcraft;
         self.automation_locate = a.locate;
+        self.automation_replaces_file = a.replaces_file;
         self.automation_save = a.save;
         self.automation_command = a.command;
         self.automation_authorize = a.authorize;

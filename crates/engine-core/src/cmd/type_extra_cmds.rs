@@ -74,11 +74,6 @@ fn has_box_text(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn has_defaults(s: &Session) -> std::result::Result<(), String> {
-    has_format_target(s)?;
-    s.type_defaults.as_ref().map(|_| ()).ok_or_else(|| "no default type styles have been saved".into())
-}
-
 // ---------- helpers ----------
 
 /// Edits a type layer as one history step and re-renders it. `f` gets the document's resolution
@@ -168,7 +163,9 @@ fn set_aa(s: &mut Session, p: &Value, aa: AntiAlias) -> Result<Value> {
 }
 
 fn set_orientation(s: &mut Session, p: &Value, o: Orientation) -> Result<Value> {
-    with_text_targets(s, p, "Change Text Orientation", |t, _| {
+    // Named after the result, as in the reference (#12048).
+    let label = if o == Orientation::Vertical { "Vertical Orientation" } else { "Horizontal Orientation" };
+    with_text_targets(s, p, label, |t, _| {
         t.orientation = o;
         Ok(())
     })?;
@@ -541,18 +538,27 @@ fn attach_to_path(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "start": start, "flip": flip}))
 }
 
-/// Type on a path's own path in document space (#9114): what the Direct Selection tool shows and
-/// edits, as Photoshop's Type Path. `None` unless `t` is type on a path.
+/// The type layer's own path in document space: what the Direct Selection tool shows and edits, as
+/// the reference application's Type Path. Type on a path follows it (#9114); area type wraps inside
+/// it, every subpath with its operation (#12313). `None` for point and paragraph text.
 pub fn type_path(t: &TextLayer) -> Option<Path> {
-    let TextShape::Path { path, .. } = &t.shape else { return None };
+    let path = match &t.shape {
+        TextShape::Path { path, .. } => path,
+        TextShape::Area { path } => return Some(path.transform(&t.transform)),
+        _ => return None,
+    };
     let map = |q: Point| t.transform.apply(q);
     let knots = path.knots.iter().map(|k| Knot { anchor: map(k.anchor), in_ctrl: map(k.in_ctrl), out_ctrl: map(k.out_ctrl), smooth: k.smooth }).collect();
     Some(Path::new(vec![Subpath { closed: path.closed, knots, op: path.op }]))
 }
 
-/// Puts an edited [`type_path`] back into `t` (its text space), keeping where the type starts and
-/// which side it runs on. It must still be one subpath with two or more points.
+/// Puts an edited [`type_path`] back into `t` (its text space). Type on a path keeps where the type
+/// starts and which side it runs on, and must still be one subpath with two or more points; area
+/// type must still enclose an area, and its text wraps again inside the edited path.
 pub fn set_type_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
+    if matches!(t.shape, TextShape::Area { .. }) {
+        return set_area_path(t, edited);
+    }
     let TextShape::Path { start, end, flip, .. } = &t.shape else { return Err(EngineError::Other("the type layer is not on a path".into())) };
     let (start, end, flip) = (*start, *end, *flip);
     let [sub] = edited.subpaths.as_slice() else { return Err(EngineError::Other("type on a path follows one path".into())) };
@@ -570,6 +576,31 @@ pub fn set_type_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
         return Err(EngineError::Other("the path cannot be mapped into the type layer".into()));
     }
     t.shape = TextShape::Path { path: Subpath { closed: sub.closed, knots, op: sub.op }, start, end, flip };
+    Ok(())
+}
+
+/// [`set_type_path`] for area type (#12313): the edited path, mapped into text space, replaces the
+/// one the text wraps inside, within the limits `type.fillPath` sets. An edit that leaves no area
+/// (the path dragged flat, its last closed subpath opened) is refused, so the text never loses its
+/// area.
+fn set_area_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
+    let knots = edited.subpaths.iter().fold(0usize, |n, s| n.saturating_add(s.knots.len()));
+    if knots > photocraft_text::area::MAX_AREA_KNOTS {
+        return Err(EngineError::Other("the type path has too many anchor points".into()));
+    }
+    let inv = t.transform.inverse().ok_or_else(|| EngineError::Other("the type layer's transform cannot be inverted".into()))?;
+    let path = edited.transform(&inv);
+    if !path.subpaths.iter().flat_map(|s| s.knots.iter()).all(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().all(|q| q.x.is_finite() && q.y.is_finite())) {
+        return Err(EngineError::Other("the path cannot be mapped into the type layer".into()));
+    }
+    let area = photocraft_text::area::AreaShape::new(&path, t.orientation == Orientation::Vertical);
+    if area.is_none() && path.subpaths.iter().any(|s| !s.knots.is_empty()) && photocraft_text::area::path_bounds(&path).is_none() {
+        return Err(EngineError::Other("the type path has a point beyond the largest coordinate area type allows (10,000,000 px)".into()));
+    }
+    if !area.is_some_and(|a| a.encloses_area()) {
+        return Err(EngineError::Other("area type needs a closed path that encloses an area".into()));
+    }
+    t.shape = TextShape::Area { path };
     Ok(())
 }
 
@@ -813,6 +844,71 @@ impl NumeralsStyle {
     }
 }
 
+/// OpenType tags of Type › OpenType's Japanese glyph forms (`jp78`, `expt`, `trad`): at most one
+/// is on per run.
+pub const JAPANESE_FORM_TAGS: [&str; 3] = ["jp78", "expt", "trad"];
+
+/// The Japanese glyph form of a run: the default form or one of the three Type › OpenType rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JapaneseForm {
+    Default,
+    Jp78,
+    Expert,
+    Traditional,
+}
+
+impl JapaneseForm {
+    /// The three menu rows, in menu order.
+    pub const ROWS: [Self; 3] = [Self::Jp78, Self::Expert, Self::Traditional];
+
+    /// Command-id suffix after `type.openType.` (`default` is not a row).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Jp78 => "japanese78",
+            Self::Expert => "japaneseExpert",
+            Self::Traditional => "japaneseTraditional",
+        }
+    }
+
+    /// The OpenType tag this form turns on; `None` for the default form.
+    pub const fn tag(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Jp78 => Some("jp78"),
+            Self::Expert => Some("expt"),
+            Self::Traditional => Some("trad"),
+        }
+    }
+
+    /// The row for a `type.openType.*` suffix (`japanese78`, `japaneseExpert`, `japaneseTraditional`).
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ROWS.into_iter().find(|f| f.id() == id)
+    }
+}
+
+/// The Japanese glyph form of a character style: the first of [`JAPANESE_FORM_TAGS`] that is on.
+pub fn japanese_form_of(st: &photocraft_doc::text::CharStyle) -> JapaneseForm {
+    JapaneseForm::ROWS.into_iter().find(|f| f.tag().is_some_and(|tag| feature_on(st, tag))).unwrap_or(JapaneseForm::Default)
+}
+
+/// Japanese glyph form at character `ci` of `t` (same run pick as [`feature_on_at`]).
+pub fn japanese_form_at(t: &TextLayer, ci: usize) -> JapaneseForm {
+    style_at(t, ci).map_or(JapaneseForm::Default, |st| japanese_form_of(&st))
+}
+
+/// Whether a Japanese glyph-form row is available for `st`: the run's language is Japanese and its
+/// font has the form's feature (`has_feature(style, tag)`, a font lookup). As measured, a Latin
+/// font with Japanese as the language and a Japanese font with another language both grey it.
+pub fn japanese_form_available(
+    st: &photocraft_doc::text::CharStyle,
+    form: JapaneseForm,
+    has_feature: impl FnOnce(&photocraft_doc::text::CharStyle, &str) -> bool,
+) -> bool {
+    let japanese = photocraft_text::cjk::locale_script(st.language.as_deref()) == Some(photocraft_text::cjk::CjkScript::Japanese);
+    japanese && form.tag().is_some_and(|tag| has_feature(st, tag))
+}
+
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
 /// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
@@ -824,7 +920,7 @@ pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
 }
 
 /// The character style at character `ci` of `t`: its run's, or past the end the last run's.
-fn style_at(t: &TextLayer, ci: usize) -> Option<photocraft_doc::text::CharStyle> {
+pub fn style_at(t: &TextLayer, ci: usize) -> Option<photocraft_doc::text::CharStyle> {
     let at = byte_index(&t.text, ci);
     let mut end = 0usize;
     let mut last = None;
@@ -888,12 +984,12 @@ fn set_numerals(s: &mut Session, p: &Value, style: NumeralsStyle) -> Result<Valu
     Ok(json!({"numerals": style.id()}))
 }
 
-fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+/// The type layer and character a toggle's default direction reads: the active layer among the
+/// targets (else the first one) at the range start on a single layer, else at the first character.
+fn representative_start<'s>(s: &'s Session, p: &Value) -> Result<(Option<&'s TextLayer>, usize)> {
     let ids = format_targets(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let representative = st.active_layer.filter(|id| ids.contains(id)).or_else(|| ids.first().copied());
-    // The toggle direction follows the style where the edit starts: the range start on a single
-    // layer, else the first character.
     let start_char = if p.get("layers").is_none() || p.get("layer").is_some() {
         p.get("range").and_then(Value::as_array).filter(|r| r.len() == 2).map_or(0, |r| {
             let a = r.first().and_then(Value::as_u64).unwrap_or(0);
@@ -903,13 +999,209 @@ fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Valu
     } else {
         0
     };
-    let cur = representative.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if feature_on_at(t, start_char, tag)));
+    let text = representative.and_then(|id| st.doc.layer(id)).and_then(|l| match &l.content {
+        LayerContent::Text(t) => Some(t),
+        _ => None,
+    });
+    Ok((text, start_char))
+}
+
+fn apply_japanese_form(st: &mut photocraft_doc::text::CharStyle, form: JapaneseForm) {
+    for tag in JAPANESE_FORM_TAGS {
+        set_feature(st, tag, form.tag() == Some(tag));
+    }
+}
+
+/// Type › OpenType › Japanese 78 / Expert / Traditional: one either-or value per run. Choosing the
+/// form the edit starts on goes back to the default form; `"on": false` clears the form only where
+/// it is set.
+fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<Value> {
+    let (t, start_char) = representative_start(s, p)?;
+    let cur = t.is_some_and(|t| japanese_form_at(t, start_char) == form);
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
+    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+        style_range(t, a.min(b), a.max(b), &|st| {
+            if on {
+                apply_japanese_form(st, form);
+            } else if japanese_form_of(st) == form {
+                apply_japanese_form(st, JapaneseForm::Default);
+            }
+        });
+        Ok(())
+    })?;
+    Ok(json!({"japaneseForm": if on { form.id() } else { JapaneseForm::Default.id() }, "on": on}))
+}
+
+fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+    // The toggle direction follows the style where the edit starts.
+    let (t, start_char) = representative_start(s, p)?;
+    let cur = t.is_some_and(|t| feature_on_at(t, start_char, tag));
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
     with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| set_feature(st, tag, on));
         Ok(())
     })?;
     Ok(json!({"feature": tag, "on": on}))
+}
+
+/// The tag of the Kana row: the font's horizontal kana alternates (#18312).
+pub const KANA_FEATURE_TAG: &str = "hkna";
+
+/// The tag of the Roman Italics row: the font's own italic forms for the Latin letters (#18312).
+pub const ROMAN_ITALIC_FEATURE_TAG: &str = "ital";
+
+/// The Proportional Metrics row: shown greyed and checked, as measured (#18312).
+pub const PROPORTIONAL_METRICS_COMMAND: &str = "type.openType.proportionalMetrics";
+
+/// Does a run's text language read as Japanese? The Character panel's language tags are BCP 47, so
+/// plain `ja` and every region subtag (`ja-JP`) count; other languages, and a run with no language
+/// set, do not.
+pub fn language_is_japanese(language: Option<&str>) -> bool {
+    language.is_some_and(|tag| tag.split(['-', '_']).next().is_some_and(|primary| primary.eq_ignore_ascii_case("ja")))
+}
+
+/// The first run of `t` overlapping bytes `a..b` whose text language is Japanese (#18312).
+fn japanese_run(t: &TextLayer, a: usize, b: usize) -> Option<photocraft_doc::text::CharStyle> {
+    let (a, b) = (a.min(b), a.max(b));
+    let mut at = 0usize;
+    for run in t.char_runs() {
+        let (rs, re) = (at, at + run.len);
+        at = re;
+        if rs < b && re > a && language_is_japanese(run.style.language.as_deref()) {
+            return Some(run.style);
+        }
+    }
+    None
+}
+
+/// Does the face `style` selects have the OpenType feature `tag`?
+fn face_has_feature(style: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
+    photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.style_has_feature(style, tag)
+}
+
+/// Does a run of `t` over bytes `a..b` offer the Japanese OpenType toggle `tag`: its text language is
+/// Japanese and its font has the feature, the rule of the reference application's Japanese rows (#18312)?
+fn japanese_run_offers_bytes(t: &TextLayer, a: usize, b: usize, tag: &str) -> bool {
+    let (a, b) = (a.min(b), a.max(b));
+    let mut at = 0usize;
+    t.char_runs().into_iter().any(|run| {
+        let (rs, re) = (at, at + run.len);
+        at = re;
+        rs < b && re > a && language_is_japanese(run.style.language.as_deref()) && face_has_feature(&run.style, tag)
+    })
+}
+
+/// Does a run of `t` over characters `a..b` offer the Japanese OpenType toggle `tag` (Japanese text
+/// in a font that has the feature)? The Type menu uses this for an inline edit's selection (#18312).
+pub fn japanese_run_offers(t: &TextLayer, a: usize, b: usize, tag: &str) -> bool {
+    let (a, b) = (a.min(b), a.max(b));
+    japanese_run_offers_bytes(t, byte_index(&t.text, a), byte_index(&t.text, b), tag)
+}
+
+/// Is the Japanese OpenType toggle `tag` on in the first Japanese run over characters `a..b` of
+/// `t` — the same run `toggle_japanese_feature` reads for its direction and writes? `None` when
+/// that range holds no Japanese run. The menu's Kana and Roman Italics checkmarks use this so the
+/// row and the command agree on a mixed-language selection (#18312 review).
+pub fn japanese_feature_state(t: &TextLayer, a: usize, b: usize, tag: &str) -> Option<bool> {
+    let (a, b) = (a.min(b), a.max(b));
+    japanese_run(t, byte_index(&t.text, a), byte_index(&t.text, b)).map(|style| feature_on(&style, tag))
+}
+
+/// Kana and Roman Italics need a Japanese run in a font that has the row's feature, like the
+/// Japanese form rows of the reference application (#18312). This is the parameterless rule the
+/// menus and `command.list` show: it holds as soon as any layer the command would target has such
+/// a run, because the write itself only touches the Japanese runs of that target set.
+fn has_japanese_format_target(s: &Session, tag: &str) -> std::result::Result<(), String> {
+    japanese_format_target(s, tag, &Value::Null)
+}
+
+/// The precondition of Kana and Roman Italics for a call that lists its `"layers"`: judged on those
+/// layers, which are the ones the command writes, not on the selection (#18312 review). A call
+/// naming one `"layer"` is judged with that layer active (`explicit_layer_enabled`). `None` for
+/// other commands and calls.
+pub(crate) fn japanese_feature_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    let tag = match id {
+        "type.openType.kana" => KANA_FEATURE_TAG,
+        "type.openType.romanItalics" => ROMAN_ITALIC_FEATURE_TAG,
+        _ => return None,
+    };
+    (p.get("layers").is_some() && p.get("layer").is_none()).then(|| japanese_format_target(s, tag, p))
+}
+
+/// [`has_japanese_format_target`] over the layers `p` targets, each over its whole text.
+fn japanese_format_target(s: &Session, tag: &str, p: &Value) -> std::result::Result<(), String> {
+    let ids = format_targets(s, p).map_err(|e| e.to_string())?;
+    let st = s.active().ok_or("no document open".to_string())?;
+    let texts = || ids.iter().filter_map(|id| st.doc.layer(*id)).filter_map(|l| if let LayerContent::Text(t) = &l.content { Some(t) } else { None });
+    if texts().any(|t| japanese_run_offers_bytes(t, 0, t.text.len(), tag)) {
+        Ok(())
+    } else if texts().any(|t| japanese_run(t, 0, t.text.len()).is_some()) {
+        Err(format!("the font of the targeted Japanese text has no {tag} feature"))
+    } else {
+        Err("no targeted run has Japanese as its text language".into())
+    }
+}
+
+/// The byte range [`with_text_targets`] styles for these parameters.
+fn feature_byte_range(t: &TextLayer, p: &Value) -> (usize, usize) {
+    if p.get("layers").is_some() && p.get("layer").is_none() {
+        return (0, t.text.len());
+    }
+    match p.get("range").and_then(Value::as_array).filter(|r| r.len() == 2) {
+        Some(r) => {
+            let a = r.first().and_then(Value::as_u64).unwrap_or(0) as usize;
+            let b = r.get(1).and_then(Value::as_u64).unwrap_or(a as u64) as usize;
+            let (a, b) = (a.min(b), a.max(b));
+            (byte_index(&t.text, a), byte_index(&t.text, b))
+        }
+        None => (0, t.text.len()),
+    }
+}
+
+/// Is the Japanese OpenType toggle `tag` on in the run a Kana / Roman Italics call with params `p`
+/// reads for its direction: the first Japanese run, in target order, of the range each target is
+/// written over? `None` when the targets hold no Japanese run there. The Type menu's checkmark
+/// reads this with the params its click sends, so the row shows what the click turns off (#18312).
+pub fn japanese_feature_current(s: &Session, p: &Value, tag: &str) -> Result<Option<bool>> {
+    let ids = format_targets(s, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    Ok(ids.iter().find_map(|id| {
+        st.doc.layer(*id).and_then(|l| match &l.content {
+            LayerContent::Text(t) => {
+                let (a, b) = feature_byte_range(t, p);
+                japanese_run(t, a, b).map(|style| feature_on(&style, tag))
+            }
+            _ => None,
+        })
+    }))
+}
+
+/// The Japanese toggles: `hkna` / `ital` go on the Japanese runs of the target only, so a layer or
+/// selection that also holds another language keeps its own forms (#18312). The toggle direction
+/// reads the first Japanese run the write would touch.
+fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+    let cur = japanese_feature_current(s, p, tag)?;
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or_else(|| !cur.unwrap_or(false));
+    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+        style_range(t, a.min(b), a.max(b), &|style| {
+            if language_is_japanese(style.language.as_deref()) {
+                set_feature(style, tag, on);
+            }
+        });
+        Ok(())
+    })?;
+    Ok(json!({"feature": tag, "on": on}))
+}
+
+/// Proportional Metrics is greyed in every state the issue measured, including a Japanese OpenType
+/// font that has `palt`; when it ever becomes enabled was not measured, so it never is (#18312).
+/// The text itself is always set proportionally, which is why the row also reads checked.
+fn proportional_metrics_enabled(_s: &Session) -> std::result::Result<(), String> {
+    Err("proportional metrics is always on".into())
+}
+
+fn proportional_metrics(_s: &mut Session, _p: &Value) -> Result<Value> {
+    Err(EngineError::Other("proportional metrics is always on: the row is greyed".into()))
 }
 
 // ---------- lorem ipsum / update / fonts / defaults ----------
@@ -988,18 +1280,52 @@ fn update_all(s: &mut Session) -> Result<Value> {
 /// Whether the font database cannot supply `style`'s font: the rule of the missing-font warnings,
 /// which the type controls' bracketed font names follow too.
 pub fn style_font_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
-    if style.font_family.is_empty() || fonts.has_family(&style.font_family) {
-        return false;
+    missing_font_name(fonts, style).is_some()
+}
+
+/// The name the missing-font reports give `style`'s font, or `None` when the font database
+/// supplies it ([`style_font_missing`]): its family, or its family and face when the family is
+/// installed without the face the file stored (#10142), as the reference application lists a
+/// missing face by its full name.
+pub fn missing_font_name(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> Option<String> {
+    if style.font_family.is_empty() {
+        return None;
+    }
+    if fonts.has_family(&style.font_family) {
+        if !face_missing(fonts, style) {
+            return None;
+        }
+        // Not `font_style`: that label is informational and can name a face that is installed.
+        let face = photocraft_text::fonts::fallback_style(f32::from(style.weight), style.italic);
+        return Some(format!("{} {face}", style.font_family));
     }
     // Match layout's choice: an exact PostScript face wins over the import-time family guess;
     // a heuristic family is usable only when the stored family is unavailable.
     if let Some(ps) = &style.postscript_name {
         let resolved = fonts.resolve_postscript(ps);
         if resolved.exact || fonts.has_family(&resolved.family) {
-            return false;
+            return None;
         }
     }
-    true
+    Some(style.font_family.clone())
+}
+
+/// Whether `style`'s installed family lacks the face its PostScript name stores, so layout draws
+/// the text in another face of the family (an imported "Montserrat-Black" where only Montserrat
+/// Regular is installed). Only a PostScript name of the stored family counts: a name that
+/// belongs to another family, or a style without one, keeps the family's own face.
+fn face_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
+    let Some(ps) = style.postscript_name.as_deref() else {
+        return false;
+    };
+    let key = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    let guessed = key(&photocraft_text::fonts::guess_from_postscript(ps).family);
+    let family = key(&style.font_family);
+    // The guess drops a vendor tag that ends the name's family part ("GillSansMT-Bold" gives
+    // "Gill Sans"), while the installed family keeps it ("Gill Sans MT").
+    let of_family =
+        guessed == family || (["mt", "ps", "psmt"].iter().any(|tag| family.strip_prefix(guessed.as_str()) == Some(*tag)) && key(ps).starts_with(&family));
+    of_family && !fonts.family_draws_face(&style.font_family, ps, style.weight, style.italic) && !fonts.resolve_postscript(ps).exact
 }
 
 /// The document's type layers, inside groups too.
@@ -1020,7 +1346,7 @@ pub fn has_type_layers(doc: &Document) -> bool {
     doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)))
 }
 
-/// Font families used by type layers that the font database cannot supply. A document without
+/// Fonts used by type layers that the font database cannot supply ([`missing_font_name`]). A document without
 /// type returns at once, without touching the shared text engine: the shell asks this on the UI
 /// thread for every file it opens, and waiting there for the font scan froze the window on the
 /// first open after launch (#7332).
@@ -1033,28 +1359,71 @@ pub fn missing_fonts(doc: &Document) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for t in layers {
         for r in t.char_runs() {
-            if style_font_missing(&mut engine.fonts, &r.style) && !out.contains(&r.style.font_family) {
-                out.push(r.style.font_family);
+            if let Some(name) = missing_font_name(&mut engine.fonts, &r.style)
+                && !out.contains(&name)
+            {
+                out.push(name);
             }
         }
     }
     out
 }
 
-/// Font families used by a type layer that the font database cannot supply.
+/// The missing faces of `doc`'s type layers as `(family, style)`, sorted by family and then style, without repeats:
+/// the rows of Manage Missing Fonts (#18322). The style is the run's style name, empty when the run has none.
+pub fn missing_faces(doc: &Document) -> Vec<(String, String)> {
+    let layers = type_layers(doc);
+    if layers.is_empty() {
+        return Vec::new();
+    }
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<(String, String)> = Vec::new();
+    for t in layers {
+        for r in t.char_runs() {
+            if style_font_missing(&mut engine.fonts, &r.style) {
+                out.push((r.style.font_family, r.style.font_style));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Fonts used by a type layer that the font database cannot supply ([`missing_font_name`]).
 pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<String> = Vec::new();
     for r in t.char_runs() {
-        if style_font_missing(&mut engine.fonts, &r.style) && !out.contains(&r.style.font_family) {
-            out.push(r.style.font_family);
+        if let Some(name) = missing_font_name(&mut engine.fonts, &r.style)
+            && !out.contains(&name)
+        {
+            out.push(name);
         }
     }
     out
 }
 
-/// The type layers of `doc`, inside groups too, that use a font family the font database cannot
-/// supply; `None` while the installed-font scan still runs. Unlike [`missing_fonts`] it never waits
+/// The runs of `t` whose font the font database cannot supply, as `(start, end)` character offsets (the unit
+/// `type.edit`'s `runs` take), in text order.
+pub fn missing_font_ranges(t: &TextLayer) -> Vec<(usize, usize)> {
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    // A run's `len` counts bytes: its character offset follows from the characters of the runs before it.
+    let (mut byte, mut chars) = (0usize, 0usize);
+    for r in t.char_runs() {
+        let count = t.text.get(byte..byte + r.len).map_or(0, |run| run.chars().count());
+        if count > 0 && style_font_missing(&mut engine.fonts, &r.style) {
+            out.push((chars, chars + count));
+        }
+        byte += r.len;
+        chars += count;
+    }
+    out
+}
+
+/// The type layers of `doc`, inside groups too, that use a font (a family, or a face of an
+/// installed family) the font database cannot supply; `None` while the installed-font scan still runs. Unlike [`missing_fonts`] it never waits
 /// for that scan, so the UI can ask on its own thread (#18326).
 pub fn try_layers_with_missing_fonts(doc: &Document) -> Option<Vec<LayerId>> {
     let layers: Vec<(LayerId, &TextLayer)> = doc
@@ -1072,12 +1441,12 @@ pub fn try_layers_with_missing_fonts(doc: &Document) -> Option<Vec<LayerId>> {
     Some(layers.into_iter().filter(|(_, t)| t.char_runs().into_iter().any(|r| style_font_missing(&mut engine.fonts, &r.style))).map(|(id, _)| id).collect())
 }
 
-/// Warnings for missing font families in `doc`.
+/// Warnings for missing fonts (families, or faces of installed families) in `doc`.
 pub fn missing_font_warnings(doc: &Document) -> Vec<String> {
     fonts_to_warnings(missing_fonts(doc))
 }
 
-/// Warnings for missing font families in `layer`.
+/// Warnings for missing fonts (families, or faces of installed families) in `layer`.
 pub fn missing_font_warnings_for_layer(t: &TextLayer) -> Vec<String> {
     fonts_to_warnings(missing_fonts_in_layer(t))
 }
@@ -1086,22 +1455,57 @@ fn fonts_to_warnings(fonts: Vec<String>) -> Vec<String> {
     fonts.into_iter().map(|font| format!("font '{font}' is not installed; text may render using a fallback face")).collect()
 }
 
-/// Replace missing families per `map` (missing → installed; unmapped ones → the default family).
-fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: bool) -> Result<Value> {
+/// One face's choice of `type.resolveMissingFonts`'s `faces`: the runs set in `family` with the style `style` take
+/// the family `to` (#18322).
+struct FaceChoice {
+    family: String,
+    style: String,
+    to: String,
+}
+
+/// The `faces` list of `type.resolveMissingFonts`: `[{"family", "style"?, "to"}]`; entries without a family or a
+/// target are left out.
+fn face_choices(p: &Value) -> Vec<FaceChoice> {
+    let Some(list) = p.get("faces").and_then(Value::as_array) else { return Vec::new() };
+    list.iter()
+        .filter_map(|face| {
+            let text = |key: &str| face.get(key).and_then(Value::as_str).map(str::to_owned);
+            Some(FaceChoice { family: text("family")?, style: text("style").unwrap_or_default(), to: text("to").filter(|to| !to.is_empty())? })
+        })
+        .collect()
+}
+
+/// Replace missing fonts per `faces` (a missing face, by family and style → an installed family), then per `map` (the
+/// name [`missing_font_name`] reports → an installed family); with `all`, the ones left → the default family.
+fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, faces: &[FaceChoice], all: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let missing = missing_fonts(&d.doc);
-    let pick = |f: &str| -> Option<String> {
-        if !missing.iter().any(|m| m == f) {
+    // `name` is the run's missing font as [`missing_font_name`] reports it: its family, or its family and face.
+    let pick_face = |name: &str, family: &str, style: &str| -> Option<String> {
+        if !missing.iter().any(|m| m == name) {
             return None;
         }
-        map.get(f).and_then(Value::as_str).map(str::to_string).or_else(|| all.then(|| photocraft_text::fonts::DEFAULT_FAMILY.to_string()))
+        faces
+            .iter()
+            .find(|c| c.family == family && c.style == style)
+            .map(|c| c.to.clone())
+            .or_else(|| map.get(name).and_then(Value::as_str).map(str::to_string))
+            .or_else(|| all.then(|| photocraft_text::fonts::DEFAULT_FAMILY.to_string()))
     };
     let ids: Vec<LayerId> = d.doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
     if missing.is_empty() {
         return Ok(json!({"missing": [], "replaced": 0}));
     }
-    // A map that names none of the missing families replaces nothing, and that adds no History state (#18324).
-    if !missing.iter().any(|f| pick(f).is_some()) {
+    // A map that names none of the missing families replaces nothing, and that adds no History state (#18324); so do
+    // face choices that name no missing face (#18322).
+    let picks_any = {
+        let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        type_layers(&d.doc)
+            .into_iter()
+            .flat_map(|t| t.char_runs())
+            .any(|r| missing_font_name(&mut engine.fonts, &r.style).is_some_and(|name| pick_face(&name, &r.style.font_family, &r.style.font_style).is_some()))
+    };
+    if !picks_any {
         return Ok(json!({"missing": missing, "replaced": 0}));
     }
     // The state is named after what ran: the fonts of a map, or all of them (#18324).
@@ -1120,9 +1524,11 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
                 for r in runs {
                     let missing_run = {
                         let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-                        style_font_missing(&mut engine.fonts, &r.style)
+                        missing_font_name(&mut engine.fonts, &r.style)
                     };
-                    if missing_run && let Some(to) = pick(&r.style.font_family) {
+                    if let Some(font) = missing_run
+                        && let Some(to) = pick_face(&font, &r.style.font_family, &r.style.font_style)
+                    {
                         let mut style = r.style;
                         style.font_family = to;
                         apply_char_props(&mut style, &regular);
@@ -1143,8 +1549,24 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
 }
 
 fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
+    let download = match p.get("download") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(EngineError::Other("\"download\" is true or false".into())),
+    };
+    if download {
+        if p.get("map").is_some_and(|m| !m.is_null()) || p.get("faces").is_some_and(|f| !f.is_null()) {
+            return Err(EngineError::Other("\"download\" does not go with \"map\" or \"faces\"".into()));
+        }
+        return font_download::download_missing(s, p);
+    }
+    if p.get("families").is_some_and(|f| !f.is_null()) {
+        return Err(EngineError::Other("\"families\" goes with \"download\": true".into()));
+    }
+    let faces = face_choices(p);
     match p.get("map").and_then(Value::as_object) {
-        Some(m) => replace_fonts(s, &m.clone(), false),
+        Some(m) => replace_fonts(s, &m.clone(), &faces, false),
+        None if p.get("faces").is_some() => replace_fonts(s, &serde_json::Map::new(), &faces, false),
         None => {
             let missing = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
             // The query form never replaces, so the reply always carries `replaced: 0` and its shape
@@ -1155,7 +1577,11 @@ fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn save_defaults(s: &mut Session) -> Result<Value> {
-    let t = active_text(s).map_err(EngineError::Other)?;
+    s.active().ok_or(EngineError::NoDocument)?;
+    // #18524: enabled with any open document; without a type layer active it is a no-op.
+    let Ok(t) = active_text(s) else {
+        return Ok(json!({"saved": false}));
+    };
     let c = t.char_runs().first().map(|r| r.style.clone()).unwrap_or_default();
     let pp = t.paragraph_runs().first().map(|r| r.style.clone()).unwrap_or_default();
     let out = json!({"font": c.font_family, "size": c.size_pt});
@@ -1164,6 +1590,13 @@ fn save_defaults(s: &mut Session) -> Result<Value> {
 }
 
 fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
+    s.active().ok_or(EngineError::NoDocument)?;
+    // #18524: enabled with any open document; with no type layer among the selected layers it
+    // is a no-op. Explicit `layer`/`layers`/`range` targets keep today's checks and errors.
+    let explicit = ["layer", "layers", "range"].iter().any(|k| p.get(k).is_some());
+    if !explicit && has_format_target(s).is_err() {
+        return Ok(json!({"loaded": false}));
+    }
     let (c, pp) = s.type_defaults.clone().ok_or(EngineError::Other("no default type styles have been saved".into()))?;
     with_text_targets(s, p, "Load Default Type Styles", |t, _| {
         let n = t.text.len();
@@ -1232,6 +1665,8 @@ pub fn specs() -> Vec<CommandSpec> {
     const FP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the setting applies to the whole layer)}"##;
     const NP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all)}"##;
     const OT: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"on":bool? (default: toggle representative),"range":[startChar,endChar]? (single layer; default all)}"##;
+    const PM: &str = "{} (no parameters; the row is greyed and its metrics are fixed)";
+    const JP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"on":bool? (default: this form unless the representative already has it, then the default form; one Japanese form per run),"range":[startChar,endChar]? (single layer; default all)}"##;
     // One toggle per stylistic set; a run fn can't capture, so each indexes the tag table itself.
     macro_rules! stylistic_sets {
         ($($n:literal),* $(,)?) => {
@@ -1267,6 +1702,29 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.openType.ornaments", "Ornaments", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ornm")),
         spec!("type.openType.ordinals", "Ordinals", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ordn")),
         spec!("type.openType.fractions", "Fractions", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "frac")),
+        spec!("type.openType.justificationAlternates", "Justification Alternates", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(
+            s, p, "jalt"
+        )),
+        spec!("type.openType.proportionalMetrics", "Proportional Metrics", &["Type", "OpenType"], PM, proportional_metrics_enabled, proportional_metrics),
+        spec!("type.openType.kana", "Kana", &["Type", "OpenType"], OT, |s| has_japanese_format_target(s, KANA_FEATURE_TAG), |s, p| toggle_japanese_feature(
+            s,
+            p,
+            KANA_FEATURE_TAG
+        )),
+        spec!("type.openType.romanItalics", "Roman Italics", &["Type", "OpenType"], OT, |s| has_japanese_format_target(s, ROMAN_ITALIC_FEATURE_TAG), |s, p| {
+            toggle_japanese_feature(s, p, ROMAN_ITALIC_FEATURE_TAG)
+        }),
+        spec!("type.openType.japanese78", "Japanese 78", &["Type", "OpenType"], JP, has_format_target, |s, p| set_japanese_form(s, p, JapaneseForm::Jp78)),
+        spec!("type.openType.japaneseExpert", "Japanese Expert", &["Type", "OpenType"], JP, has_format_target, |s, p| set_japanese_form(
+            s,
+            p,
+            JapaneseForm::Expert
+        )),
+        spec!("type.openType.japaneseTraditional", "Japanese Traditional", &["Type", "OpenType"], JP, has_format_target, |s, p| set_japanese_form(
+            s,
+            p,
+            JapaneseForm::Traditional
+        )),
         spec!("type.openType.numerals.default", "Default", &["Type", "OpenType", "Numerals"], NP, has_format_target, |s, p| set_numerals(
             s,
             p,
@@ -1333,16 +1791,18 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("type.detachFromPath", "Release Type from Path", &[], LP, is_path_text, detach_from_path),
         spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", has_doc, |s, _| update_all(s)),
-        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", has_doc, |s, _| replace_fonts(
+        // Kept for automation and recorded actions; the Type menu reaches it through Manage Missing Fonts (#18322).
+        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &[], "{} (with the default family)", has_doc, |s, _| replace_fonts(
             s,
             &serde_json::Map::new(),
+            &[],
             true
         )),
         spec!(
             "type.resolveMissingFonts",
-            "Resolve Missing Fonts…",
+            "Manage Missing Fonts",
             &["Type"],
-            r##"{"map":{"Missing Family":"Installed Family"}?} (no map: list the missing families)"##,
+            r##"{"map":{"Missing Font":"Installed Family"}?,"faces":[{"family":str,"style":str?,"to":str}…]? (a missing face, by family and style, to an installed family; wins over map),"download":bool=false (install the missing families the suite's font store lists, redraw the type layers that use them and say what it left out; fails when font downloads are off, which the user turns on and this never does; not with map or faces),"families":[name,…]? (only with download: true, else an error; installs only these of the missing families, ignoring case)} (no map, faces or download: list the missing fonts, each a family or a family and face; map keys are the listed names)"##,
             has_doc,
             resolve_missing
         ),
@@ -1359,10 +1819,10 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Default Type Styles",
             &["Type"],
             "{} (from the active type layer; new type layers start from them)",
-            has_text,
+            has_doc,
             |s, _| save_defaults(s)
         ),
-        spec!("type.loadDefaultTypeStyles", "Load Default Type Styles", &["Type"], FP, has_defaults, load_defaults),
+        spec!("type.loadDefaultTypeStyles", "Load Default Type Styles", &["Type"], FP, has_doc, load_defaults),
         spec!(
             "type.resetCharacter",
             "Reset Character",
@@ -1401,6 +1861,10 @@ mod saved_path_tests;
 mod type_reset_character_tests;
 
 #[cfg(test)]
+#[path = "type_opentype_justification_alternates_tests.rs"]
+mod type_opentype_justification_alternates_tests;
+
+#[cfg(test)]
 #[path = "type_update_all_layers_tests.rs"]
 mod update_all_layers_tests;
 
@@ -1417,9 +1881,32 @@ mod missing_fonts_history_tests;
 mod missing_fonts_style_tests;
 
 #[cfg(test)]
+#[path = "type_missing_face_tests.rs"]
+mod missing_face_tests;
+
+#[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]
 mod type_paste_lorem_selection_tests;
 
 #[cfg(test)]
+#[path = "type_opentype_kana_italics_tests.rs"]
+mod type_opentype_kana_italics_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_japanese_forms_tests.rs"]
+mod type_opentype_japanese_forms_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_enabled_tests.rs"]
+mod default_styles_enabled_tests;
+
+#[cfg(test)]
 #[path = "type_missing_fonts_enabled_tests.rs"]
 mod missing_fonts_enabled_tests;
+
+#[path = "type_font_download.rs"]
+mod font_download;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_download_tests.rs"]
+mod missing_fonts_download_tests;
