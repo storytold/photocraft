@@ -230,6 +230,59 @@ pub(crate) fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConvert
     document.unwrap_or_else(working)
 }
 
+/// The profile new CMYK values convert through: the active CMYK document's, otherwise the working CMYK.
+fn active_converter(app: &PhotocraftApp) -> CmykConverter {
+    document_converter(app)
+        .unwrap_or_else(|| CmykConverter::new(app.session.color().working(photocraft_doc::ColorMode::Cmyk)).unwrap_or_else(|_| CmykConverter::coated().clone()))
+}
+
+/// A tool colour's picker opens through the profile its inks were entered in, which serves only to show those inks
+/// (#24846). Once the colour is edited, the picker converts through the active profile, and the edited inks are
+/// converted again through it; back on the opening colour it returns to the opening profile.
+fn follow_active_profile(app: &mut PhotocraftApp, id: DialogId) {
+    let Some(target) = app.color_targets.get(&id).filter(|t| matches!(t, PickTarget::Foreground | PickTarget::Background)).cloned() else { return };
+    let Some(picker) = app.framework.dialogs.get_by_id::<ColorPickerDialog>(id) else { return };
+    // A library swatch keeps its own colour and values.
+    if picker.picked_swatch().is_some() {
+        return;
+    }
+    let (Some(current), opening) = (picker.current(), picker.opening()) else { return };
+    let unedited = opening == Some(current);
+    let wanted = if unedited { converter(app, &target) } else { active_converter(app) };
+    if app.tool_picker_converters.get(&id).is_some_and(|used| used.profile().same_bytes(wanted.profile())) {
+        return;
+    }
+    let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return };
+    // The dialog exposes its converter as a builder. Keep the opening colour, requests and live state.
+    let dialog = std::mem::replace(picker, ColorPickerDialog::foreground(current.color));
+    *picker = dialog.cmyk(&wanted);
+    if !unedited && let Some(values) = current.model.filter(|m| m.model == "cmyk") {
+        use craft::theme::ColorModel as _;
+        let color = CmykModel::new(wanted.clone()).to_srgb(&values.values).with_alpha(current.color.a);
+        picker.set_color(PickedColor::in_model(color, values));
+    }
+    app.tool_picker_converters.insert(id, wanted);
+}
+
+/// The colour OK stores for tool colour `background` (or the foreground) and the profile its inks stay tied to. The
+/// swatch's own inks keep the profile they were entered in; new inks convert through the active profile (#24846),
+/// also when they reach the picker without an edit pass, as automation's do.
+fn settle_inks(app: &PhotocraftApp, background: bool, picked: &PickedColor, profile: Option<CmykConverter>) -> (PickedColor, Option<CmykConverter>) {
+    use craft::theme::ColorModel as _;
+
+    let Some(inks) = inks_of(picked) else { return (*picked, profile) };
+    let c = if background { app.session.tools.background } else { app.session.tools.foreground };
+    let kept = app.session.tools.picked_role_cmyk(usize::from(background)).is_some_and(|held| same_inks(held, inks))
+        && picked.color.same_rgb8(Srgba::rgb(c[0], c[1], c[2]));
+    let active = active_converter(app);
+    if kept || profile.as_ref().is_some_and(|used| used.profile().same_bytes(active.profile())) {
+        return (*picked, profile);
+    }
+    let values = inks_model(inks);
+    let color = CmykModel::new(active.clone()).to_srgb(&values.values).with_alpha(picked.color.a);
+    (PickedColor::in_model(color, values), Some(active))
+}
+
 /// Remembers that the inks of tool colour `target` were entered through the converter its picker used.
 fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converter: CmykConverter) {
     let color = match target {
@@ -508,6 +561,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
     // A picker armed during a canvas gesture makes the Eyedropper current once the gesture ends.
     crate::dialogs::canvas_input::dropper_tool(app);
+    for &id in &ids {
+        follow_active_profile(app, id);
+    }
     live_preview::sync(app);
     for id in ids {
         match app.framework.dialogs.take_by_id::<ColorPickerDialog>(id) {
@@ -535,6 +591,11 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
     if matches!(target, PickTarget::Inapplicable) {
         return;
     }
+    // Edited inks of a tool colour settle through the working profile first, so the swatch and the history agree.
+    let (picked, profile) = match target {
+        PickTarget::Foreground | PickTarget::Background => settle_inks(app, matches!(target, PickTarget::Background), &picked, profile),
+        _ => (picked, profile),
+    };
     match commit(app, profile, target, &picked) {
         // A colour picked in the Color Picker joins the Recently Used Colors, as in Photoshop.
         Ok(_) => crate::paint_picker::remember(app, picked.color.to_rgb_array()),
