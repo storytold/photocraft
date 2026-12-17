@@ -686,13 +686,13 @@ fn td_reopens_txt2_only(layer: &TextLayer, entry: &E) -> bool {
             && file_runs.iter().all(|r| r.path(&["RunData", "StyleSheet", "Features", "AutoKern"]).and_then(E::as_i64).is_some())
             && td_runs_cover_optical(layer, file_runs)
     });
-    every_run_has_a_mode || runs.iter().all(|r| r.style.kerning != Kerning::Optical)
+    every_run_has_a_mode || runs.iter().all(|r| !matches!(r.style.kerning, Kerning::Optical | Kerning::Off))
 }
 
 /// Whether the older Photoshop's runs `file_runs` (their `/Length`s, in UTF-16 units) reach the
 /// last Optical character of `layer`: import gives a run's mode only to the characters it covers.
 fn td_runs_cover_optical(layer: &TextLayer, file_runs: &[E]) -> bool {
-    let covered = file_runs.iter().map(|r| r.get("Length").and_then(E::as_i64).unwrap_or(0).max(0)).fold(0i64, i64::saturating_add);
+    let covered = file_runs.iter().take(super::MAX_ENGINE_RUNS).map(|r| r.get("Length").and_then(E::as_i64).unwrap_or(0).max(0)).fold(0i64, i64::saturating_add);
     let mut at = 0usize;
     let mut optical_end = 0usize;
     for r in layer.char_runs() {
