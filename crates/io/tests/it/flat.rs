@@ -898,6 +898,47 @@ fn tga_32_bit_opens_its_alpha_as_a_channel_like_photoshop() {
     assert_eq!(d.layers[0].name, "Background");
 }
 
+/// A colour-mapped Targa whose pixels are 16-bit indices into a 24-bit colour map, with no
+/// TGA 2.0 footer: `image_type` 1 (raw) or 9 (RLE), 2 × 1, red then blue.
+fn tga_16_bit_index_file(image_type: u8) -> Vec<u8> {
+    // ID length, colour map present, type, map origin 0, map length 4, entry size 24,
+    // origin (0, 0), 2 × 1, pixel depth 16 (the index), descriptor 0 (bottom-left).
+    let mut b = vec![0, 1, image_type, 0, 0, 4, 0, 24, 0, 0, 0, 0, 2, 0, 1, 0, 16, 0];
+    // The colour map in BGR: red, green, blue, white.
+    b.extend_from_slice(&[0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255]);
+    if image_type == 9 {
+        b.push(1); // A raw packet of two pixels.
+    }
+    b.extend_from_slice(&[0, 0, 2, 0]); // Indices 0 and 2, little-endian.
+    b
+}
+
+/// A Targa has no signature, and the sniffer does not recognise a colour-mapped file with
+/// 16-bit indices and no footer, although the decoder reads one: the name decides, so such
+/// a file opens as the Targa it is named (or opened as), with its mapped colours.
+#[test]
+fn tga_with_16_bit_colour_map_indices_opens_by_name() {
+    for image_type in [1, 9] {
+        let bytes = tga_16_bit_index_file(image_type);
+        for name in ["palette.tga", "palette.ICB", "palette.vda", "palette.VST"] {
+            let d = import(name, &bytes).unwrap_or_else(|e| panic!("type {image_type} {name}: {e}")).document;
+            assert_eq!(d.size, photocraft_geom::Size::new(2, 1), "type {image_type} {name}");
+            let s = d.layers[0].surface().unwrap();
+            assert_eq!(s.rgba(0, 0), [1.0, 0.0, 0.0, 1.0], "type {image_type} {name}: index 0 is red");
+            assert_eq!(s.rgba(1, 0), [0.0, 0.0, 1.0, 1.0], "type {image_type} {name}: index 2 is blue");
+            assert!(d.channels.is_empty(), "type {image_type} {name}: no alpha channel");
+        }
+        // Without a Targa name the same bytes stay unrecognised, as before.
+        assert!(import("palette.bin", &bytes).is_err(), "type {image_type}: unnamed bytes are not guessed at");
+    }
+    // A malformed file named as a Targa still errors, now from the Targa decoder.
+    assert!(import("broken.tga", b"not a targa at all, just text").is_err(), "malformed .tga errors");
+    // A recognised signature still wins over a Targa name.
+    let png = export(&single(ColorMode::Rgb, SampleType::U8, false), "png", &ExportOptions::default()).unwrap();
+    let d = import("misnamed.tga", &png.bytes).unwrap().document;
+    assert_eq!(d.size, photocraft_geom::Size::new(9, 6), "PNG bytes named .tga open as the PNG");
+}
+
 /// Layer transparency is still written as the Targa's alpha when there is no alpha channel (a
 /// choice left to the maintainers in #2225); the file opens back as Photoshop opens it, with the
 /// alpha as "Alpha 1" and the colours of transparent pixels kept.
