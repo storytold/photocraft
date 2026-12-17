@@ -74,10 +74,18 @@ fn a_lone_selected_line_at_100_percent_deselects() {
         app.ui.views[i].zoom = 1.0;
         crate::canvas::testing::shown(&mut app);
         assert_eq!(app.current_zoom(), 1.0, "{tool:?}: the shifted hit test applies");
+        assert!(
+            app.session.active().unwrap().doc.selection.as_ref().unwrap().known_solid_selection().is_some(),
+            "the lone solid line uses the immediate shifted hit test at 100%"
+        );
+        let selected = mask(&app);
         let before = history(&app).0;
         click(&mut app, tool, 70.5, Modifiers::NONE);
+        assert_eq!(app.current_zoom(), 1.0, "the delivered click ran at 100% zoom");
         assert!(app.session.active().unwrap().doc.selection.is_none(), "{tool:?}: deselected");
         assert_eq!(history(&app), (before + 1, Some("Deselect".into())));
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(mask(&app), selected, "{tool:?}: one Undo restores the lone line");
     }
 }
 
@@ -189,31 +197,6 @@ fn a_click_that_snaps_to_another_line_selects_that_line() {
         on_70.run("select.rect", line(tool, 70, "replace")).unwrap();
         assert!(snapped.session.active().unwrap().doc.selection.is_some(), "{tool:?}: the snapped line is selected, not deselected");
         assert_ne!(mask(&snapped), mask(&on_70), "{tool:?}: the selection moved to the guide's line");
-    }
-}
-
-#[test]
-fn a_lone_selected_row_or_column_deselects_once_at_one_hundred_percent_zoom() {
-    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
-        let mut app = app(tool);
-        app.run("select.rect", line(tool, 30, "replace")).unwrap();
-        crate::canvas::testing::shown(&mut app);
-        let i = app.session.active_index().unwrap();
-        app.ui.views[i].zoom = 1.0;
-        crate::canvas::testing::shown(&mut app);
-        assert_eq!(app.current_zoom(), 1.0);
-        assert!(
-            app.session.active().unwrap().doc.selection.as_ref().unwrap().known_solid_selection().is_some(),
-            "the lone solid line uses the immediate shifted hit test at 100%"
-        );
-        let selected = mask(&app);
-        let before = history(&app).0;
-        click(&mut app, tool, 30.5, Modifiers::NONE);
-        assert_eq!(app.current_zoom(), 1.0, "the delivered click ran at 100% zoom");
-        assert!(app.session.active().unwrap().doc.selection.is_none(), "{tool:?}: the lone line deselects at 100% zoom");
-        assert_eq!(history(&app), (before + 1, Some("Deselect".into())));
-        app.run("edit.undo", json!({})).unwrap();
-        assert_eq!(mask(&app), selected, "{tool:?}: one Undo restores the lone line");
     }
 }
 
