@@ -952,7 +952,7 @@ pub fn shape_pixel_bounds_with(sh: &photocraft_doc::ShapeLayer, paints: &photocr
     let mut top = reach.y0;
     while top < reach.y1 {
         let bottom = top.saturating_add(band_rows).min(reach.y1);
-        bounds = bounds.union(&shape.render(format, Rect::new(reach.x0, top, reach.x1, bottom)).content_bounds());
+        bounds = bounds.union(&shape.render(format, Rect::new(reach.x0, top, reach.x1, bottom)).covered_bounds());
         top = bottom;
     }
     (!bounds.is_empty()).then_some(bounds)
