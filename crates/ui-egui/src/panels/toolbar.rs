@@ -10,7 +10,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
-use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, visible_slots};
+use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
@@ -22,6 +22,8 @@ use std::sync::Arc;
 
 use crate::app::framework::{SourceStates, derived_states};
 
+#[path = "toolbar_quick_mask_tip.rs"]
+mod quick_mask_tip;
 #[path = "toolbar_tool_cards.rs"]
 mod tool_cards;
 
@@ -40,6 +42,9 @@ mod toolbar_flyout_mark_tests;
 #[cfg(test)]
 #[path = "toolbar_quick_mask_icon_tests.rs"]
 mod toolbar_quick_mask_icon_tests;
+#[cfg(test)]
+#[path = "toolbar_quick_mask_tooltip_hint_tests.rs"]
+mod toolbar_quick_mask_tooltip_hint_tests;
 #[cfg(test)]
 #[path = "toolbar_quick_mask_tooltip_tests.rs"]
 mod toolbar_quick_mask_tooltip_tests;
@@ -256,14 +261,16 @@ pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
 /// document is in Quick Mask its tooltip and accessible name read "Exit Quick Mask Mode", whichever areas the colour
 /// marks, as the reference application's do (#19870); the command, its shortcut and the Select menu item keep their
 /// own name.
-fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
+fn quick_mask_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let state = QuickMaskState::of(app);
     let tools = [RailTool::new(0_u8, CommandRef::new(QUICK_MASK)).icon(state.icon())];
-    let mut button = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off);
+    let tip = quick_mask_tip::QuickMaskTip::new(app, state != QuickMaskState::Off);
+    let mut button = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).tips(&tip);
     if state != QuickMaskState::Off {
         button = button.button_title(tl!("Exit Quick Mask Mode"));
     }
-    let _ = button.show(ui);
+    let out = button.show_with_tip(ui, |ui| tip.show(&0, ui));
+    quick_mask_tip::after_button(app, ui, out.double_clicked);
 }
 
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
