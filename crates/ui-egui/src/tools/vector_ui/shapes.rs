@@ -388,6 +388,13 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     {
         p["addTo"] = json!(id.0);
         p["op"] = json!(op);
+        // A Rectangle press changes the path operation, not the existing layer's Align Edges.
+        if kind == ShapeKind::Rectangle
+            && press_path_op(app, kind, press).is_some()
+            && let Some(params) = p.as_object_mut()
+        {
+            params.remove("useAlignedRendering");
+        }
         // Press operations use the tool's own step; options-bar additions stay Add Shape.
         if triangle_press_op(app, kind, press).is_some() {
             p["addHistoryName"] = json!("Triangle Tool");

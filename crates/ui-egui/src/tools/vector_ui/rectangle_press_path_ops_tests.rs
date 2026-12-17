@@ -120,6 +120,33 @@ fn shift_press_combines_rectangle_into_active_shape_in_one_step() {
 }
 
 #[test]
+fn press_addition_keeps_the_layers_align_edges_instead_of_the_tool_default() {
+    for aligned in [false, true] {
+        let mut app = app();
+        let target = app.session.active().unwrap().active_layer.unwrap();
+        app.run("shape.edit", json!({"layer": target.0, "useAlignedRendering": aligned})).unwrap();
+        assert_eq!(active(&app).1.use_aligned_rendering, aligned);
+        app.ui.tool_options.align_edges = !aligned;
+        let (layers, history) = counts(&app);
+
+        drag(&mut app, [450.0, 100.0], [550.0, 200.0], Modifiers::SHIFT, Modifiers::SHIFT);
+
+        let shape = active(&app).1;
+        assert_eq!(counts(&app), (layers, history + 1));
+        assert_eq!(shape.path.subpaths.len(), 2);
+        assert_eq!(shape.path.subpaths[1].op, PathOp::Combine);
+        assert_eq!(shape.use_aligned_rendering, aligned, "a press addition keeps the layer's Align Edges");
+
+        app.ui.tool_options.shape_path_op = "exclude".into();
+        drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::NONE, Modifiers::NONE);
+        let shape = active(&app).1;
+        assert_eq!(shape.path.subpaths.len(), 3);
+        assert_eq!(shape.path.subpaths[2].op, PathOp::Exclude);
+        assert_eq!(shape.use_aligned_rendering, !aligned, "options-bar additions retain their current behavior");
+    }
+}
+
+#[test]
 fn alt_press_subtracts_rectangle_from_the_centre() {
     let app = operation(Modifiers::ALT, PathOp::Subtract, [450.0, 250.0], [550.0, 350.0], [350.0, 150.0, 550.0, 350.0]);
     assert_eq!(alpha(&app, 500, 325), 0.0);
