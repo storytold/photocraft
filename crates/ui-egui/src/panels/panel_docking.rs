@@ -627,10 +627,11 @@ fn flyout_commands(app: &PhotocraftApp, all: bool) -> Vec<(String, String, Strin
         };
         let first = rows.len();
         walk(&items, entry.id, &(entry.label)(), "", app, &mut rows);
-        if all && entry.id == "tool-presets" {
+        if all && entry.id == super::preset_browser::TOOL_PRESETS.id {
             // SavedSet is a file-specific UI action that opens a replace prompt,
             // not an engine command. Keep it in the live flyout and Menus tab.
             use super::preset_browser::ToolPresetsCommand;
+            use craft::ui::runtime::commands::CommandSet as _;
             rows.drain(first..)
                 .filter(|(_, _, _, command)| ToolPresetsCommand::from_ref(command) != Some(ToolPresetsCommand::SavedSet))
                 .collect::<Vec<_>>()
