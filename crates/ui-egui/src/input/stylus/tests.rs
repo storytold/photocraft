@@ -145,7 +145,12 @@ fn pen_samples_reach_the_brush_stroke() {
     };
     near(&p["points"][0], [10.0, 40.0, f64::from(0.2f32), 40.0, 0.0, 30.0]);
     near(&p["points"][1], [100.0, 40.0, f64::from(0.9f32), 10.0, -5.0, 60.0]);
-    // A mouse stroke stays at full pressure with no tilt.
+    // A mouse stroke stays at full pressure with no tilt. It runs in an app of its own: input injected into a pass
+    // leaves the pen's queued readings for the next physical pass, so the pen stroke's would still be queued here.
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": 120, "height": 80})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.ui.tool = crate::state::Tool::Brush;
     app.stylus.feed.set(None);
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 60.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Up { x: 90.0, y: 60.0 }, m);
