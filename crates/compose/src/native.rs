@@ -14,7 +14,7 @@
 //! join such a stack too: on the
 //! stored inks their rules are exact, where the RGB compositor can only apply them to a separation
 //! of its RGB composite, whose black differs from the file's. Such stacks are also rendered for
-//! display this way ([`render_cmyk`]); stacks of raster layers alone keep the RGB compositor there.
+//! display this way ([`render_cmyk`]); [`crate::cmyk`] handles display of other supported blends.
 
 use photocraft_color::blend::BlendMode;
 use photocraft_color::{ColorMode, PixelFormat, SampleType};

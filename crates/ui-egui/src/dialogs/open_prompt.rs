@@ -550,7 +550,7 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
             let prefix = format!("{name}: ");
             let error = err.strip_prefix(&prefix).unwrap_or(&err);
             let reason = if name != crate::file_open::display_name(source) { error.strip_prefix(&prefix).unwrap_or(error) } else { error };
-            app.open_failed(source, reason);
+            app.open_failed_in_batch(source, reason, order);
             crate::jobs_ui::end_batch(app);
             advance(app);
             crate::jobs_ui::end_batch(app);

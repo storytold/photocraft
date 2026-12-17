@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::pattern::{PREPARED_PATTERN_BYTES, PatternSpace, PreparedPatterns};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::vector::ShapeLayer;
-use photocraft_doc::{Layer, LayerContent};
+use photocraft_doc::{Fill, Layer, LayerContent, Pattern};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::Surface;
 use photocraft_vector::{CompiledShape, DEFAULT_TOLERANCE};
@@ -89,7 +90,7 @@ pub fn purge_cache() -> usize {
 /// (Photoshop's rendering, `sh.cache`) reach past our fill, the part the fill doesn't explain is
 /// stroke: the stroke follows Photoshop's coverage (psd-tools double-stroke-effects).
 pub fn split(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surface, Surface)> {
-    split_in_format(sh, canvas, PixelFormat::RGBA8.with_sample(depth))
+    split_with_patterns(sh, canvas, depth, &[], PatternSpace::Mode(ColorMode::Rgb))
 }
 
 type CmykShapeSlot = Arc<OnceLock<CompiledSplit>>;
@@ -100,9 +101,20 @@ pub(crate) struct RenderCmykShapes(Mutex<HashMap<usize, CmykShapeSlot>>);
 
 impl RenderCmykShapes {
     /// Only document layers reach this path. Their addresses are stable throughout the render.
-    pub(crate) fn split(&self, sh: &ShapeLayer, canvas: Rect, rect: Rect, depth: SampleType) -> (Surface, Surface) {
-        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(std::ptr::from_ref(sh) as usize).or_default().clone();
-        let compiled = slot.get_or_init(|| CompiledSplit::new(sh, canvas));
+    pub(crate) fn split(&self, sh: &ShapeLayer, canvas: Rect, rect: Rect, depth: SampleType, patterns: &PreparedPatterns) -> (Surface, Surface) {
+        let key = std::ptr::from_ref(sh) as usize;
+        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().clone();
+        let compiled = slot.get_or_init(|| {
+            let generation = photocraft_raster::spill::read_error_generation();
+            let compiled = CompiledSplit::new(sh, canvas, patterns);
+            let transient = matches!(sh.stroke.as_ref().map(|s| &s.paint), Some(Fill::Pattern { id, name, .. }) if !patterns.retains(id, name));
+            if transient || !stroke_readable(sh, patterns.source(), generation) {
+                // Current bands may share the conversion. Later bands must reacquire
+                // uncached pixels or retry a failed scratch read.
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            }
+            compiled
+        });
         let fmt = PixelFormat::CMYKA8.with_sample(depth);
         let clip = rect.intersect(&canvas);
         let mut parts = compiled.render(fmt, clip);
@@ -117,6 +129,12 @@ impl RenderCmykShapes {
     }
 }
 
+fn stroke_readable(sh: &ShapeLayer, patterns: &[Pattern], generation: u64) -> bool {
+    let Some(Fill::Pattern { id, name, .. }) = sh.stroke.as_ref().map(|s| &s.paint) else { return true };
+    photocraft_raster::spill::check_since(generation).is_ok()
+        && photocraft_doc::pattern::find(patterns, id, name).is_none_or(|p| p.surface.scratch_health().is_ok())
+}
+
 struct CompiledSplit {
     fill: CompiledShape,
     stroke: CompiledShape,
@@ -124,7 +142,7 @@ struct CompiledSplit {
 }
 
 impl CompiledSplit {
-    fn new(sh: &ShapeLayer, canvas: Rect) -> Self {
+    fn new(sh: &ShapeLayer, canvas: Rect, patterns: &PreparedPatterns) -> Self {
         // Fit the whole shape (the stroke's outer edge) to pixels once, never each part
         // to its own bounds. Compiling also builds any feather plane before tiling.
         let aligned = photocraft_vector::align_edges::aligned_shape(sh, DEFAULT_TOLERANCE);
@@ -134,8 +152,12 @@ impl CompiledSplit {
         let stroke = ShapeLayer { fill: None, cache: None, use_aligned_rendering: false, ..base.clone() };
         Self {
             fill: CompiledShape::new(&fill, DEFAULT_TOLERANCE, canvas),
-            stroke: CompiledShape::new(&stroke, DEFAULT_TOLERANCE, canvas),
-            cached_pattern: matches!(&sh.fill, Some(photocraft_doc::Fill::Pattern { .. })),
+            // A combined cache cannot tell us the stroke colour or alpha over an opaque fill.
+            stroke: CompiledShape::with_paints(&stroke, DEFAULT_TOLERANCE, canvas, canvas, &|paint, bounds| {
+                let Fill::Pattern { id, name, .. } = paint else { return None };
+                crate::shape_paint::place_pattern(patterns.get(id, name)?, paint, bounds, canvas)
+            }),
+            cached_pattern: matches!(&sh.fill, Some(Fill::Pattern { .. })),
         }
     }
 
@@ -148,10 +170,17 @@ fn fitting_cache(sh: &ShapeLayer, fmt: PixelFormat) -> Option<&Surface> {
     sh.cache.as_ref().filter(|cache| fmt.mode != ColorMode::Cmyk || (cache.format().mode == fmt.mode && cache.format().alpha))
 }
 
-fn split_in_format(sh: &ShapeLayer, canvas: Rect, fmt: PixelFormat) -> Option<(Surface, Surface)> {
+/// [`split`] with the document's pattern paints for vector strokes.
+pub fn split_with_patterns(sh: &ShapeLayer, canvas: Rect, depth: SampleType, patterns: &[Pattern], space: PatternSpace) -> Option<(Surface, Surface)> {
+    let fmt = PixelFormat::RGBA8.with_sample(depth);
     let generation = photocraft_raster::spill::read_error_generation();
-    sh.stroke.as_ref()?;
+    let stroke = sh.stroke.as_ref()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Fill::Pattern { id, name, .. } = &stroke.paint {
+        // Imported patterns can share an id across documents without sharing pixels.
+        space.hash(&mut h);
+        photocraft_doc::pattern::find(patterns, id, name).map(|p| (p.width, p.height, p.surface.generation())).hash(&mut h);
+    }
     (canvas.x0, canvas.y0, canvas.x1, canvas.y1).hash(&mut h);
     fmt.hash(&mut h);
     photocraft_color::convert::active_cmyk_space().map(|space| space.id).hash(&mut h);
@@ -169,12 +198,16 @@ fn split_in_format(sh: &ShapeLayer, canvas: Rect, fmt: PixelFormat) -> Option<(S
     if let Some(parts) = get(cache(), key) {
         return Some(parts);
     }
-    let compiled = CompiledSplit::new(sh, canvas);
+    let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES).in_space(space);
+    let compiled = CompiledSplit::new(sh, canvas, &prepared);
     let mut parts = compiled.render(fmt, canvas);
     if let Some(cache) = fitting_cache(sh, fmt) {
         fit_stroke(&mut parts, cache, canvas, compiled.cached_pattern);
     }
-    if photocraft_raster::spill::check_since(generation).is_err() || sh.cache.as_ref().is_some_and(|c| c.scratch_health().is_err()) {
+    if photocraft_raster::spill::check_since(generation).is_err()
+        || sh.cache.as_ref().is_some_and(|c| c.scratch_health().is_err())
+        || !stroke_readable(sh, patterns, generation)
+    {
         return Some(parts);
     }
     insert(cache(), key, &parts, sh.cache.as_ref());
@@ -287,7 +320,7 @@ fn fit_samples<const N: usize>(fill: &mut [[f32; N]], stroke: &mut [[f32; N]], c
     }
 }
 
-/// A shape's pattern is only available in its combined pixel cache. Outside the vector stroke
+/// A shape's pattern fill may only be available in its combined pixel cache. Outside the vector stroke
 /// the cache is the fill. Where they overlap, use the vector stroke's estimated coverage and
 /// undo source-over to recover the visible pattern beneath it.
 fn recover_pattern_fill<const N: usize>(stroke: &mut [f32; N], cache: [f32; N], hdr: bool) -> [f32; N] {
