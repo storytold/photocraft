@@ -468,3 +468,74 @@ fn a_moving_fill_layer_base_carries_its_clipped_layer() {
     let done = |x, y| photocraft_compose::render(doc, photocraft_geom::Rect::new(x, y, x + 1, y + 1)).px[0];
     assert!(is_blue(done(130, 80)) && !is_blue(done(70, 80)), "the preview showed what the commit leaves");
 }
+
+/// Gives `id` an unlinked mask that hides the document left of `x`: it stays where it is when the
+/// layer moves (#4560).
+fn hide_left_of(app: &mut PhotocraftApp, id: LayerId, x: i32) {
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, x, 160), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// A moving clipping base is clipped by its unlinked mask where the box has taken it, and so is
+/// the layer clipped to it.
+#[test]
+fn a_moving_clipping_base_stays_clipped_by_its_unlinked_mask() {
+    let (mut app, base, _) = app([0, 0, 200, 160]);
+    hide_left_of(&mut app, base, 130);
+    app.sync_views();
+    begin_on(&mut app, base);
+    shift(&mut app, 50.0, 0.0);
+    let c = composite(&app);
+    assert_eq!(at(&c, 120.0, 80.0)[3], 0.0, "the mask hides what is moved over it: {:?}", at(&c, 120.0, 80.0));
+    assert!(is_blue(at(&c, 140.0, 80.0)), "and lets the rest through: {:?}", at(&c, 140.0, 80.0));
+}
+
+/// A moving clipped layer is clipped by its unlinked mask where the box has taken it.
+#[test]
+fn a_moving_clipped_layer_stays_clipped_by_its_unlinked_mask() {
+    let (mut app, _, clipped) = app([20, 20, 30, 30]);
+    hide_left_of(&mut app, clipped, 70);
+    app.sync_views();
+    begin_on(&mut app, clipped);
+    shift(&mut app, 30.0, 30.0);
+    let c = composite(&app);
+    assert_eq!(at(&c, 65.0, 70.0)[3], 0.0, "the mask hides what is moved over it: {:?}", at(&c, 65.0, 70.0));
+    assert!(is_blue(at(&c, 75.0, 70.0)), "and lets the rest through: {:?}", at(&c, 75.0, 70.0));
+}
+
+/// A smart object composited for its unlinked mask, under an Invert clipped to it while the box is
+/// open: the group's composite inverts it once, as the box opened on the group does.
+#[test]
+fn an_adjustment_clipped_under_the_box_to_a_masked_layer_applies_once() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160, "mode": "rgb", "depth": 8})).unwrap();
+    app.run("layer.new.layer", json!({ "name": "blue" })).unwrap();
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 40, "height": 40})).unwrap();
+    app.run("edit.fill", json!({ "color": "#0000ff" })).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let blue = active(&app);
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let invert = active(&app);
+    app.run("layer.select", json!({ "layer": blue.0 })).unwrap();
+    hide_left_of(&mut app, blue, 70);
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    assert!(crate::transform_tool::styled_composite(&app, 1.0).is_some(), "the box composites the layer for its unlinked mask");
+    app.run("layer.createClippingMask", json!({ "layer": invert.0 })).unwrap();
+    assert!(app.session.active().unwrap().doc.layer(invert).unwrap().clipped, "the Invert is clipped to the moving layer");
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    crate::transform_tool::follow_edits(&mut app);
+    let yellow = |p: [f32; 4]| p[3] > 0.99 && p[0] > 0.95 && p[1] > 0.95 && p[2] < 0.05;
+    let c = composite(&app);
+    assert!(yellow(at(&c, 90.0, 80.0)), "inverted once: {:?}", at(&c, 90.0, 80.0));
+    assert_eq!(at(&c, 65.0, 80.0)[3], 0.0, "the mask still hides its part: {:?}", at(&c, 65.0, 80.0));
+}
