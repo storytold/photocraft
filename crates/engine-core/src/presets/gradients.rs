@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{Group, Named, always, bad, edit_groups, find_item, group_index, req_str, str_param, unique_name};
 use crate::commands::CommandSpec;
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 /// A stop colour: fixed, or the current foreground/background colour.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -820,6 +820,21 @@ fn active_gradient_fill(s: &Session) -> Option<photocraft_doc::LayerId> {
     matches!(d.doc.layer(id)?.content, LayerContent::Fill(Fill::Gradient { .. })).then_some(id)
 }
 
+/// A preset applied to a Gradient Fill obeys its pixel lock before the tool preset can change.
+/// Lock All keeps the existing tool-only behaviour; `applyToLayer: false` never checks the layer.
+fn gradient_fill_target(s: &Session, apply: bool) -> Result<Option<photocraft_doc::LayerId>> {
+    if !apply {
+        return Ok(None);
+    }
+    let Some(id) = active_gradient_fill(s) else { return Ok(None) };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if doc.effective_locks(id).all {
+        return Ok(None);
+    }
+    crate::commands::check_pixels_unlocked(doc, id)?;
+    Ok(Some(id))
+}
+
 fn active_shape(s: &Session) -> Option<photocraft_doc::LayerId> {
     let d = s.active()?;
     let id = d.active_layer?;
@@ -828,7 +843,7 @@ fn active_shape(s: &Session) -> Option<photocraft_doc::LayerId> {
 
 /// A click in a document format the issue did not measure: as before, a selected shape takes the
 /// gradient, a selected Gradient Fill layer is changed, and any other layer leaves only the tool.
-fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool) -> Result<Value> {
+fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool, gradient_fill: Option<photocraft_doc::LayerId>) -> Result<Value> {
     let shape = active_shape(s).filter(|_| apply);
     // A locked shape refuses before anything changes, the Gradient tool's gradient included.
     if let (Some(id), Some(d)) = (shape, s.active()) {
@@ -846,7 +861,7 @@ fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool) -> Result<
         out["layer"] = json!(id.0);
         return Ok(out);
     }
-    if apply && let Some(id) = active_gradient_fill(s) {
+    if apply && let Some(id) = gradient_fill {
         let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
         s.edit("Change Gradient Fill", |doc, _| {
             let mode = doc.mode;
@@ -869,8 +884,9 @@ fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool) -> Result<
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let g = preset_param(s, p, CMD_SELECT)?;
     let apply = p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true);
+    let gradient_fill = gradient_fill_target(s, apply)?;
     if !click_measured(s) {
-        return select_unmeasured(s, g, apply);
+        return select_unmeasured(s, g, apply, gradient_fill);
     }
     let click = if apply { click_target(s) } else { Click::ToolOnly };
     s.presets_mut().gradient = g.clone();
