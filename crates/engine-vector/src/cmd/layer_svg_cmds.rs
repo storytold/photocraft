@@ -302,6 +302,24 @@ struct Writer<'a> {
     filters: usize,
 }
 
+/// The marker, with the space after it, of each paragraph of `t` (empty for a paragraph that is no list item).
+fn list_markers(t: &TextLayer) -> Vec<String> {
+    let runs = t.paragraph_runs();
+    let starts: Vec<usize> = runs
+        .iter()
+        .scan(0usize, |at, r| {
+            let start = *at;
+            *at = at.saturating_add(r.len);
+            Some(start)
+        })
+        .collect();
+    let ranges = photocraft_text::layout::split_paragraphs(&t.text);
+    let styles: Vec<&photocraft_doc::text::ParagraphStyle> =
+        ranges.iter().filter_map(|r| runs.get(starts.partition_point(|&s| s <= r.start).saturating_sub(1)).map(|run| &run.style)).collect();
+    let numbers = photocraft_doc::text::list_numbers(&styles);
+    styles.iter().zip(numbers).map(|(st, n)| st.list.as_ref().map_or_else(String::new, |l| format!("{} ", l.marker_text(n)))).collect()
+}
+
 impl Writer<'_> {
     fn line(&mut self, s: &str) {
         self.out.push_str(s);
@@ -454,15 +472,20 @@ impl Writer<'_> {
         let color = style.map_or(t.color, |s| s.color);
         let layout = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner).layout(t, dpi);
         // The lines as laid out; type the engine can't lay out (no font) is one line at its origin.
-        let lines: Vec<(&str, Point)> = if layout.lines.is_empty() {
-            vec![(t.text.as_str(), t.transform.apply(Point::new(0.0, 0.0)))]
+        // A list item's first line leads with its marker, which the layout draws and the layer text lacks.
+        let markers = list_markers(t);
+        let lines: Vec<(String, Point)> = if layout.lines.is_empty() {
+            vec![(t.text.clone(), t.transform.apply(Point::new(0.0, 0.0)))]
         } else {
             layout
                 .lines
                 .iter()
-                .filter_map(|line| {
+                .enumerate()
+                .filter_map(|(i, line)| {
                     let text = t.text.get(line.range.clone())?;
-                    Some((text, t.transform.apply(Point::new(f64::from(line.x0), f64::from(line.baseline)))))
+                    let first = i == 0 || layout.lines[i - 1].paragraph != line.paragraph;
+                    let marker = if first { markers.get(line.paragraph).map_or("", String::as_str) } else { "" };
+                    Some((format!("{marker}{text}"), t.transform.apply(Point::new(f64::from(line.x0), f64::from(line.baseline)))))
                 })
                 .collect()
         };

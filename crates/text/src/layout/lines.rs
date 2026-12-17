@@ -274,24 +274,32 @@ fn glyph_mapping(run: &Run<'_, RunBrush>, base: usize, slots: &[KernSlot]) -> (V
 /// How justification moves a line's clusters, by slot: the shift and growth of each slot's cluster.
 struct Stretch<'a> {
     owners: &'a Owners,
-    by_slot: Vec<(f32, f32)>,
+    /// `None` for a slot without a caret cluster (the direction mark and the list marker).
+    by_slot: Vec<Option<(f32, f32)>>,
 }
 
 impl<'a> Stretch<'a> {
     /// Cluster `i` of the line (in `owners.clusters` order) moves by `shift[i]` and grows by
     /// `grow[i]`.
     fn new(owners: &'a Owners, shift: &[f32], grow: &[f32]) -> Self {
-        let mut by_slot = vec![(0.0, 0.0); owners.clusters.iter().max().map_or(0, |&slot| slot + 1)];
+        let mut by_slot = vec![None; owners.clusters.iter().max().map_or(0, |&slot| slot + 1)];
         for ((&slot, &dx), &dw) in owners.clusters.iter().zip(shift).zip(grow) {
-            by_slot[slot] = (dx, dw);
+            by_slot[slot] = Some((dx, dw));
         }
         Self { owners, by_slot }
     }
 
-    /// The shift and growth of the cluster of `slot`; nothing for a glyph without one (the
-    /// direction mark, which starts the line).
+    /// The shift and growth of the cluster of `slot`. A glyph without a cluster (the direction mark
+    /// and the list marker, which start the paragraph) moves with the text edge next to it: at the
+    /// line's right end (right-to-left text) by all that was added to the text, at its left end not
+    /// at all.
     fn of(&self, slot: Option<usize>) -> (f32, f32) {
-        slot.and_then(|slot| self.by_slot.get(slot)).copied().unwrap_or_default()
+        let Some(slot) = slot else { return (0.0, 0.0) };
+        if let Some(Some(moved)) = self.by_slot.get(slot) {
+            return *moved;
+        }
+        let before = self.by_slot.iter().take(slot).rev().flatten().next();
+        before.map_or((0.0, 0.0), |&(shift, grow)| (shift + grow, 0.0))
     }
 
     /// Moves the line's glyphs with their clusters, and its underlines' and strikethroughs' ends

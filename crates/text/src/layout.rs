@@ -489,6 +489,10 @@ struct Slot {
 }
 
 #[cfg(test)]
+#[path = "layout/list_marker_typed_tests.rs"]
+mod list_marker_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{SmallCapsMode, feature_list, small_caps_mode, variation_list};
     use photocraft_doc::TextLayer;
