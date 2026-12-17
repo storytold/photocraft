@@ -88,6 +88,43 @@ fn a_flyout_marks_its_hidden_and_coloured_items_and_the_layers_flyout_ignores_th
     assert!(rows.iter().any(is_hidden), "hiding does not depend on it");
 }
 
+/// The Character flyout's two greyed submenu rows have no command, yet Edit › Menus lists them under Character with
+/// their old ids and hides them from the flyout.
+#[test]
+fn the_character_flyouts_greyed_submenus_stay_listed_and_hideable() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let rows = super::shortcuts::panel_menu_rows(&app, &ctx);
+    let ids: Vec<String> = ["characterMenu.characterAlignment", "characterMenu.middleEasternFeatures"]
+        .into_iter()
+        .map(|key| MenuCustomization::panel_item_id("character", key))
+        .collect();
+    for (id, label) in ids.iter().zip(["Character Alignment", "Middle Eastern Features"]) {
+        assert!(rows.iter().any(|r| r.command.id == *id && r.label.ends_with(label)), "{label} is listed as {id}");
+    }
+    app.run("edit.menus", json!({"hide": [ids[0].clone()]})).unwrap();
+    let hidden = panel_docking::customized_rows(&app, "character").iter().filter(|row| is_hidden(row)).count();
+    assert_eq!(hidden, 1, "the hidden submenu row is marked hidden, the other is not");
+}
+
+/// Under another interface language, the two greyed submenu rows keep their English label, as every Menus tab row does:
+/// the tab's search finds them by their English name as well as by the name it shows.
+#[test]
+fn the_character_flyouts_greyed_submenus_are_found_by_their_english_name() {
+    const CATALOG: &str = "\tMiddle Eastern Features\tNahoestliche Funktionen\n\tCharacter Alignment\tZeichenausrichtung\n";
+    let app = app();
+    let ctx = app.ctx().clone();
+    let german = crate::i18n::fixture_lang("de", CATALOG);
+    let _german = crate::i18n::language_scope(german);
+    let rows = super::shortcuts::panel_menu_rows(&app, &ctx);
+    let id = MenuCustomization::panel_item_id("character", "characterMenu.middleEasternFeatures");
+    let row = rows.iter().find(|row| row.command.id == id).expect("the row is listed");
+    for text in ["Middle Eastern Features", "Nahoestliche Funktionen"] {
+        let search = super::shortcuts::MenusSearch { text: text.to_string(), match_case: false };
+        assert!(search.finds(row), "searching {text:?} finds the row labelled {:?}", row.label);
+    }
+}
+
 fn click(h: &mut AppHarness, at: Pos2) {
     h.event(Event::PointerMoved(at));
     h.run_steps(1);
