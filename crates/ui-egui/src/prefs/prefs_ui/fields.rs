@@ -375,6 +375,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for key in ["type.fontPreview", "type.favoriteFonts"] {
         tweak(&mut rules, key, |r| r.group("Font Menu"));
     }
+    // PhotoCraft's own spelling row (#8204), after the font menu rows.
+    tweak(&mut rules, "type.checkSpellingAsYouType", |r| {
+        r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
+    });
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     // The window shows a rule's help as the control's hover text (`setting.<path>.help`), hidden while tooltips are
     // off. The rows the app draws itself (Pressure Curve) put their tips on their own controls.

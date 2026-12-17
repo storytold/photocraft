@@ -115,6 +115,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if app.ui.text_edit.is_none() {
         return;
     }
+    super::spell_underline::show(app, ui, canvas, &view, id);
     if !transform_shown {
         frame_box(app, ui, canvas, id);
     }
