@@ -792,3 +792,15 @@ fn a_later_band_is_recovered_from_its_own_rows() {
         assert_eq!(clipped, 1);
     }
 }
+
+/// #24132: a truncated packet after an overflowing run is damage, not an overflow to clip.
+#[test]
+fn a_truncated_packet_after_an_overflowing_run_is_not_recovered() {
+    for (row, recovered) in [(&[248u8, 200][..], true), (&[248, 200, 7, 200, 200, 200][..], false)] {
+        let mut data = u16::try_from(row.len()).unwrap().to_be_bytes().to_vec();
+        data.extend(row);
+        let channel = craft_psd::ChannelData::new(0, Some(Compression::Rle), data);
+        let result = recover_rle_rows(&channel, 8, 1, 0..1, 8, Version::Psd);
+        assert_eq!(result.is_ok(), recovered);
+    }
+}

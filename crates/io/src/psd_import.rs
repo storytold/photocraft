@@ -1049,7 +1049,7 @@ fn recover_rle_rows(
         at = end;
         // A row with fewer samples than it is wide was cut, not overflowed: padding it would
         // make pixels up, so it stays an error.
-        if packbits_samples(src) < row_bytes {
+        if !packbits_samples(src).is_some_and(|n| n >= row_bytes) {
             return Err(PsdError::Decompress("PackBits row ended early".into()));
         }
         let start = plane.len();
@@ -1063,28 +1063,32 @@ fn recover_rle_rows(
     Ok((plane, clipped))
 }
 
-/// How many samples the PackBits packets of `src` hold, before any clipping to the row; a
-/// packet cut short counts what it holds.
-fn packbits_samples(src: &[u8]) -> usize {
+/// How many samples the PackBits packets of `src` hold, before any clipping to the row; `None`
+/// when a packet is cut short, which clipping would not notice once the row is full.
+fn packbits_samples(src: &[u8]) -> Option<usize> {
     let (mut at, mut n) = (0usize, 0usize);
     while let Some(&h) = src.get(at) {
         at += 1;
         match h {
             0..=127 => {
                 let len = usize::from(h) + 1;
-                n = n.saturating_add(len.min(src.len() - at));
-                at = at.saturating_add(len);
+                if src.len() - at < len {
+                    return None;
+                }
+                n = n.saturating_add(len);
+                at += len;
             }
             128 => {}
             _ => {
-                if at < src.len() {
-                    n = n.saturating_add(257 - usize::from(h));
+                if at >= src.len() {
+                    return None;
                 }
+                n = n.saturating_add(257 - usize::from(h));
                 at += 1;
             }
         }
     }
-    n
+    Some(n)
 }
 
 /// The key of an adjustment layer whose type no mapper knows (#6575), e.g. Photoshop 4's
