@@ -337,7 +337,9 @@ fn ruler_protractor_and_record() {
     let r = s.execute("image.analysis.recordMeasurements", json!({})).unwrap();
     assert_eq!(r["source"], "ruler");
     assert_eq!(r["rows"][0]["values"]["scaleFactor"], 4.0);
-    assert_eq!(r["rows"][0]["values"]["length"], 12.5);
+    assert_eq!(r["rows"][0]["values"]["length"], 22.5);
+    assert_eq!(r["rows"][1]["values"]["length"], 12.5);
+    assert_eq!(r["rows"][2]["values"]["length"], 10.0);
     s.execute("image.analysis.setMeasurementScale", json!({"pixelLength": 1e200, "logicalLength": 1e-110, "units": "mm"})).unwrap();
     let r = s.execute("image.analysis.recordMeasurements", json!({})).unwrap();
     assert_eq!(r["rows"][0]["values"].get("scaleFactor"), Some(&Value::Null));
@@ -345,6 +347,36 @@ fn ruler_protractor_and_record() {
     s.execute("image.analysis.rulerTool", json!({"clear": true})).unwrap();
     assert!(d(&s).measurement.ruler.is_none());
     assert!(!s.is_enabled("image.analysis.straightenLayer"));
+}
+
+#[test]
+fn recording_a_protractor_logs_the_total_and_both_signed_legs() {
+    let mut s = session(160, 120, 8);
+    s.execute("image.analysis.rulerTool", json!({"start": [32, 64], "end": [72, 64], "protractor": [62, 104]})).unwrap();
+    let recorded = s.execute("image.analysis.recordMeasurements", json!({"source": "ruler"})).unwrap();
+    let log = s.execute("measurementLog.list", json!({})).unwrap();
+    assert_eq!(recorded["rows"], log["rows"]);
+    let rows = log["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["values"]["count"], 2);
+    for (row, (length, angle)) in rows.iter().zip([(90.0, 53.130102), (40.0, 0.0), (50.0, -53.130102)]) {
+        let values = &row["values"];
+        assert_eq!(values["length"], length);
+        assert!((values["angle"].as_f64().unwrap() - angle).abs() < 1e-6, "{values}");
+    }
+    for leg in &rows[1..] {
+        assert!(leg["values"].get("count").is_none());
+    }
+
+    // Two perpendicular 50 px legs. With only Angle selected, neither lengths nor the summary count leak through.
+    s.execute("image.analysis.selectDataPoints", json!({"ruler": ["angle"]})).unwrap();
+    s.execute("image.analysis.rulerTool", json!({"start": [32, 64], "end": [72, 34], "protractor": [62, 104]})).unwrap();
+    let angles = s.execute("image.analysis.recordMeasurements", json!({"source": "ruler"})).unwrap();
+    let rows = angles["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, angle) in rows.iter().zip([90.0, 36.869898, -53.130102]) {
+        assert_eq!(row["values"], json!({"angle": angle}));
+    }
 }
 
 #[test]
@@ -367,6 +399,7 @@ fn record_single_ruler_count_respects_selected_data_points() {
     s.execute("image.analysis.rulerTool", json!({"start": [32, 64], "end": [62, 24]})).unwrap();
     s.execute("image.analysis.selectDataPoints", json!({"ruler": {"count": true}})).unwrap();
     let r = s.execute("image.analysis.recordMeasurements", json!({"source": "ruler"})).unwrap();
+    assert_eq!(r["rows"].as_array().unwrap().len(), 1);
     assert_eq!(r["rows"][0]["values"]["count"], 1);
     assert_eq!(r["rows"][0]["values"]["length"], 50.0);
 
