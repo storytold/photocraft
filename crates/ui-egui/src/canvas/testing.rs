@@ -66,6 +66,7 @@ pub(crate) fn tool_event(app: &mut PhotocraftApp, ev: ToolEvent, mods: Modifiers
 pub(crate) fn tool_event_response(app: &mut PhotocraftApp, ev: ToolEvent, mods: Modifiers) -> ToolHostResponse {
     match ev {
         ToolEvent::Down { x, y, pressure } => {
+            PEN_STROKE.set(false);
             pen(app, pressure);
             press(app, [x, y], mods);
         }
@@ -74,7 +75,8 @@ pub(crate) fn tool_event_response(app: &mut PhotocraftApp, ev: ToolEvent, mods: 
             move_to(app, [x, y], mods);
         }
         ToolEvent::Up { x, y } => {
-            let pen_down = app.stylus.feed.get().is_some();
+            // Any pen reading of the stroke stays queued, also when its last step was a mouse's (pressure 1).
+            let pen_down = PEN_STROKE.replace(false) || app.stylus.feed.get().is_some();
             release(app, [x, y], mods);
             app.stylus.feed.set(None);
             if pen_down {
@@ -99,10 +101,23 @@ fn lift_pen(app: &mut PhotocraftApp, at: [f64; 2]) {
 /// pressure (a test's own reading, with its tilt and pen end); a mouse (pressure 1) feeds no pen.
 fn pen(app: &PhotocraftApp, pressure: f32) {
     let feed = &app.stylus.feed;
+    // A reading already in the feed (a test's own) is queued with this step too.
+    if feed.get().is_some() {
+        PEN_STROKE.set(true);
+    }
     if feed.get().map(|s| s.pressure) == Some(pressure) {
         return;
     }
-    feed.set((pressure != 1.0).then(|| PenSample { pressure, ..PenSample::default() }));
+    let sample = (pressure != 1.0).then(|| PenSample { pressure, ..PenSample::default() });
+    if sample.is_some() {
+        PEN_STROKE.set(true);
+    }
+    feed.set(sample);
+}
+
+thread_local! {
+    /// Whether the stroke being injected on this thread fed a pen reading, which `Up` then drains (`lift_pen`).
+    static PEN_STROKE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The context the canvas pass runs in: the app's own, which its code outside the pass reads too.
