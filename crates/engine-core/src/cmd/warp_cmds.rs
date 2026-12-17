@@ -373,7 +373,7 @@ fn warp_layer_inner(
         && m.linked
     {
         // The mask follows the pixels, the part on top of a fold included.
-        let whole = |m: &Surface| Ok(warp_mesh_gray_checked(m, &map, Fold::IN_PLACE, interp, ctl)?.ok_or(EngineError::Cancelled)?);
+        let whole = |m: &Surface| warp_mesh_gray_checked(m, &map, Fold::IN_PLACE, interp, ctl)?.ok_or(EngineError::Cancelled);
         m.surface = match mask_sel {
             Some(sel) => crate::transform_cmds::move_gray_selected(
                 &m.surface,

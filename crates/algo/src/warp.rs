@@ -1124,6 +1124,16 @@ pub fn warp_mesh_gray_ctl(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Syn
     warp_mesh_gray_checked(s, f, fold, interp, ctl).ok().flatten()
 }
 
+/// Charge every opaque source tile, including holes, plus the lifting buffers for one tile.
+fn gray_mesh_source_bytes(src: Rect, fmt: PixelFormat) -> Result<u64, AllocationError> {
+    let alpha = PixelFormat::new(fmt.mode, fmt.sample, true);
+    let pixels = (photocraft_geom::TILE_SIZE as u64).pow(2);
+    let tile_bytes = pixels * alpha.bytes_per_pixel() as u64;
+    let storage = src.tile_count().checked_mul(tile_bytes).ok_or(AllocationError::SizeOverflow)?;
+    let scratch = pixels * (fmt.channels() as u64 + 2) * std::mem::size_of::<f32>() as u64;
+    storage.checked_add(scratch).ok_or(AllocationError::SizeOverflow)
+}
+
 /// Lift and flatten checked masks in tiles without dense bounding buffers.
 fn gray_mesh(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Result<Surface, AllocationError> {
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
@@ -1137,6 +1147,11 @@ fn gray_mesh(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fol
         return Err(AllocationError::SizeOverflow);
     }
     // The temporary has an opaque alpha throughout the source box, including its holes.
+    // Admit the whole allocation before writing any tiles. Scratch may be disabled or paused.
+    let bytes = gray_mesh_source_bytes(src, fmt)?;
+    let size = usize::try_from(bytes).map_err(|_| AllocationError::SizeOverflow)?;
+    photocraft_raster::memory::make_room(bytes).map_err(|_| AllocationError::NotEnoughMemory { bytes: size })?;
+    let _reservation = photocraft_raster::memory::try_reserve_operation(bytes).map_err(|_| AllocationError::NotEnoughMemory { bytes: size })?;
     let with_alpha = PixelFormat::new(fmt.mode, fmt.sample, true);
     let mut tmp = Surface::new(with_alpha);
     for tile in src.tiles() {
@@ -1229,6 +1244,15 @@ mod tests {
             (None, MeshPolicy::Checked),
         );
         assert!(matches!(result, Err(AllocationError::SizeOverflow)));
+    }
+
+    #[test]
+    fn gray_mesh_source_admission_counts_holes() {
+        let fmt = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false);
+        let small = gray_mesh_source_bytes(Rect::new(0, 0, 1, 1), fmt);
+        let large = gray_mesh_source_bytes(Rect::new(0, 0, 100_000, 100_000), fmt);
+        assert_eq!(small, Ok(65_536 * (8 + 3 * 4)));
+        assert_eq!(large, Ok(391 * 391 * 65_536 * 8 + 65_536 * 3 * 4));
     }
 
     #[test]
