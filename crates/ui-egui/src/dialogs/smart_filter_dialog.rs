@@ -109,6 +109,25 @@ pub(crate) fn params_command(app: &PhotocraftApp, target: &Value, command: &str,
     // An adjustment's dialog opens on all the recorded settings and may remove keys, so OK
     // replaces them: merged, a removed one stays stored and can override the edit (a stale
     // Channel Mixer `gray` is read over `red`, a stale Color Lookup `data` over `lut`).
+    if command == "filter.mockup.settings" {
+        return Ok((
+            "layer.smartFilter.setParams".into(),
+            json!({
+                "layer": layer.0, "index": index,
+                "params": {
+                    "__mockupMode": params["surface"], "__mockupDepth": params["depth"], "__mockupPerspective": params["perspective"],
+                    "__mockupLighting": params["environmentLighting"],
+                                        "__mockupTexture": params["fineTexture"],
+                    "__mockupAccent": params["accentHighlightsAndShadows"],
+                    "__mockupNormals": params["surfaceNormals"],
+                    "__mockupSegmentation": params["colorSegmentation"],
+                    "__mockupColorMask": params["colorMasking"],
+                    "__mockupMaskColor": params["color"],
+                    "__mockupColorTolerance": params["colorTolerance"]
+                }
+            }),
+        ));
+    }
     let replace = command.starts_with("image.adjustments.");
     // A plug-in filter records `{"id", "params"}` while its dialog holds the plug-in's parameters at the top level:
     // nest them as a run records them, all of them, so they replace the recorded ones.

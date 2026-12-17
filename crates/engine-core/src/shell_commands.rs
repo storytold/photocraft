@@ -24,6 +24,9 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("window.panel.minimize", "Minimize Panel", &[], None),
     ("window.panel.iconic", "Collapse to Icons", &[], None),
     ("window.panel.window", "Open Panel in Own Window", &[], None),
+    // The options bar's grip floats it and the band under the menu bar docks it; no menu row does either.
+    ("window.optionsBar.float", "Float Options Bar", &[], None),
+    ("window.optionsBar.dock", "Dock Options Bar", &[], None),
     ("ui.dock", "Arrange Panels", &[], None),
     ("file.open", "Open…", &["File"], Some("Cmd+O")),
     ("file.save", "Save", &["File"], Some("Cmd+S")),

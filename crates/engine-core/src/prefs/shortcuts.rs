@@ -335,6 +335,48 @@ pub fn tool_key_allowed(sc: &str) -> bool {
     key.len() == 1 && key.bytes().all(|b| b.is_ascii_uppercase())
 }
 
+/// The key a tool stores for `sc` (our notation) when that differs from `sc`: Shift with a letter is the letter alone,
+/// as the reference application stores it (#14308). `None` keeps `sc` as given.
+pub fn tool_key_stored(sc: &str) -> Option<String> {
+    let n = normalize_shortcut(sc)?;
+    let key = n.strip_prefix("Shift+")?;
+    (key.len() == 1 && key.bytes().all(|b| b.is_ascii_uppercase())).then(|| key.to_owned())
+}
+
+/// Whether a binding may be a tool's key, as [`tool_key_allowed`] reads our notation: a single press of a letter
+/// A-Z, alone or with Shift.
+pub fn tool_binding_allowed(binding: &craft::keymap::Binding) -> bool {
+    let t = &binding.trigger;
+    t.chord.key.is_letter() && !t.chord.mods.cmd && !t.chord.mods.ctrl && !t.chord.mods.alt && !t.is_hold()
+}
+
+/// Takes out of an imported set (a `.kys` file) every key it gives a tool that is not a letter A-Z (#14308), and
+/// returns them as `<item>: <key>` for the message that says so. Which entries are tools is read from the commands
+/// `keymap` matches them to, so the other rows of the source's Tools list (the colour keys, the brush size keys) keep
+/// their keys. A tool whose keys all go keeps the key it has.
+pub fn drop_invalid_tool_keys(set: &mut craft::keymap::ForeignSet, keymap: &craft::keymap::Keymap, options: &craft::keymap::ImportOptions) -> Vec<String> {
+    let plan = craft::keymap::plan(set, keymap, options);
+    let mut refused: Vec<(String, craft::keymap::Trigger)> = Vec::new();
+    for planned in &plan.commands {
+        if !keymap.bindable(&planned.command).is_some_and(|def| matches!(def.kind, craft::keymap::CommandKind::Tool { .. })) {
+            continue;
+        }
+        refused.extend(planned.bindings.iter().filter(|b| !tool_binding_allowed(&b.binding)).map(|b| (b.item.clone(), b.binding.trigger)));
+    }
+    let mut dropped = Vec::new();
+    for entry in &mut set.entries {
+        let item = entry.item();
+        entry.keys.retain(|key| {
+            let gone = key.trigger.as_ref().is_ok_and(|t| refused.iter().any(|(i, r)| *i == item && r == t));
+            if gone {
+                dropped.push(format!("{item}: {}", key.text));
+            }
+            !gone
+        });
+    }
+    dropped
+}
+
 /// Whether `sc` (our notation) may be a menu command's key: it holds Ctrl (`Cmd`, or the Mac's own `Ctrl`) or its key
 /// is an F-key, with or without modifiers (#14307). Text that is no key at all is left to the other checks.
 pub fn menu_key_allowed(sc: &str) -> bool {

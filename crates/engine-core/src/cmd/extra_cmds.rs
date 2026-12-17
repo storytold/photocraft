@@ -551,9 +551,13 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         let bg = doc.background().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         // An empty Name gets the default name, as in the dialog.
         let (old_id, name) = (bg.id, opts.name.clone().unwrap_or_else(|| lowest_free_layer_name(doc, bg.id)));
+        let clear_artboard = is_transparent_index(doc);
         // The name is read before the layer is unlocked, from the other layers' names.
         let l = doc.background_mut().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         unlock_background(l);
+        if clear_artboard {
+            l.locks.artboard = false;
+        }
         // The explicit conversion makes a different layer for the History Brush (#12621): a new id.
         // The implicit conversions (`background_to_layer`) keep the id.
         let id = LayerId::fresh();
@@ -699,6 +703,7 @@ pub(crate) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId
     }
     doc.variables.defs.iter_mut().filter(|def| def.layer == from).for_each(|def| def.layer = to);
     doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)).for_each(|slice| slice.layer = Some(to));
+    crate::smart_cmds::mockup::retarget_inputs(doc, from, to);
 }
 
 /// Points the saved ⌥-click solo state (the layer shown alone and the visibilities from before) at `to` where it
@@ -787,6 +792,12 @@ pub(crate) fn unlock_background(l: &mut Layer) {
     l.locks.position = false;
 }
 
+/// A transparent Exact Index document: its layer's Prevent Auto-Nesting lock is an Indexed-only
+/// Background trait, so it goes with them (an RGB Background keeps one it was given itself).
+fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
+    doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+}
+
 /// Before `id` gets a layer mask: the Background can't have one, so it becomes a normal layer
 /// first ("Layer 0"), as when adding a mask to it in Photoshop. Other layers are left alone.
 pub fn background_to_layer_for_mask(doc: &mut photocraft_doc::Document, id: photocraft_doc::LayerId) {
@@ -797,8 +808,12 @@ pub fn background_to_layer_for_mask(doc: &mut photocraft_doc::Document, id: phot
 /// it into a normal layer ("Layer 0"), as Photoshop does before an edit the Background can't
 /// take (moving, transforming, exposing transparency, a style). Other layers are left alone.
 pub fn background_to_layer(doc: &mut photocraft_doc::Document, id: photocraft_doc::LayerId) {
+    let clear_artboard = is_transparent_index(doc);
     if let Some(l) = doc.background_mut().filter(|l| l.id == id) {
         unlock_background(l);
+        if clear_artboard {
+            l.locks.artboard = false;
+        }
     }
 }
 
@@ -815,10 +830,14 @@ fn toggle_mask(s: &mut Session, p: &Value, key: &str) -> Result<Value> {
         (_, None) => "Link/Unlink Layer Mask",
     };
     let v = s.edit(label, |doc, _| {
+        // Disabling or enabling the mask of a Pattern Fill leaves its tiles where they are (#19912).
+        let anchor = crate::pattern_cmds::fill_anchor(doc, id);
         let m = doc.layer_mut(id).and_then(|l| l.mask.as_mut()).ok_or(EngineError::Other("the layer has no layer mask".into()))?;
         let slot = if key == "enabled" { &mut m.enabled } else { &mut m.linked };
         *slot = p.get(key).and_then(Value::as_bool).unwrap_or(!*slot);
-        Ok(*slot)
+        let v = *slot;
+        crate::pattern_cmds::keep_tiles_in_place(doc, id, anchor);
+        Ok(v)
     })?;
     Ok(json!({ key: v }))
 }
@@ -1124,6 +1143,11 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
 /// rasterize"), every selected layer the command applies to, in one history step.
 pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) -> Result<Value> {
     let ids = crate::layer_multi_cmds::targets(s, p)?;
+    if only == Some("smart") {
+        // Refused before a step starts: a smart object under Lock All keeps its contents, as in
+        // the reference application (#18460). Rasterize > Layer and All Layers were not measured.
+        crate::smart_cmds::lock_all(s, &crate::smart_cmds::rasterize_targets(s, p)?)?;
+    }
     rasterize_layers(s, ids, only, rasterize_one)
 }
 
