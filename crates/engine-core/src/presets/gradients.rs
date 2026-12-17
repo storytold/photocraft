@@ -1374,7 +1374,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: leak(format!(
-                r##"{{"preset":name?,"group":name? (qualifies the preset),{stops},"name":string?=Custom (for explicit stops),"applyToLayer":bool=true (also adds a clipped Gradient Fill layer above a selected pixel layer or group, or recolours a selected Gradient Fill layer)}} (preset wins over explicit stops; omitting both uses the current gradient; stops may also be evenly spaced colour strings) → {{current,layer?}}"##
+                r##"{{"preset":name?,"group":name? (qualifies the preset),"presetPath":[names]? (exact row path),{stops},"name":string?=Custom (for explicit stops),"applyToLayer":bool=true (also adds a clipped Gradient Fill layer above a selected pixel layer or group, or recolours a selected Gradient Fill layer)}} (preset wins over explicit stops; omitting both uses the current gradient; stops may also be evenly spaced colour strings) → {{current,layer?}}"##
             )),
             enabled: always,
             run: select,
@@ -1397,7 +1397,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Gradient Fill Layer from Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name?=current,"group":name?,"name":name? (inline gradient name),"stops":[[t,color],…]?,"transparency":[[t,opacity 0..100],…]?,"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool,"layer":id?,"at":[x,y]? (canvas drop)} → {layer}"##,
+            params: r##"{"preset":name?=current,"group":name?,"presetPath":[names]? (exact row path),"name":name? (inline gradient name),"stops":[[t,color],…]?,"transparency":[[t,opacity 0..100],…]?,"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool,"layer":id?,"at":[x,y]? (canvas drop)} → {layer}"##,
             enabled: super::has_doc,
             run: apply,
             journal: true,
