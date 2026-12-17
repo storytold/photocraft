@@ -265,6 +265,23 @@ fn warp_layer(
     frames: Option<&Frames>,
     ctl: &Interrupt,
 ) -> Result<()> {
+    cancelled(ctl)?;
+    let result = warp_layer_inner(doc_sel, group, l, w, rect, (interp, outline), frames, ctl);
+    cancelled(ctl)?;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn warp_layer_inner(
+    doc_sel: Option<&Surface>,
+    group: Locks,
+    l: &mut Layer,
+    w: &Warp,
+    rect: Rect,
+    (interp, outline): (Interp, Outline),
+    frames: Option<&Frames>,
+    ctl: &Interrupt,
+) -> Result<()> {
     let locks = l.locks.union(group);
     if locks.position || locks.all {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
@@ -327,7 +344,7 @@ fn warp_layer(
                         let (lifted, mut rest) = crate::transform_cmds::split_selected(surf, sel)?;
                         let moved = warp_mesh_surface_checked(&lifted, rect, &map, Fold::IN_PLACE, interp, outline, ctl)?.ok_or(EngineError::Cancelled)?;
                         cancelled(ctl)?;
-                        crate::transform_cmds::composite_over(&mut rest, &moved);
+                        composite_warp(&mut rest, &moved, ctl)?;
                         rest.prune();
                         rest
                     }
@@ -336,14 +353,14 @@ fn warp_layer(
                         let warped = warp_mesh_surface_checked(surf, rect, &map, Fold::IN_PLACE, interp, outline, ctl)?.ok_or(EngineError::Cancelled)?;
                         cancelled(ctl)?;
                         // Tiles are shared, so a surface that has alpha already costs nothing to copy.
-                        let mut rest = if fmt.alpha { surf.clone() } else { surf.convert(photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true)) };
+                        let mut rest = if fmt.alpha { surf.clone() } else { surf.try_convert(photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true))? };
                         crate::pixels::try_clear_surface(&mut rest, rect, None)?;
                         if rest.content_bounds().is_empty() {
                             // The box held all of the layer: the warp is the whole result.
                             warped
                         } else {
                             cancelled(ctl)?;
-                            crate::transform_cmds::composite_over(&mut rest, &warped);
+                            composite_warp(&mut rest, &warped, ctl)?;
                             rest.prune();
                             rest
                         }
@@ -373,6 +390,42 @@ fn warp_layer(
         vm.path = crate::vector_cmds::map_path(&vm.path, None, Some(w))?;
     }
     Ok(())
+}
+
+/// Composite the transparent-default warp into the private result, one tile at a time.
+/// A failed read or write rejects the edit before the document is installed.
+fn composite_warp(dst: &mut Surface, top: &Surface, ctl: &Interrupt) -> Result<()> {
+    let fmt = dst.format();
+    if !fmt.alpha || top.format() != fmt || top.default_pixel().last().is_some_and(|&a| a != 0.0) {
+        return Err(EngineError::Other("incompatible warp surfaces".into()));
+    }
+    let n = fmt.channels();
+    let a = n - 1;
+    for (tile, _) in top.tiles() {
+        cancelled(ctl)?;
+        let r = tile.rect();
+        let pixels = top.try_read_region(r)?;
+        let mut under = dst.try_read_region(r)?;
+        for (dp, tp) in under.chunks_exact_mut(n).zip(pixels.chunks_exact(n)) {
+            let (ta, da) = (tp[a], dp[a]);
+            if ta <= 0.0 {
+                continue;
+            }
+            if ta == 1.0 {
+                dp.copy_from_slice(tp);
+                continue;
+            }
+            let oa = ta + da * (1.0 - ta);
+            if oa > 0.0 {
+                for c in 0..a {
+                    dp[c] = (tp[c] * ta + dp[c] * da * (1.0 - ta)) / oa;
+                }
+            }
+            dp[a] = oa;
+        }
+        dst.try_write_region(r, &under)?;
+    }
+    cancelled(ctl)
 }
 
 /// Source boxes of the smart objects under a warped layer, by layer id.

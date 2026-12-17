@@ -106,7 +106,7 @@ pub fn place_source_sampled(
         };
         // A fold's layers are ordered by how far the warp moved them, not the placement.
         let rest = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
-        return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE));
+        return mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE, MeshPolicy::Checked);
     }
     let near = |x: f64, y: f64| (x - y).abs() < 1e-9;
     if near(a, 1.0) && near(b, 0.0) && near(c, 0.0) && near(d, 1.0) && near(e, e.round()) && near(f, f.round()) {
@@ -176,16 +176,24 @@ pub fn place_source_projective_sampled(
             h.apply(u, v)
         };
         let rest = |x: f64, y: f64| h.apply(x, y);
-        return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE));
+        return mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE, MeshPolicy::Checked);
     }
     crate::transform::warp_surface_in_canvas(src, src_rect, h, interpolation, src_rect)
+}
+
+// Direct triangle callers retain their historical clipping and refusal behavior.
+// Mesh commands opt into errors so they can reject the entire document edit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MeshPolicy {
+    Legacy,
+    Checked,
 }
 
 /// Warps the content of `src` inside `src_rect` through the forward map `f` (source document
 /// coordinates → destination document coordinates). Output has `src`'s format with alpha
 /// added; pixels outside the warped area are transparent.
 pub fn warp_mesh_surface(src: &Surface, src_rect: Rect, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), interp: Interp) -> Surface {
-    mesh(src, src_rect, f, Fold::Rows, interp, &Interrupt::NONE).unwrap_or_else(|_| src.clone())
+    mesh(src, src_rect, f, Fold::Rows, interp, &Interrupt::NONE, MeshPolicy::Legacy).unwrap_or_else(|_| empty_warp(src))
 }
 
 /// [`warp_mesh_surface`] with folds stacked as `fold` says, reporting progress per destination
@@ -211,7 +219,8 @@ pub fn warp_mesh_surface_outline(
     outline: Outline,
     ctl: &Interrupt,
 ) -> Option<Surface> {
-    warp_mesh_surface_checked(src, src_rect, f, fold, interp, outline, ctl).ok().flatten()
+    let out = mesh_outline(src, src_rect, f, fold, interp, outline, ctl, MeshPolicy::Legacy).ok()?;
+    (!ctl.cancelled()).then_some(out)
 }
 
 /// Warp without publishing a partial result when a destination or source window is refused.
@@ -224,7 +233,14 @@ pub fn warp_mesh_surface_checked(
     outline: Outline,
     ctl: &Interrupt,
 ) -> Result<Option<Surface>, AllocationError> {
-    let out = mesh_outline(src, src_rect, f, fold, interp, outline, ctl)?;
+    if ctl.cancelled() {
+        return Ok(None);
+    }
+    let result = mesh_outline(src, src_rect, f, fold, interp, outline, ctl, MeshPolicy::Checked);
+    if ctl.cancelled() {
+        return Ok(None);
+    }
+    let out = result?;
     Ok((!ctl.cancelled()).then_some(out))
 }
 
@@ -268,6 +284,11 @@ pub fn cell_order(pos: &[[f64; 2]], rest: &[[f64; 2]], row: usize) -> Vec<usize>
     cells.into_iter().map(|(_, _, a)| a).collect()
 }
 
+fn empty_warp(src: &Surface) -> Surface {
+    let fmt = src.format();
+    Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true))
+}
+
 /// Folds stack as `fold` says.
 fn mesh(
     src: &Surface,
@@ -276,11 +297,13 @@ fn mesh(
     fold: Fold,
     interp: Interp,
     ctl: &Interrupt,
+    policy: MeshPolicy,
 ) -> Result<Surface, AllocationError> {
-    mesh_outline(src, src_rect, f, fold, interp, Outline::Antialiased, ctl)
+    mesh_outline(src, src_rect, f, fold, interp, Outline::Antialiased, ctl, policy)
 }
 
 /// [`mesh`] with the outline drawn as `outline` says.
+#[allow(clippy::too_many_arguments)]
 fn mesh_outline(
     src: &Surface,
     src_rect: Rect,
@@ -289,6 +312,7 @@ fn mesh_outline(
     interp: Interp,
     outline: Outline,
     ctl: &Interrupt,
+    policy: MeshPolicy,
 ) -> Result<Surface, AllocationError> {
     if src_rect.is_empty() {
         let fmt = src.format();
@@ -343,7 +367,7 @@ fn mesh_outline(
         rank
     };
     let stack: Option<&(dyn Fn() -> Vec<u32> + Sync)> = matches!(fold, Fold::Stack(_)).then_some(&rank);
-    triangles(src, src_rect, &verts, &tris, (interp, outline), ctl, stack)
+    triangles(src, src_rect, &verts, &tris, (interp, outline), ctl, stack, policy)
 }
 
 /// Probe lines per axis [`mapped_lengths`] follows through the map.
@@ -388,7 +412,7 @@ fn mapped_lengths(src_rect: Rect, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync)) -
 /// interpolation of its source positions. Later triangles in `tris` draw over earlier ones (the
 /// order is the depth order). Output has `src`'s format with alpha added.
 pub fn warp_triangles(src: &Surface, src_rect: Rect, verts: &[([f64; 2], [f64; 2])], tris: &[[usize; 3]], interp: Interp) -> Surface {
-    triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), &Interrupt::NONE, None).unwrap_or_else(|_| src.clone())
+    triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), &Interrupt::NONE, None, MeshPolicy::Legacy).unwrap_or_else(|_| empty_warp(src))
 }
 
 /// [`warp_triangles`], reporting progress per destination tile to `ctl`. A cancelled `ctl` skips
@@ -401,7 +425,7 @@ pub fn warp_triangles_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Option<Surface> {
-    let out = triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), ctl, None).ok()?;
+    let out = triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), ctl, None, MeshPolicy::Legacy).ok()?;
     (!ctl.cancelled()).then_some(out)
 }
 
@@ -544,6 +568,7 @@ struct Win {
 /// two parts of the source meet at a pixel (a fold), the tile is drawn again in rank order, and
 /// triangles drawn later composite over what they cover instead of replacing it. Without a fold
 /// the order makes no difference, so a warp that doesn't fold costs no more than one that can't.
+#[allow(clippy::too_many_arguments)]
 fn triangles(
     src: &Surface,
     src_rect: Rect,
@@ -552,6 +577,7 @@ fn triangles(
     (interp, outline): (Interp, Outline),
     ctl: &Interrupt,
     stack: Option<&(dyn Fn() -> Vec<u32> + Sync)>,
+    policy: MeshPolicy,
 ) -> Result<Surface, AllocationError> {
     let folds = stack.is_some();
     let ranks = std::sync::OnceLock::new();
@@ -562,7 +588,7 @@ fn triangles(
         src
     } else {
         fmt = PixelFormat::new(fmt.mode, fmt.sample, true);
-        converted = src.try_convert(fmt)?;
+        converted = if policy == MeshPolicy::Checked { src.try_convert(fmt)? } else { src.convert(fmt) };
         &converted
     };
     let mut out = Surface::new(fmt);
@@ -570,7 +596,7 @@ fn triangles(
         return Ok(out);
     }
     if verts.iter().any(|v| !v.0[0].is_finite() || !v.0[1].is_finite()) {
-        return Err(AllocationError::SizeOverflow);
+        return if policy == MeshPolicy::Checked { Err(AllocationError::SizeOverflow) } else { Ok(out) };
     }
     let lim = f64::from(1 << 20);
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
@@ -580,7 +606,7 @@ fn triangles(
         x1 = x1.max(v.0[0]);
         y1 = y1.max(v.0[1]);
     }
-    if x0 < -lim || y0 < -lim || x1 > lim || y1 > lim {
+    if policy == MeshPolicy::Checked && (x0 < -lim || y0 < -lim || x1 > lim || y1 > lim) {
         return Err(AllocationError::SizeOverflow);
     }
     let dst = Rect::new(x0.max(-lim).floor() as i32 - 1, y0.max(-lim).floor() as i32 - 1, x1.min(lim).ceil() as i32 + 1, y1.min(lim).ceil() as i32 + 1);
@@ -588,7 +614,7 @@ fn triangles(
     // would ask for millions of entries before drawing anything.
     let ts_px = photocraft_geom::TILE_SIZE as u64;
     if u64::from(dst.width()).div_ceil(ts_px).saturating_add(1).saturating_mul(u64::from(dst.height()).div_ceil(ts_px).saturating_add(1)) > MAX_DST_TILES {
-        return Err(AllocationError::SizeOverflow);
+        return if policy == MeshPolicy::Checked { Err(AllocationError::SizeOverflow) } else { Ok(out) };
     }
     // Triangles: (vertex indices), binned per destination tile.
     let tiles: Vec<Rect> = dst.tiles().map(|tc| tc.rect().intersect(&dst)).filter(|r| !r.is_empty()).collect();
@@ -786,11 +812,15 @@ fn triangles(
             if foot.is_empty() || foot.size().area() > MAX_FOOTPRINT_PIXELS || !src.has_tiles_in(foot) {
                 return None;
             }
-            let mut px = match src.try_read_region(foot) {
-                Ok(px) => px,
-                Err(error) => {
-                    refuse(error);
-                    return None;
+            let mut px = if policy == MeshPolicy::Legacy {
+                src.read_region(foot)
+            } else {
+                match src.try_read_region(foot) {
+                    Ok(px) => px,
+                    Err(error) => {
+                        refuse(error);
+                        return None;
+                    }
                 }
             };
             for p in px.chunks_exact_mut(n) {
@@ -814,7 +844,9 @@ fn triangles(
             src_rect,
         );
         if top_regions.area() > MAX_FOOTPRINT_PIXELS {
-            refuse(AllocationError::SizeOverflow);
+            if policy == MeshPolicy::Checked {
+                refuse(AllocationError::SizeOverflow);
+            }
             return None;
         }
         let top: Vec<Option<Win>> = top_regions.rects.iter().map(|&r| window(r)).collect();
@@ -830,7 +862,7 @@ fn triangles(
             src_rect,
         );
         let room = MAX_FOOTPRINT_PIXELS.saturating_sub(top_regions.area());
-        if !under.is_empty() && below_regions.area() > room {
+        if policy == MeshPolicy::Checked && !under.is_empty() && below_regions.area() > room {
             refuse(AllocationError::SizeOverflow);
             return None;
         }
@@ -1011,7 +1043,9 @@ fn triangles(
         // Encoded (and dropped if fully transparent) here, in parallel, rather than one tile at
         // a time once all are done. `t` lies in one tile.
         let mut one = Surface::new(fmt);
-        if let Err(error) = one.try_write_region(*t, &outp) {
+        if policy == MeshPolicy::Legacy {
+            one.write_region(*t, &outp);
+        } else if let Err(error) = one.try_write_region(*t, &outp) {
             refuse(error);
             return None;
         }
@@ -1028,6 +1062,9 @@ fn triangles(
     };
     #[cfg(target_arch = "wasm32")]
     let done: Vec<(TileCoord, Arc<Tile>)> = tiles.iter().zip(bins.iter()).filter_map(work).collect();
+    if ctl.cancelled() {
+        return Ok(out);
+    }
     if let Some(error) = failure.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
         return Err(error);
     }
@@ -1048,17 +1085,59 @@ pub fn warp_mesh_gray(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), 
 /// [`warp_mesh_gray`] with folds stacked as `fold` says: a layer's mask and its selection follow
 /// the layer's pixels, the part on top of a fold included.
 pub fn warp_mesh_gray_with(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp) -> Surface {
-    gray_mesh(s, f, fold, interp, &Interrupt::NONE).unwrap_or_else(|_| s.clone())
+    gray_mesh(s, f, fold, interp, &Interrupt::NONE, MeshPolicy::Legacy).unwrap_or_else(|_| Surface::with_default(s.format(), &s.default_pixel()))
 }
 
 /// [`warp_mesh_gray_with`], reporting progress per destination tile to `ctl`; `None` once it is
 /// cancelled.
 pub fn warp_mesh_gray_ctl(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Option<Surface> {
-    warp_mesh_gray_checked(s, f, fold, interp, ctl).ok().flatten()
+    let out = gray_mesh(s, f, fold, interp, ctl, MeshPolicy::Legacy).ok()?;
+    (!ctl.cancelled()).then_some(out)
 }
 
-/// Lift and flatten masks in tiles so a distant or sparse result needs no dense bounding buffer.
-fn gray_mesh(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Result<Surface, AllocationError> {
+/// Preserve the original mask behavior for callers using the legacy API.
+fn gray_mesh_legacy(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Surface {
+    let default = s.default_pixel().first().copied().unwrap_or(0.0);
+    let fmt = s.format();
+    let src = s.content_bounds();
+    let mut out = Surface::with_default(fmt, &[default]);
+    if src.is_empty() {
+        return out;
+    }
+    let with_alpha = PixelFormat::new(fmt.mode, fmt.sample, true);
+    let mut tmp = Surface::new(with_alpha);
+    let v = s.read_region(src);
+    tmp.write_region(src, &v.iter().flat_map(|g| [*g, 1.0]).collect::<Vec<f32>>());
+    let w = mesh(&tmp, src, f, fold, interp, ctl, MeshPolicy::Legacy).unwrap_or_else(|_| empty_warp(&tmp));
+    if ctl.cancelled() {
+        return out;
+    }
+    // Clear the old region and write the warped one separately, as `warp_gray` does: one dense
+    // `src ∪ warped` buffer grows with the square of how far a mesh moves the content (#995).
+    // `Surface` is tile-sparse, so a distant region costs only its own tiles.
+    out.write_region(src, &vec![default; src.width() as usize * src.height() as usize]);
+    let b = w.content_bounds();
+    if !b.is_empty() {
+        let px = w.read_region(b);
+        let flat: Vec<f32> = px.as_chunks::<2>().0.iter().map(|p| p[0] * p[1] + default * (1.0 - p[1])).collect();
+        out.write_region(b, &flat);
+    }
+    out.prune();
+    out
+}
+
+/// Lift and flatten checked masks in tiles without dense bounding buffers.
+fn gray_mesh(
+    s: &Surface,
+    f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync),
+    fold: Fold,
+    interp: Interp,
+    ctl: &Interrupt,
+    policy: MeshPolicy,
+) -> Result<Surface, AllocationError> {
+    if policy == MeshPolicy::Legacy {
+        return Ok(gray_mesh_legacy(s, f, fold, interp, ctl));
+    }
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
     let src = s.content_bounds();
@@ -1066,7 +1145,7 @@ fn gray_mesh(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fol
     if src.is_empty() || ctl.cancelled() {
         return Ok(out);
     }
-    if src.tile_count() > MAX_DST_TILES {
+    if policy == MeshPolicy::Checked && src.tile_count() > MAX_DST_TILES {
         return Err(AllocationError::SizeOverflow);
     }
     // The temporary has an opaque alpha throughout the source box, including its holes.
@@ -1086,7 +1165,7 @@ fn gray_mesh(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fol
         }
         tmp.try_write_region(r, &rgba)?;
     }
-    let w = mesh(&tmp, src, f, fold, interp, ctl)?;
+    let w = mesh(&tmp, src, f, fold, interp, ctl, policy)?;
     if ctl.cancelled() {
         return Ok(out);
     }
@@ -1115,8 +1194,14 @@ pub fn warp_mesh_gray_checked(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<Option<Surface>, AllocationError> {
-    let out = gray_mesh(s, f, fold, interp, ctl)?;
-    Ok((!ctl.cancelled()).then_some(out))
+    if ctl.cancelled() {
+        return Ok(None);
+    }
+    let result = gray_mesh(s, f, fold, interp, ctl, MeshPolicy::Checked);
+    if ctl.cancelled() {
+        return Ok(None);
+    }
+    Ok(Some(result?))
 }
 
 #[cfg(test)]
@@ -1128,10 +1213,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_triangle_and_mask_keep_empty_result_for_nonfinite_geometry() {
+        let mut src = Surface::new(PixelFormat::RGBA8);
+        src.write_region(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+        let verts = [([f64::NAN, 0.0], [0.0, 0.0]), ([1.0, 0.0], [1.0, 0.0]), ([0.0, 1.0], [0.0, 1.0])];
+        let out = warp_triangles(&src, Rect::new(0, 0, 1, 1), &verts, &[[0, 1, 2]], Interp::Nearest);
+        assert!(out.content_bounds().is_empty());
+        let fmt = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false);
+        let mut mask = Surface::with_default(fmt, &[1.0]);
+        mask.write_region(Rect::new(0, 0, 1, 1), &[0.0]);
+        let out = warp_mesh_gray(&mask, &|_, _| (f64::NAN, 0.0), Interp::Nearest);
+        assert_eq!(out.sample_channel(0, 0, 0), 1.0);
+    }
+
+    #[test]
     fn checked_mesh_refuses_oversized_destination_without_rendering() {
         let src = Surface::new(PixelFormat::RGBA8);
         let verts = [([0.0, 0.0], [0.0, 0.0]), ([500_000.0, 0.0], [1.0, 0.0]), ([0.0, 500_000.0], [0.0, 1.0])];
-        let result = triangles(&src, Rect::new(0, 0, 1, 1), &verts, &[[0, 1, 2]], (Interp::Nearest, Outline::Antialiased), &Interrupt::NONE, None);
+        let result =
+            triangles(&src, Rect::new(0, 0, 1, 1), &verts, &[[0, 1, 2]], (Interp::Nearest, Outline::Antialiased), &Interrupt::NONE, None, MeshPolicy::Checked);
         assert!(matches!(result, Err(AllocationError::SizeOverflow)));
     }
 
