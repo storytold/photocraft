@@ -200,10 +200,15 @@ mod tests {
                 let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &startup_options()).unwrap();
                 assert!(launch.is_version_query(), "{argv:?}");
             }
-            let via_helper = craft_nightly::launch_arguments(Path::new(absolute()), &[OsString::from(flag)]);
-            let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, via_helper, &startup_options()).unwrap();
-            assert!(launch.is_version_query());
+            // After the launcher's `--` separator a flag is a literal file name, not a query.
+            let literal = craft_nightly::launch_arguments(Path::new(absolute()), &[OsString::from(flag)]);
+            let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, literal, &startup_options()).unwrap();
+            assert!(!launch.is_version_query(), "{flag} after -- is a file name");
         }
+        // The launcher's own version query carries no separator.
+        let via_helper = craft_nightly::version_query_arguments(Path::new(absolute()));
+        let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, via_helper, &startup_options()).unwrap();
+        assert!(launch.is_version_query());
         let non_version = craft_nightly::launch_arguments(Path::new(absolute()), &[OsString::from("--help")]);
         let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, non_version, &startup_options()).unwrap();
         assert!(!launch.is_version_query());
