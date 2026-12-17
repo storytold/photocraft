@@ -19,6 +19,7 @@ fn fixture(position: StrokePosition, style: GradientStyle, reverse: bool) -> Doc
         position,
         paint: FxPaint::Gradient(Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], style, reverse, angle: 90.0, ..Gradient::default() }),
         overprint: false,
+        fill: Default::default(),
     }));
     doc.layers.push(layer);
     doc
@@ -56,7 +57,7 @@ fn shape_burst_samples_only_covered_pixels() {
     };
 
     let gradient = Gradient { style: GradientStyle::ShapeBurst, ..Gradient::default() };
-    paint_burst(&mut pixels, &coverage, &gradient, position, BlendMode::Normal, 1.0);
+    paint_burst(&mut pixels, &coverage, &gradient, position, None, BlendMode::Normal, 1.0);
 
     assert_eq!(samples.get(), 1);
     assert_eq!(pixels.get(2, 0)[3], 0.5);

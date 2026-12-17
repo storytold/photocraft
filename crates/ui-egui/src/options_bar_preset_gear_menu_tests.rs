@@ -21,7 +21,7 @@ const GEAR: &str = "Tool Preset Options";
 
 /// The reference application's gear rows that the Tool Presets panel menu has today, in its order: #17820 (later)
 /// added the preset set rows after Preset Manager….
-const ROWS: [&str; 19] = [
+const ROWS: [&str; 20] = [
     "New Tool Preset…",
     "Rename Tool Preset…",
     "Delete Tool Preset",
@@ -38,6 +38,7 @@ const ROWS: [&str; 19] = [
     "Load Tool Presets…",
     "Save Tool Presets…",
     "Replace Tool Presets…",
+    "Convert to Brush Preset",
     "Convert All to Brush Presets…",
     "Print Size Presets",
     "Type Size Presets",
@@ -163,4 +164,28 @@ fn a_pick_keeps_the_picker_open_and_updates_it() {
     open_gear(&mut h);
     let checked = rows(&h).into_iter().find(|(l, ..)| l == "Show All Tool Presets").and_then(|(_, _, checked, _)| checked);
     assert_eq!(checked, Some(true), "the menu follows");
+}
+
+#[test]
+fn convert_to_brush_preset_follows_the_selected_preset_s_tool() {
+    let mut h = opened(Tool::Brush);
+    h.state_mut().run("tool.presets.new", json!({"name": "Gear Brush", "tool": "brush"})).unwrap();
+    h.run_steps(3);
+    let popover = picker(&h).unwrap();
+    open_gear(&mut h);
+    let convert = |h: &H| rows(h).into_iter().find(|(l, ..)| l == "Convert to Brush Preset").map(|(_, on, ..)| on);
+    assert_eq!(convert(&h), Some(false), "no row selected: greyed");
+    // Close the menu, select the new row, open it again.
+    h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    let at = h.query_all_by_label_contains("Gear Brush").map(|n| n.rect()).find(|r| popover.contains(r.center())).expect("the row").center();
+    click(&mut h, at);
+    if rows(&h).is_empty() {
+        open_gear(&mut h);
+    }
+    assert_eq!(convert(&h), Some(true), "a Brush preset converts");
+    let before = h.state().session.tools.presets.len();
+    pick(&mut h, "Convert to Brush Preset");
+    assert_eq!(h.state().session.tools.presets.len(), before + 1, "the brush preset is added");
+    assert!(picker(&h).is_some(), "the picker stays open");
 }

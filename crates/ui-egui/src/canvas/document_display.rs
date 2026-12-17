@@ -630,7 +630,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         // Pattern Preview's tile bounds mark the document itself among its copies.
-        if app.ui.view.shows_tile_bounds(doc.id) {
+        if crate::view_cmds::doc_instance(app, doc.id).is_some_and(|instance| app.ui.view.shows_tile_bounds(instance)) {
             space.paint_picture(ctx, tile_bounds_shapes(&space.view, ppp, doc.size.width, doc.size.height));
         }
     });
@@ -718,8 +718,8 @@ fn pasteboards(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usiz
     Pasteboard::new(label, &pages).border(border).uncovered(&uncovered).show_at(ui, rect);
 }
 
-/// The colour of Pattern Preview's tile bounds: our own light blue, apart from Layer Edges' blue.
-const TILE_BOUNDS_COLOR: Color32 = Color32::from_rgb(64, 160, 255);
+/// The colour of Pattern Preview's tile bounds: the light blue the reference application draws, RGB (85, 142, 240).
+const TILE_BOUNDS_COLOR: Color32 = Color32::from_rgb(85, 142, 240);
 
 /// Pattern Preview's tile bounds around a `width` x `height` document: a solid ring one device pixel wide whose left and
 /// top lines lie on the document's first column and row and whose right and bottom lines lie on the first pixel past

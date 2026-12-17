@@ -84,6 +84,7 @@ layer.newAdjustmentLayer.selectiveColor
 image.adjustments.selectiveColor
 layer.newAdjustmentLayer.colorLookup
 image.adjustments.colorLookup
+layer.newAdjustmentLayer.rawDevelop
 layer.layerStyle.dropShadow
 layer.layerStyle.innerShadow
 layer.layerStyle.outerGlow
@@ -607,6 +608,7 @@ type.hitTest
 type.caret
 type.navigate
 layer.smartObjects.convertToSmartObject
+layer.convertToMockup
 filter.convertForSmartFilters
 layer.smartObjects.newSmartObjectViaCopy
 layer.smartObjects.rasterize
@@ -863,6 +865,7 @@ edit.puppetWarp
 layer.smartObjects.puppetWarp
 edit.perspectiveWarp
 layer.smartObjects.perspectiveWarp
+layer.generative.selectVariation
 image.analysis.setMeasurementScale
 image.analysis.selectDataPoints
 image.analysis.recordMeasurements
