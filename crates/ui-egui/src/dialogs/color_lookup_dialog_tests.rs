@@ -67,6 +67,15 @@ fn labelled(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) -> bool {
 }
 
 #[test]
+fn an_empty_lut_menu_offers_to_load_a_file() {
+    let (mut h, _) = dialog();
+    assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.value().as_deref() == Some("Load 3D LUT…")));
+    h.get_all_by_label("3D LUT File").find(|n| n.accesskit_node().role() != Role::Label).expect("the 3D LUT File menu").click();
+    h.run_steps(3);
+    assert!(labelled(&h, "Load 3D LUT…"));
+    assert!(labelled(&h, "Warm Filter"));
+}
+#[test]
 fn the_dialog_shows_the_lut_menu_dither_and_preview_only() {
     let (h, _) = dialog();
     for name in ["3D LUT File", "Dither", "Preview"] {
