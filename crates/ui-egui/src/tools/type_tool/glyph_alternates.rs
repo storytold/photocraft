@@ -150,8 +150,9 @@ pub(crate) fn selection_in_one_line(app: &PhotocraftApp) -> bool {
     let cached = app
         .type_layout
         .as_ref()
-        .filter(|(key, _)| *key == (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation(), id.0))
-        .map(|(_, l)| Arc::clone(l));
+        .filter(|(key, _)| *key == (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation()))
+        .and_then(|(_, laid)| laid.get(&id.0))
+        .map(Arc::clone);
     let Some(l) = cached.or_else(|| Some(Arc::new(photocraft_text::shared().lock().ok()?.layout(layer, st.doc.resolution_dpi)))) else { return false };
     let (start, end) = super::byte_range(&layer.text, a, b);
     let mut lines = l.clusters.iter().filter(|c| c.range.start < end && c.range.end > start).map(|c| c.line);
