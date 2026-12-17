@@ -1630,6 +1630,12 @@ fn levels_obj(c: &LevelsChannel) -> Value {
 
 /// `[[location 0..1, colour], …]` (colour as for `color`), sorted by location.
 fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
+    Ok(gradient_stops_with_order(cmd, v)?.0)
+}
+
+/// [`gradient_stops`], with each sorted stop's index in the params, so a value held per stop
+/// (a source midpoint) can follow its stop through the sort.
+fn gradient_stops_with_order(cmd: &str, v: &Value) -> Result<(Vec<(f32, [f32; 3])>, Vec<usize>)> {
     let err = || bad(cmd, "`stops` must be an array of 1..=64 [location 0..1, colour] pairs");
     let a = v.as_array().filter(|a| (1..=64).contains(&a.len())).ok_or_else(err)?;
     let mut out = Vec::with_capacity(a.len());
@@ -1643,8 +1649,9 @@ fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
         let c = color_of(cmd, "stops", c.ok_or_else(err)?)?;
         out.push(((t as f32).clamp(0.0, 1.0), c));
     }
-    out.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Ok(out)
+    let mut order: Vec<usize> = (0..out.len()).collect();
+    order.sort_by(|a, b| out[*a].0.total_cmp(&out[*b].0));
+    Ok((order.iter().map(|i| out[*i]).collect(), order))
 }
 
 /// Keep a flat ramp editable and writable in formats that require at least two stops.
@@ -1723,9 +1730,9 @@ pub(crate) fn with_warnings(mut result: Value, warnings: Vec<String>) -> Value {
 /// unknown ones, which [`warnings`] reports.
 fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::GradientSource> {
     let o = v.as_object().ok_or_else(|| bad(cmd, "`source` must be {stops, midpoints?, smoothness?, method?}"))?;
-    let stops = gradient_stops(cmd, o.get("stops").ok_or_else(|| bad(cmd, "`source.stops` is missing"))?)?;
+    let (stops, order) = gradient_stops_with_order(cmd, o.get("stops").ok_or_else(|| bad(cmd, "`source.stops` is missing"))?)?;
     let segments = stops.len() - 1;
-    let midpoints = match o.get("midpoints") {
+    let given = match o.get("midpoints") {
         None | Some(Value::Null) => vec![0.5; segments],
         Some(Value::Array(a)) if a.len() == segments => a
             .iter()
@@ -1734,6 +1741,10 @@ fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::Gradi
             .ok_or_else(|| bad(cmd, "`source.midpoints` must be numbers in 0.05..0.95"))?,
         Some(_) => return Err(bad(cmd, format!("`source.midpoints` must hold {segments} numbers, one per segment"))),
     };
+    // `midpoints[i]` is the midpoint of the segment after `stops[i]`, as the editor holds it on
+    // that stop: sorting the stops carries each midpoint with its stop, the segment after the
+    // params' last stop (which held none) starts halfway, and the sorted last stop's is dropped.
+    let midpoints: Vec<f32> = order.iter().take(segments).map(|i| given.get(*i).copied().unwrap_or(0.5)).collect();
     let smoothness = match o.get("smoothness") {
         None | Some(Value::Null) => 0.0,
         Some(s) => s.as_f64().filter(|s| s.is_finite() && (0.0..=1.0).contains(s)).ok_or_else(|| bad(cmd, "`source.smoothness` must be 0..1"))? as f32,

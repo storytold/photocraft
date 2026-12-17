@@ -17,6 +17,18 @@ fn gradient_map_script_unknown_method_uses_classic() {
 }
 
 #[test]
+fn gradient_map_source_midpoints_follow_their_stops_through_the_sort() {
+    // Midpoints belong to the stop whose segment they bend, as the editor holds them: the black
+    // stop's 0.8 stays on the black-to-red segment once the stops are sorted, and the segment
+    // after red (the params' last stop, which held no midpoint) starts halfway.
+    let params = json!({"source": {"stops": [[1, "#ffffff"], [0, "#000000"], [0.5, "#ff0000"]], "midpoints": [0.2, 0.8]}});
+    let actual = from_params("gradientMap", &params, None, ColorMode::Rgb).unwrap();
+    let source = &to_params(&actual)["source"];
+    assert_eq!(source["stops"], json!([[0.0, "#000000"], [0.5, "#ff0000"], [1.0, "#ffffff"]]));
+    assert_eq!(source["midpoints"], json!([0.80000001192092896, 0.5]));
+}
+
+#[test]
 fn gradient_map_script_accepts_the_existing_maximum_stop_count() {
     let stops = (0..64).map(|i| json!([f64::from(i) / 63.0, "#00ff00"])).collect::<Vec<_>>();
     for params in [json!({"stops": stops}), json!({"source": {"stops": stops}})] {
