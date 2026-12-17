@@ -493,8 +493,6 @@ fn moving_a_legacy_gradient_cannot_create_an_ambiguous_top_level_row() {
     let exported = session.execute(EXPORT_GRD, json!({"presets": [["Shared"]]})).unwrap();
     assert_eq!(exported["count"], 1);
     assert_eq!(decode(&exported).folders, [vec!["First"]]);
-    session
-        .execute("gradient.presets.edit", json!({"action": "move", "preset": "Unique", "group": "Metals", "to": "Fresh"}))
-        .unwrap();
+    session.execute("gradient.presets.edit", json!({"action": "move", "preset": "Unique", "group": "Metals", "to": "Fresh"})).unwrap();
     assert!(session.presets().gradients.iter().any(|group| group.name == "Fresh" && group.items.first().is_some_and(|item| item.name == "Unique")));
 }
