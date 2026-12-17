@@ -81,13 +81,14 @@ pub fn rows(app: &PhotocraftApp) -> Vec<Param> {
 }
 
 /// The `image.mode.colorTable` params at OK: a preset picked after Load… replaces the loaded
-/// table, so its colors and transparent entry are dropped unless the Table menu is on Custom.
+/// table, so its colors are dropped and its transparent entry cleared (`transparent: null`, else
+/// the engine keeps the document's old index) unless the Table menu is on Custom.
 pub fn command_params(fields: &DialogFields, mut params: Value) -> Value {
     if !custom(fields)
         && let Some(o) = params.as_object_mut()
     {
         o.remove("colors");
-        o.remove("transparent");
+        o.insert("transparent".into(), Value::Null);
     }
     params
 }
@@ -221,12 +222,13 @@ mod tests {
     }
 
     /// What OK sends after a preset is picked has no loaded colors (which `image.mode.colorTable`
-    /// would apply over the preset); Custom keeps them.
+    /// would apply over the preset) and clears the transparent entry (`null`: omitting it kept the
+    /// document's old index); Custom keeps them.
     #[test]
     fn a_preset_picked_after_load_drops_the_loaded_colors() {
         let sent = json!({"table": "grayscale", "colors": ["#ff0000"], "transparent": 0});
         let dropped = command_params(&loaded_fields("grayscale"), sent.clone());
-        assert_eq!(dropped, json!({"table": "grayscale"}));
+        assert_eq!(dropped, json!({"table": "grayscale", "transparent": null}));
         let kept = json!({"table": "custom", "colors": ["#ff0000"], "transparent": 0});
         assert_eq!(command_params(&loaded_fields("custom"), kept.clone()), kept);
     }
