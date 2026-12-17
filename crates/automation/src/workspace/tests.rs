@@ -1241,6 +1241,9 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("layer.layerStyle.contours.save", serde_json::json!({"path": "/outside/set.shc"})),
         ("curves.presets.save", serde_json::json!({"path": "/outside/Curve.pcrv", "curves": {"points": [[0, 0], [255, 255]]}})),
         ("curves.presets.load", serde_json::json!({"path": "/outside/Curve.pcrv"})),
+        ("tool.presets.load", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
+        ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
+        ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets", "listOnly": true})),
     ] {
         assert!(authorize_engine_command(id, &params).is_err(), "{id}: {params}");
     }
@@ -1259,6 +1262,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("gradient.presets.exportGrd", serde_json::json!({"groups": ["Basics"]})),
         ("gradient.presets.exportGrd", serde_json::json!({"path": null, "groups": ["Basics"]})),
         ("layer.layerStyle.contours.load", serde_json::json!({"data": "QUJD"})),
+        ("tool.presets.load", serde_json::json!({"data": "QUJD"})),
+        ("tool.presets.save", serde_json::json!({})),
         ("layer.layerStyle.contours.save", serde_json::json!({"names": ["a"]})),
         ("curves.presets.load", serde_json::json!({"data": "QUJD"})),
         ("curves.presets.save", serde_json::json!({"curves": {"points": [[0, 0], [255, 255]]}})),
@@ -1414,6 +1419,7 @@ fn path_free_smart_object_commands_run_in_a_confined_session() {
     let ids = [
         "layer.smartObjects.rasterize",
         "layer.smartObjects.resetTransform",
+        "layer.smartObjects.setInterpolation",
         "layer.smartObjects.newSmartObjectViaCopy",
         "layer.smartObjects.warp",
         "layer.smartObjects.puppetWarp",
@@ -1428,6 +1434,8 @@ fn path_free_smart_object_commands_run_in_a_confined_session() {
     let (mut headless, layer) = headless_with_scaled_smart_object();
     let reset = headless.command_run("layer.smartObjects.resetTransform", serde_json::json!({"layer": layer})).unwrap();
     assert_eq!(reset["transform"][0], 1.0, "{reset}");
+    let sampled = headless.command_run("layer.smartObjects.setInterpolation", serde_json::json!({"layer": layer, "interpolation": "nearest"})).unwrap();
+    assert_eq!(sampled["interpolation"], "nearest", "{sampled}");
     headless.command_run("layer.smartObjects.warp", serde_json::json!({"layer": layer, "style": "arc", "bend": 30})).unwrap();
     headless.command_run("layer.smartObjects.puppetWarp", serde_json::json!({"pins": [{"src": [8, 8], "dst": [9, 8]}], "mode": "rigid"})).unwrap();
     let plane = serde_json::json!([{"src": [[4, 4], [12, 4], [12, 12], [4, 12]], "dst": [[4, 5], [12, 4], [12, 12], [5, 12]]}]);
@@ -1471,12 +1479,11 @@ fn path_free_smart_object_commands_do_not_read_linked_files_outside_the_roots() 
     let error = headless.command_run("layer.smartObjects.resetTransform", serde_json::json!({"layer": layer})).unwrap_err();
     assert!(error.to_string().contains("unavailable"), "{error}");
     assert_eq!(headless.session.active().unwrap().doc, before, "nothing changed");
-    // A copy of a linked object whose file can't be read stays linked: no outside bytes embedded.
-    let copy = headless.command_run("layer.smartObjects.newSmartObjectViaCopy", serde_json::json!({"layer": layer})).unwrap();
-    let doc = &headless.session.active().unwrap().doc;
-    let copy = photocraft_doc::LayerId(copy["layer"].as_u64().unwrap());
-    let photocraft_doc::LayerContent::Smart(sm) = &doc.layer(copy).unwrap().content else { panic!("smart object copy") };
-    assert!(matches!(sm.source, photocraft_doc::SmartSource::Linked { .. }), "{:?}", sm.source);
+    // New Smart Object via Copy works on embedded smart objects only (#18459): the linked one is
+    // refused before any read, so no outside bytes get embedded.
+    let error = headless.command_run("layer.smartObjects.newSmartObjectViaCopy", serde_json::json!({"layer": layer})).unwrap_err();
+    assert!(error.to_string().contains("linked"), "{error}");
+    assert_eq!(headless.session.active().unwrap().doc, before, "nothing changed");
 }
 
 #[test]
@@ -1559,9 +1566,9 @@ fn svg_update_keeps_inline_and_builtin_smart_filters_working() {
 
 /// Distinguish filesystem parameters from descriptions of inline vector paths.
 fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
-    // These commands return settings or installed-profile paths; they do not accept a host
-    // filesystem path as an automation input.
-    if matches!(id, "prefs.get" | "prefs.reset" | "edit.installedProfiles") {
+    // These commands return settings, installed-profile or saved preset set paths; they do not
+    // accept a host filesystem path as an automation input.
+    if matches!(id, "prefs.get" | "prefs.reset" | "edit.installedProfiles" | "tool.presets.list") {
         return false;
     }
     // These registry descriptions refer to document vector paths, not host files.

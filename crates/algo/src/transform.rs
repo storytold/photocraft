@@ -1108,10 +1108,10 @@ mod tests;
 mod perspective_bilinear_reduction_tests;
 
 #[cfg(test)]
-mod perspective_free_size_scale_tests;
+mod perspective_crop_deep_keys_tests;
 
 #[cfg(test)]
-mod perspective_crop_deep_keys_tests;
+mod perspective_free_size_scale_tests;
 
 #[cfg(test)]
 #[path = "transform_bounds_tests.rs"]

@@ -60,6 +60,10 @@ pub fn plan(doc: &Document) -> Result<Plan<'_>, Unsupported> {
     if doc.mode == photocraft_color::ColorMode::Multichannel {
         return Err(Unsupported("Multichannel inks (printed on the CPU)".into()));
     }
+    // A filter runs on the CPU, on the composite beneath its layer (#11408).
+    if photocraft_compose::has_filter_layers(doc) {
+        return Err(Unsupported("filter layers (composited on the CPU)".into()));
+    }
     if photocraft_compose::cmyk::blends_on_inks(doc) {
         return Err(Unsupported("CMYK ink blending (composited on the CPU)".into()));
     }

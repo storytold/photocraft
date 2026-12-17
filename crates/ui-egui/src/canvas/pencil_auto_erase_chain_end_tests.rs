@@ -186,6 +186,47 @@ fn a_played_or_scripted_sampler_ends_the_chain() {
     }
 }
 
+/// After yoriswind's test on #20512: a script's color step with the color the swatch already has
+/// still ends the chain, run directly or played from an action; steps that set nothing keep it.
+#[test]
+fn a_script_color_step_ends_the_chain_even_if_the_colors_end_unchanged() {
+    for (route, params) in [
+        ("script", json!({"script": "tools.swapColors\ntools.swapColors"})),
+        (
+            "script",
+            json!({"steps": [[
+                "file.scripts.browse",
+                {"steps": [
+                    ["tools.setColors", {"foreground": "#000000"}],
+                    ["tools.setColors", {"foregroundCmyk": [0.0, 0.0, 0.0]}]
+                ]}
+            ]]}),
+        ),
+        ("action", json!({"steps": [["tools.setColors", {"foreground": "#000000"}]]})),
+    ] {
+        let mut app = scene(true);
+        app.session.actions_mut().list.push(RecordedAction::new("Same Colors", vec![ActionStep::new("file.scripts.browse", params.clone())])).unwrap();
+        click(&mut app, 20.0, Modifiers::NONE);
+        let colors = (app.session.tools.foreground, app.session.tools.background);
+        let history = app.session.active().unwrap().history.generation();
+
+        script(&mut app, "file.scripts.browse", json!({"steps": [["tools.setColors", {}], ["tools.setColors", {"foreground": null}]]}));
+        assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some(), "{route}: nothing set");
+        script(&mut app, "file.scripts.browse", json!({"steps": [["tools.setColors", {"foregroundCmyk": [0.0, 0.0, 0.0]}], "tools.swapColors"]}));
+        assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some(), "{route}: a refused step");
+
+        if route == "action" {
+            let played = app.run("actions.play", json!({"action": "Same Colors"})).unwrap();
+            assert_eq!(played["ran"], 1, "{played}");
+        } else {
+            script(&mut app, "file.scripts.browse", params);
+        }
+        assert_eq!((app.session.tools.foreground, app.session.tools.background), colors, "{route}");
+        assert_eq!(app.session.active().unwrap().history.generation(), history, "{route}");
+        assert_restart(&mut app, BLACK);
+    }
+}
+
 #[test]
 fn a_preset_ends_the_chain_only_when_it_switches_auto_erase() {
     let mut app = scene(true);

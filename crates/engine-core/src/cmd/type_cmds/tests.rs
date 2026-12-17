@@ -136,6 +136,22 @@ fn absurd_type_size_and_tracking_are_rejected_as_bad_params() {
     assert_eq!(text_layer(&s, id).runs, before.runs);
 }
 
+#[test]
+fn set_style_accepts_hundredth_of_a_point_sizes() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"text": "abc", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    for size in [json!(0.01), json!(0.01_f32)] {
+        s.execute("type.setStyle", json!({"layer": id, "size": size})).unwrap();
+        assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.01);
+    }
+    let before = s.active().unwrap().history.entries().len();
+    assert!(matches!(
+        s.execute("type.setStyle", json!({"layer": id, "size": 0.009})),
+        Err(EngineError::BadParams { cmd, .. }) if cmd == "type.setStyle"
+    ));
+    assert_eq!(s.active().unwrap().history.entries().len(), before);
+}
+
 /// A font that arrives after the layer was drawn (served fonts on the web) re-renders it with
 /// no history step, and a clean document stays clean.
 #[test]

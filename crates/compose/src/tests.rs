@@ -1601,6 +1601,7 @@ fn stroke(size: f32, position: StrokePosition) -> Effect {
         position,
         paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
         overprint: false,
+        fill: Default::default(),
     })
 }
 
@@ -1919,6 +1920,7 @@ fn dissolve_effects_are_speckled_not_faded() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
         overprint: false,
+        fill: Default::default(),
     })]);
     let band: Vec<[f32; 4]> = ring(&d).into_iter().filter(|(dist, _)| (0..4).contains(dist)).map(|(_, p)| p).collect();
     let blue = band.iter().filter(|p| close4(**p, [0.0, 0.0, 1.0, 1.0])).count();
@@ -2781,6 +2783,7 @@ fn upper_stroke_blends_with_the_backdrop_not_the_lower_stroke() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(1.0, 1.0, 0.0)),
         overprint: false,
+        fill: Default::default(),
     });
     let d = fx_doc(vec![yellow, stroke(8.0, StrokePosition::Outside)]);
     assert!(close4(px(&d, 8, 20), [1.0, 1.0, 0.0, 1.0]), "{:?}", px(&d, 8, 20));
@@ -3636,7 +3639,20 @@ fn shape_layer_gradients_match_fill_layers() {
         if unsorted {
             stops.reverse();
         }
-        Fill::Gradient { stops, angle: 30.0, scale: 1.7, style, reverse: false, opacity_stops, midpoints, offset, dither, align, interpolation: None }
+        Fill::Gradient {
+            aspect_ratio: 1.0,
+            stops,
+            angle: 30.0,
+            scale: 1.7,
+            style,
+            reverse: false,
+            opacity_stops,
+            midpoints,
+            offset,
+            dither,
+            align,
+            interpolation: None,
+        }
     };
     let styles = [GradientStyle::Linear, GradientStyle::Radial, GradientStyle::Angle, GradientStyle::Reflected, GradientStyle::Diamond];
     // (name, midpoints, opacity stops, centre offset, dither, unsorted stops) per case.
@@ -3864,6 +3880,7 @@ fn nested_parallel_fx_doc() -> Document {
         position: StrokePosition::Inside,
         paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
         overprint: false,
+        fill: Default::default(),
     })];
     let mut glow = Layer::new("glow", LayerContent::Fill(g(90.0)));
     glow.opacity = 0.5;
@@ -4830,6 +4847,7 @@ fn semi_transparent_normal_stroke_knocks_out_the_layer_beneath_it() {
             size: 4.0,
             position: pos,
             overprint: false,
+            fill: Default::default(),
             paint: FxPaint::Color(Color::rgb(0.0, 1.0, 0.0)),
         })];
         d.layers.push(l);
