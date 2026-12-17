@@ -61,7 +61,7 @@ pub fn bevel_geom(b: &Bevel) -> BevelGeom {
 /// edge), slightly blurred for Chisel Soft. The distance puts the edge by the anti-aliased
 /// coverage of its pixels ([`bevel_dist_inside`]), so a facet is planar at any angle. Soften blurs
 /// the result.
-fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, patterns: &PreparedPatterns<'_>) -> Map {
+fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, patterns: &PreparedPatterns<'_>) -> (Map, bool) {
     let size = b.size.max(1.0);
     let mut h = if b.technique == BevelTechnique::Smooth {
         let mut h = shape.clone();
@@ -91,10 +91,12 @@ fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, pattern
     }
     // Texture element: the pattern's luminance as extra height, scaled so a full-contrast step
     // at 100 % depth slopes like the bevel at its depth.
+    let mut textured = false;
     if let Some(t) = &b.texture
         && let Some(tile) = patterns.get(&t.id, &t.name)
     {
-        let place = Placement::anchored(tex.anchor, t.link, t.phase, t.scale, 0.0);
+        textured = true;
+        let place = bevel_texture_placement(b, g, tex.anchor, t);
         let k = t.depth * bevel_texture_gain(b, g);
         let (x0, y0) = (tex.rect.x0, tex.rect.y0);
         let w = h.w;
@@ -117,7 +119,7 @@ fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, pattern
     if b.soften >= 1.0 {
         tent(&mut h, b.soften);
     }
-    h
+    (h, textured)
 }
 
 /// The factor of the Texture element's depth: the texture adds `depth × gain` × luminance to the
@@ -132,15 +134,33 @@ fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, pattern
 /// measured and keep the older scale (a step sloping like the bevel at its depth, light areas
 /// raised). The GPU builder calls this too.
 pub fn bevel_texture_gain(b: &Bevel, g: &BevelGeom) -> f32 {
-    let measured =
-        b.style == BevelStyle::InnerBevel && g.paint == BevelPaint::Inner && b.technique == BevelTechnique::Smooth && b.contour.is_none() && b.soften < 1.0;
-    if measured {
+    if bevel_texture_measured(b, g) {
         -1.0
     } else if b.depth.abs() > 1e-6 {
         1.0 / (g.depth / b.depth).abs().max(1e-3)
     } else {
         1.0 / g.width.max(1.0)
     }
+}
+
+/// Whether `b` is the configuration #14841 measured a texture on: an Inner Bevel, Smooth, with no
+/// Contour and no Soften. Only there the texture takes the gain, placement and gradient filter
+/// the measurements gave ([`bevel_texture_gain`], [`bevel_texture_placement`],
+/// the gradient filter of [`bevel_maps`]); every other case keeps its older behaviour.
+pub fn bevel_texture_measured(b: &Bevel, g: &BevelGeom) -> bool {
+    b.style == BevelStyle::InnerBevel && g.paint == BevelPaint::Inner && b.technique == BevelTechnique::Smooth && b.contour.is_none() && b.soften < 1.0
+}
+
+/// Where the Texture element samples its pattern. Measured bevels ([`bevel_texture_measured`])
+/// at a scale above 100 % read the tile at each pixel's integer index rather than its centre
+/// (texel `i` lands on document offset `i × scale`), as Pattern Overlay does
+/// ([`Placement::overlay`], #14961): an edge inside the tile then spans three height steps
+/// (0, ½, 1) instead of the four a centre-sampled one has (0, ¼, ¾, 1), which gives the 3 px
+/// highlight profile #14841 records for Scale 200. Only the origin moves, so the GPU builder
+/// reads it through [`Placement::parts`] unchanged. Other bevels keep the pixel-centre sampling.
+pub fn bevel_texture_placement(b: &Bevel, g: &BevelGeom, anchor: (f64, f64), t: &photocraft_doc::BevelTexture) -> Placement {
+    let place = Placement::anchored(anchor, t.link, t.phase, t.scale, 0.0);
+    if bevel_texture_measured(b, g) && !t.link { place.at_texel_index() } else { place }
 }
 
 /// Where a bevel texture tiles: the maps' rectangle, the document's patterns and the linked
@@ -199,7 +219,13 @@ pub fn bevel_chisel_h(paint: BevelPaint, size: f32, din: f32, dout: f32, soft: b
 /// (emboss styles).
 pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &TextureCtx, patterns: &PreparedPatterns<'_>) -> (Vec<Map>, BevelPaint) {
     let g = bevel_geom(b);
-    let hmap = bevel_height(shape, b, &g, tex, patterns);
+    let (hmap, textured) = bevel_height(shape, b, &g, tex, patterns);
+    // #14841: a measured textured bevel (see `bevel_texture_measured`) takes the slope of each
+    // pixel from the height averaged over the three pixels across the difference, not over the
+    // pixel's own row or column only: where a horizontal and a vertical pattern edge meet the
+    // slope is a third of what a single edge gives, as the reference shows at those corner
+    // pixels. Along a straight edge the two agree. The GPU reads it as `op.p3.y`.
+    let smooth_gradient = textured && bevel_texture_measured(b, &g);
     let (angle, altitude) = if b.use_global_light { (light.angle, light.altitude) } else { (b.angle, b.altitude) };
     let (sa, ca) = angle.to_radians().sin_cos();
     let (se, ce) = altitude.to_radians().sin_cos();
@@ -239,8 +265,13 @@ pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &Text
                 let y = y as i64;
                 for x in 0..shape.w as i64 {
                     let i = y as usize * shape.w + x as usize;
-                    let gx = (hmap.get(x + 1, y) - hmap.get(x - 1, y)) * 0.5 * depth;
-                    let gy = (hmap.get(x, y + 1) - hmap.get(x, y - 1)) * 0.5 * depth;
+                    let (gx, gy) = if smooth_gradient {
+                        let col = |x: i64| (hmap.get(x, y - 1) + hmap.get(x, y) + hmap.get(x, y + 1)) * (1.0 / 3.0);
+                        let row = |y: i64| (hmap.get(x - 1, y) + hmap.get(x, y) + hmap.get(x + 1, y)) * (1.0 / 3.0);
+                        ((col(x + 1) - col(x - 1)) * 0.5 * depth, (row(y + 1) - row(y - 1)) * 0.5 * depth)
+                    } else {
+                        ((hmap.get(x + 1, y) - hmap.get(x - 1, y)) * 0.5 * depth, (hmap.get(x, y + 1) - hmap.get(x, y - 1)) * 0.5 * depth)
+                    };
                     let n = [-gx, -gy, 1.0];
                     let len = (n[0] * n[0] + n[1] * n[1] + 1.0).sqrt();
                     let shade = (n[0] * light_v[0] + n[1] * light_v[1] + n[2] * light_v[2]) / len;

@@ -5,7 +5,6 @@ use super::paint::{
 };
 use super::{
     BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
-
     PreparedPatterns, Rect, StrokePosition, psblend,
 };
 use crate::{BufferAlloc, InfallibleBufferAlloc};

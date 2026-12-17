@@ -1820,8 +1820,16 @@ fn fs_mbevelshade(in: VOut) -> @location(0) vec4<f32> {
 // One bevel shading value (`bevel_maps`' shade_into): highlight (p1.z = 0) or shadow amount for
 // height-gradient scale `depth`, times `region`, with the shading through the gloss contour.
 fn bevel_part(p: vec2<i32>, depth: f32, region: f32) -> f32 {
-    let gx = (ra(p + vec2(1, 0)) - ra(p - vec2(1, 0))) * 0.5 * depth;
-    let gy = (ra(p + vec2(0, 1)) - ra(p - vec2(0, 1))) * 0.5 * depth;
+    var gx = (ra(p + vec2(1, 0)) - ra(p - vec2(1, 0))) * 0.5 * depth;
+    var gy = (ra(p + vec2(0, 1)) - ra(p - vec2(0, 1))) * 0.5 * depth;
+    // p3.y: a measured textured bevel (#14841) takes each difference of the height averaged over
+    // the three pixels across it (`bevel_maps`' smooth_gradient).
+    if (op.p3.y > 0.5) {
+        let up = vec2(0, 1);
+        let rt = vec2(1, 0);
+        gx = (ra(p + rt - up) + ra(p + rt) + ra(p + rt + up) - ra(p - rt - up) - ra(p - rt) - ra(p - rt + up)) * (0.5 / 3.0) * depth;
+        gy = (ra(p + up - rt) + ra(p + up) + ra(p + up + rt) - ra(p - up - rt) - ra(p - up) - ra(p - up + rt)) * (0.5 / 3.0) * depth;
+    }
     let n = vec3(-gx, -gy, 1.0);
     let len = sqrt(n.x * n.x + n.y * n.y + 1.0);
     let shade = (n.x * op.p0.x + n.y * op.p0.y + n.z * op.p0.z) / len;

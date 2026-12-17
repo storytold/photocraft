@@ -139,15 +139,18 @@ impl B {
             st.lut = Some(Arc::new(fx::bevel_contour_lut(c)));
             h = self.push(st);
         }
+        let mut textured = false;
         if let Some(t) = &bv.texture
             && let Some(pat) = photocraft_doc::pattern::find(patterns, &t.id, &t.name).filter(|p| p.is_paintable())
         {
-            h = self.bevel_texture(h, t, pat, fx::bevel_texture_gain(bv, &g), anchor);
+            h = self.bevel_texture(h, bv, &g, t, pat, anchor);
+            textured = true;
         }
         if bv.soften >= 1.0 {
             h = self.conv(h, fx::tent_kernel(bv.soften));
         }
-        self.bevel_shading(h, bv, &g, light)
+        // #14841: the CPU's gradient filter for a measured textured bevel (`bevel_maps`).
+        self.bevel_shading(h, bv, &g, light, textured && fx::bevel_texture_measured(bv, &g))
     }
 
     /// The bevel's height map: a tent blur of the shape for Smooth, distance ramps for the chisel techniques.
@@ -169,9 +172,10 @@ impl B {
     }
 
     /// `h` with the Texture element's pattern luminance added.
-    fn bevel_texture(&mut self, h: In, t: &BevelTexture, pat: &Pattern, gain: f32, anchor: (f64, f64)) -> In {
-        // Texture element: adds luminance × depth × gain to the height.
-        let pl = photocraft_compose::pattern::Placement::anchored(anchor, t.link, t.phase, t.scale, 0.0);
+    fn bevel_texture(&mut self, h: In, bv: &Bevel, g: &BevelGeom, t: &BevelTexture, pat: &Pattern, anchor: (f64, f64)) -> In {
+        // Texture element: adds luminance × depth × gain to the height, placed as on the CPU.
+        let gain = fx::bevel_texture_gain(bv, g);
+        let pl = fx::bevel_texture_placement(bv, g, anchor, t);
         let (origin, cs, inv) = pl.parts();
         let mut st = stage(Kernel::MBevelTex, Some(h), None, [t.depth * gain, flag(t.invert), 0.0, 0.0], 0);
         st.p3 = [origin.0 as f32, origin.1 as f32, cs.0 as f32, cs.1 as f32];
@@ -181,7 +185,7 @@ impl B {
     }
 
     /// Highlight and shadow shading of height map `h` into maps 0 and 1. Returns 2.
-    fn bevel_shading(&mut self, h: In, bv: &Bevel, g: &BevelGeom, light: &GlobalLight) -> usize {
+    fn bevel_shading(&mut self, h: In, bv: &Bevel, g: &BevelGeom, light: &GlobalLight, smooth_gradient: bool) -> usize {
         let (angle, altitude) = if bv.use_global_light { (light.angle, light.altitude) } else { (bv.angle, bv.altitude) };
         let (sa, ca) = angle.to_radians().sin_cos();
         let (se, ce) = altitude.to_radians().sin_cos();
@@ -197,7 +201,7 @@ impl B {
         for (out, which) in [0.0, 1.0].into_iter().enumerate() {
             let mut s = stage(Kernel::MBevelShade, Some(h), None, [ca * ce, -sa * ce, se, se], 1);
             s.p1 = [g.depth, region, which, flag(lut.is_some())];
-            s.p3 = [flag(outer_chisel), 0.0, 0.0, 0.0];
+            s.p3 = [flag(outer_chisel), flag(smooth_gradient), 0.0, 0.0];
             s.lut = lut.clone();
             s.s = Some(In::Shape);
             s.out = Some(out);

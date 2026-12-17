@@ -38,7 +38,10 @@ mod composite;
 mod distance;
 mod paint;
 
-pub use bevel::{BEVEL_H_EPS, BevelGeom, BevelPaint, TextureCtx, bevel_chisel_h, bevel_geom, bevel_texture_gain, satin_distance};
+pub use bevel::{
+    BEVEL_H_EPS, BevelGeom, BevelPaint, TextureCtx, bevel_chisel_h, bevel_geom, bevel_texture_gain, bevel_texture_measured, bevel_texture_placement,
+    satin_distance,
+};
 #[cfg(test)]
 use bevel::{bevel_maps, satin_map};
 #[cfg(test)]
