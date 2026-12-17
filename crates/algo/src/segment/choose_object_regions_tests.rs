@@ -3,7 +3,7 @@
 //! the whole canvas. Object Selection's own finder ([`object_at`]) is left as it is, so where
 //! these rules do not apply the two give the same region.
 //!
-//! The scene is our own, drawn in code after the shapes the issue lists: an 800 × 600 light grey
+//! The scene is our own, drawn in code after the shapes the issue lists: an 800 Ã— 600 light grey
 //! canvas with a dark blue disc holding a yellow square, an orange square with a red one over its
 //! lower right corner, and a strip of mono Gaussian noise along the bottom.
 
@@ -19,7 +19,7 @@ const BLUE: [f32; 3] = [0.12, 0.16, 0.47];
 const YELLOW: [f32; 3] = [0.94, 0.82, 0.12];
 const ORANGE: [f32; 3] = [1.0, 0.647, 0.0];
 const RED: [f32; 3] = [1.0, 0.0, 0.0];
-/// The disc: centre and radius, inside the box 130..370 × 180..420.
+/// The disc: centre and radius, inside the box 130..370 Ã— 180..420.
 const DISC: (f32, f32, f32) = (250.0, 300.0, 120.0);
 /// Where the noise strip starts.
 const STRIP_TOP: usize = 480;
@@ -201,10 +201,14 @@ fn a_gradient_inside_a_low_contrast_edge_finds_nothing() {
     assert!(choose(&img, 400.5, 300.5).is_none(), "and Choose an object keeps that");
 }
 
+fn gradient_scene() -> RgbImage {
+    RgbImage::from_fn(W, H, |x, _| [0.1 + 0.8 * x as f32 / W as f32, 0.4, 0.5])
+}
+
 #[test]
 fn a_gradient_still_finds_nothing() {
     // Not measured, so as before: a smooth ramp has no flat area for the fine pass to take.
-    let img = RgbImage::from_fn(W, H, |x, _| [0.1 + 0.8 * x as f32 / W as f32, 0.4, 0.5]);
+    let img = gradient_scene();
     for (x, y) in [(400.5, 300.5), (100.5, 500.5)] {
         assert!(plain(&img, x, y).is_none(), "the plain finder finds nothing at ({x}, {y})");
         assert!(choose(&img, x, y).is_none(), "nor does Choose an object at ({x}, {y})");
@@ -292,11 +296,12 @@ fn choose_reuses_the_whole_canvas_sample_without_skipping_finer_windows() {
         }
     }
 
-    let img = RgbImage::from_fn(160, 120, |x, _| [0.1 + 0.8 * x as f32 / 160.0, 0.4, 0.5]);
-    let canvas = Rect::new(0, 0, 160, 120);
+    let img = gradient_scene();
+    let canvas = canvas();
+    let step = crate::segment::scale_for(canvas, OBJECT_AT_WORK_PX);
     let sampler = Recording { image: ImageSampler { img: &img, origin: (0, 0) }, calls: Mutex::new(Vec::new()) };
-    assert!(choose_object_at(&sampler, canvas, 80.5, 60.5, 1024).is_none());
+    assert!(choose_object_at(&sampler, canvas, 400.5, 300.5, OBJECT_AT_WORK_PX).is_none());
     let calls = sampler.calls.lock().unwrap();
-    assert_eq!(calls.iter().filter(|(r, _)| *r == canvas).count(), 1, "{calls:?}");
-    assert!(calls.iter().any(|(r, step)| *r != canvas && *step < 5), "{calls:?}");
+    assert_eq!(calls.iter().filter(|(r, s)| *r == canvas && *s == step).count(), 1, "{calls:?}");
+    assert!(calls.iter().any(|(r, s)| *r != canvas && *s < step), "{calls:?}");
 }
