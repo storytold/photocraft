@@ -291,7 +291,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         LayersEvent::ThumbClick { layer: id, part: LayerPart::FrameContent, mods, .. } if (mods.cmd || mods.ctrl) && !mods.shift && !mods.alt => {
             add_frame_content_selection(layer(&id), selection, actions);
         }
-        LayersEvent::Rename { layer, text, .. } => {
+        LayersEvent::Rename { row: LayerRowKey::Layer(layer), text, .. } => {
             actions.push(("layer.renameLayer".into(), json!({"layer": layer.0, "name": text})));
         }
         LayersEvent::Activate { row, on, .. } => activate(app, ctx, &doc, row, on, actions),

@@ -34,7 +34,7 @@ fn recent(app: &PhotocraftApp) -> Vec<String> {
         .brush_picker_state
         .recent
         .iter()
-        .map(|key| match key {
+        .map(|entry| match &entry.key {
             BrushKey::Preset(name) => name.clone(),
             BrushKey::Folder { group, .. } => format!("folder {group}"),
         })

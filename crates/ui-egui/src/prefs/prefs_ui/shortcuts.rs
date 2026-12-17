@@ -664,8 +664,8 @@ fn command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
 /// its key (#14308): Ctrl, Cmd, Alt, F-keys, digits and punctuation. Held tools and the other rows filed under Tools
 /// (D, X, the bracket keys) are not tools and keep today's handling.
 pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
-    let chord = binding.trigger.chord;
-    if !matches!(def.kind, CommandKind::Tool { .. }) || (chord.key.is_letter() && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt) {
+    let letter = binding.trigger.chord().is_some_and(|c| c.key.is_letter() && !c.mods.cmd && !c.mods.ctrl && !c.mods.alt);
+    if !matches!(def.kind, CommandKind::Tool { .. }) || letter {
         return Ok(());
     }
     let key = binding.trigger.display(Platform::current());
@@ -675,7 +675,7 @@ pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String
 /// A tool stores Shift with a letter as the letter alone, as the reference application does (#14308); every other
 /// chord, and every chord of a row that is not a tool, is stored as pressed.
 pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding {
-    let chord = &mut binding.trigger.chord;
+    let craft::keymap::Trigger::Keys { chord, .. } = &mut binding.trigger else { return binding };
     if matches!(def.kind, CommandKind::Tool { .. }) && chord.key.is_letter() && chord.mods.shift && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt {
         chord.mods.shift = false;
     }
@@ -687,8 +687,7 @@ pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding
 /// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
 pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
     let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()));
-    let chord = binding.trigger.chord;
-    let allowed = chord.mods.cmd || chord.mods.ctrl || chord.is_function_key();
+    let allowed = binding.trigger.chord().is_some_and(|c| c.mods.cmd || c.mods.ctrl || c.is_function_key());
     if matches!(def.kind, CommandKind::Tool { .. } | CommandKind::Momentary)
         || !in_menus
         || allowed
@@ -703,8 +702,8 @@ pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<()
 /// The warning on a free function key with modifiers waiting in a shortcut cell: an action can be
 /// given the same key, and the action's key then wins over the command's (#14310).
 fn action_key_note(binding: &Binding) -> Option<String> {
-    let chord = binding.trigger.chord;
-    (chord.is_function_key() && !chord.mods.is_none() && !binding.trigger.is_hold())
+    let function_key = binding.trigger.chord().is_some_and(|c| c.is_function_key() && !c.mods.is_none());
+    (function_key && !binding.trigger.is_hold())
         .then(|| tl!("This key is free, but an action can be given it too, and then the action runs instead of this command.").to_string())
 }
 
