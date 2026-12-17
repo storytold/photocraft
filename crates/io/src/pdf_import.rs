@@ -279,7 +279,7 @@ fn straight_rgba(px: &[u8]) -> [f32; 4] {
 /// while the setting needs an owned flag, so a scoped watcher thread copies one into the other
 /// every few milliseconds until the render returns.
 #[cfg(not(target_arch = "wasm32"))]
-fn render_page<'a>(
+pub(crate) fn render_page<'a>(
     page: &'a craft_pdf::syntax::page::Page<'a>,
     cache: &RenderCache<'a>,
     options: &raster::Options,
@@ -321,7 +321,7 @@ fn page_artboard(rect: Rect, transparent: bool) -> Artboard {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn page_pixels(points: f64, dpi: f64) -> u32 {
+pub(crate) fn page_pixels(points: f64, dpi: f64) -> u32 {
     (points * dpi / 72.0).round().max(1.0) as u32
 }
 
@@ -330,7 +330,7 @@ fn page_pixels(points: f64, dpi: f64) -> u32 {
 /// page's physical size unchanged; unreachable bounds report 1 DPI and the render call then fails
 /// with a clear message.
 #[cfg(not(target_arch = "wasm32"))]
-fn effective_dpi(requested: f64, sizes: &[(f64, f64)], max_side: u64, max_page_pixels: u64, max_union_pixels: u64) -> f64 {
+pub(crate) fn effective_dpi(requested: f64, sizes: &[(f64, f64)], max_side: u64, max_page_pixels: u64, max_union_pixels: u64) -> f64 {
     let mut dpi = requested.clamp(1.0, 2400.0);
     loop {
         let mut union = 0u64;
@@ -358,7 +358,7 @@ fn effective_dpi(requested: f64, sizes: &[(f64, f64)], max_side: u64, max_page_p
 
 /// Maps a craft-pdf open failure to the importer's error.
 #[cfg(not(target_arch = "wasm32"))]
-fn open_error(error: craft_pdf::OpenError) -> IoError {
+pub(crate) fn open_error(error: craft_pdf::OpenError) -> IoError {
     use craft_pdf::OpenError;
     match error {
         OpenError::InputLimit { limit } => IoError::Unsupported(format!("PDF is larger than the {limit}-byte input limit")),
@@ -370,7 +370,7 @@ fn open_error(error: craft_pdf::OpenError) -> IoError {
 
 /// Maps a craft-pdf render failure to the importer's error.
 #[cfg(not(target_arch = "wasm32"))]
-fn render_error(page: usize, dpi: f64, error: raster::Error) -> IoError {
+pub(crate) fn render_error(page: usize, dpi: f64, error: raster::Error) -> IoError {
     use raster::Error;
     match error {
         Error::Cancelled => IoError::Cancelled,

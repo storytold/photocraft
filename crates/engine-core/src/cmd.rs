@@ -131,6 +131,7 @@ mod ops;
 mod params;
 pub mod pattern_cmds;
 pub mod pattern_fill_cmds;
+pub mod pdf_presentation_cmds;
 pub mod perspective_crop_cmds;
 #[cfg(test)]
 mod perspective_crop_refuse_tests;

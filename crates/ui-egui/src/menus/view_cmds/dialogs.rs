@@ -2407,6 +2407,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         // Merge to HDR Pro starts with its source dialog; its OK opens the settings form (#14010). The web build keeps
         // the settings form: its picker answers with file contents, which the source list (paths) cannot hold.
         crate::dialogs::hdr_sources_dialog::COMMAND if !cfg!(target_arch = "wasm32") => Some(Ok(opened(crate::dialogs::hdr_sources_dialog::open(app)))),
+        "file.automate.pdfPresentation" => Some(Ok(json!({"dialog": crate::dialogs::pdf_presentation_ui::open(app).value().to_string()}))),
         "file.export.dataSetsAsFiles" if cfg!(target_arch = "wasm32") => Some(Err(tl!("Data Sets as Files is unavailable on the web").to_string())),
         "file.automate.batch" if crate::actions::selected_action(app).is_none() => Some(Err("record an action in the Actions panel first".into())),
         // The document's checks come first: a refused document shows only the message (#13743).

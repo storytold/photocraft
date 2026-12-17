@@ -319,6 +319,18 @@ impl PhotocraftApp {
         )
     }
 
+    /// [`Self::pick_save`] restricted to the one file type the command writes: fixed-format
+    /// output (PDF Presentation) offers no other type, since picking one could never succeed.
+    /// `id` is the type's first extension in the save-format catalogue.
+    pub(crate) fn pick_save_only(
+        &mut self,
+        suggested: &str,
+        id: &'static str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, SaveKind::Document, None, Listed::Only(id), None, then)
+    }
+
     /// [`Self::pick_save`] for the export flows (Export As, Quick Export, Save for Web, ...): starts in
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
@@ -872,6 +884,9 @@ enum Listed {
     /// [`Listed::Enabled`], and with a customised list a layered document drops the types that
     /// can't keep its layers, as measured on #18241 (Save As). The default list keeps every type.
     KeepingLayers,
+    /// The one type the command writes, by its first extension in the save-format catalogue
+    /// (PDF Presentation): offering another could never succeed.
+    Only(&'static str),
 }
 
 impl PhotocraftApp {
@@ -880,6 +895,7 @@ impl PhotocraftApp {
         let mut formats = match listed {
             Listed::All => return None,
             Listed::Enabled | Listed::KeepingLayers => self.session.prefs().save_formats.clone(),
+            Listed::Only(id) => SaveFormats { enabled: vec![id.to_string()], disabled: Vec::new() },
         };
         if matches!(listed, Listed::KeepingLayers)
             && formats != SaveFormats::default()
