@@ -18,8 +18,8 @@ use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, SaveKey
 use craft::ui::patterns::presets::PresetSource;
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
-use photocraft_engine::{BrushSettings, RoleModel};
 use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
+use photocraft_engine::{BrushSettings, RoleModel};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
