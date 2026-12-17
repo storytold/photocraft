@@ -65,6 +65,8 @@ pub mod edit_cmds;
 pub mod edit_menu_cmds;
 mod enabled;
 pub mod export_preset_cmds;
+#[cfg(test)]
+mod exposure_mode_refusal_tests;
 pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;
@@ -91,6 +93,10 @@ pub mod history_source_cmds;
 mod hue_saturation_enabled_tests;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
+#[cfg(test)]
+mod layer_duplicate_artboard_tests;
+#[cfg(test)]
+mod layer_duplicate_keeps_source_active_tests;
 #[cfg(test)]
 mod layer_duplicate_multi_history_tests;
 #[cfg(test)]
@@ -125,12 +131,12 @@ mod ops;
 mod params;
 pub mod pattern_cmds;
 pub mod pattern_fill_cmds;
+pub mod pdf_presentation_cmds;
 pub mod perspective_crop_cmds;
 #[cfg(test)]
 mod perspective_crop_refuse_tests;
 #[cfg(test)]
 mod perspective_crop_vector_layers_tests;
-pub mod pdf_presentation_cmds;
 pub mod photo_cmds;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
@@ -140,6 +146,8 @@ mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
+#[cfg(test)]
+mod solid_fill_behind_tests;
 #[cfg(test)]
 mod vibrance_use_legacy_tests;
 
@@ -174,6 +182,9 @@ pub mod type_edit_steps;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;
+pub mod type_match_font_cmds;
+#[cfg(test)]
+mod type_match_font_dialog_tests;
 #[cfg(test)]
 mod type_size_step_tests;
 pub mod type_spell_cmds;
@@ -261,3 +272,6 @@ mod parse_hex_tests {
         assert_eq!(parse_hex("#0f0f0fff"), Some([g, g, g, 1.0]));
     }
 }
+
+#[cfg(test)]
+mod color_balance_identity_tests;

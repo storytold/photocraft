@@ -36,11 +36,14 @@ fn over_payload_budget(total_bytes: u64) -> bool {
 fn push_page(pages: &mut Vec<(u32, u32, f32, Vec<u8>)>, payload_bytes: &mut u64, page: (u32, u32, f32, Vec<u8>), label: &str, cmd: &str) -> Result<()> {
     *payload_bytes += page.3.len() as u64;
     if over_payload_budget(*payload_bytes) {
-        return Err(bad(cmd, format!(
-            "{label}: the merged pages already hold {} MB of compressed data and writing the PDF needs about three times that in memory (limit {} MB); split the merge or use jpeg encoding — nothing is written",
-            *payload_bytes >> 20,
-            (crate::allocation::MAX_DENSE_BYTES / 3) >> 20
-        )));
+        return Err(bad(
+            cmd,
+            format!(
+                "{label}: the merged pages already hold {} MB of compressed data and writing the PDF needs about three times that in memory (limit {} MB); split the merge or use jpeg encoding — nothing is written",
+                *payload_bytes >> 20,
+                (crate::allocation::MAX_DENSE_BYTES / 3) >> 20
+            ),
+        ));
     }
     pages.push(page);
     Ok(())
@@ -74,7 +77,10 @@ fn sources(p: &Value, cmd: &str) -> Result<Vec<Source>> {
         match entry {
             Value::String(path) if !path.is_empty() => out.push(Source::Path(path.clone())),
             Value::Object(_) => {
-                let id = entry.get("document").and_then(Value::as_u64).ok_or_else(|| bad(cmd, format!("an input object must be {{\"document\":id}}, got {entry}")))?;
+                let id = entry
+                    .get("document")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| bad(cmd, format!("an input object must be {{\"document\":id}}, got {entry}")))?;
                 out.push(Source::Document(id));
             }
             _ => return Err(bad(cmd, format!("an input must be a file path or {{\"document\":id}}, got {entry}"))),
@@ -89,11 +95,10 @@ fn sources(p: &Value, cmd: &str) -> Result<Vec<Source>> {
 fn encode_rgb(rgb: Vec<u8>, width: u32, height: u32, zip: bool, quality: Option<f64>) -> Result<Vec<u8>> {
     if zip {
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        return std::io::Write::write_all(&mut z, &rgb)
-            .and_then(|()| z.finish())
-            .map_err(|e| EngineError::Other(format!("compressing a PDF page: {e}")));
+        return std::io::Write::write_all(&mut z, &rgb).and_then(|()| z.finish()).map_err(|e| EngineError::Other(format!("compressing a PDF page: {e}")));
     }
-    let image = photocraft_codecs::Image::from_u8(width, height, photocraft_codecs::ChannelLayout::Rgb, rgb).map_err(|e| EngineError::Other(format!("encoding a PDF page: {e}")))?;
+    let image = photocraft_codecs::Image::from_u8(width, height, photocraft_codecs::ChannelLayout::Rgb, rgb)
+        .map_err(|e| EngineError::Other(format!("encoding a PDF page: {e}")))?;
     let opts = photocraft_codecs::EncodeOptions {
         jpeg_quality: crate::file_cmds::jpeg_quality(quality.unwrap_or(10.0)),
         jpeg_chroma_subsampling: quality.unwrap_or(10.0) < 12.0,
@@ -141,11 +146,7 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
         match input {
             Source::Document(id) => {
                 let label = format!("document {id}");
-                let doc = s
-                    .documents()
-                    .iter()
-                    .find(|d| d.doc.id.0 == *id)
-                    .ok_or_else(|| bad(cmd, format!("{label} is not open")))?;
+                let doc = s.documents().iter().find(|d| d.doc.id.0 == *id).ok_or_else(|| bad(cmd, format!("{label} is not open")))?;
                 let dpi = doc.doc.resolution_dpi.max(1.0);
                 // A spilled tile that cannot reload flattens as zero pixels the encoder cannot
                 // tell from content: the guard refuses before they reach a page, as Artboards
@@ -162,23 +163,22 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                     // An encode failure inside the callback ends the rasterisation with a
                     // placeholder error; the real one surfaces here.
                     let mut failed: Option<EngineError> = None;
-                    let outcome = photocraft_io::pdf_raster::rasterize_pages(&bytes, pdf_dpi, remaining, &photocraft_raster::Interrupt::NONE, &mut |w, h, dpi, rgb| {
-                        match encode_rgb(rgb, w, h, zip, quality) {
-                            Ok(payload) => {
-                                match push_page(&mut pages, &mut payload_bytes, (w, h, dpi as f32, payload), file, cmd) {
+                    let outcome =
+                        photocraft_io::pdf_raster::rasterize_pages(&bytes, pdf_dpi, remaining, &photocraft_raster::Interrupt::NONE, &mut |w, h, dpi, rgb| {
+                            match encode_rgb(rgb, w, h, zip, quality) {
+                                Ok(payload) => match push_page(&mut pages, &mut payload_bytes, (w, h, dpi as f32, payload), file, cmd) {
                                     Ok(()) => Ok(()),
                                     Err(e) => {
                                         failed = Some(e);
                                         Err(photocraft_io::IoError::Unsupported("stop after a page failure".into()))
                                     }
+                                },
+                                Err(e) => {
+                                    failed = Some(e);
+                                    Err(photocraft_io::IoError::Unsupported("stop after an encode failure".into()))
                                 }
                             }
-                            Err(e) => {
-                                failed = Some(e);
-                                Err(photocraft_io::IoError::Unsupported("stop after an encode failure".into()))
-                            }
-                        }
-                    });
+                        });
                     if let Some(e) = failed {
                         return Err(bad_input(cmd, file, e));
                     }
@@ -197,7 +197,8 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                     // The io call keeps the import's warnings: a readable file whose content
                     // degraded on import (a damaged channel, a substituted profile) is a warning
                     // on the merge, as it is for a PDF page — not silent.
-                    let result = photocraft_io::import_with_options(&file_name(file), &bytes, &photocraft_io::ImportOptions::default()).map_err(|e| bad_input(cmd, file, e))?;
+                    let result = photocraft_io::import_with_options(&file_name(file), &bytes, &photocraft_io::ImportOptions::default())
+                        .map_err(|e| bad_input(cmd, file, e))?;
                     // An auxiliary import must refuse a stand-in picture (an Affinity file whose
                     // native data could not be read): writing the preview as a successful page
                     // would pass a thumbnail off as the document.

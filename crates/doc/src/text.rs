@@ -31,10 +31,11 @@ pub enum Digits {
     /// As typed.
     #[default]
     AsTyped,
-    /// Western digits (0–9), also for digits typed in an Indic script.
+    /// Western digits (0–9), also for digits typed in an Indic or the Arabic script.
     Western,
     /// The digits of the Indic script of the last letter before them in the paragraph; Western
-    /// after a letter of any other script, or with none before.
+    /// after a letter of any other script, or with none before, except that Arabic-Indic and
+    /// Persian digits stay as typed there.
     Contextual,
     Devanagari,
     Bengali,
@@ -45,6 +46,10 @@ pub enum Digits {
     Telugu,
     Kannada,
     Malayalam,
+    /// Arabic-Indic digits (U+0660–U+0669), as Arabic text uses.
+    ArabicIndic,
+    /// Extended Arabic-Indic digits (U+06F0–U+06F9), as Persian and Urdu text use.
+    Persian,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -319,6 +324,90 @@ pub struct TextWarp {
     pub vertical_distortion: f32,
     /// Horizontal (true) or vertical warp axis.
     pub horizontal: bool,
+}
+
+/// How Dynamic Text lays the type out: Block fits it to its box; Circle, Arch and Bow set it on
+/// a full circle, an upper half circle and a lower half circle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum DynamicLayout {
+    #[default]
+    Block,
+    Circle,
+    Arch,
+    Bow,
+}
+
+impl DynamicLayout {
+    /// Whether the type runs along a circle (Circle, Arch, Bow) rather than filling a box.
+    pub fn is_path(self) -> bool {
+        self != Self::Block
+    }
+}
+
+/// Where Circle, Arch and Bow type sits against its circle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum DynamicPosition {
+    /// On top of the circle (the Circle and Arch default).
+    #[default]
+    Above,
+    /// Centered on the circle.
+    Centered,
+    /// Below the circle (the Bow default).
+    Below,
+}
+
+/// Dynamic Text settings of a type layer, as a PSD stores them in its type descriptor. The
+/// spacings are the fractions the file holds (1 = 100 %), so they survive a save unchanged.
+/// Nothing lays Circle, Arch or Bow type out yet: a layer keeps the pixels its file has until
+/// it is edited, and one the file has no pixels for is drawn as ordinary type.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(default)]
+pub struct DynamicText {
+    pub layout: DynamicLayout,
+    /// Block word spacing; 1 is the font's own word space.
+    pub word_spacing: f32,
+    /// Block line spacing.
+    pub line_spacing: f32,
+    /// Circle, Arch and Bow: where the type sits against the circle.
+    pub position: DynamicPosition,
+    /// Circle, Arch and Bow: the type runs counterclockwise.
+    pub reverse: bool,
+}
+
+impl Default for DynamicText {
+    fn default() -> Self {
+        Self::new(DynamicLayout::Block)
+    }
+}
+
+impl DynamicText {
+    pub const WORD_SPACING_MIN: f32 = 0.0;
+    pub const WORD_SPACING_MAX: f32 = 3.0;
+    pub const LINE_SPACING_MIN: f32 = -0.5;
+    pub const LINE_SPACING_MAX: f32 = 2.0;
+
+    /// `layout` with the settings a new conversion gets: 100 % word spacing, 25 % line spacing,
+    /// clockwise, above the circle (below for Bow).
+    pub fn new(layout: DynamicLayout) -> Self {
+        let position = if layout == DynamicLayout::Bow { DynamicPosition::Below } else { DynamicPosition::Above };
+        Self { layout, word_spacing: 1.0, line_spacing: 0.25, position, reverse: false }
+    }
+
+    /// These settings with only the ones `layout` uses: the spacings of Block, the position and
+    /// direction of Circle, Arch and Bow (the others at their [`Self::new`] values), and the
+    /// spacings in range (a non-finite one at its default).
+    pub fn normalized(self) -> Self {
+        let base = Self::new(self.layout);
+        if self.layout.is_path() {
+            return Self { position: self.position, reverse: self.reverse, ..base };
+        }
+        let clean = |v: f32, default: f32, min: f32, max: f32| if v.is_finite() { v.clamp(min, max) } else { default };
+        Self {
+            word_spacing: clean(self.word_spacing, base.word_spacing, Self::WORD_SPACING_MIN, Self::WORD_SPACING_MAX),
+            line_spacing: clean(self.line_spacing, base.line_spacing, Self::LINE_SPACING_MIN, Self::LINE_SPACING_MAX),
+            ..base
+        }
+    }
 }
 
 #[cfg(test)]

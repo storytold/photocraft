@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Selection};
 use craft::host::{PickRequest, Picked};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::contract::{
+    Bind, CollectionEvent, Pad, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+};
 use craft::ui::dialog::DialogId;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{List, ListRow};
@@ -249,7 +251,9 @@ fn list_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext
             if ui.is_sizing_pass() {
                 return;
             }
-            pressed = [(browse, Pressed::Browse), (remove, Pressed::Remove), (add_open, Pressed::AddOpen), (sort, Pressed::Sort)].into_iter().find_map(|(on, p)| on.then_some(p));
+            pressed = [(browse, Pressed::Browse), (remove, Pressed::Remove), (add_open, Pressed::AddOpen), (sort, Pressed::Sort)]
+                .into_iter()
+                .find_map(|(on, p)| on.then_some(p));
         })
         .footer_beside()
         .show(ui, |ui, _| {

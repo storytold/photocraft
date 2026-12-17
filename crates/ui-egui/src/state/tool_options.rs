@@ -4,6 +4,7 @@ use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
 use craft::imaging::ui::select::MagneticSettings;
+use craft::ui::runtime::env::UnitKind;
 
 use craft::ui::contract::PlainData;
 
@@ -18,6 +19,44 @@ pub enum ObjectFinderMode {
     Auto,
     /// Manual Refresh: the finder re-analyses only when Refresh is clicked.
     Manual,
+}
+
+/// Warp › the guide-line gear: the three visibility rows (#12501, as measured by the maintainers on
+/// 2026-11-26). Auto draws the thin lines only while a drag of the grid runs - hidden at rest and
+/// under the pointer, hidden again on mouse-up; Always draws them everywhere, the rule the grid has
+/// always painted; Never leaves them out while the patch boundaries stay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum WarpGuideShow {
+    Auto,
+    #[default]
+    Always,
+    Never,
+}
+
+/// Warp › the guide-line gear's Color dropdown (#12501): the named entries in the reference
+/// application's order, as the maintainers measured it on 2026-11-26, with Default picked at the
+/// start. The issue rules the entries' colour values as ours to choose, not measured: each name
+/// takes its standard colour, and Default and Seafoam - names no standard table carries - take the
+/// app's own label hues.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum WarpGuideColor {
+    /// The theme's own overlay line: what the grid drew before a host had a say.
+    Classic,
+    /// The reference application's blue default.
+    #[default]
+    Default,
+    Green,
+    Chartreuse,
+    Yellow,
+    Orange,
+    Red,
+    Magenta,
+    Purple,
+    Indigo,
+    Fuchsia,
+    Seafoam,
+    White,
+    Black,
 }
 
 /// Remove tool › the options bar's Generative AI mode (#12558). Off, the default and what Reset Tool
@@ -116,6 +155,69 @@ pub enum SelectionOverlayColor {
     Black,
 }
 
+impl WarpGuideColor {
+    /// The dropdown's entries, in the measured order.
+    pub const ALL: [Self; 14] = [
+        Self::Classic,
+        Self::Default,
+        Self::Green,
+        Self::Chartreuse,
+        Self::Yellow,
+        Self::Orange,
+        Self::Red,
+        Self::Magenta,
+        Self::Purple,
+        Self::Indigo,
+        Self::Fuchsia,
+        Self::Seafoam,
+        Self::White,
+        Self::Black,
+    ];
+
+    /// The entry's visible name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Default => "Default",
+            Self::Green => "Green",
+            Self::Chartreuse => "Chartreuse",
+            Self::Yellow => "Yellow",
+            Self::Orange => "Orange",
+            Self::Red => "Red",
+            Self::Magenta => "Magenta",
+            Self::Purple => "Purple",
+            Self::Indigo => "Indigo",
+            Self::Fuchsia => "Fuchsia",
+            Self::Seafoam => "Seafoam",
+            Self::White => "White",
+            Self::Black => "Black",
+        }
+    }
+
+    /// The entry's colour, channels 0..=255; `None` (Classic) keeps the theme's own overlay line.
+    /// The chromatic names take the standard value of their name as the app's SVG colour parser
+    /// knows it; Default and Seafoam - names no standard table carries - take the app's own
+    /// label hues (#12501: these values are the app's choice, not measured numbers).
+    pub fn rgb(self) -> Option<[u8; 3]> {
+        match self {
+            Self::Classic => None,
+            Self::Default => Some([0x78, 0xAD, 0xF6]),
+            Self::Green => Some([0x00, 0x80, 0x00]),
+            Self::Chartreuse => Some([0x7F, 0xFF, 0x00]),
+            Self::Yellow => Some([0xFF, 0xFF, 0x00]),
+            Self::Orange => Some([0xFF, 0xA5, 0x00]),
+            Self::Red => Some([0xFF, 0x00, 0x00]),
+            Self::Magenta => Some([0xFF, 0x00, 0xFF]),
+            Self::Purple => Some([0x80, 0x00, 0x80]),
+            Self::Indigo => Some([0x4B, 0x00, 0x82]),
+            Self::Fuchsia => Some([0xFF, 0x00, 0xFF]),
+            Self::Seafoam => Some([0x1C, 0x84, 0x88]),
+            Self::White => Some([0xFF, 0xFF, 0xFF]),
+            Self::Black => Some([0x00, 0x00, 0x00]),
+        }
+    }
+}
+
 impl SelectionOverlayColor {
     /// Every colour, in the dropdown's order.
     pub const ALL: [Self; 13] = [
@@ -192,6 +294,26 @@ impl SelectionOverlayColor {
     }
 }
 
+/// Warp › the gear right of the style dropdown: the guide lines inside each grid cell (#12501), with
+/// the starting values the maintainers measured on 2026-11-26: Default's colour, 70 % and 2 lines.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, PlainData)]
+#[serde(default)]
+pub struct WarpGuideOptions {
+    /// Color: the dropdown entry the thin lines take. Classic keeps the theme's own overlay line.
+    pub color: WarpGuideColor,
+    /// Opacity in whole percent, 1..=100: the share of the colour's alpha the lines show.
+    pub opacity: f32,
+    /// Density: the thin lines inside every cell, each way, whole numbers 1..=10.
+    pub density: f32,
+    /// Auto / Always / Never Show Guides.
+    pub show: WarpGuideShow,
+}
+
+impl Default for WarpGuideOptions {
+    fn default() -> Self {
+        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always }
+    }
+}
 /// The Remove tool's overlay colour on a fresh start, whatever the theme: pink, #EC5AAA (measured, #17078).
 pub const REMOVE_OVERLAY_COLOR: [f32; 3] = [236.0 / 255.0, 90.0 / 255.0, 170.0 / 255.0];
 
@@ -288,6 +410,13 @@ pub struct ToolOptions {
     /// Picking it sets `gradient_blend_mode` to Normal, as the Paint Bucket's Behind does; picking
     /// any other mode leaves it.
     pub gradient_behind: bool,
+    /// Gradient tool › Method (#12004): perceptual | linear | classic | smooth | stripes, as
+    /// `paint.gradient` takes it. Smooth by default and after Reset Tool.
+    #[serde(default = "default_gradient_method")]
+    pub gradient_method: String,
+    /// Classic gradient › Transparency (#12009): the gradient's opacity stops apply. On by default
+    /// and after Reset Tool.
+    pub gradient_transparency: bool,
     pub fill_opacity: f32,
     /// Paint Bucket fill source: false = Foreground colour, true = Pattern (Patterns panel selection).
     pub bucket_fill_pattern: bool,
@@ -420,6 +549,11 @@ pub struct ToolOptions {
     pub shape_fill_gradient: Option<photocraft_doc::Fill>,
     pub shape_stroke_gradient: Option<photocraft_doc::Fill>,
     pub corner_radius: f32,
+    /// The unit the Shape bar's stroke width shows, picked from its units menu or named by a typed length (#16812);
+    /// the width itself stays in pixels.
+    pub shape_stroke_width_unit: UnitKind,
+    /// The unit the Shape bar's Radius shows, as [`Self::shape_stroke_width_unit`] (#16812).
+    pub shape_radius_unit: UnitKind,
     /// The shape tools' and the Pen's (Shape mode) one Align Edges checkbox, as in the reference
     /// application: a drag lands on whole pixels, and the new shape layer gets Align Edges
     /// (`ShapeLayer::use_aligned_rendering`), which fits it to whole pixels at render time. With it off, the Rectangle (#13346),
@@ -523,6 +657,10 @@ pub struct ToolOptions {
     /// picked (unset follows General's default), Legacy scaling, the W/H link and unit.
     #[serde(default)]
     pub transform: TransformSettings,
+    /// Warp (Free Transform's Warp phase) › the gear's guide-line options: the colour, opacity,
+    /// density and visibility of the thin lines inside each grid cell (#12501).
+    #[serde(default)]
+    pub warp_guides: WarpGuideOptions,
     /// The Crop tool: ratio, W x H x Resolution, Delete Cropped Pixels, Fill, the guide
     /// overlay and the shield (#1919, #2443, #3823).
     #[serde(default)]
@@ -571,6 +709,9 @@ pub struct ToolOptions {
     /// one dragged in (`scroll_all_windows.rs`). Shift held while dragging does the same.
     #[serde(default)]
     pub hand_scroll_all: bool,
+    /// Rotate View, Rotate All Windows synchronizes absolute tool-drag angles across open document views.
+    #[serde(default)]
+    pub rotate_all_windows: bool,
     /// Pencil › Auto Erase: a stroke that starts on the foreground colour paints the background colour.
     #[serde(default)]
     pub pencil_auto_erase: bool,
@@ -864,6 +1005,8 @@ impl Default for ToolOptions {
             gradient_classic: false,
             gradient_blend_mode: photocraft_color::BlendMode::Normal,
             gradient_behind: false,
+            gradient_method: default_gradient_method(),
+            gradient_transparency: true,
             fill_opacity: 100.0,
             bucket_fill_pattern: false,
             bucket_blend_mode: photocraft_color::BlendMode::Normal,
@@ -924,6 +1067,8 @@ impl Default for ToolOptions {
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
             corner_radius: 0.0,
+            shape_stroke_width_unit: UnitKind::Pixels,
+            shape_radius_unit: UnitKind::Pixels,
             align_edges: true,
             polygon_sides: 5,
             star_points: 5,
@@ -962,6 +1107,7 @@ impl Default for ToolOptions {
             move_expand_group_on_click: true,
             move_show_layers_hover_bounds: true,
             transform: TransformSettings::default(),
+            warp_guides: WarpGuideOptions::default(),
             crop: CropSettings::default(),
             perspective_crop: CropSizeFields::default(),
             perspective_crop_grid: true,
@@ -981,6 +1127,7 @@ impl Default for ToolOptions {
             zoom_in: true,
             zoom_all_windows: false,
             hand_scroll_all: false,
+            rotate_all_windows: false,
             pencil_auto_erase: false,
             brush_clear: false,
             pencil_clear: false,
@@ -999,6 +1146,93 @@ impl Default for ToolOptions {
     }
 }
 
+/// The Path Options colour and width of Preferences › Guides, Grid & Slices, and the gear's colour and thickness, as
+/// last linked: the side that differs from it changed since.
+#[derive(Clone, Copy, PartialEq)]
+struct PathOptionsLink {
+    color: photocraft_engine::prefs::PathOptionsColor,
+    width: f64,
+    gear_color: Option<[u8; 3]>,
+    gear_thickness: Option<f32>,
+}
+
+impl Default for PathOptionsLink {
+    fn default() -> Self {
+        let page = photocraft_engine::prefs::GuidesGridAndSlices::default();
+        let gear = PathOptionsSettings::default();
+        PathOptionsLink { color: page.path_options_color, width: page.path_options_width, gear_color: gear.color, gear_thickness: gear.thickness }
+    }
+}
+
+/// The gear's thickness as the page's width: no thickness (the theme's line) is the page's 1 px.
+fn width_of(thickness: Option<f32>) -> f64 {
+    thickness.map_or(1.0, f64::from)
+}
+
+/// The page's width as the gear's thickness: 1 px keeps the theme's line, so the default draws as before.
+fn thickness_of(width: f64) -> Option<f32> {
+    let (lo, hi) = PathOptionsSettings::THICKNESS_RANGE.into_inner();
+    (width != 1.0).then(|| (width as f32).clamp(lo, hi))
+}
+
+impl ToolOptions {
+    /// Keeps Preferences › Guides, Grid & Slices › Path Options and the path tools' gear Path Options one setting
+    /// (#18995): whichever side changed since the last frame is written to the other, the page first when both did.
+    /// Each side is written only where it differs, so nothing loops. A gear colour no page entry has stays the gear's;
+    /// the page then holds `custom`, which a pick on the page replaces. A page change that arrives together with such
+    /// a gear colour does not overwrite it: the page follows it once and later frames leave both sides alone.
+    pub(crate) fn sync_path_options(app: &mut crate::PhotocraftApp) {
+        use photocraft_engine::prefs::PathOptionsColor;
+        let id = egui::Id::unique("photocraft.path-options-link");
+        let page = &app.session.prefs().guides_grid_and_slices;
+        let gear = app.ui.tool_options.path_options;
+        let now = PathOptionsLink { color: page.path_options_color, width: page.path_options_width, gear_color: gear.color, gear_thickness: gear.thickness };
+        let ctx = app.ctx().clone();
+        let last = ctx.data(|d| d.get_temp::<PathOptionsLink>(id)).unwrap_or_default();
+        if now == last {
+            return;
+        }
+        let mut next = now;
+        // Colour and width each take their own direction, so a width edit on one side and a colour edit on the other
+        // in the same frame both survive.
+        let gear_named = PathOptionsColor::of(now.gear_color);
+        if now.color != last.color {
+            if now.gear_color != last.gear_color && gear_named == PathOptionsColor::Custom {
+                // The gear moved to a colour no entry names since the link last saw it: the page cannot name it, so
+                // it takes the gear's colour instead of pushing a name onto it (#18995 data loss).
+                next.color = PathOptionsColor::Custom;
+            } else if now.color == PathOptionsColor::Custom {
+                // `custom` names the gear's own colour; with none to name, the page shows what the gear draws.
+                next.color = gear_named;
+            } else if gear_named != now.color {
+                next.gear_color = now.color.rgb();
+            }
+        } else if now.gear_color != last.gear_color {
+            next.color = gear_named;
+        }
+        let differs = width_of(now.gear_thickness) as f32 != now.width as f32;
+        if now.width != last.width {
+            if differs {
+                next.gear_thickness = thickness_of(now.width);
+            }
+        } else if now.gear_thickness != last.gear_thickness && differs {
+            next.width = width_of(now.gear_thickness);
+        }
+        if (next.gear_color, next.gear_thickness) != (now.gear_color, now.gear_thickness) {
+            let options = &mut app.ui.tool_options.path_options;
+            options.color = next.gear_color;
+            options.thickness = next.gear_thickness;
+        }
+        if (next.color, next.width) != (now.color, now.width) {
+            app.session.prefs.remember(|p| {
+                p.guides_grid_and_slices.path_options_color = next.color;
+                p.guides_grid_and_slices.path_options_width = next.width;
+            });
+        }
+        ctx.data_mut(|d| d.insert_temp(id, next));
+    }
+}
+
 impl ToolOptions {
     /// Commit Paint Bucket's displayed Normal after a measured Background tool/document close.
     pub(crate) fn set_bucket_normal(&mut self) {
@@ -1011,3 +1245,8 @@ impl ToolOptions {
 #[cfg(test)]
 #[path = "../cam_transform_on_drop_default_tests.rs"]
 mod cam_transform_on_drop_default_tests;
+
+/// The Gradient tool's Method after Reset Tool: Smooth, as measured (#12004).
+fn default_gradient_method() -> String {
+    "smooth".into()
+}

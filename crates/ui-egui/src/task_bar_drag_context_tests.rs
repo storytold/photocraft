@@ -140,26 +140,38 @@ fn a_dragged_bar_stays_where_it_was_dropped_in_the_same_context() {
     assert_eq!(bar(&mut h)["rect"], rect);
 }
 
+/// Crop with its bar dragged by the grip. The Free Transform bar has no More menu (#16756); the crop bar pins.
+fn dragged_crop() -> AppHarness {
+    let mut h = harness();
+    crop_frame(&mut h);
+    drag_grip(&mut h);
+    assert!(place(&h).offset.is_some(), "{:?}", place(&h));
+    h
+}
+
 /// A pinned bar keeps its place across contexts.
 #[test]
 fn a_pinned_bar_keeps_its_place_across_contexts() {
-    let mut h = dragged_transform();
+    let mut h = dragged_crop();
     h.get_by_label("More options").click();
     h.run_steps(4);
     h.get_by_label("Pin bar position").click();
     h.run_steps(4);
     let pinned = place(&h);
     assert!(pinned.pinned && pinned.at.is_some(), "{pinned:?}");
-    leave_transform(&mut h);
-    crop_frame(&mut h);
-    assert_eq!(place(&h), pinned, "the pinned place is kept for the crop bar");
+    crate::crop_ui::discard(h.state_mut());
+    control(&mut h, "ui.set", json!({"tool": "move"}));
+    h.run_steps(4);
+    free_transform(&mut h);
+    assert!(h.state().ui.transform.is_some());
+    assert_eq!(place(&h), pinned, "the pinned place is kept for the Free Transform bar");
     assert_eq!(bar(&mut h)["visible"], true);
 }
 
 /// Reset bar position still puts the bar back to automatic placement, unpinned.
 #[test]
 fn reset_bar_position_is_unchanged() {
-    let mut h = dragged_transform();
+    let mut h = dragged_crop();
     h.get_by_label("More options").click();
     h.run_steps(4);
     h.get_by_label("Reset bar position").click();
@@ -243,3 +255,7 @@ fn enter_task_bar_context_clears_only_an_unpinned_place_on_a_change() {
     ui.enter_task_bar_context(TaskBarContext::Frame { doc: 1, layer: 3 });
     assert_eq!((ui.panels.task_bar.pinned, ui.panels.task_bar.at), (true, Some([1.0, 2.0])), "pinned: kept");
 }
+
+/// The selection's contextual task bar (#16752), which keeps a context per selection.
+#[path = "task_bar_selection_tests.rs"]
+mod task_bar_selection_tests;

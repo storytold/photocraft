@@ -78,6 +78,14 @@ fn a_settled_frame_builds_no_derived_value() {
 #[test]
 fn a_status_message_runs_only_the_status_bar() {
     let mut h = harness(1, 0, 0);
+    // The new document's background redraw reports its progress in the status bar's trailing group; let it finish so
+    // only the message changes between the two frames.
+    for _ in 0..600 {
+        if h.state().redraws.is_empty() {
+            break;
+        }
+        h.run_steps(1);
+    }
     h.run_steps(2);
     h.state_mut().ui.status = "Saved".into();
     h.run_steps(1);

@@ -246,7 +246,11 @@ pub(crate) fn apply_filter_to_surface_in(
     let sel_bounds = selection.map(photocraft_raster::Surface::content_bounds);
     let content = surf.content_bounds();
     let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
-    let frame = distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
+    let frame = if id == "filter.distort.displace" && params["__mockupSurface"] == true {
+        crate::smart_cmds::mockup::sampling_frame(params, bounds)
+    } else {
+        distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
+    };
     algo::try_apply_in_with(surf, &fp, area, frame, selection, canvas.union(&content), &ctl).map(Some).map_err(filter_error)
 }
 
@@ -351,7 +355,8 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
         && let Some((index, state)) = checkpoint
         && s.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
     {
-        s.docs[index] = state;
+        // In place, so the document keeps its identity (`Tracked::source`) for the UI state keyed by it.
+        *s.docs[index] = state.into_inner();
         s.journal.truncate(journal);
         s.typed_layer = typed_layer;
         if let Some((idx, automation)) = provenance {
@@ -403,6 +408,9 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
 }
 
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
+    if id == "filter.distort.displace" {
+        crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
+    }
     validate_params(id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);

@@ -3,7 +3,9 @@
 //! Without it a drop on the Home screen, which hides the tab strip, reached no target at all (#16588).
 
 use craft::behavior::{Input, Metrics, Sense};
-use craft::ui::contract::{Access, Common, Component, Cx, DropMark, DropOperation, MeasureCx, NoValue, OsFiles, Outcome, Pointer as _, Props as _, Role, Show as _, WindowDropTarget};
+use craft::ui::contract::{
+    Access, Common, Component, Cx, DropMark, DropOperation, MeasureCx, NoValue, OsFiles, Outcome, Pointer as _, Props as _, Role, Show as _, WindowDropTarget,
+};
 use craft::ui::runtime::env::Label;
 use craft::ui::style::{ComponentStyle, StyleCx};
 use egui::{Rect, Response, Vec2};
