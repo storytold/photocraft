@@ -34,7 +34,7 @@ fn recent(app: &PhotocraftApp) -> Vec<String> {
         .brush_picker_state
         .recent
         .iter()
-        .map(|key| match key {
+        .map(|entry| match &entry.key {
             BrushKey::Preset(name) => name.clone(),
             BrushKey::Folder { group, .. } => format!("folder {group}"),
         })
@@ -55,7 +55,7 @@ fn the_current_preset_goes_to_the_front_once() {
 }
 
 #[test]
-fn the_row_keeps_at_most_eight() {
+fn the_row_keeps_at_most_seven() {
     let max = BrushPickerState::<BrushKey>::RECENT_MAX;
     let mut app = app();
     let n = names(&app);
