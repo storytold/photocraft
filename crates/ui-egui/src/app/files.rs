@@ -665,6 +665,9 @@ impl PhotocraftApp {
         let state = self.session.active().ok_or("no document")?;
         let copy = copy || mockup_export_loses_editability(&state.doc, &path);
         self.check_mockup_export(&state.doc, &path, false)?;
+        if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
+            crate::dialogs::save_all::writes_copy(self, doc);
+        }
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
@@ -873,6 +876,7 @@ impl PhotocraftApp {
         }
         match written {
             Err(e) => {
+                crate::dialogs::save_all::failed(self, doc, &e);
                 self.ui.status = crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &e)]);
                 self.ui.status_error = true;
             }
