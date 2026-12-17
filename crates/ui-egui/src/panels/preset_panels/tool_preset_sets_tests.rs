@@ -86,6 +86,7 @@ fn the_set_entries_follow_the_preset_manager_and_saved_sets_come_last_by_name() 
             "Save Tool Presets…",
             "Replace Tool Presets…",
             "-",
+            "Convert to Brush Preset",
             "Convert All to Brush Presets…",
             "-",
             "Print Size Presets",

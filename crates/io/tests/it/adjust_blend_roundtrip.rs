@@ -163,9 +163,22 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             | Adjustment::GradientMap { .. }
             | Adjustment::SelectiveColor { .. }
             | Adjustment::Unsupported { .. } => {}
+            // No measured PSD layout yet (#1755): a PSD save warns, see
+            // `raw_develop_layers_are_reported_not_written_to_psd`.
+            Adjustment::RawDevelop { .. } => {}
         }
     }
     all
+}
+
+/// A RAW Develop layer has no PSD encoding yet (#1755): the save says so instead of dropping it silently.
+#[test]
+fn raw_develop_layers_are_reported_not_written_to_psd() {
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    settings.exposure = 1.0;
+    let d = adjustment_doc(&Adjustment::RawDevelop { settings: Box::new(settings) }, SampleType::U8);
+    let (_, warnings, _) = export_import(&d);
+    assert!(warnings.iter().any(|w| w.contains("RAW Develop") && w.contains("not yet written to PSD")), "{warnings:?}");
 }
 
 /// A colourful base, a clipping base, and `adj` three times: plain; at half opacity with a mask
