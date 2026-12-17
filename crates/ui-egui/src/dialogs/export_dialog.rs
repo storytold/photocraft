@@ -944,10 +944,9 @@ fn proxy_uses_export_resampling(doc: &Document, output: (f64, f64), fields: &Map
     export.is_some() && export == proxy
 }
 
-/// Predict the proxy's rounded dimensions as well as its effective resampler.
-fn proxy_matches_output(doc: &Document, output: (f64, f64), fields: &Map<String, Value>) -> bool {
-    let proxy = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), fields, Some(PREVIEW_PROXY_SIDE));
-    proxy.is_ok_and(|size| size == output) && proxy_uses_export_resampling(doc, output, fields)
+/// The proxy must match both the export dimensions and the effective resampler.
+fn proxy_matches_output(doc: &Document, output: (f64, f64), proxy: (f64, f64), fields: &Map<String, Value>) -> bool {
+    proxy == output && proxy_uses_export_resampling(doc, output, fields)
 }
 
 /// Reuses the size estimate's encoded proxy so lossy WebP displays the pixels the selected quality actually writes.
@@ -965,8 +964,8 @@ fn preview_from_proxy(
     }
     let (width, height) = (proxy.size.width, proxy.size.height);
     let output = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), fields, None)?;
-    let same_size = output == (f64::from(width), f64::from(height));
-    let exact = same_size && proxy_uses_export_resampling(doc, output, fields);
+    let proxy_size = (f64::from(width), f64::from(height));
+    let exact = proxy_matches_output(doc, output, proxy_size, fields);
     decoded_webp_preview(&encoded?, width, height, estimate, exact)
 }
 
@@ -1103,8 +1102,13 @@ fn exact_preview(doc: &Document, f: &Map<String, Value>, source_profile: &Profil
     let bytes = u64::try_from(encoded.len()).ok()?;
     let (w, h) = (full.size.width, full.size.height);
     let proxy_fits = w.max(h) <= PREVIEW_PROXY_SIDE;
-    let fitted_proxy_already_exact =
-        options.webp_quality.is_some() && proxy_fits && proxy_matches_output(doc, (f64::from(w), f64::from(h)), f);
+    let output_size = (f64::from(w), f64::from(h));
+    let fitted_proxy_already_exact = if options.webp_quality.is_some() && proxy_fits {
+        let proxy = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), f, Some(PREVIEW_PROXY_SIDE));
+        proxy.is_ok_and(|size| proxy_matches_output(doc, output_size, size, f))
+    } else {
+        false
+    };
     let output = (format == "webp" && !fitted_proxy_already_exact && w.max(h) <= texture_side && u64::from(w) * u64::from(h) <= ACTUAL_WEBP_PREVIEW_PIXELS)
         .then(|| decoded_webp_preview(&encoded, w, h, Some(bytes), true).ok())
         .flatten();

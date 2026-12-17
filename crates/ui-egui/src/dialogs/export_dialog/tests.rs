@@ -923,7 +923,7 @@ fn rounded_proxy_dimensions_can_differ_from_full_output() {
     let proxy = export_pixels(1000.0, 801.0, fields, Some(PREVIEW_PROXY_SIDE)).unwrap();
     assert_eq!(output, (512.0, 411.0));
     assert_eq!(proxy, (512.0, 410.0));
-    assert!(!proxy_matches_output(&doc, output, fields));
+    assert!(!proxy_matches_output(&doc, output, proxy, fields));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
