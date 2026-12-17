@@ -392,6 +392,11 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             }
         }
     }
+    add_panel_command_rows(app, &mut rows);
+    rows
+}
+
+fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
     // Panel flyouts share commands with the menu bar. Keep a single definition per
     // canonical command key and give it the panel's path.
     let mut panel_keys = std::collections::HashSet::new();
@@ -412,7 +417,6 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
         }
     }
-    rows
 }
 
 /// Whether a command other than `own` has `key` in the shortcuts in effect: a key the user gave it (the active
