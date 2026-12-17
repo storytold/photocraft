@@ -132,7 +132,11 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
     let options = options.step_by_axis(app.ui.tool == Tool::Brush);
     // The diameter keeps the fraction a zoom other than 100 % gives it (#16793: 100 + 2 x 50 / 0.52 px).
     let options = options.fractional(true);
-    options.tint(DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, TINT_ALPHA)))
+    // The tint's alpha follows the brush opacity, as in Photoshop: faint at 5 %, full at 100 %
+    // (#23954). The Color Replacement tool paints by Tolerance, not opacity, so its preview keeps
+    // the full tint. The preview outline is drawn separately at full alpha either way.
+    let alpha = if levels_tolerance(app) { TINT_ALPHA } else { (f32::from(TINT_ALPHA) * app.session.tools.brush.opacity.clamp(0.0, 1.0)).round() as u8 };
+    options.tint(DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
 }
 
 impl PaintResize {
@@ -448,6 +452,10 @@ mod eraser_block_mode_resize_tests;
 #[cfg(test)]
 #[path = "brush_resize_axis_tests.rs"]
 mod brush_resize_axis_tests;
+
+#[cfg(test)]
+#[path = "brush_hud_tint_opacity_tests.rs"]
+mod brush_hud_tint_opacity_tests;
 
 #[cfg(test)]
 #[path = "brush_resize_sampled_tip_tests.rs"]
