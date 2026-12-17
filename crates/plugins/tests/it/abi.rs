@@ -268,6 +268,49 @@ fn malformed_and_oversized_modules_are_refused() {
     assert!(matches!(e, Error::Abi(_)), "{e}");
 }
 
+#[test]
+fn an_allocator_returning_the_same_block_twice_is_refused() {
+    // `pc_alloc` hands back one fixed block for both the pixels and the parameters, and the
+    // identity filter returns success: without a check, writing the parameters JSON over the
+    // first pixels silently corrupts the image instead of failing the run.
+    let src = format!(
+        r#"(module (memory (export "memory") 1) (data (i32.const 16) "{}")
+           (func (export "pc_abi_version") (result i32) (i32.const 1))
+           (func (export "pc_manifest") (result i64) (i64.const {}))
+           (func (export "pc_alloc") (param i32) (result i32) (i32.const 4096))
+           (func (export "pc_filter") (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32) (i32.const 0)))"#,
+        MANIFEST.replace('"', "\\\""),
+        ((MANIFEST.len() as i64) << 32) | 16
+    );
+    let p = Plugin::load(&wat::parse_str(src).unwrap(), Limits::default()).unwrap();
+    let s = surface(PixelFormat::RGBA32F, 8, 8);
+    let e = p.apply(&s, Rect::new(0, 0, 8, 8), None, &json!({})).expect_err("overlapping blocks must fail");
+    assert!(matches!(&e, Error::Abi(m) if m == "pc_alloc returned overlapping blocks for the pixels and the parameters"), "{e}");
+}
+
+#[test]
+fn an_allocator_returning_adjacent_blocks_is_accepted() {
+    // A bump allocator: each block starts exactly where the previous one ended. Touching is not
+    // overlapping, so the run must succeed and the identity filter leave the pixels unchanged.
+    let src = format!(
+        r#"(module (memory (export "memory") 1) (data (i32.const 16) "{}")
+           (global $next (mut i32) (i32.const 4096))
+           (func (export "pc_abi_version") (result i32) (i32.const 1))
+           (func (export "pc_manifest") (result i64) (i64.const {}))
+           (func (export "pc_alloc") (param $n i32) (result i32) (local $ptr i32)
+             (local.set $ptr (global.get $next))
+             (global.set $next (i32.add (global.get $next) (local.get $n)))
+             (local.get $ptr))
+           (func (export "pc_filter") (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32) (i32.const 0)))"#,
+        MANIFEST.replace('"', "\\\""),
+        ((MANIFEST.len() as i64) << 32) | 16
+    );
+    let p = Plugin::load(&wat::parse_str(src).unwrap(), Limits::default()).unwrap();
+    let s = surface(PixelFormat::RGBA32F, 8, 8);
+    let out = p.apply(&s, Rect::new(0, 0, 8, 8), None, &json!({})).expect("adjacent blocks must be accepted");
+    assert_eq!(out.pixel(3, 5), s.pixel(3, 5));
+}
+
 /// The message `Plugin::load` gives a file that is not WebAssembly and not recognised (#10362).
 const NOT_WASM: &str = "not a valid plug-in module: not a WebAssembly binary (missing \\0asm header)";
 
