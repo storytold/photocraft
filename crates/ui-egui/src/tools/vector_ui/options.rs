@@ -216,7 +216,12 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
         let ppi = document_ppi(app);
         let o = &app.ui.tool_options;
         let look = fw::ShapeAppearance::new(Paint::None, Paint::None, f64::from(o.stroke_width)).stroke_style((&o.shape_stroke).into());
-        let out = StrokeCells::new(&look, ppi).corners(true).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
+        // An options bar's field in the Shape tools' unit (#16812, #16814).
+        let unit = o.shape_stroke_width_unit;
+        let out = StrokeCells::new(&look, ppi).corners(true).bar_field().length_unit(unit).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
+        if let Some(unit) = out.unit {
+            app.ui.tool_options.shape_stroke_width_unit = unit;
+        }
         for event in &out.events {
             match event.value() {
                 Some(fw::ShapeChange::StrokeWidth(w)) => app.ui.tool_options.stroke_width = *w as f32,

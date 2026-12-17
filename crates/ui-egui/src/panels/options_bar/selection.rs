@@ -94,7 +94,7 @@ fn number(
 ) -> Option<f64> {
     let mut edited = None;
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).id_salt(key).sizing(Sizing::Content).show(ui, |ui, _| {
-        let mut field = NumberField::new(caption.clone(), Bind::given(Some(value))).range(range.clone()).commit_decimals(0).scrub_by_label();
+        let mut field = NumberField::new(caption.clone(), Bind::given(Some(value))).range(range.clone()).commit_decimals(0).label_scrub_only().bar_steps();
         if let Some(kind) = unit {
             field = field.unit_kind(kind);
         }
@@ -119,7 +119,9 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let env = Env::of(ui);
     let (decimal, group) = env.format().separators();
     let units = env.units();
+    // A leading `+` sets the number instead of adding to the old value (#16813); arithmetic keeps working.
     let mut reader = Reader::new()
+        .leading_plus_absolute(true)
         .decimal(decimal)
         .unit("px", 1.0)
         .unit("pixels", 1.0)
@@ -166,7 +168,10 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 .commit_decimals(1)
                 .unit_kind(UnitKind::Pixels)
                 .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(feather_fallback(reader.clone(), other, edit_start)))
-                .scrub_by_label()
+                // Only the label scrubs; a drag on the field selects its text (#16814).
+                .label_scrub_only()
+                // Up and Down step 0.1 px from the value as it is, Shift 1 px (#16807).
+                .bar_steps()
                 .show(ui)
         })
         .inner;

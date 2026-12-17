@@ -254,7 +254,7 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
 }
 
 /// #18659 was measured for Erase to History in Brush mode on RGB/8 layer pixels.
-fn history_eraser_takes_time(s: &Session, p: &Value, cmd: &str) -> bool {
+pub fn history_eraser_takes_time(s: &Session, p: &Value, cmd: &str) -> bool {
     cmd == "paint.historyBrush"
         && flag(p, "eraseToHistory", false)
         && !flag(p, "pencil", false)
@@ -273,12 +273,27 @@ fn run_stroke(
     p: &Value,
     f: impl FnOnce(&Document, &mut Surface, Option<&Surface>, bool) -> Result<Rect>,
 ) -> Result<Rect> {
+    run_stroke_then(s, label, id, p, f, |_, _, _| {})
+}
+
+/// [`run_stroke`], then `after` on the document the stroke left, with the damaged area, in the same
+/// undoable step.
+fn run_stroke_then(
+    s: &mut Session,
+    label: &str,
+    id: Option<LayerId>,
+    p: &Value,
+    f: impl FnOnce(&Document, &mut Surface, Option<&Surface>, bool) -> Result<Rect>,
+    after: impl FnOnce(&Document, &mut Document, Rect),
+) -> Result<Rect> {
     let dmg = s.edit(label, |doc, _| {
         let pre = doc.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
         // No prune: retouching only rewrites pixels inside the stroke, and scanning every tile of a
         // large layer would dominate the cost of a dab.
-        f(&pre, surf, pre.selection.as_ref(), lock)
+        let dmg = f(&pre, surf, pre.selection.as_ref(), lock)?;
+        after(&pre, doc, dmg);
+        Ok(dmg)
     })?;
     s.hint_damage(dmg);
     Ok(dmg)

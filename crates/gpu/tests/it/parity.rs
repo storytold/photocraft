@@ -769,6 +769,7 @@ fn fractional_gradient_layers_compare_as_bytes() {
         stops: stops.clone(),
         angle: 0.0,
         scale: 1.0,
+        aspect_ratio: 1.0,
         style: GradientStyle::Linear,
         reverse: false,
         opacity_stops: Vec::new(),
@@ -1342,6 +1343,7 @@ fn fills_and_dissolve() {
         let mut d = base_doc(64, 48);
         let stops = vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (0.6, Color::rgb(0.0, 1.0, 0.2)), (1.0, Color::rgb(0.1, 0.1, 0.9))];
         let fill = Fill::Gradient {
+            aspect_ratio: 1.0,
             stops,
             angle: -20.0,
             scale: 0.6,
@@ -1405,6 +1407,24 @@ fn fills_and_dissolve() {
     l.opacity = 0.6;
     d.layers.push(l);
     check(&mut g, &d, "dissolve");
+}
+
+#[test]
+fn elliptical_gradient_fills_match_cpu_at_rotated_axes() {
+    let Some(mut g) = gpu() else { return };
+    for style in [GradientStyle::Radial, GradientStyle::Diamond] {
+        for angle in [0.0, 37.0] {
+            for ratio in [2.0, 20.0] {
+                let mut d = base_doc(64, 48);
+                let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle, 0.8, style, false);
+                if let Fill::Gradient { aspect_ratio, .. } = &mut fill {
+                    *aspect_ratio = ratio;
+                }
+                d.layers.push(Layer::new("Elliptical gradient", LayerContent::Fill(fill)));
+                check(&mut g, &d, &format!("elliptical {style:?} {angle} {ratio}"));
+            }
+        }
+    }
 }
 
 #[test]
@@ -1673,6 +1693,42 @@ fn gradient_overlay_centre_gpu_matches_cpu() {
                 diff_rect(&mut g, &doc, doc.bounds(), &format!("{style:?} scale {scale} offset {offset:?} {shape:?}")).unwrap();
             }
         }
+    }
+}
+
+/// #14961: an unlinked, unrotated Pattern Overlay reads a magnified tile at pixel indices and
+/// rounds a half-pixel phase on the GPU as on the CPU; linked, rotated and minified overlays keep
+/// today's sampling on both.
+#[test]
+fn pattern_overlay_resampling_gpu_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let pat = checker_pattern();
+    let cases: [(f32, f32, bool, (f32, f32)); 8] = [
+        (2.0, 0.0, false, (0.0, 0.0)),
+        (1.5, 0.0, false, (0.0, 0.0)),
+        (2.0, 0.0, false, (10.0, 0.0)),
+        (1.0, 0.0, false, (25.5, -3.5)),
+        (3.25, 0.0, false, (2.5, 1.0)),
+        (0.5, 0.0, false, (0.5, 0.0)),
+        (2.0, 45.0, false, (0.0, 0.0)),
+        (2.0, 0.0, true, (0.5, 0.0)),
+    ];
+    for (scale, angle, link, phase) in cases {
+        let mut doc = Document::with_background("Pattern overlay resampling", Size::new(160, 120), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        doc.patterns.push(pat.clone());
+        let mut layer = Layer::raster("Shape", PixelFormat::RGBA8);
+        layer.surface_mut().unwrap().fill_rect(Rect::new(20, 15, 140, 105), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+        layer.effects.items.push(Effect::PatternOverlay {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            name: pat.name.clone(),
+            id: pat.id.clone(),
+            scale,
+            angle,
+            link,
+            phase,
+        });
+        doc.layers.push(layer);
+        diff_rect(&mut g, &doc, doc.bounds(), &format!("pattern overlay scale {scale} angle {angle} link {link} phase {phase:?}")).unwrap();
     }
 }
 
@@ -2129,6 +2185,16 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
             })],
         ),
         ("inner glow softer gradient", vec![Effect::InnerGlow(glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 7.0, 0.1, GlowSource::Edge))]),
+        // #14925: Inner Glow's Jitter moves the gradient position inside the glow's reach by the
+        // same hash on both sides; the interior keeps the right stop.
+        (
+            "inner glow softer gradient jitter",
+            vec![Effect::InnerGlow(Glow {
+                common: FxCommon::new(BlendMode::Normal, 0.8),
+                jitter: 0.6,
+                ..glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 7.0, 0.0, GlowSource::Edge)
+            })],
+        ),
         ("inner glow softer edge", vec![Effect::InnerGlow(glow(FxPaint::Color(Color::rgb(0.9, 1.0, 0.8)), GlowTechnique::Softer, 7.0, 0.2, GlowSource::Edge))]),
         (
             "inner glow softer center",
@@ -2688,6 +2754,44 @@ fn layer_effects_move_with_a_layer_overhanging_the_canvas() {
 }
 
 #[test]
+fn layer_effects_move_with_a_layer_much_larger_than_the_canvas() {
+    // A pasted photo far larger than the canvas, with layer effects, dragged with the Move tool
+    // (#11236): its effect region is cut to the canvas window, so it keeps its place while every
+    // tile of the layer changes. Only where the effect shape really changed is rebuilt, and the
+    // result still matches the CPU.
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(160, 120, SampleType::U8);
+    let mut l = noise_layer("photo", PixelFormat::RGBA8, Rect::new(-220, -160, 380, 280), 5, 1.0);
+    // A hole inside the canvas, and one far outside the effect window.
+    l.surface_mut().unwrap().fill_rect(Rect::new(60, 40, 90, 70), &[0.0, 0.0, 0.0, 0.0]);
+    l.surface_mut().unwrap().fill_rect(Rect::new(300, 200, 340, 240), &[0.0, 0.0, 0.0, 0.0]);
+    l.effects.items = vec![
+        Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 120.0, 6.0, 5.0, 0.0)),
+        Effect::InnerGlow(glow(FxPaint::Color(Color::rgb(1.0, 0.9, 0.2)), GlowTechnique::Softer, 7.0, 0.1, GlowSource::Edge)),
+        Effect::Stroke(stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0)))),
+    ];
+    d.layers.push(l);
+    let first = fx_check(&mut g, &d, "initial");
+    assert!(first.fx_programs > 0 && first.fx_shapes == 1, "{first:?}");
+    let drag = |g: &mut Gpu, d: &mut Document, dx: i32, dy: i32, what: &str| {
+        let s = d.layers[1].surface().unwrap();
+        let moved = s.translated(dx, dy, s.content_bounds());
+        *d.layers[1].surface_mut().unwrap() = moved;
+        fx_check(g, d, what)
+    };
+    // The canvas hole moves: maps are redone around it only.
+    let s = drag(&mut g, &mut d, 3, 2, "moved with the hole in view");
+    assert!(s.fx_pixels < first.fx_pixels / 2, "partial {} vs full {}: {s:?}", s.fx_pixels, first.fx_pixels);
+    // Fill the canvas hole: from now on the window sees opaque pixels only, however it moves.
+    d.layers[1].surface_mut().unwrap().fill_rect(Rect::new(60, 40, 95, 75), &[0.3, 0.6, 0.9, 1.0]);
+    fx_check(&mut g, &d, "hole filled");
+    for (dx, dy) in [(5, -4), (-9, 7), (2, 3)] {
+        let s = drag(&mut g, &mut d, dx, dy, &format!("moved by ({dx}, {dy})"));
+        assert_eq!(s.fx_programs, 0, "moved by ({dx}, {dy}): {s:?}");
+    }
+}
+
+#[test]
 fn group_effects_move_with_the_group() {
     // A group with a stack of effects dragged with the Move tool (#8334): each whole-pixel move
     // reuses the group's maps instead of rebuilding every effect, and the result still matches
@@ -2862,6 +2966,47 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
             fx_check(&mut g, &d, &format!("{depth:?} fill {fill_kind} vector stroke {vector_stroke} masked {masked}"));
         }
     }
+}
+
+/// An open line (no fill) with Outside strokes: the stroke fills the rest of the line's edge
+/// pixels beneath it, as on the CPU (#9659).
+#[test]
+fn outside_strokes_under_the_edge_of_an_unfilled_line() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        for opacity in [1.0, 0.5] {
+            let mut d = fx_doc(90, 70, depth);
+            let path = Path::new(vec![Subpath::polyline(&[(8.0, 20.3), (45.0, 38.7), (82.0, 24.1)])]);
+            let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, opacity, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
+            let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+            sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+            let mut l = Layer::new("line", LayerContent::Shape(sh));
+            l.effects.items = vec![
+                Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0)))),
+                Effect::Stroke(stroke(4.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.1, 0.0, 0.0)))),
+            ];
+            d.layers.push(l);
+            fx_check(&mut g, &d, &format!("{depth:?} unfilled line at {opacity}"));
+        }
+    }
+}
+
+/// The same line across the border of the compositor's chunks: the edge pixels on either side
+/// estimate their coverage from the neighbours across it (#9659).
+#[test]
+fn outside_strokes_under_an_unfilled_line_across_a_chunk_border() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    let mut d = fx_doc(1200, 70, SampleType::U8);
+    let path = Path::new(vec![Subpath::polyline(&[(900.0, 30.3), (1030.0, 38.7), (1150.0, 24.1)])]);
+    let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
+    let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+    sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+    let mut l = Layer::new("line", LayerContent::Shape(sh));
+    l.effects.items = vec![Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0))))];
+    d.layers.push(l);
+    fx_check(&mut g, &d, "unfilled line across a chunk border");
 }
 
 /// Whole-level gray rounds half down at Blend If cutoffs; fractional gray retains its precision.
@@ -4390,7 +4535,7 @@ fn ring_contour() -> Contour {
         (0.836, 0.234),
         (0.859, 0.344),
         (0.891, 0.445),
-        (0.914, 0.547),
+        (0.914, 0.5625),
         (0.945, 0.734),
         (0.977, 0.875),
         (1.0, 1.0),
