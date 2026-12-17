@@ -476,10 +476,10 @@ fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
         solo.layers = stack.into();
         // A Background stays canvas-sized and opaque; any other layer keeps its pixels outside the canvas.
         let pixels = if doc.is_background(base_id) {
-            crate::pixels::composite_layers(&solo, format, None)
+            crate::pixels::composite_layers(&solo, format, None)?
         } else {
-            crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(format.mode, format.sample, true))
-        }?;
+            crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(format.mode, format.sample, true))?
+        };
         let mut merged = Layer::new(base.name.clone(), LayerContent::Raster(pixels));
         merged.id = base_id;
         merged.blend = base.blend;

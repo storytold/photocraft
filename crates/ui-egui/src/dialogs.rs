@@ -233,6 +233,7 @@ pub(crate) mod params {
         crate::panels::preset_browser::TOOL_PRESET_NAME_FAMILY,
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
         crate::actions::dialogs::NEW_SET_FAMILY,
+        crate::scripts::PROMPT_FAMILY,
         crate::actions::dialogs::INSERT_STOP_FAMILY,
         crate::actions::playback::FAMILY,
         crate::actions::menu_item::FAMILY,
@@ -660,6 +661,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     // First: a system colour dialog's answer confirms or cancels its picker, which the takers below then take.
     system_color_picker::pump,
     alerts::take,
+    crate::scripts::take,
     crate::mask_thumbs_ui::take_double_click_answer,
     crate::file_open::take_open_alerts,
     discard_ui::take,

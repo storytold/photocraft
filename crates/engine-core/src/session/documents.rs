@@ -242,6 +242,8 @@ impl Session {
         }
         self.open_document_order.push(doc.id);
         let mut st = DocState::new(doc, path);
+        self.doc_serial = self.doc_serial.saturating_add(1);
+        st.serial = self.doc_serial;
         // A new document, or a file without its own, takes the Layer Mask Display Options last
         // confirmed in any document.
         if !st.mask_overlay_own {
