@@ -190,6 +190,7 @@ fn placed(source: SmartSource, cache: Option<Surface>, unsupported_filter: bool)
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(1.0, 1.0, 0.0)),
             overprint: false,
+            fill: Default::default(),
         })],
         ..Default::default()
     };

@@ -43,8 +43,17 @@ fn stroke_gradient_style(s: &str) -> Option<GradientStyle> {
     }
 }
 
-/// `Err` when a stroke's `style` is not a gradient style name.
+/// `Err` when a stroke's `style` is not a gradient style name, its `fillType` is not one of
+/// [`STROKE_FILL_TYPES`], or its `pattern` is not the id or name of one (a string).
 fn check_stroke_style(p: &Value, cmd: &str) -> Result<()> {
+    if let Some(fill) = p.get("fillType")
+        && !fill.as_str().is_some_and(|fill| STROKE_FILL_TYPES.contains(&fill))
+    {
+        return Err(bad(cmd, format!("unknown stroke fillType {fill} (color, gradient or pattern)")));
+    }
+    if let Some(pattern) = p.get("pattern").filter(|v| !v.is_null() && !v.is_string()) {
+        return Err(bad(cmd, format!("stroke pattern {pattern} is not a pattern id or name (see pattern.list)")));
+    }
     match p.get("style").and_then(Value::as_str) {
         Some(name) if stroke_gradient_style(name).is_none() => {
             Err(bad(cmd, format!("unknown stroke gradient style {name:?} (linear, radial, angle, reflected, diamond or shapeburst)")))
@@ -52,6 +61,9 @@ fn check_stroke_style(p: &Value, cmd: &str) -> Result<()> {
         _ => Ok(()),
     }
 }
+
+/// A stroke's Fill Types, as the Layer Style page lists them (#16766): every stroke offers all three.
+pub const STROKE_FILL_TYPES: [&str; 3] = ["color", "gradient", "pattern"];
 
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
@@ -190,7 +202,7 @@ pub fn effect_defaults(kind: &str) -> Value {
         "innerGlow" => {
             json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
-        "stroke" => json!({"size": 1, "position": "inside", "blend": "Normal", "opacity": 100, "overprint": false, "color": "#000000"}),
+        "stroke" => json!({"size": 1, "position": "inside", "blend": "Normal", "opacity": 100, "overprint": false, "fillType": "color", "color": "#000000"}),
         "colorOverlay" => json!({"blend": "Normal", "color": "#ff0000", "opacity": 100}),
         "gradientOverlay" => {
             // The reference application's "Gray, White" with the Smooth method (#14900). The page
@@ -636,6 +648,7 @@ fn fresh_effect(kind: &str) -> Option<Effect> {
             position: StrokePosition::Inside,
             paint: FxPaint::Color(Color::BLACK),
             overprint: false,
+            fill: Default::default(),
         }),
         "colorOverlay" => Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(1.0, 0.0, 0.0) },
         "gradientOverlay" => {
@@ -861,14 +874,66 @@ fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
     }
     overlay_bool(p, "overprint", &mut s.overprint);
     let style = p.get("style").and_then(Value::as_str).and_then(stroke_gradient_style);
-    if p.get("from").is_some() || p.get("stops").is_some() {
-        let mut g = gradient(p);
-        g.style = style.unwrap_or(g.style);
-        s.paint = FxPaint::Gradient(g);
-    } else if let Some(c) = color_of(p, "color") {
-        s.paint = FxPaint::Color(c);
-    } else if let (FxPaint::Gradient(g), Some(style)) = (&mut s.paint, style) {
-        g.style = style;
+    match p.get("fillType").and_then(Value::as_str) {
+        // The Layer Style page's Fill Type (#16766): the chosen paint is edited in place, so what the
+        // params leave out (an imported gradient's stops, a pattern's scale) stays as it is.
+        Some("color") => {
+            let current = if let FxPaint::Color(c) = &s.paint { Some(*c) } else { None };
+            s.paint = FxPaint::Color(color_of(p, "color").or(current).unwrap_or(Color::BLACK));
+        }
+        Some("gradient") => {
+            if !matches!(s.paint, FxPaint::Gradient(_)) {
+                s.paint = FxPaint::Gradient(Gradient::default());
+                s.fill.interpolation = None;
+            }
+            if let FxPaint::Gradient(g) = &mut s.paint {
+                let shown = g.style;
+                // Stops, Method and Smoothness as a Gradient Overlay takes them: a recorded method
+                // keeps the editable stops apart from the baked ones.
+                gradient_overlay::overlay(g, &mut s.fill.interpolation, p);
+                g.style = style.unwrap_or(shown);
+            }
+        }
+        Some("pattern") => {
+            if !matches!(s.paint, FxPaint::Pattern { .. }) {
+                s.paint = FxPaint::Pattern { name: String::new(), id: String::new(), scale: 1.0 };
+            }
+            if let FxPaint::Pattern { name, id, scale } = &mut s.paint {
+                // The id or name a command names, as both until `pattern_cmds::resolve_stroke_pattern` puts
+                // the pattern's own in (a style preset built from params keeps the key, which finds it either way).
+                if let Some(key) = p.get("pattern").and_then(Value::as_str) {
+                    *name = key.to_string();
+                    *id = key.to_string();
+                }
+                if let Some(x) = f_of(p, "patternScale") {
+                    *scale = (x / 100.0).clamp(PATTERN_SCALE_RANGE.0, PATTERN_SCALE_RANGE.1);
+                }
+            }
+        }
+        _ => {
+            if p.get("from").is_some() || p.get("stops").is_some() {
+                let mut g = gradient(p);
+                g.style = style.unwrap_or(g.style);
+                s.paint = FxPaint::Gradient(g);
+                // A rebuilt gradient has no recorded method of its own.
+                s.fill.interpolation = None;
+            } else if let Some(c) = color_of(p, "color") {
+                s.paint = FxPaint::Color(c);
+            } else if let (FxPaint::Gradient(g), Some(style)) = (&mut s.paint, style) {
+                g.style = style;
+            }
+        }
+    }
+    if let FxPaint::Gradient(g) = &mut s.paint {
+        overlay_bool(p, "align", &mut g.align);
+    }
+    overlay_bool(p, "dither", &mut s.fill.dither);
+    overlay_bool(p, "link", &mut s.fill.link);
+    if let Some(x) = f_of(p, "phaseX") {
+        s.fill.phase.0 = x;
+    }
+    if let Some(x) = f_of(p, "phaseY") {
+        s.fill.phase.1 = x;
     }
 }
 
@@ -1109,9 +1174,13 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
             Some(Value::Object(_)) => e.get("params").cloned().unwrap_or_default(),
             Some(_) => return Err(bad(CMD, "`params` must be an object")),
         };
+        // A loaded pattern stroke that names no pattern (an import can carry one) and is not given one.
+        let mut unresolved_kept = false;
         let fx = match e.get("fx") {
             Some(fx_json) => {
                 let mut fx: Effect = serde_json::from_value(fx_json.clone()).map_err(|err| bad(CMD, format!("bad effect snapshot: {err}")))?;
+                unresolved_kept = matches!(&fx, Effect::Stroke(st) if matches!(&st.paint, FxPaint::Pattern { name, id, .. } if name.is_empty() && id.is_empty()))
+                    && !crate::pattern_cmds::names_stroke_pattern(&params);
                 if kind_of(&fx) != kind {
                     return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", kind_of(&fx))));
                 }
@@ -1162,6 +1231,16 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(pat) = pat {
             pats.push(pat);
         }
+        let fx = match crate::pattern_cmds::resolve_stroke_pattern(s, fx.clone(), &params) {
+            Ok((fx, pat)) => {
+                pats.extend(pat);
+                fx
+            }
+            // Such a stroke takes the default pattern when there is a usable one; without one it stays as it was
+            // instead of refusing an edit that did not touch its pattern (#24408 review).
+            Err(_) if unresolved_kept => fx,
+            Err(err) => return Err(err),
+        };
         list.push(fx);
     }
     let options = |key: &str| match p.get(key) {
@@ -1232,6 +1311,8 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
     clamp_satin_edit(&mut fx, None);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
+    let (fx, stroke_pattern) = crate::pattern_cmds::resolve_stroke_pattern(s, fx, p)?;
+    let pattern = pattern.or(stroke_pattern);
     let label = format!("Layer Style: {}", fx.label());
     let add = b(p, "add", false);
     let id = crate::commands::layer_param(s, p)?;
@@ -1273,6 +1354,11 @@ fn make_default(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(CMD, "`params` must be an object")),
     };
     crate::commands::check_f32_values(CMD, &params)?;
+    if kind == "stroke" {
+        // A default a new stroke can't be built from (more stops than a command takes) is refused here.
+        check_gradient_params(&params, CMD)?;
+        check_stroke_style(&params, CMD)?;
+    }
     let presets = s.presets_mut();
     presets.layer_defaults.insert(kind.to_string(), params);
     if kind == "satin" {
@@ -1346,7 +1432,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "stroke",
             "Stroke…",
-            r##"{"size":px=1,"position":"inside|outside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","method":"classic|perceptual|linear|smooth"?,"smoothness":0..100=100,"style":str,"angle":deg,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
+            r##"{"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
         style_cmd!(
             "colorOverlay",
