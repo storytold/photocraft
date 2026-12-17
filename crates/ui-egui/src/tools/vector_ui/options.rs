@@ -275,7 +275,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
         }
         // The colour swatch asks the host for its picker; OK stores the colour in the options the pen host reads.
         if out.pick_color.is_some() {
-            let rgb = app.ui.tool_options.path_options.color.unwrap_or([0.0, 0.0, 0.0]);
+            let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
             if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
                 crate::notices::error(app, message);
             }

@@ -227,7 +227,7 @@ fn the_path_options_colour_picker_sets_the_gears_colour() {
     let picker = open_for_target(&mut app, "pathOptionsColor", "Color Picker (Path Color)", [0.0; 3]).expect("the picker opens");
     pick(&mut app, picker, "#336699");
     crate::dialogs::testing::confirm(&mut app, picker).unwrap();
-    assert_eq!(app.ui.tool_options.path_options.color, Some([0x33 as f32 / 255.0, 0x66 as f32 / 255.0, 0x99 as f32 / 255.0]));
+    assert_eq!(app.ui.tool_options.path_options.color, Some([0x33, 0x66, 0x99]));
 }
 
 /// A shield colour set elsewhere (`ui.set cropShield`) while its picker is open is what Cancel restores.
