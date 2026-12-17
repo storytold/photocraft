@@ -436,6 +436,12 @@ fn copied_files_are_bounded_and_must_be_regular() {
         let error = result.unwrap_err();
         assert!(error.contains("not a regular file"), "{error}");
     }
+    // In a Flatpak, a file refused for what it is gets no advice about sharing its folder.
+    let refused = std::io::Error::new(std::io::ErrorKind::InvalidData, "it is larger than 1024 MB");
+    let message = unreadable_file_message(&dir.join("big.png"), &refused, Some("build.storytold.PhotoCraft"));
+    assert_eq!(message, "Can't read big.png: it is larger than 1024 MB");
+    let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+    assert!(unreadable_file_message(&dir.join("big.png"), &missing, Some("build.storytold.PhotoCraft")).contains("flatpak override"));
 }
 
 /// #17999: a copied image file the app can't open (in a Flatpak, one outside the shared

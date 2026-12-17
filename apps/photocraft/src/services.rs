@@ -314,31 +314,39 @@ fn image_from_files_within(paths: &[PathBuf], max: u64) -> Result<Option<(u32, u
                 unreadable = Some((path.clone(), error));
             }
         };
-        // The kind and size come first: links are followed (a copied shortcut to a picture
-        // pastes it), but what they lead to must be a regular file of a bounded size.
-        let size = match std::fs::metadata(&path) {
-            Ok(meta) if meta.is_file() => meta.len(),
-            Ok(meta) if meta.is_dir() => continue,
-            Ok(_) => {
-                note(std::io::Error::other("it is not a regular file"));
-                continue;
-            }
+        // Opened once, without waiting (a FIFO opens at once instead of blocking until a
+        // writer comes), and judged on that handle, so nothing swapped in after the check is
+        // read: what the path leads to (links are followed, so a copied shortcut to a picture
+        // pastes it) must be a regular file of a bounded size (#25471).
+        let policy = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, why);
+        let too_large = || policy(format!("it is larger than {} MB", max >> 20));
+        let mut file = match open_without_waiting(&path) {
+            Ok(file) => file,
             Err(error) => {
                 note(error);
                 continue;
             }
         };
-        if size > max {
-            note(std::io::Error::other(format!("it is larger than {} MB", max >> 20)));
-            continue;
-        }
-        let mut head = Vec::with_capacity(256);
-        match std::fs::File::open(&path).and_then(|file| file.take(256).read_to_end(&mut head)) {
+        match file.metadata() {
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(meta) if !meta.is_file() => {
+                note(policy("it is not a regular file".into()));
+                continue;
+            }
+            Ok(meta) if meta.len() > max => {
+                note(too_large());
+                continue;
+            }
             Ok(_) => {}
             Err(error) => {
                 note(error);
                 continue;
             }
+        }
+        let mut head = Vec::with_capacity(256);
+        if let Err(error) = (&file).take(256).read_to_end(&mut head) {
+            note(error);
+            continue;
         }
         // TGA has no magic number and is only guessed from the header, so trust the extension
         // too before reading what may be a large non-image file.
@@ -349,9 +357,9 @@ fn image_from_files_within(paths: &[PathBuf], max: u64) -> Result<Option<(u32, u
         }
         // Bounded again as it is read: the file may have grown since it was measured.
         let mut bytes = Vec::new();
-        match std::fs::File::open(&path).and_then(|file| file.take(max + 1).read_to_end(&mut bytes)) {
+        match std::io::Seek::rewind(&mut file).and_then(|()| (&file).take(max + 1).read_to_end(&mut bytes)) {
             Ok(_) if bytes.len() as u64 > max => {
-                note(std::io::Error::other(format!("it is larger than {} MB", max >> 20)));
+                note(too_large());
                 continue;
             }
             Ok(_) => {}
@@ -370,6 +378,20 @@ fn image_from_files_within(paths: &[PathBuf], max: u64) -> Result<Option<(u32, u
     }
 }
 
+/// Open a copied file for reading without waiting: on Unix with `O_NONBLOCK`, so a FIFO opens at
+/// once (and is then refused as not a regular file) instead of blocking until a writer comes.
+/// Links are followed. A regular file reads the same either way.
+fn open_without_waiting(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    options.open(path)
+}
+
 /// The paste's error for a copied image file that couldn't be read. Inside a Flatpak
 /// (`flatpak_id` is `FLATPAK_ID`), a file outside the shared folders reads as missing, so the
 /// message says how to reach it: File › Open goes through the file-chooser portal, and an
@@ -377,6 +399,11 @@ fn image_from_files_within(paths: &[PathBuf], max: u64) -> Result<Option<(u32, u
 fn unreadable_file_message(path: &std::path::Path, error: &std::io::Error, flatpak_id: Option<&str>) -> String {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
     let message = format!("Can't read {name}: {error}");
+    // A file refused for what it is (not a regular file, too large) isn't a matter of access:
+    // sharing its folder with the Flatpak wouldn't change that.
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        return message;
+    }
     let Some(app_id) = flatpak_id.filter(|id| !id.is_empty()) else { return message };
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path);
     format!(
