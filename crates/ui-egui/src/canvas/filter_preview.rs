@@ -118,6 +118,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             crate::smart_filter_dialog::blend_command(app, &target, &dialog_fields).ok()?
         } else if crate::smart_filter_dialog::is_target(&target) {
             crate::smart_filter_dialog::params_command(app, &target, &key, crate::filter_dialog::params_of(&fields)).ok()?
+        } else if crate::filter_layer_dialog::is_target(&target) {
+            crate::filter_layer_dialog::params_command(app, &target, crate::filter_dialog::params_of(&fields)).ok()?
         } else if key == crate::dialogs::calculations_ui::COMMAND {
             // Calculations previews the result channel as a grey image over the whole canvas, not the
             // (unchanged) post-OK document: the values run as their New Document result (#14530).
