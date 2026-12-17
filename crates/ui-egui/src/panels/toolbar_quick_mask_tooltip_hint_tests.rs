@@ -75,6 +75,7 @@ fn a_double_click_enters_quick_mask_and_opens_its_options() {
     h.run_steps(10);
     assert!(in_quick_mask(&h), "the double click leaves Quick Mask on");
     assert!(!h.state().framework.dialogs.is_empty(), "Quick Mask Options is open");
+    assert_eq!(crate::dialogs::params::captured(h.state(), "channel.options")["channel"], json!("quickMask"));
 }
 
 #[test]
@@ -88,6 +89,7 @@ fn a_double_click_inside_quick_mask_stays_in_it_and_opens_the_options() {
     h.run_steps(10);
     assert!(in_quick_mask(&h));
     assert!(!h.state().framework.dialogs.is_empty());
+    assert_eq!(crate::dialogs::params::captured(h.state(), "channel.options")["channel"], json!("quickMask"));
 }
 
 #[test]
