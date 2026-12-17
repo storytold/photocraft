@@ -1,9 +1,11 @@
+use craft_psd::resources::encode_resource_name;
+
 use super::PSD_MAX_FILE_SIZE;
 use super::estimate::{MERGED_RENDERED, MERGED_WEIGHT, fit_psd_size, psd_version, sign_global_blocks};
 use super::merged::{cmyk_of, merged_planes, placeholder_planes};
 use super::resources::{
-    global_block, global_layer_mask, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name,
-    pascal_names_resource, path_resources, unicode_names_resource,
+    global_block, global_layer_mask, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, pascal_names_resource,
+    path_resources, unicode_names_resource,
 };
 use super::smart::{SmartOut, link_group_resource};
 use super::{
@@ -277,7 +279,7 @@ fn export_supported_document(
             continue;
         }
         let mut r = ImageResource::new(*id, imported_resource_data(*id, data, clipping_flatness));
-        r.name = legacy_name(name);
+        r.name = encode_resource_name(name);
         resources.push(r);
     }
     if let Some(data) = crate::annotations_map::fresh_scale_resource(doc) {
