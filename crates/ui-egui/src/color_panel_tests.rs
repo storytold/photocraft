@@ -186,3 +186,69 @@ fn copy_commands_and_add_to_swatches() {
     h.run_steps(3);
     assert_eq!(count(h.state()), before + 1, "one swatch of the foreground");
 }
+
+/// #22756: choosing Color Wheel in the Color panel menu (or via `ui.set colorPanel`) persists to
+/// `config.toml` while the app is running and restores across a restart, and changing back to the
+/// default Hue Cube replaces the saved choice.
+#[test]
+fn frame_loop_persists_color_panel_mode_to_config_and_restores_after_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let open_services = |dir: &std::path::Path| {
+        let options = photocraft_engine::prefs::store_options(Some(dir)).debounce(std::time::Duration::ZERO);
+        crate::Services { settings: Some(craft::settings::SettingsStore::open_with(options)), ..Default::default() }
+    };
+    let dir = folder.path().to_path_buf();
+    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), open_services(&dir));
+        app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
+        app
+    });
+    h.run_steps(3);
+    let config_path = folder.path().join("config.toml");
+    let before_touch = std::fs::read_to_string(&config_path).unwrap_or_default();
+    assert!(!before_touch.contains("colorPanel"), "an untouched launch leaves colorPanel unset");
+
+    // Pick Color Wheel from the Color panel menu and step frames so the frame loop persists it.
+    crate::panels::color::run_menu_command(h.state_mut(), ColorPanelCommand::ColorWheel);
+    h.run_steps(4);
+    let saved = std::fs::read_to_string(&config_path).unwrap_or_default();
+    assert!(saved.contains("colorWheel"), "colorWheel written to config.toml while open; got:\n{saved}");
+
+    // A fresh launch from the same config folder starts in Color Wheel.
+    let reopened = PhotocraftApp::new(photocraft_engine::Session::new(), open_services(folder.path()));
+    assert_eq!(reopened.ui.color_panel.panel.mode, ColorPanelMode::ColorWheel, "relaunch restores Color Wheel");
+
+    // Switching back to the default Hue Cube replaces the saved mode on disk.
+    crate::panels::color::run_menu_command(h.state_mut(), ColorPanelCommand::HueCube);
+    h.run_steps(4);
+    let reverted = PhotocraftApp::new(photocraft_engine::Session::new(), open_services(folder.path()));
+    assert_eq!(reverted.ui.color_panel.panel.mode, ColorPanelMode::HueCube, "switching back to Hue Cube persists");
+}
+
+/// #22756: changing the Color panel mode right before quitting (before another UI frame runs)
+/// still flushes `[colorPanel]` to `config.toml` on normal exit.
+#[test]
+fn normal_exit_flushes_color_panel_mode_to_disk() {
+    let folder = tempfile::tempdir().unwrap();
+    let open_app = || {
+        let options = photocraft_engine::prefs::store_options(Some(folder.path()));
+        let services = crate::Services { settings: Some(craft::settings::SettingsStore::open_with(options)), ..Default::default() };
+        PhotocraftApp::new(photocraft_engine::Session::new(), services)
+    };
+
+    let mut app = open_app();
+    let ctx = app.ctx().clone();
+    let (req, _rx) = crate::control::ControlRequest::new("ui.set", json!({"colorPanel": {"mode": "colorWheel", "ramp": "grayscaleRamp"}}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else {
+        panic!("expected immediate reply");
+    };
+    assert_eq!(reply["ok"], true);
+    // Quit before any frame runs after the change.
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    drop(app);
+
+    let reopened = open_app();
+    assert_eq!(reopened.ui.color_panel.panel.mode, ColorPanelMode::ColorWheel);
+    assert_eq!(reopened.ui.color_panel.panel.ramp, ColorPanelRamp::GrayscaleRamp);
+}
