@@ -51,6 +51,8 @@ env:
   # The xwin tool and the Windows SDK and CRT it splats are pinned: the cache key names all three,
   # and splat takes the SDK and CRT from these values, so a new release is picked up by a new key.
   # Latest in the Visual Studio manifest when pinned: SDK Win11SDK_10.0.26100, CRT 14.44.17.14.
+  # xwin 0.10.0 takes --sdk-version and --crt-version on the top-level command, before `splat`
+  # (`splat --help` does not list them).
   XWIN_VERSION: "0.10.0"
   XWIN_SDK_VERSION: "10.0.26100"
   XWIN_CRT_VERSION: "14.44.17.14"
@@ -111,7 +113,7 @@ jobs:
 
       - name: Splat Windows SDK via xwin
         if: steps.xwin-cache.outputs.cache-hit != 'true'
-        run: xwin --accept-license splat --output /tmp/xwin --sdk-version "$XWIN_SDK_VERSION" --crt-version "$XWIN_CRT_VERSION"
+        run: xwin --accept-license --sdk-version "$XWIN_SDK_VERSION" --crt-version "$XWIN_CRT_VERSION" splat --output /tmp/xwin
 
       - id: rust
         uses: storytold/craft-common-actions/actions/rust-channel@main
@@ -241,7 +243,7 @@ jobs:
 
       - name: Splat Windows SDK via xwin
         if: steps.xwin-cache.outputs.cache-hit != 'true'
-        run: xwin --accept-license splat --output /tmp/xwin --sdk-version "$XWIN_SDK_VERSION" --crt-version "$XWIN_CRT_VERSION"
+        run: xwin --accept-license --sdk-version "$XWIN_SDK_VERSION" --crt-version "$XWIN_CRT_VERSION" splat --output /tmp/xwin
 
       - id: rust
         uses: storytold/craft-common-actions/actions/rust-channel@main
