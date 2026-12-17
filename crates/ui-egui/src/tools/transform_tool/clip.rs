@@ -24,7 +24,7 @@ use photocraft_raster::Surface;
 
 use super::preview::{composite_image, solo_layer};
 use crate::PhotocraftApp;
-use crate::transform_fx;
+use crate::transform_fx::{self, PlacedMask};
 
 /// The clipping group of a layer that moves whole, kept up to date with edits made while the box
 /// is open ([`Self::follow`]).
@@ -372,9 +372,22 @@ impl StyledSource for ClipSource<'_> {
 
     fn compose(&self, plan: &StylePlan, content: &StyledContent) -> Option<ColorImage> {
         let work = transform_fx::work_layer(self.layer, plan.scale);
+        // The unlinked masks stay where they are: they clip the moving pixels in their new place,
+        // and those that hide the style clip what is drawn from them (#4560).
+        let canvas = self.doc.bounds();
+        let mut placed = content.clone();
+        if let Some(mask) = PlacedMask::of(self.layer, canvas, false) {
+            let area = Rect::new(content.rect.x0, content.rect.y0, content.rect.x1, content.rect.y1);
+            mask.clip(&mut placed.texels, area, plan.scale);
+        }
+        let hiding = PlacedMask::of(self.layer, canvas, true);
         match self.clip {
             Group::Clipped { base, shape } => {
-                let mut buf = transform_fx::compose(self.doc, &work, plan, content)?;
+                let mut buf = transform_fx::compose(self.doc, &work, plan, placed)?;
+                if let Some(mask) = &hiding {
+                    let shown = buf.rect;
+                    mask.clip(&mut buf.px, shown, plan.scale);
+                }
                 // The base shows its clipped layers at its opacity and fill; hidden, it hides them.
                 let opacity = self.doc.layer(*base).map_or(0.0, |b| if b.visible { b.opacity * b.fill_opacity } else { 0.0 });
                 let (s, w) = (plan.scale, buf.rect.width().max(1) as usize);
@@ -385,7 +398,7 @@ impl StyledSource for ClipSource<'_> {
                 }
                 Some(transform_fx::image(&buf))
             }
-            Group::Base { .. } => self.compose_group(work, plan, content),
+            Group::Base { .. } => self.compose_group(work, plan, &placed, hiding.as_ref()),
         }
     }
 }
@@ -393,7 +406,7 @@ impl StyledSource for ClipSource<'_> {
 impl ClipSource<'_> {
     /// The moving base (`work`, with `content` as its pixels) and the layers clipped to it,
     /// composited at `plan.scale` over `plan.shown` by the compositor that draws the document.
-    fn compose_group(&self, mut work: Layer, plan: &StylePlan, content: &StyledContent) -> Option<ColorImage> {
+    fn compose_group(&self, mut work: Layer, plan: &StylePlan, content: &StyledContent, hiding: Option<&PlacedMask>) -> Option<ColorImage> {
         let area = Rect::new(content.rect.x0, content.rect.y0, content.rect.x1, content.rect.y1);
         if content.texels.len() != area.width() as usize * area.height() as usize {
             return None;
@@ -430,6 +443,11 @@ impl ClipSource<'_> {
         group.global_light = self.doc.global_light;
         group.patterns = self.doc.patterns.clone();
         group.layers = layers.into();
-        Some(transform_fx::image(&photocraft_compose::render(&group, shown)))
+        let mut out = photocraft_compose::render(&group, shown);
+        if let Some(mask) = hiding {
+            let rect = out.rect;
+            mask.clip(&mut out.px, rect, s);
+        }
+        Some(transform_fx::image(&out))
     }
 }

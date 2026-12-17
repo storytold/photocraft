@@ -242,6 +242,44 @@ fn a_locked_reference_stays_and_the_background_grows_with_white() {
     assert!((old[0] - 0.5).abs() < 0.01 && (old[1] - 0.25).abs() < 0.01, "the old pixels stay: {old:?}");
 }
 
+/// An unselected generative Background grows with white in every variation, so picking another
+/// one after the canvas grew doesn't show a clear border.
+#[test]
+fn a_generative_background_grows_with_white_in_every_variation() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    let bg = s.active().unwrap().doc.background().unwrap().id;
+    paint(&mut s, bg, Rect::new(0, 0, 400, 300), |_, _| [0.5, 0.25, 0.1, 1.0]);
+    s.edit("variations", |doc, _| {
+        let l = doc.layer_mut(bg).unwrap();
+        let shown = l.surface().unwrap().clone();
+        let mut other = shown.clone();
+        other.fill_rect(Rect::new(0, 0, 400, 300), &photocraft_raster::from_rgba(&shown.format(), [0.0, 0.0, 1.0, 1.0]));
+        l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("sky", vec![shown, other])));
+        Ok(())
+    })
+    .unwrap();
+    let shift = new_layer(&mut s, "Shift");
+    paint(&mut s, shift, Rect::new(24, 16, 424, 316), |x, y| tex(x - 24, y - 16));
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(shift).unwrap().locks.set("all", true);
+        Ok(())
+    })
+    .unwrap();
+    let other = new_layer(&mut s, "Other");
+    paint(&mut s, other, Rect::new(30, 20, 430, 320), |x, y| tex(x - 30, y - 20));
+    select(&mut s, &[shift, other]);
+    s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    let (w, h) = canvas(&s);
+    assert!(w > 400 && h > 300, "the canvas grew: {w}x{h}");
+    let l = s.active().unwrap().doc.layer(bg).unwrap();
+    for (i, surf) in l.generative.as_ref().unwrap().variations.iter().enumerate() {
+        let px = |x, y| photocraft_raster::to_rgba(&surf.format(), &surf.read_region(Rect::new(x, y, x + 1, y + 1)));
+        assert_eq!(px(w as i32 - 1, 5), [1.0; 4], "variation {i}: the right border is white");
+        assert_eq!(px(5, h as i32 - 1), [1.0; 4], "variation {i}: the bottom border is white");
+    }
+}
+
 /// Layers with nothing to match: an error, and the document, canvas and history are untouched.
 #[test]
 fn degenerate_layers_fail_gracefully_and_change_nothing() {

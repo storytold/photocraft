@@ -72,6 +72,7 @@ impl PhotocraftApp {
         // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
         let journal_from = self.session.journal.len();
+        let adjustment_notice = self.adjustment_warning_label(id, &params);
         let result = self.run_command_typed(id, params);
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if result.is_ok() {
@@ -117,11 +118,12 @@ impl PhotocraftApp {
         {
             crate::layer_filter_ui::selected::follow(self, reply);
         }
-        // A Gradient Map whose method isn't known draws Classic; the reply says so and so does the window.
-        if matches!(id, "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" | "layer.setAdjustment")
+        // A Gradient Map whose method isn't known draws Classic, and a RAW Develop layer leaves some controls out;
+        // the reply says so and so does the window.
+        if let Some(label) = adjustment_notice
             && let Ok(reply) = &result
         {
-            notices::io_result_warnings(self, reply, tl!("Gradient Map"));
+            notices::io_result_warnings(self, reply, label);
         }
         if id == "layer.smartObjects.embedAllLinked"
             && let Ok(reply) = &result
@@ -134,6 +136,24 @@ impl PhotocraftApp {
             crate::dialogs::batch_result(self, reply);
         }
         result
+    }
+
+    /// What a warning in the reply to `id` is about: the adjustment the command makes, or the kind of the layer
+    /// `layer.setAdjustment` edits. `None` for commands whose reply carries no adjustment warnings.
+    fn adjustment_warning_label(&self, id: &str, params: &Value) -> Option<&'static str> {
+        match id {
+            "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" => Some(tl!("Gradient Map")),
+            "layer.newAdjustmentLayer.rawDevelop" => Some(tl!("RAW Develop")),
+            "layer.setAdjustment" => {
+                let layer = photocraft_engine::commands::layer_param(&self.session, params).ok()?;
+                match &self.session.active()?.doc.layer(layer)?.content {
+                    photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::GradientMap { .. }) => Some(tl!("Gradient Map")),
+                    photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::RawDevelop { .. }) => Some(tl!("RAW Develop")),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// An explicit color command that ends the Pencil's Auto Erase chain when it succeeds.

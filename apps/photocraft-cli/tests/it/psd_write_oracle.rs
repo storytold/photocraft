@@ -31,7 +31,8 @@ fn edited_psd_roundtrip_is_checked_and_bad_expectations_fail() {
     };
     let recipe = json!({"version":1,"corpus_revision":"synthetic","cases":[case("style", "Crisp"), case("wrong", "Sharp")]});
     let recipe_path = root.join("recipes.json");
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    let src = Path::new(&manifest_dir).join("../..");
     fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
     let cli_path = Path::new(&cli).to_str().unwrap();
     let corpus = root.to_str().unwrap();

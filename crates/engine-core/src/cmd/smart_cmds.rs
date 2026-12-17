@@ -168,6 +168,21 @@ fn can_reset_transform(s: &Session) -> std::result::Result<(), String> {
     }
     Ok(())
 }
+/// The Properties panel's Smart Object › Interpolation menu: a smart object that is not locked, itself or through
+/// a group, and has no visible smart filter PhotoCraft doesn't have, so the menu greys where the command would refuse
+/// (Lock All, or a re-render that would drop that filter). Linked contents that can't be read are left to the command's
+/// own refusal: checking them here would read the linked file on every repaint.
+fn can_set_interpolation(s: &Session) -> std::result::Result<(), String> {
+    let sm = active_smart(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.active_layer.is_some_and(|id| d.doc.effective_locks(id).all) {
+        return Err("the smart object is locked (Lock All)".into());
+    }
+    if let Some(filter) = rendering::unapplied_filters(sm).first() {
+        return Err(format!("the {filter} smart filter is not supported, so the smart object can't be re-rendered"));
+    }
+    Ok(())
+}
 /// A file embedded in an opened PSD is embedded, though PSD import keeps its uuid as a `Linked` path.
 fn has_linked(s: &Session) -> std::result::Result<(), String> {
     let source = &active_smart(s)?.source;
@@ -413,6 +428,7 @@ macro_rules! spec {
 
 mod contents;
 mod filters;
+mod interpolation;
 pub(crate) mod mockup;
 mod placing;
 mod rendering;
@@ -422,7 +438,7 @@ mod source;
 
 pub(crate) use contents::on_close;
 pub(crate) use contents::replace_placed_contents;
-pub use contents::{commit_child, contents_of, replace_contents_bytes, replace_contents_from_bytes};
+pub use contents::{Fit, commit_child, contents_of, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes};
 use contents::{
     convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
 };
@@ -506,6 +522,14 @@ pub fn specs() -> Vec<CommandSpec> {
             can_reset_transform,
             reset_transform
         ),
+        spec!(
+            "layer.smartObjects.setInterpolation",
+            "Smart Object Interpolation",
+            &[],
+            r##"{"layer":id?,"interpolation":"nearest"|"nearestNeighbor"|"bilinear"|"bicubic"} → {layer,interpolation} (the resampling the placement is rendered with; the object re-renders from its source in one undo step; the same value again changes nothing; refused with nothing changed when the object can't be re-rendered or is locked (Lock All); the Properties panel's Interpolation menu for a smart object; #12802)"##,
+            can_set_interpolation,
+            interpolation::set_interpolation
+        ),
         spec!("layer.smartObjects.saveContents", "Save Contents", &[], "{} (in an Edit Contents document)", is_smart_child, |s, _| {
             let i = s.active_index().ok_or(EngineError::NoDocument)?;
             Ok(json!({"updated": commit_child(s, i)?}))
@@ -514,7 +538,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.replaceContents",
             "Replace Contents…",
             SO,
-            r##"{"layer":id?,"path":str} → {layer,instances,warnings} — the new contents fill every instance’s existing frame: its position, rotation and size are kept (as Photoshop’s Replace Contents), so a file of another pixel size doesn’t change the object’s box, a repeated Replace Contents fills that same frame again, and a warp of the contents follows them into their new source space. warnings report an instance whose frame couldn’t be measured (its transform was kept), contents of another shape being stretched to fill the frame, and a smart filter that isn’t applied"##,
+            r##"{"layer":id?,"path":str,"fit":"contents"|"cover"|"contain"|"none"?} → {layer,instances,warnings} — fit "contents" (the default) fills every instance’s existing frame: its position, rotation and size are kept (as Photoshop’s Replace Contents), so a file of another pixel size doesn’t change the object’s box, a repeated Replace Contents fills that same frame again, and a warp of the contents follows them into their new source space. "cover" and "contain" keep the new contents’ shape, scaled uniformly to cover the frame or to fit inside it and centred on it (what a cover extends past the frame is not cropped; a later Replace Contents fills the box these contents were placed in); "none" keeps each placement as it is, so the new contents show at their own pixel size from the old placement’s origin (a warp is kept as it is too, over the old contents’ box, so new contents of another size are warped by that box). Any other fit is refused with nothing changed. warnings report an instance whose frame couldn’t be measured or rescaled (its transform was kept), contents of another shape being stretched to fill the frame or extending past it, a warp "none" left on the old contents’ box, and a smart filter that isn’t applied"##,
             |s| unmixed(s).and_then(|_| has_smart(s)),
             replace_contents
         ),

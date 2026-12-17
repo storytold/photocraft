@@ -698,25 +698,51 @@ impl FontDb {
         Some((blob, font.index()))
     }
 
-    /// The OpenType features the face of the character run at character `ci` of `layer` offers to that run: the
-    /// face's features for the run's script and language, falling back to the script's default language system, or
-    /// every feature the face lists for a run with no language (#18314). Past the end it reads the last run. The face
-    /// is the one layout draws the run with. `None` when the run's family is not available (a missing font) or its
-    /// face can't be read: what the face offers is unknown then.
+    /// The OpenType features the face of the character run at character `ci` of `layer` offers to that character:
+    /// the face's features for the script of the text at `ci` and the run's language, falling back to the script's
+    /// default language system, or every feature the face lists for a run with no language (#18314). Past the end it
+    /// reads the last run and the script of the text before the end. The face is the one layout draws the run with,
+    /// PostScript names included. `None` when the run's family is not available (a missing font), its face can't be
+    /// read, or the face does not draw the character that decides the script (a fallback face does, which is not
+    /// read): what the face offers is unknown then.
     pub fn opentype_features_at(&mut self, layer: &photocraft_doc::TextLayer, ci: usize) -> Option<crate::opentype_features::AvailableFeatures> {
-        let at = crate::byte_index(&layer.text, ci);
-        let mut start = 0usize;
-        let mut found = None;
-        for run in layer.char_runs() {
-            let end = start.saturating_add(run.len);
-            let inside = at < end;
-            found = Some((start, end, run.style));
-            if inside {
-                break;
+        self.opentype_features_over(layer, Some([ci, ci]))
+    }
+
+    /// What a command that formats the characters `range` (character indices; `None`: the whole layer) of `layer`
+    /// can apply: the features each run in it offers ([`Self::opentype_features_at`]), merged, for the scripts of
+    /// the text in it too: one style run can hold text of several scripts, which the shaper sets through different
+    /// script tables, and a layer holds runs of different languages. A range with no characters reads the run at its
+    /// position. `None` when what any of them offers is unknown (see `opentype_features_at`).
+    pub fn opentype_features_over(
+        &mut self,
+        layer: &photocraft_doc::TextLayer,
+        range: Option<[usize; 2]>,
+    ) -> Option<crate::opentype_features::AvailableFeatures> {
+        let text = &layer.text;
+        let mut merged: Option<crate::opentype_features::AvailableFeatures> = None;
+        for (style, lo, hi) in crate::opentype_features::covered_runs(layer, range) {
+            let (blob, index) = self.drawn_face(&style)?;
+            let font = skrifa::FontRef::from_index(blob.as_ref(), index).ok()?;
+            // The script comes from the text around each position, not from the run's first letter.
+            let mut positions = vec![lo];
+            positions.extend(crate::opentype_features::script_starts(text, lo, hi).into_iter().filter(|at| *at != lo));
+            for at in positions {
+                let found = crate::opentype_features::features_if_covered(&font, text, at, style.language.as_deref())?;
+                match &mut merged {
+                    Some(all) => all.merge(&found),
+                    None => merged = Some(found),
+                }
             }
-            start = end;
         }
-        let (start, end, mut style) = found?;
+        merged
+    }
+
+    /// The data and collection index of the face layout draws a run of `style` with: the family that holds its
+    /// PostScript face first, then the face the style names (#18314). `None` for a family that is not installed.
+    fn drawn_face(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<(Blob<u8>, u32)> {
+        let mut style = style.clone();
+        crate::layout::adopt_postscript_face(self, &mut style);
         if style.font_family.is_empty() {
             style.font_family = DEFAULT_FAMILY.to_owned();
         }
@@ -724,10 +750,7 @@ impl FontDb {
             return None;
         }
         self.select_named_face(&mut style);
-        let (blob, index) = self.matched_face(&style.font_family, style.weight, style.italic)?;
-        let font = skrifa::FontRef::from_index(blob.as_ref(), index).ok()?;
-        let text = layer.text.get(start..end).unwrap_or_default();
-        Some(crate::opentype_features::features_for(&font, text, style.language.as_deref()))
+        self.matched_face(&style.font_family, style.weight, style.italic)
     }
 
     /// Whether the face a character style selects has the OpenType GSUB feature `tag` (four ASCII
@@ -1450,7 +1473,8 @@ mod tests {
     /// The deflated fonts in the binary inflate to exactly the files in `assets/fonts`.
     #[test]
     fn bundled_fonts_inflate_to_their_files() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let dir = std::path::Path::new(&manifest_dir).join("../../assets/fonts");
         for (name, bytes) in super::BUNDLED {
             assert_eq!(bytes.as_slice(), std::fs::read(dir.join(name)).unwrap(), "{name}");
         }
