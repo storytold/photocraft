@@ -8,10 +8,10 @@
 //! The ring is black over a light backdrop and white over a dark one ([`ring_tone`]), read from the displayed
 //! composite around the pointer.
 
-use craft::behavior::kurbo::Rect;
+use craft::behavior::kurbo::{Rect, Vec2};
 use craft::behavior::{Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerSample, RingTone};
 use craft::keymap::Mods;
-use craft::ui::canvas::ToolContext;
+use craft::ui::canvas::{CanvasSpace, ToolContext};
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
 use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_engine::prefs::{BrushTipOutlineWeight, PaintingCursor as PaintingPref};
@@ -403,6 +403,37 @@ pub(crate) fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
     }
 }
 
+/// The widest brush outline, in screen pixels, that the reference application draws; a wider tip shows the precise
+/// crosshair instead (#25361).
+const MAX_OUTLINE_PX: f64 = 2000.0;
+/// Rounding the view's zoom may add to a tip that is exactly at the limit, in screen pixels.
+const LIMIT_SLACK_PX: f64 = 0.01;
+
+/// The diameter the size limit reads, in document pixels: the nominal one under Normal Brush Tip, the outline's own
+/// footprint under Full Size Brush Tip.
+fn limited_diameter(tip: &BrushTip, full_size: bool) -> f64 {
+    match &tip.outline {
+        BrushTipOutline::Round { full_radius, .. } if full_size => 2.0 * full_radius,
+        // Traced rings are in units of the nominal radius.
+        BrushTipOutline::Traced { full, .. } if full_size => {
+            tip.diameter * full.rings().iter().flatten().fold(0.0, |far: f64, p| far.max(f64::from(p[0]).hypot(f64::from(p[1]))))
+        }
+        _ => tip.diameter,
+    }
+}
+
+/// Whether `tip` is too wide on screen for an outline under the `painting` cursor preference. Standard and Precise
+/// draw none, so the limit leaves them alone.
+fn past_outline_limit(tip: &BrushTip, painting: PaintingPref, space: &CanvasSpace) -> bool {
+    let full_size = match painting {
+        PaintingPref::NormalTip => false,
+        PaintingPref::FullSizeTip => true,
+        PaintingPref::Standard | PaintingPref::Precise => return false,
+    };
+    let on_screen = space.view.map_vec(Vec2::new(0.0, limited_diameter(tip, full_size))).length();
+    f64::from(on_screen * space.pixels_per_point) > MAX_OUTLINE_PX + LIMIT_SLACK_PX
+}
+
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
 /// tip it is the system arrow. The ring takes the [`ring_tone`] of the backdrop, held while `painting`.
 pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bool) -> Cursor {
@@ -440,6 +471,9 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
 
         let round = !block && crate::canvas::cursor_policy::pencil_tip_is_round(size);
         let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(Rect::new(x0, y0, x1, y1), round));
+        if past_outline_limit(&tip, prefs.painting, &space) {
+            return Cursor::Painted(PaintedCursor::PreciseCrosshair);
+        }
         // The Eraser's Block square stays as it is with Caps Lock on; Brush and Pencil mode and the Pencil keep
         // the precise crosshair (#17697). Under Precise, Caps Lock would swap to the Normal Brush Tip; the Pencil and
         // the Eraser's Pencil mode keep Precise's crosshair.
@@ -458,8 +492,10 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         }
         return cursor;
     }
-    if app.brush_tip.is_none() {
-        return arrow;
+    let Some((_, tip)) = &app.brush_tip else { return arrow };
+    // Before the backdrop read: the crosshair has no ring to tone. No Quick Selection badge either.
+    if past_outline_limit(tip, prefs.painting, &space) {
+        return Cursor::Painted(PaintedCursor::PreciseCrosshair);
     }
     let tone = ring_tone(app, cx, painting);
     let Some((_, tip)) = &app.brush_tip else { return arrow };
@@ -504,3 +540,7 @@ mod no_cursor_while_painting_tests;
 #[cfg(test)]
 #[path = "brush_cursor_soft_size_tests.rs"]
 mod brush_cursor_soft_size_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_large_size_limit_tests.rs"]
+mod brush_cursor_large_size_limit_tests;
