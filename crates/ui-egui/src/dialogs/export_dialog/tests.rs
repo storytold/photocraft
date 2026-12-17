@@ -913,6 +913,19 @@ fn resized_webp_uses_the_selected_resampler_for_actual_pixels() {
     }
 }
 
+#[test]
+fn rounded_proxy_dimensions_can_differ_from_full_output() {
+    let doc =
+        Document::with_background("detail", photocraft_doc::Size::new(1000, 801), ColorMode::Rgb, photocraft_doc::SampleType::U8, photocraft_doc::Color::WHITE);
+    let fields = json!({"format": "webp", "scale": 51.249, "resample": "bilinear"});
+    let fields = fields.as_object().unwrap();
+    let output = export_pixels(1000.0, 801.0, fields, None).unwrap();
+    let proxy = export_pixels(1000.0, 801.0, fields, Some(PREVIEW_PROXY_SIDE)).unwrap();
+    assert_eq!(output, (512.0, 411.0));
+    assert_eq!(proxy, (512.0, 410.0));
+    assert!(!proxy_matches_output(&doc, output, fields));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn full_webp_preview_is_available_only_within_the_texture_limit() {
