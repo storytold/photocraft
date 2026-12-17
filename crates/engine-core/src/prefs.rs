@@ -1987,7 +1987,7 @@ pub const DEFAULT_TOOLBAR: &[&[&str]] = &[
     &["CloneStamp", "PatternStamp"],
     &["HistoryBrush", "ArtHistoryBrush"],
     &["Eraser", "BackgroundEraser", "MagicEraser"],
-    &["Gradient", "PaintBucket"],
+    &["Gradient", "PaintBucket", "OutlineFill"],
     &["Blur", "Sharpen", "Smudge"],
     &["AdjustmentBrush"],
     &["Dodge", "Burn", "Sponge"],
