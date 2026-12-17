@@ -245,15 +245,20 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
 /// a type target, prepare the defaults for the next layer instead. `coalesce` is the gesture's history key
 /// (`history_keys::coalesce`); a running type session's key wins.
 pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>) {
+    applied(app, props, coalesce);
+}
+
+/// [`apply`], answering whether the properties took: false when the command refused them (a locked layer, say).
+pub(super) fn applied(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>) -> bool {
     if insertion_style::set_font(app, &props) {
-        return;
+        return true;
     }
     // A font chosen at the caret and not yet typed outlives another character change there (#10996).
     let kept = insertion_style::pending(app).cloned();
     app.ui.type_insertion_style = None;
     let Some(mut p) = formatting_params(app) else {
         apply_defaults(app, &props);
-        return;
+        return true;
     };
     if let Some(props) = props.as_object() {
         for (key, value) in props {
@@ -263,14 +268,16 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    if app.run("type.setStyle", p).is_ok() {
-        if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
-            super::options_bar::remember_size_choice(app, size as f32);
-        }
-        if let Some(kept) = kept {
-            insertion_style::rebase(app, kept, &props);
-        }
+    if app.run("type.setStyle", p).is_err() {
+        return false;
     }
+    if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+        super::options_bar::remember_size_choice(app, size as f32);
+    }
+    if let Some(kept) = kept {
+        insertion_style::rebase(app, kept, &props);
+    }
+    true
 }
 
 /// Open the shared Color Picker with a snapshot of the text target. Sampling or cancelling
