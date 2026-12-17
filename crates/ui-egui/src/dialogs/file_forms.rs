@@ -2,12 +2,14 @@
 //! Manager, Package and Export Paths to File. Each is a hosted command form whose key is the command id; OK runs
 //! the command through the `filter_dialog` family runner.
 
-use craft::ui::contract::Bind;
-use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Show as _, clicked};
+use craft::ui::dialog::{Alert, DialogId};
+use craft::ui::display::Text;
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use craft::ui::runtime::requests::PathKind;
-use serde_json::Value;
+use craft::ui::runtime::requests::{PathFilter, PathKind, PathRequest};
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::params;
@@ -55,20 +57,18 @@ fn ids(ids: &[&str]) -> Vec<(String, Label)> {
     ids.iter().map(|id| ((*id).to_owned(), Label::from(tl!(&label_of(id)).to_string()))).collect()
 }
 
-/// Choice options that are names (actions, sets, paths), shown as they are.
-fn names(names: &[String]) -> Vec<(String, Label)> {
-    names.iter().map(|name| (name.clone(), Label::from(name.clone()))).collect()
-}
-
 fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &str, rows: Vec<Param>) -> DialogId {
     let title = Label::from(title.to_string());
     // Contact Sheet II's Load…, Save… and Reset… (#13698).
     let extra = if key == CONTACT_SHEET { crate::dialogs::contact_sheet_ui::footer_buttons() } else { Vec::new() };
     params::open_param(app, key, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+        let mut rows = rows.clone();
         if key == CONTACT_SHEET {
             crate::dialogs::contact_sheet_ui::follow_units(fields);
+            crate::dialogs::contact_sheet_ui::size_bounds(&mut rows, fields);
+            crate::dialogs::contact_sheet_ui::follow_font(&mut rows, fields);
         }
-        ParamDialog::command(key, title.clone(), rows.clone()).values(Bind::bound(fields)).extra_buttons(extra.clone())
+        ParamDialog::command(key, title.clone(), rows).values(Bind::bound(fields)).extra_buttons(extra.clone())
     })
 }
 
@@ -85,17 +85,18 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     let Some(action) = crate::actions::selected_action(app) else {
         return Err("record an action in the Actions panel first".into());
     };
-    let (name, set) = (action.name.clone(), action.set.clone());
-    let (action_names, set_names) = crate::actions::action_form_choices(app);
+    let name = action.name.clone();
     let mut rows = vec![
-        Param::new("path", tl!("Path"), ParamKind::text(format!("{dir}/{name}.pcdroplet"))),
+        Param::framed(tl!("Save Droplet In")),
+        droplet_path_row(),
+        Param::section_end("__dropletPathEnd"),
         Param::new("name", tl!("Name"), ParamKind::text(name.clone())),
     ];
-    // The Set choice picks between same-named actions; an action outside any set has none.
-    if let Some(set) = set {
-        rows.push(Param::new("set", tl!("Set"), ParamKind::choice(names(&set_names), Some(set))));
+    // The same Set and Action dropdowns as the Batch form (#13672). The selected action checked
+    // above is what those rows open on, so their rows are here whenever this dialog opens.
+    if let Some(playback) = crate::actions::set_and_action_rows(app, None) {
+        rows.extend(playback);
     }
-    rows.push(Param::new("action", tl!("Action"), ParamKind::choice(names(&action_names), Some(name))));
     // The Play group (#13709): four checkboxes under the Set and Action choices, all off. The droplet saves them and
     // hands them to each run.
     rows.extend([
@@ -127,7 +128,93 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         Param::new("output", tl!("Output"), ParamKind::text(format!("{dir}/droplet-output"))).browse(PathKind::Folder).enabled_when("destination", "folder"),
     );
     rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
+    // Errors (#13713), worded as the reference application words its two entries and in its order,
+    // opening on Stop for Errors. The ids are the words `create_droplet` turns into Batch's own
+    // `stopOnError` and `errorLog`, so a droplet saved without this key keeps today's behaviour.
+    rows.push(Param::new(
+        "errors",
+        tl!("Errors"),
+        ParamKind::choice(
+            vec![("stop".to_owned(), Label::from(tl!("Stop for Errors").to_string())), ("log".to_owned(), Label::from(tl!("Log Errors to File").to_string()))],
+            Some("stop".to_owned()),
+        ),
+    ));
+    // Save As… is greyed with Stop for Errors and opens the log's save dialog with Log Errors to
+    // File; the chosen path stays in its field.
+    rows.push(
+        Param::new("errorLog", tl!("Save As…"), ParamKind::text(""))
+            .browse(PathKind::SaveFile)
+            .enabled_when("errors", "log")
+            .tooltip(tl!("Specify name and choose location for error log file")),
+    );
     Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows))
+}
+
+const DROPLET_PATH_PICK: &str = "pickDropletPath";
+/// What Create Droplet's OK asks for, in the reference application's order and words (#13715).
+const NO_DROPLET_FILE: &str = "You must choose a file to save the droplet in.";
+const NO_DESTINATION_FOLDER: &str = "You must choose a destination folder.";
+const NO_ERROR_LOG: &str = "You must specify a file to log errors to.";
+
+/// The `ParamFamily::check` of Create Droplet (#13715): OK asks for the droplet file, then the
+/// destination folder, then, with Errors on Log Errors to File, the log file, and stops at the first
+/// that is missing. The reference shows each as one alert titled "Create Droplet" with OK, and the
+/// dialog stays open with every value as typed: the `Err` is the framework's held-OK refusal, so OK
+/// never runs the command and nothing is written. Only Create Droplet is measured, so the other forms
+/// of this family answer `Ok` and close as they do today. The folder is asked for only with Destination
+/// on Folder (#13711): None and Save and Close take no folder, and their Output row is greyed.
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if result.key != CREATE_DROPLET {
+        return Ok(());
+    }
+    // An absent value counts as empty: the engine's own `create_droplet` reads the same fields and
+    // treats a missing or empty `path` the same way. The log row goes one step further and counts
+    // spaces as missing, because that is what the run does with it: `run_droplet` reads the saved
+    // `errorLog` through `filter(|path| !path.trim().is_empty())`, so a blank path is stored and then
+    // ignored and the droplet silently writes no log at all (#15869 review). An absent Destination is
+    // a folder droplet, as `create_droplet` stores and runs one.
+    let missing = if result.fields.text("path").is_none_or(str::is_empty) {
+        NO_DROPLET_FILE
+    } else if matches!(result.fields.text("destination"), None | Some("folder")) && result.fields.text("output").is_none_or(str::is_empty) {
+        NO_DESTINATION_FOLDER
+    } else if result.fields.text("errors") == Some("log") && result.fields.text("errorLog").is_none_or(|path| path.trim().is_empty()) {
+        NO_ERROR_LOG
+    } else {
+        return Ok(());
+    };
+    let _ = crate::dialogs::alerts::show(app, Alert::new(tl!("Create Droplet"), tl!(missing)));
+    Err(Label::from(tl!(missing).to_owned()))
+}
+
+/// The file name Create Droplet's save dialog suggests (#13710).
+const DROPLET_SUGGESTED_NAME: &str = "Untitled.pcdroplet";
+
+fn droplet_path_row() -> Param {
+    Param::custom("path", Label::Empty, |ui, fields, requests| {
+        ui.vertical(|ui| {
+            if clicked(&Button::new(tl!("Choose...")).show(ui)) {
+                requests.request_action(DROPLET_PATH_PICK);
+            }
+            if let Some(path) = fields.text("path").filter(|path| !path.is_empty()) {
+                Text::new(path.to_owned()).show(ui);
+            }
+        })
+        .response
+    })
+    .opens_with(FieldValue::Text(String::new()))
+    .full_width()
+    // The control channel and MCP still write the command's path directly.
+    .on_set(|fields, key, value| {
+        let path = value.as_str().ok_or_else(|| format!("{key} must be text"))?;
+        fields.set(key, FieldValue::Text(path.to_owned()));
+        Ok(())
+    })
+}
+
+/// Route only Create Droplet's Choose action through the hosted save picker.
+pub(crate) fn droplet_path_request(key: Option<&str>, action: Option<&str>) -> Option<PathRequest> {
+    (key == Some(CREATE_DROPLET) && action == Some(DROPLET_PATH_PICK))
+        .then(|| PathRequest::save("path", DROPLET_SUGGESTED_NAME, [PathFilter::new(tl!("Save droplet in (*.pcdroplet)"), &["pcdroplet"])]))
 }
 
 /// File › Scripts › Script Events Manager.
@@ -143,7 +230,9 @@ pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
     open_form(app, SCRIPT_EVENTS, tl!("Script Events Manager"), rows)
 }
 
-/// File › Package.
+/// File › Package on the web build, which has no folder picker (the desktop asks with one, #14074).
+/// Desktop tests open it too, as a form of the same family as Create Droplet's.
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn open_package(app: &mut PhotocraftApp) -> DialogId {
     let rows = vec![Param::new("dir", tl!("Dir"), ParamKind::text(default_dir(app))).browse(PathKind::Folder)];
     open_form(app, PACKAGE, tl!("Package"), rows)
@@ -155,32 +244,128 @@ pub(crate) fn open_paths_to_file(app: &mut PhotocraftApp) -> DialogId {
     open_form(app, PATHS_TO_FILE, tl!("Export Paths to File"), rows)
 }
 
-/// The Paths to Illustrator form's rows: the file path and the Paths choice.
+/// The Paths to Illustrator form's rows: only the Paths choice; OK then asks where to save the `.ai` file (#13778).
 pub(crate) fn paths_to_file_rows(app: &PhotocraftApp) -> Vec<Param> {
-    let (dir, stem) = (default_dir(app), doc_stem(app));
-    // Document Bounds comes first; a document without paths offers only it, selected (#13771).
-    let mut options = ids(&["documentBounds"]);
-    let mut selectable = vec!["documentBounds".to_string()];
-    if let Some(d) = app.session.active().filter(|d| d.doc.work_path.is_some() || !d.doc.paths.is_empty()) {
-        options.extend(ids(&["all"]));
-        selectable.push("all".into());
-        if d.doc.work_path.is_some() {
-            options.extend(ids(&["work"]));
-            selectable.push("work".into());
-        }
-        options.extend(names(&d.doc.paths.iter().map(|p| p.name.clone()).collect::<Vec<_>>()));
-        selectable.extend(d.doc.paths.iter().map(|p| p.name.clone()));
-    }
-    let fallback = if selectable.len() > 1 { "all" } else { "documentBounds" };
-    // Opens on the Paths panel's selected row (#13777). A shape layer's path ("layer") is not an entry
-    // yet, and a row the document no longer has falls back to All Paths (Document Bounds without paths).
-    let selected = app.ui.selected_path.as_deref().filter(|s| *s != "layer" && selectable.iter().any(|n| n == s)).unwrap_or(fallback).to_string();
+    let (entries, groups) = paths_export_entries(app);
+    let fallback = if entries.len() > 1 { "all" } else { "documentBounds" };
+    // Opens on the Paths panel's selected row, as the reference application does (#13777): its layer row is the
+    // layer path's entry, a saved path its entry's value. A row the document no longer has falls back to All Paths
+    // (Document Bounds without paths).
+    let layer = app.session.active().and_then(|d| photocraft_engine::print_cmds::active_layer_path(&d.doc, d.active_layer).map(|(n, _)| n));
+    // The Paths panel keeps the raw name of the selected row, so `layer` and `work` are the layer row or the Work Path
+    // and also a saved path of that name. With such a path in the document the panel's selection says nothing about
+    // which: open on All Paths rather than export the wrong geometry.
+    let ambiguous = |s: &str| matches!(s, "layer" | "work") && app.session.active().is_some_and(|d| d.doc.paths.iter().any(|p| p.name == s));
+    let selected = app.ui.selected_path.as_deref().filter(|s| !ambiguous(s)).map(|s| match s {
+        "layer" => layer.as_ref().map(|_| "layer".to_string()).unwrap_or_default(),
+        "work" => "work".to_string(),
+        name => saved_path_value(name),
+    });
+    let selected = selected.filter(|s| entries.iter().any(|(v, _)| v == s)).unwrap_or_else(|| fallback.to_string());
+    let separators: Vec<usize> = entries.iter().enumerate().filter(|(_, (v, _))| groups.contains(v)).map(|(i, _)| i).collect();
+    // Literal labels: the reserved entries are already translated, and a saved path's own name must not be.
+    let options = entries.into_iter().map(|(value, label)| (value, Label::from(label))).collect();
     // The choice is not remembered between openings (#13777).
-    vec![
-        Param::new("path", tl!("Path"), ParamKind::text(format!("{dir}/{stem}.ai"))),
-        Param::new("paths", tl!("Paths"), ParamKind::choice(options, Some(selected))).not_remembered(),
-    ]
+    let row = Param::new("paths", tl!("Paths"), ParamKind::choice(options, Some(selected))).not_remembered();
+    vec![separators.into_iter().fold(row, Param::separated_at)]
 }
+
+/// The Paths to Illustrator entries as the reference application lists them (#13776): Document Bounds, a separator,
+/// All Paths, a separator, then the paths as the Paths panel lists them: the saved paths, the Work Path and the active
+/// layer's path (#13774). A document without paths offers Document Bounds alone. Returns the `(value, label)` entries
+/// and the values a separator goes above.
+pub(crate) fn paths_export_entries(app: &PhotocraftApp) -> (Vec<(String, String)>, Vec<String>) {
+    let mut entries = vec![("documentBounds".to_string(), tl!("Document Bounds").to_string())];
+    let Some(d) = app.session.active() else { return (entries, Vec::new()) };
+    let layer = photocraft_engine::print_cmds::active_layer_path(&d.doc, d.active_layer).map(|(n, _)| n);
+    let mut paths: Vec<(String, String)> = d.doc.paths.iter().map(|p| (saved_path_value(&p.name), p.name.clone())).collect();
+    if d.doc.work_path.is_some() {
+        paths.push(("work".into(), tl!("Work Path").to_string()));
+    }
+    // The active layer's path has its own selector, so a saved path of the same name stays distinct.
+    paths.extend(layer.map(|n| ("layer".to_string(), n)));
+    let Some((first, _)) = paths.first() else { return (entries, Vec::new()) };
+    let groups = vec!["all".to_string(), first.clone()];
+    entries.push(("all".into(), tl!("All Paths").to_string()));
+    entries.extend(paths);
+    (entries, groups)
+}
+
+/// The command params of the Paths to Illustrator dialog's choice. A saved path goes as `savedPath`, its exact name,
+/// apart from `paths`, which keeps its older reading for scripts (a `paths` of `path:all` still means a path literally
+/// named so when it exists). The reserved choices stay `paths`.
+pub(crate) fn paths_export_params(choice: &str) -> Value {
+    if matches!(choice, "documentBounds" | "all" | "work" | "layer") {
+        json!({"paths": choice})
+    } else {
+        json!({"savedPath": choice.strip_prefix("path:").unwrap_or(choice)})
+    }
+}
+
+/// The value a saved path is exported by: its name, or `path:<name>` when the name is one of the reserved values
+/// (`all`, `work`, `layer`, `documentBounds`) or itself starts with `path:` (#13776).
+fn saved_path_value(name: &str) -> String {
+    if matches!(name, "all" | "work" | "layer" | "documentBounds") || name.starts_with("path:") { format!("path:{name}") } else { name.to_string() }
+}
+
+/// The `ParamFamily::run` of these forms: Paths to Illustrator's OK asks for the file first (#13778); the others run
+/// their command through the generic filter family.
+pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+    if result.key != PATHS_TO_FILE {
+        crate::dialogs::filter_dialog::run(app, ctx, result);
+    } else if let Err(error) = export_paths(app, &result) {
+        crate::notices::error(app, error);
+    }
+}
+
+/// Paths to Illustrator's OK: the save dialog for the `.ai` file, suggesting the document name with its last extension
+/// replaced (`My Doc.v2.psd` → `My Doc.v2.ai`). The file service adds a missing `.ai` and asks before replacing a file;
+/// the dialog starts where the last export went, and Cancel writes nothing. The web downloads the file under the
+/// chosen name. A playing action's step goes on once the file is written and ends when it is not.
+fn export_paths(app: &mut PhotocraftApp, result: &ParamResult) -> Result<Value, String> {
+    let params = paths_export_params(result.fields.text("paths").unwrap_or("all"));
+    let suggested = format!("{}.ai", doc_stem(app));
+    // The file dialog answers on a later frame, when another document may be active: the export is of the document
+    // that asked, as the other deferred exports are.
+    let doc = app.active_doc_id()?;
+    let (dialog, token) = (result.id, crate::actions::token_of(app, result.id));
+    let outcome = app.pick_export(&suggested, move |app, path| {
+        app.refocus(doc)?;
+        let mut params = params;
+        if cfg!(target_arch = "wasm32") {
+            let r = crate::actions::run_step_dialog(app, dialog, PATHS_TO_FILE, params)?;
+            let text = r["ai"].as_str().unwrap_or_default().to_string();
+            let write = app.services.write.as_mut().ok_or("no writer configured")?;
+            write(&path, text.as_bytes())?;
+            return Ok(json!({"path": path, "paths": r["paths"]}));
+        }
+        params["path"] = json!(path);
+        crate::actions::run_step_dialog(app, dialog, PATHS_TO_FILE, params)
+    });
+    if let Some(token) = token {
+        if outcome.is_err() {
+            crate::actions::abandoned(app, token);
+        } else {
+            // Cancel and a failed export end the step; a written file lets the action go on.
+            app.after_file_dialog(move |app, outcome| {
+                match &outcome {
+                    Ok(_) => crate::actions::resume(app, token)?,
+                    Err(_) => crate::actions::abandoned(app, token),
+                }
+                outcome
+            });
+        }
+    }
+    outcome
+}
+
+#[cfg(test)]
+#[path = "paths_export_entries_tests.rs"]
+mod paths_export_entries_tests;
+
+#[cfg(test)]
+#[path = "paths_export_save_dialog_tests.rs"]
+mod paths_export_save_dialog_tests;
 
 #[cfg(test)]
 mod tests;

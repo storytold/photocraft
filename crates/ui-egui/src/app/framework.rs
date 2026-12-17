@@ -19,6 +19,7 @@ use craft::i18n::Direction;
 use craft::keymap::Overrides;
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ModeChoice, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
 use craft::theme_store::{SelectionChange, SuiteClient};
+use craft::ui::canvas::ReadoutCorner;
 use craft::ui::contract::{MemoProps, Tracked};
 use craft::ui::dialog::DialogHost;
 use craft::ui::fonts::UiFonts;
@@ -38,7 +39,7 @@ use craft::window::system::NoWindows as Desktop;
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, UiDensity};
+use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -62,10 +63,17 @@ pub(crate) fn placement_store(settings: Option<&std::path::Path>) -> Option<Arc<
 }
 
 /// Installs the runtime on `ctx` with `fonts`, the root window's decided `frame` (`None` where
-/// the platform decides none) and the window placement store of the settings folder `settings`
-/// ([`placement_store`]), unless it is there already (`setup_window` again for the same context).
-/// Only `theme::install_runtime` calls it.
-pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>, settings: Option<&std::path::Path>) {
+/// the platform decides none), the window placement store of the settings folder `settings`
+/// ([`placement_store`]) and the window system `windows` (`None`: the platform's own, which lists
+/// no monitors), unless it is there already (`setup_window` again for the same context).
+/// Only a window (`frame` set) watches the desktop's appearance. Only `theme::install_runtime` calls it.
+pub(crate) fn install(
+    ctx: &egui::Context,
+    fonts: &UiFonts<'_>,
+    frame: Option<Decision>,
+    settings: Option<&std::path::Path>,
+    windows: Option<Arc<dyn WindowSystem>>,
+) {
     // The wheel zooms with the canvas's own keys and scrolls sideways with Shift or Command, as
     // PhotoCraft's input always has.
     let wheel = WheelModifiers::new(egui::Modifiers::NONE, egui::Modifiers::SHIFT | egui::Modifiers::COMMAND);
@@ -73,11 +81,13 @@ pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<De
     // Only a window the platform decided a frame for has a desktop behind it. A headless context (integration tests,
     // benches, the web) gets none: otherwise the held buttons Windows reports (no real button is down) end every
     // scripted press as a lost release.
-    let desktop: Arc<dyn WindowSystem> = if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) };
-    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop)
-        .wheel(wheel)
-        .app_id(crate::os_window::app_id())
-        .system(SystemReader::start(move || wake.request_repaint()));
+    // A window system the caller gives (the desktop app's lists the connected monitors, #13599) is used as given.
+    let desktop: Arc<dyn WindowSystem> = windows.unwrap_or_else(|| if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) });
+    // The same goes for the OS's appearance: a headless context starts no desktop watcher. Each watcher has a worker
+    // thread, and a test binary that runs every test in one process (plain `cargo test` on FreeBSD and Windows) would
+    // otherwise keep one per context until it can spawn no more threads.
+    let system = if frame.is_some() { SystemReader::start(move || wake.request_repaint()) } else { SystemReader::unwatched() };
+    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
     if let Some(decision) = frame {
         spec = spec.frame(decision);
     }
@@ -120,20 +130,22 @@ pub struct Framework {
     /// The runtime's keymap overrides. The runtime rebuilds its keymap when the `Arc` changes, so
     /// it is replaced only when the bindings it carries change.
     overrides: Arc<Overrides>,
-    /// What `overrides` was built from: the preferences' catalog revision and the catalog's generation.
-    overrides_key: Option<(u64, u64)>,
+    /// What `overrides` was built from: the preferences' catalog revision, the catalog's generation and whether the
+    /// legacy channel keys' layout ([`legacy_channel_layout`](crate::shortcut_dispatch::legacy_channel_layout)).
+    overrides_key: Option<(u64, u64, Option<photocraft_engine::prefs::LegacyChannelLayout>)>,
     /// Advances each time `overrides` is replaced.
     overrides_generation: u64,
     /// The app's command catalog, built from `catalog_rows`.
     catalog: Option<AppCatalog>,
     /// The rows `catalog` was built from ([`command_rows`](crate::shortcut_dispatch::command_rows)), the action
-    /// names they were built from (their one input that changes at run time), the actions list's revision those names
-    /// were last read at, and the catalog's generation: the runtime rebuilds its keymap when the generation changes,
-    /// so it advances only when the names change. The revision is the fast check; it assumes the list is edited in
-    /// place or through `ActionList::replace`, which keep it moving forward.
+    /// names they were built from, the actions list's revision and the preferences' catalog revision those were last
+    /// read at (the rows' inputs that change at run time), and the catalog's generation: the runtime rebuilds its
+    /// keymap when the generation changes, so it advances only when the rows change. The revisions are the fast
+    /// check; the actions list is assumed edited in place or through `ActionList::replace`, which keep its revision
+    /// moving forward.
     catalog_rows: Vec<craft::keymap::CommandDef>,
     catalog_actions: Vec<String>,
-    catalog_rows_rev: Option<u64>,
+    catalog_rows_rev: Option<(u64, u64)>,
     catalog_generation: u64,
     /// How many times the rows and the overrides were built, for the count trials.
     #[cfg(test)]
@@ -147,11 +159,17 @@ pub struct Framework {
     files: Option<Arc<dyn Files>>,
     /// The commands the runtime's keys and surfaces fired since `shortcuts::handle` last ran.
     pub(crate) fired: Vec<Fired>,
+    /// The key presses the runtime did not run because the app's own state of the command disables it, since
+    /// `shortcuts::handle` last ran: it says why on the status bar.
+    pub(crate) declined: Vec<Fired>,
     /// Whether a component refused its input in the frames since the last alert: the frame plays
     /// its alert once.
     pub(crate) refused: bool,
     /// The commands the runtime's components ran since the last frame, for the action recorder in `logic`.
     pub(crate) delivered: Vec<Fired>,
+    /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
+    /// before the OS repeat starts ([`brush_shortcut_repeats`](crate::shortcut_dispatch::brush_shortcut_repeats)).
+    pub(crate) brush_step_held: Option<egui::Key>,
     /// The suite's theme selection, shared with the other Craft apps.
     suite: SuiteClient,
     /// The theme slots and mode as PhotoCraft's preferences and the suite last agreed on them.
@@ -258,6 +276,18 @@ fn suite_size(density: UiDensity) -> Size {
     }
 }
 
+/// Whether value readouts show, and at which corner of the pointer, for Show Transformation Values (#18999). Never
+/// keeps the corner's library default; nothing paints at it.
+fn readout_corner(values: TransformationValues) -> (bool, ReadoutCorner) {
+    match values {
+        TransformationValues::Never => (false, ReadoutCorner::default()),
+        TransformationValues::TopLeft => (true, ReadoutCorner::TopLeft),
+        TransformationValues::TopRight => (true, ReadoutCorner::TopRight),
+        TransformationValues::BottomLeft => (true, ReadoutCorner::BottomLeft),
+        TransformationValues::BottomRight => (true, ReadoutCorner::BottomRight),
+    }
+}
+
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
 const DEFAULT_DARK: &str = "craft.artcraft";
 /// PhotoCraft's theme in the light mode when nobody chose one: Pro (Light).
@@ -294,13 +324,22 @@ fn base_root() -> RootEnv {
     root.sizes = Arc::clone(app_sizes());
     // Photoshop's Tab hides the panels, Shift+Tab all but the tools, over the canvas.
     root.tab_toggles_chrome = true;
-    // Tab in a dialog moves between its fields, as in Photoshop.
-    root.dialog_tab = TabReach::Fields;
+    // Tab in a dialog reaches its controls in order and wraps inside the dialog.
+    root.dialog_tab = TabReach::Root;
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
     // shows as Windows' four-way Move cursor (#16993).
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
     // File > New's preset cards: line-art sheets on flat cards, a clipboard on the Clipboard card (#18413).
     root.values.set(craft::ui::patterns::form_dialogs::PresetCardLook::Glyph);
+    // On Windows tool pointers come as a 1x bitmap below 150 % display scaling and a 2x one from 150 %; brush tips keep
+    // the canvas scale (#19624).
+    root.values.set(craft::ui::runtime::cursor::WindowsToolCursorScale::OneOrTwo);
+    // The reference application's pointers are black and white in every theme: no accent tint on the painted ones
+    // (#21093).
+    root.values.set(craft::ui::primitives::DrawingCursorLook::Monochrome);
+    // Dialogs head with a flat title strip: the title centred on an unframed close x in the top corner, which turns
+    // red under the pointer (#23779).
+    root.values.set(craft::ui::dialog::DialogHeaderLook::Flat);
     root
 }
 
@@ -359,8 +398,10 @@ impl Framework {
             held_states: HeldStates::default(),
             files,
             fired: Vec::new(),
+            declined: Vec::new(),
             refused: false,
             delivered: Vec::new(),
+            brush_step_held: None,
             suite: SuiteClient::memory(),
             synced: None,
             synced_rev: None,
@@ -393,6 +434,7 @@ impl Framework {
         theme: &AppTheme,
         gate: craft::ui::runtime::commands::CommandGate,
         latched: craft::keymap::Mods,
+        shortcuts_repeat: bool,
     ) -> FrameInput {
         self.sections.sync(session);
         let lang = i18n::current().code();
@@ -400,7 +442,7 @@ impl Framework {
             self.lang = lang;
             self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref()));
         }
-        let rtl = i18n::framework_i18n().from_code(lang).is_some_and(|l| i18n::framework_i18n().rtl(l));
+        let rtl = crate::direction::is_rtl();
         let root = match theme.library() {
             Some(def) => base_root().library_theme(Arc::clone(def)),
             None => base_root().theme(theme.id().clone()),
@@ -412,9 +454,17 @@ impl Framework {
             .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
-        // Framework tooltips do not consult the egui style delay used by legacy controls.
-        root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
-        root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
+        root.shortcuts_repeat = shortcuts_repeat;
+        // Framework tooltips do not consult the egui style delay used by legacy controls. The one
+        // Notifications page switch (#17388) is the merged value, not either older key.
+        root.tooltips = session.prefs().tooltips_on();
+        // Alt with a top-row digit is the app's (Brush Smoothing, `tools.smoothing.N`); only the keypad's digits type an
+        // Alt code, the ones Windows composes codes from.
+        root.alt_code_keys = craft::ui::runtime::env::AltCodeKeys::Keypad;
+        // Show Transformation Values (#18999): Never silences the value readouts, a corner places them.
+        let (shown, corner) = readout_corner(session.prefs().tools.show_transformation_values);
+        root.values.set(craft::ui::canvas::ShowReadouts(shown));
+        root.values.set(corner);
         // Length fields read the Point/Pica size from the root; each passes its document's pixels
         // per inch in its own `LengthUnits`.
         root.values.set(match session.prefs().units_and_rulers.point_size {
@@ -577,19 +627,20 @@ impl Framework {
         (self.overrides_generation, self.catalog_generation)
     }
 
-    /// The catalog's rows when they were built at actions list revision `actions_rev`, else `None`.
-    pub(crate) fn catalog_rows_at(&self, actions_rev: u64) -> Option<&[craft::keymap::CommandDef]> {
-        (self.catalog_rows_rev == Some(actions_rev)).then_some(self.catalog_rows.as_slice())
+    /// The catalog's rows when they were built at actions list revision `actions_rev` and the preferences' catalog
+    /// revision `prefs_rev`, else `None`.
+    pub(crate) fn catalog_rows_at(&self, actions_rev: u64, prefs_rev: u64) -> Option<&[craft::keymap::CommandDef]> {
+        (self.catalog_rows_rev == Some((actions_rev, prefs_rev))).then_some(self.catalog_rows.as_slice())
     }
 
-    /// Takes `rows`, built from the action names `actions` at actions list revision `actions_rev`, as the catalog's
-    /// rows: a new catalog generation.
-    fn set_catalog(&mut self, actions_rev: u64, actions: Vec<String>, rows: Vec<craft::keymap::CommandDef>) {
+    /// Takes `rows`, built from the action names `actions` at the revisions `rows_key` (the actions list's and the
+    /// preferences' catalog revision), as the catalog's rows: a new catalog generation.
+    fn set_catalog(&mut self, rows_key: (u64, u64), actions: Vec<String>, rows: Vec<craft::keymap::CommandDef>) {
         self.catalog_generation += 1;
         self.catalog = crate::shortcut_dispatch::catalog(rows.clone(), self.catalog_generation);
         self.catalog_rows = rows;
         self.catalog_actions = actions;
-        self.catalog_rows_rev = Some(actions_rev);
+        self.catalog_rows_rev = Some(rows_key);
         #[cfg(test)]
         {
             self.catalog_builds += 1;
@@ -601,7 +652,7 @@ impl Framework {
     /// (Window › Color, Select › Modify › Feather) until those are a framework `CommandSet`. The
     /// held `Arc` is replaced only when the bindings differ, so the runtime rebuilds its keymap
     /// only on a change.
-    fn set_overrides(&mut self, key: (u64, u64), mut overrides: Overrides) {
+    fn set_overrides(&mut self, key: (u64, u64, Option<photocraft_engine::prefs::LegacyChannelLayout>), mut overrides: Overrides) {
         self.overrides_key = Some(key);
         for command in [NavCommand::NextPane, NavCommand::PreviousPane] {
             overrides.insert(CommandRef::from(command).key(), Vec::new());
@@ -664,6 +715,8 @@ pub(crate) const COMMAND_SOURCES: &[CommandSource] = &[
     CommandSource { name: "canvasColor", states: no_states, run: crate::canvas_tool_menu::run_canvas_color },
     // The options bar's engine-command buttons: their commands run through `shortcuts::handle`.
     CommandSource { name: "selection", states: crate::panels::options_bar::selection::source_states, run: |_, _, _| false },
+    // The dock's tab menu: its Auto-Show Hidden Panels row's check (#11405); the row runs `prefs.set`.
+    CommandSource { name: "dockTab", states: crate::panels::panel_docking::source_states, run: |_, _, _| false },
 ];
 
 /// Every source by its name, with its states: the command sources, then the panels, each under its panel id. A later
@@ -687,14 +740,19 @@ pub(crate) struct HeldStates {
     pub(crate) states: Tracked<CommandStates>,
 }
 
-/// The tool commands: the current tool's row is checked.
-fn build_tool_states(app: &PhotocraftApp) -> SourceStates {
-    Tool::ALL.iter().map(|&tool| (CommandRef::from(crate::panels::tool_commands::command_of(tool)), CommandState::new().checked(app.ui.tool == tool))).collect()
-}
-
-/// [`build_tool_states`], derived from the tool.
+/// The tool buttons and flyout rows use the frame's language and check the active tool.
 fn tool_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    derived_states(app, name, &(app.ui.tool as u64), || build_tool_states(app))
+    let lang = i18n::current();
+    derived_states(app, name, &(app.ui.tool as u64, lang.code()), || {
+        Tool::ALL
+            .iter()
+            .map(|&tool| {
+                let command = CommandRef::from(crate::panels::tool_commands::command_of(tool));
+                let state = CommandState::new().checked(app.ui.tool == tool).title(i18n::tr(lang, tool.label()));
+                (command, state)
+            })
+            .collect()
+    })
 }
 
 /// Brings the held states up to date for the coming frame. A source whose states are the `Arc` it last gave costs a
@@ -731,7 +789,11 @@ fn run_tool(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef)
     let Some(command) = crate::panels::tool_commands::ToolCommand::from_ref(command) else {
         return false;
     };
-    crate::tool_memory::select(app, crate::panels::tool_commands::tool_of(command));
+    let tool = crate::panels::tool_commands::tool_of(command);
+    // The toolbar click that asked "Crop the image?" (#11969) queued this command: the answer switches.
+    if !crate::perspective_crop_ui::holds(app, tool) {
+        crate::tool_memory::select(app, tool);
+    }
     true
 }
 
@@ -745,23 +807,29 @@ impl PhotocraftApp {
     /// input for this one. Of the output, PhotoCraft keeps the fired commands (`shortcuts::handle`
     /// runs them), the commands the canvas ran (`record_view_commands`, in `logic`) and whether a
     /// component refused its input.
-    pub(crate) fn framework_before_input(&mut self, ctx: &egui::Context) {
-        // The catalog's rows change only with the action names; the bindings with the rows and the
-        // shortcut preferences.
+    pub(crate) fn framework_before_input_with_repeat(&mut self, ctx: &egui::Context, shortcuts_repeat: bool) {
+        // The catalog's rows change with the action names and the shortcut preferences (the letters users share
+        // between tools give rows of their own, #14208); the bindings with the rows and the shortcut preferences.
         let list = &self.session.actions().list;
-        let actions_rev = list.revision();
-        if self.framework.catalog_rows_rev != Some(actions_rev) {
-            let same = self.framework.catalog_rows_rev.is_some()
-                && self.framework.catalog_actions.iter().map(String::as_str).eq(list.actions().iter().map(|action| action.name.as_str()));
-            if same {
-                self.framework.catalog_rows_rev = Some(actions_rev);
+        let rows_key = (list.revision(), self.session.prefs.catalog_rev());
+        if self.framework.catalog_rows_rev != Some(rows_key) {
+            let seen = self.framework.catalog_rows_rev;
+            let same_names =
+                seen.is_some() && self.framework.catalog_actions.iter().map(String::as_str).eq(list.actions().iter().map(|action| action.name.as_str()));
+            if same_names && seen.is_some_and(|(_, prefs_rev)| prefs_rev == rows_key.1) {
+                self.framework.catalog_rows_rev = Some(rows_key);
             } else {
-                let actions = list.actions().iter().map(|action| action.name.clone()).collect();
+                let actions: Vec<String> = list.actions().iter().map(|action| action.name.clone()).collect();
                 let rows = crate::shortcut_dispatch::command_rows(self);
-                self.framework.set_catalog(actions_rev, actions, rows);
+                if seen.is_some() && rows == self.framework.catalog_rows {
+                    // A shortcut edit that leaves the rows as they are keeps the catalog's generation.
+                    self.framework.catalog_rows_rev = Some(rows_key);
+                } else {
+                    self.framework.set_catalog(rows_key, actions, rows);
+                }
             }
         }
-        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation);
+        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation, crate::shortcut_dispatch::legacy_channel_layout(self));
         if self.framework.overrides_key != Some(overrides_key) {
             let overrides = crate::shortcut_dispatch::overrides(self, &self.framework.catalog_rows);
             self.framework.set_overrides(overrides_key, overrides);
@@ -774,13 +842,20 @@ impl PhotocraftApp {
         self.framework.held_states = held;
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
+        crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
+            self.framework.declined.extend(output.declined);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
-            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched)
+            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched, shortcuts_repeat)
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn framework_before_input(&mut self, ctx: &egui::Context) {
+        self.framework_before_input_with_repeat(ctx, false);
     }
 
     /// Whether a dialog is open, PhotoCraft's own or a framework one: the canvas, shortcuts, menus and tools under it
@@ -831,8 +906,11 @@ impl PrefSections {
                 .filter_map(|key| Some((key.clone(), serde_json::to_value(t.tables.get(key)?).ok()?)))
                 .filter(|(key, value)| session.prefs().sections.get(key) != Some(value))
                 .collect();
+            // Remembered, not a settings edit: no view reads the sections back from the preferences (the components
+            // read them here), so the panels keep their versions and the engine applies nothing. A dialog that
+            // remembers its place writes on every frame of a drag.
             if !changed.is_empty() {
-                session.edit_prefs(|p| p.sections.extend(changed));
+                session.prefs.remember(|p| p.sections.extend(changed));
             }
             for key in written {
                 let rev = session.section_rev(&key);
@@ -877,7 +955,7 @@ impl SectionStore for PrefSections {
 #[cfg(test)]
 pub(crate) fn close_path_frame(app: &mut PhotocraftApp, input: egui::RawInput) -> egui::FullOutput {
     let ctx = app.ctx().clone();
-    install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None, None);
+    install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None, None, None);
     ctx.run_ui(input, |ui| embed::logic(ui.ctx(), || crate::discard_ui::close_decision(app)))
 }
 
@@ -906,6 +984,18 @@ impl BuildApp for egui_kittest::HarnessBuilder<Box<PhotocraftApp>> {
     }
 }
 
+#[cfg(test)]
+impl Framework {
+    /// Gives the framework a host that writes numbers the way the region `tag` (`de-DE`) does, from catalogs of its
+    /// own: the shared ones keep the system region, so other tests running at the same time are not affected.
+    pub(crate) fn use_number_region(&mut self, tag: &str) {
+        let (i18n, _) = craft::i18n::I18n::from_owned(Vec::new(), &["en"]);
+        i18n.set_region(&craft::i18n::Region::from_tag(tag), craft::i18n::Digits::Latin);
+        let host = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: env!("CARGO_PKG_VERSION") }).i18n(Arc::new(i18n));
+        self.host = Arc::new(host.build());
+    }
+}
+
 /// Runs one frame of `input` on `ctx` as the app's runtime key pass: the runtime takes the input
 /// with the app's command states, catalog and overrides, `body` runs in the pass, and the commands
 /// the pass's keys fired go to `shortcuts::handle` in the same frame, as `raw_input_hook` and
@@ -918,6 +1008,10 @@ pub(crate) fn keys_pass(app: &mut PhotocraftApp, ctx: &egui::Context, input: egu
     app.framework_before_input(ctx);
     crate::shortcuts::handle(app, ctx);
 }
+
+#[cfg(test)]
+#[path = "../dialogs/dialog_tab_order_tests.rs"]
+mod dialog_tab_order_tests;
 
 #[cfg(test)]
 mod tests {
@@ -984,6 +1078,19 @@ mod tests {
         });
         store.sync(&mut session);
         assert_eq!(store.read("one"), None);
+    }
+
+    /// A component's section write is saved, but is no settings edit: the panels' versions hold the settings revision,
+    /// so an edit would rebuild every panel on each frame a dialog that remembers its place is dragged.
+    #[test]
+    fn a_section_write_is_saved_without_a_settings_edit() {
+        let store = PrefSections::default();
+        let mut session = Session::new();
+        let (saved, settings) = (session.prefs.rev(), session.prefs.settings_rev());
+        store.write("one", table(1));
+        store.sync(&mut session);
+        assert_ne!(session.prefs.rev(), saved, "the write reaches the saved preferences");
+        assert_eq!(session.prefs.settings_rev(), settings, "the panels keep their versions");
     }
 
     /// Every theme PhotoCraft has a palette for names a framework built-in.

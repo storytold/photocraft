@@ -1,6 +1,6 @@
 //! #18097: with the Background Eraser active the canvas cursor is the not-allowed one over a layer
 //! mask and over the composite of a 32-bit document, as the reference application shows, and the
-//! tip cursor everywhere the issue left unmeasured.
+//! tip cursor over a vector mask, which the issue left unmeasured.
 
 use craft::behavior::{Cursor, CursorIcon};
 use egui::{Modifiers, vec2};
@@ -91,23 +91,11 @@ fn a_thirty_two_bit_composite_blocks_the_background_eraser_cursor() {
     }
 }
 
-/// Done when 3: the targets the issue left unmeasured keep today's cursor: the Quick Mask, an
-/// adjustment layer's mask, and a vector mask.
+/// Done when 3: a vector mask, which the issue left unmeasured, keeps today's cursor. Quick Mask and
+/// an adjustment layer's mask were measured later and block it (#19627,
+/// `colour_tool_channel_target_cursor_tests`).
 #[test]
 fn the_unmeasured_targets_keep_the_tip_cursor() {
-    let mut h = harness(8);
-    pixel_layer(&mut h);
-    let normal = cursor(&mut h);
-
-    h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    assert_eq!(cursor(&mut h), normal, "Quick Mask");
-    h.state_mut().run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
-
-    h.state_mut().run("layer.newAdjustmentLayer.curves", json!({})).unwrap();
-    layer_mask(&mut h);
-    h.state_mut().ui.mask_target = true;
-    assert_eq!(cursor(&mut h), normal, "an adjustment layer's mask");
-
     let mut h = harness(8);
     pixel_layer(&mut h);
     let normal = cursor(&mut h);

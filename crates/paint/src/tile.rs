@@ -211,12 +211,28 @@ pub(crate) fn fast_floor(x: f32) -> f32 {
 pub struct Mips {
     /// (width, height, values), level 0 = full resolution.
     pub levels: Vec<(usize, usize, Vec<f32>)>,
+    /// Classify the source once when preparing the cached pyramid, not on every dab.
+    pub(crate) binary: bool,
+    /// A binary tip drawn at half its size (#18235): `[1, 2, 1] / 4` on each axis, centred on the
+    /// even source pixels, `ceil(side / 2)` texels (the last odd-centred column is dropped). A solid
+    /// 10 px tip becomes `[0.75, 1, 1, 1, 1]`, as measured in the reference application.
+    pub(crate) half: Option<(usize, usize, Vec<f32>)>,
+}
+
+/// One axis of [`Mips::half`]: `out[j] = (s[2j − 1] + 2 s[2j] + s[2j + 1]) / 4`, outside = 0.
+fn tent_half(n: usize, get: impl Fn(usize) -> f32) -> impl Fn(usize) -> f32 {
+    move |j| {
+        let c = 2 * j;
+        let left = if c == 0 { 0.0 } else { get(c - 1) };
+        let right = if c + 1 < n { get(c + 1) } else { 0.0 };
+        (left + 2.0 * get(c) + right) * 0.25
+    }
 }
 
 impl Mips {
     pub fn new(t: &GrayTile) -> Self {
         if !t.is_valid() {
-            return Self { levels: vec![(1, 1, vec![0.0])] };
+            return Self { levels: vec![(1, 1, vec![0.0])], binary: true, half: None };
         }
         let mut levels = vec![(t.width as usize, t.height as usize, t.to_f32())];
         while let Some((w, h, v)) = levels.last() {
@@ -243,7 +259,37 @@ impl Mips {
             }
             levels.push((nw, nh, nv));
         }
-        Self { levels }
+        let binary = t.data.iter().all(|v| *v == 0 || *v == u16::MAX);
+        // Only binary tips take the measured half-size filter (see `BrushContext`), so only they pay for it.
+        let half = binary.then(|| {
+            let (w, h, v) = &levels[0];
+            let (w, h) = (*w, *h);
+            let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+            let mut cols = vec![0.0f32; nw * h];
+            for y in 0..h {
+                let f = tent_half(w, |x| v[y * w + x]);
+                for x in 0..nw {
+                    cols[y * nw + x] = f(x);
+                }
+            }
+            let mut out = vec![0.0f32; nw * nh];
+            for x in 0..nw {
+                let f = tent_half(h, |y| cols[y * nw + x]);
+                for y in 0..nh {
+                    out[y * nw + x] = f(y);
+                }
+            }
+            (nw, nh, out)
+        });
+        Self { levels, binary, half }
+    }
+
+    /// Bilinear sample of [`half`](Self::half) at `x, y` in its texels (texel `i` centred at
+    /// `i + 0.5`; outside = 0). 0 without a half level.
+    #[inline(always)]
+    pub(crate) fn sample_half(&self, x: f32, y: f32) -> f32 {
+        let Some((w, h, d)) = &self.half else { return 0.0 };
+        bilinear_zero(*w, *h, d, x - 0.5, y - 0.5)
     }
 
     /// Mip level for drawing the tile at `px` pixels across its larger side.
@@ -257,24 +303,28 @@ impl Mips {
     #[inline(always)]
     pub fn sample_clamped(&self, level: usize, u: f32, v: f32) -> f32 {
         let (w, h, d) = &self.levels[level];
-        let fx = u * *w as f32 - 0.5;
-        let fy = v * *h as f32 - 0.5;
-        let (x0, y0) = (fast_floor(fx), fast_floor(fy));
-        let (tx, ty) = (fx - x0, fy - y0);
-        let (x0, y0) = (x0 as i64, y0 as i64);
-        // Inside the tip (most of a big dab's samples): no edge checks, the same arithmetic.
-        if x0 >= 0 && y0 >= 0 && x0 + 1 < *w as i64 && y0 + 1 < *h as i64 {
-            let i = y0 as usize * w + x0 as usize;
-            let (p00, p10, p01, p11) = (d[i], d[i + 1], d[i + w], d[i + w + 1]);
-            let a = p00 + (p10 - p00) * tx;
-            let b = p01 + (p11 - p01) * tx;
-            return a + (b - a) * ty;
-        }
-        let get = |x: i64, y: i64| if x < 0 || y < 0 || x >= *w as i64 || y >= *h as i64 { 0.0 } else { d[y as usize * w + x as usize] };
-        let a = get(x0, y0) + (get(x0 + 1, y0) - get(x0, y0)) * tx;
-        let b = get(x0, y0 + 1) + (get(x0 + 1, y0 + 1) - get(x0, y0 + 1)) * tx;
-        a + (b - a) * ty
+        bilinear_zero(*w, *h, d, u * *w as f32 - 0.5, v * *h as f32 - 0.5)
     }
+}
+
+/// Bilinear sample of a `w × h` grid at `fx, fy` (texel `i` at `i`), outside = 0.
+#[inline(always)]
+fn bilinear_zero(w: usize, h: usize, d: &[f32], fx: f32, fy: f32) -> f32 {
+    let (x0, y0) = (fast_floor(fx), fast_floor(fy));
+    let (tx, ty) = (fx - x0, fy - y0);
+    let (x0, y0) = (x0 as i64, y0 as i64);
+    // Inside the tip (most of a big dab's samples): no edge checks, the same arithmetic.
+    if x0 >= 0 && y0 >= 0 && x0 + 1 < w as i64 && y0 + 1 < h as i64 {
+        let i = y0 as usize * w + x0 as usize;
+        let (p00, p10, p01, p11) = (d[i], d[i + 1], d[i + w], d[i + w + 1]);
+        let a = p00 + (p10 - p00) * tx;
+        let b = p01 + (p11 - p01) * tx;
+        return a + (b - a) * ty;
+    }
+    let get = |x: i64, y: i64| if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 { 0.0 } else { d[y as usize * w + x as usize] };
+    let a = get(x0, y0) + (get(x0 + 1, y0) - get(x0, y0)) * tx;
+    let b = get(x0, y0 + 1) + (get(x0 + 1, y0 + 1) - get(x0, y0 + 1)) * tx;
+    a + (b - a) * ty
 }
 
 /// A tiling float pattern (texture), sampled with wrap-around.

@@ -64,9 +64,10 @@ fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, from: Pos2, to: Pos2) {
     h.run_steps(4);
 }
 
-/// The Lasso slot's flyout rows, opened from the toolbar: the slot's button and the Polygonal Lasso row.
+/// The Lasso slot's flyout rows, opened from the toolbar: the slot's button (it shows the Selection
+/// Brush, the slot's first tool) and the Polygonal Lasso row.
 fn lasso_flyout(h: &mut Harness<'static, Box<PhotocraftApp>>) -> (Rect, Rect) {
-    let button = rect_of(h, "Lasso Tool").expect("the Lasso slot is drawn");
+    let button = rect_of(h, "Selection Brush Tool").expect("the Lasso slot is drawn");
     right_click(h, button);
     let row = rect_of(h, "Polygonal Lasso Tool").expect("the Lasso flyout is open");
     (button, row)
@@ -103,6 +104,21 @@ fn flyouts_open_to_the_right_at_the_left_edge() {
     let (button, row) = lasso_flyout(&mut h);
     assert!(button.left() < 80.0, "the toolbar is at the left window edge: {button:?}");
     assert!(row.left() >= button.right() - 0.5, "the flyout opens to the right of the button: row {row:?}, button {button:?}");
+}
+
+#[test]
+fn migrated_start_toolbar_follows_the_shell_direction() {
+    use crate::direction::{Dir, direction_scope};
+
+    for (dir, right) in [(Dir::Ltr, false), (Dir::Rtl, true)] {
+        let _direction = direction_scope(dir);
+        let mut h = harness();
+        let saved = json!({"panels": {"toolbar": true, "toolbar_side": "start"}});
+        crate::dock::apply(h.state_mut(), &saved);
+        h.run_steps(4);
+        let x = rect_of(&h, "Selection Brush Tool").expect("the migrated toolbar is drawn").center().x;
+        assert!(if right { x > SIZE.x - 80.0 } else { x < 80.0 }, "{dir:?}: toolbar at x={x}");
+    }
 }
 
 /// Where the toolbar is: in a frame of the docked tree (`Node`), in a dock column or floating.

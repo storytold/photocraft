@@ -17,7 +17,8 @@ impl PrefsStore {
     pub fn get(&self) -> &Preferences {
         &self.values
     }
-    /// Change preferences; bumps the revision and the settings revision.
+    /// Change preferences; bumps the revision and the settings revision. What the launch chose
+    /// for the run (the undo keys, #14319) stays as it was: only [`PrefsStore::launch`] sets it.
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Preferences) -> R) -> R {
         self.settings_rev += 1;
         self.remember(f)
@@ -30,7 +31,9 @@ impl PrefsStore {
         let before = (before.0.clone(), before.1.clone(), before.2.clone());
         let sections = self.values.sections.clone();
         self.rev += 1;
+        let legacy_undo_keys = self.values.legacy_undo_keys;
         let result = f(&mut self.values);
+        self.values.legacy_undo_keys = legacy_undo_keys;
         if (&before.0, &before.1, &before.2) != (&self.values.shortcuts, &self.values.alternate_shortcuts, &self.values.toolbar) {
             self.catalog_rev = self.catalog_rev.wrapping_add(1);
         }
@@ -50,6 +53,14 @@ impl PrefsStore {
     pub fn section_rev(&self, key: &str) -> u64 {
         self.section_revs.get(key).copied().unwrap_or_default()
     }
+    /// The preferences were loaded at launch: the settings read only then take effect for the
+    /// run (Use Legacy Undo Shortcuts picks the undo keys, which the menu catalog shows).
+    pub fn launch(&mut self) {
+        if self.values.legacy_undo_keys != self.values.use_legacy_undo_shortcuts {
+            self.values.legacy_undo_keys = self.values.use_legacy_undo_shortcuts;
+            self.catalog_rev = self.catalog_rev.wrapping_add(1);
+        }
+    }
     pub fn rev(&self) -> u64 {
         self.rev
     }
@@ -60,8 +71,9 @@ impl PrefsStore {
 }
 
 /// The preferences file format written by [`SavedPrefsExt::prefs_value`](crate::prefs::SavedPrefsExt::prefs_value). 2: Use Shift Key for Tool
-/// Switch stored as chosen (before, a stored `false` was the old default; see `load_prefs_json`).
-pub const PREFS_VERSION: u64 = 2;
+/// Switch stored as chosen (before, a stored `false` was the old default; see `load_prefs_json`). 3: Show Font Names
+/// in English stored as chosen (before, a stored `true` cannot be told from the old default).
+pub const PREFS_VERSION: u64 = 3;
 
 /// A saved preference [`SavedPrefsExt::load_prefs_json`](crate::prefs::SavedPrefsExt::load_prefs_json) couldn't read (a wrong type, an unknown
 /// choice) and left at its default.
