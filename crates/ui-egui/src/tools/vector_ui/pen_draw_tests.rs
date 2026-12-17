@@ -204,7 +204,7 @@ fn arrow_keys_move_only_the_newest_pen_anchor_and_its_handles() {
         assert_eq!(after.knots[0], before.knots[0], "earlier anchor stays put in {mode:?}");
         let (old, new) = (before.knots[1], after.knots[1]);
         let delta = new.anchor - old.anchor;
-        assert!(delta.x > 0.0 && delta.y.abs() < 1e-6, "the last anchor moves right in {mode:?}");
+        assert!((delta.x - 1.0).abs() < 1e-6 && delta.y.abs() < 1e-6, "the last anchor moves right in {mode:?}");
         assert!((new.in_ctrl - old.in_ctrl - delta).hypot() < 1e-6, "the incoming handle follows");
         assert!((new.out_ctrl - old.out_ctrl - delta).hypot() < 1e-6, "the outgoing handle follows");
     }
