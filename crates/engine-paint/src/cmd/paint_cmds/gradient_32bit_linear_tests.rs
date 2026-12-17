@@ -95,19 +95,21 @@ fn colour_stops_and_the_other_documents_hold_what_the_8_bit_document_holds() {
 }
 
 #[test]
-fn smoothness_below_100_is_not_given_the_smoothness_100_table() {
-    // The table was measured at Smoothness 100: a lower Smoothness keeps the baked ramp, so it
-    // still differs from the measured one and follows the Smoothness param.
+fn smoothness_below_100_holds_its_baked_ramp_in_linear_light() {
+    // The table was measured at Smoothness 100: a lower Smoothness converts the ramp the 8-bit
+    // document holds, so it follows the Smoothness param without jumping away at 99 (#23963).
     let measured = tenths(&surface("rgb", 32, json!({"method": "smooth", "smoothness": 100})));
     within(measured, SMOOTH, "rgb 32, smooth at 100");
-    let lower = tenths(&surface("rgb", 32, json!({"method": "smooth", "smoothness": 0})));
-    assert!(lower.iter().zip(measured).any(|(a, b)| (a - b).abs() > 0.02), "Smoothness 0 does not repeat the Smoothness 100 ramp: {lower:?}");
-    // And it is the baked ramp the 8-bit document holds, not a straight or unbaked one.
+    let near = tenths(&surface("rgb", 32, json!({"method": "smooth", "smoothness": 99})));
+    for (i, (n, m)) in near.iter().zip(measured).enumerate() {
+        assert!((n - m).abs() <= 0.02, "tenth {i}: Smoothness 99 gives {n}, Smoothness 100 gives {m}");
+    }
     for smoothness in [0, 50, 99] {
         let params = json!({"method": "smooth", "smoothness": smoothness});
         let (deep, encoded) = (tenths(&surface("rgb", 32, params.clone())), tenths(&surface("rgb", 8, params)));
         for (i, (d, e)) in deep.iter().zip(encoded).enumerate() {
-            assert!((d - e).abs() <= 0.01, "Smoothness {smoothness}, tenth {i}: {d} at 32 bits, {e} at 8 bits");
+            let want = photocraft_color::convert::srgb_to_linear(e);
+            assert!((d - want).abs() <= 0.01, "Smoothness {smoothness}, tenth {i}: {d} at 32 bits, {e} at 8 bits is {want} in linear light");
         }
     }
 }

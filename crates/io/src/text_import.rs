@@ -66,9 +66,6 @@ pub(crate) fn prepare(
     txt2: Option<&photocraft_text::engine_data::Value>,
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<(), photocraft_raster::Cancelled> {
-    if !doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) {
-        return Ok(());
-    }
     let mut unlimited = u64::MAX;
     prepare_within(doc, txt2, &mut unlimited, ctl).map(|_| ())
 }
@@ -82,6 +79,15 @@ pub(crate) fn prepare_within(
     budget: &mut u64,
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<usize, photocraft_raster::Cancelled> {
+    fn has_editable_type(layers: &[Layer]) -> bool {
+        layers.iter().any(|layer| matches!(layer.content, LayerContent::Text(_)) || layer.children().is_some_and(has_editable_type))
+    }
+
+    if !has_editable_type(&doc.layers) {
+        ctl.check()?;
+        return Ok(0);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn visit(
         layers: &mut [Layer],
@@ -133,8 +139,42 @@ pub(crate) fn prepare_within(
     }
     let dpi = doc.resolution_dpi;
     let format = doc.pixel_format();
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut eng = {
+        let shared = photocraft_text::shared();
+        // A cancelled open must release its decode admission even if another job holds the engine.
+        loop {
+            match shared.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(error)) => break error.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    ctl.check()?;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
     let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut skipped = 0;
     visit(&mut doc.layers, &mut eng, dpi, format, txt2, budget, ctl, &mut skipped)?;
     Ok(skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_empty_document_still_reports_cancellation() {
+        use photocraft_color::{ColorMode, SampleType};
+        use photocraft_geom::Size;
+        use photocraft_raster::{Cancelled, Interrupt};
+
+        let mut doc = Document::new("empty", Size::new(1, 1), ColorMode::Rgb, SampleType::U8);
+        let mut budget = 0;
+        let cancel = || true;
+        let ctl = Interrupt::cancel_only(&cancel);
+        assert_eq!(prepare_within(&mut doc, None, &mut budget, &ctl), Err(Cancelled));
+    }
 }

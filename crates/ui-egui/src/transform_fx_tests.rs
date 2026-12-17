@@ -234,3 +234,261 @@ fn layers_without_a_style_and_other_boxes_keep_the_plain_preview() {
     crate::transform_tool::begin_warp(&mut warp, &egui::Context::default()).unwrap();
     assert!(composite(&warp, 1.0).is_none());
 }
+
+// ---- Unlinked masks (#4560) ----
+
+/// [`app`]'s blue block without its style, under a mask hiding x < 80 (the block's left half), linked to the layer or
+/// not.
+fn masked(linked: bool) -> Box<PhotocraftApp> {
+    let mut app = app("rgb", 8);
+    edit_layer(&mut app, |l| {
+        l.effects.items.clear();
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 80, 160), &[0.0]);
+        mask.linked = linked;
+        l.mask = Some(mask);
+    });
+    app
+}
+
+/// The box's frame as `[x0, y0, x1, y1]`.
+fn frame(app: &PhotocraftApp) -> [f64; 4] {
+    let r = app.ui.transform.as_ref().unwrap().session.rect();
+    [r.x0, r.y0, r.x1, r.y1]
+}
+
+/// The box moved by `dx` from where it opened, `[x0, y0, x1, y1]`.
+fn shift(app: &mut PhotocraftApp, opened: [f64; 4], dx: f64) {
+    let [x0, y0, x1, y1] = opened;
+    set_quad(app, [[x0 + dx, y0], [x1 + dx, y0], [x1 + dx, y1], [x0 + dx, y1]]);
+}
+
+/// An unlinked mask stays where it is while the box moves the pixels: it clips them in their new place as the drag
+/// goes, not only once the transform is applied.
+#[test]
+fn an_unlinked_mask_clips_the_moving_pixels_where_it_stays() {
+    let mut app = masked(false);
+    begin(&mut app);
+    let opened = frame(&app);
+    assert_eq!(opened, [60.0, 60.0, 100.0, 80.0]);
+    let c = composite(&app, 1.0).expect("the box clips the moving pixels with the mask that stays");
+    assert_eq!(at(&c, 70.0, 70.0)[3], 0.0, "the mask hides the block's left half");
+    assert!(at(&c, 90.0, 70.0)[3] > 0.99, "and shows its right half");
+    // 30 px to the left the whole block is under the hiding part of the mask; 30 px to the right, under the revealing
+    // part, its left half (hidden before) included.
+    shift(&mut app, opened, -30.0);
+    let c = composite(&app, 1.0).unwrap();
+    for x in [32.0, 50.0, 68.0] {
+        assert_eq!(at(&c, x, 70.0)[3], 0.0, "x {x}: hidden where the mask stays");
+    }
+    shift(&mut app, opened, 30.0);
+    let c = composite(&app, 1.0).unwrap();
+    for x in [92.0, 110.0, 128.0] {
+        let p = at(&c, x, 70.0);
+        assert!(p[3] > 0.99 && p[2] > 0.9, "x {x}: shown where the mask reveals: {p:?}");
+    }
+    // A linked mask moves with the pixels: the texels carry it and the box draws them as they are (#205).
+    let mut linked = masked(true);
+    begin(&mut linked);
+    assert!(composite(&linked, 1.0).is_none());
+}
+
+/// A group previews from a flattened render of itself, which must leave its unlinked mask out: baked into the moving
+/// texels, the mask would move with them.
+#[test]
+fn a_group_with_an_unlinked_mask_previews_with_the_mask_in_place() {
+    let mut app = masked(false);
+    group_with_its_mask(&mut app);
+    begin(&mut app);
+    let opened = frame(&app);
+    assert_eq!(opened, [60.0, 60.0, 100.0, 80.0]);
+    let (texels, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap();
+    assert!(texels.pixels.iter().all(|p| p.a() == 255), "the moving texels are the whole block, unmasked");
+    shift(&mut app, opened, 30.0);
+    let c = composite(&app, 1.0).expect("the group's mask clips the moving pixels where it stays");
+    for x in [92.0, 110.0, 128.0] {
+        assert!(at(&c, x, 70.0)[3] > 0.99, "x {x}: shown where the mask reveals");
+    }
+    shift(&mut app, opened, -30.0);
+    let c = composite(&app, 1.0).unwrap();
+    assert_eq!(at(&c, 50.0, 70.0)[3], 0.0, "hidden where the mask stays");
+}
+
+/// The active layer of [`masked`] put in a group, which takes its mask.
+fn group_with_its_mask(app: &mut PhotocraftApp) {
+    app.session
+        .edit("group", |doc, active| {
+            let id = active.unwrap();
+            let at = doc.layers.iter().position(|l| l.id == id).unwrap();
+            let mut child = doc.layers.remove(at);
+            let mask = child.mask.take();
+            let mut group = Layer::group("group", vec![child]);
+            group.mask = mask;
+            *active = Some(group.id);
+            doc.layers.insert(at, group);
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// A group's flattened texels are read without its opacity, which the composite lays on: once, as the document shows
+/// it.
+#[test]
+fn a_group_with_an_unlinked_mask_previews_at_its_opacity_once() {
+    let mut app = masked(false);
+    group_with_its_mask(&mut app);
+    edit_layer(&mut app, |l| l.opacity = 0.5);
+    app.sync_views();
+    let (id, mut solo) = (active(&app), (*app.session.active().unwrap().doc).clone());
+    for l in solo.layers.iter_mut() {
+        l.visible = l.id == id;
+    }
+    let shown = photocraft_compose::render(&solo, photocraft_geom::Rect::new(90, 70, 91, 71)).px[0][3];
+    assert!((shown - 0.5).abs() < 0.05, "the document shows the group at half opacity: {shown}");
+    begin(&mut app);
+    let c = composite(&app, 1.0).expect("the group's mask clips the moving pixels where it stays");
+    let a = at(&c, 90.0, 70.0)[3];
+    assert!((a - shown).abs() < 0.05, "the box shows the group as the document does: {a}, not {shown} twice over");
+}
+
+/// Zoomed out, the composite has fewer texels than the document has columns: the mask is read under each of them, and
+/// still hides the block's left half.
+#[test]
+fn an_unlinked_mask_clips_a_reduced_preview() {
+    let mut app = masked(false);
+    begin(&mut app);
+    let c = composite(&app, 0.25).expect("the box clips the moving pixels with the mask that stays");
+    assert!(c.1.scale < 1.0, "the composite is reduced: {}", c.1.scale);
+    assert_eq!(at(&c, 64.0, 70.0)[3], 0.0, "hidden where the mask hides");
+    assert!(at(&c, 96.0, 70.0)[3] > 0.9, "shown where it reveals");
+}
+
+/// The box shows what the commit leaves: the moved block clipped by the mask that stayed.
+#[test]
+fn the_unlinked_mask_preview_matches_the_commit() {
+    let mut app = masked(false);
+    begin(&mut app);
+    let opened = frame(&app);
+    // 15 px to the right: the block is 75..115, and the mask still hides 75..80 of it.
+    shift(&mut app, opened, 15.0);
+    let (shown, plan) = composite(&app, 1.0).unwrap();
+    crate::transform_tool::commit(&mut app);
+    assert!(app.ui.transform.is_none(), "committed");
+    let st = app.session.active().unwrap();
+    let id = st.active_layer.unwrap();
+    assert!(st.doc.layer(id).unwrap().mask.as_ref().is_some_and(|m| m.value(77, 70) < 0.01), "the mask stayed");
+    let mut solo = (*st.doc).clone();
+    for l in solo.layers.iter_mut() {
+        l.visible = l.id == id;
+    }
+    let s = plan.shown;
+    let committed = photocraft_compose::render(&solo, photocraft_geom::Rect::new(s.x0, s.y0, s.x1, s.y1));
+    assert_eq!(shown.pixels.len(), committed.px.len(), "the preview covers what the commit renders");
+    for (i, (a, b)) in shown.pixels.iter().zip(&committed.px).enumerate() {
+        let a = f32::from(a.a()) / 255.0;
+        assert!((a - b[3]).abs() < 0.05, "pixel {i}: preview alpha {a}, committed {}", b[3]);
+    }
+    assert!(committed.px.iter().any(|p| p[3] > 0.99), "something shows");
+    let width = s.width() as usize;
+    let hidden: Vec<f32> = committed
+        .px
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| (75..80).contains(&(s.x0 + (i % width) as i32)) && (60..80).contains(&(s.y0 + (i / width) as i32)))
+        .map(|(_, p)| p[3])
+        .collect();
+    assert!(!hidden.is_empty() && hidden.iter().all(|a| *a < 0.01), "the mask hides 75..80 of the block: {hidden:?}");
+}
+
+/// Warp draws a flattened layer's texels with no composite: they carry its unlinked mask again, and the box's texels
+/// come back without it on leaving Warp.
+#[test]
+fn warp_on_a_smart_object_keeps_its_unlinked_mask() {
+    let mut app = app("rgb", 8);
+    edit_layer(&mut app, |l| l.effects.items.clear());
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    edit_layer(&mut app, |l| {
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 80, 160), &[0.0]);
+        mask.linked = false;
+        l.mask = Some(mask);
+    });
+    app.sync_views();
+    begin(&mut app);
+    let alphas = |app: &PhotocraftApp| -> Vec<u8> {
+        let (texels, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap();
+        texels.pixels.iter().map(|p| p.a()).collect()
+    };
+    assert!(composite(&app, 1.0).is_some(), "the box clips the smart object with its mask in place");
+    assert!(alphas(&app).iter().all(|a| *a == 255), "the box's texels leave the mask to the composite");
+    let ctx = app.ctx().clone();
+    crate::transform_tool::enter_warp(&mut app, &ctx);
+    assert!(app.ui.transform.as_ref().unwrap().session.warp().is_some(), "in Warp");
+    let warp = alphas(&app);
+    assert!(warp.contains(&0) && warp.contains(&255), "Warp's texels carry the mask");
+    crate::transform_tool::leave_warp(&mut app);
+    assert!(alphas(&app).iter().all(|a| *a == 255), "the box's texels are back");
+    crate::transform_tool::enter_warp(&mut app, &ctx);
+    assert!(alphas(&app).contains(&0), "and Warp's again");
+    // The mask switched off while the box is open: Warp's texels made before don't come back.
+    crate::transform_tool::leave_warp(&mut app);
+    edit_layer(&mut app, |l| l.mask.as_mut().unwrap().enabled = false);
+    crate::transform_tool::enter_warp(&mut app, &ctx);
+    assert!(alphas(&app).iter().all(|a| *a == 255), "Warp's texels without the mask that is off");
+    crate::transform_tool::leave_warp(&mut app);
+    assert!(alphas(&app).iter().all(|a| *a == 255), "nor the box's");
+}
+
+/// Warp's texels are the box's with the mask applied, not a render of the layer as it is now: hidden while the box is
+/// open, the layer still has its pixels there for when it is shown again.
+#[test]
+fn warp_on_a_hidden_smart_object_keeps_its_pixels() {
+    let mut app = app("rgb", 8);
+    edit_layer(&mut app, |l| l.effects.items.clear());
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    edit_layer(&mut app, |l| {
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 80, 160), &[0.0]);
+        mask.linked = false;
+        l.mask = Some(mask);
+    });
+    app.sync_views();
+    begin(&mut app);
+    edit_layer(&mut app, |l| l.visible = false);
+    let ctx = app.ctx().clone();
+    crate::transform_tool::enter_warp(&mut app, &ctx);
+    let (texels, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap();
+    let alphas: Vec<u8> = texels.pixels.iter().map(|p| p.a()).collect();
+    assert!(alphas.contains(&255) && alphas.contains(&0), "Warp's texels keep the pixels, with the mask");
+}
+
+/// Warp's texels take a feathered unlinked mask as the document has it: the feather blurs in the
+/// hiding part of the mask past the texels' left edge, so that edge stays partly hidden.
+#[test]
+fn warp_keeps_the_feather_of_an_unlinked_mask_at_the_texels_edge() {
+    let mut app = app("rgb", 8);
+    edit_layer(&mut app, |l| l.effects.items.clear());
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    // Hidden left of the block (x < 60), feathered across its left edge.
+    edit_layer(&mut app, |l| {
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 60, 160), &[0.0]);
+        mask.linked = false;
+        mask.feather = 10.0;
+        l.mask = Some(mask);
+    });
+    app.sync_views();
+    let (id, mut solo) = (active(&app), (*app.session.active().unwrap().doc).clone());
+    for l in solo.layers.iter_mut() {
+        l.visible = l.id == id;
+    }
+    let shown = photocraft_compose::render(&solo, photocraft_geom::Rect::new(60, 70, 61, 71)).px[0][3];
+    assert!(shown < 0.9, "the document shows the block's left edge partly hidden: {shown}");
+    begin(&mut app);
+    let ctx = app.ctx().clone();
+    crate::transform_tool::enter_warp(&mut app, &ctx);
+    let (texels, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap();
+    let [w, h] = texels.size;
+    let edge = f32::from(texels.pixels[(h / 2) * w].a()) / 255.0;
+    assert!((edge - shown).abs() < 0.1, "Warp's left edge as the document shows it: {edge}, not {shown}");
+}

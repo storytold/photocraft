@@ -2,6 +2,7 @@
 //! per-pass entry that runs the commands the runtime's keys fired.
 
 use craft::keymap::{Chord, Platform};
+use craft::ui::runtime::commands::ClipboardHandle;
 use egui::{Key, KeyboardShortcut, Modifiers};
 use serde_json::json;
 
@@ -11,6 +12,27 @@ use crate::state::Tool;
 #[cfg(test)]
 #[path = "shortcut_modifier_order_tests.rs"]
 mod shortcut_modifier_order_tests;
+
+/// Clipboard text for a type-edit paste: the installed craft clipboard, else what the host's reader finds (#18254).
+/// Call it only when a paste key or command asks for the text: it reads the clipboard each time.
+pub(crate) fn type_edit_clipboard_text(ctx: &egui::Context, read: &mut dyn FnMut() -> Option<String>) -> Option<String> {
+    if let Ok(Some(text)) = ClipboardHandle::of(ctx).read_text()
+        && !text.is_empty()
+    {
+        return Some(text);
+    }
+    read().filter(|text| !text.is_empty())
+}
+
+/// The host's clipboard text reader as `type_edit_clipboard_text` takes it: a read that fails is no text.
+pub(crate) fn services_text_reader(services: &mut crate::Services) -> impl FnMut() -> Option<String> + '_ {
+    move || services.clipboard_get_text.as_mut().and_then(|get| get().ok().flatten())
+}
+
+/// Ask the window for clipboard text; a real key press gets `Event::Paste` next frame.
+fn request_type_edit_paste(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+}
 
 /// Parse `Cmd+Shift+N` style strings. `Cmd` maps to ⌘ on macOS and Ctrl elsewhere.
 pub fn parse(s: &str) -> Option<KeyboardShortcut> {
@@ -86,6 +108,14 @@ pub fn chord(app: &PhotocraftApp, command: &str) -> Option<craft::keymap::Chord>
     effective_shortcut(app, command, default_shortcut(command).as_deref()).and_then(|s| craft::keymap::Chord::parse(&s).ok())
 }
 
+/// The command for Edit > Search.
+pub const SEARCH_COMMAND: &str = "edit.search";
+
+/// Whether the command gate lets the app receive Search now.
+pub fn search_allowed(app: &PhotocraftApp) -> bool {
+    crate::menus::search_allowed(app)
+}
+
 /// `label` (English, shown in the UI language) followed by the command's effective shortcut
 /// (`New document…     Ctrl+N`); bare `label` when the binding was removed.
 pub fn command_label(app: &PhotocraftApp, label: &str, command: &str) -> String {
@@ -126,9 +156,10 @@ pub fn default_shortcut(id: &str) -> Option<String> {
         .or_else(|| crate::tool_shortcuts::tool(id).and_then(crate::tool_shortcuts::default))
 }
 
-/// View navigation that Photoshop keeps live while a dialog is open (so the image can be judged
-/// at any zoom): Zoom In / Out, Fit on Screen, 100%.
-pub const NAV_COMMANDS: [&str; 4] = ["view.zoomIn", "view.zoomOut", "view.fitOnScreen", "view.actualPixels"];
+/// View commands that stay live while a dialog is open, so the image can be judged at any zoom and
+/// through the proof: Zoom In / Out, Fit on Screen, 100%, Proof Colors and Gamut Warning. They only
+/// change how the image is shown, never the document (#14022).
+pub const NAV_COMMANDS: [&str; 6] = ["view.zoomIn", "view.zoomOut", "view.fitOnScreen", "view.actualPixels", "view.proofColors", "view.gamutWarning"];
 
 /// The key press a clipboard event stands for outside text fields, with `mods` held: Copy, Cut
 /// and Paste are ⌘C, ⌘X and ⌘V (with ⇧/⌥ as held). On Windows egui-winit also sends Cut for
@@ -181,7 +212,7 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 
 /// egui-winit turns ⌘C / ⌘X / ⌘V into `Event::Copy` / `Cut` / `Paste` and drops the key press, and
 /// drops ⌘V entirely when the clipboard holds no text (an image). Outside text fields, give the
-/// pixel commands their key presses back: Copy/Cut/Paste become ⌘C/⌘X/⌘V presses (with ⇧/⌥ as
+/// pixel commands their key presses back: Copy/Cut/Paste become ⌘C/⌘X/⌘V taps, a press and its release (with ⇧/⌥ as
 /// held, so ⇧⌘C is Copy Merged), and a ⌘V release without a ⌘V press (a paste event, or the Mac
 /// menu's key equivalent) becomes a ⌘V press.
 ///
@@ -202,7 +233,9 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 /// Every press made here comes with its release: egui-winit sends none for a key it turned into a
 /// clipboard event, and a letter left down reads as held, so its next press would be a repeat that
 /// runs no shortcut (C picked no Crop tool after a copy, V no Move tool after a paste).
-pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInput) {
+///
+/// `read` gives the clipboard text a type-edit paste inserts when the window has no reply to give (#18254).
+pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInput, read: &mut dyn FnMut() -> Option<String>) {
     let text_selected = label_text_selected(ctx);
     let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
     let release = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers };
@@ -215,8 +248,11 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
             };
             match (m.ctrl, m.shift) {
                 (true, false) => out.push(egui::Event::Copy),
-                // Text fields need the clipboard text: egui-winit reads it and sends a Paste event.
-                (false, true) if typing => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+                // Text fields need the clipboard text: read it now when a host can (#18254), else ask the window.
+                (false, true) if typing => match type_edit_clipboard_text(ctx, read) {
+                    Some(text) => out.push(egui::Event::Paste(text)),
+                    None => request_type_edit_paste(ctx),
+                },
                 // The Insert release that follows is no V release.
                 (false, true) => out.extend([press(Key::V, Modifiers::COMMAND), release(Key::V, Modifiers::COMMAND)]),
                 _ => out.push(e),
@@ -229,8 +265,9 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
         // makes from the window's key and so never sends as key presses. A ⌘C / ⌘X / ⌘V press
         // here is the Mac menu's key equivalent (AppKit takes the key while Edit › Copy, Cut or
         // Paste is enabled), which a text field ignores: pasting text worked only while
-        // PhotoCraft's own clipboard was empty. Give those presses back as the events; Paste asks
-        // the window for the clipboard text, which arrives as a Paste event next frame.
+        // PhotoCraft's own clipboard was empty. Give those presses back as the events. Paste reads
+        // the clipboard text now when a host can (#18254, automation has no window paste reply);
+        // otherwise it asks the window, which arrives as a Paste event next frame.
         raw.events.retain_mut(|e| {
             let egui::Event::Key { key, pressed: true, modifiers: m, .. } = *e else { return true };
             if !m.command || m.alt || m.shift {
@@ -240,7 +277,11 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
                 Key::C => *e = egui::Event::Copy,
                 Key::X => *e = egui::Event::Cut,
                 Key::V => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    if let Some(text) = type_edit_clipboard_text(ctx, read) {
+                        *e = egui::Event::Paste(text);
+                        return true;
+                    }
+                    request_type_edit_paste(ctx);
                     return false;
                 }
                 _ => {}
@@ -344,15 +385,19 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
 /// screen color picker is open.
 pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let fired = std::mem::take(&mut app.framework.fired);
+    let declined = std::mem::take(&mut app.framework.declined);
     if crate::screen_picker::busy(app) {
         return;
     }
     crate::shortcut_dispatch::run_fired(app, ctx, &fired);
+    crate::shortcut_dispatch::report_declined(app, ctx, &declined);
     // A held tool letter released: a temporary tool gives the previous one back (#2672).
     crate::spring_tools::tick(app, ctx);
     // However the tool was picked (toolbar, flyout, shortcut, automation), its group's key and its
     // toolbar slot bring it back later (#2608). A temporary tool is no choice, so it isn't noted.
     app.ui.remember_group_tool(crate::tool_memory::selected(app));
+    // Gradient tool: bare Enter opens or closes the preset picker at the pointer (#17545).
+    super::gradient_enter::handle(app, ctx);
     // Show all objects belongs to the Object Selection tool: another tool turns it off (#18430).
     crate::object_finder::show_all_ends_with_tool(app);
 }
@@ -477,3 +522,7 @@ mod shared_tool_letter_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_selection_tests.rs"]
 mod brush_escape_keeps_selection_tests;
+
+#[cfg(test)]
+#[path = "repeat_clipboard_keys_tests.rs"]
+mod repeat_clipboard_keys_tests;

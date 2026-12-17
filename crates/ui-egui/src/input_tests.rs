@@ -462,7 +462,7 @@ fn type_tool_format_keys_toggle_character_styles() {
         assert!(!has(&char_style(&h, id, 6)), "{key:?} leaves the unselected characters");
         let steps = history(&h);
         assert_eq!(steps.len(), before + 1, "{key:?}: one history step");
-        assert_eq!(steps.last().map(String::as_str), Some("Set Type Style"), "{key:?}");
+        assert_eq!(steps.last().map(String::as_str), Some("Set Character Style"), "{key:?}");
         assert!(!h.state().dialog_open(), "{key:?} must not open Color Settings");
         assert!(h.state().ui.text_edit.is_some());
     }
@@ -597,8 +597,16 @@ fn type_tool_format_keys_survive_hostile_state() {
     assert!(h.state().ui.text_edit.is_none(), "an edit of a missing layer ends");
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for ed in [None, Some(1u64)] {
-        app.ui.text_edit =
-            ed.map(|layer| crate::state::TextEdit { layer, document: None, caret: 4, anchor: 0, session: "x".into(), created: false, mask: false });
+        app.ui.text_edit = ed.map(|layer| crate::state::TextEdit {
+            layer,
+            document: None,
+            caret: 4,
+            anchor: 0,
+            session: "x".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
         // PLAN: assumed these three keep their signatures (tools-w20); the literal lists the fields tools-w20 keeps
         crate::type_tool::toggle_char_style(&mut app, crate::type_tool::CharToggle::AllCaps);
         crate::type_tool::step_char_metric(&mut app, "leadingBy", 2.0);
