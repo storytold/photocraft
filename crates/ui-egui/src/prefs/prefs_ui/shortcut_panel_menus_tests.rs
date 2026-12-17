@@ -114,10 +114,8 @@ fn rendered_panel_headings_are_alphabetical() {
     let roster = crate::panels::panel_docking::shortcut_panel_rows(h.state());
     // The dock exposes its own headings. Restrict the query to the named
     // shortcut dialog, whose Dialog role contains the table's section rows.
-    let dialogs: Vec<_> = h
-        .query_all_by_role(Role::Dialog)
-        .filter(|node| node.accesskit_node().label() == Some("Keyboard Shortcuts and Menus"))
-        .collect();
+    let dialogs: Vec<_> =
+        h.query_all_by_role(Role::Dialog).filter(|node| node.accesskit_node().label().as_deref() == Some("Keyboard Shortcuts and Menus")).collect();
     assert_eq!(dialogs.len(), 1, "one shortcut dialog");
     let dialog = dialogs[0].accesskit_node().id();
     let ancestors = |node: egui_kittest::Node<'_>| std::iter::successors(node.parent(), |n| n.parent()).map(|n| n.accesskit_node().id()).collect::<Vec<_>>();
@@ -129,8 +127,7 @@ fn rendered_panel_headings_are_alphabetical() {
             roster.iter().any(|(panel, _, _)| panel == &label).then_some((node, label))
         })
         .collect();
-    let mut headings: Vec<_> =
-        nodes.into_iter().map(|(node, label)| (node.rect().top(), label)).collect();
+    let mut headings: Vec<_> = nodes.into_iter().map(|(node, label)| (node.rect().top(), label)).collect();
     headings.sort_by(|a, b| a.0.total_cmp(&b.0));
     let headings: Vec<_> = headings.into_iter().map(|(_, label)| label).collect();
     assert!(headings.len() >= 2, "multiple panel headings are visible: {headings:?}");
