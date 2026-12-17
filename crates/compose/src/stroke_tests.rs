@@ -844,8 +844,7 @@ fn outside_stroke_does_not_show_through_a_feathered_fill() {
     }
 }
 
-fn pattern_stroke_doc(align: StrokeAlign, patterned_fill: bool) -> Document {
-    let mut d = doc(40, 40);
+fn add_pattern_stroke(d: &mut Document, align: StrokeAlign, patterned_fill: bool) {
     let mut tile = photocraft_raster::Surface::new(PixelFormat::RGBA8);
     tile.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 1.0, 1.0]);
     tile.fill_rect(Rect::new(1, 0, 2, 1), &[0.0, 1.0, 0.0, 1.0]);
@@ -854,18 +853,18 @@ fn pattern_stroke_doc(align: StrokeAlign, patterned_fill: bool) -> Document {
     d.patterns.push(pattern);
     let fill = if patterned_fill { paint.clone() } else { Fill::Solid(Color::rgb(1.0, 0.0, 0.0)) };
     let stroke = ShapeStroke { width: 4.0, align, paint, ..ShapeStroke::default() };
-    let mut layer = shape(10.0, 30.0, fill, Some(stroke));
-    let LayerContent::Shape(sh) = &mut layer.content else { unreachable!() };
-    sh.cache = Some(shape_paint::render_shape(&d, sh, PixelFormat::RGBA8, d.bounds()));
-    d.layers.push(layer);
-    d
+    let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)])]);
+    let mut sh = ShapeLayer { path, fill: Some(fill), stroke: Some(stroke), ..ShapeLayer::default() };
+    sh.cache = Some(shape_paint::render_shape(d, &sh, d.pixel_format(), d.bounds()));
+    d.layers.push(Layer::new("shape", LayerContent::Shape(sh)));
 }
 
 #[test]
 fn pattern_stroke_survives_zero_fill_on_both_sides_of_the_path() {
     for patterned in [false, true] {
         for (align, start) in [(StrokeAlign::Inside, 10), (StrokeAlign::Center, 8), (StrokeAlign::Outside, 6)] {
-            let mut d = pattern_stroke_doc(align, patterned);
+            let mut d = doc(40, 40);
+            add_pattern_stroke(&mut d, align, patterned);
             let before = render(&d, d.bounds());
             d.layers[1].fill_opacity = 0.0;
             let after = render(&d, d.bounds());
@@ -881,7 +880,8 @@ fn pattern_stroke_survives_zero_fill_on_both_sides_of_the_path() {
 
 #[test]
 fn pattern_stroke_stays_above_clipped_pixels_and_interior_effects() {
-    let mut d = pattern_stroke_doc(StrokeAlign::Inside, true);
+    let mut d = doc(40, 40);
+    add_pattern_stroke(&mut d, StrokeAlign::Inside, true);
     let edge = px(&d, 10, 20);
     let mut clip = Layer::raster("clip", PixelFormat::RGBA8);
     clip.surface_mut().unwrap().fill_rect(d.bounds(), &[1.0, 0.0, 0.0, 1.0]);
@@ -897,7 +897,8 @@ fn pattern_stroke_stays_above_clipped_pixels_and_interior_effects() {
 
 #[test]
 fn pattern_stroke_cache_distinguishes_same_id_with_different_pixels() {
-    let mut d = pattern_stroke_doc(StrokeAlign::Inside, false);
+    let mut d = doc(40, 40);
+    add_pattern_stroke(&mut d, StrokeAlign::Inside, false);
     d.layers[1].fill_opacity = 0.0;
     let first = px(&d, 10, 20);
     d.patterns[0].surface.fill_rect(Rect::new(0, 0, 2, 1), &[0.0, 0.0, 0.0, 0.5]);
@@ -908,13 +909,8 @@ fn pattern_stroke_cache_distinguishes_same_id_with_different_pixels() {
 
 #[test]
 fn pattern_stroke_keeps_its_inks_across_cmyk_tiles() {
-    let mut source = pattern_stroke_doc(StrokeAlign::Inside, false);
     let mut d = Document::new("inks", Size::new(40, 40), ColorMode::Cmyk, SampleType::U8);
-    d.patterns = source.patterns;
-    let mut layer = source.layers.pop().unwrap();
-    let LayerContent::Shape(sh) = &mut layer.content else { unreachable!() };
-    sh.cache = Some(shape_paint::render_shape(&d, sh, PixelFormat::CMYKA8, d.bounds()));
-    d.layers.push(layer);
+    add_pattern_stroke(&mut d, StrokeAlign::Inside, false);
     let before = cmyk::render_cmyk(&d, d.bounds()).unwrap();
     d.layers[0].fill_opacity = 0.0;
     let after = cmyk::render_cmyk_tiled(&d, d.bounds(), 11).unwrap();
