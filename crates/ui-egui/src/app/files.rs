@@ -295,7 +295,9 @@ impl PhotocraftApp {
                 || (flat && photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available))
         });
         let suggested = match source_name {
-            Some(p) if st.path.is_some() && mockup_export_loses_editability(&st.doc, p) => std::path::Path::new(p).with_extension("pcraft").to_string_lossy().into_owned(),
+            Some(p) if st.path.is_some() && mockup_export_loses_editability(&st.doc, p) => {
+                std::path::Path::new(p).with_extension("pcraft").to_string_lossy().into_owned()
+            }
             Some(p) if transparent_jpeg => std::path::Path::new(p).with_extension("png").to_string_lossy().into_owned(),
             Some(p) if writable => p.to_string(),
             p => {
