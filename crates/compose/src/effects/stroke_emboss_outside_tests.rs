@@ -34,9 +34,9 @@ fn emboss() -> Effect {
     })
 }
 
-/// The square with an outside stroke (`size`, `opacity`), optionally embossed, over a grey
-/// backdrop (or transparent when `backdrop` is false).
-fn render(size: f32, opacity: f32, embossed: bool, backdrop: bool) -> super::Buffer {
+/// The square with outside strokes `(blend, opacity, size)` over a grey backdrop (or transparent
+/// when `backdrop` is false), optionally embossed.
+fn render_strokes(strokes: &[(BlendMode, f32, f32)], embossed: bool, backdrop: bool) -> super::Buffer {
     let mut doc = if backdrop {
         Document::with_background("Stroke emboss", Size::new(120, 120), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5))
     } else {
@@ -44,18 +44,26 @@ fn render(size: f32, opacity: f32, embossed: bool, backdrop: bool) -> super::Buf
     };
     let mut layer = Layer::raster("Square", doc.pixel_format());
     layer.surface_mut().unwrap().fill_rect(Rect::new(40, 40, 80, 80), &[0.5, 0.5, 0.5, 1.0]);
-    layer.effects.items.push(Effect::Stroke(StrokeFx {
-        common: FxCommon::new(BlendMode::Normal, opacity),
-        size,
-        position: StrokePosition::Outside,
-        paint: FxPaint::Color(Color::rgb(0.25, 0.5, 0.75)),
-        overprint: false,
-    }));
+    for &(blend, opacity, size) in strokes {
+        layer.effects.items.push(Effect::Stroke(StrokeFx {
+            common: FxCommon::new(blend, opacity),
+            size,
+            position: StrokePosition::Outside,
+            paint: FxPaint::Color(Color::rgb(0.25, 0.5, 0.75)),
+            overprint: false,
+        }));
+    }
     if embossed {
         layer.effects.items.push(emboss());
     }
     doc.layers.push(layer);
     crate::flatten(&doc)
+}
+
+/// The square with an outside stroke (`size`, `opacity`), optionally embossed, over a grey
+/// backdrop (or transparent when `backdrop` is false).
+fn render(size: f32, opacity: f32, embossed: bool, backdrop: bool) -> super::Buffer {
+    render_strokes(&[(BlendMode::Normal, opacity, size)], embossed, backdrop)
 }
 
 fn lum(img: &super::Buffer, x: i32, y: i32) -> f32 {
@@ -136,4 +144,38 @@ fn an_anti_aliased_outside_stroke_edge_keeps_its_coverage_once() {
     assert!(l_full > 0.05, "the full band pixel is shaded: {l_full}");
     let ratio = l_frac / l_full;
     assert!((ratio - partial).abs() < 0.08, "the shading is composited once by the band coverage: ratio {ratio} vs coverage {partial}");
+}
+
+/// #24034 review: the band's geometric coverage is the widest stroke's, not a union that grows
+/// when identical transparent strokes are stacked; their emboss stays as strong as one stroke's.
+#[test]
+fn duplicate_transparent_outside_strokes_do_not_strengthen_the_emboss() {
+    let (x, y) = (60, 38);
+    let one = render_strokes(&[(BlendMode::Normal, 0.0, 1.25)], true, true);
+    let two = render_strokes(&[(BlendMode::Normal, 0.0, 1.25), (BlendMode::Normal, 0.0, 1.25)], true, true);
+    let plain = render_strokes(&[(BlendMode::Normal, 0.0, 1.25), (BlendMode::Normal, 0.0, 1.25)], false, true);
+    let (l_one, l_two, l_plain) = (lum(&one, x, y), lum(&two, x, y), lum(&plain, x, y));
+    assert!(l_one > l_plain + 0.02, "one transparent stroke embosses its partial band pixel: {l_one} vs {l_plain}");
+    assert!((l_two - l_one).abs() < 0.02, "a duplicate transparent stroke does not strengthen the emboss: {l_two} vs {l_one}");
+
+    // Two opaque strokes still stack their paint coverage past the geometric band, so the
+    // emboss weight is the larger of the two, not a max-only replacement (#24034 review).
+    let opaque_one = render_strokes(&[(BlendMode::Normal, 1.0, 1.25)], true, true);
+    let opaque_two = render_strokes(&[(BlendMode::Normal, 1.0, 1.25), (BlendMode::Normal, 1.0, 1.25)], true, true);
+    assert!(lum(&opaque_two, x, y) > lum(&opaque_one, x, y) + 0.01, "stacked opaque coverage still weighs in");
+}
+
+/// #24034 review: a Dissolve outside stroke keeps the emboss coverage of its band at any opacity,
+/// including 0 % and 50 % where the paint itself is sparse or absent.
+#[test]
+fn a_dissolve_outside_stroke_still_embosses_its_band() {
+    for opacity in [0.0, 0.5] {
+        let plain = render_strokes(&[(BlendMode::Dissolve, opacity, 10.0)], false, true);
+        let embossed = render_strokes(&[(BlendMode::Dissolve, opacity, 10.0)], true, true);
+        let mean = |img: &super::Buffer, y: i32| -> f32 { (45..75).map(|x| lum(img, x, y)).sum::<f32>() / 30.0 };
+        let (top_plain, top_embossed) = (mean(&plain, 38), mean(&embossed, 38));
+        let (bottom_plain, bottom_embossed) = (mean(&plain, 81), mean(&embossed, 81));
+        assert!(top_embossed > top_plain + 0.05, "opacity {opacity}: the top band is embossed: {top_embossed} vs {top_plain}");
+        assert!(bottom_embossed < bottom_plain - 0.05, "opacity {opacity}: the bottom band is embossed: {bottom_embossed} vs {bottom_plain}");
+    }
 }

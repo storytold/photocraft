@@ -765,17 +765,17 @@ impl<'a> EffectPass<'a> {
         let base = alloc.clone(work)?;
         let mut acc = alloc.filled(self.big, [0.0; 4])?; // premultiplied Σ share·blended
         let mut cover = alloc.scalar_filled(self.big, 0.0)?;
-        // Outside-only Stroke Emboss needs the band's geometric union (without stroke opacity):
-        // a 0 % opacity stroke still embosses its band, and the shading composites once by that
-        // anti-aliased coverage (#24006, #24034 review).
+        // Outside-only Stroke Emboss needs the band's geometric union (without stroke opacity or
+        // blend): a 0 % opacity stamp still embosses its band, and duplicate transparent stamps
+        // must not strengthen it. The paint cover stays separate (#24006, #24034 review).
         let emboss_outside = self.stroke_emboss_outside();
-        let mut band_union = emboss_outside.then(|| alloc.scalar_filled(self.big, 0.0)).transpose()?;
+        let mut band_geom = emboss_outside.then(|| alloc.scalar_filled(self.big, 0.0)).transpose()?;
         for st in strokes.iter().copied() {
             let (_, out_w) = stroke_widths(st);
             if out_w <= 0.0 {
                 continue;
             }
-            let share = self.outside_share(st, shape, lay, fields, (&mut cover, band_union.as_deref_mut()), alloc)?;
+            let share = self.outside_share(st, shape, lay, fields, (&mut cover, band_geom.as_deref_mut()), alloc)?;
             let burst = burst_gradient(st).map(|g| (g, burst_outside(st, outside_field(fields, out_w, self.vector_outline()))));
             // The stroke blended over the backdrop at full coverage.
             let mut blended = alloc.clone(&base)?;
@@ -801,17 +801,19 @@ impl<'a> EffectPass<'a> {
                 }
             }
         }
-        if let Some(band_union) = band_union {
+        if let Some(band_geom) = band_geom {
             // Rebuild the composited stroke colour at full band coverage, shade it with the
-            // outside Stroke Emboss once, then composite by the band's anti-aliased coverage:
-            // painting into each stroke's blended buffer diluted the shading by the stroke's
-            // opacity and dropped a transparent stroke's emboss (#24034 review).
+            // outside Stroke Emboss once, then composite by the band coverage: painting into each
+            // stroke's blended buffer diluted the shading by the stroke's opacity and dropped a
+            // transparent or Dissolve stroke's emboss (#24034 review). The weight is the larger of
+            // the geometric band and the stacked paint coverage: paint stacking can exceed the
+            // geometry (two opaque stamps over one band), while duplicate transparency must not.
             let mut band = alloc.filled(self.big, [0.0; 4])?;
-            for ((((out, p), a), &c), &b) in band.px.iter_mut().zip(&base.px).zip(&acc.px).zip(&cover).zip(&band_union) {
+            for ((((out, p), a), &c), &g) in band.px.iter_mut().zip(&base.px).zip(&acc.px).zip(&cover).zip(&band_geom) {
+                let b = c.max(g).min(1.0);
                 if b <= 0.0 {
                     continue;
                 }
-                let b = b.min(1.0);
                 let k = (1.0 - c / b).max(0.0);
                 let alpha = p[3] * k + a[3] / b;
                 if alpha > 0.0 {
@@ -826,11 +828,11 @@ impl<'a> EffectPass<'a> {
                     paint_color(&mut band, &self.fx(i, 1), rgb(&b.shadow_color), b.shadow.blend, b.shadow.opacity);
                 }
             }
-            for ((p, s), &b) in work.px.iter_mut().zip(&band.px).zip(&band_union) {
+            for (((p, s), &c), &g) in work.px.iter_mut().zip(&band.px).zip(&cover).zip(&band_geom) {
+                let b = c.max(g).min(1.0);
                 if b <= 0.0 {
                     continue;
                 }
-                let b = b.min(1.0);
                 let k = 1.0 - b;
                 let alpha = p[3] * k + s[3] * b;
                 if alpha > 0.0 {
@@ -864,8 +866,9 @@ impl<'a> EffectPass<'a> {
 
     /// The share of each pixel an outside stroke `st` (outside width `out_w`) takes: its coverage
     /// × opacity not yet taken by the strokes above, which `accum.0` accumulates. When `accum.1`
-    /// is given, also accumulates the geometric band union (without stroke opacity) for an outside
-    /// Stroke Emboss to shade even a transparent stroke.
+    /// is given, also accumulates the geometric band union (without stroke opacity or blend) for
+    /// an outside Stroke Emboss to shade even a transparent stroke: nested bands take their
+    /// widest coverage, so duplicate stamps never widen it.
     fn outside_share<A: BufferAlloc>(
         &self,
         st: &photocraft_doc::StrokeFx,
@@ -890,15 +893,12 @@ impl<'a> EffectPass<'a> {
             let coverage = (out_w + 0.5 - d[i]).clamp(0.0, 1.0);
             let geom = if inside(shape.v[i]) { if vector_outline { 0.0 } else { coverage * outline_share(shape.v[i], lay.px[i][3]) } } else { coverage };
             let mut k = geom * st.common.opacity;
-            let band_k = if st.common.blend == BlendMode::Dissolve {
+            if st.common.blend == BlendMode::Dissolve {
                 let (x, y) = (i64::from(big.x0) + (i % w) as i64, i64::from(big.y0) + (i / w) as i64);
                 k = if k > 0.0 && dissolves_in(x, y, k) { 1.0 } else { 0.0 };
-                k
-            } else {
-                geom
-            };
+            }
             if let Some(u) = band.as_deref_mut() {
-                u[i] = u[i] + band_k * (1.0 - u[i]);
+                u[i] = u[i].max(geom);
             }
             *sh = k * (1.0 - cover[i]);
             cover[i] += *sh;
