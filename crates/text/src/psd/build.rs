@@ -692,7 +692,8 @@ fn td_reopens_txt2_only(layer: &TextLayer, entry: &E) -> bool {
 /// Whether the older Photoshop's runs `file_runs` (their `/Length`s, in UTF-16 units) reach the
 /// last Optical character of `layer`: import gives a run's mode only to the characters it covers.
 fn td_runs_cover_optical(layer: &TextLayer, file_runs: &[E]) -> bool {
-    let covered = file_runs.iter().take(super::import::MAX_ENGINE_RUNS).map(|r| r.get("Length").and_then(E::as_i64).unwrap_or(0).max(0)).fold(0i64, i64::saturating_add);
+    let covered =
+        file_runs.iter().take(super::import::MAX_ENGINE_RUNS).map(|r| r.get("Length").and_then(E::as_i64).unwrap_or(0).max(0)).fold(0i64, i64::saturating_add);
     let mut at = 0usize;
     let mut optical_end = 0usize;
     for r in layer.char_runs() {
