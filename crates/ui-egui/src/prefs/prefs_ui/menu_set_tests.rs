@@ -1419,3 +1419,74 @@ fn a_recreated_set_the_save_cannot_write_leaves_the_old_file_standing() {
     let p = h.state().session.prefs();
     assert!(p.menu_sets.contains_key("Painting"), "the set is still a saved set in the preferences: {:?}", p.menu_sets.keys().collect::<Vec<_>>());
 }
+
+fn unreadable_painting(dir: &std::path::Path) -> std::path::PathBuf {
+    let folder = menu_sets::folder(dir);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Painting.mnu");
+    std::fs::write(&path, b"<broken").unwrap();
+    path
+}
+
+#[test]
+fn unreadable_save_keeps_the_saved_copy_and_reopens_modified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = unreadable_painting(tmp.path());
+    let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
+    with_numbered_sets(h.state_mut());
+    let original = h.state().session.prefs().menu_sets["Painting"].clone();
+    open_menus(&mut h);
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(3);
+    ok(&mut h);
+    assert_eq!(std::fs::read(&path).unwrap(), b"<broken");
+    assert_eq!(h.state().session.prefs().menu_sets["Painting"], original);
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("not saved"), "{}", h.state().ui.status);
+    assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    std::fs::write(&path, menu_sets::to_mnu("Painting", &original, &[])).unwrap();
+    open_menus(&mut h);
+    assert_eq!(row_value(&h), "Painting (modified)");
+    assert!(h.state().session.prefs().menus.hidden.is_empty());
+}
+
+#[test]
+fn unreadable_delete_reports_the_discovered_path_and_preserves_both_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = unreadable_painting(tmp.path());
+    let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
+    with_numbered_sets(h.state_mut());
+    open_menus(&mut h);
+    button(&h, DELETE).click();
+    h.run_steps(2);
+    answer(&mut h, YES);
+    ok(&mut h);
+    let line = &h.state().ui.status;
+    assert!(h.state().ui.status_error && line.contains("not deleted") && line.contains("Painting.mnu"), "{line}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"<broken");
+    assert!(h.state().session.prefs().menu_sets.contains_key("Painting"));
+}
+
+#[test]
+fn unreadable_after_open_does_not_commit_a_failed_write_or_discard_another_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
+    with_numbered_sets(h.state_mut());
+    let original = h.state().session.prefs().menu_sets["Painting"].clone();
+    open_menus(&mut h);
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(3);
+    choose(&mut h, "Web");
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(3);
+    let path = write_set_file(tmp.path(), "Painting", b"<broken");
+    ok(&mut h);
+    let prefs = h.state().session.prefs();
+    assert_eq!(prefs.menu_sets["Painting"], original);
+    assert_eq!(std::fs::read(path).unwrap(), b"<broken");
+    assert!(prefs.menu_sets["Web"].hidden.is_empty());
+    assert!(set_file(tmp.path(), "Web").is_some());
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("not saved"), "{}", h.state().ui.status);
+}
