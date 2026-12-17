@@ -46,7 +46,7 @@ WEB = re.compile(r'^(apps/photocraft-web(-boot)?/|packaging/web/|packaging/env\.
 WINDOWS = re.compile(r'^(apps/|crates/(ui-egui|text|gpu|tablet|heif|format)/|Cargo\.lock$'
                      r'|craft-i18n\.rev$|(.*/)?build\.rs$|\.cargo/config\.toml$|\.config/nextest\.toml$'
                      r'|\.config/ci-test-times\.tsv$|xtask/|scripts/ci-test-shard\.sh$'
-                     r'|\.github/workflows/ci\.yml$)')
+                     r'|\.github/workflows/(ci|windows-xwin-gate)\.yml$)')
 
 IO = 'photocraft-io'
 
