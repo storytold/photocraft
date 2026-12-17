@@ -416,21 +416,30 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
 /// reorder's position counts in. Errors go to the status line.
 pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<BrushKey>>, rows: &[BrushKey]) {
     for event in events {
-        if let Some((id, params)) = command_of(app, event, rows) {
-            if id == "tools.setBrush"
-                && let Some(name) = params.get("preset").and_then(Value::as_str)
-            {
-                brush_tool_for_pick(app, name);
+        let _ = apply_event(app, event, rows);
+    }
+}
+
+/// Runs one preset event's command, as [`apply_events`] does, and says whether it failed (the error is on the status
+/// line too), for a caller whose next step needs the pick to have landed.
+pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKey]) -> Result<(), String> {
+    let Some((id, params)) = command_of(app, event, rows) else { return Ok(()) };
+    if id == "tools.setBrush"
+        && let Some(name) = params.get("preset").and_then(Value::as_str)
+    {
+        brush_tool_for_pick(app, name);
+    }
+    let moved = (id == "brush.presets.move").then(|| params["name"].as_str().map(str::to_string)).flatten();
+    match app.run(id, params) {
+        Ok(_) => {
+            if let Some(name) = moved {
+                announce_move(app, &name);
             }
-            let moved = (id == "brush.presets.move").then(|| params["name"].as_str().map(str::to_string)).flatten();
-            match app.run(id, params) {
-                Ok(_) => {
-                    if let Some(name) = moved {
-                        announce_move(app, &name);
-                    }
-                }
-                Err(e) => app.ui.status = e,
-            }
+            Ok(())
+        }
+        Err(e) => {
+            app.ui.status = e.clone();
+            Err(e)
         }
     }
 }

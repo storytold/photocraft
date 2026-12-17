@@ -13,10 +13,11 @@ use craft::draw::ui::brush_presets::{
     GearSection, RecentBrush, RecentTool,
 };
 use craft::draw::ui::brush_settings::TipAngle;
+use craft::keymap::Mods;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, SaveKey, Show as _, TooltipSpec, Tracked, bind_tracked, tooltip};
-use craft::ui::patterns::presets::PresetSource;
+use craft::ui::patterns::presets::{PresetEvent, PresetSource};
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
@@ -25,7 +26,7 @@ use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::brush_panel::brushes::{BrushKey, brush_source, current_key, run_picks, size_at_track, size_track_position, tip_paint};
+use crate::brush_panel::brushes::{BrushKey, apply_event, brush_source, current_key, run_picks, size_at_track, size_track_position, tip_paint};
 use crate::brush_panel::commit_keyed;
 use crate::state::{Tool, ToolOptions};
 
@@ -124,7 +125,8 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
 }
 
 /// Runs a pick of the recent row (#25077): switches to the entry's tool through its select command, so the tool's own
-/// brush loads, then applies the entry's preset and the size it was used at.
+/// brush loads, then applies the entry's preset and the size it was used at. A preset that fails to load (a sampled tip
+/// whose file is gone) leaves the brush as it was, its size too.
 fn run_recent(app: &mut PhotocraftApp, ctx: &egui::Context, entry: RecentBrush<BrushKey>, keys: &[BrushKey]) {
     if let Some(tool) = entry.tool.as_ref().and_then(|tool| Tool::from_id(&tool.id))
         && tool != app.ui.tool
@@ -133,7 +135,9 @@ fn run_recent(app: &mut PhotocraftApp, ctx: &egui::Context, entry: RecentBrush<B
         app.ui.status = e;
         return;
     }
-    run_picks(app, vec![BrushPick::Select(entry.key)], keys);
+    if apply_event(app, PresetEvent::select(entry.key, Mods::default()), keys).is_err() {
+        return;
+    }
     if let Some(size) = entry.size.filter(|size| size.is_finite()) {
         let before = (*app.session.tools.brush).clone();
         let mut after = before.clone();

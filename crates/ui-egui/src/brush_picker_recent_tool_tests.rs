@@ -92,6 +92,19 @@ fn an_entry_keeps_a_fractional_size_and_restores_it() {
 }
 
 #[test]
+fn an_entry_whose_preset_fails_to_load_leaves_the_size() {
+    let mut h = canvas(Tool::Brush);
+    use_brush(&mut h, "Soft Round", 30);
+    // A preset `tools.setBrush` refuses, as it refuses a sampled tip whose file is gone.
+    let entry = super::RecentBrush::new(super::BrushKey::Preset("Not there".into())).size(100.0);
+    let ctx = h.ctx.clone();
+    super::run_recent(h.state_mut(), &ctx, entry, &[]);
+    let app = h.state();
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some("Soft Round"), "the failed pick keeps the brush");
+    assert_eq!(app.session.tools.brush.size, 30.0, "and its size");
+}
+
+#[test]
 fn a_click_on_an_entry_applies_it_at_its_size_and_switches_to_its_tool() {
     let mut h = canvas(Tool::Eraser);
     use_brush(&mut h, "Hard Round", 100);
