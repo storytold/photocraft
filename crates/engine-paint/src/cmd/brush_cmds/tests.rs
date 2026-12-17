@@ -2106,6 +2106,7 @@ fn a_brush_dab_into_a_feathered_mask_damages_the_feathers_halo() {
     let dab = dab_at(&mut s, 200, 200);
     assert_eq!(s.active().unwrap().last_damage, Some(dab));
     assert!(unchanged_outside(&before, &s.active().unwrap().doc, dab));
+}
 
 /// A transparent (or, for erasing, black-filled) layer with Pressure for Opacity on and an Opacity Jitter of 100 %
 /// stored under an unchecked Transfer (#23682).
