@@ -1,6 +1,6 @@
 //! Full Screen entry from the toolbar and View menu asks before changing the window mode (#19189).
 //! Keyboard cycling and the other screen modes retain their shell routes.
-use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StackDialog, StandardPrompt};
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::runtime::commands::{
     self, Binding, CommandDef, CommandDefError, CommandRef, CommandScope, CommandSet, EditCommand, FireSource, Fired, Platform,
 };
@@ -65,7 +65,7 @@ pub(crate) fn after_menu(app: &mut PhotocraftApp, ui: &egui::Ui) {
         return;
     }
     let chain = Env::of(ui).view().command_chain().clone();
-    let Some((_, fired)) = commands::take_around::<ScreenSelection<true>>(ui.ctx(), ui.id(), &chain) else { return };
+    let Some((_, fired)) = commands::take_around::<ScreenSelection<true>>(ui.ctx(), ui.scope_id(), &chain) else { return };
     if matches!(fired.source, FireSource::Menu) {
         let _ = ask(app);
     } else {
@@ -113,15 +113,14 @@ pub(crate) fn finish_cycle(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 pub(crate) fn ask(app: &mut PhotocraftApp) -> Result<DialogId, DialogId> {
-    let mut prompt = StandardPrompt::custom(tl!("Press Tab to show or hide the panels. Move the pointer to a screen edge to reveal a hidden panel."))
+    let prompt = StandardPrompt::custom(tl!("Press Tab to show or hide the panels. Move the pointer to a screen edge to reveal a hidden panel."))
         .title(tl!("Message"))
         .paragraph(tl!("Press F or Escape to return to Standard Screen Mode."))
         .button(PromptChoice::Proceed, tl!("Full Screen"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .dont_show_again()
         .tag(PendingFullScreen { previous: app.ui.view.screen_mode });
-    // This notice always starts unchecked, including after Reset All Warning Dialogs.
-    prompt.set_json_field(app.ctx(), "skip", serde_json::json!(false)).expect("the prompt offers a skip checkbox");
+    // Keep this notice unchecked after Reset All Warning Dialogs as well.
     let id = alerts::open_prompt(app, prompt)?;
     let _ = alerts::take_restored(app, PREF);
     Ok(id)
