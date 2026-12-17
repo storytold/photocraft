@@ -277,14 +277,43 @@ fn opentype_tag(key: &str) -> Option<&'static str> {
 /// Standard Ligatures also stands for.
 const OPENTYPE_ROW_TAGS: [&str; 11] = ["liga", "clig", "calt", "dlig", "swsh", "onum", "salt", "titl", "ornm", "ordn", "frac"];
 
-/// How often a Type › OpenType row was left to the engine because the font engine was busy (a background job holds
-/// it). The menu facts include it, so the held menu is built again, until the engine is free and the rows read its
-/// faces (#18314).
+/// Odd while a Type › OpenType row left to the engine waits for the font engine a background job holds, even once the
+/// engine has been free again. The menu facts include it: it holds still however often the rows are read meanwhile, so
+/// the held menu is not built on every pass, and moves once the engine is free, so it is built again then (#18314).
+static OPENTYPE_DEFERRAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How often a row was left to the engine, so a test can tell that a read of the rows was one of those.
+#[cfg(test)]
 static OPENTYPE_DEFERRED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// [`OPENTYPE_DEFERRED`], for the menu facts.
-pub(crate) fn opentype_deferred() -> u64 {
+#[cfg(test)]
+pub(super) fn opentype_deferred() -> u64 {
     OPENTYPE_DEFERRED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`OPENTYPE_DEFERRAL`], for the menu facts. Ends a pending deferral once the font engine is free.
+pub(crate) fn opentype_deferral() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let deferral = OPENTYPE_DEFERRAL.load(Relaxed);
+    if deferral.is_multiple_of(2) || !photocraft_text::try_shared().is_some_and(|engine| !matches!(engine.try_lock(), Err(std::sync::TryLockError::WouldBlock)))
+    {
+        return deferral;
+    }
+    // A failed exchange means another reader ended it first.
+    let _ = OPENTYPE_DEFERRAL.compare_exchange(deferral, deferral.wrapping_add(1), Relaxed, Relaxed);
+    OPENTYPE_DEFERRAL.load(Relaxed)
+}
+
+/// Marks a row as left to the engine for a busy font engine.
+fn defer_opentype() {
+    use std::sync::atomic::Ordering::Relaxed;
+    #[cfg(test)]
+    OPENTYPE_DEFERRED.fetch_add(1, Relaxed);
+    let deferral = OPENTYPE_DEFERRAL.load(Relaxed);
+    if deferral.is_multiple_of(2) {
+        // A failed exchange means another row marked it first.
+        let _ = OPENTYPE_DEFERRAL.compare_exchange(deferral, deferral.wrapping_add(1), Relaxed, Relaxed);
+    }
 }
 
 /// Whether a Type › OpenType row is available for the text the command behind it formats (the characters selected
@@ -295,7 +324,7 @@ pub(crate) fn opentype_deferred() -> u64 {
 /// languages greys every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals ›
 /// Default stays available otherwise. `None` leaves the row to the engine: other ids, no type layer, a run with no
 /// language (the engine's lock is not taken for it), a missing font, while the font scan still runs, or while a
-/// background job holds the font engine (the menu is built again once it is free, see [`opentype_deferred`]).
+/// background job holds the font engine (the menu is built again once it is free, see [`opentype_deferral`]).
 fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_engine::type_extra_cmds::{NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
     let key = id.strip_prefix("type.openType.")?;
@@ -315,7 +344,7 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
         Ok(held) => held,
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
-            OPENTYPE_DEFERRED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            defer_opentype();
             return None;
         }
     };

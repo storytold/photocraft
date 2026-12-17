@@ -91,8 +91,8 @@ struct SessionFacts {
     /// The installed plug-ins' revision: a plug-in's menu item needs it installed.
     plugins: u64,
     /// The shared font engine once its scan is done, by its generation: Type › OpenType rows read the features of the
-    /// run's face, which are unknown before the scan ends and change when fonts are registered (#18314); and how often
-    /// a row was left to the engine because a job held it, so the model is built again once it is free.
+    /// run's face, which are unknown before the scan ends and change when fonts are registered (#18314); and whether a
+    /// row left to the engine waits for a job to release it, so the model is built again once it is free.
     fonts: (Option<u64>, u64),
 }
 
@@ -259,7 +259,7 @@ impl<'a> RuleFacts<'a> {
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
                 undo_label: super::state::undo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
-                fonts: (photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferred()),
+                fonts: (photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,

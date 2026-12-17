@@ -580,12 +580,32 @@ fn the_rows_do_not_wait_for_a_busy_font_engine() {
     let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
     app.run("type.setStyle", json!({"layer": layer, "language": "nl"})).unwrap();
     assert!(!settled(|| crate::menus::is_enabled(&app, "type.openType.fractions")), "Dutch greys Fractions");
-    let before = crate::menus::facts::key(&app);
+    // Read with no deferral pending: one that another test left behind would already be in the key.
+    let before = loop {
+        wait_for_free_font_engine();
+        let deferral = super::dispatch::opentype_deferral();
+        let key = crate::menus::facts::key(&app);
+        if deferral.is_multiple_of(2) && super::dispatch::opentype_deferral() == deferral {
+            break key;
+        }
+    };
     let busy = photocraft_text::shared().lock().unwrap();
     // The same thread holds the engine: a blocking lock would never return here.
     assert!(crate::menus::is_enabled(&app, "type.openType.fractions"), "left to the engine while the font engine is busy");
     assert_ne!(crate::menus::facts::key(&app), before, "the menu is built again after a row was left to the engine");
+    let pending = super::dispatch::opentype_deferral();
+    for _ in 0..4 {
+        crate::menus::model(&mut app, &ctx);
+        assert_eq!(super::dispatch::opentype_deferral(), pending, "builds while the engine stays busy do not move the facts");
+    }
     drop(busy);
+    for _ in 0..5000 {
+        wait_for_free_font_engine();
+        if super::dispatch::opentype_deferral() != pending {
+            break;
+        }
+    }
+    assert_ne!(super::dispatch::opentype_deferral(), pending, "the menu is built again once the engine is free");
     assert!(!settled(|| crate::menus::is_enabled(&app, "type.openType.fractions")), "greyed again once the engine is free");
     assert_eq!(settled(|| submenu_enabled_in(&crate::menus::model(&mut app, &ctx).bar)), Some(false), "the held menu is built with the face's Dutch entry");
 }
