@@ -652,13 +652,17 @@ impl BrushContext {
             && !pencil_pressure_floor_applies(b, d.pressure);
         let rm = float_round.then(|| float_radius_with_pencil_minimum(b, d)).flatten().unwrap_or(axis_rm);
         // The plain round Pencil tip at a measured size takes the reference's measured rim
-        // (#17698, #17699); other tips, sizes and poses keep the disc of radius `rm`.
+        // (#17698, #17699); other tips, sizes and poses keep the disc of radius `rm`. A dab
+        // whose size pen pressure lowered was not measured; full pressure is the measured click.
+        let pressure_sized =
+            d.pressure < 1.0 && (b.pressure_size || (b.shape_dynamics.enabled && b.shape_dynamics.size.control == crate::brush::Control::PenPressure));
         let rim = (aliased
             && mips.is_none()
             && !b.square
             && d.roundness >= 1.0
             && d.angle == 0.0
             && d.proj_scale >= 0.999
+            && !pressure_sized
             && !pencil_pressure_floor_applies(b, d.pressure))
         .then(|| self.rim_depth.and_then(|depth| measured_rim(depth, 2.0 * d.radius, b.pencil_rim_hardness.unwrap_or(hardness))))
         .flatten();

@@ -25,8 +25,13 @@ fn tip(size: f32, hardness: f32, erase: bool) -> BrushSettings {
 
 /// The pixels one click of `brush` marks: erased from an opaque layer, or painted on an empty one.
 pub(crate) fn click(fmt: PixelFormat, brush: &BrushSettings) -> Vec<(i32, i32)> {
+    click_at_pressure(fmt, brush, 1.0)
+}
+
+/// [`click`] with pen `pressure`.
+pub(crate) fn click_at_pressure(fmt: PixelFormat, brush: &BrushSettings, pressure: f32) -> Vec<(i32, i32)> {
     let mut s = if brush.erase { Surface::with_default(fmt, &[0.0, 0.0, 1.0, 1.0]) } else { Surface::new(fmt) };
-    render_stroke(&mut s, brush, &[StrokePoint::new(AT.0, AT.1, 1.0)], None, false, 1.0);
+    render_stroke(&mut s, brush, &[StrokePoint::new(AT.0, AT.1, pressure)], None, false, 1.0);
     let r = (brush.size / 2.0).ceil() as i32 + 3;
     let mut marked = Vec::new();
     for y in 600 - r..=600 + r {
@@ -106,7 +111,7 @@ fn pencil_paints_the_pixels_the_eraser_erases() {
 
 /// The pixels whose centre lies within `size / 2` of the tip's grid centre, counted in doubled
 /// offsets (odd for an even size, even for an odd one).
-fn plain_disc(size: i32) -> usize {
+pub(crate) fn plain_disc(size: i32) -> usize {
     let offsets = || (-size - 2..=size + 2).filter(move |k| (k - size).rem_euclid(2) == 1);
     offsets().flat_map(|a| offsets().map(move |b| a * a + b * b)).filter(|&d2| d2 <= size * size).count()
 }

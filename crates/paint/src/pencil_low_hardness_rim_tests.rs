@@ -5,7 +5,7 @@
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 
-use super::pencil_disc_rim_tests::click;
+use super::pencil_disc_rim_tests::{click, click_at_pressure, plain_disc};
 use crate::brush::BrushSettings;
 
 const RGB8: PixelFormat = PixelFormat::RGBA8;
@@ -77,5 +77,14 @@ fn small_sizes_keep_their_pixels_at_every_hardness() {
 fn pencil_paints_the_pixels_the_eraser_erases_at_low_hardness() {
     for size in [35.0, 75.0, 300.0] {
         assert_eq!(click(RGB8, &tip(size, 0.0, false)), click(RGB8, &tip(size, 0.0, true)), "{size} px");
+    }
+}
+
+#[test]
+fn pressure_sized_dabs_keep_the_plain_disc() {
+    // Pressure for size was not measured: half pressure on a 200 px tip gives the plain 100 px disc.
+    for hardness in [1.0, 0.0] {
+        let brush = BrushSettings { pressure_size: true, ..tip(200.0, hardness, true) };
+        assert_eq!(click_at_pressure(RGB8, &brush, 0.5).len(), plain_disc(100), "hardness {hardness}");
     }
 }
