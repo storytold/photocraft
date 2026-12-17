@@ -2026,7 +2026,12 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                         PresetKey::Group(name) if !name.contains(SUBGROUP_SEP) => Some(name.clone()),
                         PresetKey::Group(_) | PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
                     });
-                    Some(Act::MoveFolder { from: from.clone(), before })
+                    let (from, before) = if panel.id == GRADIENTS.id {
+                        (gradient_decode(from), before.as_deref().map(gradient_decode))
+                    } else {
+                        (from.clone(), before)
+                    };
+                    Some(Act::MoveFolder { from, before })
                 }
                 PresetKey::Item(key) => {
                     let head = &remaining[..mv.to.min(remaining.len())];

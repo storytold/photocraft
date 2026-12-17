@@ -237,13 +237,6 @@ mod tests {
         assert_eq!(request.filters.len(), 1);
         assert_eq!(request.filters[0].extensions, ["grd"]);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use photocraft_engine::presets::{Group, gradients::GradientPreset};
-
     #[test]
     fn export_distinguishes_literal_separator_names_from_subgroup_rows() {
         let literal = "A\u{1f}B\u{1f}C";
