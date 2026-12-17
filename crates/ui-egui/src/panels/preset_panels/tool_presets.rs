@@ -118,10 +118,15 @@ pub(crate) fn renamed_row_key(key: &str, canonical_name: &str) -> String {
     if row_parts(key).0 == canonical_name { key.to_owned() } else { row_key(canonical_name, 0) }
 }
 
-pub(crate) fn row_matches(presets: &[photocraft_engine::presets::tools::ToolPreset], key: &str, snapshot: &Value) -> bool {
-    let (name, occurrence) = row_parts(key);
-    photocraft_engine::presets::tools::preset_index(presets, &name, occurrence.unwrap_or(0)).and_then(|i| serde_json::to_value(&presets[i]).ok()).as_ref()
-        == Some(snapshot)
+/// A delayed action must still refer to the same occurrence in the same library.
+/// Equal rows can shift into the same ordinal after a deletion. Compare the whole
+/// ordered list and its source, while allowing writes to unrelated preset metadata.
+pub(crate) fn dialog_snapshot(app: &PhotocraftApp) -> Value {
+    json!({"source": revision(app).0, "rows": app.session.presets().tool_presets})
+}
+
+pub(crate) fn dialog_matches(app: &PhotocraftApp, snapshot: &Value) -> bool {
+    *snapshot == dialog_snapshot(app)
 }
 
 pub(crate) fn row_index(app: &PhotocraftApp, key: &str) -> Option<usize> {
@@ -340,10 +345,10 @@ mod tests {
             photocraft_engine::presets::tools::ToolPreset { name: "Ink".into(), tool: "brush".into(), options: serde_json::json!({"brush": {"size": 80}}) },
         ];
         let key = super::row_key("Ink", 1);
-        let snapshot = serde_json::to_value(&rows[1]).unwrap();
-        assert!(super::row_matches(&rows, &key, &snapshot));
+        let snapshot = serde_json::to_value(&rows).unwrap();
+        assert_eq!(super::row_parts(&key), ("Ink".into(), Some(1)));
         rows.swap(0, 1);
-        assert!(!super::row_matches(&rows, &key, &snapshot));
+        assert_ne!(serde_json::to_value(&rows).unwrap(), snapshot);
     }
 
     #[test]

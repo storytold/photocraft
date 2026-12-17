@@ -437,3 +437,44 @@ fn external_edit_follows_the_selected_duplicate_or_clears_ambiguous_rows() -> Re
     h.run_steps(2);
     Ok(())
 }
+
+#[test]
+fn delayed_duplicate_actions_check_the_ordered_library() -> Result<(), String> {
+    use crate::panels::preset_panels::tool_presets as rows;
+    let key = rows::row_key("Print Size", 1);
+    let preset = ToolPreset { name: "Print Size".into(), tool: "crop".into(), options: json!({"width": 100}) };
+    for rename in [false, true] {
+        for change in [false, true] {
+            let mut app = app(Services::default())?;
+            app.session.presets_mut().tool_presets = vec![preset.clone(); 3];
+            app.session.presets_mut().tool_presets_sorted = false;
+            select(&mut app, &key);
+            fire(&mut app, if rename { ToolPresetsCommand::Rename } else { ToolPresetsCommand::Delete });
+            let name_id = if rename { Some(name_dialog(&mut app).expect("rename opens")) } else { None };
+            let question = if rename { None } else { Some(crate::dialogs::alerts::prompt_tagged::<PendingToolPresetDelete>(&app).expect("delete opens")) };
+            if change {
+                app.run("tool.presets.edit", json!({"action": "delete", "preset": "Print Size", "occurrence": 0}))?;
+            } else {
+                app.run("tool.presets.save", json!({"path": "fixture.preset", "listOnly": true}))?;
+                app.run("tool.presets.list", json!({}))?;
+            }
+            if let Some(id) = name_id {
+                let ctx = app.ctx().clone();
+                app.framework.dialogs.set_json_field(&ctx, id, "name", json!("Renamed"))?;
+                crate::dialogs::testing::confirm(&mut app, id)?;
+            } else if let Some(question) = question {
+                let ctx = app.ctx().clone();
+                crate::dialogs::confirm(&mut app, &ctx, question)?;
+            }
+            let names = names(&app);
+            if change {
+                assert_eq!(names, vec!["Print Size"; 2], "a shifted identical row is not mutated");
+            } else if rename {
+                assert_eq!(names, vec!["Print Size", "Renamed", "Print Size"]);
+            } else {
+                assert_eq!(names, vec!["Print Size"; 2]);
+            }
+        }
+    }
+    Ok(())
+}

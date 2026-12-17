@@ -28,7 +28,6 @@ use photocraft_engine::pattern_cmds::PatternLibrary;
 use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::presets::shapes::ShapePreset;
 use photocraft_engine::presets::styles::StylePreset;
-use photocraft_engine::presets::tools::ToolPreset;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -1449,18 +1448,18 @@ pub(super) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<Pr
         .collect()
 }
 
-struct PendingToolPresetDelete(String, ToolPreset);
+struct PendingToolPresetDelete(String, Value);
 
 fn ask_to_delete_tool_preset(app: &mut PhotocraftApp, name: &str) {
     let Some(index) = tool_presets::row_index(app, name) else { return };
-    let preset = app.session.presets().tool_presets[index].clone();
+    let preset = &app.session.presets().tool_presets[index];
     let question = crate::i18n::fmt(tl!("Delete the tool preset \"{name}\"?"), &[("name", &preset.name)]);
     let prompt = StandardPrompt::custom(question)
         .title(tl!("Delete Tool Preset").to_owned())
         .icon(craft::behavior::IconId::new("warning"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(PendingToolPresetDelete(name.to_owned(), preset));
+        .tag(PendingToolPresetDelete(name.to_owned(), tool_presets::dialog_snapshot(app)));
     // One question at a time: with another one open, say why nothing happened rather than drop the request.
     if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
         crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the tool preset again."));
@@ -1471,7 +1470,7 @@ fn ask_to_delete_tool_preset(app: &mut PhotocraftApp, name: &str) {
 pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(PendingToolPresetDelete(key, preset)) = answer.take_tag::<PendingToolPresetDelete>() else { return false };
     if answer.choice == PromptChoice::Proceed {
-        if !tool_presets::row_matches(&app.session.presets().tool_presets, &key, &serde_json::to_value(&preset).unwrap_or(Value::Null)) {
+        if !tool_presets::dialog_matches(app, &preset) {
             crate::dialogs::alerts::report_error(app, tl!("The tool preset changed. Select it again to delete it."));
         } else if run(app, "tool.presets.edit", merged(json!({"action": "delete"}), tool_presets::row_params(&key))).is_some() {
             app.ui.presets_ui.selected.remove(TOOL_PRESETS.id);
@@ -1840,7 +1839,7 @@ fn open_tool_preset_name(app: &mut PhotocraftApp, name: &str) {
     use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind};
     let Some(index) = tool_presets::row_index(app, name) else { return };
     let current = app.session.presets().tool_presets[index].name.clone();
-    let snapshot = serde_json::to_value(&app.session.presets().tool_presets[index]).ok();
+    let snapshot = tool_presets::dialog_snapshot(app);
     crate::dialogs::params::open_param_unsaved(
         app,
         TOOL_PRESET_NAME,
@@ -1884,7 +1883,7 @@ pub(crate) fn answer_tool_preset_name_alert(_app: &mut PhotocraftApp, _ctx: &egu
 fn run_tool_preset_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: craft::ui::patterns::form_dialogs::ParamResult) {
     let captured = crate::dialogs::params::captured(app, TOOL_PRESET_NAME);
     let Some(preset) = captured["key"].as_str().map(str::to_owned) else { return };
-    if !captured.get("snapshot").is_some_and(|snapshot| tool_presets::row_matches(&app.session.presets().tool_presets, &preset, snapshot)) {
+    if !captured.get("snapshot").is_some_and(|snapshot| tool_presets::dialog_matches(app, snapshot)) {
         crate::dialogs::alerts::report_error(app, tl!("The tool preset changed. Select it again to rename it."));
         return;
     }
