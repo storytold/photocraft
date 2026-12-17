@@ -398,7 +398,12 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             _ => None,
         };
         if let Some(value) = value {
-            fields.set(param.key.clone(), value);
+            let remembered_key = if command == super::auto_blend_ui::COMMAND && param.key == super::auto_blend_ui::METHOD {
+                super::auto_blend_ui::LAST
+            } else {
+                param.key.as_str()
+            };
+            fields.set(remembered_key.to_owned(), value);
             changed = true;
         }
     }
