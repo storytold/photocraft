@@ -40,7 +40,8 @@ fn mnemonic_letters(language: &str) -> &'static [(&'static str, char)] {
 /// shortcut recorder has the keyboard.
 ///
 /// A menu shown whole for one open (Show All Menu Items, a ⌘-click on its title, #14333) opens again in the pass after
-/// Show All Menu Items closed it, and shows as set in Edit › Menus again once the bar's menus close.
+/// Show All Menu Items closed it (as the overflow menu when its title is folded into "…"), and shows as set in
+/// Edit › Menus again once the bar's menus close or another menu opens in its place.
 pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (gate, _) = menu_gate(app);
     let ctx = ui.ctx().clone();
@@ -60,6 +61,7 @@ pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let shown = bar.show(ui);
     let command_opened = shown.command_opened.and_then(|at| model.bar.menus.get(at)).map(english);
+    let open_title = shown.open_title.and_then(|at| model.bar.menus.get(at)).map(english);
     let show_all = &mut app.menu_show_all;
     // The request holds until the menu shows: a pass egui discards drops the open.
     if shown.open || !reopen {
@@ -68,9 +70,14 @@ pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(title) = command_opened {
         show_all.full = Some(title);
         ctx.request_repaint();
-    } else if show_all.reopen.is_none() && !native && !shown.open && !craft::ui::menu::bar::is_open(&ctx) {
-        // Closed in this run of the bar and the pass before: the bar can run more than once in a pass.
-        show_all.full = None;
+    } else if show_all.reopen.is_none() && !native {
+        // Closed in this run of the bar and the pass before (the bar can run more than once in a pass), or another
+        // menu took its place: moving back to it is a new open, which hides the items again.
+        let closed = !shown.open && !craft::ui::menu::bar::is_open(&ctx);
+        let moved = open_title.is_some_and(|title| show_all.full.as_ref() != Some(&title));
+        if closed || moved {
+            show_all.full = None;
+        }
     }
 }
 

@@ -148,6 +148,21 @@ fn a_command_click_on_a_title_shows_every_item_for_that_open() -> Result<(), Str
 }
 
 #[test]
+fn moving_to_another_menu_ends_the_whole_view() -> Result<(), String> {
+    let mut h = harness()?;
+    click(&mut h, "Edit", Modifiers::COMMAND)?;
+    assert!(shown(&h, "Fade…"), "Ctrl+click shows Edit whole");
+    for title in ["File", "Edit"] {
+        let pos = h.query_by_label(title).ok_or(format!("no {title} title"))?.rect().center();
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(6);
+    }
+    assert!(craft::ui::menu::bar::is_open(&h.ctx), "Edit is open again");
+    assert!(!shown(&h, "Fade…") && shown(&h, "Show All Menu Items"), "back from File, Edit hides Fade… again");
+    Ok(())
+}
+
+#[test]
 fn agents_see_and_run_the_row() -> Result<(), String> {
     let mut app = app()?;
     let ctx = app.ctx().clone();
