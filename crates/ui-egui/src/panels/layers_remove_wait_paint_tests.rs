@@ -45,7 +45,14 @@ fn waiting_remove_dims_layer_paint_until_apply_or_reset() {
         let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
         assert!(panel.get_by_role_and_label(Role::TreeItem, "Paint test layer").accesskit_node().is_disabled());
         let dim = label_color(&h);
-        assert!(dim.a() < free.a(), "waiting paint {dim:?} is dimmer than {free:?}");
+        assert!(
+            dim.r() <= free.r()
+                && dim.g() <= free.g()
+                && dim.b() <= free.b()
+                && dim.a() <= free.a()
+                && (dim.r() < free.r() || dim.g() < free.g() || dim.b() < free.b() || dim.a() < free.a()),
+            "waiting paint {dim:?} is dimmer than {free:?}"
+        );
         assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
         let answered = if apply { crate::retouch_ui::remove_pending_commit(h.state_mut()) } else { crate::retouch_ui::remove_pending_cancel(h.state_mut()) };
         assert!(answered);
