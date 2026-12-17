@@ -88,7 +88,7 @@ pub(crate) fn listed_filter(app: &PhotocraftApp) -> Option<crate::smart_ui::Filt
     }
     let st = app.session.active()?;
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
-    PhotoLayers::new(app, st, &app.ui.layer_filter, false, picked).selected_filter()
+    PhotoLayers::new(app, st, crate::layer_filter_ui::listing(&app.ui), false, picked).selected_filter()
 }
 
 /// What the Layers panel's model is built from ([`PhotoLayers::new`]): the document as the session tracks it, whose
@@ -266,7 +266,7 @@ impl PhotoLayers {
             selected: st.selected_layers().to_vec(),
             isolated_layers: st.isolated_layers.clone(),
             fx_collapsed: st.fx_collapsed.clone(),
-            filter: ui.layer_filter.clone(),
+            filter: crate::layer_filter_ui::listing(ui).clone(),
             target,
             mask_target: ui.mask_target,
             vector_mask_target: ui.vector_mask_target,
@@ -396,7 +396,8 @@ impl LayerTree for PhotoLayers {
             match &l.content {
                 LayerContent::Raster(_) => LayerKind::Pixel,
                 LayerContent::Group(_) => LayerKind::Group,
-                LayerContent::Adjustment(_) => LayerKind::Adjustment,
+                // A filter layer works on what is beneath it, as an adjustment layer does.
+                LayerContent::Adjustment(_) | LayerContent::Filter(_) => LayerKind::Adjustment,
                 LayerContent::Fill(_) => LayerKind::Fill,
                 LayerContent::Text(_) => LayerKind::Text,
                 LayerContent::Shape(_) => LayerKind::Shape,

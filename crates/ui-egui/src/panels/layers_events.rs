@@ -235,7 +235,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
     let selection = st.selected_layers();
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &doc, active);
     let (targets, picked) = {
-        let tree = PhotoLayers::new(app, st, &app.ui.layer_filter, false, picked);
+        let tree = PhotoLayers::new(app, st, crate::layer_filter_ui::listing(&app.ui), false, picked);
         (tree.targets(), tree.selected_filter())
     };
     let layer = |id: &LayerId| doc.layer(*id);
@@ -520,6 +520,16 @@ fn activate(
                 actions.push(("layer.new.layerFromBackground".into(), if at_once { json!({}) } else { Value::Null }));
                 return;
             }
+            // A filter layer's thumbnail reopens its filter's dialog on the layer's parameters (#11408).
+            if on == ActivateOn::Thumbnail(LayerPart::Pixels) && l.frame.is_none() && matches!(l.content, LayerContent::Filter(_)) {
+                if active != Some(id) && !actions.is_empty() {
+                    run_actions(app, ctx, std::mem::take(actions));
+                }
+                if let Err(e) = crate::filter_layer_dialog::open(app, id) {
+                    crate::notices::error(app, e);
+                }
+                return;
+            }
             let command = match on {
                 ActivateOn::Thumbnail(LayerPart::LayerMask | LayerPart::VectorMask) => {
                     let kind = if on == ActivateOn::Thumbnail(LayerPart::VectorMask) { MaskKind::Vector } else { MaskKind::Pixel };
@@ -591,7 +601,7 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
         return None;
     }
     let p = targets_param(targets);
-    let filtered = app.ui.layer_filter.active();
+    let filtered = crate::layer_filter_ui::listing(&app.ui).active();
     let is_opacity = matches!(edit, LayerPropertyEdit::Opacity(_));
     match edit {
         LayerPropertyEdit::Blend(e) => {
