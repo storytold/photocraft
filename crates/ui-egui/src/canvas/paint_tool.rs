@@ -768,10 +768,11 @@ impl CanvasTool for PaintTool<'_> {
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         self.scope.with_app(|app| {
-            if app.brush_resize.active() {
-                return Cursor::Painted(PaintedCursor::Hidden);
-            }
             let tool = app.ui.tool;
+            if app.brush_resize.active() {
+                // The Brush shows the plain system arrow beside the size preview (#25363); the other tools keep it hidden.
+                return if tool == Tool::Brush { Cursor::System(CursorIcon::Default) } else { Cursor::Painted(PaintedCursor::Hidden) };
+            }
             // ⌥ on the Mixer Brush loads paint: its sample target, or the crosshair for precise cursors.
             if alt_loads_mixer(tool, cx.mods) && !cx.mods.cmd {
                 return if cx.precise() { Cursor::Painted(PaintedCursor::Crosshair) } else { sample_target() };
@@ -863,3 +864,7 @@ mod brush_escape_keeps_stroke_tests;
 #[cfg(test)]
 #[path = "pencil_auto_erase_chain_end_tests.rs"]
 mod pencil_auto_erase_chain_end_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_drag_cursor_tests.rs"]
+mod brush_resize_drag_cursor_tests;
