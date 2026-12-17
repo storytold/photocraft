@@ -467,6 +467,75 @@ fn justified_first_lines_end_at_the_edge_past_a_first_line_indent() {
 }
 
 #[test]
+fn rtl_justify_all_fills_box_from_left_edge_to_right_edge() {
+    let mut e = TextEngine::new();
+    let style = CharStyle { font_family: "Inter".into(), size_pt: 24.0, underline: true, ..Default::default() };
+    let make = |text: &str, shape: TextShape, ps: ParagraphStyle| {
+        let mut t = styled(text, style.clone());
+        t.shape = shape;
+        with_para(t, ps)
+    };
+    let box400 = TextShape::Box { x: 0.0, y: 0.0, width: 400.0, height: 200.0 };
+
+    // Control: Align Right stays flush against the right edge.
+    let right =
+        e.layout(&make("שלום עולם", box400.clone(), ParagraphStyle { align: TextAlign::Right, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+    assert!(right.lines[0].x0 > 100.0 && (right.lines[0].x1 - 400.0).abs() < 0.5, "align right: {:?}", right.lines[0]);
+
+    // Justify All on an RTL paragraph (explicit RTL and auto-detected RTL) fills 0..400 instead
+    // of starting at the right-aligned offset and overflowing past 400 (#24884).
+    for direction in [TextDirection::Rtl, TextDirection::Auto] {
+        let layer = make("שלום עולם", box400.clone(), ParagraphStyle { align: TextAlign::JustifyAll, direction, ..Default::default() });
+        let (l, rendered) = e.render(&layer, 72.0, PixelFormat::RGBA8);
+        let ln = &l.lines[0];
+        assert!(ln.x0.abs() < 0.5 && (ln.x1 - 400.0).abs() < 0.5, "{direction:?}: line must fill 0..400, got {ln:?}");
+        let min_c = l.clusters.iter().map(|c| c.x).fold(f32::MAX, f32::min);
+        let max_c = l.clusters.iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+        assert!(min_c.abs() < 0.5 && (max_c - 400.0).abs() < 0.5, "{direction:?}: clusters {min_c}..{max_c}");
+        assert!(l.glyphs.iter().all(|g| g.x >= -1.0 && g.x <= 401.0), "{direction:?}: glyphs out of box: {:?}", l.glyphs);
+        let min_d = l.decorations.iter().map(|d| d.x0).fold(f32::MAX, f32::min);
+        let max_d = l.decorations.iter().map(|d| d.x1).fold(f32::MIN, f32::max);
+        assert!(min_d.abs() < 0.5 && (max_d - 400.0).abs() < 0.5, "{direction:?}: underline {min_d}..{max_d}: {:?}", l.decorations);
+        assert!(rendered.rect.x0 >= -4 && rendered.rect.x1 <= 410, "{direction:?}: rendered rect {:?}", rendered.rect);
+    }
+
+    // Box offset, start/end indents, and first-line indent (on the right for RTL): the line starts
+    // at x + start_indent and ends at x + width - end_indent - first_line_indent.
+    let indented = make(
+        "שלום עולם",
+        TextShape::Box { x: 40.0, y: 10.0, width: 400.0, height: 200.0 },
+        ParagraphStyle {
+            align: TextAlign::JustifyAll,
+            direction: TextDirection::Rtl,
+            start_indent_pt: 15.0,
+            end_indent_pt: 10.0,
+            first_line_indent_pt: 20.0,
+            ..Default::default()
+        },
+    );
+    let l = e.layout(&indented, 72.0);
+    let ln = &l.lines[0];
+    assert!((ln.x0 - 55.0).abs() < 0.5 && (ln.x1 - 410.0).abs() < 0.5, "indented RTL JustifyAll: {ln:?}");
+
+    // Forced line break in a justified RTL paragraph: line 0 fills 0..400; under JustifyRight the
+    // last line stays right-aligned, under JustifyAll it also fills 0..400.
+    for align in [TextAlign::JustifyRight, TextAlign::JustifyAll] {
+        let l = e.layout(&make("שלום עולם\u{3}שלום", box400.clone(), ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+        assert_eq!(l.lines.len(), 2, "{align:?}");
+        assert!(l.lines[0].x0.abs() < 0.5 && (l.lines[0].x1 - 400.0).abs() < 0.5, "{align:?} forced-break line 0: {:?}", l.lines[0]);
+        if align == TextAlign::JustifyAll {
+            assert!(l.lines[1].x0.abs() < 0.5 && (l.lines[1].x1 - 400.0).abs() < 0.5, "JustifyAll last line: {:?}", l.lines[1]);
+        } else {
+            assert!(l.lines[1].x0 > 200.0 && (l.lines[1].x1 - 400.0).abs() < 0.5, "JustifyRight last line: {:?}", l.lines[1]);
+        }
+    }
+
+    // A single-cluster RTL line cannot be justified and stays aligned to the paragraph start edge.
+    let single = e.layout(&make("ש", box400, ParagraphStyle { align: TextAlign::JustifyAll, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+    assert!(single.lines[0].x0 > 200.0 && (single.lines[0].x1 - 400.0).abs() < 0.5, "single RTL cluster: {:?}", single.lines[0]);
+}
+
+#[test]
 fn justification_moves_each_glyph_and_underline_with_its_own_character() {
     // Kerning of -1000 after the space pulls "b" left of "a", so the clusters' starts are out of
     // order; each glyph and the underline's ends still move with the character they belong to.
