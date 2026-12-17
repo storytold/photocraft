@@ -172,3 +172,19 @@ pub fn split(app: &mut PhotocraftApp, id: &str, at: Option<[f64; 2]>) -> Result<
     }
     edit_session_warp(app, id, &p)
 }
+
+/// Whether `warp`, built over the box's frame `rect` and shown through the box at `quad`, is still the flat grid: its
+/// points are those of the flat grid of the same patches over the frame, carried through the box's map.
+pub(super) fn flat_in_box(warp: &Warp, rect: [f64; 4], quad: [[f64; 2]; 4]) -> bool {
+    let Some(h) = photocraft_algo::transform::Homography::rect_to_quad(rect, quad) else { return false };
+    let b = warp.bounds;
+    let mesh = warp.to_mesh(1, 1);
+    let over_rect = |s: f64, t: f64| [rect[0] + s * (rect[2] - rect[0]), rect[1] + t * (rect[3] - rect[1])];
+    let flat = BezierMesh::fit(&over_rect, mesh.us.clone(), mesh.vs.clone());
+    let tol = 1e-6 * ((b[2] - b[0]).abs() + (b[3] - b[1]).abs()).max(1.0);
+    mesh.points.len() == flat.points.len()
+        && mesh.points.iter().zip(&flat.points).all(|(p, q)| {
+            let (x, y) = h.apply(q[0], q[1]);
+            (p[0] - x).abs() <= tol && (p[1] - y).abs() <= tol
+        })
+}
