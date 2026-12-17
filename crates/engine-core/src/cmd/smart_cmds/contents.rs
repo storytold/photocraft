@@ -416,6 +416,21 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"document": index, "parentLayer": id.0}))
 }
 
+/// The source box the parent currently places. A PSD's stored size already defines that
+/// box, so fit the saved child directly to it. For native contents only the manifest is
+/// needed, and a link's recorded size avoids rereading a file that may have changed.
+fn parent_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    if let Some(frame) = placed_frame(sm) {
+        return Some(frame);
+    }
+    let size = match &sm.source {
+        SmartSource::Linked { .. } => sm.source_size?,
+        SmartSource::Embedded { bytes, .. } if photocraft_format::is_pcraft(bytes) => photocraft_format::read_manifest(bytes).ok()?.document.size,
+        SmartSource::Embedded { .. } => return source_box(doc, sm),
+    };
+    Some([0.0, 0.0, f64::from(size.width), f64::from(size.height)])
+}
+
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
 /// parent) and marks it saved. Returns false if `index` isn't an Edit Contents document.
 pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
@@ -432,9 +447,16 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
         if ids.is_empty() {
             return Err(other("the smart object's instances were removed"));
         }
+        let new = [0.0, 0.0, f64::from(child.size.width), f64::from(child.size.height)];
         for id in ids {
-            restate_psd_placement(doc, id)?;
+            let old = parent_frame(doc, smart(doc, id)?);
             let sm = smart_mut(doc, id)?;
+            if let Some(m) = old.and_then(|frame| fit_map(frame, new))
+                && !already_fitted(&m)
+                && m.inverse().is_some()
+            {
+                compose_fit(sm, &m, new);
+            }
             let name = match &sm.source {
                 SmartSource::Embedded { file_name, .. } => file_name.as_str(),
                 SmartSource::Linked { .. } => child.name.as_str(),

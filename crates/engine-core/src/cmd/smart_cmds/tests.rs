@@ -1021,6 +1021,34 @@ fn filters_follow_transforms() {
 }
 
 #[test]
+fn resized_contents_keep_each_parent_frame() {
+    let mut s = session(8);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(7, 5, 19, 13), &[0.0, 0.4, 0.8, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let original = convert(&mut s);
+    let copy = s.execute("layer.duplicate", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("edit.transform", json!({"layer": copy, "matrix": [0, 1, -1, 0, 48, 8]})).unwrap();
+    let frames = |s: &Session| {
+        let doc = &s.documents()[0].doc;
+        [original, copy].map(|id| smart(doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds())
+    };
+    let before = frames(&s);
+    s.execute("layer.smartObjects.editContents", json!({"layer": original})).unwrap();
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    let resized = s.active().unwrap().doc.size;
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(frames(&s), before);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(frames(&s), before, "saving again must not compound the fit");
+    s.execute("layer.smartObjects.editContents", json!({"layer": copy})).unwrap();
+    assert_eq!(s.active().unwrap().doc.size, resized);
+}
+
+#[test]
 fn edit_contents_updates_the_parent() {
     let mut s = session(8);
     paint(&mut s);
