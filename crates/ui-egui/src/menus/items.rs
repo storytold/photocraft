@@ -403,8 +403,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     rows
 }
 
-/// View › Pixel Aspect Ratio lists the user's list: the factory entries they deleted go, and the saved ratios follow
-/// the rest after a separator, as `Name (factor)`.
+/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let deleted = &app.ui.shell.deleted_pars;
     rows.retain(|r| r.command.id.strip_prefix("view.pixelAspectRatio.").is_none_or(|k| !deleted.iter().any(|d| d == k)));
@@ -424,7 +423,7 @@ fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         return;
     }
     let Some(last) = rows.iter().rposition(|r| r.path == path) else { return };
-    rows.splice(last + 1..last + 1, std::iter::once(Row::separator(&path)).chain(saved));
+    rows.splice(last + 1..last + 1, saved);
 }
 
 /// A run started with Use Legacy Undo Shortcuts (#18435): Edit's top block is the ⌘Z entry, named for what it

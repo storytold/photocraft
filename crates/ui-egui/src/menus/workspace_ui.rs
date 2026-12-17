@@ -1209,6 +1209,15 @@ mod tests {
         crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Scope", "ratio": 2.4})).unwrap();
         let items = par_items(&app);
         let last_preset = items.iter().position(|i| i.command.id == "view.pixelAspectRatio.anamorphic2To1").unwrap();
+        // The menu and Delete dialog use the same uninterrupted list of ratios.
+        let menu_keys: Vec<_> = crate::menus::menu_rows(&app)
+            .into_iter()
+            .filter(|r| r.path == ["View", "Pixel Aspect Ratio"])
+            .skip_while(|r| r.command.id != "view.pixelAspectRatio.square")
+            .map(|r| r.command.id)
+            .collect();
+        let dialog_keys: Vec<_> = pixel_aspect_entries(&app).into_iter().map(|e| e.command).collect();
+        assert_eq!(menu_keys, dialog_keys);
         let saved: Vec<(&str, Option<bool>, bool)> = items[last_preset + 1..].iter().map(|i| (i.label.as_str(), i.kind.checked(), i.enabled)).collect();
         assert_eq!(saved, [("Cinema (1.25)", Some(false), true), ("Scope (2.4)", Some(true), true)]);
         assert!(crate::menus::is_live(&format!("{SAVED_PAR}Cinema")));
