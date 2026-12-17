@@ -386,6 +386,18 @@ fn layer_id_params_stay_out_of_the_dialog() {
     assert!(!fields_of(&app, id).contains("reference"), "no reference field");
 }
 
+/// Round Corners' radius has no default in the command (it is required), but its dialog opens at 10 px, not at the
+/// range's 1 px minimum where the first preview shows almost no rounding (#9820).
+#[test]
+fn round_corners_dialog_opens_at_ten_pixels() {
+    const CMD: &str = "shape.roundCorners";
+    let mut app = new_app();
+    let spec = photocraft_engine::commands::find(CMD).unwrap().params;
+    let rows = params(&mut app, CMD, spec);
+    let radius = rows.iter().find(|row| row.key == "radius").expect("a radius row");
+    assert!(matches!(radius.kind, ParamKind::Range { default, .. } if default == 10.0), "the radius row opens at 10 px: {:?}", radius.kind);
+}
+
 #[test]
 fn convert_to_shape_dialog_only_offers_tolerance() {
     const CMD: &str = "select.convertToShape";
@@ -1098,16 +1110,23 @@ fn every_dialog_default_runs_without_float_type_errors() {
     let ids: Vec<&str> = photocraft_engine::command_specs().iter().map(|c| c.id).filter(|id| has_dialog(id)).collect();
     assert!(ids.len() > 100, "{} dialogs", ids.len());
     let mut failures = Vec::new();
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 24, "height": 24})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let (base_doc, base_active) = (st.doc.clone(), st.active_layer);
     for id in ids {
-        let mut app = new_app();
-        app.run("file.new", json!({"width": 24, "height": 24})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
         let Ok(dialog) = open(&mut app, id) else { continue };
         // PLAN: the params are the dialog's fields as JSON; dialogs-w24's `run_command` builds the same map.
         let params = params_json(&fields_of(&app, dialog));
-        let st = app.session.active().unwrap();
-        let (doc, active) = ((*st.doc).clone(), st.active_layer);
-        if let Err(e) = app.session.execute(id, params.clone()) {
+        app.framework.dialogs = craft::ui::dialog::DialogHost::new();
+        let (doc, active) = ((*base_doc).clone(), base_active);
+        let mut s_ok = photocraft_engine::Session::new();
+        s_ok.add_document(doc.clone(), None);
+        if let Some(a) = active {
+            s_ok.select_layer(a).unwrap();
+        }
+        if let Err(e) = s_ok.execute(id, params.clone()) {
             let e = e.to_string();
             if float_type_error(&e) {
                 failures.push(format!("{id} OK {params}: {e}"));

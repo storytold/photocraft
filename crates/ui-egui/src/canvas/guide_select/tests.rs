@@ -226,10 +226,16 @@ fn edit_selected_guides_takes_arithmetic_in_the_position() {
 #[test]
 fn editing_an_uncoloured_guide_keeps_the_preference_colour_unless_one_is_chosen() {
     let mut app = app();
+    app.session
+        .edit("Legacy guide fixture", |doc, _| {
+            doc.guides.set_color(true, 50.0, None);
+            Ok(())
+        })
+        .unwrap();
     select(&mut app, true, 0);
     let mut h = harness(app);
     let id = open_edit(&mut h);
-    // The default preference colour is Cyan's, so a guide dragged from a ruler shows as Cyan.
+    // A legacy uncoloured guide uses the default Cyan preference.
     assert_eq!(rgb8(&fields(h.state(), id)["color"]), [0x4a, 0xff, 0xff]);
     // A refused position leaves the dialog open and the guide untouched.
     assert!(set_field(&mut h, id, "position", json!("far")).is_err());
@@ -244,7 +250,13 @@ fn editing_an_uncoloured_guide_keeps_the_preference_colour_unless_one_is_chosen(
     confirm(&mut h, id);
     assert_eq!(h.state().session.active().unwrap().doc.guides.color(true, 50.0), Some([0xff, 0xff, 0x00]));
     // A preference colour that isn't a named one shows as itself (Custom…).
-    h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 120})).unwrap();
+    h.state_mut()
+        .session
+        .edit("Legacy guide fixture", |doc, _| {
+            doc.guides.vertical.push(120.0);
+            Ok(())
+        })
+        .unwrap();
     h.state_mut().run("prefs.set", json!({"path": "guidesGridAndSlices.guideColor", "value": "#123456"})).unwrap();
     select(h.state_mut(), true, 1);
     let id = open_edit(&mut h);

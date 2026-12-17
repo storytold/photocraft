@@ -45,6 +45,18 @@ pub fn import(_name: &str, _bytes: &[u8], _opts: &ImportOptions, _ctl: &Interrup
     Err(IoError::Unsupported("PDF import needs the desktop build".into()))
 }
 
+/// How many pages the PDF `bytes` has, without rendering any; `None` when it can't be read.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_count(bytes: &[u8]) -> Option<usize> {
+    craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).ok().map(|pdf| pdf.pages().len())
+}
+
+/// The web build reads no PDF.
+#[cfg(target_arch = "wasm32")]
+pub fn page_count(_bytes: &[u8]) -> Option<usize> {
+    None
+}
+
 /// Renders the selected PDF pages and opens each as one artboard.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {

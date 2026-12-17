@@ -2,7 +2,9 @@
 //!
 //! The reference application still lets you click and type there and shows the text while editing;
 //! the commit leaves **no type layer** and a selection in the shape of the glyphs, as one history
-//! state named "New Type Layer", and paints nothing. [`super::type_cmds::commits_as_selection`] is
+//! state named "New Type Layer". The Type tool's commit also paints the glyphs (#17918, with
+//! `fillGlyphs`, tested in `photocraft-engine-vector`); [`commit`] here makes the selection only.
+//! [`super::type_cmds::commits_as_selection`] is
 //! that mode check and [`super::type_cmds::name_selection_commit`] the step's name; the conversion
 //! is the Type Mask tools' `type.createSelection` with `removeLayer`, coalesced into the typing
 //! session, which is what [`commit`] below runs and what `ui-egui`'s `commit_here` now does for the

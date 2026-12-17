@@ -35,7 +35,7 @@ fn mappings(layer: &Layer, frames: (Rect, Rect), canvas: Rect, layout: Option<&G
     gradients(layer)
         .map(|(gradient, stroke)| {
             if stroke {
-                let frame = strokes.as_mut().and_then(|strokes| strokes.next()).copied().unwrap_or(frames.0);
+                let frame = strokes.as_mut().and_then(|strokes| strokes.next()).copied().flatten().unwrap_or(frames.0);
                 GradientMapping::for_effect(gradient, frame)
             } else {
                 GradientMapping::for_overlay(gradient, photocraft_compose::gradient_overlay_box(gradient, frames.1, canvas))

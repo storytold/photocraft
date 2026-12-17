@@ -26,7 +26,7 @@ fn panel(app: Box<PhotocraftApp>) -> H {
             let app: &mut PhotocraftApp = app;
             let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id).cloned()));
             if let Some(layer) = layer {
-                crate::layer_props_ui::properties(app, ui, &layer, false);
+                crate::layer_props_ui::properties(app, ui, &layer, false, None);
             }
         },
         app,

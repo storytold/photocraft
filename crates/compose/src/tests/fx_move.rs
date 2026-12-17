@@ -49,7 +49,7 @@ fn glow_fx(technique: GlowTechnique, source: GlowSource) -> Glow {
 }
 
 fn stroke_fx(size: f32, position: StrokePosition) -> Effect {
-    Effect::Stroke(StrokeFx { common: common(), size, position, paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)), overprint: false })
+    Effect::Stroke(StrokeFx { common: common(), size, position, paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)), overprint: false, fill: Default::default() })
 }
 
 fn bevel(technique: BevelTechnique, texture: Option<BevelTexture>) -> Effect {
@@ -227,6 +227,7 @@ fn non_local_effects_rebuild_after_a_move() {
         position: StrokePosition::Outside,
         paint: FxPaint::Gradient(Gradient::default()),
         overprint: false,
+        fill: Default::default(),
     });
     let stacks = [
         ("precise glow", Effect::OuterGlow(glow_fx(GlowTechnique::Precise, GlowSource::Edge))),
@@ -247,8 +248,14 @@ fn group_maps_rebuild_when_canvas_changes_a_child_gradient_stroke() {
     let gradient = Gradient { opacity_stops: vec![(0.0, 1.0), (1.0, 0.0)], align: false, ..Gradient::default() };
     let mut child = Layer::raster("child", PixelFormat::RGBA8);
     child.surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
-    child.effects.items =
-        vec![Effect::Stroke(StrokeFx { common: common(), size: 3.0, position: StrokePosition::Outside, paint: FxPaint::Gradient(gradient), overprint: false })];
+    child.effects.items = vec![Effect::Stroke(StrokeFx {
+        common: common(),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Gradient(gradient),
+        overprint: false,
+        fill: Default::default(),
+    })];
     let mut group = Layer::group("group", vec![child]);
     group.effects.items = vec![Effect::DropShadow(shadow_fx(4.0, 3.0))];
     let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::WHITE);

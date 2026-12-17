@@ -8,7 +8,10 @@
 //!   TIFF, PSD…) into a sampled-tip brush preset, as Edit › Define Brush Preset does with a
 //!   selection: dark pixels paint, white and transparent ones don't (TOOL-213-12).
 //! - `gradient.presets.importGrd` adds the gradients of a `.grd` file (version 5) to the
-//!   Gradients panel library under its file group, preserving nested folder paths.
+//!   Gradients panel library under its file group: the file's top folders become subgroups, deeper
+//!   folders stay on each preset for a later export.
+//! - `gradient.presets.exportGrd` writes the selected gradients and groups as a version 5 `.grd`
+//!   with the folder hierarchy block (#17725); no history state.
 //!
 //! [`BrushSettings`]: photocraft_paint::BrushSettings
 
@@ -364,7 +367,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Selected Gradients…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".grd file"?, "presets":[string]? (exact gradient names), "groups":[string | [string]]? (exact top-level group names or full folder paths)} → {count, bytes, path? or data (base64 with no path)}"##,
+            params: r##"{"path":".grd file"?, "presets":[string]? (exact gradient names), "groups":[string | [string]]? (exact group names, or [group, subgroup, deeper folders…] paths)} → {count, bytes, path? or data (base64 with no path)}"##,
             enabled: always,
             run: export_grd,
             journal: false,
@@ -416,13 +419,25 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut missing_presets = presets.clone();
     let mut gradients = Vec::new();
     let mut folders = Vec::new();
-    for group in &s.presets().gradients {
-        let folder = group.name.as_str();
-        missing_groups.remove(&[folder][..]);
-        for preset in &group.items {
+    // The library in drawing order (a group's subgroups before its own presets, as `Group::all_items`), each preset
+    // with the path of the group (and subgroup) holding it.
+    let library = &s.presets().gradients;
+    let mut entries: Vec<(Vec<&str>, &crate::presets::gradients::GradientPreset)> = Vec::new();
+    for group in library {
+        missing_groups.remove(&[group.name.as_str()][..]);
+        for sub in &group.subgroups {
+            missing_groups.remove(&[group.name.as_str(), sub.name.as_str()][..]);
+            entries.extend(sub.items.iter().map(|preset| (vec![group.name.as_str(), sub.name.as_str()], preset)));
+        }
+        entries.extend(group.items.iter().map(|preset| (vec![group.name.as_str()], preset)));
+    }
+    // A preset named in `presets` is the first one of that name in drawing order, as `find` picks it.
+    let mut named = std::collections::BTreeSet::new();
+    for (base, preset) in entries {
+        {
             let name = preset.name.as_str();
             missing_presets.remove(name);
-            let folder_path: Vec<_> = std::iter::once(folder).chain(preset.folder.iter().map(String::as_str)).collect();
+            let folder_path: Vec<_> = base.into_iter().chain(preset.folder.iter().map(String::as_str)).collect();
             let mut group_selected = false;
             // Match exact path components. Selecting a folder includes its descendants.
             for depth in 1..=folder_path.len() {
@@ -430,7 +445,7 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
                 missing_groups.remove(prefix);
                 group_selected |= groups.contains(prefix);
             }
-            if !group_selected && !presets.contains(name) {
+            if !group_selected && !(presets.contains(name) && named.insert(name)) {
                 continue;
             }
             let stops = preset
@@ -554,7 +569,7 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
     // Same default as the group insertion below and the documented contract (#10640).
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
     let mut taken =
-        UniqueNames::new_exact(s.presets().gradients.iter().filter(|g| !replace || g.name != group).flat_map(|g| g.items.iter().map(|i| i.name.as_str())));
+        UniqueNames::new_exact(s.presets().gradients.iter().filter(|g| !replace || g.name != group).flat_map(|g| g.all_items()).map(|i| i.name.as_str()));
     let original_names: Vec<String> =
         grads.iter().enumerate().map(|(i, g)| if g.name.trim().is_empty() { format!("Gradient {}", i + 1) } else { g.name.trim().to_string() }).collect();
     let mut reserved = taken.taken.clone();
@@ -602,6 +617,25 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "the file holds no gradients PhotoCraft can use (noise gradients only)"));
     }
     let names: Vec<String> = items.iter().map(|g| g.name.clone()).collect();
+    // The file's folders: its top folders become subgroups of the file's group (the panel draws one level of them);
+    // deeper folders stay on each preset, so an export writes the whole path again.
+    let mut imported = Group::new(&group, Vec::new());
+    let mut deeper = false;
+    for mut item in items {
+        if item.folder.is_empty() {
+            imported.items.push(item);
+            continue;
+        }
+        let top = item.folder.remove(0);
+        deeper |= !item.folder.is_empty();
+        match imported.subgroups.iter_mut().find(|sub| sub.name == top) {
+            Some(sub) => sub.items.push(item),
+            None => imported.subgroups.push(Group::new(&top, vec![item])),
+        }
+    }
+    if deeper {
+        warnings.push("gradient folders inside folders are shown in their outer folder (an export keeps them)".to_string());
+    }
     let st = s.presets_mut();
     // As with brushes: a new group beside one of the same name unless `replace` (#10640).
     let group = if replace {
@@ -610,7 +644,8 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         free_group(&group, usize::MAX, usize::MAX, |g| st.gradients.iter().any(|x| x.name == g))
     };
-    st.gradients.push(Group::new(&group, items));
+    imported.name.clone_from(&group);
+    st.gradients.push(imported);
     presets_changed(s);
     Ok(json!({"group": group, "imported": names, "count": names.len(), "warnings": warnings}))
 }

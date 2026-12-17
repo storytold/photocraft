@@ -539,7 +539,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let (bounds, cov) = if timed {
             photocraft_paint::retouch::stationary_airbrush_coverage_within(&stroke, MAX_STROKE_PIXELS)
-                .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
+                .ok_or_else(|| bad(CMD, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."))?
         } else if erase {
             photocraft_paint::retouch::coverage_with_renderer(&stroke, MAX_STROKE_PIXELS, history_eraser_renderer(&stroke, p, surf.format()))
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?

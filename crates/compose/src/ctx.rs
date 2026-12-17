@@ -150,6 +150,12 @@ impl<'a> Ctx<'a> {
     }
 
     pub(crate) fn apply_adjustment(&self, adj: &photocraft_doc::Adjustment, buf: &mut Buffer) {
+        // RAW Develop develops each tile as its part of the canvas, so Vignette and Grain line up
+        // across tiles (#1755).
+        if let photocraft_doc::Adjustment::RawDevelop { settings } = adj {
+            adjust::raw_develop::apply(settings, buf, self.canvas, Some(self.depth), self.mode);
+            return;
+        }
         let cached = self.tone_luts.iter().find(|(a, _)| std::ptr::eq(*a, adj));
         // Without a cached table, only a stand-in's tables (unrounded Curves) are built here;
         // other documents take `apply_in`, which builds the same tables as `for_doc` would.

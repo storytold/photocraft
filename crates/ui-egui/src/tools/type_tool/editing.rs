@@ -19,6 +19,29 @@ pub(super) fn take_editor_focus(ctx: &egui::Context) {
     }
 }
 
+/// The numeric keypad's Enter commits the type edit, while the main Enter key types a line break, as in the reference
+/// application (#15084). egui reports both as `Key::Enter`; the keypad's press carries `Key::NumpadEnter` as its
+/// physical key, on the desktop and the web. Before the frame takes its input, that press gets Cmd held while the type
+/// editor has the keyboard, so it is the editor's Commit Text chord (Ctrl+Enter, ⌘Return): it ends the session as that
+/// chord does, and waits as it does while an input method composes. Any Shift or Alt held with it is dropped, as the
+/// Commit chord is exactly Cmd+Enter and the others would reach the path shortcuts. With the keyboard in a panel
+/// field the keypad Enter stays that field's Enter.
+pub(crate) fn keypad_enter_commits(app: &PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let keypad_enter = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::NumpadEnter), .. });
+    if app.ui.text_edit.is_none() || !raw.events.iter().any(keypad_enter) {
+        return;
+    }
+    if !app.canvas_tools.type_tool.editor.is_some_and(|editor| focus::is_focused(ctx, editor)) {
+        return;
+    }
+    let platform = craft::keymap::egui::platform(ctx);
+    for event in &mut raw.events {
+        if let egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::NumpadEnter), modifiers, .. } = event {
+            *modifiers = craft::keymap::Mods { cmd: true, ..Default::default() }.to_egui(platform);
+        }
+    }
+}
+
 /// Start editing an existing type layer. Like Photoshop, editing shows the text as the type
 /// engine lays it out, so a PSD layer is re-rendered first (inside the edit session's history
 /// step, so Cancel brings Photoshop's pixels back).
@@ -297,13 +320,16 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
         let face = super::selected_style(&style);
         super::defaults::apply_defaults(app, &json!({"font": style.font_family, "fontStyle": face}));
     }
-    app.ui.type_insertion_style = None;
     // A box drag in progress keeps the box it reached, as when every move was applied.
     crate::type_box_preview::flush(app);
     crate::type_font_preview::clear(app);
     let current = app.session.active_index();
     let Some(home) = app.ui.text_edit.as_ref().map(|ed| edit_home(app, ed)) else {
-        return commit_here(app, by_user);
+        commit_here(app, by_user);
+        if app.ui.text_edit.is_none() {
+            app.ui.type_insertion_style = None;
+        }
+        return;
     };
     match home {
         Some(home) if Some(home) != current => {
@@ -323,7 +349,14 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
             crate::type_transform::reset(app);
             app.ui.text_edit = None;
             app.ui.text_edit_return_tool = None;
+            app.ui.type_mask_layer_changes = None;
         }
+    }
+    // Most commit paths end the edit and discard its caret-only style. A refused in-place glyph
+    // projection deliberately keeps the editor open for retry, so keep the requested insertion
+    // style with that live edit (including a requested font behind a displayed fallback run).
+    if app.ui.text_edit.is_none() {
+        app.ui.type_insertion_style = None;
     }
 }
 
@@ -411,14 +444,22 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             .session
             .active()
             .is_some_and(|st| text_layer(&st.doc, layer).is_some_and(|text| photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text)));
-    if projects_glyphs
-        && let Err(error) = app.run(
-            "type.createSelection",
-            json!({"layer": pending.layer, "removeLayer": true, "operation": "new", "coalesce": pending.session.as_str(), "fillGlyphs": true}),
-        )
+    let projection = projects_glyphs
+        .then(|| json!({"layer": pending.layer, "removeLayer": true, "operation": "new", "coalesce": pending.session.as_str(), "fillGlyphs": true}));
+    let projected = projection.map(|params| app.run("type.createSelection", params));
+    // The engine paints only a single shown, unlocked image layer (#17918); otherwise the commit
+    // is the selection alone, which the status line says instead of passing it off as painted.
+    if let Some(Ok(result)) = &projected
+        && result.get("filled") == Some(&json!(false))
     {
-        app.ui.status = error;
+        app.ui.status = tl!("The text was selected but not painted: the image layer is hidden or locked, or there is more than one.").into();
+        app.ui.status_error = false;
+    }
+    let mut refusal = None;
+    if let Some(Err(error)) = projected {
+        app.ui.status = error.clone();
         app.ui.status_error = true;
+        refusal = Some(error);
         // Only a commit the user makes in place keeps the editor for an explicit retry. After a
         // tool, layer or document switch the frame would resubmit the same commit every pass and
         // the kept editor would hold other tools' keys: that edit ends with its Type layer kept,
@@ -429,6 +470,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         projects_glyphs = false;
     }
     let Some(ed) = app.ui.text_edit.take() else { return };
+    app.ui.type_mask_layer_changes = None;
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -453,8 +495,11 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.status = e;
             app.ui.status_error = true;
         }
+        // No selection was made: take the session back as Cancel does, which also removes the
+        // hidden working layer when an edit of the layer kept active (Properties) ended its
+        // history run and the undo stopped short of it.
         if current_text(app, LayerId(ed.layer)).is_some() {
-            undo_session(app, &ed);
+            cancel_mask(app, &ed);
         }
         return;
     }
@@ -484,6 +529,12 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     } else if ed.created {
         let name = photocraft_engine::type_cmds::layer_name(&text);
         let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
+        // A refused Indexed/Bitmap commit ended by a switch keeps its type layer: re-show the
+        // refusal, which the rename's success just cleared (`app::commands`).
+        if let Some(error) = refusal {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
     } else if ends_an_edit && worked_on_layer(app, &ed) && !session_recorded(app, &ed) {
         // Ending an edit of an existing layer is a step of its own even when the session changed
         // nothing (#12050), so the History list shows the edit the user just ended. The Cancel
@@ -557,7 +608,23 @@ fn user_ends_the_edit(app: &PhotocraftApp) -> bool {
 /// switch and passes `by_user` false, which is what keeps the unchanged edit from recording there
 /// (#12050 review c4502824764).
 fn worked_on_layer(app: &PhotocraftApp, ed: &TextEdit) -> bool {
-    app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(ed.layer)))
+    app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(ed.layer))) || mask_kept_layer(app, ed)
+}
+
+/// A mask's worker is deliberately inactive; only its unchanged original document/layer choice
+/// keeps that session open. A later selection, even one that returns to the original layer, ends it.
+fn mask_kept_layer(app: &PhotocraftApp, ed: &TextEdit) -> bool {
+    ed.mask
+        && edit_home(app, ed) == app.session.active_index()
+        && app.session.active().is_some_and(|st| text_layer(&st.doc, LayerId(ed.layer)).is_some())
+        && app.ui.type_mask_layer_changes == Some(app.session.active_layer_changes())
+}
+
+/// Only the document holding the live mask disables its Layers panel.
+pub(crate) fn mask_editing(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.as_ref().is_some_and(|ed| {
+        ed.mask && edit_home(app, ed) == app.session.active_index() && app.session.active().is_some_and(|st| text_layer(&st.doc, LayerId(ed.layer)).is_some())
+    })
 }
 
 /// Commit the edit once its layer is no longer the one worked on (#6483): another layer became
@@ -571,7 +638,7 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
         return commit(app);
     }
     let Some(st) = app.session.active() else { return };
-    if st.active_layer == Some(layer) {
+    if st.active_layer == Some(layer) || mask_kept_layer(app, ed) {
         return;
     }
     // The selection just made stands: ending an empty Type Mask undoes its session, and undo
@@ -667,24 +734,71 @@ pub fn cancel(app: &mut PhotocraftApp) {
     {
         app.ui.tool = tool;
     }
-    undo_session(app, &ed);
+    app.ui.type_mask_layer_changes = None;
+    if ed.mask {
+        cancel_mask(app, &ed);
+    } else {
+        undo_session(app, &ed);
+    }
+}
+
+/// Remove only this mask's hidden worker in its owning document. An unrelated retained-layer
+/// edit may have ended its coalesced history run, so undo alone cannot always remove it.
+fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
+    let current = app.session.active_index();
+    let Some(home) = edit_home(app, ed) else { return };
+    if Some(home) != current {
+        app.session.set_active(home);
+    }
+    let chosen = app.session.active().map(|st| (st.active_layer, st.selected_layers.clone(), st.layer_anchor));
+    undo_session(app, ed);
+    let worker = LayerId(ed.layer);
+    if ed.created && app.session.active().is_some_and(|st| st.doc.layer(worker).is_some_and(|layer| !layer.visible && text_layer(&st.doc, worker).is_some())) {
+        let _ = app.run("layer.delete", json!({"layer": ed.layer}));
+    }
+    // Undo must not replace a layer selection made after the mask began.
+    if let Some((active, selected, anchor)) = chosen
+        && active != Some(worker)
+    {
+        let _ = app.session.restore_layer_selection(active, &selected, anchor);
+    }
+    if let Some(current) = current.filter(|current| *current != home) {
+        app.session.set_active(current);
+    }
 }
 
 /// Undo the session's history step, if it is still the latest. A Type Mask session can own more
 /// than one: its ⇧⌘ character toggles are steps of their own ([`session_step_key`]) after the
-/// "New Type Layer" step that made the working layer (#12089). All of them go, back to the newest
-/// state without that layer; the states before the session don't have it, so they stay.
+/// "New Type Layer" step that made the working layer (#12089). They go newest first, back to the
+/// newest state without that layer; the states before the session don't have it, so they stay. A
+/// step that left the working layer as it was is another command's (a Properties edit of the layer
+/// that stayed active): the undo stops there, so Cancel keeps that edit, and [`cancel_mask`]
+/// deletes the working layer instead.
 fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if ed.mask {
         if !session_recorded(app, ed) {
             return;
         }
         let layer = LayerId(ed.layer);
-        let with_layer = app.session.active().map_or(0, |st| {
+        let steps = app.session.active().map_or(0, |st| {
             let h = &st.history;
-            (0..h.past_len()).rev().take_while(|&i| h.state(i).is_some_and(|d| text_layer(&d, layer).is_some())).count()
+            let doc_at = |i: usize| if i == h.past_len() { Some(st.doc.clone()) } else { h.state(i) };
+            let mut steps = 0;
+            for after in (1..=h.past_len()).rev() {
+                let (Some(after_doc), Some(before_doc)) = (doc_at(after), doc_at(after - 1)) else { break };
+                if text_layer(&before_doc, layer).is_none() {
+                    // The step that made the working layer: the session's first.
+                    steps += 1;
+                    break;
+                }
+                if before_doc.layer(layer) == after_doc.layer(layer) {
+                    break;
+                }
+                steps += 1;
+            }
+            steps
         });
-        for _ in 0..=with_layer {
+        for _ in 0..steps {
             if app.run("edit.undo", json!({})).is_err() {
                 break;
             }
@@ -855,13 +969,47 @@ mod indexed_commit_tests {
             assert!(app.ui.text_edit.is_none(), "{mode}: the edit finished");
             assert!(app.session.active().unwrap().doc.layers == before.layers, "{mode}: no extra layer or pixel edit");
             assert!(selection(&app).is_some_and(|bounds| !bounds.is_empty()), "{mode}: the glyphs are selected");
+            assert!(app.ui.status.contains("not painted") && !app.ui.status_error, "{mode}: the status line says the glyphs were not painted");
             assert_eq!(states(&app), history + 1, "{mode}: one history step");
         }
     }
 
+    #[test]
+    fn refused_glyph_projection_keeps_the_requested_font_for_the_next_insertion() {
+        use super::super::insertion_style;
+        use photocraft_text::fonts::{DEFAULT_FAMILY, MONO_FAMILY};
+        const MISSING: &str = "\u{250}";
+
+        let mut app = app("indexed");
+        open(&mut app, (80.0, 120.0), (80.0, 120.0));
+        type_text(&mut app, "x");
+        let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+        let other = app.session.active().unwrap().doc.layers.iter().find(|layer| layer.id != id).unwrap().id;
+        app.run("layer.delete", json!({"layer": other.0})).unwrap();
+
+        assert!(insertion_style::set_font(&mut app, &json!({"font": MONO_FAMILY})));
+        type_text(&mut app, MISSING);
+        let pending = app.ui.type_insertion_style.as_ref().unwrap();
+        assert!(pending.show_run_font, "the missing glyph displays its chosen fallback run");
+        assert_eq!(pending.style.font_family, MONO_FAMILY, "the requested font remains the typing choice");
+
+        commit(&mut app);
+        let pending = app.ui.type_insertion_style.as_ref().unwrap();
+        assert!(app.ui.text_edit.is_some(), "the refused projection keeps the in-place edit open");
+        assert!(pending.show_run_font, "the existing fallback run remains the displayed choice");
+        assert_eq!(pending.style.font_family, MONO_FAMILY, "the requested font survives refusal");
+
+        type_text(&mut app, "a");
+        let layer = text_of(&app, id).unwrap();
+        let runs = layer.char_runs();
+        assert_eq!(layer.text, format!("x{MISSING}a"));
+        assert_eq!(runs[0].style.font_family, DEFAULT_FAMILY, "the prior fallback run stays selected");
+        assert_eq!(runs.last().unwrap().style.font_family, MONO_FAMILY, "the next insertion uses the requested font");
+    }
+
     /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     /// Type tool still clicks, types and shows its text on a working layer there; the commit then
-    /// does what it did before (a selection in Indexed Color and Bitmap) or, in Multichannel, makes
+    /// paints and selects the glyphs in Indexed Color and Bitmap (#17918) or, in Multichannel, makes
     /// the selection and prints the glyphs into the active inks (#17919).
     #[test]
     fn the_type_tool_still_types_where_new_type_layer_is_refused() {
@@ -916,14 +1064,15 @@ mod indexed_commit_tests {
 
     /// The refusal branch of the conversion above (#12041): when the commit's
     /// `type.createSelection` is refused - its `removeLayer` would leave the document with no
-    /// layer at all - the user's own commit keeps the editor open for a retry, with the
-    /// provisional "Layer N" name and the refusal in the status bar. When the edit instead ends
-    /// without the user's commit (here the Find and Replace match ending it), the typed layer is
-    /// kept as a type layer and, the session being over, takes the name from its text like any
-    /// other first commit (#12047).
+    /// layer at all - the user's own commit keeps the editor open for a retry or Cancel (#17918),
+    /// with the provisional "Layer N" name and the refusal in the status bar. When the edit
+    /// instead ends without the user's commit (a tool switch, or the Find and Replace match
+    /// ending it), the typed layer is kept as a type layer and, the session being over, takes the
+    /// name from its text like any other first commit (#12047), and the refusal stays in the
+    /// status bar.
     #[test]
     fn a_refused_conversion_still_names_the_retained_layer_from_its_text() {
-        for mode in ["indexed", "bitmap"] {
+        for (mode, switch_tool) in [("indexed", false), ("bitmap", false), ("indexed", true), ("bitmap", true)] {
             let mut app = app(mode);
             open(&mut app, (80.0, 120.0), (80.0, 120.0));
             type_text(&mut app, "Hi");
@@ -942,9 +1091,16 @@ mod indexed_commit_tests {
             assert_eq!(name_of(&app), "Layer 1", "{mode}: the session is not over, so the name stays provisional");
             assert_eq!(states(&app), states_before + 1, "{mode}: the refused commit makes no state of its own");
 
-            // An edit that ends without the user's commit finishes the session.
-            super::end_find_match(&mut app);
+            // An edit that ends without the user's commit finishes the session: a tool switch
+            // (#17918) or the Find and Replace match ending it.
+            if switch_tool {
+                crate::tool_memory::select(&mut app, Tool::Move);
+                commit(&mut app);
+            } else {
+                super::end_find_match(&mut app);
+            }
             assert!(app.ui.text_edit.is_none(), "{mode}: the session ends");
+            assert!(app.ui.status_error, "{mode}: the refusal is still shown after the session ends");
             assert_eq!(layers(&app), 1, "{mode}: the refused conversion keeps the typed layer");
             assert_eq!(text_layers(&app), 1, "{mode}: and it is still a type layer");
             assert!(selection(&app).is_none(), "{mode}: and selects nothing");

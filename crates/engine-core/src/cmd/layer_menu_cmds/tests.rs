@@ -320,9 +320,9 @@ fn blend_if_rejects_bad_params() {
     for bad in [
         json!({"channel": "cyan", "thisLayer": [10, 255]}),
         json!({"channel": 4, "thisLayer": [10, 255]}),
-        json!({"channel": "gray", "thisLayer": [200, 100]}),
+        json!({"channel": "gray", "thisLayer": [200, 100, 210, 255]}),
         json!({"channel": "gray", "thisLayer": [0, 300]}),
-        json!({"channel": "gray", "thisLayer": [0, 10, 5, 255]}),
+        json!({"channel": "gray", "thisLayer": [0, 10, 255, 5]}),
         json!({"channel": "gray", "underlying": [1, 2, 3]}),
         json!({"channel": "gray", "underlying": "dark"}),
         json!("gray"),
@@ -331,6 +331,22 @@ fn blend_if_rejects_bad_params() {
     }
     assert!(active(&s).blend_if.is_default());
     assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn blend_if_black_point_may_pass_the_white_point() {
+    let mut s = session(8, "rgb");
+    paint(&mut s, disc);
+    s.execute(
+        "layer.layerStyle.blendingOptions",
+        json!({"opacity": 60, "blendIf": {"channel": "gray", "thisLayer": [200, 200, 133, 133], "underlying": [180, 220, 40, 90]}}),
+    )
+    .unwrap();
+    let crossed = [BlendRange { black: [200, 200], white: [133, 133] }, BlendRange { black: [180, 220], white: [40, 90] }];
+    assert_eq!(active(&s).blend_if.get(0), crossed);
+    let psd = photocraft_io::export(doc(&s), "x.psd", &photocraft_io::ExportOptions::default()).unwrap();
+    let back = photocraft_io::import("x.psd", &psd.bytes).unwrap().document;
+    assert!(back.layers.iter().any(|l| l.blend_if.get(0) == crossed), "the crossed ranges survive a PSD round trip");
 }
 
 #[test]
