@@ -13,7 +13,7 @@ use photocraft_raster::{Surface, Tile, decode_pixel, encode_pixel};
 
 use crate::manifest::{
     ChannelM, ColorIndicesM, CompAppearanceM, CompStateM, ContentM, DocM, EffectsM, FillCacheM, Hash, LayerCompM, LayerM, LinkedStampM, MaskM, MetadataM,
-    NamedPathM, PatternM, SmartSourceM, SurfaceM, TileRef, VectorPreviewM,
+    NamedPathM, ParagraphsM, PatternM, SmartSourceM, SurfaceM, TileRef, VectorPreviewM,
 };
 use crate::{FormatError, Result};
 
@@ -156,7 +156,10 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             cache_from_file: t.cache_from_file,
             psd_raw: opt_blob(&t.psd_raw, sink),
             runs: t.runs.clone(),
-            paragraphs: t.paragraphs.clone(),
+            paragraphs: ParagraphsM {
+                runs: t.paragraphs.clone(),
+                composer_unstored: (0..t.paragraphs.len()).map(|i| t.composer_unstored.get(i).copied().unwrap_or(false)).collect(),
+            },
             shape: t.shape.clone(),
             orientation: t.orientation,
             antialias: t.antialias,
@@ -558,7 +561,8 @@ impl Loader<'_> {
                 cache_from_file: *cache_from_file,
                 psd_raw: self.opt_blob(psd_raw)?,
                 runs: runs.clone(),
-                paragraphs: paragraphs.clone(),
+                paragraphs: paragraphs.runs.clone(),
+                composer_unstored: if paragraphs.composer_unstored.contains(&true) { paragraphs.composer_unstored.clone() } else { Vec::new() },
                 shape: shape.clone(),
                 orientation: *orientation,
                 antialias: *antialias,
