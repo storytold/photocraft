@@ -1052,7 +1052,10 @@ fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
 
 pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
     let d = s.active()?;
-    Some(match &d.doc.layer(id)?.content {
+    let l = d.doc.layer(id)?;
+    Some(match &l.content {
+        // A generative layer: Rasterize › Layer keeps its pixels, drops its variations.
+        _ if l.generative.is_some() => "generative",
         LayerContent::Text(_) => "type",
         LayerContent::Shape(_) => "shape",
         LayerContent::Fill(_) => "fill",
@@ -1090,6 +1093,16 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
         }
         "shape" => {
             s.execute("layer.rasterize.shape", json!({"layer": id.0, "coalesce": key}))?;
+        }
+        "generative" => {
+            s.coalesce_request = Some(key.to_string());
+            let r = s.edit("Rasterize Layer", |doc, _| {
+                // The pixels showing stay; the prompt and the other variations go (#17243).
+                doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.generative = None;
+                Ok(())
+            });
+            s.coalesce_request = None;
+            r?;
         }
         "smart" => {
             s.coalesce_request = Some(key.to_string());

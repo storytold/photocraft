@@ -51,15 +51,29 @@ pub(crate) fn document(captured: &Value) -> Option<DocId> {
     captured.get("document").and_then(Value::as_u64).map(DocId)
 }
 
-/// The installed families the type layers of `doc` use, sorted: every family in use that is not missing.
+/// The installed families the type layers of `doc` draw in, sorted. A run draws in the family layout picks for it:
+/// an exact PostScript face wins over its stored family label, and a guessed face family stands in only for a label
+/// the font database lacks (`adopt_postscript_face` in `photocraft_text`'s shaping). That family is offered only when
+/// it is installed and not missing, so a stored label the font database lacks (a PSD's guessed family) is never
+/// offered, while a run that shares a missing label, or has no label at all, but draws in an installed face still offers
+/// that face's family.
 fn families_in_use(doc: &Document, missing: &[(String, String)]) -> Vec<String> {
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<String> = Vec::new();
     for (_, _, layer) in doc.walk() {
         let LayerContent::Text(t) = &layer.content else { continue };
         for run in t.char_runs() {
             let family = run.style.font_family;
-            if !family.is_empty() && !missing.iter().any(|(f, _)| *f == family) && !out.contains(&family) {
-                out.push(family);
+            let label_installed = engine.has_family(&family);
+            let drawn = match &run.style.postscript_name {
+                Some(ps) if !engine.fonts.faces(&family).iter().any(|f| f.postscript_name.as_deref() == Some(ps.as_str())) => {
+                    let resolved = engine.fonts.resolve_postscript(ps);
+                    if resolved.exact || (!label_installed && engine.has_family(&resolved.family)) { resolved.family } else { family }
+                }
+                _ => family,
+            };
+            if !drawn.is_empty() && engine.has_family(&drawn) && !missing.iter().any(|(f, _)| *f == drawn) && !out.contains(&drawn) {
+                out.push(drawn);
             }
         }
     }
