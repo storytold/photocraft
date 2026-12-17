@@ -32,6 +32,7 @@ mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
+mod warp_text_styles;
 pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
@@ -160,6 +161,7 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
 fn full_resolution_preview(command: &str, params: &Value) -> bool {
     let choice = |key: &str| params.get(key).and_then(Value::as_str);
     FULL_RESOLUTION_PREVIEW.contains(&command)
+        || (command == "filter.distort.displace" && params["__mockupSurface"] == true)
         || command.starts_with("filter.gallery.")
         || (command == "image.mode.indexedColor" && choice("dither") != Some("none"))
         || (command == "image.mode.bitmap" && !matches!(choice("method"), Some("threshold" | "threshold50")))
@@ -296,7 +298,7 @@ pub fn has_dialog(command: &str) -> bool {
 /// Whether a result of the dialog `key` is this family's: any engine command is run with the
 /// dialog's values. The family is listed after every family with its own handler.
 pub(crate) fn owns(key: &str) -> bool {
-    photocraft_engine::commands::find(key).is_some()
+    key == "filter.mockup.settings" || photocraft_engine::commands::find(key).is_some()
 }
 
 /// The byte offsets of the `:doc` markers of `spec`: parameters that name an open document.
@@ -499,6 +501,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 if command == "type.warpText" && p.key == "style" {
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
+            }
+            // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
+            if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
+                p = warp_text_styles::style_row(p);
             }
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
@@ -953,7 +959,7 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
-        if key == "edit.definePattern" {
+        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
         if let Some(canvas) = canvas {
@@ -1097,6 +1103,22 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
     open_as(app, command, previews(command))
 }
 
+/// Edit-menu Define Brush Preset reports an empty source before asking for a name.
+pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    use photocraft_color::{ColorMode, SampleType};
+
+    if app
+        .session
+        .active()
+        .is_some_and(|st| matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && matches!(st.doc.depth, SampleType::U8 | SampleType::U16))
+        && photocraft_engine::brush_cmds::brush_source_is_empty(&app.session).is_ok_and(|empty| empty)
+    {
+        // The same message as the refusal after naming (#14281).
+        return Ok(crate::dialogs::alerts::alert(app, tl!(photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA)));
+    }
+    open(app, "edit.defineBrushPreset")
+}
+
 /// [`open`] with the Preview box whether or not `command`'s dialog has one. Rotate Canvas has none (#14462), but the
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
@@ -1109,7 +1131,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     let params = params(app, command, spec.params);
     let mut fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
-    let params = if command == "edit.defineBrushPreset" { brush_name_row(&fields, params) } else { params };
+    let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
     } else if command == rows::LENS_BLUR {
@@ -1132,6 +1154,8 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         Label::from(tl!("Scale Layer Effects"))
     } else if command == "edit.definePattern" {
         Label::from(tl!("Pattern Name"))
+    } else if command == super::define_brush_dialog::COMMAND {
+        Label::from(tl!("Brush Name"))
     } else {
         dialog_title(command, spec.label)
     };
@@ -1157,18 +1181,29 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     Ok(id)
 }
 
+/// The Define Brush Preset Name field's length limit, in UTF-16 code units (#18231).
+const BRUSH_NAME_MAX_UTF16_UNITS: usize = 240;
+
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
 /// at once (#14278), as Define Pattern's does.
-fn brush_name_row(fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
+fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
     use craft::ui::contract::{Props as _, ShowContainer as _};
+    let preview = super::define_brush_dialog::Preview::new(app);
     let initial = fields.text("name").unwrap_or_default().to_owned();
     let name = Param::custom("name", Label::Empty, move |ui, fields, cx| {
         let name = fields.text("name").unwrap_or_default().to_owned();
         craft::ui::layout_components::Row::new()
             .show(ui, |ui, _| {
+                preview.show(ui);
                 craft::ui::form::Field::new(tl!("Name:")).show(ui, |ui, _| {
-                    let shown =
-                        craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone())).width_chars(24).default_stop().select_on_focus().show(ui);
+                    // The field takes at most 240 UTF-16 units, as the reference application's does; the command
+                    // itself stays unlimited for scripts (#18231).
+                    let shown = craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone()))
+                        .width_chars(24)
+                        .max_utf16_units(BRUSH_NAME_MAX_UTF16_UNITS)
+                        .default_stop()
+                        .select_on_focus()
+                        .show(ui);
                     if let Some(value) = shown.value() {
                         fields.set("name", FieldValue::Text(value.clone()));
                     }
@@ -1912,6 +1947,14 @@ pub(super) fn finish(
         let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
         crate::dialogs::alerts::alert(app, format!("{}\n{dir}", tl!("Artboards To PDF was successful.")));
     }
+    // A droplet saved without a drop launcher that works says why (#25039); scripts read `shimWarning`.
+    if let Ok(r) = &outcome
+        && cmd == "file.automate.createDroplet"
+        && token.is_none()
+        && let Some(warning) = r.get("shimWarning").and_then(Value::as_str)
+    {
+        crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Create Droplet"), warning.to_owned()));
+    }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
     }
@@ -2289,6 +2332,9 @@ mod artboard_from_layers_size_range_tests;
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
 #[cfg(test)]
+#[path = "define_brush_name_length_tests.rs"]
+mod define_brush_name_length_tests;
+#[cfg(test)]
 #[path = "fade_layout_tests.rs"]
 mod fade_layout_tests;
 #[cfg(test)]
@@ -2427,3 +2473,10 @@ mod assign_profile_32bit_tests;
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "../define_brush_empty_area_before_name_tests.rs"]
+mod define_brush_empty_area_before_name_tests;
+#[cfg(test)]
+#[path = "filter_dialog/warp_text_styles_tests.rs"]
+mod warp_text_styles_tests;

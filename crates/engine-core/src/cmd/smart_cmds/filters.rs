@@ -89,7 +89,7 @@ pub(crate) fn add_smart_filter_in(
             sm.filter_mask = Some(mask_from_selection(sel));
         }
         sm.smart_filters.push(sf);
-        return refresh_or_fail_in(doc, id, ctx);
+        return refresh_filter_edit(doc, id, ctx);
     }
     // Applied to the cache, not rendered from the source: a Blur Gallery filter's pins are fractions of the canvas, not
     // of the object, and it is recorded as such.
@@ -107,7 +107,7 @@ pub(crate) fn add_smart_filter_in(
         .ok_or_else(|| other(format!("unknown filter {}", sf.command)))?;
     sm.cache = Some(out);
     sm.smart_filters.push(sf);
-    Ok(())
+    refresh_mockup_consumers(doc, id, ctx)
 }
 
 // ---------- smart filter editing ----------
@@ -136,10 +136,23 @@ fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnc
         label,
         move |doc, _, ctx| {
             *smart_mut(doc, id)? = edited;
-            refresh_or_fail_in(doc, id, ctx)
+            crate::layer_multi_cmds::validate_mockup_dependencies(doc, id)?;
+            refresh_filter_edit(doc, id, ctx)
         },
         move |()| json!({"layer": id.0}),
     )
+}
+
+fn refresh_filter_edit(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
+    refresh_or_fail_in(doc, id, ctx)?;
+    refresh_mockup_consumers(doc, id, ctx)
+}
+
+fn refresh_mockup_consumers(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
+    for consumer in crate::layer_multi_cmds::affected_mockups(doc, &[id], false).into_iter().filter(|&layer| layer != id) {
+        refresh_or_fail_in(doc, consumer, ctx)?;
+    }
+    Ok(())
 }
 
 /// A visible filter this build cannot re-render keeps its effect only in cached pixels.
@@ -229,6 +242,9 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let sm = smart(doc, layer_param(s, p)?)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
+        if f.command == DISPLACE {
+            super::mockup::validate_filter_edit(&f.params, &new, replace)?;
+        }
         let nothing = json!({});
         let previous = if replace { &nothing } else { &f.params };
         let edited_params = if f.command == "filter.blur.shapeBlur" {
@@ -392,7 +408,6 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
             if dst.filter_mask.is_none() {
                 dst.filter_mask = mask;
             }
-            refresh_or_fail_in(doc, to, ctx)?;
             if !copy {
                 let src = smart_mut(doc, from)?;
                 match index {
@@ -407,7 +422,12 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
                         src.filter_mask = None;
                     }
                 }
-                refresh_or_fail_in(doc, from, ctx)?;
+            }
+            crate::layer_multi_cmds::validate_mockup_dependencies(doc, to)?;
+            let changed = if copy { vec![to] } else { vec![from, to] };
+            let mockups = crate::layer_multi_cmds::affected_mockups(doc, &changed, false);
+            for &id in changed.iter().filter(|id| !mockups.contains(id)).chain(mockups.iter()) {
+                refresh_or_fail_in(doc, id, ctx)?;
             }
             Ok(())
         },
