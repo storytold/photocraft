@@ -21,7 +21,7 @@ pub(super) fn selection(ui: &PresetUi) -> Selection<PresetKey> {
 }
 
 pub(super) fn row_items(enabled: bool) -> Vec<Entry<String>> {
-    vec![Entry::new(COMMAND.to_owned(), tl!("Export Selected Gradientsâ€¦").to_string()).enabled(enabled)]
+    vec![Entry::new(COMMAND.to_owned(), tl!("Export Selected Gradients…").to_string()).enabled(enabled)]
 }
 
 pub(in crate::panels) fn panel_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
@@ -51,7 +51,10 @@ fn export_params(app: &PhotocraftApp, target: Option<&PresetKey>) -> Option<Valu
         Some(key) if !selected.contains(key) => std::slice::from_ref(key),
         _ => selected.items.as_slice(),
     };
-    let library = &app.session.presets().gradients;
+    export_keys(&app.session.presets().gradients, keys)
+}
+
+fn export_keys(library: &[photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>], keys: &[PresetKey]) -> Option<Value> {
     let mut presets = Vec::new();
     let mut groups = Vec::new();
     for key in keys {
@@ -233,5 +236,21 @@ mod tests {
         assert_eq!(request.file_name.as_deref(), Some("Untitled Gradients.GRD"));
         assert_eq!(request.filters.len(), 1);
         assert_eq!(request.filters[0].extensions, ["grd"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_engine::presets::{Group, gradients::GradientPreset};
+
+    #[test]
+    fn export_distinguishes_literal_separator_names_from_subgroup_rows() {
+        let literal = "A\u{1f}B\u{1f}C";
+        let preset = |name| GradientPreset::new(name, &["000000", "ffffff"]);
+        let mut group = Group::new("A", vec![preset(literal)]);
+        group.subgroups.push(Group::new("B", vec![preset("C")]));
+        let keys = [PresetKey::Item(super::super::gradient_component(literal)), PresetKey::Item("A\u{1f}B\u{1f}C".into())];
+        assert_eq!(export_keys(&[group], &keys).unwrap()["presets"], json!([[literal], ["A", "B", "C"]]));
     }
 }

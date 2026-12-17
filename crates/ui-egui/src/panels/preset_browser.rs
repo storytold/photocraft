@@ -415,7 +415,7 @@ fn c32(c: [f32; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(q(c[0]), q(c[1]), q(c[2]), q(c[3]))
 }
 
-/// A 64Ãƒâ€”64 swatch of `pattern`. Only the pixels the swatch shows are read: a pattern file can declare a padded source
+/// A 64×64 swatch of `pattern`. Only the pixels the swatch shows are read: a pattern file can declare a padded source
 /// of any size, and reading it whole to pick 4096 of its pixels is gigabytes of floats. Tiles smaller than the swatch
 /// repeat; larger ones are shown shrunk.
 fn pattern_image(pattern: &photocraft_doc::Pattern) -> ColorImage {
@@ -543,7 +543,7 @@ fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) 
     cx.with_draw(|draw| draw.stroke(&PaintShape::Rect(rect, radius), StrokeWidth::Thin, edge));
 }
 
-/// Window Ã¢â‚¬Âº Gradients: a click selects the gradient for the Gradient tool, a double click opens its inline rename,
+/// Window › Gradients: a click selects the gradient for the Gradient tool, a double click opens its inline rename,
 /// and a drop on the canvas applies it.
 pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // PLAN: the current-gradient strip above the browser needs a painter component; the browser's selected row shows it.
@@ -699,7 +699,7 @@ fn gradient_diagonal_thumb(inputs: &PanelInputs<Vec<ResolvedGradient>>, cx: &Con
 
 // ------------------------------------------------------------------ Patterns
 
-/// Window Ã¢â‚¬Âº Patterns: the library's patterns in the panel's folders. A click selects, a double click or a drop on
+/// Window › Patterns: the library's patterns in the panel's folders. A click selects, a double click or a drop on
 /// the canvas fills with the pattern.
 pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Until the preset store has loaded the saved patterns, their folder entries would look deleted: don't prune
@@ -737,7 +737,7 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// The most height the Styles presets take before they scroll.
 const STYLES_HEIGHT: f32 = 300.0;
 
-/// The 64Ãƒâ€”64 thumbnail of `preset`, drawn over `session`'s patterns.
+/// The 64×64 thumbnail of `preset`, drawn over `session`'s patterns.
 pub(crate) fn style_image(session: &photocraft_engine::Session, preset: &photocraft_engine::presets::styles::StylePreset) -> ColorImage {
     const S: u32 = 64;
     let px = photocraft_engine::presets::styles::thumbnail(session, preset, S);
@@ -801,7 +801,7 @@ fn style_thumb(inputs: &PanelInputs<Arc<Tracked<StyleLibrary>>>, cx: &ContentPai
     }
 }
 
-/// Window Ã¢â‚¬Âº Styles: a click applies the style to the selected layers (Shift adds its effects), a drop on the canvas
+/// Window › Styles: a click applies the style to the selected layers (Shift adds its effects), a drop on the canvas
 /// applies it to the active layer.
 pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let folders = style_folders(app);
@@ -823,7 +823,7 @@ fn style_folders(app: &PhotocraftApp) -> Vec<Folder> {
 /// The pick purpose of the style library files, which keeps their last folder.
 const STYLE_FILES: &str = "styles";
 
-/// The Styles files: LoadÃ¢â‚¬Â¦ reads a style library (`.asl`); SaveÃ¢â‚¬Â¦ writes `export`, offered while there are styles.
+/// The Styles files: Load… reads a style library (`.asl`); Save… writes `export`, offered while there are styles.
 fn style_files(any: bool, export: Option<PresetExport>) -> PresetFiles<'static, PresetKey> {
     PresetFiles::new(STYLE_FILES, tl!("Style Library"), &["asl"]).export(move |_| export.clone()).can_export(move |_| any)
 }
@@ -836,7 +836,7 @@ fn styles_menu_facts(app: &PhotocraftApp) -> (bool, Option<PresetKey>, PresetVie
     (any, selected, view)
 }
 
-/// The rows of the Styles panel menu: the framework's `PresetPanelMenu` rows. SaveÃ¢â‚¬Â¦ writes the selected style, else
+/// The rows of the Styles panel menu: the framework's `PresetPanelMenu` rows. Save… writes the selected style, else
 /// every style.
 pub(crate) fn styles_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let (any, selected, view) = styles_menu_facts(app);
@@ -920,7 +920,7 @@ fn export_styles(app: &mut PhotocraftApp, selected: Option<&PresetKey>) -> Optio
     Some((PresetExport::new(format!("{stem}.asl"), bytes), reply["count"].as_u64().unwrap_or(0)))
 }
 
-/// Runs a Styles file request: LoadÃ¢â‚¬Â¦ imports the picked style library, SaveÃ¢â‚¬Â¦ writes the export (`count` styles) where
+/// Runs a Styles file request: Load… imports the picked style library, Save… writes the export (`count` styles) where
 /// the user picks.
 fn style_file(app: &mut PhotocraftApp, request: PresetFileRequest, count: u64) -> Result<Value, String> {
     match request {
@@ -951,7 +951,7 @@ fn names_of(folders: &[Folder]) -> Vec<String> {
 
 // ------------------------------------------------------------------ Shapes
 
-/// The 64Ãƒâ€”64 raster of a shape: its coverage as the alpha of a mid grey, which reads on a light and a dark panel
+/// The 64×64 raster of a shape: its coverage as the alpha of a mid grey, which reads on a light and a dark panel
 /// (`ContentPainterCx::picture` takes no tint).
 pub(crate) fn shape_image(shape: &photocraft_engine::presets::shapes::ShapePreset) -> ColorImage {
     const S: u32 = 64;
@@ -1097,8 +1097,7 @@ pub(crate) fn shape_name(key: &str) -> String {
 fn panel_group_parts(panel: PresetPanel, key: &str) -> (String, Option<String>) {
     let (name, parent) = group_key_parts(key);
     if panel.id == GRADIENTS.id {
-        let decode = |part: &str| part.replace("\u{1e}s", "\u{1f}").replace("\u{1e}e", "\u{1e}");
-        (decode(&name), parent.as_deref().map(decode))
+        (gradient_decode(&name), parent.as_deref().map(gradient_decode))
     } else {
         (name, parent)
     }
@@ -1134,7 +1133,7 @@ fn shape_thumb(inputs: &PanelInputs<Vec<Swatch>>, cx: &ContentPainterCx, rect: R
     }
 }
 
-/// Window Ã¢â‚¬Âº Shapes: a click picks the shape for the Custom Shape tool, a double click places it, and a drop on the
+/// Window › Shapes: a click picks the shape for the Custom Shape tool, a double click places it, and a drop on the
 /// canvas places it where it lands.
 pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
@@ -1283,7 +1282,7 @@ fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env
     rows
 }
 
-/// Custom Shape tool drag: places the selected shape in the dragged rect (Ã¢â€¡Â§ keeps proportions).
+/// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
 /// `add_to` joins the shape to that shape layer with the given path operation instead of making a
 /// new layer: the tool's `fill` and `stroke` are then not sent, and no placement is recorded (a
 /// join into the layer just placed retires its record).
@@ -1330,7 +1329,7 @@ pub fn finish_custom_shape(
         }
     }
     if r.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name)) {
-        let template = "No custom shape \"{name}\": pick one in the options bar or Window Ã¢â‚¬Âº Shapes";
+        let template = "No custom shape \"{name}\": pick one in the options bar or Window › Shapes";
         app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
     }
 }
@@ -1361,7 +1360,7 @@ fn tool_preset_row_items(presets: &[(String, String)], key: &PresetKey) -> Vec<E
     }
 }
 
-/// The row menu of the options bar's tool preset picker (#19787): New Tool PresetÃ¢â‚¬Â¦, Rename Tool PresetÃ¢â‚¬Â¦ and Delete Tool
+/// The row menu of the options bar's tool preset picker (#19787): New Tool Preset…, Rename Tool Preset… and Delete Tool
 /// Preset, a divider, then the Tool Presets panel's own Convert to Brush Preset, greyed as there. `presets` are the
 /// listed presets as (name, tool name); a key that names none of them has no menu.
 pub(crate) fn tool_preset_picker_row_items(presets: &[(String, String)], key: &PresetKey) -> Vec<Entry<String>> {
@@ -1389,7 +1388,7 @@ pub(crate) fn tool_preset_picker_row_run(app: &mut PhotocraftApp, ctx: &egui::Co
     }
 }
 
-/// Window Ã¢â‚¬Âº Tool Presets: a click applies the preset's tool and options. Current Tool Only lists the current tool's
+/// Window › Tool Presets: a click applies the preset's tool and options. Current Tool Only lists the current tool's
 /// presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let only = current_tool_only(app);
@@ -1517,10 +1516,10 @@ fn tool_presets_rows_style(style: ToolPresetsListStyle, env: &Env) -> PresetList
 #[command(prefix = "toolPresetsPanel", scope = "app")]
 pub(crate) enum ToolPresetsCommand {
     /// Store the current tool's options as a new preset, as the footer's New button does.
-    #[command(label = "New Tool PresetÃ¢â‚¬Â¦")]
+    #[command(label = "New Tool Preset…")]
     New,
     /// Rename the selected preset in the Tool Preset Name dialog.
-    #[command(label = "Rename Tool PresetÃ¢â‚¬Â¦")]
+    #[command(label = "Rename Tool Preset…")]
     Rename,
     /// Delete the selected preset, after the confirmation.
     #[command(label = "Delete Tool Preset")]
@@ -1550,22 +1549,22 @@ pub(crate) enum ToolPresetsCommand {
     #[command(label = "Reset All Tools")]
     ResetAllTools,
     /// Open the Preset Manager.
-    #[command(label = "Preset ManagerÃ¢â‚¬Â¦")]
+    #[command(label = "Preset Manager…")]
     PresetManager,
     /// Ask to replace the list with the default presets, or append them (#17820).
-    #[command(label = "Reset Tool PresetsÃ¢â‚¬Â¦")]
+    #[command(label = "Reset Tool Presets…")]
     ResetPresets,
     /// Append the tool presets of a chosen file.
-    #[command(label = "Load Tool PresetsÃ¢â‚¬Â¦")]
+    #[command(label = "Load Tool Presets…")]
     LoadPresets,
     /// Save every tool preset to a file, which the menu then lists.
-    #[command(label = "Save Tool PresetsÃ¢â‚¬Â¦")]
+    #[command(label = "Save Tool Presets…")]
     SavePresets,
     /// Ask to save the list, then put a chosen file's tool presets in its place.
-    #[command(label = "Replace Tool PresetsÃ¢â‚¬Â¦")]
+    #[command(label = "Replace Tool Presets…")]
     ReplacePresets,
     /// Ask, then make brush presets of the tool presets that can become one (#19840); enabled even when none can.
-    #[command(label = "Convert All to Brush PresetsÃ¢â‚¬Â¦")]
+    #[command(label = "Convert All to Brush Presets…")]
     ConvertAll,
     /// Ask to replace the list with the bundled print-size set, or append it.
     #[command(label = "Print Size Presets")]
@@ -1726,8 +1725,8 @@ pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str
 fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
     use ToolPresetsCommand as C;
     match command {
-        C::New => tl!("New Tool PresetÃ¢â‚¬Â¦"),
-        C::Rename => tl!("Rename Tool PresetÃ¢â‚¬Â¦"),
+        C::New => tl!("New Tool Preset…"),
+        C::Rename => tl!("Rename Tool Preset…"),
         C::Delete => tl!("Delete Tool Preset"),
         C::SortByTool => tl!("Sort by Tool"),
         C::ShowAll => tl!("Show All Tool Presets"),
@@ -1737,12 +1736,12 @@ fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
         C::LargeList => tl!("Large List"),
         C::ResetTool => tl!("Reset Tool"),
         C::ResetAllTools => tl!("Reset All Tools"),
-        C::PresetManager => tl!("Preset ManagerÃ¢â‚¬Â¦"),
-        C::ResetPresets => tl!("Reset Tool PresetsÃ¢â‚¬Â¦"),
-        C::LoadPresets => tl!("Load Tool PresetsÃ¢â‚¬Â¦"),
-        C::SavePresets => tl!("Save Tool PresetsÃ¢â‚¬Â¦"),
-        C::ReplacePresets => tl!("Replace Tool PresetsÃ¢â‚¬Â¦"),
-        C::ConvertAll => tl!("Convert All to Brush PresetsÃ¢â‚¬Â¦"),
+        C::PresetManager => tl!("Preset Manager…"),
+        C::ResetPresets => tl!("Reset Tool Presets…"),
+        C::LoadPresets => tl!("Load Tool Presets…"),
+        C::SavePresets => tl!("Save Tool Presets…"),
+        C::ReplacePresets => tl!("Replace Tool Presets…"),
+        C::ConvertAll => tl!("Convert All to Brush Presets…"),
         C::PrintSizeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::PRINT_SIZE_SET),
         C::TypeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::TYPE_SET),
         C::SavedSet => tl!("Saved Tool Preset Set"),
@@ -1817,7 +1816,7 @@ pub(crate) const TOOL_PRESET_NAME_FAMILY: crate::dialogs::params::ParamFamily = 
     ..crate::dialogs::params::ParamFamily::new(|key| key == TOOL_PRESET_NAME, run_tool_preset_name)
 };
 
-/// Rename Tool PresetÃ¢â‚¬Â¦: the Tool Preset Name dialog over the preset `name`, its name selected.
+/// Rename Tool Preset…: the Tool Preset Name dialog over the preset `name`, its name selected.
 fn open_tool_preset_name(app: &mut PhotocraftApp, name: &str) {
     use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind};
     let current = name.to_owned();
@@ -1905,10 +1904,13 @@ fn gradient_component(name: &str) -> String {
     name.replace('\u{1e}', "\u{1e}e").replace(SUBGROUP_SEP, "\u{1e}s")
 }
 
+fn gradient_decode(part: &str) -> String {
+    part.replace("\u{1e}s", "\u{1f}").replace("\u{1e}e", "\u{1e}")
+}
+
 fn gradient_parts(key: &str) -> (String, Option<String>, Option<String>) {
-    let decode = |part: &str| part.replace("\u{1e}s", "\u{1f}").replace("\u{1e}e", "\u{1e}");
     let (name, subgroup, parent) = item_key_parts(key);
-    (decode(&name), subgroup.as_deref().map(decode), parent.as_deref().map(decode))
+    (gradient_decode(&name), subgroup.as_deref().map(gradient_decode), parent.as_deref().map(gradient_decode))
 }
 
 /// The exact row path, with bare keys referring to top-level items.
@@ -2109,7 +2111,7 @@ fn gradient_move_params(
         PresetKey::Item(_) => return None,
     };
     let (_, raw_group) = panel_group_parts(GRADIENTS, group);
-    let raw_group = raw_group.unwrap_or_else(|| group.replace("\u{1e}s", "\u{1f}").replace("\u{1e}e", "\u{1e}"));
+    let raw_group = raw_group.unwrap_or_else(|| gradient_decode(group));
     if preset.folder != folder || (!folder.is_empty() && from.name != raw_group) {
         return None;
     }
@@ -2353,7 +2355,7 @@ fn chosen_now(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<S
     (ui.selected.get(SHAPES.id).and_then(|key| shape_at(groups, key)), shape_at(groups, &ui.custom_shape))
 }
 
-/// [`ChosenShapes`] before Edit Ã¢â‚¬Âº Presets Ã¢â‚¬Âº Preset Manager renames a custom shape, or deletes the one at `deleted` (its
+/// [`ChosenShapes`] before Edit › Presets › Preset Manager renames a custom shape, or deletes the one at `deleted` (its
 /// index among the custom shapes, which are the last group of `all_groups`), and before Define Custom Shape adds one
 /// at their end (`deleted` `None`). The Preset Manager edits custom shapes by
 /// index, and its delete moves the ones after it up a place as the panel's does, so the selection and the tool's
@@ -2700,20 +2702,20 @@ enum GradientGear {
 fn gradient_gear(ui: &mut egui::Ui, view: PickerView, selected: bool) -> Option<GradientGear> {
     let label = tl!("Gradient Options").to_string();
     let gear = IconButton::new(IconId::new("settings")).label(label.clone()).tooltip(label.clone()).popup(PopupKind::Menu).show(ui);
-    let new = tl!("New Gradient PresetÃ¢â‚¬Â¦").to_string();
+    let new = tl!("New Gradient Preset…").to_string();
     let mut entries = vec![
         Entry::new(GradientGear::New, new.clone()),
         Entry::separator(),
-        Entry::new(GradientGear::Rename, tl!("Rename GradientÃ¢â‚¬Â¦").to_string()).enabled(selected),
-        Entry::new(GradientGear::Delete, tl!("Delete GradientÃ¢â‚¬Â¦").to_string()).enabled(selected),
+        Entry::new(GradientGear::Rename, tl!("Rename Gradient…").to_string()).enabled(selected),
+        Entry::new(GradientGear::Delete, tl!("Delete Gradient…").to_string()).enabled(selected),
         Entry::separator(),
     ];
     entries.extend(PickerView::ALL.map(|each| Entry::new(GradientGear::View(each), tl!(each.label()).to_string()).checked(each == view)));
     entries.extend([
         Entry::separator(),
-        Entry::new(GradientGear::AppendDefaults, tl!("Append Default GradientsÃ¢â‚¬Â¦").to_string()),
-        Entry::new(GradientGear::Import, tl!("Import GradientsÃ¢â‚¬Â¦").to_string()),
-        Entry::new(GradientGear::Export, tl!("Export Selected GradientsÃ¢â‚¬Â¦").to_string()).enabled(selected),
+        Entry::new(GradientGear::AppendDefaults, tl!("Append Default Gradients…").to_string()),
+        Entry::new(GradientGear::Import, tl!("Import Gradients…").to_string()),
+        Entry::new(GradientGear::Export, tl!("Export Selected Gradients…").to_string()).enabled(selected),
     ]);
     let picked = Menu::new(label).opened_by(&gear, Trigger::Press).pick(ui, &entries).picked;
     let add = IconButton::new(IconId::new("plus")).label(new.clone()).tooltip(new).show(ui).clicked();
@@ -2735,10 +2737,10 @@ fn picker_look(view: PickerView, env: &Env) -> (PresetView, f64, PresetListStyle
     }
 }
 
-/// The prompt tag of Append Default GradientsÃ¢â‚¬Â¦.
+/// The prompt tag of Append Default Gradients….
 struct PendingAppendDefaultGradients;
 
-/// Append Default GradientsÃ¢â‚¬Â¦: asks first, then appends the default library (`gradient.presets.reset {"append":true}`).
+/// Append Default Gradients…: asks first, then appends the default library (`gradient.presets.reset {"append":true}`).
 fn ask_append_default_gradients(app: &mut PhotocraftApp) {
     let prompt = StandardPrompt::custom(tl!("Add the default gradients to the end of the gradient presets?").to_owned())
         .title(tl!("Append Default Gradients").to_owned())
@@ -2751,7 +2753,7 @@ fn ask_append_default_gradients(app: &mut PhotocraftApp) {
     }
 }
 
-/// Handles the Append Default GradientsÃ¢â‚¬Â¦ prompt: OK appends, Cancel changes nothing.
+/// Handles the Append Default Gradients… prompt: OK appends, Cancel changes nothing.
 pub(crate) fn answer_append_default_gradients(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(PendingAppendDefaultGradients) = answer.take_tag::<PendingAppendDefaultGradients>() else { return false };
     if answer.choice == PromptChoice::Proceed {
@@ -2760,7 +2762,7 @@ pub(crate) fn answer_append_default_gradients(app: &mut PhotocraftApp, _ctx: &eg
     true
 }
 
-/// Export Selected GradientsÃ¢â‚¬Â¦: `name`'s preset as a `.grd` (`gradient.presets.exportGrd`), written where the save
+/// Export Selected Gradients…: `name`'s preset as a `.grd` (`gradient.presets.exportGrd`), written where the save
 /// dialog says, suggested under the preset's name.
 fn export_selected_gradient(app: &mut PhotocraftApp, name: &str) {
     let Some(reply) = run(app, "gradient.presets.exportGrd", json!({"presets": [gradient_path(name)]})) else { return };
