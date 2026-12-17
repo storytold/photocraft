@@ -753,6 +753,8 @@ fn pasteboards(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usiz
         return;
     }
     let (shown, revision) = super::display_doc(app, idx);
+    // The shown layers depend on View › Show Active Layer Only (#9705), which the preview key has no part of.
+    let revision = revision ^ super::display::active_only_key(app, &doc);
     let Some(st) = app.session.documents().get(idx) else { return };
     let uncovered = app.doc_queries.uncovered(&app.session, st, revision, || super::artboard_ui::uncovered(&shown));
     Pasteboard::new(label, &pages).border(border).uncovered(&uncovered).show_at(ui, rect);

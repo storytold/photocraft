@@ -99,6 +99,23 @@ fn a_moving_base_keeps_showing_the_layer_clipped_to_it() {
     assert!(is_blue(done(130, 80)) && !is_blue(done(70, 80)), "the preview showed what the commit leaves");
 }
 
+/// View › Show Active Layer Only hides the layers clipped to the moving base, with the box opened or the view turned
+/// on or off under it.
+#[test]
+fn a_moving_base_does_not_carry_the_clipped_layer_the_view_hides() {
+    let (mut app, base, _) = app([0, 0, 200, 160]);
+    app.run("layer.select", json!({ "layer": base.0 })).unwrap();
+    app.run("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    begin_on(&mut app, base);
+    shift(&mut app, 50.0, 0.0);
+    let c = composite(&app);
+    assert!(is_red(at(&c, 130.0, 80.0)) && !is_blue(at(&c, 130.0, 80.0)), "the view hides the clipped layer: {:?}", at(&c, 130.0, 80.0));
+    app.run("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    assert!(is_blue(at(&composite(&app), 130.0, 80.0)), "the view is off: the clipped layer shows through the base again");
+    app.run("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    assert!(!is_blue(at(&composite(&app), 130.0, 80.0)), "the view is on again");
+}
+
 /// The clipped layer moves over the base's edge: only the part over the base shows.
 #[test]
 fn a_moving_clipped_layer_shows_only_through_its_base() {

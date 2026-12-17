@@ -366,13 +366,20 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     );
     let shown = area.intersect(&st.doc.bounds());
     let channel = channel.map(std::sync::Arc::new);
+    // Under View › Show Active Layer Only the ring reads the layers the canvas draws (#9705); the display key carries the
+    // view, so the read is taken again when it changes.
+    let drawn = st
+        .active_layer
+        .filter(|_| st.active_layer_only)
+        .and_then(|layer| photocraft_engine::select_extra_cmds::active_layer_only(&st.doc, &st.doc, layer))
+        .map_or_else(|| st.doc.clone(), std::sync::Arc::new);
     #[cfg(test)]
     if !app.ring_backdrop.on_worker {
-        let tone = read_tone(&st.doc, shown, side, clear, display.as_deref(), channel.as_deref());
+        let tone = read_tone(&drawn, shown, side, clear, display.as_deref(), channel.as_deref());
         app.ring_backdrop.seen = Some((key, tone));
         return tone;
     }
-    let doc = st.doc.clone();
+    let doc = drawn.clone();
     let result = std::sync::Arc::new(std::sync::Mutex::new(None));
     let shared = result.clone();
     let worker_display = display.clone();
@@ -384,7 +391,7 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     });
     if started.is_err() {
         // No thread to read on (the web build): read here.
-        let tone = read_tone(&st.doc, shown, side, clear, display.as_deref(), channel.as_deref());
+        let tone = read_tone(&drawn, shown, side, clear, display.as_deref(), channel.as_deref());
         app.ring_backdrop.seen = Some((key, tone));
         return tone;
     }

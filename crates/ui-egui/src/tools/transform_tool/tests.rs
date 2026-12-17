@@ -1354,6 +1354,198 @@ fn free_transform_keeps_the_layer_under_the_layers_over_it() {
     cancel(&mut app);
 }
 
+/// View › Show Active Layer Only hides the layers over the moving one on the canvas, so no picture of them is drawn over
+/// the box, when it opens or when an edit rebuilds it.
+#[test]
+fn free_transform_draws_no_hidden_layer_over_the_box_under_show_active_layer_only() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let red = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(16, 16, 40, 40), &[0.0, 1.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
+    let ctx = gpu_ctx();
+    begin(&mut app, &ctx).unwrap();
+    assert!(app.transform_preview.as_ref().unwrap().above.as_ref().unwrap().shown.is_some(), "the layer over it covers the box");
+    cancel(&mut app);
+
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    begin(&mut app, &ctx).unwrap();
+    assert!(app.transform_preview.as_ref().unwrap().above.as_ref().unwrap().shown.is_none(), "the view hides it");
+    // Turning the view off under the open box brings the layer back over it, and on again takes it away.
+    app.session.execute("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    follow_edits(&mut app);
+    assert!(app.transform_preview.as_ref().unwrap().above.as_ref().unwrap().shown.is_some(), "the view is off: the layer covers the box");
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    follow_edits(&mut app);
+    assert!(app.transform_preview.as_ref().unwrap().above.as_ref().unwrap().shown.is_none(), "the view is on again");
+    cancel(&mut app);
+}
+
+/// View › Show Active Layer Only: an adjustment over the moving layer that the view hides does not reach the moving
+/// texels, when the box opens or when the view is turned off and on again under it.
+#[test]
+fn free_transform_texels_take_only_the_adjustments_show_active_layer_only_draws() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let red = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    begin(&mut app, &gpu_ctx()).unwrap();
+    let texel = |app: &PhotocraftApp| {
+        let (image, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).expect("the moving pixels");
+        image.pixels[8 * image.size[0] + 8]
+    };
+    let cyan = Color32::from_rgb(0, 255, 255);
+    assert_eq!(texel(&app), Color32::RED, "the view hides the Invert over the layer");
+    app.session.execute("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    follow_edits(&mut app);
+    assert_eq!(texel(&app), cyan, "the view is off: the Invert reaches the moving pixels");
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    follow_edits(&mut app);
+    assert_eq!(texel(&app), Color32::RED, "the view is on again");
+    cancel(&mut app);
+}
+
+/// View › Show Active Layer Only leaves a selected Smart Object with its filters switched off out of a multi-layer box's
+/// moving pixels, but the edit still moves it: when only its unfiltered pixels give the box a frame, the box opens on them.
+#[test]
+fn a_multi_layer_frame_comes_from_every_target_under_show_active_layer_only() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    let smart = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("filters off", |doc, _| {
+            if let Some(LayerContent::Smart(sm)) = doc.layer_mut(smart).map(|l| &mut l.content) {
+                sm.filters_enabled = false;
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let empty = app.session.active().unwrap().active_layer.unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    let covers = photocraft_engine::select_extra_cmds::active_layer_only(&doc, &doc, empty).expect("the view of the empty layer");
+    assert!(covers.layer(smart).is_some_and(|l| !l.visible), "the view hides the Smart Object");
+    let prepared = preview::prepare_several(&doc, &covers, vec![smart, empty], photocraft_geom::Rect::EMPTY, 1, 4096, &|| false)
+        .expect("the Smart Object's pixels give the box a frame");
+    assert!(prepared.several_frame().is_some_and(|f| !f.is_empty()), "the frame is the Smart Object's");
+}
+
+/// View › Show Active Layer Only toggled in Warp on a shape with an unlinked mask: Warp's texels take the adjustments the
+/// view draws and keep the mask, and the box's texels kept for leaving Warp take them too, without the mask.
+#[test]
+fn warp_texels_keep_the_unlinked_mask_when_show_active_layer_only_changes() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.sync_views();
+    app.session.execute("shape.create", json!({"kind": "rect", "rect": [8, 8, 16, 16], "fill": "#ff0000"})).unwrap();
+    let shape = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 64), &[0.0]);
+            mask.linked = false;
+            doc.layer_mut(shape).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.session.execute("layer.select", json!({"layer": shape.0})).unwrap();
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    let ctx = gpu_ctx();
+    begin(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    // The texels' top row: the left half is under the mask's hiding part, the right half shown.
+    let row = |app: &PhotocraftApp| {
+        let (image, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).expect("the moving pixels");
+        let w = image.size[0];
+        (image.pixels[1], image.pixels[w - 2])
+    };
+    let cyan = Color32::from_rgb(0, 255, 255);
+    let (hidden, shown) = row(&app);
+    assert_eq!((hidden.a(), shown), (0, Color32::RED), "Warp's texels carry the mask, without the Invert the view hides");
+    app.session.execute("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    follow_edits(&mut app);
+    let (hidden, shown) = row(&app);
+    assert_eq!((hidden.a(), shown), (0, cyan), "the view is off: the Invert reaches Warp's texels, still masked");
+    leave_warp(&mut app);
+    settle(&mut app);
+    let (left, right) = row(&app);
+    assert_eq!((left, right), (cyan, cyan), "the box's texels take the Invert too, and leave the mask to the composite");
+    cancel(&mut app);
+}
+
+/// View › Show Active Layer Only turned off and on under a box over pixels a selection lifted out of the layer: the
+/// lifted pixels take the adjustments the view draws each time, as when the box opened.
+#[test]
+fn lifted_texels_take_only_the_adjustments_show_active_layer_only_draws() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let red = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
+    app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 8, "height": 8})).unwrap();
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    begin(&mut app, &gpu_ctx()).unwrap();
+    assert!(app.transform_preview.as_ref().unwrap().clip.is_none(), "the selection lifts the pixels: no clipping preview");
+    let texel = |app: &PhotocraftApp| {
+        let (image, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).expect("the moving pixels");
+        image.pixels[image.size[0] + 1]
+    };
+    let cyan = Color32::from_rgb(0, 255, 255);
+    assert_eq!(texel(&app), Color32::RED, "the view hides the Invert over the layer");
+    app.session.execute("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    follow_edits(&mut app);
+    assert_eq!(texel(&app), cyan, "the view is off: the Invert reaches the lifted pixels");
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    follow_edits(&mut app);
+    assert_eq!(texel(&app), Color32::RED, "the view is on again");
+    cancel(&mut app);
+}
+
+/// View › Show Active Layer Only: with several layers in the box, the moving pixels hold only the layer the view draws,
+/// and the others come back when it is turned off under the box; every selected layer still moves.
+#[test]
+fn a_multi_layer_box_shows_only_the_layer_show_active_layer_only_draws() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let red = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(40, 40, 56, 56), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let blue = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.select", json!({"layer": red.0, "mode": "add"})).unwrap();
+    assert_eq!(app.session.active().unwrap().active_layer, Some(red));
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    app.sync_views();
+    begin(&mut app, &egui::Context::default()).unwrap();
+    let alpha = |app: &PhotocraftApp, x: usize, y: usize| {
+        let img = app.transform_preview.as_ref().unwrap().textures.level_image(0).expect("the moving pixels").0;
+        texel_alpha(&img, x, y)
+    };
+    // The box is (8, 8)-(56, 56): red at its top-left texel, blue at (32, 32) onwards.
+    assert_eq!(alpha(&app, 0, 0), 255, "the active layer moves in the box");
+    assert_eq!(alpha(&app, 40, 40), 0, "the view hides the other selected layer");
+    app.session.execute("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    follow_edits(&mut app);
+    assert_eq!(alpha(&app, 40, 40), 255, "the view is off: the other layer moves in the box too");
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    follow_edits(&mut app);
+    assert_eq!(alpha(&app, 40, 40), 0, "the view is on again");
+    assert_eq!(app.ui.transform.as_ref().unwrap().layers, vec![red.0, blue.0], "both layers still move");
+    cancel(&mut app);
+}
+
 /// #9387: a layer under others keeps its place in the stack when something over it blends or
 /// adjusts (a PSD usually has one): the plain layers over the moving one still cover it.
 #[test]

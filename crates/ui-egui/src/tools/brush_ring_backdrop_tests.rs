@@ -185,6 +185,21 @@ fn the_ring_reads_an_area_and_switches_at_an_edge() {
     assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "the hotspot on the first white pixel");
 }
 
+/// View › Show Active Layer Only: the ring reads what the canvas draws, not the layers the view hides.
+#[test]
+fn the_ring_reads_only_the_layer_show_active_layer_only_draws() {
+    let mut h = harness(json!({}), 40.0);
+    let background = h.state().session.active().unwrap().active_layer.unwrap();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    fill(&mut h, None, "#000000");
+    h.state_mut().run("layer.select", json!({"layer": background.0})).unwrap();
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "the black layer covers the white Background");
+    h.state_mut().run("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "the view draws the white Background alone");
+    h.state_mut().run("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "the view is off: black again");
+}
+
 /// Over the pasteboard the ring is white, also beside a white canvas.
 #[test]
 fn the_pasteboard_gives_the_white_ring() {

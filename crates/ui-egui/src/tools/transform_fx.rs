@@ -105,6 +105,12 @@ struct Under<'a> {
     /// The group whose own layers the mode meets, when the moving layer is inside one that
     /// composites its children apart.
     group: Option<LayerId>,
+    /// The layer View › Show Active Layer Only shows, while it is on: the mode meets only what the view draws (#9705).
+    view: Option<LayerId>,
+    /// The session document `doc` previews, which tells its own layers from the preview's ([`active_layer_only`]).
+    ///
+    /// [`active_layer_only`]: photocraft_engine::select_extra_cmds::active_layer_only
+    session: &'a Document,
 }
 
 impl<'a> LayerStyleSource<'a> {
@@ -117,8 +123,11 @@ impl<'a> LayerStyleSource<'a> {
         let id = LayerId(t.layer);
         let scope = blend_scope(&st.doc, id);
         let layer = st.doc.layer(id).filter(|l| l.visible && (scope.is_some() || effects::has_effects(l) || has_placed_mask(l)))?;
-        let under = scope.map(|group| Under { doc: &pv.doc, backdrop: pv.backdrop(), group });
-        Some(Self { doc: &st.doc, layer, revision: revision_of(st.revision, layer), under })
+        let view = st.active_layer.filter(|_| st.active_layer_only);
+        let under = scope.map(|group| Under { doc: &pv.doc, backdrop: pv.backdrop(), group, view, session: &st.doc });
+        // The backdrop the mode meets changes with the view: composite again when it does.
+        let revision = view.map_or(0, |v| v.0.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15)) ^ revision_of(st.revision, layer);
+        Some(Self { doc: &st.doc, layer, revision, under })
     }
 }
 
@@ -334,19 +343,20 @@ fn joins_plainly(doc: &Document, g: &Layer) -> bool {
 pub(crate) struct Backdrop(Mutex<Option<Rendered>>);
 
 /// The document (and group of it) rendered, the scale, and the render in work pixels at that scale.
-type Rendered = (Arc<Document>, Option<LayerId>, u64, Arc<Buffer>);
+type Rendered = (Arc<Document>, Option<LayerId>, Option<LayerId>, u64, Arc<Buffer>);
 
 impl Backdrop {
     /// `under.doc` over `shown` (work pixels at `scale`), or more of it: only `under.group` and
     /// what holds it, over transparency, when the moving layer is inside a group. Each work pixel
     /// takes the document pixel under its centre. The document is composited in bands, each
     /// sampled down as it comes, so a large document previewed small never holds a copy at its
-    /// own resolution.
+    /// own resolution. Under View › Show Active Layer Only (`under.view`), only the layers the view draws.
     fn render(&self, under: Under, shown: Rect, scale: f64) -> Arc<Buffer> {
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((doc, group, at, buf)) = kept.as_ref()
+        if let Some((doc, group, view, at, buf)) = kept.as_ref()
             && Arc::ptr_eq(doc, under.doc)
             && *group == under.group
+            && *view == under.view
             && *at == scale.to_bits()
             && buf.rect.contains_rect(&shown)
         {
@@ -355,7 +365,9 @@ impl Backdrop {
         // Half the box's width and height again on every side, so small moves of the box reuse it.
         let (dx, dy) = ((shown.x1 - shown.x0) / 2, (shown.y1 - shown.y0) / 2);
         let wide = Rect::new(shown.x0.saturating_sub(dx), shown.y0.saturating_sub(dy), shown.x1.saturating_add(dx), shown.y1.saturating_add(dy));
-        let bounds = under.doc.bounds();
+        let viewed = under.view.and_then(|layer| photocraft_engine::select_extra_cmds::active_layer_only(under.doc, under.session, layer));
+        let drawn: &Document = viewed.as_ref().unwrap_or(&**under.doc);
+        let bounds = drawn.bounds();
         let work = |v: i32| (f64::from(v) * scale).floor() as i32;
         let in_doc = Rect::new(work(bounds.x0), work(bounds.y0), (f64::from(bounds.x1) * scale).ceil() as i32, (f64::from(bounds.y1) * scale).ceil() as i32);
         let wide = wide.intersect(&in_doc).union(&shown);
@@ -385,15 +397,15 @@ impl Backdrop {
         };
         let sampled = match under.group {
             Some(group) => {
-                let mut alone = (**under.doc).clone();
+                let mut alone = drawn.clone();
                 crate::transform_tool::show_only(&mut alone.layers, &[group]);
                 photocraft_compose::render_bands(&alone, needed, 0, &mut sample)
             }
-            None => photocraft_compose::render_bands(under.doc, needed, 0, &mut sample),
+            None => photocraft_compose::render_bands(drawn, needed, 0, &mut sample),
         };
         let Ok(()) = sampled;
         let buf = Arc::new(out);
-        *kept = Some((Arc::clone(under.doc), under.group, scale.to_bits(), Arc::clone(&buf)));
+        *kept = Some((Arc::clone(under.doc), under.group, under.view, scale.to_bits(), Arc::clone(&buf)));
         buf
     }
 }

@@ -331,6 +331,10 @@ type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 /// layout by layer id.
 pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>);
 
+/// A document or preview the canvas shows under View › Show Active Layer Only, the active layer it was built for, and
+/// that document with the other layers hidden (`canvas::display::active_only`).
+type ActiveOnlyCopy = (std::sync::Weak<Document>, photocraft_doc::LayerId, std::sync::Arc<Document>);
+
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
@@ -345,6 +349,10 @@ pub struct PhotocraftApp {
     /// `canvas::display_doc`'s live-adjust and Duotone documents per document: (snapshot,
     /// preview key, the document shown).
     display_memo: HashMap<DocId, (std::sync::Weak<Document>, u64, std::sync::Arc<Document>)>,
+    /// View › Show Active Layer Only's canvas documents per document (`canvas::display_doc`, #9705): for each document
+    /// or preview shown, (that document, the active layer, that document with the other layers hidden). Only while the
+    /// view is on.
+    active_only_memo: HashMap<DocId, Vec<ActiveOnlyCopy>>,
     /// The main canvas's last GPU view of each document while it shows the plain document on
     /// the GPU canvas: the Navigator draws the same texture at its own size (#4518).
     navigator_gpu: HashMap<DocId, crate::gpu_canvas::ViewParams>,

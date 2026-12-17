@@ -4,16 +4,21 @@
 //!   composite (or the active layer) and combines it with the selection.
 //! * `select.isolateLayers` toggles the Layers panel filter's Selected type (#10882): it takes the
 //!   selected layers as the set that type lists ([`crate::DocState::isolated_layers`], view state).
+//! * `view.showActiveLayerOnly` toggles the canvas counterpart (#9705): the canvas draws only the
+//!   active layer ([`active_layer_only`]) while the Layers panel keeps every row
+//!   ([`crate::DocState::active_layer_only`], view state).
 //! * `select.transformSelection` transforms the selection outline/mask only (not pixels): a
 //!   quad (distort / perspective), an affine matrix, scale / rotate / skew / move about a
 //!   reference point, or a warp (same params as `edit.transform.warp`).
+
+use std::collections::HashSet;
 
 use photocraft_algo::segment::sky::{self, SkyParams};
 use photocraft_algo::segment::{Sampler, SurfaceSampler};
 use photocraft_algo::selection::{SelectionMode, combine_region};
 use photocraft_algo::transform::{Homography, Interp};
 use photocraft_algo::warp::warp_mesh_gray;
-use photocraft_doc::{Document, LayerId};
+use photocraft_doc::{Document, Layer, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -107,6 +112,62 @@ pub(crate) fn prune_isolation(st: &mut DocState) {
     // The Arc clone keeps the borrow of the document apart from the list's mutable one.
     let doc = st.doc.clone();
     st.isolated_layers.retain(|id| doc.layer(*id).is_some());
+}
+
+// ---------------------------------------------------------------- Show Active Layer Only
+
+/// View › Show Active Layer Only (#9705): the canvas draws only the active layer, and follows it
+/// when another layer becomes active. The layers keep their own visibility, so nothing is added to
+/// the history, the document is not marked modified, and a save is unchanged; the Layers panel
+/// keeps listing every layer (Select › Isolate Layers is the one that filters its rows).
+fn show_active_layer_only(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    let on = match p.get("on") {
+        None | Some(Value::Null) => !st.active_layer_only,
+        Some(v) => v.as_bool().ok_or_else(|| bad("view.showActiveLayerOnly", "`on` must be true or false"))?,
+    };
+    st.active_layer_only = on;
+    Ok(json!({ "on": on, "layer": st.active_layer.map(|l| l.0) }))
+}
+
+/// `doc` as the canvas draws it under View › Show Active Layer Only: every layer hidden but
+/// `active`, the groups that hold it and the base of each of their clipping groups, so the active
+/// layer draws in place, through its groups and onto its clipping base. Layers inside `active` (a
+/// group) keep their own visibility, and no hidden layer is shown. `doc` is the session document
+/// `session_doc` or a preview of it: a layer only the preview has (an adjustment preview's
+/// temporary layer, a gradient's new layer, the inks of a Duotone document) is not one of the
+/// document's layers and stays as the preview has it. `None` when `doc` has no layer `active`.
+pub fn active_layer_only(doc: &Document, session_doc: &Document, active: LayerId) -> Option<Document> {
+    let path = doc.path_of(active)?;
+    let known: HashSet<LayerId> = session_doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
+    let mut shown = doc.clone();
+    hide_beside(shown.layers.as_mut_slice(), &path, &known);
+    Some(shown)
+}
+
+/// Hide every layer of `level` (one stack, bottom to top) that is one of the `known` layers but
+/// the one at `path`'s first index and its clipping base, then do the same inside it along the
+/// rest of `path`.
+fn hide_beside(level: &mut [Layer], path: &[usize], known: &HashSet<LayerId>) {
+    let Some((&at, rest)) = path.split_first() else { return };
+    let base = clip_base(level, at);
+    for (i, layer) in level.iter_mut().enumerate() {
+        if i != at && Some(i) != base && known.contains(&layer.id) {
+            layer.visible = false;
+        }
+    }
+    if let Some(children) = level.get_mut(at).and_then(Layer::children_mut) {
+        hide_beside(children, rest, known);
+    }
+}
+
+/// The base of the clipping group the layer at `at` of `level` (bottom to top) belongs to: the
+/// nearest unclipped layer below it. `None` when that layer is not clipped.
+fn clip_base(level: &[Layer], at: usize) -> Option<usize> {
+    if !level.get(at)?.clipped {
+        return None;
+    }
+    level.get(..at)?.iter().rposition(|l| !l.clipped)
 }
 
 // ---------------------------------------------------------------- Transform Selection
@@ -259,6 +320,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{"on":bool? (default: toggle)} — Layers panel lists only the selected layers → {isolated, layers}"##,
             enabled: has_layer,
             run: isolate_layers,
+            journal: false,
+        },
+        CommandSpec {
+            id: "view.showActiveLayerOnly",
+            label: "Show Active Layer Only",
+            menu: &["View"],
+            shortcut: None,
+            params: r##"{"on":bool? (default: toggle)} — the canvas draws only the active layer (view state; the Layers panel lists every layer) → {on, layer}"##,
+            enabled: has_doc,
+            run: show_active_layer_only,
             journal: false,
         },
         CommandSpec {
@@ -426,6 +497,133 @@ mod tests {
         let d = s.active().unwrap();
         assert_eq!(d.isolated_layers, vec![second], "the surviving isolated layer stays isolated");
         assert!(isolation_shows(&d.doc, &d.isolated_layers, second));
+    }
+
+    /// View › Show Active Layer Only (#9705): the canvas draws only the active layer and follows it
+    /// to another layer, while the document keeps every layer shown, gets no history step and is
+    /// not modified by it, and the Layers panel stays unfiltered.
+    #[test]
+    fn show_active_layer_only_draws_the_active_layer_alone() {
+        fn at(doc: &Document, x: i32) -> [f32; 4] {
+            photocraft_compose::render(doc, Rect::new(x, 10, x + 1, 11)).into_px()[0]
+        }
+        fn shown(s: &Session) -> Document {
+            let d = s.active().unwrap();
+            active_layer_only(&d.doc, &d.doc, d.active_layer.unwrap()).unwrap()
+        }
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20, "background": "white"})).unwrap();
+        let bg = s.active().unwrap().doc.layers[0].id;
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let top = s.active().unwrap().active_layer.unwrap();
+        s.edit("paint", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.fill_rect(Rect::new(0, 0, 10, 20), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let (steps, dirty) = {
+            let d = s.active().unwrap();
+            (d.history.past_len(), d.is_dirty())
+        };
+        let doc = s.active().unwrap().doc.clone();
+        assert!(at(&doc, 15)[3] > 0.99 && at(&doc, 5)[1] < 0.01, "red on the left over a white Background");
+
+        let r = s.execute("view.showActiveLayerOnly", json!({})).unwrap();
+        assert_eq!(r["on"], json!(true));
+        let d = s.active().unwrap();
+        assert!(d.active_layer_only);
+        assert_eq!(crate::inspect::document(d)["activeLayerOnly"], json!(true));
+        assert_eq!(d.history.past_len(), steps, "a view adds no history step");
+        assert_eq!(d.is_dirty(), dirty, "a view does not modify the document");
+        assert!(d.doc.walk().iter().all(|(_, _, l)| l.visible), "every layer keeps its eye");
+        assert!(isolation_shows(&d.doc, &d.isolated_layers, bg), "the Layers panel still lists the Background");
+        let only_top = shown(&s);
+        assert!(at(&only_top, 15)[3] < 0.01, "the Background is not drawn beside the active layer");
+        assert!(at(&only_top, 5)[0] > 0.99 && at(&only_top, 5)[1] < 0.01, "the active layer is drawn");
+
+        s.execute("layer.select", json!({"layer": bg.0})).unwrap();
+        let only_bg = shown(&s);
+        assert!(at(&only_bg, 5)[1] > 0.99, "with the Background active, the layer above it is not drawn");
+        assert!(only_bg.layer(top).is_some_and(|l| !l.visible));
+        assert!(s.active().unwrap().doc.layer(top).is_some_and(|l| l.visible), "only the canvas copy hides it");
+
+        assert_eq!(s.execute("view.showActiveLayerOnly", json!({"on": false})).unwrap()["on"], json!(false));
+        assert!(!s.active().unwrap().active_layer_only);
+        assert!(s.execute("view.showActiveLayerOnly", json!({"on": "yes"})).is_err());
+    }
+
+    /// Show Active Layer Only keeps what the active layer needs to draw in place and hides the
+    /// rest: the groups that hold it (not their other layers), the base of its clipping group, and
+    /// inside an active group every layer as it was (a hidden one stays hidden).
+    #[test]
+    fn show_active_layer_only_keeps_the_groups_and_clipping_base_of_the_active_layer() {
+        use photocraft_doc::PixelFormat;
+        let px = || Layer::raster("px", PixelFormat::RGBA8);
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        let base = px();
+        let mut between = px();
+        between.clipped = true;
+        let mut clipped = px();
+        clipped.clipped = true;
+        let sibling = px();
+        let mut hidden = px();
+        hidden.visible = false;
+        let inner = px();
+        let above = px();
+        let [base_id, between_id, clipped_id, sibling_id, hidden_id, inner_id, above_id] =
+            [base.id, between.id, clipped.id, sibling.id, hidden.id, inner.id, above.id];
+        let outer = Layer::group("outer", vec![base, between, clipped, sibling]);
+        let group = Layer::group("group", vec![hidden, inner]);
+        let (outer_id, group_id) = (outer.id, group.id);
+        s.edit("stack", |doc, _| {
+            doc.layers.push(outer);
+            doc.layers.push(group);
+            doc.layers.push(above);
+            Ok(())
+        })
+        .unwrap();
+        let d = s.active().unwrap();
+        let bg = d.doc.layers[0].id;
+        let all = [bg, outer_id, base_id, between_id, clipped_id, sibling_id, group_id, hidden_id, inner_id, above_id];
+        let drawn = |active: LayerId| -> Vec<LayerId> {
+            let shown = active_layer_only(&d.doc, &d.doc, active).unwrap();
+            shown.walk().into_iter().filter(|(p, _, _)| shown.shown_at(p)).map(|(_, _, l)| l.id).collect()
+        };
+        let check = |active: LayerId, want: &[LayerId]| {
+            let got = drawn(active);
+            for id in all {
+                assert_eq!(got.contains(&id), want.contains(&id), "{id:?} drawn with {active:?} active");
+            }
+        };
+        check(clipped_id, &[outer_id, base_id, clipped_id]);
+        check(group_id, &[group_id, inner_id]);
+        check(above_id, &[above_id]);
+        check(bg, &[bg]);
+        assert!(active_layer_only(&d.doc, &d.doc, LayerId(u64::MAX)).is_none());
+    }
+
+    /// A preview of the document adds layers the document does not have (an adjustment preview's
+    /// clipped layer, a gradient's new layer): they stay as the preview has them, while the
+    /// document's own layers are hidden but the active one.
+    #[test]
+    fn show_active_layer_only_keeps_the_layers_only_a_preview_has() {
+        use photocraft_doc::PixelFormat;
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let d = s.active().unwrap();
+        let (bg, top) = (d.doc.layers[0].id, d.active_layer.unwrap());
+        let mut preview = (*d.doc).clone();
+        let mut temp = Layer::raster("temp", PixelFormat::RGBA8);
+        temp.clipped = true;
+        let temp_id = temp.id;
+        preview.insert_above(Some(top), temp);
+        let shown = active_layer_only(&preview, &d.doc, top).unwrap();
+        assert!(shown.layer(temp_id).is_some_and(|l| l.visible), "the preview's own layer is drawn");
+        assert!(shown.layer(top).is_some_and(|l| l.visible), "the active layer is drawn");
+        assert!(shown.layer(bg).is_some_and(|l| !l.visible), "the document's other layer is not");
     }
 
     /// #10882: the set is a snapshot of the selection taken each time Isolate Layers (the Layers panel's Selected

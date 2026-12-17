@@ -365,7 +365,8 @@ fn adjustment_preview(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
         return Some(shown);
     }
     app.live_adjust.as_ref()?;
-    let (doc, key) = crate::canvas::display_doc(app, idx);
+    // The histogram counts the document, not what View › Show Active Layer Only draws of it (#9705).
+    let (doc, key) = crate::canvas::display_doc_previews(app, idx, None);
     (key != 0).then_some((doc, key))
 }
 

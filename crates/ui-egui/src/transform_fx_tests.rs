@@ -492,3 +492,31 @@ fn warp_keeps_the_feather_of_an_unlinked_mask_at_the_texels_edge() {
     let edge = f32::from(texels.pixels[(h / 2) * w].a()) / 255.0;
     assert!((edge - shown).abs() < 0.1, "Warp's left edge as the document shows it: {edge}, not {shown}");
 }
+
+/// View › Show Active Layer Only (#9705): a Multiply layer's box blends with what the view draws under it, not with
+/// the layers it hides. Over the hidden blue Background it shows its own red, as the canvas does without the box.
+#[test]
+fn a_blending_layer_meets_only_what_show_active_layer_only_draws() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160})).unwrap();
+    app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 40, "height": 20})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    edit_layer(&mut app, |l| l.blend = photocraft_color::BlendMode::Multiply);
+    app.sync_views();
+    begin(&mut app);
+    let blended = composite(&app, 1.0).expect("the box blends the layer with the Background");
+    let [r, g, b, _] = at(&blended, 80.0, 70.0);
+    assert!(r < 0.05 && g < 0.05 && b < 0.05, "red times blue is black: {:?}", [r, g, b]);
+    crate::transform_tool::cancel(&mut app);
+
+    app.run("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    app.sync_views();
+    begin(&mut app);
+    let alone = composite(&app, 1.0).expect("the box still composites the blend");
+    let [r, g, b, a] = at(&alone, 80.0, 70.0);
+    assert!(r > 0.95 && g < 0.05 && b < 0.05 && a > 0.95, "the view hides the Background: red as it is {:?}", [r, g, b, a]);
+    crate::transform_tool::cancel(&mut app);
+}

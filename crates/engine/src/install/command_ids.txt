@@ -474,6 +474,7 @@ select.lasso
 select.magneticLasso
 select.sky
 select.isolateLayers
+view.showActiveLayerOnly
 select.transformSelection
 paint.bucket
 paint.gradient
