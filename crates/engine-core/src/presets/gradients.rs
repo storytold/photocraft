@@ -12,7 +12,7 @@ use photocraft_doc::{BlendMode, Color, Document, Effect, Fill, Gradient, Knockou
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Group, Named, always, bad, edit_groups, find_item, find_param_loc, group_index, req_str, str_param, unique_name};
+use super::{Group, Named, always, bad, edit_groups, find_item, group_index, req_str, str_param, unique_name};
 use crate::commands::CommandSpec;
 use crate::{Result, Session};
 
@@ -759,7 +759,7 @@ fn tool_preset(s: &Session, p: &Value) -> Result<Option<GradientPreset>> {
 /// The preset named by `"preset"` (else the current gradient), or explicit `"stops"`.
 fn preset_param(s: &Session, p: &Value, cmd: &str) -> Result<GradientPreset> {
     if let Some(name) = str_param(p, "preset") {
-        let preset = find_param_loc(&s.presets().gradients, name, p)
+        let preset = super::find_param_loc(&s.presets().gradients, name, p)
             .map(|loc| loc.item(&s.presets().gradients))
             .ok_or_else(|| bad(cmd, format!("no gradient preset \"{name}\" (see gradient.presets.list)")))?;
         return Ok(preset.clone());
