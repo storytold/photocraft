@@ -1539,12 +1539,15 @@ pub fn specs() -> Vec<CommandSpec> {
                         let own = within.then(|| paragraph_style_at(t, a));
                         replace_text(t, a, b.max(a), new);
                         // The paragraph keys go in the same step: they style the paragraph the replacement is at.
-                        if let Some(para) = p.get("paragraph") {
+                        let para = p.get("paragraph");
+                        if own.is_some() || para.is_some() {
                             style_paragraphs(t, a, a, &|st| {
                                 if let Some(own) = &own {
                                     st.clone_from(own);
                                 }
-                                apply_para_props(st, para);
+                                if let Some(para) = para {
+                                    apply_para_props(st, para);
+                                }
                             });
                         }
                     }
