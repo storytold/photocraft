@@ -57,8 +57,8 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
                 .into_iter()
                 .filter_map(|((mode, behind), _)| match (mode, behind) {
                     (Some(blend), false) => Some(crate::panels::blend_entry(PaintMode::Blend(blend), blend)),
-                    (None, true) => Some(BlendKeyEntry::behind(PaintMode::Behind)),
-                    (None, false) => Some(BlendKeyEntry::clear(PaintMode::Clear)),
+                    (None, true) => Some(crate::panels::painting_mode_entry(PaintMode::Behind, true)),
+                    (None, false) => Some(crate::panels::painting_mode_entry(PaintMode::Clear, false)),
                     _ => None,
                 })
                 .collect()
@@ -68,7 +68,7 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
                 .into_iter()
                 .map(|mode| match mode {
                     Some(blend) => crate::panels::blend_entry(PaintMode::Blend(blend), blend),
-                    None => BlendKeyEntry::clear(PaintMode::Clear),
+                    None => crate::panels::painting_mode_entry(PaintMode::Clear, false),
                 })
                 .collect()
         };
