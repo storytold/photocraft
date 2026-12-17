@@ -819,6 +819,10 @@ fn warp(
     if src_rect.is_empty() || clip.is_some_and(|c| c.is_empty()) {
         return Ok(out);
     }
+    // The given box's corners: a turned or distorted result keeps the columns between them, rounded
+    // (#17885), wherever a pre-reduction below moves its own rectangle's edges.
+    let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
+        .map(|(x, y)| h.apply(x as f64, y as f64));
     let mut h = *h;
     let mut src_rect = src_rect;
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
@@ -882,11 +886,12 @@ fn warp(
         && h.0[4] / h.0[8] >= 1.0
         && (sx > 1.0 || sy > 1.0);
     let axis_aligned = h.0[1] == 0.0 && h.0[3] == 0.0 && h.0[6] == 0.0 && h.0[7] == 0.0;
-    let bounds = if canvas.is_none() && crop_method.is_none() && interp != Interp::Nearest && !axis_aligned {
-        rotated_bounds(&corners)
-    } else {
-        corner_bounds(&corners, i32::from(!exact_scale_support))
-    };
+    let bounds = corner_bounds(&corners, i32::from(!exact_scale_support));
+    // The pixels a smooth turn, skew, distort or perspective keeps. The tiles still cover `bounds`:
+    // the filter footprint is estimated per tile, so the kept pixels have the values they had.
+    // Like `bounds`, the corners only bound the result while the whole source is in front of the horizon.
+    let keep =
+        (side.is_some() && canvas.is_none() && crop_method.is_none() && interp != Interp::Nearest && !axis_aligned).then(|| rotated_bounds(&given)).flatten();
     let dst = match (clip, bounds) {
         // The warped corners only bound the result while the whole source is in front of the horizon.
         (Some(c), Some(b)) if side.is_some() => b.intersect(&c),
@@ -910,6 +915,8 @@ fn warp(
     let total = tiles.len().max(1);
     let keys_rect = canvas.map_or(src_rect, |c| c.union(&src_rect));
     let edge = if crop_keys.is_some() { keys_rect } else { src_rect };
+    // Pixels behind the horizon, and those a smooth turn or distort drops past its bounds, stay empty.
+    let skipped = |x: i32, y: i32| keep.is_some_and(|k| !k.contains(x, y)) || front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0);
     let work = |t: &Rect| -> Result<Option<(Rect, Vec<f32>)>, photocraft_raster::AllocationError> {
         if ctl.cancelled() {
             return Ok(None);
@@ -1010,7 +1017,7 @@ fn warp(
         let mut acc = [0.0f64; 8];
         for y in t.y0..t.y1 {
             for x in t.x0..t.x1 {
-                if front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0) {
+                if skipped(x, y) {
                     continue;
                 }
                 let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);

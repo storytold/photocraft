@@ -60,15 +60,13 @@ fn rotation(degrees: f64) -> Homography {
     Homography([c, -s, 200.0 - c * 200.0 + s * 150.0, s, c, 150.0 - s * 200.0 - c * 150.0, 0.0, 0.0, 1.0])
 }
 
-/// Every pixel the warp keeps is the one the unclipped sampler draws, within a level: only edge pixels go.
+/// Every pixel the warp keeps is the one the unclipped sampler draws: only edge pixels go.
 fn assert_interior_kept(src: &Surface, area: Rect, h: &Homography, interp: Interp, warped: &Surface, what: &str) {
     // A canvas far past the layer changes nothing but keeps every column the sampler touches.
     let open = warp_surface_in_canvas(src, area, h, interp, Rect::new(-1000, -1000, 1400, 1300)).unwrap();
     let kept = warped.covered_bounds();
     assert!(open.covered_bounds().contains_rect(&kept), "{what}: the bounds only shrink");
-    // A distort's filter footprint is estimated per tile, and the tiles end at the bounds: one level is allowed.
-    let level = warped.read_region(kept).iter().zip(open.read_region(kept)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-    assert!(level <= 1.0 / 255.0 + 1e-6, "{what}: pixels inside the bounds change by {level}");
+    assert_eq!(warped.read_region(kept), open.read_region(kept), "{what}: pixels inside the bounds are unchanged");
 }
 
 #[test]
@@ -121,4 +119,19 @@ fn distort_and_perspective_corners_do_not_spill_past_their_pixels() {
         assert_eq!(warped.covered_bounds(), Rect::new(80, 75, 320, 225), "perspective {interp:?}");
         assert_interior_kept(&src, area, &perspective, interp, &warped, &format!("perspective {interp:?}"));
     }
+}
+
+#[test]
+fn a_reduced_bicubic_turn_keeps_the_columns_of_its_given_corners() {
+    let (src, area) = lined_layer();
+    let (s, c) = 20f64.to_radians().sin_cos();
+    let k = 0.503;
+    let h = Homography([k * c, -k * s, 200.0 - k * (c * 200.0 - s * 150.0), k * s, k * c, 150.0 - k * (s * 200.0 + c * 150.0), 0.0, 0.0, 1.0]);
+    let xs = [(100.0, 75.0), (300.0, 75.0), (300.0, 225.0), (100.0, 225.0)].map(|(x, y)| h.apply(x, y).0);
+    let (left, right) = (xs.iter().copied().fold(f64::MAX, f64::min).round() as i32, xs.iter().copied().fold(f64::MIN, f64::max).round() as i32);
+    // Bicubic first reduces the layer to about half; its columns are still those of the given box,
+    // as the preview shows them.
+    let b = warp_surface(&src, area, &h, Interp::Bicubic).unwrap().covered_bounds();
+    assert!(b.x0 >= left && b.x1 <= right, "{b:?} outside columns {left}..{right}");
+    assert!(b.x0 <= left + 1 && b.x1 >= right - 1, "{b:?} lost columns of {left}..{right}");
 }
