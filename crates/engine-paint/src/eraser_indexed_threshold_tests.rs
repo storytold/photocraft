@@ -109,6 +109,32 @@ fn flow_below_full_keeps_the_blended_erase() {
 }
 
 #[test]
+fn full_opacity_low_flow_builds_overlapping_indexed_eraser_dabs() {
+    let filled = || {
+        let mut s = indexed_web();
+        s.execute("edit.fill", json!({"color": "#999999"})).unwrap();
+        s
+    };
+    let mut full = filled();
+    erase(&mut full, 1.0, 1.0, 13.0, 40, 40);
+    let full_pixel = pixel(&full, 40, 40);
+
+    let mut low = filled();
+    let before = pixel(&low, 40, 40);
+    erase_with_flow(&mut low, 1.0, 0.5, 1.0, 13.0, 40, 40);
+    let first = pixel(&low, 40, 40);
+    assert_ne!(first, before, "low flow changes the indexed pixel");
+    assert_ne!(first, full_pixel, "low flow does not become a full-flow disc");
+
+    // Overlapping dabs at the same position build on the previous indexed result.
+    for _ in 0..6 {
+        erase_with_flow(&mut low, 1.0, 0.5, 1.0, 13.0, 40, 40);
+    }
+    assert_ne!(pixel(&low, 40, 40), first, "overlapping low-flow dabs build up");
+    assert_eq!(full_pixel, [0, 204, 0], "full flow paints the background entry");
+    assert_eq!(pixel(&low, 0, 0), before, "pixels outside the dabs stay unchanged");
+}
+#[test]
 fn rgb_keeps_partial_opacity() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
