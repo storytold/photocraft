@@ -241,14 +241,20 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(l) = moves.iter().find(|&&i| !movable(ids[i])).and_then(|&i| doc.layer(ids[i])) {
         return Err(EngineError::Other(format!("Auto-Align can't move the locked layer \"{}\"", l.name)));
     }
-    let mut warped: Vec<(LayerId, Surface, Option<Surface>)> = moves
+    let mut warped: Vec<Warped> = moves
         .iter()
         .map(|&i| {
             let pl = al.placements[i].as_ref().ok_or_else(|| EngineError::Other("Auto-Align lost a layer's placement".into()))?;
             let l = doc.layer(ids[i]).ok_or(EngineError::NoLayer(ids[i]))?;
             let surf = l.surface().ok_or(EngineError::NoLayer(ids[i]))?;
-            let b = surf.content_bounds();
-            let px = if b.is_empty() { surf.clone() } else { warp_placed(surf, b, (0.0, 0.0), pl, (0.0, 0.0), interp)? };
+            let warp = |surf: &Surface| {
+                let b = surf.content_bounds();
+                if b.is_empty() { Ok(surf.clone()) } else { warp_placed(surf, b, (0.0, 0.0), pl, (0.0, 0.0), interp) }
+            };
+            let px = warp(surf)?;
+            // A generative layer's variations are registered as the pixels it shows, so showing
+            // another one keeps the alignment (#17243).
+            let variations = l.generative.as_ref().map(|g| g.variations.iter().map(&warp).collect::<Result<Vec<_>>>()).transpose()?;
             // Masks warp as masks: one grey channel whose outside keeps its default (reveal-all
             // stays revealed), not as colour, which would come back grey + alpha reading 0 outside.
             let mask = match l.mask.as_ref() {
@@ -258,7 +264,7 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
                 }),
                 None => None,
             };
-            Ok((ids[i], px, mask))
+            Ok((ids[i], px, mask, variations))
         })
         .collect::<Result<_>>()?;
     // Vignette Removal (#14197): one falloff for all the aligned layers, from their overlaps, divided out of each. The
@@ -279,15 +285,17 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
             }
             _ => None,
         };
-        let mut layers: Vec<(&Surface, &Placement)> = warped.iter().zip(&moves).filter_map(|((_, px, _), &i)| Some((px, al.placements[i].as_ref()?))).collect();
+        let mut layers: Vec<(&Surface, &Placement)> =
+            warped.iter().zip(&moves).filter_map(|((_, px, _, _), &i)| Some((px, al.placements[i].as_ref()?))).collect();
         layers.extend(still.map(|(i, pl)| (still_warped.as_ref().unwrap_or(surfs[i]), pl)));
         let v = estimate_vignette(&layers, size)?;
         if negligible(v) {
             warnings.push(NO_VIGNETTE.to_owned());
         } else {
-            for ((_, px, _), &i) in warped.iter_mut().zip(&moves) {
+            for ((_, px, _, variations), &i) in warped.iter_mut().zip(&moves) {
                 if let Some(pl) = al.placements[i].as_ref() {
                     *px = remove_vignette(px, pl, size, v);
+                    remove_vignette_from_variations(variations, pl, size, v);
                 }
             }
             if let Some((i, pl)) = still {
@@ -296,7 +304,12 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
                     warnings
                         .push(format!("Vignette Removal left the locked reference layer \"{}\" as it was", doc.layer(ids[i]).map_or("", |l| l.name.as_str())));
                 } else {
-                    reference_px = Some((ids[i], remove_vignette(surfs[i], &Placement { k1: 0.0, ..pl.clone() }, size, v)));
+                    let flat = Placement { k1: 0.0, ..pl.clone() };
+                    let variations = doc
+                        .layer(ids[i])
+                        .and_then(|l| l.generative.as_ref())
+                        .map(|g| g.variations.iter().map(|variation| remove_vignette(variation, &flat, size, v)).collect::<Vec<_>>());
+                    reference_px = Some((ids[i], remove_vignette(surfs[i], &flat, size, v), variations));
                 }
             }
         }
@@ -308,8 +321,8 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     let aligned_box = ids.iter().enumerate().fold(Rect::EMPTY, |u, (i, id)| {
         let Some(pl) = al.placements[i].as_ref() else { return u };
         let own = surfs.get(i).map_or(Rect::EMPTY, |s| s.content_bounds());
-        let b = match warped.iter().find(|(w, _, _)| w == id) {
-            Some((_, px, _)) => {
+        let b = match warped.iter().find(|(w, _, _, _)| w == id) {
+            Some((_, px, _, _)) => {
                 let warped = px.content_bounds();
                 let mapped =
                     plane_matrix(pl, (0.0, 0.0)).and_then(|h| mapped_bounds(own, |x, y| if h.w(x, y) > 1e-9 { h.apply(x, y) } else { (f64::NAN, f64::NAN) }));
@@ -333,7 +346,7 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
         s.set_sampler_map(photocraft_geom::Affine::translate(f64::from(p.origin.0), f64::from(p.origin.1)));
     }
     s.edit("Auto-Align Layers", |doc, _| {
-        for (id, px, mask) in &warped {
+        for (id, px, mask, variations) in &warped {
             // Photoshop turns the Background into a normal layer before moving it.
             crate::extra_cmds::background_to_layer(doc, *id);
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
@@ -343,12 +356,15 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
             if let (Some(m), Some(ms)) = (&mut l.mask, mask) {
                 m.surface = ms.clone();
             }
+            set_variations(l, variations.as_deref());
         }
         // The reference's own pixels stay where they are here; the placement below may still move the aligned box.
-        if let Some((id, px)) = &reference_px
-            && let Some(surf) = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.surface_mut()
-        {
-            *surf = px.clone();
+        if let Some((id, px, variations)) = &reference_px {
+            let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
+            if let Some(surf) = l.surface_mut() {
+                *surf = px.clone();
+            }
+            set_variations(l, variations.as_deref());
         }
         // The clip belongs to a placement that moves or grows the canvas (the case measured);
         // with nothing moving, the unselected layers keep their off-canvas pixels.
@@ -375,6 +391,24 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(
         json!({"reference": reference.0, "layout": al.layout.name(), "registration": used, "focal": al.focal, "rms": al.rms, "aligned": aligned, "failed": failed, "vignette": falloff, "warnings": warnings}),
     )
+}
+
+/// A layer Auto-Align moves: its id, its pixels, its mask and a generative layer's variations,
+/// each warped onto the reference (#17243).
+type Warped = (LayerId, Surface, Option<Surface>, Option<Vec<Surface>>);
+
+/// Vignette Removal of a generative layer's other `variations`, as of the pixels it shows (#17243).
+fn remove_vignette_from_variations(variations: &mut Option<Vec<Surface>>, pl: &Placement, size: (usize, usize), v: [f64; 2]) {
+    for variation in variations.iter_mut().flatten() {
+        *variation = remove_vignette(variation, pl, size, v);
+    }
+}
+
+/// Puts a generative layer's aligned `variations` in place of the ones it had (#17243).
+fn set_variations(l: &mut Layer, variations: Option<&[Surface]>) {
+    if let (Some(g), Some(variations)) = (&mut l.generative, variations) {
+        std::sync::Arc::make_mut(g).variations = variations.to_vec();
+    }
 }
 
 /// The pixel box that `r`'s corners cover once mapped by `f`, within 0.05 px; `None` when `r` is
@@ -471,6 +505,12 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
                     *frame = translate_checked(frame, extra)?;
                 }
             }
+            // A generative layer's variations move with the pixels it shows (#17243).
+            if let Some(g) = &mut l.generative {
+                for v in &mut std::sync::Arc::make_mut(g).variations {
+                    *v = translate_checked(v, extra)?;
+                }
+            }
         }
     }
     // The Background's own move: the full shift when it was placed, else only the canvas origin.
@@ -485,11 +525,12 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
         let canvas = doc.bounds();
         let was = Rect::from_xywh(ox, oy, old.width(), old.height());
-        if let Some(bg) = doc.background_mut()
-            && let LayerContent::Raster(surf) = &mut bg.content
-        {
-            let white = photocraft_raster::from_rgba(&surf.format(), [1.0; 4]);
-            crate::image_cmds::fill_background_extension(surf, canvas, was, &white);
+        if let Some(bg) = doc.background_mut() {
+            // A generative Background's variations get it too, or picking another shows a clear border.
+            for surf in crate::image_cmds::background_surfaces(bg) {
+                let white = photocraft_raster::from_rgba(&surf.format(), [1.0; 4]);
+                crate::image_cmds::fill_background_extension(surf, canvas, was, &white);
+            }
         }
     }
     Ok(())
@@ -510,10 +551,14 @@ fn translate_checked(surf: &Surface, by: (i32, i32)) -> Result<Surface> {
     Ok(translate_surface(surf, by.0, by.1))
 }
 
-/// The bytes per pixel of the white border a growing canvas gives the Background: nothing for a
-/// selected Background, which becomes "Layer 0" when the canvas grows and so gets no border.
+/// The bytes per pixel of the white border a growing canvas gives the Background and, when it is a
+/// generative layer, each of its variations: nothing for a selected Background, which becomes
+/// "Layer 0" when the canvas grows and so gets no border.
 fn border_bytes_per_px(doc: &Document, ids: &[LayerId]) -> u64 {
-    doc.background().filter(|l| !ids.contains(&l.id)).and_then(|l| l.surface()).map_or(0, |s| 4 * s.channels() as u64)
+    doc.background().filter(|l| !ids.contains(&l.id)).map_or(0, |l| {
+        let variations = l.generative.iter().flat_map(|g| &g.variations);
+        l.surface().into_iter().chain(variations).map(|s| 4 * s.channels() as u64).fold(0, u64::saturating_add)
+    })
 }
 
 /// Crops `surf` to `canvas` unless it is empty or already inside it.
@@ -546,6 +591,14 @@ fn clip_unselected(doc: &mut Document, ids: &[LayerId]) -> Result<()> {
                     break;
                 }
                 result = clip_surface(frame, canvas);
+            }
+        }
+        if let Some(g) = &mut l.generative {
+            for v in &mut std::sync::Arc::make_mut(g).variations {
+                if result.is_err() {
+                    break;
+                }
+                result = clip_surface(v, canvas);
             }
         }
     });
