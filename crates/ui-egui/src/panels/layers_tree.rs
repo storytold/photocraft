@@ -396,7 +396,8 @@ impl LayerTree for PhotoLayers {
             match &l.content {
                 LayerContent::Raster(_) => LayerKind::Pixel,
                 LayerContent::Group(_) => LayerKind::Group,
-                LayerContent::Adjustment(_) => LayerKind::Adjustment,
+                // A filter layer works on what is beneath it, as an adjustment layer does.
+                LayerContent::Adjustment(_) | LayerContent::Filter(_) => LayerKind::Adjustment,
                 LayerContent::Fill(_) => LayerKind::Fill,
                 LayerContent::Text(_) => LayerKind::Text,
                 LayerContent::Shape(_) => LayerKind::Shape,
@@ -473,9 +474,11 @@ impl LayerTree for PhotoLayers {
             info.masks.push(MaskInfo::new(LayerPart::VectorMask, m.enabled, m.linked));
         }
         info.has_effects = !l.effects.items.is_empty();
+        // The missing font's warning sits on the thumbnail, not at the row's end (#20410); with No Thumbnails there is
+        // no thumbnail to carry it, so the row-end warning stays the visible sign there.
         info.warning = crate::layer_row_ui::unsupported_key(l)
             .map(|key| crate::i18n::fmt(tl!("Not rendered: this adjustment ({key}) is kept as imported."), &[("key", key)]))
-            .or_else(|| self.missing_fonts.contains(id).then(|| tl!("This layer uses a font that is not installed.").to_string()));
+            .or_else(|| (self.no_thumbnails && self.missing_fonts.contains(id)).then(|| tl!("This layer uses a font that is not installed.").to_string()));
         info.thumb_loads_selection = !info.background;
         info
     }

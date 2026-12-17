@@ -144,8 +144,9 @@ pub fn insert_new(doc: &mut Document, anchor: Option<LayerId>, mut layer: Layer,
     let sib = if parent.is_empty() { Some(&mut *doc.layers) } else { doc.layer_at_mut(&parent).and_then(Layer::children_mut) };
     if let Some(sib) = sib {
         let mut index = index.min(sib.len());
-        if layer.artboard().is_some() {
-            // Past the clipped layers above the slot, so their clipping mask stays whole.
+        if layer.artboard().is_some() || matches!(layer.content, LayerContent::Filter(_)) {
+            // Past the clipped layers above the slot, so their clipping mask stays whole. A filter
+            // layer is never clipped either: it filters its whole stack beneath it.
             while sib.get(index).is_some_and(|above| above.clipped) {
                 index += 1;
             }
