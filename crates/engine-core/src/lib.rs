@@ -38,6 +38,7 @@ pub mod link_watch;
 pub mod malloc_tuning;
 pub mod memory;
 pub mod memory_gate;
+pub mod menu_sets;
 pub mod new_layer;
 mod param_check;
 pub use param_check::{check_command_parameter_keys, is_incomplete};
@@ -82,6 +83,7 @@ pub mod error;
 mod install;
 pub mod registry;
 mod session;
+mod type_info_context;
 
 pub use actions_record::ActionRecording;
 pub use cmd as commands;
@@ -157,6 +159,7 @@ pub use cmd::transform_cmds;
 pub use cmd::type_cmds;
 pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
+pub use cmd::type_match_font_cmds;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
 pub use cmd::vector_cmds;
@@ -250,6 +253,8 @@ pub struct Session {
     /// the tools still edit and show their text on that working layer there, and their commit
     /// decides what it becomes. No command, action, script or automation request sets it.
     pub type_tool_working_layer: bool,
+    /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
+    type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.
     action_history: Option<action_history::ActionHistory>,
     /// Weak leases expire when every copy of a suspended continuation is abandoned.
@@ -286,6 +291,15 @@ pub struct Session {
     pub smart_links: Vec<state::SmartLink>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
+    /// The font store `type.resolveMissingFonts` with `download` installs missing families from
+    /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
+    /// stand-in here.
+    pub font_store: Option<Arc<dyn craft_font_manager::store::Installer>>,
+    /// Type layers whose document was busy with a background job when a font installed by
+    /// `type.resolveMissingFonts` arrived: they keep their fallback-font pixels until they are
+    /// redrawn. The next install retries them, and so does the desktop shell's installed-font
+    /// follow-up (which takes them from here).
+    pub stale_type_layers: Vec<TypeLayerRef>,
     /// Quick Mask Options (colour, opacity, colour indicates) used when entering Quick Mask.
     pub quick_mask_options: state::QuickMaskOptions,
     /// Colour channel the running command may change (a single colour channel is targeted).
@@ -338,6 +352,11 @@ pub struct Session {
     /// Each open document's linked smart objects' files that were not there when last looked at
     /// ([`LinkWatchExt::missing_links`](crate::link_watch::LinkWatchExt::missing_links)). Written only when the set changes, so its revision says when the list did.
     link_missing: craft_tracked::Tracked<std::collections::HashSet<(u64, String)>>,
+    /// Each open document's linked files whose stamp the document recorded differs from the one
+    /// last seen, as of the last look or open: only its revision is read, so the Layers panel
+    /// rebuilds when a look alone changes which layers are out of date
+    /// ([`LinkWatchExt::out_of_date_links`](crate::link_watch::LinkWatchExt::out_of_date_links)).
+    link_out_of_date: craft_tracked::Tracked<std::collections::HashSet<(u64, String)>>,
     /// A finished live stroke offered to the `paint.stroke` / `paint.pencil` that commits it
     /// (`photocraft_engine_paint::brush_cmds::LiveStrokeExt` and `retouch_cmds::LiveRetouchExt` offer it).
     pub live_commit: Option<state::LiveCommit>,
@@ -386,6 +405,8 @@ mod locked_group_child_message_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]
+mod quick_mask_exit_all_white_tests;
+#[cfg(test)]
 mod quick_mask_history_name_tests;
 
 #[cfg(test)]
@@ -399,3 +420,8 @@ mod dense_budget_tests;
 mod new_layer_cmyk_neutral_tests;
 
 pub mod command_hints;
+#[cfg(test)]
+mod menu_sets_tests;
+
+#[cfg(test)]
+mod guide_color_at_creation_tests;

@@ -314,11 +314,11 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         let original_length = (to[0] - from[0]).hypot(to[1] - from[1]);
 
         if !weight.is_finite()
-            || *weight < 0.1
+            || *weight < 0.0
             || !width.is_finite()
-            || *width < 1.0
+            || *width < 0.1
             || !length.is_finite()
-            || *length < 1.0
+            || *length < 0.1
             || !original_length.is_finite()
             || original_length < 1.0
         {
@@ -444,11 +444,11 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
     {
         let line_length = (to[0] - from[0]).hypot(to[1] - from[1]);
         if !weight.is_finite()
-            || *weight < 0.1
+            || *weight < 0.0
             || !width.is_finite()
-            || *width < 1.0
+            || *width < 0.1
             || !length.is_finite()
-            || *length < 1.0
+            || *length < 0.1
             || !line_length.is_finite()
             || line_length < 1.0
         {
@@ -1130,7 +1130,8 @@ mod arrow_affine_regression_tests {
         let live = LiveShape::ArrowLine { from: [0.0, 0.0], to: [100.0, 0.0], weight: 5.0, start: false, end: true, width: 31.0, length: 31.0, concavity: 0.0 };
         let mut sh = ShapeLayer { path: vector::shapes::live_path(&live), live: Some(live), ..ShapeLayer::default() };
         let mut a = Affine::translate(0.0, 0.0);
-        a.m = [0.01, 0.0, 0.0, 0.01, 0.0, 0.0];
+        // A thousandth: the head (0.031 px) falls under the fields' 0.1 px minimum and the line under 1 px.
+        a.m = [0.001, 0.0, 0.0, 0.001, 0.0, 0.0];
 
         let expected_path = sh.path.transform(&a);
         transform_shape(&mut sh, &a);

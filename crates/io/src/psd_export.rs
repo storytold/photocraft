@@ -134,6 +134,9 @@ struct Ex<'c> {
     guides: photocraft_doc::Guides,
     /// Layer comps to regenerate into each layer's `cmls`; None = preserved data still matches.
     comps: Option<(Vec<photocraft_doc::LayerComp>, Option<photocraft_doc::LayerComp>)>,
+    /// The timeline the file opened with was deleted: layers drop their timeline data
+    /// (`shmd` › `tmln`), which would bring it back on reopening.
+    timeline_deleted: bool,
     /// Smart objects: embedded files and filter caches for the global blocks.
     smart: SmartOut,
     /// The document's patterns, which Pattern Fill layers are rendered from.
@@ -681,6 +684,11 @@ impl Ex<'_> {
                 crate::vector_map::shape_blocks(sh, &mut raw, w, h, self.dpi);
             }
             LayerContent::Text(t) => self.type_blocks(l, t, &mut raw),
+            LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.params["__mockupSurface"] == true) => {
+                // PSD has no live surface projection. Preserve the rendered pixels as a raster layer.
+                raw.retain(|(k, _)| !RASTER_STALE_KEYS.contains(&k));
+                self.warnings.push(format!("layer \"{}\": mockup written as pixels because PSD cannot store editable surface projection", l.name));
+            }
             LayerContent::Smart(sm) => {
                 if sm.svgz_as_vector {
                     raw.push((crate::svg::PSD_VECTOR_SVGZ, crate::svg::PSD_VECTOR_SVGZ_V1.to_vec()));
@@ -764,6 +772,9 @@ impl Ex<'_> {
             // Ids are assigned to every layer before emitting.
             let id = self.layer_ids.get(&l.id).copied().unwrap_or(0);
             crate::comps_map::set_cmls(&mut raw, crate::comps_map::write_cmls(comps, last.as_ref(), l, id));
+        }
+        if self.timeline_deleted {
+            crate::timeline_map::strip_layer_timeline(&mut raw);
         }
         self.layer_xmp_block(l, &mut raw);
         regenerated.into_iter().chain(raw).map(|(k, d)| TaggedBlock::new(k, d)).collect()

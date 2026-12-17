@@ -164,6 +164,18 @@ pub fn warp_surface_in_canvas(
     warp(src, src_rect, h, interp, None, &Interrupt::NONE, None, Some(canvas))
 }
 
+/// [`warp_surface_in_canvas`] keeping only the destination pixels inside `clip`.
+pub fn warp_surface_in_canvas_clipped(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    canvas: Rect,
+    clip: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, None, Some(canvas))
+}
+
 /// [`warp_surface_in_canvas`] reporting progress per destination tile; `Ok(None)` once `ctl` is
 /// cancelled.
 pub fn warp_surface_in_canvas_with(
@@ -1096,10 +1108,10 @@ mod tests;
 mod perspective_bilinear_reduction_tests;
 
 #[cfg(test)]
-mod perspective_free_size_scale_tests;
+mod perspective_crop_deep_keys_tests;
 
 #[cfg(test)]
-mod perspective_crop_deep_keys_tests;
+mod perspective_free_size_scale_tests;
 
 #[cfg(test)]
 #[path = "transform_bounds_tests.rs"]
