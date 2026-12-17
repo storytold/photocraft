@@ -231,12 +231,13 @@ fn subtree_bounds(l: &Layer, canvas: Rect, has_fx: &mut bool) -> Rect {
 
 /// Extend only the conversion copy of a shape's cache. Keep the document's gradient frame
 /// and its existing pixels, including imported renders, on the original canvas.
-fn extend_shape_cache(sh: &mut photocraft_doc::ShapeLayer, canvas: Rect, format: photocraft_color::PixelFormat) -> Result<()> {
+fn extend_shape_cache(sh: &mut photocraft_doc::ShapeLayer, doc: &Document) -> Result<()> {
+    let (canvas, format) = (doc.bounds(), doc.pixel_format());
     let Some(reach) = photocraft_compose::shape_render_reach(sh).filter(|reach| !canvas.contains_rect(reach)) else { return Ok(()) };
     if sh.has_soft_mask() {
         crate::allocation::check_dense(reach, 16, "rendering a shape for Smart Object conversion")?;
     }
-    let compiled = photocraft_vector::CompiledShape::with_frames(sh, photocraft_vector::DEFAULT_TOLERANCE, reach, canvas);
+    let compiled = photocraft_compose::shape_paint::compile(doc, sh, reach);
     let Some(bounds) = compiled.bounds().filter(|bounds| !canvas.contains_rect(bounds)) else { return Ok(()) };
     crate::allocation::check_dense(bounds, 32, "rendering a shape for Smart Object conversion")?;
     let format = sh.cache.as_ref().map_or(format, Surface::format);
@@ -270,15 +271,15 @@ fn extend_shape_cache(sh: &mut photocraft_doc::ShapeLayer, canvas: Rect, format:
     Ok(())
 }
 
-fn extend_conversion_shapes(layer: &mut Layer, canvas: Rect, format: photocraft_color::PixelFormat) -> Result<()> {
+fn extend_conversion_shapes(layer: &mut Layer, doc: &Document) -> Result<()> {
     if !layer.visible {
         return Ok(());
     }
     match &mut layer.content {
-        LayerContent::Shape(sh) => extend_shape_cache(sh, canvas, format)?,
+        LayerContent::Shape(sh) => extend_shape_cache(sh, doc)?,
         LayerContent::Group(group) => {
             for child in &mut group.children {
-                extend_conversion_shapes(child, canvas, format)?;
+                extend_conversion_shapes(child, doc)?;
             }
         }
         _ => {}
@@ -386,9 +387,8 @@ fn render_smart_contents(doc: &Document, name: &str, mut layers: Vec<Layer>) -> 
         // Nested PSD placed layers find their embedded files here.
         sub.metadata.psd_global_blocks = doc.metadata.psd_global_blocks.clone();
     }
-    let fmt = doc.pixel_format();
     let cmyk = photocraft_compose::cmyk_space(doc);
-    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || layers.iter_mut().try_for_each(|l| extend_conversion_shapes(l, canvas, fmt)))?;
+    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || layers.iter_mut().try_for_each(|l| extend_conversion_shapes(l, doc)))?;
     let mut has_fx = false;
     let bounds = layers.iter().map(|l| subtree_bounds(l, canvas, &mut has_fx)).fold(canvas, |a, b| a.union(&b));
     let region = bounds.inflate(if has_fx { 256 } else { 0 });

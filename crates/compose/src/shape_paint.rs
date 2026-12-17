@@ -55,3 +55,12 @@ pub fn render_shape(doc: &Document, shape: &ShapeLayer, format: PixelFormat, cli
     let (space, canvas) = (PatternSpace::of(doc), doc.bounds());
     photocraft_vector::render_shape_with(shape, format, clip, &|fill, bounds| pattern_paint(&doc.patterns, space, fill, bounds, canvas))
 }
+
+/// Compile with the document's paint resources and gradient frame even when the
+/// coverage being rendered extends beyond the canvas.
+pub fn compile(doc: &Document, shape: &ShapeLayer, coverage: Rect) -> photocraft_vector::CompiledShape {
+    let (space, canvas) = (PatternSpace::of(doc), doc.bounds());
+    photocraft_vector::CompiledShape::with_paints(shape, photocraft_vector::DEFAULT_TOLERANCE, coverage, canvas, &|fill, bounds| {
+        pattern_paint(&doc.patterns, space, fill, bounds, canvas)
+    })
+}

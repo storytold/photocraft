@@ -155,7 +155,7 @@ pub fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
     }
     let content = match &layer.content {
         LayerContent::Group(g) => g.children.iter().map(|c| whole_layer_bounds(doc, c)).fold(Rect::EMPTY, |a, b| a.union(&b)),
-        LayerContent::Shape(sh) => photocraft_compose::shape_transform_frame(sh, doc.pixel_format(), doc.bounds()),
+        LayerContent::Shape(sh) => photocraft_compose::shape_transform_frame(sh, doc),
         // The pixels it shows: the Eraser leaves its colour in pixels at alpha 0 (#15494).
         LayerContent::Raster(s) => painted_bounds::painted_bounds(s),
         _ => layer.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::content_bounds),

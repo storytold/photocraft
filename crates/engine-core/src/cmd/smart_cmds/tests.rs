@@ -403,6 +403,45 @@ fn pattern_fill_converts_to_editable_smart_object_without_losing_its_pattern() {
 }
 
 #[test]
+fn off_canvas_patterns_keep_their_frame_and_smart_pixels() {
+    for stroke in [false, true] {
+        let mut s = session(8);
+        s.execute("layer.newFillLayer.pattern", json!({"pattern": "Bricks"})).unwrap();
+        let st = s.active().unwrap();
+        let LayerContent::Fill(paint) = st.doc.layer(st.active_layer.unwrap()).unwrap().content.clone() else { panic!("pattern") };
+        s.execute(
+            "shape.create",
+            json!({"kind":"rect", "rect":[10,8,40,24], "fill":"#e53532",
+            "stroke":{"width":4,"align":"inside","color":"#e53532"}}),
+        )
+        .unwrap();
+        s.edit("pattern shape", |doc, active| {
+            let id = active.unwrap();
+            let LayerContent::Shape(mut sh) = doc.layer(id).unwrap().content.clone() else { panic!("shape") };
+            if stroke {
+                sh.fill = None;
+                sh.stroke.as_mut().unwrap().paint = paint.clone();
+            } else {
+                sh.fill = Some(paint.clone());
+                sh.stroke = None;
+            }
+            sh.cache = Some(photocraft_compose::shape_paint::render_shape(doc, &sh, doc.pixel_format(), doc.bounds()));
+            doc.layer_mut(id).unwrap().content = LayerContent::Shape(sh);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.translate", json!({"dx":-20,"dy":0})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        let frame = crate::transform_cmds::whole_layer_bounds(&st.doc, layer);
+        assert_eq!(frame, Rect::new(-10, 8, 30, 32), "stroke={stroke}");
+        convert(&mut s);
+        let sm = active_smart(&s);
+        assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), frame, "stroke={stroke}");
+    }
+}
+
+#[test]
 fn off_canvas_shapes_survive_conversion_and_move_back() {
     let shape = json!({"kind": "rect", "rect": [10, 8, 40, 24], "fill": "#e53532"});
     let outline = json!({

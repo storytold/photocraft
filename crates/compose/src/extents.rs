@@ -404,23 +404,25 @@ pub fn shape_render_reach(sh: &photocraft_doc::ShapeLayer) -> Option<Rect> {
 
 /// The transform frame of a shape includes the paint outside the canvas. A soft shape
 /// is framed by its hard outline, as when it fits entirely inside the canvas.
-pub fn shape_transform_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_color::PixelFormat, canvas: Rect) -> Rect {
+pub fn shape_transform_frame(sh: &photocraft_doc::ShapeLayer, doc: &photocraft_doc::Document) -> Rect {
+    let canvas = doc.bounds();
     let cached = || sh.cache.as_ref().map_or(Rect::EMPTY, bounds::content_bounds);
     if sh.has_soft_mask() {
         let mut hard = sh.clone();
         hard.density = 1.0;
         hard.feather = 0.0;
         hard.path.inverted = false;
-        return full_shape_frame(&hard, format, canvas, false).unwrap_or(Rect::EMPTY);
+        return full_shape_frame(&hard, doc, false).unwrap_or(Rect::EMPTY);
     }
     if shape_render_reach(sh).is_none_or(|reach| canvas.contains_rect(&reach)) {
         return cached();
     }
-    cached().union(&full_shape_frame(sh, format, canvas, sh.cache.is_some()).unwrap_or(Rect::EMPTY))
+    cached().union(&full_shape_frame(sh, doc, sh.cache.is_some()).unwrap_or(Rect::EMPTY))
 }
 
-fn full_shape_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_color::PixelFormat, canvas: Rect, cached: bool) -> Option<Rect> {
-    let shape = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, canvas);
+fn full_shape_frame(sh: &photocraft_doc::ShapeLayer, doc: &photocraft_doc::Document, cached: bool) -> Option<Rect> {
+    let (canvas, format) = (doc.bounds(), doc.pixel_format());
+    let shape = crate::shape_paint::compile(doc, sh, canvas);
     let bounds = shape.bounds()?;
     // Preserve exact trimming on the canvas even when an edge strip crosses it.
     // Only the work beyond the document is unbounded by the canvas size.

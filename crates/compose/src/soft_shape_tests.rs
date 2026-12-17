@@ -184,7 +184,9 @@ fn crossing_frame_combines_cached_interior_with_painted_overhang() {
     let mut sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), ..ShapeLayer::default() };
     let painted = Rect::new(0, 15700, 15900, 15900);
     sh.cache = Some(photocraft_vector::render_shape(&sh, format, painted));
-    assert_eq!(shape_transform_frame(&sh, format, canvas), Rect::new(-10, 15700, 15900, 15900));
+    let mut document = doc(SampleType::U8);
+    document.size = canvas.size();
+    assert_eq!(shape_transform_frame(&sh, &document), Rect::new(-10, 15700, 15900, 15900));
 }
 
 /// A soft shape inside a large canvas keeps its exact frame, however many pixels the scan of its
@@ -196,8 +198,9 @@ fn soft_shape_transform_frame_is_exact_inside_a_large_canvas() {
     cut.op = photocraft_doc::vector::PathOp::Subtract;
     let path = Path::new(vec![Subpath::polygon(&[(100.0, 100.0), (3900.0, 100.0), (3900.0, 3900.0), (100.0, 3900.0)]), cut]);
     let sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), density: 0.5, feather: 4.0, ..ShapeLayer::default() };
-    let format = doc(SampleType::U8).pixel_format();
-    assert_eq!(shape_transform_frame(&sh, format, canvas), Rect::new(100, 3700, 3900, 3900));
+    let mut document = doc(SampleType::U8);
+    document.size = canvas.size();
+    assert_eq!(shape_transform_frame(&sh, &document), Rect::new(100, 3700, 3900, 3900));
 }
 
 /// The frame scan renders a few strips per edge, not one per empty row or column: a 2-px
@@ -232,5 +235,7 @@ fn soft_shape_crossing_the_edge_trims_a_large_empty_margin() {
     cut.op = photocraft_doc::vector::PathOp::Subtract;
     let path = Path::new(vec![Subpath::polygon(&[(-10.0, 100.0), (1900.0, 100.0), (1900.0, 1400.0), (-10.0, 1400.0)]), cut]);
     let sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), density: 0.5, ..ShapeLayer::default() };
-    assert_eq!(shape_transform_frame(&sh, doc(SampleType::U8).pixel_format(), canvas), Rect::new(-10, 1200, 1900, 1400));
+    let mut document = doc(SampleType::U8);
+    document.size = canvas.size();
+    assert_eq!(shape_transform_frame(&sh, &document), Rect::new(-10, 1200, 1900, 1400));
 }

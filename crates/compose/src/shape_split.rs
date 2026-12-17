@@ -133,6 +133,7 @@ impl RenderCmykShapes {
 
 struct CompiledSplit {
     fill: CompiledShape,
+    canvas_fill: Option<(Rect, CompiledShape)>,
     stroke: CompiledShape,
     cached_pattern: bool,
 }
@@ -148,13 +149,49 @@ impl CompiledSplit {
         let stroke = ShapeLayer { fill: None, cache: None, use_aligned_rendering: false, ..base.clone() };
         Self {
             fill: CompiledShape::with_frames(&fill, DEFAULT_TOLERANCE, coverage, canvas),
+            canvas_fill: (fill.fill.is_some() && fill.feather > 0.0 && !canvas.contains_rect(&coverage))
+                .then(|| (canvas, CompiledShape::new(&fill, DEFAULT_TOLERANCE, canvas))),
             stroke: CompiledShape::with_frames(&stroke, DEFAULT_TOLERANCE, coverage, canvas),
             cached_pattern: matches!(&sh.fill, Some(photocraft_doc::Fill::Pattern { .. })),
         }
     }
 
     fn render(&self, fmt: PixelFormat, clip: Rect) -> (Surface, Surface) {
-        (self.fill.render(fmt, clip), self.stroke.render(fmt, clip))
+        (self.render_fill(fmt, clip), self.stroke.render(fmt, clip))
+    }
+
+    // Feathering depends on the blur boundary. Preserve the original plane on
+    // the canvas and render only the overhang with the extended plane.
+    fn render_fill(&self, fmt: PixelFormat, clip: Rect) -> Surface {
+        let Some((canvas, original)) = &self.canvas_fill else { return self.fill.render(fmt, clip) };
+        let inside = canvas.intersect(&clip);
+        if inside.is_empty() {
+            return self.fill.render(fmt, clip);
+        }
+        let mut pixels = original.render(fmt, inside);
+        if inside != clip {
+            for strip in [
+                Rect::new(clip.x0, clip.y0, clip.x1, inside.y0),
+                Rect::new(clip.x0, inside.y1, clip.x1, clip.y1),
+                Rect::new(clip.x0, inside.y0, inside.x0, inside.y1),
+                Rect::new(inside.x1, inside.y0, clip.x1, inside.y1),
+            ]
+            .into_iter()
+            .filter(|r| !r.is_empty())
+            {
+                let extra = self.fill.render(fmt, strip);
+                for (coord, tile) in extra.tiles() {
+                    let rect = coord.rect();
+                    if strip.contains_rect(&rect) {
+                        pixels.put_tiles([(*coord, tile.clone())]);
+                    } else {
+                        let patch = rect.intersect(&strip);
+                        pixels.write_region(patch, &extra.read_region(patch));
+                    }
+                }
+            }
+        }
+        pixels
     }
 }
 
@@ -359,6 +396,27 @@ mod tests {
             cache: None,
             psd_raw: None,
             ..ShapeLayer::default()
+        }
+    }
+
+    #[test]
+    fn crossing_tiles_keep_the_canvas_feather_and_the_overhang() {
+        let canvas = Rect::new(0, 0, 64, 64);
+        let reach = Rect::new(-32, 0, 64, 64);
+        let mut sh = shape(-8.0);
+        sh.path = Path::new(vec![Subpath::polygon(&[(-8.0, 8.0), (52.0, 8.0), (52.0, 56.0), (4.0, 56.0)])]);
+        sh.feather = 6.0;
+        let fmt = PixelFormat::RGBA8;
+        let mut cache = photocraft_vector::render_shape(&sh, fmt, canvas);
+        let outside = Rect::new(-32, 0, 0, 64);
+        let expanded = CompiledShape::with_frames(&sh, DEFAULT_TOLERANCE, reach, canvas).render(fmt, outside);
+        cache.write_region(outside, &expanded.read_region(outside));
+        sh.cache = Some(cache);
+        let original = split(&sh, canvas, SampleType::U8).unwrap();
+        let crossing = split_for_render(&sh, canvas, reach, SampleType::U8).unwrap();
+        assert!(crossing.0.read_region(outside).iter().any(|&x| x > 0.0));
+        for (part, expected) in [(&crossing.0, &original.0), (&crossing.1, &original.1)] {
+            assert!(part.read_region(canvas) == expected.read_region(canvas));
         }
     }
 
