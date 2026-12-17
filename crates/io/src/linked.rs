@@ -288,39 +288,39 @@ pub(crate) fn source_size_probe(bytes: &[u8]) -> Option<(f64, f64)> {
 }
 
 /// A JPEG's upright size from its first start-of-frame marker (ITU-T T.81 B.2.2), walking the
-/// marker segments without decoding: an EXIF orientation of 5–8 in the first complete APP1
-/// `Exif\0\0` segment before the scan swaps the stored sides, as decoding the file upright does.
-/// The walk goes on past the frame header to the scan, since that segment may follow it. Each
-/// step moves forward, so a malformed file ends the walk (keeping a size already read).
+/// marker segments without decoding, with the stored sides swapped for an EXIF orientation of
+/// 5–8 as decoding the file upright does. Orientation framing is the shared strict reader's
+/// (`jpeg_probe::strict_exif_orientation`, craft-libs #3067): first complete APP1 `Exif\0\0`
+/// segment before the scan, wherever it sits relative to the frame header. The frame walk here
+/// keeps this reader's own validation (segment wholly present, component records fit, non-zero
+/// sides), which the shared size probe does not promise.
 fn jpeg_size(bytes: &[u8]) -> Option<(f64, f64)> {
     let mut at = 2usize;
-    let mut size = None;
-    let mut orientation = None;
     loop {
         // Markers are 0xFF then a code; extra 0xFF fill bytes may come first.
         while bytes.get(at) == Some(&0xFF) && bytes.get(at + 1) == Some(&0xFF) {
             at += 1;
         }
-        if bytes.get(at) != Some(&0xFF) {
-            break;
+        if *bytes.get(at)? != 0xFF {
+            return None;
         }
-        let Some(&code) = bytes.get(at + 1) else { break };
+        let code = *bytes.get(at + 1)?;
         match code {
-            // SOF0..SOF15, except DHT (C4), JPG (C8) and DAC (CC). A later frame header is
-            // skipped as an ordinary segment: the first frame is the image.
-            0xC0..=0xCF if size.is_none() && !matches!(code, 0xC4 | 0xC8 | 0xCC) => {
+            // SOF0..SOF15, except DHT (C4), JPG (C8) and DAC (CC).
+            0xC0..=0xCF if !matches!(code, 0xC4 | 0xC8 | 0xCC) => {
                 // The SOF segment length includes its two length bytes. Do not
                 // read dimensions outside a malformed or truncated segment.
-                let Some(len) = bytes.get(at + 2..at + 4).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]]))) else { break };
+                let len = bytes.get(at + 2..at + 4).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))?;
                 if len < 8 {
                     return None;
                 }
-                let Some(frame) = at.checked_add(2).and_then(|end| end.checked_add(len)).and_then(|end| bytes.get(at..end)) else { return None };
-                let Some(&components) = frame.get(9) else { return None };
-                if components == 0 || len < 8 + 3 * usize::from(components) {
+                let frame = bytes.get(at..at.checked_add(2)?.checked_add(len)?)?;
+                let components = usize::from(*frame.get(9)?);
+                if components == 0 || len < 8 + 3 * components {
                     return None;
                 }
-                let (Some(h), Some(w)) = (frame.get(5..7), frame.get(7..9)) else { return None };
+                let h = frame.get(5..7)?;
+                let w = frame.get(7..9)?;
                 let height = u16::from_be_bytes([h[0], h[1]]);
                 let width = u16::from_be_bytes([w[0], w[1]]);
                 // A zero height may require a later DNL marker; this header-only
@@ -328,31 +328,23 @@ fn jpeg_size(bytes: &[u8]) -> Option<(f64, f64)> {
                 if width == 0 || height == 0 {
                     return None;
                 }
-                size = Some((f64::from(width), f64::from(height)));
-                at += 2 + len;
+                let (w, h) = (f64::from(width), f64::from(height));
+                let orientation = photocraft_codecs::jpeg_probe::strict_exif_orientation(bytes);
+                return Some(if (5..=8).contains(&orientation) { (h, w) } else { (w, h) });
             }
             // Standalone markers have no length; a repeated SOI is one, as the decoder reads it.
-            0x01 | 0xD0..=0xD8 => at += 2,
-            // Start of scan or end of image: no segment follows either.
-            0xDA | 0xD9 => break,
+            0x01 | 0xD0..=0xD8 => at = at.checked_add(2)?,
+            // Start of scan or end of image before any frame header.
+            0xDA | 0xD9 => return None,
             _ => {
-                let Some(len) = bytes.get(at + 2..at + 4).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]]))) else { break };
+                let len = bytes.get(at + 2..at + 4).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))?;
                 if len < 2 {
-                    break;
+                    return None;
                 }
-                // Only a segment wholly in the file counts, and the first EXIF one wins even
-                // when its orientation can't be read, as the decoder reads it.
-                if code == 0xE1
-                    && orientation.is_none()
-                    && let Some(exif) = bytes.get(at + 4..at + 2 + len).and_then(|seg| seg.strip_prefix(b"Exif\0\0"))
-                {
-                    orientation = Some(photocraft_codecs::exif_orientation(exif));
-                }
-                at += 2 + len;
+                at = at.checked_add(2 + len)?;
             }
         }
     }
-    size.map(|(w, h)| if orientation.is_some_and(|o| (5..=8).contains(&o)) { (h, w) } else { (w, h) })
 }
 
 /// Size and resolution of a smart-object source file (PSD/PSB header, `.pcraft`, or any image).
@@ -497,7 +489,7 @@ mod tests {
         };
         let img = Image::new(7, 5, ChannelLayout::Rgb, SampleType::U8).unwrap();
         let jpeg = photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
-        for (o, want) in [(1, (7.0, 5.0)), (3, (7.0, 5.0)), (6, (5.0, 7.0)), (8, (5.0, 7.0))] {
+        for (o, want) in [(1, (7.0, 5.0)), (3, (7.0, 5.0)), (5, (5.0, 7.0)), (6, (5.0, 7.0)), (7, (5.0, 7.0)), (8, (5.0, 7.0))] {
             let turned: Vec<u8> = [&jpeg[..2], &exif(o), &jpeg[2..]].concat();
             assert_eq!(source_size_probe(&turned), Some(want), "orientation {o}");
             let (w, h) = photocraft_codecs::decode(&turned).unwrap().dimensions();
