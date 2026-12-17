@@ -909,7 +909,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options)"##,
+            params: r##"{"preset":name,"occurrence":integer?=0} → {name,tool,options} (occurrence is a zero-based exact-name match; applies "brush" and "foreground"; the shell switches tool and options)"##,
             enabled: always,
             run: select,
             journal: true,
