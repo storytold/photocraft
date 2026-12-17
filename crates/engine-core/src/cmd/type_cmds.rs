@@ -85,7 +85,7 @@ fn range_param(text: &str, p: &Value) -> (usize, usize) {
 pub const KERN_MIN: f64 = -1000.0;
 pub const KERN_MAX: f64 = 10_000.0;
 /// Minimum for the legacy size-step path and Reset Character.
-pub const TYPE_SIZE_MIN_PT: f64 = 0.1;
+pub const TYPE_SIZE_MIN_PT: f64 = 0.01;
 const TYPE_STYLE_SIZE_MIN_PT: f32 = 0.01;
 pub const TYPE_SIZE_MAX_PT: f64 = 1296.0;
 pub const TRACKING_MIN: f64 = -1000.0;
@@ -107,14 +107,21 @@ pub fn check_kerning(p: &Value) -> std::result::Result<(), String> {
     }
 }
 
+/// Whether `size` (points) is a type size the engine keeps. Sizes are stored as `f32`, and the controls send that
+/// `f32` widened to a number: 0.01 as an `f32` reads just below the 0.01 it was typed as. So the check runs in the
+/// `f32` domain the size is kept in, as the step keys' clamp does.
+pub fn type_size_in_range(size: f64) -> bool {
+    size.is_finite() && (TYPE_SIZE_MIN_PT as f32..=TYPE_SIZE_MAX_PT as f32).contains(&(size as f32))
+}
+
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
     if let Some(v) = p.get("size") {
         match v.as_f64() {
-            Some(size) if (f64::from(TYPE_STYLE_SIZE_MIN_PT)..=TYPE_SIZE_MAX_PT).contains(&size) => {}
-            _ => return Err(format!("size must be between {TYPE_STYLE_SIZE_MIN_PT} and {TYPE_SIZE_MAX_PT} pt")),
+            Some(size) if type_size_in_range(size) => {}
+            _ => return Err(format!("size must be between {TYPE_SIZE_MIN_PT} and {TYPE_SIZE_MAX_PT} pt")),
         }
     }
     if let Some(v) = p.get("tracking") {
