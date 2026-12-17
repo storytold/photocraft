@@ -2107,3 +2107,53 @@ fn a_brush_dab_into_a_feathered_mask_damages_the_feathers_halo() {
     assert_eq!(s.active().unwrap().last_damage, Some(dab));
     assert!(unchanged_outside(&before, &s.active().unwrap().doc, dab));
 }
+
+/// A transparent (or, for erasing, black-filled) layer with Pressure for Opacity on and an Opacity Jitter of 100 %
+/// stored under an unchecked Transfer (#23682).
+fn jitter_session(filled: bool) -> Session {
+    let mut s = session(200, 20);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    if filled {
+        s.execute("edit.fill", json!({"contents": "color", "color": [0.0, 0.0, 0.0, 1.0]})).unwrap();
+    }
+    s.execute("tools.setBrush", json!({"brush": {"pressureOpacity": true, "opacity": 1.0, "transfer": {"enabled": false, "opacity": {"jitter": 1.0}}}}))
+        .unwrap();
+    s
+}
+
+/// The alpha under the centre of each of 24 separate clicks at a constant pen pressure of 0.8.
+fn click_alphas(s: &mut Session, command: &str, extra: &Value) -> Vec<f32> {
+    for i in 0..24 {
+        let mut p = json!({"points": [[5.0 + 8.0 * f64::from(i), 10.0, 0.8]], "size": 3, "color": "#000000"});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        s.execute(command, p).unwrap();
+    }
+    (0..24).map(|i| rgba(s, 5 + 8 * i, 10)[3]).collect()
+}
+
+fn alpha_spread(v: &[f32]) -> f32 {
+    v.iter().fold(f32::MIN, |m, x| m.max(*x)) - v.iter().fold(f32::MAX, |m, x| m.min(*x))
+}
+
+/// #23682: Pressure for Opacity shows Transfer as on in Brush Settings for the Pencil, so its Opacity Jitter
+/// varies the dabs even while the stored Transfer check is off.
+#[test]
+fn pressure_for_opacity_applies_the_opacity_jitter_with_transfer_unchecked() {
+    let mut s = jitter_session(false);
+    let alphas = click_alphas(&mut s, "paint.pencil", &json!({}));
+    assert!(alpha_spread(&alphas) > 0.1, "the jitter varies the clicks at a constant pressure: {alphas:?}");
+}
+
+/// Brush Settings shows Transfer on for Pressure for Opacity only with the Pencil, so the Eraser's Pencil mode and a
+/// Brush with an aliased preset paint as their panel says: no jitter.
+#[test]
+fn other_tips_keep_the_stored_transfer_check_with_pressure_for_opacity() {
+    let mut s = jitter_session(true);
+    let erased = click_alphas(&mut s, "paint.pencil", &json!({"erase": true}));
+    assert!(alpha_spread(&erased) < 1e-4, "the Eraser's Pencil mode: every click erases alike: {erased:?}");
+    let mut s = jitter_session(false);
+    let painted = click_alphas(&mut s, "paint.stroke", &json!({"brush": {"aliased": true, "hardness": 1.0}}));
+    assert!(alpha_spread(&painted) < 1e-4, "an aliased Brush preset: every click paints alike: {painted:?}");
+}

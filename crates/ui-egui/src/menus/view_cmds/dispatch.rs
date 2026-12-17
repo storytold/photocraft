@@ -167,12 +167,22 @@ fn all_shown() -> Show {
     Show { layer_edges: true, mesh: true, ..Show::default() }
 }
 
+/// Whether everything Show › All turns on is already on: the Show flags, Extras, Grid and Guides, Artboard Names, and
+/// the active document's tile bounds while Pattern Preview is on (with it off All cannot bring them back, and turning
+/// it on checks them again).
 fn all_on(app: &PhotocraftApp) -> bool {
     let o = &app.ui.view;
     let mut show = o.show;
     let per_doc = app.active_show();
     per_doc.apply_to_show(&mut show);
-    show == all_shown() && o.extras && per_doc.grid && per_doc.guides
+    let tile_bounds_on = !o.pattern_preview || active_tile_bounds_shown(app);
+    show == all_shown() && o.extras && per_doc.grid && per_doc.guides && !app.session.prefs().artboard_names_hidden && tile_bounds_on
+}
+
+/// Whether the active document's Pattern Preview tile bounds are checked; `false` without a document.
+fn active_tile_bounds_shown(app: &PhotocraftApp) -> bool {
+    let active = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id));
+    active.is_some_and(|d| !app.ui.view.tile_bounds_hidden.contains(&d))
 }
 
 /// The Japanese OpenType rows while an inline edit is open: the menu writes that edit's layer and
@@ -312,8 +322,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(show.canvas_guides || (show.artboard_guides && !super::document_has_guides(app)));
     }
     if id == TILE_BOUNDS {
-        let active = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id));
-        return Some(active.is_some_and(|d| !o.tile_bounds_hidden.contains(&d)));
+        return Some(active_tile_bounds_shown(app));
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
