@@ -396,7 +396,8 @@ impl LayerTree for PhotoLayers {
             match &l.content {
                 LayerContent::Raster(_) => LayerKind::Pixel,
                 LayerContent::Group(_) => LayerKind::Group,
-                LayerContent::Adjustment(_) => LayerKind::Adjustment,
+                // A filter layer works on what is beneath it, as an adjustment layer does.
+                LayerContent::Adjustment(_) | LayerContent::Filter(_) => LayerKind::Adjustment,
                 LayerContent::Fill(_) => LayerKind::Fill,
                 LayerContent::Text(_) => LayerKind::Text,
                 LayerContent::Shape(_) => LayerKind::Shape,

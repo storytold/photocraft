@@ -520,6 +520,16 @@ fn activate(
                 actions.push(("layer.new.layerFromBackground".into(), if at_once { json!({}) } else { Value::Null }));
                 return;
             }
+            // A filter layer's thumbnail reopens its filter's dialog on the layer's parameters (#11408).
+            if on == ActivateOn::Thumbnail(LayerPart::Pixels) && l.frame.is_none() && matches!(l.content, LayerContent::Filter(_)) {
+                if active != Some(id) && !actions.is_empty() {
+                    run_actions(app, ctx, std::mem::take(actions));
+                }
+                if let Err(e) = crate::filter_layer_dialog::open(app, id) {
+                    crate::notices::error(app, e);
+                }
+                return;
+            }
             let command = match on {
                 ActivateOn::Thumbnail(LayerPart::LayerMask | LayerPart::VectorMask) => {
                     let kind = if on == ActivateOn::Thumbnail(LayerPart::VectorMask) { MaskKind::Vector } else { MaskKind::Pixel };
