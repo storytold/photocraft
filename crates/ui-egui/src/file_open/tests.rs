@@ -2292,7 +2292,7 @@ fn a_multi_page_pdf_picked_in_place_embedded_is_one_layer() {
     let doc = app.session.active().unwrap().doc.id;
     let layers = layer_count(&app);
     let pick = crate::file_open::DropPlace::Bytes("pres.pdf".into(), painted_pdf(&[(100, 60), (80, 80), (60, 100)]));
-    app.drop_places.push_back((doc, crate::file_open::DropPlace::At { source: Box::new(pick), frame: None }));
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::At { source: Box::new(pick), target: CanvasDropTarget::Canvas }));
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), layers + 1, "{}", app.ui.status);
     crate::transform_tool::commit(&mut app);
