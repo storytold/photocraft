@@ -591,6 +591,15 @@ fn auto_show_toggle(app: &PhotocraftApp) -> CommandRef {
 
 /// Canonical commands from the registered panel flyouts, before menu customization.
 pub(crate) fn panel_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String, CommandRef)> {
+    flyout_commands(app, false)
+}
+
+/// The shortcut catalog includes commands from every selection state.
+pub(crate) fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String, CommandRef)> {
+    flyout_commands(app, true)
+}
+
+fn flyout_commands(app: &PhotocraftApp, all: bool) -> Vec<(String, String, String, CommandRef)> {
     fn walk(rows: &[PanelRow], panel: &str, title: &str, prefix: &str, app: &PhotocraftApp, out: &mut Vec<(String, String, String, CommandRef)>) {
         for row in rows {
             match row {
@@ -611,14 +620,30 @@ pub(crate) fn panel_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String,
     }
     let mut rows = Vec::new();
     for entry in registry::PANELS {
-        walk(&(entry.rows)(app), entry.id, &(entry.label)(), "", app, &mut rows);
+        let items = match (all, entry.id) {
+            (true, "properties") => super::properties::masks_flyout::shortcut_rows(),
+            (true, "layers") => super::layers_panel_ui::shortcut_rows(app),
+            _ => (entry.rows)(app),
+        };
+        let first = rows.len();
+        walk(&items, entry.id, &(entry.label)(), "", app, &mut rows);
+        if all && entry.id == "tool-presets" {
+            // SavedSet is a file-specific UI action that opens a replace prompt,
+            // not an engine command. Keep it in the live flyout and Menus tab.
+            use super::preset_browser::ToolPresetsCommand;
+            rows.drain(first..)
+                .filter(|(_, _, _, command)| ToolPresetsCommand::from_ref(command) != Some(ToolPresetsCommand::SavedSet))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .for_each(|row| rows.push(row));
+        }
     }
     rows
 }
 
 /// Shortcut rows ordered by panel name and command label.
 pub(crate) fn shortcut_panel_rows(app: &PhotocraftApp) -> Vec<(String, String, CommandRef)> {
-    let mut rows: Vec<_> = panel_flyout_commands(app).into_iter().map(|(_, title, label, command)| (title, label, command)).collect();
+    let mut rows: Vec<_> = shortcut_flyout_commands(app).into_iter().map(|(_, title, label, command)| (title, label, command)).collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     rows
 }

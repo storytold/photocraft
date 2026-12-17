@@ -24,6 +24,11 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     if mask_layer(app).is_none() {
         return Vec::new();
     }
+    shortcut_rows()
+}
+
+/// All commands offered by the mask flyout, including when no mask is targeted.
+pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
     let mut rows = vec![PanelRow::Command(CommandRef::new(layers_tree::MASK_OPTIONS)), PanelRow::Separator];
     rows.extend(MASK_LOADS.map(|operation| PanelRow::Command(load_command(operation))));
     rows

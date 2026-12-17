@@ -64,3 +64,24 @@ fn fired_parameterized_command_invokes_with_its_parameters() {
     crate::shortcut_dispatch::run_fired(h.state_mut(), &ctx, &[fired]);
     assert_eq!(h.state().session.prefs().workspace.auto_show_hidden_panels, value);
 }
+
+#[test]
+fn ordinary_dialog_lists_contextual_commands_under_alphabetical_panels() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    set_area(h.state_mut(), &ctx, PANEL_AREA).expect("select Panel Menus");
+    h.run_steps(3);
+    let session = h.state().prefs_rt.shortcuts.as_ref().expect("open editor");
+    let rows = session.keymap.catalog();
+    for (id, panel) in
+        [(crate::panels::layers_tree::MASK_OPTIONS, "Properties"), ("layer.ungroupLayers", "Layers"), ("layer.new.layerFromBackground", "Layers")]
+    {
+        let row = rows.iter().find(|row| row.command.id == id).expect("contextual command");
+        assert_eq!(category_of(row), PANEL_AREA);
+        assert_eq!(row.paths.first().and_then(|path| path.first()).map(String::as_str), Some(panel));
+    }
+    let roster = crate::panels::panel_docking::shortcut_panel_rows(h.state());
+    let headings: Vec<_> = roster.iter().map(|(panel, _, _)| panel.as_str()).collect();
+    assert!(headings.windows(2).all(|pair| pair[0] <= pair[1]), "panel headings are alphabetical");
+}
