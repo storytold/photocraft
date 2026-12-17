@@ -220,7 +220,8 @@ fn assert_recovery_after_invalid_encoder(encode_only: bool) {
     // Keep the shape and its visible shadow inside one tile, with background clearance.
     let mut d = Document::with_background("effect recovery", Size::new(64, 64), ColorMode::Rgb, SampleType::U8, Color::rgba(0.9, 0.9, 0.9, 1.0));
     let mut shape = Surface::new(d.pixel_format());
-    shape.fill_rect(Rect::new(20, 20, 44, 44), &[0.8, 0.1, 0.1, 0.7]);
+    let shape_rect = Rect::new(20, 20, 44, 44);
+    shape.fill_rect(shape_rect, &[0.8, 0.1, 0.1, 0.7]);
     let mut layer = Layer::new("red", LayerContent::Raster(shape));
     layer.effects.items.push(photocraft_doc::Effect::default_drop_shadow());
     d.layers.push(layer);
@@ -271,17 +272,12 @@ fn assert_recovery_after_invalid_encoder(encode_only: bool) {
     let recovered = render_to_vec(&mut comp, &device, &queue, &d, d.bounds()).unwrap();
     let mut fresh = Compositor::try_new_with_format(&device, Compositor::preferred_acc_format(&adapter)).unwrap();
     let expected = render_to_vec(&mut fresh, &device, &queue, &d, d.bounds()).unwrap();
-    let mut without_shadow = d.clone();
-    without_shadow.layers[1].effects.items.clear();
-    let mut plain_comp = Compositor::try_new_with_format(&device, Compositor::preferred_acc_format(&adapter)).unwrap();
-    let plain = render_to_vec(&mut plain_comp, &device, &queue, &without_shadow, without_shadow.bounds()).unwrap();
+    // The default shadow shifts right and down. The corner is beyond its 12-pixel reach.
+    let width = d.bounds().width() as usize;
+    let shadow_pixel = ((shape_rect.y0 + shape_rect.y1) / 2) as usize * width + shape_rect.x1 as usize + 1;
     assert!(
-        expected.iter().zip(&plain).enumerate().any(|(i, (a, b))| {
-            let (x, y) = (i % 64, i / 64);
-            let outside_shape = !(20..44).contains(&x) || !(20..44).contains(&y);
-            outside_shape && a.iter().zip(b).any(|(a, b)| (a - b).abs() > 1.0 / 255.0)
-        }),
-        "the recovery fixture must visibly render its shadow"
+        expected[shadow_pixel].iter().zip(expected[0]).any(|(a, b)| (a - b).abs() > 1.0 / 255.0),
+        "the recovery fixture must visibly render its exterior shadow"
     );
     for (a, b) in recovered.iter().zip(expected.iter()) {
         for (a, b) in a.iter().zip(b.iter()) {
