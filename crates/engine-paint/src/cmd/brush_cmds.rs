@@ -782,7 +782,14 @@ pub(crate) fn pencil_shape(mut brush: BrushSettings, p: &Value) -> Result<BrushS
     }
     brush.aliased = true;
     if num(p, "hardness").is_none() {
+        // The tip's Hardness still drops a few rim pixels in 8-bit RGB (#17699).
+        brush.pencil_rim_hardness = Some(brush.hardness);
         brush.hardness = 1.0;
+    }
+    // Erase to History was not measured with a lower hardness and keeps the hard rim, also when
+    // the hardness comes with the command (as the Eraser's options bar sends it).
+    if flag(p, "eraseToHistory", false) {
+        brush.pencil_rim_hardness = Some(1.0);
     }
     if num(p, "flow").is_none() {
         brush.flow = 1.0;
@@ -2708,6 +2715,10 @@ mod eraser_multichannel_tests;
 #[cfg(test)]
 #[path = "../eraser_block_sweep_tests.rs"]
 mod eraser_block_sweep_tests;
+
+#[cfg(test)]
+#[path = "../pencil_rim_hardness_tests.rs"]
+mod pencil_rim_hardness_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_smoothing_tests.rs"]
