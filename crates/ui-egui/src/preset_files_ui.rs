@@ -145,7 +145,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             _ => ("Imported {n} gradient from {file}", "Imported {n} gradients from {file}"),
         };
         let imported = crate::i18n::fmt(&crate::i18n::trn(crate::i18n::current(), n, one, other), &[("file", stem)]);
-        // Name the group too when it isn't the file's: "Kit (2)" beside an existing "Kit" (#10640).
+        // Name the group too when it isn't the file's: "Kit 2" beside an existing "Kit" (#10640).
         let imported = match r.get("group").and_then(Value::as_str) {
             Some(group) if group != stem.trim() => crate::i18n::fmt(tl!("{message} into “{group}”"), &[("message", &imported), ("group", group)]),
             _ => imported,
@@ -227,28 +227,28 @@ mod tests {
         open(&mut app, "Kit.abr", &abr).unwrap().unwrap();
         assert!(prompt(&app).is_some(), "the prompt is open");
         press(&mut app, "Cancel");
-        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit (2)")), (2, 0));
+        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 0));
         assert!(prompt(&app).is_none(), "nothing is held once it is answered");
 
         // A file name with a trailing space (`Kit .abr`) names the same group.
         open(&mut app, "Kit .abr", &abr).unwrap().unwrap();
         assert!(prompt(&app).is_some(), "the prompt is open for the trimmed name");
         press(&mut app, "Cancel");
-        assert_eq!(in_group(&app, "Kit (2)"), 0);
+        assert_eq!(in_group(&app, "Kit 2"), 0);
 
         // The default answer imports beside it.
         open(&mut app, "Kit.abr", &abr).unwrap().unwrap();
         press(&mut app, "Import as New Group");
-        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit (2)")), (2, 2));
+        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 2));
         // The status names the file and the group it landed in.
-        assert!(app.ui.status.ends_with("from Kit into “Kit (2)”"), "{}", app.ui.status);
+        assert!(app.ui.status.ends_with("from Kit into “Kit 2”"), "{}", app.ui.status);
         let size = |app: &PhotocraftApp| app.session.tools.presets.iter().find(|p| p.name == edited).map(|p| p.brush.size);
         assert_eq!(size(&app), Some(77.0), "the edited brush is kept");
 
         // Replace deletes the group's brushes first.
         open(&mut app, "Kit.abr", &abr).unwrap().unwrap();
         press(&mut app, "Replace");
-        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit (2)")), (2, 2));
+        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 2));
         assert_eq!(size(&app), Some(9.0), "the file's own brush replaced the edited one");
         assert!(prompt(&app).is_none());
     }
