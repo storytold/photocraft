@@ -108,7 +108,10 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         // The placement menu's Place (#16732) applies as Enter does.
         Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::Menu | ApplyBy::SecondaryClickOutside { .. }) => commit(app),
         Some(ApplyBy::ClickOutside { at, .. }) => commit::apply_click(app, at),
-        _ if let Some(at) = far_press => commit::apply_click(app, at),
+        _ if let Some(at) = far_press => {
+            commit::apply_click(app, at);
+            app.transform_controls_ignore_press = true;
+        }
         _ => {}
     }
     if discard {

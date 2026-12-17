@@ -65,6 +65,7 @@ impl PhotocraftApp {
             live_stroke: None,
             committed_stroke: None,
             retouch_from_live: false,
+            transform_controls_ignore_press: false,
             trail: None,
             selection_brush_preview: None,
             remove_pending: Vec::new(),
