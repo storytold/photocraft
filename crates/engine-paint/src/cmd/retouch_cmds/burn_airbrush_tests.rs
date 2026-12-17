@@ -15,8 +15,13 @@ use super::*;
 
 /// A 60 x 40 8-bit RGB document filled with `rgb`.
 fn filled(rgb: [f32; 3]) -> Session {
+    filled_at(rgb, 8)
+}
+
+/// A 60 x 40 RGB document of `depth` bits filled with `rgb`.
+fn filled_at(rgb: [f32; 3], depth: u32) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 60, "height": 40, "depth": 8, "mode": "rgb"})).unwrap();
+    s.execute("file.new", json!({"width": 60, "height": 40, "depth": depth, "mode": "rgb"})).unwrap();
     s.edit("fill", |doc, active| {
         let b = doc.bounds();
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
@@ -110,6 +115,31 @@ fn the_limit_is_the_full_exposure_dab_for_every_range_and_a_colour() {
             let full = burned_with(red, false, &held_points(0), 100.0, &extra);
             let long = burned_with(red, true, &held_points(400), 10.0, &extra);
             assert_eq!(long, full, "{range}, Protect Tones {protect}: a long hold ends at the 100 % one dab (one pass {one_pass:?})");
+        }
+    }
+}
+
+#[test]
+fn a_held_32_bit_burn_reaches_its_limit_where_the_measured_curve_leaves_a_channel_alone() {
+    // At Exposure 50 % a 32-bit RGB Burn's first dab takes the measured linear curve, which leaves a
+    // channel at 0, at 1 or above white as it is. The held limit, one 100 % Protect Tones dab, scales
+    // those by luma, so the hold must still get there.
+    for rgb in [[1.0, 0.0, 0.0], [1.5, 0.2, 0.0]] {
+        let burn = |on: bool, holds: usize, exposure: f64| {
+            let mut s = filled_at(rgb, 32);
+            s.execute("tools.setBrush", json!({"buildUp": on})).unwrap();
+            let p = json!({"points": held_points(holds), "size": 40, "hardness": 100, "exposure": exposure, "range": "midtones", "protectTones": true});
+            s.execute("paint.burn", p).unwrap();
+            let d = s.active().unwrap();
+            d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 20)
+        };
+        let full = burn(false, 0, 100.0);
+        assert!(full[0] < rgb[0], "{rgb:?}: one 100 % dab burns the red channel: {full:?}");
+        let held = [0usize, 6, 400].map(|holds| burn(true, holds, 50.0));
+        assert!(held[1][0] < held[0][0], "{rgb:?}: the hold darkens past the first dab: {held:?}");
+        assert!(held[1][0] >= full[0], "{rgb:?}: never below the 100 % one dab: {held:?} vs {full:?}");
+        for c in 0..3 {
+            assert!((held[2][c] - full[c]).abs() < 1e-4, "{rgb:?}: a long hold ends at the 100 % one dab: {held:?} vs {full:?}");
         }
     }
 }

@@ -184,7 +184,15 @@ fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
 ///
 /// `limit` gives, for a pixel's original colour, the furthest the held build-up may take it: Burn's
 /// stops at what one dab at 100 % Exposure does (#12665). A pixel already past it gets nothing more.
-fn tone_stroke(fmt: PixelFormat, airbrush: bool, limit: Option<ToneLimit>, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
+/// `held` is the curve those timed dabs apply, when it isn't `toned`: a curve with a fixed point
+/// the limit's curve doesn't have would stall the hold short of the limit there.
+fn tone_stroke(
+    fmt: PixelFormat,
+    airbrush: bool,
+    limit: Option<ToneLimit>,
+    held: Option<ToneLimit>,
+    toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static,
+) -> DabEffect {
     /// Side of the cells that remember, per touched pixel, the coverage applied so far and the
     /// original pixel (copied from the working pixels the first time a dab reaches it). Dense
     /// cells rather than a map per pixel: a map lookup per covered pixel made long strokes with
@@ -246,7 +254,10 @@ fn tone_stroke(fmt: PixelFormat, airbrush: bool, limit: Option<ToneLimit>, toned
                             // coverage can't tone it again from the original and drop the build-up.
                             *prev = 1.0;
                             let o = to_rgba(&fmt, work.px(x, y));
-                            let t = toned([o[0], o[1], o[2]]);
+                            let t = match &held {
+                                Some(held) => held([o[0], o[1], o[2]]),
+                                None => toned([o[0], o[1], o[2]]),
+                            };
                             let mut m = [o[0] + (t[0] - o[0]) * add, o[1] + (t[1] - o[1]) * add, o[2] + (t[2] - o[2]) * add];
                             if let Some(limit) = &limit {
                                 // Each channel stays between its original and the limit, and never
@@ -522,21 +533,29 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, airbrush, limit, move |c| c.map(|v| single_channel_midtones(v, burn)))
+                tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| single_channel_midtones(v, burn)))
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
             // exposures weren't measured there and keep the gamma curve, without clipping light
             // above white.
+            //
+            // That curve leaves each channel at 0, at 1 and above white as it is, while Burn's held
+            // limit, the 100 % Protect Tones curve, scales them by luma: a held Burn's timed dabs
+            // take that curve at the stroke's exposure instead, so the hold reaches its limit
+            // (#12665). The first dab keeps the measured curve.
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, airbrush, limit, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
+                let held = limit.is_some().then(|| Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, burn, true)) as ToneLimit);
+                tone_stroke(fmt, airbrush, limit, held, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
             }
             Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
-                tone_stroke(fmt, airbrush, limit, move |c| dodge_burn_float(c, exposure, range, burn, protect))
+                tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn_float(c, exposure, range, burn, protect))
             }
-            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, airbrush, limit, move |c| dodge_burn(c, exposure, range, burn, protect)),
+            Self::Tone { burn, range, exposure, protect, .. } => {
+                tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn(c, exposure, range, burn, protect))
+            }
             // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
             // response in the reference (#13034), measured at Flow 50 % with Vibrance on. Other
             // depths, flows, Vibrance off and the other single-channel targets weren't measured
