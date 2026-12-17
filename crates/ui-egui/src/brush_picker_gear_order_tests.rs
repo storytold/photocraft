@@ -1,7 +1,7 @@
 //! #25082: the library block of the picker's gear menu reads Append Default Brushes…, Import Brushes…, Export
 //! Selected Brushes…, as the reference application orders it.
 
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 use super::rig::{canvas, click_at, names};
 use crate::state::Tool;
