@@ -31,7 +31,21 @@ fn mockup_inputs_follow_moves_and_replacements_and_psd_keeps_the_appearance() {
     assert!(s.execute("layer.convertToMockup", json!({"mode": "architecture", "wallGuides": [[0, 0, 32, 0], [8, 0, 40, 0]]})).is_err());
     let converted = s.execute("layer.convertToMockup", json!({})).unwrap();
     let mockup = LayerId(converted["layer"].as_u64().unwrap());
-    assert_eq!(converted["depthSource"], "luminance");
+    assert_eq!(converted["depthSource"], "fabric");
+    let doc = &s.active().unwrap().doc;
+    let settings = &super::filters::smart(doc, mockup).unwrap().smart_filters[0].params;
+    for (key, value) in [
+        ("__mockupDepth", 80),
+        ("__mockupLighting", 0),
+        ("__mockupTexture", 50),
+        ("__mockupAccent", 50),
+        ("__mockupNormals", 50),
+        ("__mockupSegmentation", 0),
+        ("__mockupColorMask", 0),
+        ("__mockupColorTolerance", 50),
+    ] {
+        assert_eq!(settings[key], value, "{key}");
+    }
     s.execute("layer.smartFilter.setParams", json!({"layer": mockup.0, "index": 0, "params": {"__mockupDepth": 0}})).unwrap();
 
     let read = |doc: &Document| doc.layer(mockup).unwrap().surface().unwrap().rgba(16, 20);
