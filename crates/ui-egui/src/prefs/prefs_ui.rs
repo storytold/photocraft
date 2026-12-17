@@ -125,6 +125,8 @@ mod shortcut_summarize_tests;
 #[cfg(test)]
 mod shortcut_tool_key_rules_tests;
 #[cfg(test)]
+mod shortcut_tools_order_tests;
+#[cfg(test)]
 mod shortcut_undo_tests;
 #[cfg(test)]
 mod shortcut_use_default_tests;

@@ -82,7 +82,8 @@ pub(crate) fn defs(_app: &PhotocraftApp) -> Vec<CommandDef> {
             let letter = default(t);
             let mut def = CommandDef::new(CommandRef::new(id(t)), t.label(), Scope::app())
                 .with_kind(CommandKind::Tool { group: letter.clone() })
-                .with_path(vec!["Tools".into(), t.label().into()]);
+                .with_path(vec!["Tools".into(), t.label().into()])
+                .with_icon(crate::icons::tool_icon(t).name().to_owned());
             def.defaults.extend(letter.and_then(|l| Binding::parse(&l).ok()));
             def
         })

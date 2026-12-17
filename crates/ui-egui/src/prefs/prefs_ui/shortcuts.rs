@@ -83,6 +83,12 @@ fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
     is_tool(b) || b.paths.iter().any(|path| path.first().is_some_and(|top| *top == "Tools"))
 }
 
+/// A Tools row's place in the list: a tool's place in the default toolbar (#25168). The rail's other keys (colour and
+/// fill keys, a group's next tool, held tools) have none and follow the tools in catalog order.
+fn toolbar_rank(b: &craft::keymap::CommandDef) -> Option<usize> {
+    crate::tool_shortcuts::tool(&b.command.id).map(crate::panels::toolbar::toolbar_position).filter(|p| *p != usize::MAX)
+}
+
 /// The Shortcuts For category a catalog row belongs to.
 /// One row lands in one category: the tool rail wins over a menu path, then the panel commands, then
 /// the workspaces. Application Menus is the last of the four and takes every other row, including a
@@ -113,7 +119,11 @@ pub(crate) fn shortcuts_for() -> Vec<Area> {
         Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA)
             .heading(tl!("Panel Menu Command"))
             .search_hint(tl!("Search in Panel Menus")),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA).heading(tl!("Tool Panel Command")).search_hint(tl!("Search in Tools")),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA)
+            .heading(tl!("Tool Panel Command"))
+            .search_hint(tl!("Search in Tools"))
+            .order_by(toolbar_rank)
+            .with_icons(),
         Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA)
             .heading(tl!("Taskspace Command"))
             .search_hint(tl!("Search in Taskspaces")),
