@@ -11,8 +11,9 @@ spec.loader.exec_module(select)
 ROOT = '/w'
 
 
-def pkg(name, path, deps=()):
-    return {'name': name, 'manifest_path': f'{ROOT}/{path}/Cargo.toml', 'dependencies': [{'name': d} for d in deps]}
+def pkg(name, path, deps=(), features=()):
+    return {'name': name, 'manifest_path': f'{ROOT}/{path}/Cargo.toml',
+            'dependencies': [{'name': d} for d in deps], 'features': {feature: [] for feature in features}}
 
 
 # gpu builds on compose (directly) and raster (through compose, and as a dev-dependency kind:
@@ -22,7 +23,8 @@ PACKAGES = [
     pkg('photocraft-compose', 'crates/compose', ['photocraft-raster', 'serde']),
     pkg('photocraft-gpu', 'crates/gpu', ['photocraft-compose', 'wgpu']),
     pkg('photocraft-ui-egui', 'crates/ui-egui', ['photocraft-gpu']),
-    pkg('photocraft', 'apps/photocraft', ['photocraft-ui-egui']),
+    pkg('photocraft', 'apps/photocraft', ['photocraft-ui-egui'], ['heif']),
+    pkg('photocraft-io', 'crates/io', features=['heif', 'corpus']),
 ]
 
 
@@ -133,14 +135,14 @@ class NeutralSelection(unittest.TestCase):
 
 
 class TestLinuxSkip(unittest.TestCase):
-    def skipped(self, *changed):
-        return select.linux_to_skip(list(changed), PACKAGES, ROOT)
+    def skipped(self, *changed, packages=PACKAGES):
+        return select.linux_to_skip(list(changed), packages, ROOT)
 
     def test_a_leaf_change_skips_what_does_not_build_on_it(self):
-        self.assertEqual(self.skipped('crates/ui-egui/src/lib.rs'), ['photocraft-compose', 'photocraft-raster'])
+        self.assertEqual(self.skipped('crates/ui-egui/src/lib.rs'), ['photocraft-compose', 'photocraft-io', 'photocraft-raster'])
 
     def test_a_change_reaches_the_packages_built_on_it_but_never_skips_gpu(self):
-        self.assertEqual(self.skipped('crates/compose/src/lib.rs'), ['photocraft-raster'])
+        self.assertEqual(self.skipped('crates/compose/src/lib.rs'), ['photocraft-io', 'photocraft-raster'])
         self.assertNotIn('photocraft-gpu', self.skipped('crates/ui-egui/src/lib.rs'))
 
     def test_shared_inputs_skip_nothing(self):
@@ -148,8 +150,23 @@ class TestLinuxSkip(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.skipped('crates/ui-egui/src/lib.rs', path), [])
 
-    def test_documentation_only_skips_everything_but_gpu(self):
+    def test_no_code_change_keeps_the_gpu_and_heif_owners(self):
+        self.assertEqual(self.skipped(), ['photocraft', 'photocraft-compose', 'photocraft-raster', 'photocraft-ui-egui'])
         self.assertEqual(self.skipped('docs/a.md'), ['photocraft', 'photocraft-compose', 'photocraft-raster', 'photocraft-ui-egui'])
+
+    def test_selected_heif_owner_does_not_select_unrelated_io(self):
+        skipped = self.skipped('apps/photocraft/src/main.rs')
+        self.assertIn('photocraft-io', skipped)
+
+    def test_no_selected_heif_owner_keeps_io_with_the_gpu_tests(self):
+        packages = PACKAGES + [pkg('photocraft-format', 'crates/format')]
+        skipped = self.skipped('crates/format/src/lib.rs', packages=packages)
+        self.assertNotIn('photocraft-io', skipped)
+        self.assertNotIn('photocraft-gpu', skipped)
+
+    def test_missing_heif_io_owner_falls_back_to_all_tests(self):
+        packages = [dict(p, features={}) if p['name'] == 'photocraft-io' else p for p in PACKAGES]
+        self.assertEqual(select.linux_to_skip([], packages, ROOT), [])
 
 
 class RuntimeReads(unittest.TestCase):

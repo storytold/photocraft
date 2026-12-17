@@ -256,7 +256,15 @@ def linux_to_skip(changed, packages, root, reads=None):
         return []
     deps = workspace_deps(packages)
     keep = tree_readers(changed, reads, package_dirs(packages, root).values())
-    return sorted(n for n in deps if n != GPU and n not in keep and not (inputs_of(n, deps) & owners))
+    selected = {n for n in deps if n == GPU or inputs_of(n, deps) & owners} | keep
+    heif_owners = {p['name'] for p in packages if 'heif' in (p.get('features') or {})}
+    if selected.isdisjoint(heif_owners):
+        # gate_args passes the unqualified `heif` feature. Keep its I/O owner selected so the same
+        # narrow archive contains both the GPU tests and the HEIF corpus tests.
+        if 'photocraft-io' not in heif_owners:
+            return []
+        selected.add('photocraft-io')
+    return sorted(n for n in deps if n != GPU and n not in keep and n not in selected)
 
 
 def changed_files(base, cwd=None):
