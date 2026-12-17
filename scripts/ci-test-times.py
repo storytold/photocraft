@@ -4,7 +4,8 @@
     python3 scripts/ci-test-times.py <run-id> [--repo storytold/photocraft] [--force]
 
 The Linux gate's build job balances its per-shard archives by these times (xtask/src/shards.rs); the
-Windows shards split their one archive by test-name hash and read none of them. Take a
+Windows shards split their one archive by test-name hash and read none of them, so this script does
+not read the Windows jobs and keeps any `windows` rows as they are. Take a
 completed main run, which runs every test; refresh after large test changes. The script refuses other
 runs (pull requests can omit packages from the desktop tests) and incomplete runs unless given --force.
 A forced refresh warns when it accepts a run the script would otherwise reject.
@@ -42,7 +43,6 @@ JOBS_PER_PAGE = 100
 JOBS = {
     'linux': re.compile(r'^gate / test (\d+)/(\d+) \(ubuntu-[^)]+\)$'),
     'linux-cluster': re.compile(r'^gate / test (\d+)/(\d+) \(artcraft-k8s-main\)$'),
-    'windows': re.compile(r'^windows / test (\d+)/(\d+) \(windows'),
 }
 # Colour codes; the API's logs carry the escape character, which `gh run view --log` prints as the two characters `^[`.
 ANSI = re.compile(r'(?:\x1b|\^\[)\[[0-9;]*m')
