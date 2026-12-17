@@ -63,6 +63,7 @@ struct EffectState<'a> {
     layer: &'a Layer,
     items: Vec<&'a Effect>,
     rev: Vec<(usize, &'a Effect)>,
+    distant_shadows: Vec<Option<usize>>,
     fx: usize,
     content: Slot,
     lay_src: Slot,
@@ -1324,10 +1325,31 @@ impl<'a> Planner<'a> {
         check_effect_gradients(&items)?;
         check_effect_patterns(&items)?;
         let canvas = self.cx.canvas;
+        use photocraft_compose::effects::{DropShadowOffset, distant_drop_shadow, drop_shadow_halo};
         let region = bounds::effect_region(layer, canvas);
         let sb = photocraft_compose::paint_bounds(layer).unwrap_or_else(|| bounds::layer_bounds(layer, canvas));
+        let source = photocraft_compose::advanced::effects_source(layer);
+        let mut distant_shadows = vec![None; items.len()];
+        let mut shadow_bounds = Rect::EMPTY;
+        let mut source_bounds = None;
+        for (i, e) in items.iter().enumerate() {
+            let Effect::DropShadow(s) = e else { continue };
+            if !distant_drop_shadow(s) {
+                continue;
+            }
+            let source_bounds = *source_bounds.get_or_insert_with(|| photocraft_compose::effect_source_bounds(source.as_ref(), canvas));
+            let Some(offset) = DropShadowOffset::new(s, &self.cx.light) else { continue };
+            let footprint = offset.footprint(s, source_bounds);
+            if footprint.intersect(&canvas).is_empty() {
+                continue;
+            }
+            shadow_bounds = shadow_bounds.union(&footprint);
+            distant_shadows[i] = Some(self.fx.len());
+            let region = bounds::whole_or_window(footprint, canvas.inflate(drop_shadow_halo(s)));
+            self.fx.push(FxLayer { layer: source.clone(), region, bounds: sb, shadow: Some((i, offset)) });
+        }
+        let clip = if bounds::transparent_outside(layer) { region.union(&shadow_bounds) } else { canvas };
         let gb = photocraft_compose::gradient_overlay_frame_in(layer, sb);
-        let clip = if bounds::transparent_outside(layer) { region } else { canvas };
         // A stroked shape's vector stroke goes above its clipped layers and interior effects
         // (compose::split_parts): the fill and the stroke unmasked, the masks applied after.
         let split = match &layer.content {
@@ -1358,7 +1380,7 @@ impl<'a> Planner<'a> {
         let fx = self.fx.len();
         // Maps are built from the layer without the masks that hide its effects, and cache under
         // their own key (`effects_source`; a layer whose masks don't hide them is borrowed).
-        self.fx.push(FxLayer { layer: photocraft_compose::advanced::effects_source(layer), region, bounds: sb });
+        self.fx.push(FxLayer { layer: source, region, bounds: sb, shadow: None });
         let outline = photocraft_compose::effect_outline(layer).is_some();
         // Without Transparency Shapes Layer the content's transparency also acts like fill
         // opacity within the shape (`effects::relative`).
@@ -1419,6 +1441,7 @@ impl<'a> Planner<'a> {
             layer,
             items,
             rev,
+            distant_shadows,
             fx,
             content,
             lay_src,
@@ -1483,6 +1506,14 @@ impl<'a> Planner<'a> {
         };
         for &(i, e) in &rev {
             if let Effect::DropShadow(s) = e {
+                let coverage = if photocraft_compose::effects::distant_drop_shadow(s) {
+                    let Some(shadow) = work.distant_shadows[i] else { continue };
+                    MapRef { fx: shadow, item: 0, map: 0 }
+                } else {
+                    map(i, 0)
+                };
+                // The paint writes a fresh accumulator. Zero coverage outside the map copies the
+                // preceding pixels throughout the clip that the merge will read.
                 // The layer hides the shadow beneath it where its fill is see-through, and wholly
                 // in a mode that blends with it (as the CPU renderer: `shadow_see_through`).
                 let flags = if s.knocks_out { F_KNOCKOUT } else { 0 };
@@ -1490,7 +1521,7 @@ impl<'a> Planner<'a> {
                 w = self.paint_k(
                     w,
                     content,
-                    Cov::Map(map(i, 0), 0.0),
+                    Cov::Map(coverage, 0.0),
                     &Paint::Color(s.color.to_rgb()),
                     s.common.blend,
                     s.common.opacity,

@@ -6,14 +6,59 @@ use super::paint::{
 };
 use super::{
     Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
-    PreparedPatterns, Rect, StrokePosition, psblend,
+    PreparedPatterns, Rect, StrokePosition, distant_drop_shadow, psblend,
 };
 use crate::{BufferAlloc, InfallibleBufferAlloc};
 
 /// Build every effect map for `layer` from its alpha `shape` over `rect`.
 pub fn build_maps(layer: &Layer, shape: Vec<f32>, rect: Rect, light: &GlobalLight, tex: &TextureCtx) -> FxMaps {
     let prepared = PreparedPatterns::new(tex.patterns, PREPARED_PATTERN_BYTES);
-    build_maps_prepared(layer, shape, rect, light, tex, &prepared)
+    let mut maps = build_maps_prepared(layer, shape, rect, light, tex, &prepared);
+    // The caller supplied only this rectangle, so its map can sample only the shape here.
+    // Document rendering uses the windowed path with the actual source outside the output rect.
+    for (i, e) in layer.effects.items.iter().filter(|e| e.enabled()).enumerate() {
+        if let Effect::DropShadow(s) = e
+            && distant_drop_shadow(s)
+        {
+            let map = shadow_map(&maps.shape, &super::bounded_distant_shadow(s), light, false, (rect.x0, rect.y0));
+            maps.distant_shadows.push((i, rect, map));
+        }
+    }
+    maps
+}
+
+#[cfg(test)]
+#[test]
+fn distant_shadow_preview_uses_the_bounded_filter() {
+    let shadow = photocraft_doc::Shadow {
+        common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        color: photocraft_color::Color::BLACK,
+        angle: 0.0,
+        use_global_light: false,
+        distance: 600.0,
+        spread: 1.5,
+        size: 700.0,
+        contour: photocraft_doc::Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    };
+    let mut layer = Layer::raster("shadow", photocraft_color::PixelFormat::RGBA8);
+    layer.effects.items = vec![Effect::DropShadow(shadow.clone())];
+    let rect = Rect::new(0, 0, 1_200, 5);
+    let light = GlobalLight::default();
+    let tex = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
+    let mut shape = vec![0.0; rect.width() as usize * rect.height() as usize];
+    shape[2 * rect.width() as usize + 900] = 1.0;
+    let maps = build_maps(&layer, shape, rect, &light, &tex);
+    let (_, window, preview) = &maps.distant_shadows[0];
+    let bounded = super::bounded_distant_shadow(&shadow);
+    let expected = shadow_map(&maps.shape, &bounded, &light, false, (window.x0, window.y0));
+    let unbounded = shadow_map(&maps.shape, &shadow, &light, false, (window.x0, window.y0));
+    assert!(unbounded.v.iter().any(|&alpha| alpha > 0.0));
+    assert!(expected.v.iter().any(|&alpha| alpha > 0.0));
+    assert_ne!(unbounded.v, expected.v, "the fixture distinguishes the unbounded preview filter");
+    assert_eq!(preview.v, expected.v);
 }
 
 /// How many region-sized arrays [`build_maps_prepared`] builds for `layer` (what
@@ -33,6 +78,7 @@ pub(crate) fn map_count(layer: &Layer) -> usize {
     let per: usize = items
         .iter()
         .map(|e| match e {
+            Effect::DropShadow(s) if distant_drop_shadow(s) => 0,
             Effect::DropShadow(_) | Effect::InnerShadow(_) | Effect::OuterGlow(_) | Effect::InnerGlow(_) | Effect::Satin(_) => 1,
             Effect::BevelEmboss(_) => 2,
             _ => 0,
@@ -66,6 +112,7 @@ pub(crate) fn build_maps_prepared(
         .iter()
         .enumerate()
         .map(|(i, e)| match e {
+            Effect::DropShadow(s) if distant_drop_shadow(s) => Vec::new(),
             Effect::DropShadow(s) => vec![shadow_map(&shape, s, light, false, (rect.x0, rect.y0))],
             Effect::InnerShadow(s) => vec![shadow_map(&shape, s, light, true, (rect.x0, rect.y0))],
             Effect::OuterGlow(g) => vec![glow_map(&shape, g, false, (rect.x0, rect.y0))],
@@ -159,6 +206,7 @@ pub(crate) fn build_maps_prepared(
     }
     FxMaps {
         rect,
+        distant_shadows: Vec::new(),
         arrays: std::sync::Arc::new(FxArrays { shape, per, bevel_paint, din, dout, dout_exact, vdout, vdout_exact, vcov, outline, frames, gradient_shape }),
     }
 }
@@ -530,7 +578,7 @@ impl<'a> EffectPass<'a> {
     fn paint_exterior(&self, work: &mut Buffer, shape: &Map) {
         for (i, e) in self.rev() {
             if let Effect::DropShadow(s) = e {
-                let mut m = self.fx(i, 0);
+                let mut m = if distant_drop_shadow(s) { self.maps.crop_distant_shadow(i, self.big) } else { self.fx(i, 0) };
                 if s.knocks_out {
                     // The layer hides the shadow beneath it where its fill is see-through (at 100 %
                     // fill in a normal mode it covers it anyway; at 0 % the shape shows the bare
@@ -967,17 +1015,33 @@ pub fn stroke_widths(st: &photocraft_doc::StrokeFx) -> (f32, f32) {
     }
 }
 
-/// The frame a gradient stroke aligned with the layer is laid out in: the pixel bounds of the
-/// effect shape (over `rect`) grown by the stroke's outside width less one pixel. Photoshop
-/// spans the gradient over the stroke's extent, not the layer's: a 4 px outside stroke around a
-/// 22 px square runs its 90° gradient over 28 px (psd-tools stroke-effects), a 3 px one around
-/// 36 px of type over 40 px (psd-tools effect-stroke-gradient).
-fn stroke_frame(bounds: Rect, out_w: f32, rect: Rect) -> Rect {
-    if bounds.is_empty() {
-        return rect;
+/// Pixel bounds of the nonempty samples in a render window.
+pub(crate) fn stroke_shape_bounds(samples: &[f32], rect: Rect) -> Rect {
+    let (w, h) = (rect.width() as usize, rect.height() as usize);
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            if samples[y * w + x] > INSIDE_EPS {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+    }
+    if x0 == usize::MAX {
+        return Rect::EMPTY;
+    }
+    Rect::new(rect.x0 + x0 as i32, rect.y0 + y0 as i32, rect.x0 + x1 as i32, rect.y0 + y1 as i32)
+}
+
+pub(crate) fn stroke_frame_from_bounds(shape: Rect, out_w: f32, empty: Rect) -> Rect {
+    if shape.is_empty() {
+        return empty;
     }
     let grow = if out_w.is_finite() { (out_w.min(MAX_REACH).ceil() as i32 - 1).max(0) } else { 0 };
-    bounds.inflate(grow)
+    shape.inflate(grow)
+}
+
+fn stroke_frame(bounds: Rect, out_w: f32, rect: Rect) -> Rect {
+    stroke_frame_from_bounds(bounds, out_w, rect)
 }
 
 /// A stroked shape's vector stroke, composited apart from its fill (which the compositor then

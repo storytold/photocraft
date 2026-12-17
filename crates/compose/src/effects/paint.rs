@@ -752,7 +752,10 @@ pub fn spread_split(size: f32, spread: f32) -> (f32, f32) {
 
 pub(super) fn shadow_map(shape: &Map, s: &Shadow, light: &GlobalLight, inner: bool, origin: (i32, i32)) -> Map {
     let angle = if s.use_global_light { light.angle } else { s.angle };
-    let (dx, dy) = offset(angle, s.distance);
+    shadow_map_shifted(shape, s, offset(angle, s.distance), inner, origin)
+}
+
+pub(super) fn shadow_map_shifted(shape: &Map, s: &Shadow, (dx, dy): (f32, f32), inner: bool, origin: (i32, i32)) -> Map {
     // #14934 (Inner Shadow) and #14881 (Drop Shadow): an Anti-aliased shadow builds its map from
     // the shape off-centre (`aa_shift`); both measured the same third of a pixel. `aa_shift`
     // leaves every Choke / Spread that dilates and every Size whose blur is the identity.
