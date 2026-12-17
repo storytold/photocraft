@@ -72,6 +72,9 @@ struct EffectState<'a> {
     l: Slot,
     clip: Rect,
     sb: Rect,
+    /// The frame a gradient stroke with Align with Layer off spans: the layer's effects frame as
+    /// the CPU lays it out (`photocraft_compose::effects_frame`, the canvas for a reveal-all group).
+    unaligned: Rect,
     /// The Gradient Overlay box (`photocraft_compose::gradient_overlay_frame_in`).
     gb: Rect,
     anchor: (f64, f64),
@@ -1221,6 +1224,10 @@ impl<'a> Planner<'a> {
 
     /// adjust::apply_with on a slot (consumes it).
     fn adjust(&mut self, adj: &Adjustment, src: Slot) -> Result<Slot, Unsupported> {
+        // The RAW Develop pipeline has no kernel here (#1755).
+        if matches!(adj, Adjustment::RawDevelop { .. }) {
+            return Err(Unsupported("RAW Develop adjustment (evaluated on the CPU)".into()));
+        }
         if !adjustment_on_gpu(adj, self.cx.mode) {
             return Err(Unsupported(format!("{} on CMYK/Lab channels (evaluated on the CPU)", adj.label())));
         }
@@ -1421,6 +1428,7 @@ impl<'a> Planner<'a> {
             l: lay_src,
             clip,
             sb,
+            unaligned: photocraft_compose::effects_frame(layer, canvas),
             gb,
             anchor,
             outline,
@@ -1656,13 +1664,21 @@ impl<'a> Planner<'a> {
         work.l = l;
     }
 
+    /// The frame stroke `st` is painted in: an aligned gradient's own extent, an unaligned one's
+    /// effects frame, as the CPU compositor lays them out.
+    fn stroke_frame(&self, work: &EffectState<'a>, st: &photocraft_doc::StrokeFx) -> Rect {
+        if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
+            return work.unaligned;
+        }
+        self.fx.get(work.fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(work.sb)
+    }
+
     fn effect_inside_strokes(&mut self, work: &mut EffectState<'a>) {
         let rev = work.rev.clone();
         let fx = work.fx;
         let content = work.content;
         let mut l = work.l;
         let clip = work.clip;
-        let sb = work.sb;
         let anchor = work.anchor;
         let map = |item: usize, map: usize| MapRef { fx, item, map };
         // Inside stroke parts are painted over the layer (bottom instance first).
@@ -1670,8 +1686,8 @@ impl<'a> Planner<'a> {
             if let Effect::Stroke(st) = e {
                 let (in_w, _) = stroke_widths(st);
                 if in_w > 0.0 {
-                    let paint = self.fx_paint(&st.paint, anchor);
-                    let frame = self.fx.get(fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(sb);
+                    let paint = self.stroke_paint(st, anchor);
+                    let frame = self.stroke_frame(work, st);
                     l = self.paint(
                         l,
                         content,
@@ -1761,13 +1777,13 @@ impl<'a> Planner<'a> {
             let ll = self.retain(l);
             let mut cover: Option<Slot> = Some(self.fx_init(clip, ll, None, INIT_COVER, 1.0));
             for (n, &(i, st)) in outs.iter().enumerate() {
-                let paint = self.fx_paint(&st.paint, anchor);
+                let paint = self.stroke_paint(st, anchor);
                 let flags = F_STROKE_OUT
                     | if vector_shape { F_VECTOR } else { 0 }
                     | if estimate_edge { F_ESTIMATE_EDGE } else { 0 }
                     | if outline { F_OUTLINE } else { 0 }
                     | if n == 0 { F_FIRST } else { 0 };
-                let frame = self.fx.get(fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(sb);
+                let frame = self.stroke_frame(work, st);
                 // Share × blended colour, then coverage (both read the coverage so far).
                 let mut p = self.fx_pass_kernel(Kernel::FxStroke, w, content, &paint, st.common.blend, st.common.opacity, flags, clip, frame);
                 if matches!(paint, Paint::None) {
@@ -1909,6 +1925,19 @@ impl<'a> Planner<'a> {
                 Some(pat) => Paint::Pattern(pat, placement(anchor, true, (0.0, 0.0), *scale, 0.0)),
                 None => Paint::None,
             },
+        }
+    }
+
+    /// A stroke's paint: [`Self::fx_paint`] with the stroke's own fill settings (#16766), a gradient's Dither and a
+    /// pattern's Link with Layer and phase, as `effects` paints them.
+    fn stroke_paint(&self, st: &'a photocraft_doc::StrokeFx, anchor: (f64, f64)) -> Paint<'a> {
+        match &st.paint {
+            FxPaint::Gradient(g) => Paint::Gradient(g, st.fill.dither),
+            FxPaint::Pattern { name, id, scale } => match photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) {
+                Some(pat) => Paint::Pattern(pat, placement(anchor, st.fill.link, st.fill.phase, *scale, 0.0)),
+                None => Paint::None,
+            },
+            p => self.fx_paint(p, anchor),
         }
     }
 

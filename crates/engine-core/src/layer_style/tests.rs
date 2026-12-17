@@ -350,6 +350,7 @@ fn replace_builds_edits_and_preserves_instances() {
         position: StrokePosition::Outside,
         paint: FxPaint::Gradient(Gradient { stops: vec![(0.0, Color::rgb(0.0, 0.0, 1.0)), (1.0, Color::WHITE)], ..Gradient::default() }),
         overprint: false,
+        fill: Default::default(),
     });
     let r = s
         .execute(
@@ -387,6 +388,7 @@ fn replace_rejects_bad_entries_gracefully() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::BLACK),
         overprint: false,
+        fill: Default::default(),
     });
     for p in [
         json!({}),
@@ -690,6 +692,87 @@ fn stroke_gradient_style_takes_shape_burst_and_refuses_unknown_names() {
     s.execute("layer.layerStyle.gradientOverlay", json!({"style": "shapeburst"})).unwrap();
 }
 
+/// #16766: Fill Type Pattern on a new stroke takes the first library pattern when none is named, with its Scale and
+/// Link with Layer; the pattern goes into the document, and the stroke paints its band.
+#[test]
+fn stroke_fill_type_pattern_takes_a_library_pattern_and_renders() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 90, "background": "#ffffff"})).unwrap();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [30, 25, 60, 40], "fill": "#3f6fd8"})).unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 10, "position": "outside", "fillType": "pattern", "patternScale": 50, "link": false})).unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Pattern { id, scale, .. } = &st.paint else { panic!("not a pattern stroke: {:?}", st.paint) };
+    assert!(!id.is_empty(), "the pattern is resolved");
+    assert_eq!(*scale, 0.5);
+    assert!(!st.fill.link, "Link with Layer");
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.patterns.iter().any(|p| &p.id == id), "the pattern goes into the document");
+    // The stroke covers rows 15..25 above the shape: it is painted there, over the white backdrop.
+    let px = photocraft_compose::render(doc, doc.bounds()).into_px();
+    assert_ne!(px[20 * 120 + 60], [1.0, 1.0, 1.0, 1.0], "the pattern stroke paints its band");
+    assert_eq!(px[5 * 120 + 60], [1.0, 1.0, 1.0, 1.0], "nothing beyond the stroke");
+
+    // A named pattern, and one that does not exist is refused without a change.
+    s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": "Checkerboard"})).unwrap();
+    let before = effects(&s);
+    assert!(matches!(&before[0], Effect::Stroke(StrokeFx { paint: FxPaint::Pattern { id, .. }, .. }) if !id.is_empty()));
+    assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": "No Such Pattern"})).is_err());
+    assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "texture"})).is_err(), "an unknown Fill Type is refused");
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+}
+
+/// #16766: a gradient stroke takes Shape Burst, Align with Layer, Dither and a Method; the Method keeps the editable
+/// stops apart from the baked ones, as a Gradient Overlay's does.
+#[test]
+fn stroke_fill_type_gradient_takes_align_dither_and_method() {
+    let mut s = session();
+    let params =
+        json!({"fillType": "gradient", "from": "#ff0000", "to": "#0000ff", "style": "shapeburst", "align": false, "dither": true, "method": "perceptual"});
+    s.execute("layer.layerStyle.stroke", params).unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Gradient(g) = &st.paint else { panic!("not a gradient stroke: {:?}", st.paint) };
+    assert_eq!(g.style, GradientStyle::ShapeBurst);
+    assert!(!g.align, "Align with Layer");
+    assert!(st.fill.dither, "Dither");
+    let source = st.fill.interpolation.as_ref().expect("the Method is recorded");
+    assert_eq!(source.method, "perceptual");
+    assert_eq!(source.stops.iter().map(|s| s.1).collect::<Vec<_>>(), vec![Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]);
+    assert!(g.stops.len() > 2, "the method bakes the curve the compositors draw");
+
+    // An edit of the geometry alone, as the dialog sends it, keeps the baked curve and the record.
+    let snapshot = serde_json::to_value(&effects(&s)[0]).unwrap();
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot, "params": {"fillType": "gradient", "reverse": true}}]}))
+        .unwrap();
+    let Effect::Stroke(edited) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Gradient(after) = &edited.paint else { panic!("not a gradient stroke: {:?}", edited.paint) };
+    assert!(after.reverse);
+    assert_eq!((&after.stops, after.style, &edited.fill), (&g.stops, g.style, &st.fill));
+}
+/// A stroke's `pattern` is read only with the Pattern Fill Type, and only as a string: without the Fill Type it does
+/// not resolve the stroke's pattern again, and a number is refused instead of taking the default pattern (#24408
+/// review).
+#[test]
+fn stroke_pattern_param_needs_the_fill_type_and_a_string() {
+    let mut s = session();
+    let missing = Effect::Stroke(StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Pattern { name: "Gone".into(), id: "gone".into(), scale: 1.0 },
+        overprint: false,
+        fill: Default::default(),
+    });
+    let replace = |s: &mut Session, params: Value| {
+        s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&missing), "params": params}]}))
+    };
+    replace(&mut s, json!({"pattern": "Other"})).unwrap();
+    assert!(matches!(&effects(&s)[0], Effect::Stroke(StrokeFx { paint: FxPaint::Pattern { id, .. }, .. }) if id == "gone"));
+    let before = effects(&s);
+    assert!(replace(&mut s, json!({"fillType": "pattern", "pattern": 3})).is_err());
+    assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": 3})).is_err());
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+}
+
 /// The stored order is Photoshop's canonical list order: each kind's rank is its place in
 /// `CANONICAL_KINDS` (the dialog's list), so the two tables cannot drift apart.
 #[test]
@@ -736,4 +819,34 @@ fn effects_are_stored_in_canonical_order_not_add_order() {
     )
     .unwrap();
     assert_eq!(effects(&s).iter().map(Effect::label).collect::<Vec<_>>(), ["Stroke", "Satin", "Drop Shadow"]);
+}
+
+/// An imported pattern stroke that names no pattern, committed with an unrelated edit while no usable pattern is
+/// available: the edit applies and the stroke stays as it was, instead of the whole replace being refused; a stroke
+/// switched to Pattern still needs one (#24408 review).
+#[test]
+fn replace_keeps_an_unresolved_pattern_stroke_it_was_not_asked_to_change() {
+    let mut s = session();
+    s.patterns.items.clear();
+    let unresolved = Effect::Stroke(StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Pattern { name: String::new(), id: String::new(), scale: 1.0 },
+        overprint: false,
+        fill: Default::default(),
+    });
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&unresolved), "params": {"fillType": "pattern", "size": 5}}]}))
+        .unwrap();
+    let fx = effects(&s);
+    let [Effect::Stroke(st)] = fx.as_slice() else { panic!("one stroke: {fx:?}") };
+    let st = st.clone();
+    assert_eq!(st.size, 5.0, "the edit applies");
+    assert!(matches!(&st.paint, FxPaint::Pattern { name, id, .. } if name.is_empty() && id.is_empty()), "the stroke keeps its paint: {:?}", st.paint);
+
+    let colored = Effect::Stroke(StrokeFx { paint: FxPaint::Color(Color::BLACK), ..st });
+    assert!(
+        s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&colored), "params": {"fillType": "pattern"}}]})).is_err(),
+        "a stroke switched to Pattern with no pattern to take is still refused"
+    );
 }
