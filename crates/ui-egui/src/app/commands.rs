@@ -435,7 +435,7 @@ impl PhotocraftApp {
                 }
                 let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
                 if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
-                    crate::dialogs::alerts::alert(self, tl!(quick_mask_refusal));
+                    crate::dialogs::alerts::alert(self, tl!("Quick Mask requires channels, and Bitmap documents have none."));
                 }
                 self.ui.status = refusal_status(&e);
                 self.ui.status_error = true;

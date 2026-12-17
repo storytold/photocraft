@@ -264,7 +264,7 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Res
 // ---------------------------------------------------------------------------------------------
 // Quick Mask
 
-pub const BITMAP_QUICK_MASK_REFUSAL: &str = "Could not complete the command because there are no channels available.";
+pub const BITMAP_QUICK_MASK_REFUSAL: &str = "Quick Mask requires channels, and Bitmap documents have none.";
 
 /// Refuse entry before a floating selection drops. The command stays enabled so it can show the alert.
 pub(crate) fn admit_quick_mask(s: &Session, id: &str, p: &Value) -> Result<()> {
