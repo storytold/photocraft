@@ -340,8 +340,12 @@ fn show(
     });
     let mut gradient_selection = if panel.id == GRADIENTS.id { gradient_export::selection(presets) } else { Selection::default() };
     let can_delete = if panel.id == GRADIENTS.id { matches!(gradient_selection.items.as_slice(), [PresetKey::Item(_)]) } else { selected.is_some() };
-    // A set row height leaves the size slider nothing to change.
-    let mut footer = PresetFooterOptions::new().new_group(!look.flat).can_delete(can_delete).slider(look.list_style.is_none());
+    // A set row height leaves the size slider nothing to change. New takes the Layers footer's glyph (#24128).
+    let mut footer = PresetFooterOptions::new()
+        .new_group(!look.flat)
+        .can_delete(can_delete)
+        .slider(look.list_style.is_none())
+        .new_icon(IconId::new(crate::icons::FOOTER_NEW));
     if let Some(leading) = look.leading {
         footer = footer.leading(leading);
     }
