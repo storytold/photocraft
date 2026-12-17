@@ -273,9 +273,14 @@ fn assert_recovery_after_invalid_encoder(encode_only: bool) {
     let expected = render_to_vec(&mut fresh, &device, &queue, &d, d.bounds()).unwrap();
     let mut without_shadow = d.clone();
     without_shadow.layers[1].effects.items.clear();
-    let plain = render_to_vec(&mut fresh, &device, &queue, &without_shadow, without_shadow.bounds()).unwrap();
+    let mut plain_comp = Compositor::try_new_with_format(&device, Compositor::preferred_acc_format(&adapter)).unwrap();
+    let plain = render_to_vec(&mut plain_comp, &device, &queue, &without_shadow, without_shadow.bounds()).unwrap();
     assert!(
-        expected.iter().zip(&plain).any(|(a, b)| a.iter().zip(b).any(|(a, b)| (a - b).abs() > 1.0 / 255.0)),
+        expected.iter().zip(&plain).enumerate().any(|(i, (a, b))| {
+            let (x, y) = (i % 64, i / 64);
+            let outside_shape = !(20..44).contains(&x) || !(20..44).contains(&y);
+            outside_shape && a.iter().zip(b).any(|(a, b)| (a - b).abs() > 1.0 / 255.0)
+        }),
         "the recovery fixture must visibly render its shadow"
     );
     for (a, b) in recovered.iter().zip(expected.iter()) {
