@@ -310,6 +310,10 @@ fn saves_document(id: &str) -> bool {
     )
 }
 
+fn opens_export_dialog(id: &str) -> bool {
+    matches!(id, "file.export.exportAs" | "layer.exportAs")
+}
+
 fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
     app.ui.transform.as_ref()?;
     app.transform_preview.as_ref().map(|preview| preview.doc.id)
@@ -402,7 +406,10 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     let ctx = app.ctx().clone();
     crate::discard_ui::transform_finished(app, &ctx, e.id, landed);
     let Some((id, params)) = after.filter(|_| landed) else { return };
-    let result = if saves_document(&id) {
+    let result = if opens_export_dialog(&id) {
+        // The dialog reads the active document when it previews and exports, so it stays on this one.
+        app.refocus(document).and_then(|()| crate::menus::invoke(app, &ctx, &id, params))
+    } else if saves_document(&id) {
         app.with_document(document, |app| crate::menus::invoke(app, &ctx, &id, params))
     } else if app.active_doc_id().ok() == Some(document) {
         app.run(&id, params)
