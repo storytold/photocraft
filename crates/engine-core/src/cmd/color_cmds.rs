@@ -16,6 +16,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
+use craft_cms::convert::CmykConverter;
+
 use craft_cms::{Builtin, ColorSpace, GamutCheck, Intent, Lut3d, Profile, SampleKind, Transform};
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{DocId, Document, Duotone, Effect, Fill, FxPaint, Layer, LayerContent, TextStyles};
@@ -419,6 +421,7 @@ pub struct ColorState {
     /// primary display). Other windows pass their own display to the `*_for` methods.
     pub main_display: Option<u32>,
     display_cache: Mutex<HashMap<DisplayKey, Arc<Transform>>>,
+    working_cmyk: Mutex<Option<WorkingCmyk>>,
     pub(crate) display: crate::display_color::DisplayCaches,
     /// View › 32-bit Preview Options per document.
     pub hdr: HashMap<DocId, crate::proof_sim::HdrPreview>,
@@ -438,19 +441,46 @@ fn file_stamp(spec: &str) -> Option<FileStamp> {
     Some((m.modified().ok()?, m.len()))
 }
 
+struct WorkingCmyk {
+    spec: Option<String>,
+    stamp: Option<FileStamp>,
+    converter: CmykConverter,
+}
+
 impl ColorState {
+    /// The working CMYK converter, refreshed when the selected profile or its file changes.
+    pub fn working_cmyk_converter(&self) -> CmykConverter {
+        let spec = self.working_space_spec(ColorMode::Cmyk);
+        let stamp = spec.and_then(file_stamp);
+        let mut cached = self.working_cmyk.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cached.as_ref().filter(|entry| entry.spec.as_deref() == spec && entry.stamp == stamp) {
+            return entry.converter.clone();
+        }
+        *cached = None;
+        let mode = ColorMode::Cmyk;
+        let profile = match spec {
+            Some(spec) => self.configured_working_profile(mode, spec),
+            None => Some(working_profile(mode)),
+        };
+        let Some(converter) = profile.and_then(|profile| CmykConverter::new(profile).ok()) else {
+            return CmykConverter::coated().clone();
+        };
+        *cached = Some(WorkingCmyk { spec: spec.map(str::to_owned), stamp, converter: converter.clone() });
+        converter
+    }
+
     /// The working profile of a mode from Color Settings (the built-in default when the
     /// setting does not resolve or cannot be both an RGB source and editing destination).
     pub fn working(&self, mode: ColorMode) -> Arc<Profile> {
+        self.working_space_spec(mode).and_then(|spec| self.configured_working_profile(mode, spec)).unwrap_or_else(|| working_profile(mode))
+    }
+
+    fn configured_working_profile(&self, mode: ColorMode, spec: &str) -> Option<Arc<Profile>> {
         let space = mode_space(mode);
-        self.settings
-            .working_spec(space)
-            .and_then(|spec| resolve_profile(spec, None, Some(mode)).ok())
-            .filter(|p| {
-                p.color_space == space
-                    && (space != ColorSpace::Rgb || (p.pcs_to_device(self.settings.intent()).is_ok() && p.device_to_pcs(self.settings.intent()).is_ok()))
-            })
-            .unwrap_or_else(|| working_profile(mode))
+        resolve_profile(spec, None, Some(mode)).ok().filter(|p| {
+            p.color_space == space
+                && (space != ColorSpace::Rgb || (p.pcs_to_device(self.settings.intent()).is_ok() && p.device_to_pcs(self.settings.intent()).is_ok()))
+        })
     }
 
     /// Whether resolving `spec` (as [`Self::resolve`] does with `mode`; `None` is the mode's

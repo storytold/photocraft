@@ -703,6 +703,7 @@ pub(crate) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId
     }
     doc.variables.defs.iter_mut().filter(|def| def.layer == from).for_each(|def| def.layer = to);
     doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)).for_each(|slice| slice.layer = Some(to));
+    crate::smart_cmds::mockup::retarget_inputs(doc, from, to);
 }
 
 /// Points the saved ⌥-click solo state (the layer shown alone and the visibilities from before) at `to` where it

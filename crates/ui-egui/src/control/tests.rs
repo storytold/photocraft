@@ -1358,6 +1358,44 @@ fn automation_save_passes_targa_bits_without_asking() {
     assert_eq!(written.borrow().len(), 3, "a bad tgaBits writes nothing");
 }
 
+#[test]
+fn mockup_control_save_and_save_a_copy_preserve_the_original() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let writes: Rc<RefCell<Vec<String>>> = Rc::default();
+    let recorded = writes.clone();
+    let services = crate::Services {
+        export: Some(Box::new(|_, _, _| Ok((b"out".to_vec(), Vec::new())))),
+        automation_write: Some(Box::new(move |path: &str, _| {
+            recorded.borrow_mut().push(path.into());
+            Ok(())
+        })),
+        automation_replaces_file: Some(Box::new(|path, own| path == "source.psd" && own == "/work/source.psd")),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 24, "mode": "rgb", "background": "white"})).unwrap();
+    let base = app.session.active().unwrap().active_layer.unwrap();
+    let art = app.run("layer.new.layer", json!({"name": "Artwork"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#444444"})).unwrap();
+    app.run("layer.select", json!({"layers": [json!(base.0), art["layer"].clone()]})).unwrap();
+    app.run("layer.convertToMockup", json!({"mode": "fabric"})).unwrap();
+    app.session.saved_to("/work/source.psd".into());
+    let doc = app.session.active().unwrap().doc.clone();
+
+    assert!(app.save_automation(Some("source.psd".into())).unwrap_err().contains("preserve the editable original"));
+    assert!(
+        crate::view_cmds::write_copy(&mut app, &doc, "/work/source.psd", crate::FormatChoices::default())
+            .unwrap_err()
+            .contains("preserve the editable original")
+    );
+    assert!(writes.borrow().is_empty());
+    app.save_automation(Some("preview.psd".into())).unwrap();
+    assert_eq!(*writes.borrow(), ["preview.psd"]);
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/work/source.psd"));
+}
+
 /// #8064: `app.save` takes `maximizeCompatibility` for a PSD/PSB's merged image over Preferences ›
 /// File Handling; unset, the preference decides. Anything but a boolean writes nothing.
 #[test]

@@ -423,7 +423,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
 /// Refuses to nest a smart object whose Edit Contents document is open: saving that document writes back into
 /// the parent's instances ([`super::commit_child`]), which would then sit inside the new smart object's contents
 /// and no longer be found, so the edits could only be lost.
-fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
+pub(super) fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
     fn holds(l: &Layer, open: &[SmartContentsId]) -> bool {
         matches!(&l.content, LayerContent::Smart(sm) if open.contains(&sm.contents_id)) || l.children().is_some_and(|c| c.iter().any(|l| holds(l, open)))
     }
@@ -449,7 +449,7 @@ fn comp_saves_higher_opacity(doc: &Document, layer: LayerId, opacity: f32) -> bo
 /// layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
 /// against it: applying the comp keeps the opacity it recorded (as far as 100 % on the smart
 /// object allows) instead of multiplying it in twice.
-fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_opacity: f32) {
+pub(super) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_opacity: f32) {
     let Some((fill_opacity, effects)) = doc.layer(to).map(|l| (l.fill_opacity, l.effects.clone())) else { return };
     for comp in doc.layer_comps.iter_mut().chain(doc.last_document_state.as_mut()) {
         for state in comp.states.iter_mut().filter(|state| state.layer == from) {
@@ -467,6 +467,7 @@ fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_op
     for slice in doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)) {
         slice.layer = Some(to);
     }
+    super::mockup::retarget_inputs(doc, from, to);
 }
 
 // ---------- contents ----------

@@ -90,6 +90,10 @@ fn notices(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
 /// Snapshot of everything on screen, addressable by id.
 pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     let screen = ctx.content_rect();
+    // Snap To belongs to the active document (#19610): a document activated in this batch reports its own targets
+    // before the next command or frame syncs them.
+    let mut view = app.ui.view.clone();
+    view.snap_to = view.snap_to_of(app.session.active().map(|st| st.doc.id));
     // The framework host's dialogs in their one stack order (top last).
     let mut dialogs = craft::automation::dialogs::inspect(&app.framework.dialogs);
     crate::layer_style::describe_params(app, &mut dialogs);
@@ -219,7 +223,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "dockTabs": legacy.get("dockTabs").cloned().unwrap_or(Value::Null),
         "docking": app.ui.docking,
         "statusInfo": app.ui.chrome.status_info,
-        "view": app.ui.view,
+        "view": view,
         "views": app.ui.views,
         // Read-only transient view state: the document itself and its history are unchanged.
         "birdsEyeView": app.session.active_index().and_then(|idx| crate::canvas::tools::birds_eye_view(app, idx)).map(|overview| {
