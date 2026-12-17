@@ -143,6 +143,10 @@ fn floating_pair() -> (App, Rc<RefCell<Desktop>>) {
         PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
         cc.egui_ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        // Notice behavior is covered by full_screen_notice_tests; this fixture exercises native focus.
+        app.session.edit_prefs(|p| {
+            p.dialogs.insert(crate::dialogs::full_screen_notice::PREF.into(), json!({"skip": true}));
+        });
         app.background_jobs = false;
         app.run("file.new", json!({"width": 1200, "height": 800, "name": "big"})).unwrap();
         app.run("file.new", json!({"width": 400, "height": 300, "name": "small"})).unwrap();
