@@ -8,15 +8,65 @@ skipping heavy work on drafts.
 """
 
 from pathlib import Path
+import re
 import unittest
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
-CI = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
-# PyYAML parses the `on:` key as boolean True.
-TRIGGERS = CI[True] if True in CI else CI['on']
-JOBS = CI['jobs']
+CI_TEXT = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+
+
+# The standard library only, so the suite runs on every runner (the main runner's Python has no
+# PyYAML, #25297). The reader knows just the shapes this suite reads: block mappings, plain,
+# quoted and block scalars, and flow lists of plain words.
+def children(lines, indent):
+    """Map each key at `indent` spaces to its block: the rest of its line, then the deeper lines."""
+    out, key = {}, None
+    for line in lines:
+        stripped = line.lstrip(' ')
+        if not stripped or stripped.startswith('#'):
+            continue
+        depth = len(line) - len(stripped)
+        if depth == indent:
+            match = re.fullmatch(r'([\w-]+):(?:\s+(.*))?', stripped)
+            if match is None:
+                raise ValueError(f'ci.yml: expected a key at {indent} spaces: {line!r}')
+            key = match[1]
+            out[key] = [match[2] or '']
+        elif depth > indent and key is not None:
+            out[key].append(line)
+        else:
+            raise ValueError(f'ci.yml: unexpected indentation: {line!r}')
+    return out
+
+
+def scalar(block):
+    head, rest = block[0].strip(), [line.strip() for line in block[1:]]
+    if head in ('>', '>-', '|', '|-'):
+        return (' ' if head[0] == '>' else '\n').join(rest)
+    if head[:1] == "'":
+        return ' '.join([head, *rest])[1:-1].replace("''", "'")
+    if head[:1] == '"':
+        return ' '.join([head, *rest])[1:-1]
+    return ' '.join([re.sub(r'(^|\s)#.*', '', head), *rest]).strip()
+
+
+def flow_list(block):
+    return [item.strip() for item in scalar(block).strip('[]').split(',')]
+
+
+CI = children(CI_TEXT.splitlines(), 0)
+TRIGGERS = children(CI['on'][1:], 2)
+JOBS = {name: children(block[1:], 4) for name, block in children(CI['jobs'][1:], 2).items()}
+
+
+def job_if(job):
+    return scalar(JOBS[job]['if'])
+
+
+def lint_command():
+    return scalar(children(JOBS['gate']['with'][1:], 6)['lint-command'])
+
+
 DRAFT_GUARD = "github.event.pull_request.draft != true"
 FULL_CI_ESCAPE = "contains(github.event.pull_request.labels.*.name, 'full-ci')"
 HEAVY = ('gate', 'windows', 'test-without-heif', 'web')
@@ -25,7 +75,7 @@ LIGHT = ('git-sources', 'platforms')
 
 class DraftFastPath(unittest.TestCase):
     def test_a_ready_review_starts_the_full_run_a_draft_skipped(self):
-        types = TRIGGERS['pull_request']['types']
+        types = flow_list(children(TRIGGERS['pull_request'][1:], 4)['types'])
         self.assertIn('ready_for_review', types)
         self.assertIn('labeled', types)
         for name in ('push', 'schedule', 'workflow_dispatch'):
@@ -34,7 +84,7 @@ class DraftFastPath(unittest.TestCase):
     def test_every_heavy_leg_waits_for_ready_or_full_ci(self):
         for job in HEAVY:
             with self.subTest(job=job):
-                condition = JOBS[job]['if']
+                condition = job_if(job)
                 self.assertIn(DRAFT_GUARD, condition)
                 self.assertIn(FULL_CI_ESCAPE, condition)
 
@@ -42,7 +92,7 @@ class DraftFastPath(unittest.TestCase):
         # The fast path is the point: only the heavy legs carry the guard.
         for job in LIGHT:
             with self.subTest(job=job):
-                self.assertNotIn('draft', JOBS[job]['if'])
+                self.assertNotIn('draft', job_if(job))
 
     def test_the_guard_keeps_main_dispatch_and_nightly_running(self):
         # `github.event.pull_request` is unset for push, schedule and dispatch, so
@@ -50,12 +100,32 @@ class DraftFastPath(unittest.TestCase):
         # `== false`. Every heavy leg uses the same safe form.
         for job in HEAVY:
             with self.subTest(job=job):
-                self.assertNotIn('draft == false', JOBS[job]['if'])
-                self.assertIn(DRAFT_GUARD, JOBS[job]['if'])
+                self.assertNotIn('draft == false', job_if(job))
+                self.assertIn(DRAFT_GUARD, job_if(job))
 
     def test_the_lint_leg_runs_this_suite(self):
-        with_inputs = CI['jobs']['gate']['with']
-        self.assertIn('test-ci-draft-fast-path.py', with_inputs['lint-command'])
+        self.assertIn('test-ci-draft-fast-path.py', lint_command())
+
+    def test_the_reader_agrees_with_a_full_yaml_parser(self):
+        # Hosted runners have PyYAML; there the reader is checked against it.
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest('PyYAML is not installed')
+        full = yaml.safe_load(CI_TEXT)
+        triggers = full[True] if True in full else full['on']
+        self.assertEqual(sorted(triggers), sorted(TRIGGERS))
+        self.assertEqual(
+            triggers['pull_request']['types'],
+            flow_list(children(TRIGGERS['pull_request'][1:], 4)['types']),
+        )
+        self.assertEqual(sorted(full['jobs']), sorted(JOBS))
+        for job, body in full['jobs'].items():
+            with self.subTest(job=job):
+                self.assertEqual(sorted(body), sorted(JOBS[job]))
+                if 'if' in body:
+                    self.assertEqual(str(body['if']), job_if(job))
+        self.assertEqual(full['jobs']['gate']['with']['lint-command'], lint_command())
 
 
 if __name__ == '__main__':
