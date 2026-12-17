@@ -1259,6 +1259,43 @@ fn fill_is_part_of_the_blend_for_the_special_eight() {
     assert!((want[0] - as_coverage).abs() > 0.2, "the two readings differ");
 }
 
+fn check_ink_alpha_as_fill(clipped: bool, group: bool) {
+    let rect = Rect::new(0, 0, 3, 1);
+    for mode in ALL_MODES.into_iter().filter(|&mode| crate::psblend::fill_is_special(mode)) {
+        for fill in [1.0, 0.6] {
+            let mut d = doc(3, 1);
+            d.layers.push(layer(&[(rect, [0.7, 0.2, 0.5, 0.8, 0.6])]));
+            let pixels = layer(&[(rect, [0.1, 0.4, 0.7, 0.2, 0.5])]);
+            let mut top = if group { Layer::group("iso", vec![pixels]) } else { pixels };
+            top.blend = mode;
+            top.clipped = clipped;
+            top.advanced.transparency_shapes = false;
+            top.opacity = 0.8;
+            top.fill_opacity = fill;
+            top.mask = Some(mask(&[(Rect::new(1, 0, 2, 1), 0.4), (Rect::new(2, 0, 3, 1), 0.0)], 1.0, 1.0, true));
+            d.layers.push(top);
+            assert_routes_agree(&d);
+            let whole = render_cmyk(&d, rect).expect("native inks");
+            let result = render_cmyk_bands(&d, rect, 1, |band| {
+                assert_eq!(band.px, whole.px);
+                Ok::<(), ()>(())
+            });
+            assert_eq!(result, Some(Ok(())));
+        }
+    }
+}
+
+#[test]
+fn transparency_shapes_off_moves_ink_alpha_into_fill() {
+    check_ink_alpha_as_fill(false, false);
+    check_ink_alpha_as_fill(false, true);
+}
+
+#[test]
+fn transparency_shapes_off_moves_clipped_ink_alpha_into_fill() {
+    check_ink_alpha_as_fill(true, false);
+}
+
 // ---- stage 4: adjustment layers on ink values --------------------------------------------------
 
 fn rgb_levels() -> Adjustment {

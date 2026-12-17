@@ -325,7 +325,7 @@ pub fn normal_gamma(backdrop: Cmyka, source: Cmyka, opacity: f32, gamma: f32) ->
     [c(0), c(1), c(2), c(3), ao]
 }
 
-/// A layer's own CMYK pixels over `rect` (see [`cmyk_pixels`]), masks applied.
+/// A layer's own CMYK pixels over `rect` (see [`cmyk_pixels`]), before masking.
 fn layer_content(l: &Layer, rect: Rect, cx: &Ctx) -> CmykBuffer {
     let mut out = CmykBuffer::transparent(rect);
     if crate::split_layer_fill(l)
@@ -340,7 +340,6 @@ fn layer_content(l: &Layer, rect: Rect, cx: &Ctx) -> CmykBuffer {
             fill[4] *= l.fill_opacity;
             *dst = normal(fill, stroke.map(clean), 1.0);
         }
-        apply_mask(l, &mut out, cx);
         return out;
     }
     let rendered;
@@ -382,7 +381,6 @@ fn layer_content(l: &Layer, rect: Rect, cx: &Ctx) -> CmykBuffer {
             ];
         }
     }
-    apply_mask(l, &mut out, cx);
     out
 }
 
@@ -503,7 +501,12 @@ fn composite_clipped(clipped: &[Layer], base: &mut CmykBuffer, cx: &Ctx) {
             mix_adjusted(c, base, &adjusted, cx, false);
             continue;
         }
-        let content = layer_content(c, base.rect, cx);
+        let mut content = layer_content(c, base.rect, cx);
+        if alpha_as_fill(c) {
+            blend_alpha_as_fill(base, &content, c, cx, true);
+            continue;
+        }
+        apply_mask(c, &mut content, cx);
         // A split shape's interior has already taken Fill inside layer_content.
         let opacity = if crate::split_layer_fill(c) { c.opacity } else { c.opacity * c.fill_opacity };
         let gamma = super::text_gamma(c);
@@ -594,10 +597,7 @@ fn composite_layer(l: &Layer, clipped: &[Layer], backdrop: &mut CmykBuffer, cx: 
         }
         let mut content = CmykBuffer::transparent(rect);
         composite_stack(&g.children, &mut content, cx);
-        apply_mask(l, &mut content, cx);
-        composite_clipped(clipped, &mut content, cx);
-        // As the compositor blends an isolated group: Fill apart from opacity for the special eight.
-        blend_into_fill(backdrop, &content, l, 1.0);
+        blend_content(backdrop, content, l, clipped, cx);
         return;
     }
     // Adjustment layers transform the backdrop, then blend the result back in.
@@ -608,9 +608,49 @@ fn composite_layer(l: &Layer, clipped: &[Layer], backdrop: &mut CmykBuffer, cx: 
         mix_adjusted(l, backdrop, &adjusted, cx, true);
         return;
     }
-    let mut content = layer_content(l, rect, cx);
+    blend_content(backdrop, layer_content(l, rect, cx), l, clipped, cx);
+}
+
+fn alpha_as_fill(l: &Layer) -> bool {
+    !l.advanced.transparency_shapes && super::psblend::fill_is_special(l.blend) && !crate::split_layer_fill(l)
+}
+
+/// Clipping changes the inks but preserves the base alpha. Keep that alpha separate
+/// from the mask when it belongs inside the blend.
+fn blend_content(backdrop: &mut CmykBuffer, mut content: CmykBuffer, l: &Layer, clipped: &[Layer], cx: &Ctx) {
+    let as_fill = alpha_as_fill(l);
+    if !as_fill {
+        apply_mask(l, &mut content, cx);
+    }
     composite_clipped(clipped, &mut content, cx);
+    if as_fill {
+        return blend_alpha_as_fill(backdrop, &content, l, cx, false);
+    }
     blend_into_fill(backdrop, &content, l, super::text_gamma(l));
+}
+
+/// With Transparency Shapes Layer off, only the mask and Opacity control coverage.
+/// A clipped layer blends against an opaque base and leaves its actual alpha intact.
+fn blend_alpha_as_fill(dst: &mut CmykBuffer, src: &CmykBuffer, l: &Layer, cx: &Ctx, clipped: bool) {
+    let mask = mask_vals(l, src.rect, cx);
+    let fill = l.fill_opacity.clamp(0.0, 1.0);
+    let gamma = super::text_gamma(l);
+    for (i, (b, s)) in dst.px.iter_mut().zip(&src.px).enumerate() {
+        let cover = mask_at(&mask, i);
+        if s[4] <= 0.0 || cover <= 0.0 || (clipped && b[4] <= 0.0) {
+            continue;
+        }
+        let alpha = b[4];
+        if clipped {
+            b[4] = 1.0;
+        }
+        let source = [s[0], s[1], s[2], s[3], cover];
+        *b = composite_ink_fill(l.blend, *b, source, l.opacity, fill * s[4].min(1.0), gamma);
+        if clipped {
+            b[4] = alpha;
+        }
+    }
+    recycle_mask(mask);
 }
 
 /// A layer's own rendering onto the backdrop with its opacity and fill: for Photoshop's special
