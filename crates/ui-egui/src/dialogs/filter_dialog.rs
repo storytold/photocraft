@@ -167,12 +167,29 @@ fn full_resolution_preview(command: &str, params: &Value) -> bool {
         || (command == "image.mode.bitmap" && !matches!(choice("method"), Some("threshold" | "threshold50")))
 }
 
+/// The filter a New Filter Layer command adds (`layer.newFilterLayer.blur.gaussianBlur` is
+/// `filter.blur.gaussianBlur`), whose rows and preview rules its dialog follows (#11408); any other
+/// command as it is.
+fn filter_of(command: &str) -> std::borrow::Cow<'_, str> {
+    match command.strip_prefix(photocraft_engine::filter_layer::NEW_PREFIX) {
+        Some(filter) => std::borrow::Cow::Owned(format!("filter.{filter}")),
+        None => std::borrow::Cow::Borrowed(command),
+    }
+}
+
 /// Proxy factor for a live preview of `command` with `params`, given the document's reduced factor
 /// `k`: 1 for [`full_resolution_preview`] commands, otherwise the largest factor up to `k` at which
 /// no pixel-sized parameter, divided by it, drops below the command's minimum. A clamped value
 /// would change the feature size: Pointillize's 5 px cells at k = 4 became the 3 px minimum, i.e.
 /// 12 px cells in the preview (#2063).
 pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
+    // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
+    // the document's other filter layers in document pixels: full resolution.
+    if command == photocraft_engine::filter_layer::SET {
+        return 1;
+    }
+    let filter = filter_of(command);
+    let command = filter.as_ref();
     if k <= 1 || full_resolution_preview(command, params) {
         return 1;
     }
@@ -256,7 +273,10 @@ pub const PREVIEWED: &[&str] = &[
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
 pub(crate) fn previews(command: &str) -> bool {
-    command.starts_with("filter.") || command == "plugin.run" || PREVIEWED.contains(&command)
+    command.starts_with("filter.")
+        || command.starts_with(photocraft_engine::filter_layer::NEW_PREFIX)
+        || command == "plugin.run"
+        || PREVIEWED.contains(&command)
 }
 
 /// Clouds and Difference Clouds with seed 0 (or none) in their values `params`: they draw new clouds
@@ -279,6 +299,8 @@ pub fn has_dialog(command: &str) -> bool {
         return false;
     }
     (command.starts_with("filter.")
+        // A new filter layer asks for its filter's parameters (#11408).
+        || command.starts_with(photocraft_engine::filter_layer::NEW_PREFIX)
         || command.starts_with("select.modify.")
         || PREVIEWED.contains(&command)
         || matches!(
@@ -410,6 +432,8 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    let filter = filter_of(command);
+    let command = filter.as_ref();
     let documents = document_keys(spec);
     let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
     let allowed = (command == "edit.assignProfile").then(|| {

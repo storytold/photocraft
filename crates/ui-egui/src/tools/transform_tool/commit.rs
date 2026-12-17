@@ -529,8 +529,12 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     if let Some(c) = pv.clip.as_mut() {
         c.follow(&st.doc, LayerId(t.layer));
         c.hide_in(&mut pd);
-        if (c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, LayerId(t.layer))) && pv.styled.is_none() {
-            pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
+        // A layer composited only for its unlinked mask (#4560) is styled already, but its texels
+        // still hold the adjustments over it, which the group's composite now applies itself.
+        if (c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, LayerId(t.layer))) && !pv.bare {
+            let session = pv.session;
+            pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
+            pv.bare = true;
             bare = Some(c.frame());
         }
     }
