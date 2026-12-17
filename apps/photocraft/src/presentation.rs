@@ -56,6 +56,10 @@ pub fn parse(mode: Option<&str>, latency: Option<&str>) -> (Overrides, Vec<Strin
     (Overrides { mode, latency }, warnings)
 }
 
+pub fn vsync(mode: PresentMode) -> bool {
+    matches!(mode, PresentMode::Fifo | PresentMode::FifoRelaxed | PresentMode::AutoVsync)
+}
+
 impl Overrides {
     /// `--present-mode` / `--frame-latency` when given (checked by the command line), else
     /// `PHOTOCRAFT_PRESENT_MODE` / `PHOTOCRAFT_FRAME_LATENCY`, whose rejected values are logged.
@@ -68,12 +72,17 @@ impl Overrides {
         Self { mode: mode.or(o.mode), latency: latency.or(o.latency) }
     }
 
-    /// `surface` with the overrides applied.
-    pub fn apply(&self, surface: SurfaceConfig) -> SurfaceConfig {
-        SurfaceConfig {
-            present_mode: self.mode.unwrap_or(surface.present_mode),
-            desired_maximum_frame_latency: self.latency.or(surface.desired_maximum_frame_latency),
+    /// Resolve the mode before the latency: an explicit mode can override Low-Latency Drawing.
+    pub fn apply(&self, mut surface: SurfaceConfig, wayland: bool) -> SurfaceConfig {
+        surface.present_mode = self.mode.unwrap_or(surface.present_mode);
+        // With one frame in flight, acquiring the next frame can stall on Wayland with HDR
+        // (#25188). Keep vsync and allow a second frame, unless the launch chose a latency.
+        if let Some(latency) = self.latency {
+            surface.desired_maximum_frame_latency = Some(latency);
+        } else if wayland && vsync(surface.present_mode) {
+            surface.desired_maximum_frame_latency = SurfaceConfig::HIGH_THROUGHPUT.desired_maximum_frame_latency;
         }
+        surface
     }
 }
 
@@ -117,15 +126,34 @@ mod tests {
     }
 
     #[test]
+    fn wayland_queues_two_frames_only_with_vsync_and_no_latency_override() {
+        let native = crate::native_options(&crate::Frame::Native).wgpu_options.surface;
+        let defaults = Overrides::default();
+        assert_eq!(defaults.apply(native, false), native);
+        let wayland = defaults.apply(native, true);
+        assert_eq!(describe(&wayland, &defaults), "autovsync, latency 2");
+        let low_latency = SurfaceConfig { present_mode: PresentMode::AutoNoVsync, ..native };
+        assert_eq!(defaults.apply(low_latency, true), low_latency);
+        let fifo = parse(Some("fifo"), None).0;
+        assert_eq!(describe(&fifo.apply(low_latency, true), &fifo), "fifo (override), latency 2");
+        let no_vsync = parse(Some("novsync"), None).0;
+        assert_eq!(no_vsync.apply(native, true), low_latency);
+        for latency in 1..=3 {
+            let explicit = Overrides { latency: Some(latency), ..defaults };
+            assert_eq!(explicit.apply(native, true).desired_maximum_frame_latency, Some(latency));
+        }
+    }
+
+    #[test]
     fn overrides_replace_only_what_they_set_and_are_described() {
         let default = SurfaceConfig::HIGH_THROUGHPUT;
-        assert_eq!(Overrides::default().apply(default), default);
+        assert_eq!(Overrides::default().apply(default, false), default);
         let latency_only = Overrides { mode: None, latency: Some(1) };
-        let s = latency_only.apply(default);
+        let s = latency_only.apply(default, false);
         assert_eq!((s.present_mode, s.desired_maximum_frame_latency), (PresentMode::AutoVsync, Some(1)));
         assert_eq!(describe(&s, &latency_only), "autovsync, latency 1 (override)");
         let novsync = Overrides { mode: Some(PresentMode::AutoNoVsync), latency: None };
-        assert_eq!(describe(&novsync.apply(default), &novsync), "autonovsync (override), latency 2");
+        assert_eq!(describe(&novsync.apply(default, false), &novsync), "autonovsync (override), latency 2");
         let none = SurfaceConfig { present_mode: PresentMode::Fifo, desired_maximum_frame_latency: None };
         assert_eq!(describe(&none, &Overrides::default()), "fifo, latency default");
     }

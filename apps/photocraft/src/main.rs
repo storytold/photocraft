@@ -717,13 +717,14 @@ fn main() -> eframe::Result {
     }
     // Testers' present mode and frame latency overrides (#1343), after the preference.
     let present = presentation::Overrides::from_args_or_env(present_mode, frame_latency);
-    options.wgpu_options.surface = present.apply(options.wgpu_options.surface);
+    #[cfg(target_os = "linux")]
+    let wayland = session == linux_libs::DisplaySession::Wayland;
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    options.wgpu_options.surface = present.apply(options.wgpu_options.surface, wayland);
     let present_desc = presentation::describe(&options.wgpu_options.surface, &present);
     // Without vsync, frames are capped at 240 fps (#4472) so repaint loops don't spin flat out.
-    let uncapped = !matches!(
-        options.wgpu_options.surface.present_mode,
-        eframe::wgpu::PresentMode::Fifo | eframe::wgpu::PresentMode::FifoRelaxed | eframe::wgpu::PresentMode::AutoVsync
-    );
+    let uncapped = !presentation::vsync(options.wgpu_options.surface.present_mode);
     log::info!("presentation: {present_desc}");
     let sentinel_ms = t_sentinel.elapsed().as_secs_f64() * 1000.0;
     log::info!("GPU startup: {:?} ({sentinel_ms:.2} ms)", plan);
