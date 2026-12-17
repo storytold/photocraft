@@ -367,7 +367,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Selected Gradients…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".grd file"?, "presets":[string]? (exact gradient names), "groups":[string | [string]]? (exact group names, or [group, subgroup, deeper folders…] paths)} → {count, bytes, path? or data (base64 with no path)}"##,
+            params: r##"{"path":".grd file"?, "presets":[string | [name] | [parent, subgroup, name]]? (legacy names, top-level names, or exact subgroup paths), "groups":[string | [string]]? (exact group names, or [group, subgroup, deeper folders…] paths)} → {count, bytes, path? or data (base64 with no path)}"##,
             enabled: always,
             run: export_grd,
             journal: false,
@@ -426,9 +426,8 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(EXPORT_GRD, "`path` must be a non-empty string")),
     };
     let groups = selected_gradient_groups(p)?;
-    let presets = selected_gradient_presets(p)?;
     let mut missing_groups = groups.clone();
-    let mut missing_presets = presets.clone();
+    let mut missing_presets = selected_gradient_presets(p)?;
     let mut gradients = Vec::new();
     let mut folders = Vec::new();
     // The library in drawing order (a group's subgroups before its own presets, as `Group::all_items`), each preset
