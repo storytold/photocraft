@@ -1,7 +1,7 @@
 //! #25366: the Type bar shows the bottommost selected type layer's alignment.
 
 use egui::accesskit::Toggled;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::{
     LayerId,
     text::{CharStyle, TextAlign},
@@ -66,6 +66,35 @@ fn alignment_uses_stack_order_and_applies_one_paragraph_step() {
         for &i in &order {
             let align = super::super::vertical_align_buttons_tests::align_of(h.state(), ids[i]);
             assert_eq!(align, TextAlign::Right);
+        }
+    }
+}
+
+#[test]
+fn horizontal_paragraphs_show_the_bottommost_alignment() {
+    for order in [vec![2, 1], vec![1, 2], vec![2, 1, 0], vec![0, 2, 1], vec![2]] {
+        let mut app = super::super::vertical_align_buttons_tests::new_app(Tool::Type);
+        let ids: [LayerId; 3] = std::array::from_fn(|i| {
+            let made = app.run("type.create", json!({"text": "Paragraph", "box": [40 + i * 180, 80, 160, 100]})).unwrap();
+            let id = LayerId(made["layer"].as_u64().unwrap());
+            let align = ["left", "center", "right"][i];
+            app.run("type.setStyle", json!({"layer": id.0, "align": align})).unwrap();
+            id
+        });
+        select(&mut app, &order.iter().map(|&i| ids[i]).collect::<Vec<_>>());
+        let before = app.session.active().unwrap().history.past_len();
+        let mut h = super::super::vertical_align_buttons_tests::bar(app);
+        let bottom = *order.iter().min().unwrap();
+        assert_lit(&h, ["Left align text", "Center text", "Right align text"][bottom]);
+        let click = if bottom == 2 { "Center text" } else { "Right align text" };
+        h.get_by_label(click).click();
+        h.run_steps(3);
+        let st = h.state().session.active().unwrap();
+        assert_eq!(st.history.past_len(), before + 1);
+        assert_eq!(st.history.entries().last().map(String::as_str), Some("Set Paragraph Style"));
+        for &i in &order {
+            let expected = if bottom == 2 { TextAlign::Center } else { TextAlign::Right };
+            assert_eq!(super::super::vertical_align_buttons_tests::align_of(h.state(), ids[i]), expected);
         }
     }
 }
