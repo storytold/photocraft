@@ -937,6 +937,16 @@ fn tga_with_16_bit_colour_map_indices_opens_by_name() {
     let png = export(&single(ColorMode::Rgb, SampleType::U8, false), "png", &ExportOptions::default()).unwrap();
     let d = import("misnamed.tga", &png.bytes).unwrap().document;
     assert_eq!(d.size, photocraft_geom::Size::new(9, 6), "PNG bytes named .tga open as the PNG");
+    // An explicit selector governs over the name fallback: asked for PNG, the same
+    // unrecognised Targa bytes named `.tga` are refused by the PNG decoder, and asked
+    // for Targa they open whatever the name.
+    let bytes = tga_16_bit_index_file(1);
+    assert!(
+        import_with_options_as("palette.tga", &bytes, Some("png"), &ImportOptions::default()).is_err(),
+        "explicit PNG selector is not rescued by the .tga name"
+    );
+    let d = import_with_options_as("palette.bin", &bytes, Some("tga"), &ImportOptions::default()).unwrap().document;
+    assert_eq!(d.size, photocraft_geom::Size::new(2, 1), "explicit Targa selector opens unnamed bytes");
 }
 
 /// Layer transparency is still written as the Targa's alpha when there is no alpha channel (a
