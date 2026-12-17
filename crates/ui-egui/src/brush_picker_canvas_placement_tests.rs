@@ -57,6 +57,7 @@ fn the_canvas_picker_near_the_bottom_moves_up_only_as_needed_beside_the_pointer(
     let at = egui::pos2(first.min.x, bottom - first.height() / 2.0);
     let pop = open_at(&mut h, at);
     assert!(pop.max.y <= 900.0 + 1.0, "its bottom is on screen: {pop:?}");
+    assert!(pop.max.y >= 900.0 - 24.0 && pop.min.y >= 0.0, "it moved up only as far as needed: {pop:?}");
     assert!(pop.min.y < at.y && pop.max.y > at.y, "it moved up and the pointer stays beside it: {pop:?} for {at:?}");
     assert!(!pop.contains(at), "the pointer is not under it: {pop:?} for {at:?}");
 }
