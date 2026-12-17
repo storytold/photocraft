@@ -188,6 +188,8 @@ fn escape_after_a_pick_puts_back_the_dual_tip_size_with_the_size() {
         let mut duo = app.session.tools.presets.iter().find(|p| p.name == "Soft Round").unwrap().clone();
         (duo.name, duo.builtin, duo.brush.size) = ("Duo".into(), false, 10.0);
         (duo.brush.dual_brush.enabled, duo.brush.dual_brush.size) = (true, 5.0);
+        // Saved with its size, so putting it back brings 10 px and the restore sets the size the brush had over it.
+        duo.captures.size = true;
         std::sync::Arc::make_mut(&mut *app.session.tools.presets).push(duo);
         app.run("tools.setBrush", json!({"preset": "Duo"})).unwrap();
         // A size other than the preset's, with the dual tip as the preset has it.
