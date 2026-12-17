@@ -25,7 +25,7 @@ use std::sync::OnceLock;
 
 use photocraft_doc::{Document, FilterLayer, Layer, LayerContent};
 
-use super::composite::{blend_adjusted_with, composite_stack_at_with};
+use super::composite::{adjustment_quantum, blend_adjusted_with, composite_stack_at_with};
 use super::ctx::Ctx;
 use super::extents::{mask_vals, recycle_mask};
 use super::{Buffer, BufferAlloc, advanced};
@@ -73,6 +73,28 @@ pub fn holds_filter(layers: &[Layer]) -> bool {
 /// edit's own bounds.
 pub fn has_filter_layers(doc: &Document) -> bool {
     holds_filter(&doc.layers)
+}
+
+/// How far past an edit's own bounds `doc`'s visible filter layers can carry the change, in pixels:
+/// their reaches added up, since a filter above another reads its result. A reach that is not
+/// bounded spans the canvas; 0 without a filter layer or a renderer.
+pub fn spread(doc: &Document) -> i32 {
+    fn scan(layers: &[Layer], depth: u32, reach: &dyn Fn(&FilterLayer) -> i32, whole: i32) -> i32 {
+        if depth > MAX_SCAN_DEPTH {
+            return whole;
+        }
+        layers.iter().filter(|l| l.visible).fold(0, |sum: i32, l| {
+            let own = match &l.content {
+                LayerContent::Filter(filter) => reach(filter),
+                _ => l.children().map_or(0, |c| scan(c, depth + 1, reach, whole)),
+            };
+            sum.saturating_add(own)
+        })
+    }
+    let Some(renderer) = RENDERER.get().copied() else { return 0 };
+    let canvas = doc.bounds();
+    let whole = i32::try_from(canvas.width().max(canvas.height())).unwrap_or(i32::MAX);
+    scan(&doc.layers, 0, &|filter| renderer.reach(filter, canvas).map_or(whole, |m| m.clamp(0, whole)), whole)
 }
 
 /// Whether a visible filter layer sits at the top level of `layers` (not inside a group): the
@@ -197,7 +219,14 @@ fn filtered_with<A: BufferAlloc>(
     alloc: &A,
 ) -> Result<Option<Buffer>, A::Error> {
     let input = input_with(filter, renderer, stack, backdrop, cx, alloc)?;
-    let Some(out) = renderer.apply(filter, &input, cx.canvas) else { return Ok(None) };
+    let Some(mut out) = renderer.apply(filter, &input, cx.canvas) else { return Ok(None) };
+    // An integer document clips a filter's result as storing it on a layer would, before it is
+    // mixed in; sharpening and noise go past 0..1.
+    if adjustment_quantum(cx.depth).is_some() {
+        for v in out.px.as_flattened_mut() {
+            *v = v.clamp(0.0, 1.0);
+        }
+    }
     let mut filtered = alloc.clone(backdrop)?;
     paste(&out, &mut filtered);
     Ok(Some(filtered))

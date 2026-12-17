@@ -86,6 +86,28 @@ fn a_filter_layer_filters_the_composite_beneath_it() {
     }
 }
 
+/// A filter that goes past black or white is clipped before it is mixed in where the document
+/// stores integers: at 50% opacity the light side of a sharpened edge stays halfway to white at
+/// most. A 32-bit document keeps the values past white.
+#[test]
+fn a_sharpening_filter_layer_clips_at_integer_depths() {
+    install_renderer();
+    for depth in SampleType::ALL {
+        let d = doc(depth, W, |d| {
+            let params = json!({ "amount": 300, "radius": 3 });
+            let mut sharpen = Layer::new("Sharpen", LayerContent::Filter(FilterLayer { command: "filter.sharpen.unsharpMask".into(), params }));
+            sharpen.opacity = 0.5;
+            vec![solid(d, "Dark", Rect::new(0, 0, 32, H), [0.2; 3]), solid(d, "Light", Rect::new(32, 0, W, H), [0.8; 3]), sharpen]
+        });
+        let light = red(&composite(&d), 32, 20);
+        if depth == SampleType::F32 {
+            assert!(light > 0.92, "{depth:?}: values past white are kept: {light}");
+        } else {
+            assert!(light > 0.85 && light < 0.91, "{depth:?}: the result is clipped before the opacity mix: {light}");
+        }
+    }
+}
+
 /// The filter reads past each render tile: a render in small tiles is the whole-canvas render, for
 /// a filter layer at the top level and one inside a group.
 #[test]
