@@ -625,6 +625,9 @@ impl Ex<'_> {
         if matches!(t.shape, photocraft_doc::text::TextShape::Area { .. }) {
             self.warnings.push(format!("layer \"{}\": area type is saved as paragraph text over its path's bounds (PSD area type is not written yet)", l.name));
         }
+        if t.paragraphs.iter().any(|p| p.style.list.is_some()) {
+            self.warnings.push(format!("layer \"{}\": list markers are not saved (PSD lists are not written yet); the paragraphs keep their text", l.name));
+        }
         match self.type_tysh(l, t) {
             Some(d) => match raw.iter_mut().find(|(k, _)| k == b"TySh") {
                 Some(e) => e.1 = d.to_vec(),
@@ -764,6 +767,8 @@ impl Ex<'_> {
             // Photoshop's) reopen the layer as that kind and discard the pixels. A shape stroke
             // (`vstk`) beside a vector mask makes a shape too; without one, Photoshop keeps it on
             // pixel layers, so it stays. A vector mask (`vmsk`/`vsms`, `vogk`) stays.
+            // Left out before its blocks are built (`emit`).
+            LayerContent::Filter(_) => {}
             LayerContent::Raster(_) => {
                 let masked = l.vector_mask.is_some();
                 raw.retain(|(k, _)| !(RASTER_STALE_KEYS.contains(&k) || adjust_map::ADJUSTMENT_KEYS.contains(&k) || k == b"CgEd" || (k == b"vstk" && masked)));
@@ -1280,7 +1285,35 @@ impl Ex<'_> {
     /// Write the records of `layers` (and their groups' children). `tick` runs after each one:
     /// it reports progress and returns `false` to stop early (a cancelled save, #3389).
     fn emit(&mut self, layers: &[Layer], tick: &mut dyn FnMut() -> bool) {
+        // The layers clipped to a filter layer that was left out: saved unclipped, or they would
+        // clip to the layer beneath it.
+        let mut released = false;
         for l in layers {
+            // PSD has no filter layer: a filter there belongs to one Smart Object. The layer is
+            // left out and the save says so (#11408, docs/filter-layers.md).
+            if matches!(l.content, LayerContent::Filter(_)) {
+                self.warnings.push(format!("layer \"{}\": filter layers are not saved in PSD; it was left out", l.name));
+                // A filter layer clipped itself leaves the run it sits in as it is: released when
+                // that run's base was an omitted filter layer too.
+                if !l.clipped {
+                    released = true;
+                }
+                if !tick() {
+                    return;
+                }
+                continue;
+            }
+            let unclipped;
+            let l = if released && l.clipped {
+                self.warnings.push(format!("layer \"{}\": it was clipped to a filter layer, which is not saved in PSD; it was saved unclipped", l.name));
+                let mut free = l.clone();
+                free.clipped = false;
+                unclipped = free;
+                &unclipped
+            } else {
+                released = false;
+                l
+            };
             // Export a frame as ordinary editable groups, a vector clip and a separate border.
             // Photoshop's private native-frame metadata is deliberately not fabricated.
             let expanded;
@@ -1344,6 +1377,8 @@ impl Ex<'_> {
                     let r = self.record(l, extra, None);
                     self.records.push(r);
                 }
+                // Left out above.
+                LayerContent::Filter(_) => {}
                 LayerContent::Fill(f) => {
                     let px = self.fill_pixels(l, f);
                     let r = self.record(l, extra, Some(&px));
