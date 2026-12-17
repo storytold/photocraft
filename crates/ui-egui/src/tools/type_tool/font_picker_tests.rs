@@ -499,3 +499,57 @@ fn preview_prefix_preserves_whitespace_unicode_and_character_ranges() {
     assert_eq!(prefix, "🙂".repeat(60));
     assert_eq!(read, 60, "a complete prefix does not read the remaining text");
 }
+
+/// #23896: targeting the type layer's mask swaps the Properties panel's Character controls for the mask's, which ends
+/// a font preview those controls own.
+#[test]
+fn targeting_the_mask_ends_the_properties_font_preview() {
+    use photocraft_doc::LayerContent;
+
+    let theme = crate::theme::AppTheme::pro();
+    let mut h = Harness::builder().with_size(vec2(1600.0, 1200.0)).with_max_steps(SETTLE_STEPS).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        app.ui.theme = theme;
+        app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+        app.run("type.create", json!({"text": "Sample", "font": "Inter", "size": 28, "x": 20, "y": 60})).unwrap();
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.ui.tool = crate::state::Tool::Type;
+        for other in ["color", "swatches", "gradients", "patterns", "layers", "channels", "paths"] {
+            let _ = crate::panel_docking::show_panel(&mut app, other, Some(false));
+        }
+        app.sync_views();
+        app
+    });
+    let ctx = h.ctx.clone();
+    let set = |h: &mut Harness<'static, Box<PhotocraftApp>>, params: serde_json::Value| {
+        let (req, _reply) = crate::control::ControlRequest::new("ui.set", params);
+        assert!(matches!(crate::control::handle(h.state_mut(), &ctx, &req), crate::control::Reply::Done(v) if v["ok"] == true));
+    };
+    set(&mut h, json!({"maskTarget": false}));
+    h.run_steps(8);
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    let shown_font = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
+        let (shown, _) = crate::canvas::display_doc(h.state_mut(), 0);
+        let LayerContent::Text(t) = &shown.layer(layer).unwrap().content else { panic!("type layer") };
+        t.char_runs()[0].style.font_family.clone()
+    };
+    // The Properties panel's font field is lower on screen than the options bar's.
+    let panel_field = h.query_all_by_label("Font family").max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("Properties font field");
+    panel_field.click();
+    h.run();
+    h.key_press(egui::Key::ArrowDown);
+    h.run();
+    if shown_font(&mut h) == "Inter" {
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+    }
+    assert_ne!(shown_font(&mut h), "Inter", "the keyboard lead in the Properties font list previews another font");
+
+    set(&mut h, json!({"maskTarget": true}));
+    h.run_steps(4);
+    assert_eq!(shown_font(&mut h), "Inter", "the mask's controls replaced the font list: its preview ends");
+    set(&mut h, json!({"maskTarget": false}));
+    h.run_steps(4);
+    assert_eq!(shown_font(&mut h), "Inter", "targeting the layer again does not bring the preview back");
+}

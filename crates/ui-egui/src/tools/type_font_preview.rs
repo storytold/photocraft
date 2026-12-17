@@ -99,8 +99,14 @@ pub(crate) fn owner_shown(app: &PhotocraftApp) -> bool {
                 && crate::perspective_ui::bar_key(app).is_none()
         }
         PreviewOwner::CharacterPanel => panel_shown(app, chrome, "character"),
-        PreviewOwner::PropertiesPanel => panel_shown(app, chrome, "properties") && crate::type_tool::target(app).is_some_and(|(layer, _)| p.layers.iter().any(|l| l.0 == layer)),
+        PreviewOwner::PropertiesPanel => panel_shown(app, chrome, "properties") && crate::type_tool::target(app).is_some_and(|(layer, _)| p.layers.iter().any(|l| l.0 == layer) && !mask_shown(app, layer)),
     }
+}
+
+/// The Properties panel shows the mask controls of type layer `layer` in place of its Character controls (#23896).
+fn mask_shown(app: &PhotocraftApp, layer: u64) -> bool {
+    let Some(l) = app.session.active().and_then(|st| st.doc.layer(LayerId(layer))) else { return false };
+    crate::mask_props_ui::targeted(app, l) || crate::mask_props_ui::vector_targeted(app, l)
 }
 
 fn panel_shown(app: &PhotocraftApp, chrome: craft::ui::shell::ChromeState, id: &str) -> bool {
