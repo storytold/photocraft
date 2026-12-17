@@ -1021,6 +1021,11 @@ impl<'a> Planner<'a> {
         dst
     }
 
+    fn split_shape(&self, shape: &photocraft_doc::ShapeLayer) -> Option<(Surface, Surface)> {
+        let space = photocraft_compose::pattern::PatternSpace::of(self.cx.doc);
+        photocraft_compose::shape_split::split_with_patterns(shape, self.cx.canvas, self.cx.depth, self.cx.patterns, space)
+    }
+
     /// A stroked shape's fill or vector stroke alone (`compose::shape_split`), unmasked.
     fn shape_part(&mut self, layer: &'a Layer, role: Role, surface: Surface) -> Slot {
         let mut p = Pass::new(Kernel::Content, 0);
@@ -1035,7 +1040,7 @@ impl<'a> Planner<'a> {
     /// The layer masks apply once to both parts.
     fn stroked_shape(&mut self, layer: &'a Layer, clipped: &[&'a Layer], clip: Option<Rect>) -> Result<Option<Slot>, Unsupported> {
         let LayerContent::Shape(shape) = &layer.content else { return Ok(None) };
-        let Some((fill, stroke)) = photocraft_compose::shape_split::split(shape, self.cx.canvas, self.cx.depth) else { return Ok(None) };
+        let Some((fill, stroke)) = self.split_shape(shape) else { return Ok(None) };
         let content = self.shape_part(layer, Role::ShapeFill, fill);
         let mut content = self.clip_onto(clipped, content)?;
         if photocraft_compose::split_layer_fill(layer) {
@@ -1349,7 +1354,7 @@ impl<'a> Planner<'a> {
         // A stroked shape's vector stroke goes above its clipped layers and interior effects
         // (compose::split_parts): the fill and the stroke unmasked, the masks applied after.
         let split = match &layer.content {
-            LayerContent::Shape(sh) if sh.stroke.is_some() => photocraft_compose::shape_split::split(sh, canvas, self.cx.depth),
+            LayerContent::Shape(sh) if sh.stroke.is_some() => self.split_shape(sh),
             _ => None,
         };
         let (mut content, vstroke) = match split {

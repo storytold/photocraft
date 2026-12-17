@@ -45,12 +45,12 @@ fn shape_frame(bounds: (f64, f64, f64, f64), canvas: Rect) -> Rect {
 pub fn pattern_paint(patterns: &[Pattern], space: PatternSpace, fill: &Fill, bounds: (f64, f64, f64, f64), canvas: Rect) -> Option<Paint> {
     let Fill::Pattern { name, id, .. } = fill else { return None };
     let tile = Tile::new_in(photocraft_doc::pattern::find(patterns, id, name)?, space)?;
-    placed_paint(Arc::new(tile), fill, bounds, canvas)
+    place_pattern(Arc::new(tile), fill, bounds, canvas)
 }
 
 /// `tile`, the pattern of the pattern `fill`, laid out for a shape whose path has the control
 /// bounds `bounds`. `None` for other fills.
-fn placed_paint(tile: Arc<Tile>, fill: &Fill, bounds: (f64, f64, f64, f64), canvas: Rect) -> Option<Paint> {
+pub(crate) fn place_pattern(tile: Arc<Tile>, fill: &Fill, bounds: (f64, f64, f64, f64), canvas: Rect) -> Option<Paint> {
     let Fill::Pattern { scale, angle, link, phase, .. } = fill else { return None };
     let place = Placement::new(shape_frame(bounds, canvas), *link, *phase, *scale, *angle);
     Some(Paint::Source(Arc::new(PatternPaint { tile, place })))
@@ -87,7 +87,7 @@ impl<'a> ShapePaints<'a> {
     pub fn compile(&self, shape: &ShapeLayer, tol: f64, coverage: Rect) -> CompiledShape {
         CompiledShape::with_paints(shape, tol, coverage, self.canvas, &|fill, bounds| {
             let Fill::Pattern { name, id, .. } = fill else { return None };
-            placed_paint(self.patterns.get(id, name)?, fill, bounds, self.canvas)
+            place_pattern(self.patterns.get(id, name)?, fill, bounds, self.canvas)
         })
     }
 }

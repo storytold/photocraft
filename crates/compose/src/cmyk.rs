@@ -319,7 +319,7 @@ fn layer_content(l: &Layer, rect: Rect, cx: &Ctx) -> CmykBuffer {
     if crate::split_layer_fill(l)
         && let LayerContent::Shape(shape) = &l.content
     {
-        let (fill, stroke) = cx.cmyk_shapes.split(shape, cx.canvas, rect, cx.depth);
+        let (fill, stroke) = cx.cmyk_shapes.split(shape, cx.canvas, rect, cx.depth, cx.patterns);
         let (mut fills, mut strokes) = (Vec::new(), Vec::new());
         fill.read_region_into(rect, &mut fills);
         stroke.read_region_into(rect, &mut strokes);

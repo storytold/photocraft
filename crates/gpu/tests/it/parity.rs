@@ -5108,3 +5108,27 @@ fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
         check(&mut g, &outer_glow_doc(size, spread, true), &format!("#14951 outer glow, {what}, Anti-aliased"));
     }
 }
+
+#[test]
+fn inside_pattern_stroke_matches_cpu_with_reduced_fill_and_effects() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Effect, FxCommon, Pattern};
+
+    let mut d = Document::with_background("pattern", Size::new(320, 64), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut tile = photocraft_raster::Surface::new(PixelFormat::RGBA8);
+    tile.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 1.0, 1.0]);
+    let pattern = Pattern::new("blue", tile, 1, 1);
+    let paint = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+    d.patterns.push(pattern);
+    let path = Path::new(vec![Subpath::polygon(&[(240.0, 8.0), (280.0, 8.0), (280.0, 48.0), (240.0, 48.0)])]);
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint, ..ShapeStroke::default() };
+    let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), stroke: Some(stroke), ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_compose::shape_paint::render_shape(&d, &shape, d.pixel_format(), d.bounds()));
+    let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+    layer.fill_opacity = 0.5;
+    d.layers.push(layer);
+    check(&mut g, &d, "pattern stroke at partial Fill");
+    d.layers[1].effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::WHITE }];
+    check(&mut g, &d, "pattern stroke above overlay");
+}

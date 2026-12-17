@@ -90,6 +90,13 @@ impl<'a> PreparedPatterns<'a> {
         self.patterns
     }
 
+    /// Only a pattern charged to this render may be retained by a compiled paint.
+    pub(crate) fn retains(&self, id: &str, name: &str) -> bool {
+        let Some(p) = photocraft_doc::pattern::find(self.patterns, id, name) else { return false };
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.slots.contains_key(&(std::ptr::from_ref(p) as usize))
+    }
+
     pub(crate) fn get(&self, id: &str, name: &str) -> Option<Arc<Tile>> {
         let p = photocraft_doc::pattern::find(self.patterns, id, name)?;
         if !p.is_paintable() {
@@ -120,7 +127,16 @@ impl<'a> PreparedPatterns<'a> {
                 // Conversion must stay serial: Rayon work stealing can re-enter this slot
                 // while its initializer is running inside an effect-map OnceLock.
                 // Run on the requesting worker to preserve its active CMYK profile.
-                slot.get_or_init(|| Tile::new_in(p, self.space).map(Arc::new)).clone()
+                slot.get_or_init(|| {
+                    let tile = Tile::new_in(p, self.space)?;
+                    if tile.source.is_none() {
+                        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.slots.remove(&key);
+                        state.reserved_bytes -= bytes.unwrap_or_default();
+                    }
+                    Some(Arc::new(tile))
+                })
+                .clone()
             }
             // Uncached path: a pattern whose working copy would exceed an absolute cap is not
             // materialized at all. One past the call's budget is converted under one lock, and
@@ -153,7 +169,9 @@ impl<'a> PreparedPatterns<'a> {
                 }
                 let tile = Tile::new_in(p, self.space).map(Arc::new)?;
                 live.retain(|_, w| w.strong_count() > 0);
-                live.insert(key, Arc::downgrade(&tile));
+                if tile.source.is_some() {
+                    live.insert(key, Arc::downgrade(&tile));
+                }
                 Some(tile)
             }
         }
@@ -419,6 +437,7 @@ impl Tile {
     fn build(p: &Pattern, space: impl Into<PatternSpace>, compact: bool) -> Option<Tile> {
         let space = space.into();
         let (w, h) = (p.width as usize, p.height as usize);
+        let generation = photocraft_raster::spill::read_error_generation();
         let texels = match p.surface.format().sample {
             // A large pattern is held at its own depth (`Pattern::working_bytes`).
             SampleType::U8 if compact => Texels::Rgba8(quantized_rgba(p, space, |v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)?),
@@ -436,7 +455,9 @@ impl Tile {
                 Texels::Premultiplied(px)
             }
         };
-        Some(Tile::with_texels(w, h, texels, Some((p.surface.generation(), space))))
+        // Scratch placeholders must not enter either the prepared or blurred tile caches.
+        let readable = photocraft_raster::spill::check_since(generation).is_ok() && p.surface.scratch_health().is_ok();
+        Some(Tile::with_texels(w, h, texels, readable.then_some((p.surface.generation(), space))))
     }
 
     fn with_texels(w: usize, h: usize, texels: Texels, source: Option<(u64, PatternSpace)>) -> Tile {
