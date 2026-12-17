@@ -417,7 +417,7 @@ fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
     // PLAN: `craft::cms` needs the umbrella's `cms` feature in crates/ui-egui/Cargo.toml (as `panels/adjust_ui.rs`).
     // The folder is read from the preferences here: `__lutFolder` cannot be a `DialogFields` key.
     let row = Param::custom("lut", Label::from(tl!("3D LUT File")), move |ui, fields, _| {
-        let mut picker = LutPicker::new(Bind::given(lut_choice(fields)));
+        let mut picker = LutPicker::new(Bind::given(lut_choice(fields))).load_prompt();
         if let Some(folder) = &folder {
             picker = picker.folder(folder.clone());
         }
