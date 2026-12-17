@@ -200,7 +200,10 @@ mod tests {
                 let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &startup_options()).unwrap();
                 assert!(launch.is_version_query(), "{argv:?}");
             }
-            let via_helper = craft_nightly::launch_arguments(Path::new(absolute()), &[OsString::from(flag)]);
+            // The header with the bare flag: after the `--` separator the flag is a literal file name.
+            let mut via_helper = craft_nightly::launch_arguments(Path::new(absolute()), &[]);
+            via_helper.pop();
+            via_helper.push(OsString::from(flag));
             let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, via_helper, &startup_options()).unwrap();
             assert!(launch.is_version_query());
         }

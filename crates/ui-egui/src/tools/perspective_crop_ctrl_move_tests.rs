@@ -103,8 +103,8 @@ fn command_clicks_with_nothing_pending_pick_and_place_no_corner() {
     assert_eq!(quad(&app), None, "four clicks make no quad");
 }
 
-/// With a quad ⌘ goes to the quad, not to the Move tool, even off the quad, where the tool ignores the press. Clicked
-/// corners and ⌘⌥ were not measured and keep the tool's behaviour.
+/// With a quad ⌘ goes to the quad, not to the Move tool, even off the quad, where a drag turns it as a plain drag does
+/// (#11801). Clicked corners and ⌘⌥ were not measured and keep the tool's behaviour.
 #[test]
 fn command_stays_with_a_quad_clicked_corners_and_the_alt_box() {
     let (mut app, _, mover) = app();
@@ -117,7 +117,22 @@ fn command_stays_with_a_quad_clicked_corners_and_the_alt_box() {
     drag(&mut app, [60.0, 60.0], [110.0, 90.0], Modifiers::COMMAND);
     assert_eq!(bounds(&app, mover), before, "a drag off the quad leaves the layer");
     assert_eq!(steps(&app), history);
-    assert_eq!(quad(&app), Some(drawn));
+    let turned = quad(&app).expect("the quad stays");
+    let centre = |q: &[[f64; 2]; 4]| [q.iter().map(|p| p[0]).sum::<f64>() / 4.0, q.iter().map(|p| p[1]).sum::<f64>() / 4.0];
+    let reach = |q: &[[f64; 2]; 4], i: usize| (q[i][0] - centre(q)[0]).hypot(q[i][1] - centre(q)[1]);
+    assert_ne!(turned, drawn, "the drag off the quad turns it");
+    assert!((0..4).all(|i| (reach(&turned, i) - reach(&drawn, i)).abs() < 1e-6), "turned about its centre: {turned:?}");
+    // By the change of the pointer's angle about that centre, in the pointer's direction (a mirrored quad would not).
+    let angle = |from: [f64; 2], to: [f64; 2]| (to[1] - from[1]).atan2(to[0] - from[0]);
+    let (c0, c1) = (centre(&drawn), centre(&turned));
+    assert!(c0.iter().zip(c1).all(|(a, b)| (a - b).abs() < 1e-6), "the centre stays: {c0:?} to {c1:?}");
+    let want = angle(c0, [110.0, 90.0]) - angle(c0, [60.0, 60.0]);
+    let got = angle(c1, turned[0]) - angle(c0, drawn[0]);
+    assert!(
+        (got - want).rem_euclid(std::f64::consts::TAU).min((want - got).rem_euclid(std::f64::consts::TAU)) < 1e-3,
+        "turned by {got}, the pointer turned {want}"
+    );
+    let drawn = turned;
     drag(&mut app, [250.0, 200.0], [270.0, 230.0], Modifiers::COMMAND);
     let moved = quad(&app).expect("the quad stays");
     assert_ne!(moved[2], drawn[2], "the corner handle takes the drag");
