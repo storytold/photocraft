@@ -447,3 +447,34 @@ fn qualified_rows_select_edit_and_export_only_the_named_subgroup() {
     assert!(groups[1].subgroups[0].items.is_empty());
     assert!(session.execute("gradient.presets.select", json!({"preset": "Shared", "presetPath": path})).is_err());
 }
+
+#[test]
+fn repeated_paths_and_mixed_names_consume_each_selector_once() {
+    let mut session = crate::session();
+    let mut first = Group::new("Legacy Gradients", vec![plain("Shared", &[])]);
+    first.subgroups = vec![Group::new("Spectrums", vec![plain("Shared", &[])])];
+    let second = first.clone();
+    session.presets_mut().gradients = vec![first, second];
+
+    let path = json!(["Legacy Gradients", "Spectrums", "Shared"]);
+    for selectors in [json!([path, path]), json!(["Shared", path])] {
+        let result = session.execute(EXPORT_GRD, json!({"presets": selectors})).unwrap();
+        assert_eq!(result["count"], 1);
+        assert_eq!(decode(&result).folders, [vec!["Legacy Gradients", "Spectrums"]]);
+    }
+    // A distinct top-level selector still includes its item alongside the legacy first match.
+    let result = session.execute(EXPORT_GRD, json!({"presets": ["Shared", ["Shared"]]})).unwrap();
+    assert_eq!(result["count"], 2);
+    assert_eq!(decode(&result).folders, [vec!["Legacy Gradients", "Spectrums"], vec!["Legacy Gradients"]]);
+}
+
+#[test]
+fn a_bare_top_level_path_exports_only_the_first_top_level_match() {
+    let mut session = crate::session();
+    let mut first = Group::new("First", vec![plain("Shared", &[])]);
+    first.subgroups = vec![Group::new("Nested", vec![plain("Shared", &[])])];
+    session.presets_mut().gradients = vec![first, Group::new("Second", vec![plain("Shared", &[])])];
+    let result = session.execute(EXPORT_GRD, json!({"presets": [["Shared"]]})).unwrap();
+    assert_eq!(result["count"], 1);
+    assert_eq!(decode(&result).folders, [vec!["First"]]);
+}

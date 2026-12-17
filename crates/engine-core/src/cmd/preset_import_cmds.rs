@@ -443,19 +443,14 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
         }
         entries.extend(group.items.iter().map(|preset| (vec![group.name.as_str()], preset)));
     }
-    // A preset named in `presets` is the first one of that name in drawing order, as `find` picks it.
-    let mut named = std::collections::BTreeSet::new();
     for (base, preset) in entries {
         {
             let name = preset.name.as_str();
             let mut row_path = base.clone();
             row_path.push(name);
-            missing_presets.remove(&(true, row_path.clone()));
-            missing_presets.remove(&(false, vec![name]));
-            if base.len() == 1 {
-                missing_presets.remove(&(true, vec![name]));
-            }
-            let exact = (base.len() == 2 && presets.contains(&(true, row_path))) || (base.len() == 1 && presets.contains(&(true, vec![name])));
+            // Consume each selector at its first match, even when another selector or group also selects this item.
+            let legacy = missing_presets.remove(&(false, vec![name]));
+            let exact = if base.len() == 1 { missing_presets.remove(&(true, vec![name])) } else { missing_presets.remove(&(true, row_path)) };
             let folder_path: Vec<_> = base.into_iter().chain(preset.folder.iter().map(String::as_str)).collect();
             let mut group_selected = false;
             // Match exact path components. Selecting a folder includes its descendants.
@@ -464,7 +459,7 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
                 missing_groups.remove(prefix);
                 group_selected |= groups.contains(prefix);
             }
-            if !group_selected && !exact && !(presets.contains(&(false, vec![name])) && named.insert(name)) {
+            if !group_selected && !exact && !legacy {
                 continue;
             }
             let stops = preset
