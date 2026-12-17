@@ -50,6 +50,7 @@ fn render_strokes(strokes: &[(BlendMode, f32, f32)], embossed: bool, backdrop: b
             size,
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(0.25, 0.5, 0.75)),
+            fill: Default::default(),
             overprint: false,
         }));
     }
@@ -124,6 +125,7 @@ fn an_anti_aliased_outside_stroke_edge_keeps_its_coverage_once() {
             size,
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::BLACK),
+            fill: Default::default(),
             overprint: false,
         }));
         if embossed {
