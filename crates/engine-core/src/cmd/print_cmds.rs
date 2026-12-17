@@ -1481,6 +1481,79 @@ pub fn turned_settings(settings: &craft_print::rgb::DevMode, landscape: bool) ->
     craft_print::rgb::DevMode::from_bytes(b).map_err(other)
 }
 
+/// `dmPaperSize`, `dmPaperLength` and `dmPaperWidth` in DEVMODEW (after `dmOrientation`), and their
+/// `dmFields` bits. The length and width are tenths of a millimetre.
+const DM_PAPER_SIZE_AT: usize = 78;
+const DM_PAPER_LENGTH_AT: usize = 80;
+const DM_PAPER_WIDTH_AT: usize = 82;
+const DM_PAPERSIZE: u32 = 0x2;
+const DM_PAPERLENGTH: u32 = 0x4;
+const DM_PAPERWIDTH: u32 = 0x8;
+
+/// The standard `DMPAPER_` codes (wingdi.h) a driver may name its paper by alone, with their
+/// portrait sizes in millimetres. Codes from `DMPAPER_USER` (256) on are a driver's own forms.
+const DMPAPER_SIZES_MM: &[(i16, f64, f64)] = &[
+    (1, 215.9, 279.4),    // DMPAPER_LETTER
+    (2, 215.9, 279.4),    // DMPAPER_LETTERSMALL
+    (3, 279.4, 431.8),    // DMPAPER_TABLOID
+    (5, 215.9, 355.6),    // DMPAPER_LEGAL
+    (6, 139.7, 215.9),    // DMPAPER_STATEMENT
+    (7, 184.15, 266.7),   // DMPAPER_EXECUTIVE
+    (8, 297.0, 420.0),    // DMPAPER_A3
+    (9, 210.0, 297.0),    // DMPAPER_A4
+    (10, 210.0, 297.0),   // DMPAPER_A4SMALL
+    (11, 148.0, 210.0),   // DMPAPER_A5
+    (12, 257.0, 364.0),   // DMPAPER_B4 (JIS)
+    (13, 182.0, 257.0),   // DMPAPER_B5 (JIS)
+    (14, 215.9, 330.2),   // DMPAPER_FOLIO
+    (17, 279.4, 431.8),   // DMPAPER_11X17
+    (20, 104.775, 241.3), // DMPAPER_ENV_10
+    (27, 110.0, 220.0),   // DMPAPER_ENV_DL
+    (28, 162.0, 229.0),   // DMPAPER_ENV_C5
+    (43, 100.0, 148.0),   // DMPAPER_JAPANESE_POSTCARD
+    (66, 420.0, 594.0),   // DMPAPER_A2
+    (70, 105.0, 148.0),   // DMPAPER_A6
+];
+
+/// The paper the driver settings print on, portrait (width, length) in points, read from the
+/// public DEVMODE fields as [`turned_settings`] writes the orientation: `dmPaperWidth` and
+/// `dmPaperLength` when both are set (they override `dmPaperSize`), else a standard
+/// `dmPaperSize`. `None` when the settings don't say (a driver's own form named by its code
+/// alone, a size of zero or less, or settings too short to hold the fields).
+pub fn settings_paper(settings: &craft_print::rgb::DevMode) -> Option<(f64, f64)> {
+    let b = settings.as_bytes();
+    let word = |at: usize| b.get(at..at + 2).map(|w| i16::from_le_bytes([w[0], w[1]]));
+    let fields = u32::from_le_bytes(b.get(DM_FIELDS_AT..DM_FIELDS_AT + 4)?.try_into().ok()?);
+    let pt = |mm: f64| mm * 72.0 / 25.4;
+    let both = DM_PAPERLENGTH | DM_PAPERWIDTH;
+    if fields & both == both {
+        let (width, length) = (word(DM_PAPER_WIDTH_AT)?, word(DM_PAPER_LENGTH_AT)?);
+        // Below the half inch `file.print` takes as a paper, the size is not a paper.
+        let (w, l) = (pt(f64::from(width) / 10.0), pt(f64::from(length) / 10.0));
+        if w > 36.0 && l > 36.0 {
+            return Some((w, l));
+        }
+    }
+    if fields & DM_PAPERSIZE == 0 {
+        return None;
+    }
+    let code = word(DM_PAPER_SIZE_AT)?;
+    DMPAPER_SIZES_MM.iter().find(|p| p.0 == code).map(|p| (pt(p.1), pt(p.2)))
+}
+
+/// Whether the settings turn the page landscape (`dmOrientation` set to `DMORIENT_LANDSCAPE`).
+pub fn settings_landscape(settings: &craft_print::rgb::DevMode) -> bool {
+    let b = settings.as_bytes();
+    let fields = b.get(DM_FIELDS_AT..DM_FIELDS_AT + 4).and_then(|s| <[u8; 4]>::try_from(s).ok()).map_or(0, u32::from_le_bytes);
+    fields & DM_ORIENTATION != 0 && b.get(DM_ORIENTATION_AT..DM_ORIENTATION_AT + 2) == Some(DMORIENT_LANDSCAPE.to_le_bytes().as_slice())
+}
+
+/// Whether the driver's page of `driver` points is the layout's `paper` (both in the orientation
+/// printed), within the 2 pt a driver's paper may differ from the named size by.
+pub fn driver_paper_matches(driver: (f64, f64), paper: (f64, f64)) -> bool {
+    (driver.0 - paper.0).abs() <= 2.0 && (driver.1 - paper.1).abs() <= 2.0
+}
+
 /// Whether a driver page of `driver` points is the layout's `paper` turned the other way round
 /// (within the 2 pt the driver and layout may differ by): then turning the driver settings, not
 /// choosing another paper, makes them agree. A square paper is never turned.
@@ -1547,7 +1620,7 @@ pub fn page_rect_top_left(page: &PrintPage) -> (f64, f64, f64, f64) {
 fn print_windows(page: &PrintPage, p: &Value, title: &str, copies: u32) -> Result<Value> {
     let printer = printer_name(p)?;
     let (settings, device_page) = settings_for_layout(&printer, printer_settings(p)?, page.paper)?;
-    if (device_page.paper.0 - page.paper.0).abs() > 2.0 || (device_page.paper.1 - page.paper.1).abs() > 2.0 {
+    if !driver_paper_matches(device_page.paper, page.paper) {
         return Err(other("the driver paper or orientation differs from the print layout; choose the matching paper in Print Settings before printing"));
     }
     let rgb = page_rgb(page)?;
