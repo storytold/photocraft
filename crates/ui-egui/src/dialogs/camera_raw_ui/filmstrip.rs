@@ -272,7 +272,7 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
 
 /// While Ignore is on, the sidecar settings tile `index` was loaded with, when it was loaded from one (its settings
 /// differ from the defaults it was given). Ignore reads no sidecar now, so the tile is where they are still known.
-fn tile_sidecar_start(app: &PhotocraftApp, index: usize) -> Option<CameraRaw> {
+pub(super) fn tile_sidecar_start(app: &PhotocraftApp, index: usize) -> Option<CameraRaw> {
     if !app.session.prefs().raw_defaults.ignore_xmp_sidecars {
         return None;
     }
