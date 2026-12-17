@@ -2873,6 +2873,43 @@ fn warp_switched_off_by_an_edit_brings_the_boxs_texels_back() {
     }
 }
 
+/// A box mode picked in Warp mode over a layer with an unlinked mask (#12493) leaves Warp with the warp held, as
+/// without the mask: the box gets its texels back, the held warp is drawn with Warp's (which carry the mask), and
+/// Warp mode comes back on them.
+#[test]
+fn a_box_mode_holds_the_warp_over_an_unlinked_mask() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("shape.create", json!({"kind": "rect", "rect": [8, 8, 24, 24], "fill": "#ff0000"})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 64), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    let warp = open(&app).session.warp().expect("in Warp").warp.clone();
+    let bent = Warp { style: WarpStyle::Arc, bend: 50.0, ..warp };
+    app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Warp(SessionWarp::new(bent, false)), 0.0);
+    let hidden = |t: &PreviewTextures| t.level_image(0).unwrap().0.pixels.iter().any(|p| p.a() == 0);
+    hold_warp(&mut app);
+    let pv = app.transform_preview.as_ref().unwrap();
+    assert!(open(&app).session.warp().is_none(), "Warp mode ends");
+    assert!(held_warp(open(&app), pv).is_some(), "the warp is held");
+    assert!(!hidden(&pv.textures), "the box's texels leave the mask to the composite");
+    assert!(pv.other_texels.as_ref().is_some_and(|o| hidden(&o.texture)), "Warp's texels, with the mask, are kept for the held warp");
+    enter_warp(&mut app, &ctx);
+    assert!(open(&app).session.warp().is_some(), "Warp mode goes on with the held warp");
+    assert!(hidden(&app.transform_preview.as_ref().unwrap().textures), "on Warp's texels, with the mask");
+}
+
 /// A cylinder on a pixel layer commits as previewed: the pixels wrap round between the
 /// silhouettes and the ones on the back are hidden.
 #[test]

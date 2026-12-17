@@ -272,7 +272,10 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     let source = composited(app).filter(|_| boxed && pv.styled.is_some() && held.is_none());
     let (map, textures) = match t.session.warp() {
         Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
-        None if let Some((mesh, frame)) = &held => (PreviewMap::mesh(mesh, *frame), &pv.textures),
+        // Warp's texels when it made them for an unlinked mask ([`begin::hold_warp`]): the box's leave it to the composite.
+        None if let Some((mesh, frame)) = &held => {
+            (PreviewMap::mesh(mesh, *frame), pv.other_texels.as_ref().filter(|o| !o.stored_warp).map_or(&pv.textures, |o| &o.texture))
+        }
         None => {
             let live = pv.content_aware.as_ref().filter(|_| source.is_none()).and_then(|live| live.shown(t)).map(|(textures, _)| textures);
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
