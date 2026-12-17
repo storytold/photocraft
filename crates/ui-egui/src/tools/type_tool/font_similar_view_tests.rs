@@ -95,7 +95,8 @@ fn with_no_row_hovered_the_view_names_the_current_font() {
 fn the_view_names_the_row_the_pointer_hovered() {
     let mut h = type_tool_harness();
     open_list(&mut h, Some("JetBrains"));
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").hover();
+    // A typed search lists "Family Style" rows (#17345), not family rows.
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").hover();
     h.run();
     // The pointer leaves the rows for the toggle: the row it hovered stays the reference, not the layer's Inter.
     toggle_similar(&mut h);
@@ -133,7 +134,8 @@ fn the_view_collapses_the_classes_and_disables_two_toggles_until_it_is_off() {
 #[test]
 fn rows_have_no_disclosure_in_the_view() {
     let mut h = type_tool_harness();
-    open_list(&mut h, Some("Inter"));
+    // The unfiltered list: a search lists "Family Style" rows, which never have a disclosure.
+    open_list(&mut h, None);
     assert!(disclosures(&h, "Inter").iter().any(Option::is_some), "Inter, with several styles, can open outside the view");
 
     toggle_similar(&mut h);

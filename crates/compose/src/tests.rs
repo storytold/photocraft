@@ -1847,19 +1847,52 @@ fn off_canvas_child_source_keeps_gradient_frame_for_translated_parent_shadow() {
         effects::stroke_frame_from_bounds(shape, effects::stroke_widths(st).1, Rect::EMPTY)
     }
 
-    // On-canvas control: both sampled contributors are visible to the ordinary full-region scan.
+    // A plain group's gradient stroke is framed by the canvas (#24131), in the GPU lookup as in the
+    // CPU maps, whether or not the sampled contributors fit on it.
     let (on_canvas, st) = document(1_400);
     let group = &on_canvas.layers[1];
-    assert_eq!(stroke_frame(&on_canvas, group, &st), Some(sampled_stroke_frame(&on_canvas, group, &st)));
+    assert_eq!(stroke_frame(&on_canvas, group, &st), Some(on_canvas.bounds()));
+    assert_ne!(on_canvas.bounds(), sampled_stroke_frame(&on_canvas, group, &st), "the canvas, not the sampled contributors");
 
     // The same source and child shadow are now split by the canvas edge. The parent shadow
     // translates their combined shape back into view at x=100..120.
     let (off_canvas, st) = document(800);
     let group = &off_canvas.layers[1];
-    let expected = sampled_stroke_frame(&off_canvas, group, &st);
-    assert!(expected.x1 > off_canvas.bounds().x1, "the off-canvas raster still sets the gradient extent: {expected:?}");
-    assert_eq!(stroke_frame(&off_canvas, group, &st), Some(expected));
+    let sampled = sampled_stroke_frame(&off_canvas, group, &st);
+    assert!(sampled.x1 > off_canvas.bounds().x1, "the off-canvas raster reaches past the canvas: {sampled:?}");
+    assert_eq!(stroke_frame(&off_canvas, group, &st), Some(off_canvas.bounds()));
     assert!(close4(px(&off_canvas, 110, 30), [0.0, 0.0, 0.0, 1.0]), "the translated parent shadow remains visible");
+}
+
+/// A plain group's gradient stroke reads the same in a small render as in the whole canvas: a tile
+/// that sees the source but not its distant shadow keeps the canvas frame (#24131), not a frame laid
+/// out over what that tile samples.
+#[test]
+fn a_plain_groups_gradient_stroke_is_the_same_in_a_tile_as_in_the_whole_render() {
+    let mut d = doc_white(1_000, 100);
+    let mut child = solid_layer("source", Rect::new(700, 30, 720, 50), [1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(shadow(600.0, 0.0))];
+    let st = StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 4.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Gradient(Gradient {
+            stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+            style: photocraft_doc::GradientStyle::Linear,
+            ..Gradient::default()
+        }),
+        overprint: false,
+        fill: Default::default(),
+    };
+    let mut group = Layer::group("plain group", vec![child]);
+    group.effects.items = vec![Effect::Stroke(st)];
+    d.layers.push(group);
+    purge_effect_cache();
+    let whole = render(&d, d.bounds());
+    let at = |x: i32, y: i32| whole.px[(y as usize) * d.bounds().width() as usize + x as usize];
+    for (x, y) in [(698, 40), (722, 40), (710, 28)] {
+        assert!(close4(px(&d, x, y), at(x, y)), "the stroke at ({x},{y}): tile {:?}, whole {:?}", px(&d, x, y), at(x, y));
+    }
 }
 
 #[test]

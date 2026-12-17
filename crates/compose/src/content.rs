@@ -129,6 +129,10 @@ pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     let cx = Ctx::for_doc(doc, &patterns);
     if effects::distant_shadow_in_children(layer) {
+        // The same frame as the CPU maps: a plain group's stroke spans the canvas.
+        if let Some(canvas) = super::fx_cache::group_stroke_canvas(layer, &cx) {
+            return Some(canvas);
+        }
         let bounds = match super::fx_cache::distant_group_stroke_bounds(layer, &cx, &InfallibleBufferAlloc) {
             Ok(bounds) => bounds,
             Err(never) => match never {},

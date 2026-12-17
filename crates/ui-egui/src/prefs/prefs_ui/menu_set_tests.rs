@@ -1372,6 +1372,44 @@ fn a_set_recreated_under_a_deleted_name_elsewhere_takes_the_old_file_with_it() {
     assert_eq!(p.menu_sets["Painting"].hidden, ["file.new"], "the reopened set is the one that was saved elsewhere");
 }
 
+/// A replacement that LANDED stays saved when only the old file's removal fails: the rollback is for a
+/// set whose new copy never reached the disk. The repro: delete Painting, recreate it elsewhere with
+/// every item shown, and refuse the trash at OK.
+#[test]
+fn a_landed_replacement_stays_saved_when_the_old_file_cannot_be_removed() {
+    let tmp = tempfile::tempdir().expect("a settings folder");
+    let text = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+",
+        "<photocraft-menu-settings version=\"2\" filename=\"$$$/FileName/Presets/MenuCustomization/Painting=Painting\" modified=\"0\">
+",
+        "  <command kind=\"static\" id=\"10\" parentMenuID=\"2\" menuType=\"0\" hidden=\"1\" color=\"0\"/>
+",
+        "</photocraft-menu-settings>
+",
+    );
+    let old = write_set_file(tmp.path(), "Painting", text.as_bytes());
+    let recreated = tmp.path().join("elsewhere").join("Painting.MNU");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![recreated.clone()])]));
+    let mut h = file_harness(files, tmp.path());
+    open_menus(&mut h);
+    choose(&mut h, "Painting");
+    button(&h, DELETE).click();
+    h.run_steps(2);
+    answer(&mut h, YES);
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(4);
+    assert_eq!(row_value(&h), "Painting");
+    h.state_mut().services.trash = Some(Box::new(|_: &str| Err("the volume has no trash".to_string())));
+    ok(&mut h);
+    assert!(recreated.exists() && old.exists(), "the replacement landed and the old file stayed");
+    let line = h.state().ui.status.clone();
+    assert!(h.state().ui.status_error && line.contains("not deleted"), "the failed removal is said: {line}");
+    let p = h.state().session.prefs();
+    assert!(p.menu_sets["Painting"].hidden.is_empty(), "the saved replacement, not the deleted set: {:?}", p.menu_sets["Painting"]);
+}
+
 /// A Save that cannot write must not cost the user the file of the set they deleted: only a write that
 /// LANDED answers for a path. The repro: the folder holds `menu-sets/Painting.MNU`, the row deletes
 /// Painting, and a Save sends the same name to `elsewhere/Painting.MNU` - a folder is standing there,

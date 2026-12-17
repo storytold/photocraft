@@ -342,6 +342,11 @@ pub(crate) fn distant_group_stroke_bounds<A: BufferAlloc>(layer: &Layer, cx: &Ct
     if !layer.effects.items.iter().any(|e| e.enabled() && matches!(e, Effect::Stroke(s) if matches!(s.paint, FxPaint::Gradient(_)))) {
         return Ok(None);
     }
+    // A plain group's gradient stroke is framed by the canvas (#24131) in every render: a tile that
+    // sees only part of its contributors must not lay the gradient out over them instead.
+    if group_stroke_canvas(layer, cx).is_some() {
+        return Ok(None);
+    }
     let generation = photocraft_raster::spill::read_error_generation();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     cx.layer_keys.identity(layer, cx).hash(&mut h);
@@ -563,7 +568,7 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
 /// canvas, not its children's bounds. The reference application lays it out so (#24131, measured
 /// by the reporter: moving the group or cropping the canvas changes the stroke's colours). An
 /// artboard, or a group inside one, keeps the stroke's own frame (not measured).
-fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
+pub(crate) fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
     let LayerContent::Group(group) = &layer.content else { return None };
     let gradient =
         layer.effects.items.iter().any(|e| matches!(e, photocraft_doc::Effect::Stroke(st) if matches!(st.paint, photocraft_doc::FxPaint::Gradient(_))));

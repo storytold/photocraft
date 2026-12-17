@@ -1118,8 +1118,17 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &mut MenusDraft) -> String {
         }
     }
     for name in failed {
+        // A replacement that landed stays saved: only the cleanup of its old file failed, which
+        // the delete line says.
+        if saved_at.contains_key(name) {
+            continue;
+        }
         if let Some(Some(original)) = menus.original_sets.remove(name) {
-            menus.sets.insert(name.to_owned(), original);
+            // A set whose delete failed comes back, but never past the engine's limit (a set made in
+            // its freed slot is already saved): its file still stands and offers it at the next open.
+            if menus.sets.contains_key(name) || menus.sets.len() < menu_sets::MAX_SETS {
+                menus.sets.insert(name.to_owned(), original);
+            }
         } else {
             menus.sets.remove(name);
         }

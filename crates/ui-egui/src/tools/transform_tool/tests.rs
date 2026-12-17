@@ -2925,6 +2925,7 @@ fn a_box_mode_holds_the_warp_over_an_unlinked_mask() {
     let pv = app.transform_preview.as_ref().unwrap();
     assert!(open(&app).session.warp().is_none(), "Warp mode ends");
     assert!(held_warp(open(&app), pv).is_some(), "the warp is held");
+    assert!(super::unsaved_transform(&app).is_some(), "the held bend is an unsaved change, so a close asks first");
     assert!(!hidden(&pv.textures), "the box's texels leave the mask to the composite");
     assert!(pv.other_texels.as_ref().is_some_and(|o| hidden(&o.texture)), "Warp's texels, with the mask, are kept for the held warp");
     enter_warp(&mut app, &ctx);
