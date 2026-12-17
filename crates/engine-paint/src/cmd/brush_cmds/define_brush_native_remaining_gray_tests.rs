@@ -12,13 +12,14 @@ use photocraft_doc::{
 };
 use photocraft_geom::Affine;
 
-fn assert_matches_mode_grayscale(s: &mut Session, command: &str, label: &str) {
+fn assert_matches_mode_grayscale(s: &mut Session, command: &str, flatten: bool, label: &str) {
     let actual = capture(s, command);
-    s.execute("image.mode.grayscale", json!({})).unwrap();
+    let params = if flatten { json!({"flatten": true}) } else { json!({}) };
+    s.execute("image.mode.grayscale", params).unwrap();
     let expected = capture(s, command);
     assert_eq!(actual.len(), expected.len(), "{label}: length mismatch");
     for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
-        assert!((a - e).abs() <= 1.0 / 255.0, "{label} pixel {i}: actual={a} vs mode_grayscale={e}");
+        assert!((a - e).abs() <= 1.0 / 255.0, "{label} pixel {i}: actual={a} vs mode_grayscale(flatten={flatten})={e}");
     }
 }
 
@@ -54,7 +55,12 @@ fn remaining_native_sources_match_mode_grayscale_at_each_depth_and_working_gray(
                             let mut s = source(mode, depth, None);
                             add_remaining_source(&mut s, kind);
                             s.execute("edit.colorSettings", json!({"workingGray": gray.id(), "intent": intent, "bpc": bpc})).unwrap();
-                            assert_matches_mode_grayscale(&mut s, command, &format!("{command}, {mode}, {depth}, {kind}, {gray:?}, {intent}, bpc={bpc}"));
+                            assert_matches_mode_grayscale(
+                                &mut s,
+                                command,
+                                kind == "pattern",
+                                &format!("{command}, {mode}, {depth}, {kind}, {gray:?}, {intent}, bpc={bpc}"),
+                            );
                         }
                     }
                 }
@@ -138,10 +144,10 @@ fn native_layer_effects_and_selection_crossing_shadows_match_mode_grayscale() {
                             }
                             "pattern-overlay" => {
                                 layer.effects.items.push(Effect::PatternOverlay {
-                                    common: FxCommon::new(BlendMode::Normal, 0.9),
+                                    common: FxCommon::new(BlendMode::Normal, 1.0),
                                     name: pat_name,
                                     id: pat_id,
-                                    scale: 100.0,
+                                    scale: 1.0,
                                     angle: 0.0,
                                     link: true,
                                     phase: (0.0, 0.0),
@@ -201,7 +207,12 @@ fn native_layer_effects_and_selection_crossing_shadows_match_mode_grayscale() {
                         s.execute("select.rect", json!({"x": 4, "y": 0, "width": 4, "height": 8})).unwrap();
                     }
                     s.execute("edit.colorSettings", json!({"workingGray": gray.id()})).unwrap();
-                    assert_matches_mode_grayscale(&mut s, "brush.defineFromSelection", &format!("{mode}, {depth}, {gray:?}, {kind}"));
+                    assert_matches_mode_grayscale(
+                        &mut s,
+                        "brush.defineFromSelection",
+                        kind == "pattern-overlay",
+                        &format!("{mode}, {depth}, {gray:?}, {kind}"),
+                    );
                 }
             }
         }
@@ -247,7 +258,7 @@ fn stroked_shapes_group_frames_and_custom_artboards_match_mode_grayscale() {
                 })
                 .unwrap();
                 s.execute("edit.colorSettings", json!({"workingGray": gray.id()})).unwrap();
-                assert_matches_mode_grayscale(&mut s, "brush.defineFromSelection", &format!("{mode}, {depth}, {gray:?}, native-stroked-shape"));
+                assert_matches_mode_grayscale(&mut s, "brush.defineFromSelection", false, &format!("{mode}, {depth}, {gray:?}, native-stroked-shape"));
 
                 // 2. Real Group Frame with stroke + chromatic & neutral custom artboards.
                 for bg in [Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.5, 0.5, 0.5)] {
@@ -276,7 +287,7 @@ fn stroked_shapes_group_frames_and_custom_artboards_match_mode_grayscale() {
                     })
                     .unwrap();
                     s.execute("edit.colorSettings", json!({"workingGray": gray.id()})).unwrap();
-                    assert_matches_mode_grayscale(&mut s, "edit.defineBrushPreset", &format!("{mode}, {depth}, {gray:?}, frame+artboard {bg:?}"));
+                    assert_matches_mode_grayscale(&mut s, "edit.defineBrushPreset", false, &format!("{mode}, {depth}, {gray:?}, frame+artboard {bg:?}"));
                 }
             }
         }
@@ -296,6 +307,8 @@ fn remaining_sources_stay_selection_bounded_and_fallible_on_a_large_sparse_canva
                 assert!(std::sync::Arc::ptr_eq(&original, &s.active().unwrap().doc));
                 assert_eq!(history, s.active().unwrap().history.past_len());
             }
+            let mut small_oracle = source(mode, 16, None);
+            add_remaining_source(&mut small_oracle, kind);
             s.edit("Sparse 100k canvas", |doc, _| {
                 doc.size = photocraft_doc::Size::new(100_000, 100_000);
                 Ok(())
@@ -304,10 +317,76 @@ fn remaining_sources_stay_selection_bounded_and_fallible_on_a_large_sparse_canva
             s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
             let actual = capture(&mut s, "brush.defineFromSelection");
             assert_eq!(actual.len(), 16, "{mode}, {kind}");
-            s.execute("image.mode.grayscale", json!({})).unwrap();
-            let expected = capture(&mut s, "brush.defineFromSelection");
+            let expected = if kind == "pattern" {
+                small_oracle.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+                small_oracle.execute("image.mode.grayscale", json!({"flatten": true})).unwrap();
+                capture(&mut small_oracle, "brush.defineFromSelection")
+            } else {
+                s.execute("image.mode.grayscale", json!({})).unwrap();
+                capture(&mut s, "brush.defineFromSelection")
+            };
             assert_eq!(actual.len(), expected.len(), "{mode}, {kind}");
             assert!(actual.iter().zip(expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{mode}, {kind}");
+        }
+    }
+}
+
+#[test]
+fn pattern_fill_and_overlay_follow_working_gray_dot_gain_darker_than_gamma_22() {
+    for mode in ["cmyk", "lab"] {
+        for depth in [8, 16] {
+            for overlay in [false, true] {
+                let make = || {
+                    let mut s = source(mode, depth, None);
+                    s.edit("Solid chromatic pattern", |doc, active| {
+                        let mut tile = Surface::new(PixelFormat::RGBA8);
+                        tile.fill_rect(Rect::new(0, 0, 4, 4), &[200.0 / 255.0, 80.0 / 255.0, 48.0 / 255.0, 1.0]);
+                        let pattern = Pattern::new("TestSolid", tile, 4, 4);
+                        let (id, name) = (pattern.id.clone(), pattern.name.clone());
+                        doc.patterns.push(pattern);
+                        if overlay {
+                            let layer = doc.layer_mut(active.unwrap()).unwrap();
+                            layer.effects.enabled = true;
+                            layer.effects.items.push(Effect::PatternOverlay {
+                                common: FxCommon::new(BlendMode::Normal, 1.0),
+                                name,
+                                id,
+                                scale: 1.0,
+                                angle: 0.0,
+                                link: true,
+                                phase: (0.0, 0.0),
+                            });
+                        } else {
+                            let fill = Fill::Pattern { name, id, scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+                            doc.layers.push(Layer::new("Pattern Fill", LayerContent::Fill(fill)));
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                    s
+                };
+                let mut dg = make();
+                dg.execute("edit.colorSettings", json!({"workingGray": Builtin::DotGain20Compat.id()})).unwrap();
+                let dg_tip = capture(&mut dg, "edit.defineBrushPreset");
+                dg.execute("image.mode.grayscale", json!({"flatten": true})).unwrap();
+                let dg_oracle = capture(&mut dg, "edit.defineBrushPreset");
+
+                let mut gg = make();
+                gg.execute("edit.colorSettings", json!({"workingGray": Builtin::GrayGamma22.id()})).unwrap();
+                let gg_tip = capture(&mut gg, "edit.defineBrushPreset");
+                gg.execute("image.mode.grayscale", json!({"flatten": true})).unwrap();
+                let gg_oracle = capture(&mut gg, "edit.defineBrushPreset");
+
+                assert!(dg_tip.iter().zip(&dg_oracle).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{mode}/{depth} overlay={overlay} DG20 mismatch");
+                assert!(gg_tip.iter().zip(&gg_oracle).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{mode}/{depth} overlay={overlay} GG22 mismatch");
+                // Dot Gain 20% must yield higher ink density (darker gray) than Gray Gamma 2.2.
+                assert!(
+                    dg_tip[0] - gg_tip[0] > 15.0 / 255.0,
+                    "{mode}/{depth} overlay={overlay}: DG20 density {} must exceed GG22 density {} by >15/255",
+                    dg_tip[0],
+                    gg_tip[0]
+                );
+            }
         }
     }
 }

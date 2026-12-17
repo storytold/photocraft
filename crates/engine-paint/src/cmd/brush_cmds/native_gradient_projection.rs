@@ -17,13 +17,12 @@ pub(super) struct Prepared {
     pub gradients: Vec<PreparedGradient>,
     pub effects: Vec<PreparedEffects>,
     pub shapes: Vec<PreparedShape>,
-    pub default_gray: bool,
     pub preparation_bytes: usize,
 }
 
 impl Prepared {
     pub(super) fn styles(&self) -> PreparedStyles<'_> {
-        PreparedStyles { gradients: &self.gradients, effects: &self.effects, shapes: &self.shapes, default_gray: self.default_gray }
+        PreparedStyles { gradients: &self.gradients, effects: &self.effects, shapes: &self.shapes }
     }
 }
 
@@ -209,7 +208,6 @@ pub(super) fn prepare(s: &Session, max_bytes: usize) -> Result<Option<Prepared>>
         return Ok(None);
     }
     let working_gray = s.color().working(ColorMode::Grayscale);
-    let default_gray = craft_cms::builtin::default_for(craft_cms::ColorSpace::Gray).is_some_and(|d| working_gray.content_hash() == d.content_hash());
     let transform = craft_cms::Transform::new(&s.color().document_profile(doc), &working_gray, s.color().settings.intent(), s.color().settings.bpc)
         .map_err(|e| bad("brush.defineFromSelection", format!("cannot convert brush source to gray: {e}")))?;
 
@@ -289,8 +287,7 @@ pub(super) fn prepare(s: &Session, max_bytes: usize) -> Result<Option<Prepared>>
     prepared_gradients.sort_unstable_by_key(PreparedGradient::layer);
     prepared_effects.sort_unstable_by_key(PreparedEffects::layer);
     prepared_shapes.sort_unstable_by_key(PreparedShape::layer);
-    let result =
-        Prepared { transform, gradients: prepared_gradients, effects: prepared_effects, shapes: prepared_shapes, default_gray, preparation_bytes: used };
+    let result = Prepared { transform, gradients: prepared_gradients, effects: prepared_effects, shapes: prepared_shapes, preparation_bytes: used };
     if !gray_bands::supports_styles(doc, &result.styles()) {
         return Err(crate::allocation::error(PURPOSE, "the prepared style set does not match the source graph"));
     }

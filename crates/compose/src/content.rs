@@ -207,6 +207,7 @@ fn render_fill_with<A: BufferAlloc>(
             let mut buffer = alloc.filled(rect, [0.0; 4])?;
             if let Some(tile) = patterns.get(id, name) {
                 pattern::render_into(&tile, &pattern::Placement::new(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
+                patterns.project_buffer(&mut buffer.px);
             }
             Ok(buffer)
         }

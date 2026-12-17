@@ -204,8 +204,8 @@ pub(crate) trait BufferAlloc {
     fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
         None
     }
-    /// Pattern space used by a scoped source conversion, matching `PatternSpace::of` after Mode conversion.
-    fn pattern_space(&self) -> Option<pattern::PatternSpace> {
+    /// Native CMYK/Lab → working Gray pattern projection for scoped brush capture (#21405).
+    fn native_pattern_gray(&self) -> Option<pattern::NativePatternGray<'_>> {
         None
     }
     /// Override only source surface reads; intermediate compositor buffers retain their values.

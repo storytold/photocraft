@@ -82,9 +82,6 @@ pub struct PreparedStyles<'a> {
     pub gradients: &'a [PreparedGradient],
     pub effects: &'a [PreparedEffects],
     pub shapes: &'a [PreparedShape],
-    /// Whether the target working Gray space is the default Gray working profile (Dot Gain 20 %),
-    /// matching [`crate::pattern::PatternSpace::of`] after `Image > Mode > Grayscale`.
-    pub default_gray: bool,
 }
 
 fn find_gradient(gradients: &[PreparedGradient], layer: LayerId) -> Option<&PreparedGradient> {
@@ -181,7 +178,8 @@ pub fn render_with_styles<E>(
     if !supports_styles(doc, styles) {
         return Err(Error::Source("native Gray projection is missing required prepared style metadata".into()));
     }
-    let alloc = GrayAlloc { transform, mode: doc.mode, doc_depth: doc.depth, selection: doc.selection.as_ref(), styles };
+    let cmyk = crate::cmyk_space(doc);
+    let alloc = GrayAlloc { transform, mode: doc.mode, doc_depth: doc.depth, cmyk: cmyk.as_ref(), selection: doc.selection.as_ref(), styles };
     match crate::render::render_bands_with_alloc(doc, area, rows, None, &alloc, &mut sink) {
         Ok(()) => Ok(()),
         Err(crate::render::RenderBandsCoreError::Sink(e)) => Err(Error::Sink(e)),
@@ -200,6 +198,7 @@ struct GrayAlloc<'a> {
     transform: &'a Transform,
     mode: ColorMode,
     doc_depth: SampleType,
+    cmyk: Option<&'a std::sync::Arc<photocraft_color::convert::CmykSpace>>,
     selection: Option<&'a Surface>,
     styles: &'a PreparedStyles<'a>,
 }
@@ -261,12 +260,8 @@ impl BufferAlloc for GrayAlloc<'_> {
     fn render_mode(&self) -> Option<ColorMode> {
         Some(ColorMode::Grayscale)
     }
-    fn pattern_space(&self) -> Option<crate::pattern::PatternSpace> {
-        Some(if self.doc_depth != SampleType::F32 && self.styles.default_gray {
-            crate::pattern::PatternSpace::ProfileGray
-        } else {
-            crate::pattern::PatternSpace::Mode(ColorMode::Grayscale)
-        })
+    fn native_pattern_gray(&self) -> Option<crate::pattern::NativePatternGray<'_>> {
+        Some(crate::pattern::NativePatternGray { mode: self.mode, depth: self.doc_depth, transform: self.transform, cmyk: self.cmyk })
     }
     fn fill(&self, fill: &Fill) -> Option<Fill> {
         let Fill::Solid(original) = fill else { return None };

@@ -261,8 +261,8 @@ impl<E: Send> BufferAlloc for FillsEndAt<'_, E> {
     fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
         self.alloc.render_mode()
     }
-    fn pattern_space(&self) -> Option<super::pattern::PatternSpace> {
-        self.alloc.pattern_space()
+    fn native_pattern_gray(&self) -> Option<super::pattern::NativePatternGray<'_>> {
+        self.alloc.native_pattern_gray()
     }
     fn surface(&self, surface: &photocraft_raster::Surface, rect: Rect) -> Result<Option<super::Buffer>, Self::Error> {
         self.alloc.surface(surface, rect)
@@ -315,8 +315,8 @@ impl<E: Send> BufferAlloc for ForEffectShape<'_, E> {
     fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
         self.alloc.render_mode()
     }
-    fn pattern_space(&self) -> Option<super::pattern::PatternSpace> {
-        self.alloc.pattern_space()
+    fn native_pattern_gray(&self) -> Option<super::pattern::NativePatternGray<'_>> {
+        self.alloc.native_pattern_gray()
     }
     fn surface(&self, surface: &photocraft_raster::Surface, rect: Rect) -> Result<Option<super::Buffer>, Self::Error> {
         self.alloc.surface_for_effect_shape(surface, rect, None)
