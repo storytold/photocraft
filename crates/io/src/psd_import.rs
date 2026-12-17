@@ -313,9 +313,37 @@ impl Ctx<'_> {
         let mut invert = vec![self.cmyk; self.cc];
         invert.push(false);
         let mut surf = Surface::new(self.fmt);
+        // Per channel, the rows recovered and the strict decoder's first refusal (#24132). Said once
+        // the whole layer is read: a later channel that fails still empties it.
+        let mut clipped: Vec<Option<(usize, String)>> = vec![None; ids.len()];
         for (b0, b1) in band_rows(r.top, h, row_bytes) {
-            let planes: Vec<Option<craft_psd::Result<Vec<u8>>>> =
+            let mut planes: Vec<Option<craft_psd::Result<Vec<u8>>>> =
                 map_channels(&decoders, (b1 - b0).saturating_mul(row_bytes), |d| d.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.rows(b0, b1)));
+            // A band the strict decoder refused is decoded again by the recovery decoder, only its
+            // own rows, so it needs no more memory than the strict band.
+            for ((&id, p), seen) in ids.iter().zip(&mut planes).zip(&mut clipped) {
+                let Some(Err(e)) = p else { continue };
+                let band = rec
+                    .channel(id)
+                    .filter(|ch| ch.compression == Some(craft_psd::Compression::Rle))
+                    .map(|ch| recover_rle_rows(ch, w, h, b0..b1, depth, version));
+                match band {
+                    Some(Ok((band, rows))) if rows > 0 => {
+                        seen.get_or_insert_with(|| (0, e.to_string())).0 += rows;
+                        *p = Some(Ok(band));
+                    }
+                    // Running out of memory or failing to read while recovering is reported as
+                    // such, not as damage.
+                    Some(Err(re @ (craft_psd::PsdError::OutOfMemory(_) | craft_psd::PsdError::Read(_)))) => {
+                        self.channel_failed(name, id, &re);
+                        return Surface::new(self.fmt);
+                    }
+                    _ => {
+                        self.channel_failed(name, id, e);
+                        return Surface::new(self.fmt);
+                    }
+                }
+            }
             let mut refs: Vec<Option<&[u8]>> = Vec::with_capacity(planes.len());
             for (&id, p) in ids.iter().zip(&planes) {
                 match p {
@@ -347,6 +375,14 @@ impl Ctx<'_> {
             drop(refs);
             photocraft_raster::scratch::give(bytes);
             drop(planes);
+        }
+        for (&id, seen) in ids.iter().zip(clipped) {
+            if let Some((rows, e)) = seen {
+                self.warn_unreadable_data(format!(
+                    "layer \"{name}\": channel {id} has {rows} row{} whose PackBits data doesn't fit the row ({e}); clipped to the row, the rest of the layer is as saved",
+                    if rows == 1 { "" } else { "s" }
+                ));
+            }
         }
         surf.prune();
         // A white background, a solid fill's cache: one tile per value, shared across layers.
@@ -967,6 +1003,89 @@ const LAYER_INFO_KEYS: [&[u8; 4]; 50] = [
     b"lfx2", b"lfxs", b"lmfx", b"lrFX", b"lyvr", b"sn2P", b"cust", b"CgEd", b"vmsk", b"vsms", b"vogk", b"vowv", b"vstk", b"vscg", b"artb", b"artd", b"abdd",
     b"FMsk", b"PxSc", b"PxSD", b"cinf", b"ffxi", b"shpa", b"anFX", b"SoCo", b"GdFl", b"PtFl", b"TySh", b"tySh", b"SoLd", b"SoLE", b"PlLd", b"plLd",
 ];
+
+/// Rows `band` of a layer channel's `h`-row RLE plane decoded row by row for recovery (#24132): a
+/// row the strict PackBits decoder refuses because a complete packet runs past the row's end is
+/// decoded by craft-psd's recovery decoder, which clips the packet. Returns the band and how many
+/// rows were clipped. A row that ends short (a packet cut short, or too few samples), or data that
+/// isn't there, is still an error. Only the band's bytes are read and only its rows are held.
+fn recover_rle_rows(
+    ch: &craft_psd::ChannelData,
+    w: usize,
+    h: usize,
+    band: std::ops::Range<usize>,
+    depth: u16,
+    version: craft_psd::Version,
+) -> craft_psd::Result<(Vec<u8>, usize)> {
+    use craft_psd::PsdError;
+    use craft_psd::compression::packbits;
+    use std::borrow::Cow;
+    let row_bytes = if depth == 1 { w.div_ceil(8) } else { w * usize::from(depth / 8) };
+    let read = |at: usize, len: usize| match &ch.stored {
+        Some(stored) => stored.read_part(at as u64, len as u64).map(Cow::Owned),
+        None => at.checked_add(len).and_then(|end| ch.data.get(at..end)).map(Cow::Borrowed).ok_or(PsdError::UnexpectedEof { offset: at, needed: len }),
+    };
+    let size = if version.is_psb() { 4 } else { 2 };
+    let table_len = h.checked_mul(size).ok_or(PsdError::LimitExceeded("RLE row table size overflows"))?;
+    // The counts up to the band's end: the earlier ones say where the band starts.
+    let table = read(0, band.end.min(h) * size)?;
+    let count = |count: &[u8]| match *count {
+        [a, b] => usize::from(u16::from_be_bytes([a, b])),
+        [a, b, c, d] => usize::try_from(u32::from_be_bytes([a, b, c, d])).unwrap_or(usize::MAX),
+        _ => 0,
+    };
+    let (before, counts) = table.split_at_checked(band.start * size).ok_or(PsdError::LimitExceeded("RLE band outside its plane"))?;
+    let start = before.chunks_exact(size).map(count).fold(table_len, usize::saturating_add);
+    let len = counts.chunks_exact(size).map(count).fold(0, usize::saturating_add);
+    let data = read(start, len)?;
+    let plane_len = row_bytes.checked_mul(band.len()).ok_or(PsdError::LimitExceeded("band size overflows"))?;
+    let mut plane = Vec::new();
+    plane.try_reserve_exact(plane_len).map_err(|_| PsdError::OutOfMemory("not enough memory to recover the channel"))?;
+    let mut clipped = 0;
+    let mut at = 0_usize;
+    for n in counts.chunks_exact(size).map(count) {
+        let end = at.checked_add(n).filter(|&end| end <= data.len()).ok_or(PsdError::UnexpectedEof { offset: at, needed: n })?;
+        let src = &data[at..end];
+        at = end;
+        // A row with fewer samples than it is wide was cut, not overflowed: padding it would
+        // make pixels up, so it stays an error.
+        if packbits_samples(src) < row_bytes {
+            return Err(PsdError::Decompress("PackBits row ended early".into()));
+        }
+        let start = plane.len();
+        plane.resize(start + row_bytes, 0);
+        if packbits::decode_to_slice(src, &mut plane[start..]).is_err() {
+            plane.truncate(start);
+            packbits::decode_padded_into(src, row_bytes, row_bytes, &mut plane)?;
+            clipped += 1;
+        }
+    }
+    Ok((plane, clipped))
+}
+
+/// How many samples the PackBits packets of `src` hold, before any clipping to the row; a
+/// packet cut short counts what it holds.
+fn packbits_samples(src: &[u8]) -> usize {
+    let (mut at, mut n) = (0usize, 0usize);
+    while let Some(&h) = src.get(at) {
+        at += 1;
+        match h {
+            0..=127 => {
+                let len = usize::from(h) + 1;
+                n = n.saturating_add(len.min(src.len() - at));
+                at = at.saturating_add(len);
+            }
+            128 => {}
+            _ => {
+                if at < src.len() {
+                    n = n.saturating_add(257 - usize::from(h));
+                }
+                at += 1;
+            }
+        }
+    }
+    n
+}
 
 /// The key of an adjustment layer whose type no mapper knows (#6575), e.g. Photoshop 4's
 /// `hue ` or a type newer than PhotoCraft. Photoshop writes every adjustment layer without

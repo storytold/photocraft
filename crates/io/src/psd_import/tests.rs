@@ -771,3 +771,24 @@ fn white_filter_mask_keeps_unfiltered_budget_for_the_next_placed_item() {
         }
     }
 }
+
+/// #24132: recovery of a band after the first reads that band's rows, from memory or the source.
+#[test]
+fn a_later_band_is_recovered_from_its_own_rows() {
+    // Rows of 4: literals before the band (longer encodings than runs), then a run, then a run
+    // that overflows its row.
+    let rows: [&[u8]; 5] = [&[3, 0, 0, 0, 0], &[3, 1, 1, 1, 1], &[0xFD, 2], &[0xFC, 3], &[0xFD, 4]];
+    let mut data: Vec<u8> = rows.iter().flat_map(|r| u16::try_from(r.len()).unwrap().to_be_bytes()).collect();
+    data.extend(rows.concat());
+    let memory = craft_psd::ChannelData::new(0, Some(Compression::Rle), data.clone());
+    let mut lazy = craft_psd::ChannelData::new(0, Some(Compression::Rle), Vec::new());
+    // The channel starts part way into its source.
+    let len = data.len() as u64;
+    let source = craft_psd::Source::new([vec![9; 3], data].concat());
+    lazy.stored = Some(craft_psd::Stored { source, offset: 3, len });
+    for channel in [memory, lazy] {
+        let (band, clipped) = recover_rle_rows(&channel, 4, 5, 2..4, 8, Version::Psd).unwrap();
+        assert_eq!(band, [[2; 4], [3; 4]].concat());
+        assert_eq!(clipped, 1);
+    }
+}
