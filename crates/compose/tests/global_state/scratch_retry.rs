@@ -6,8 +6,11 @@ use photocraft_geom::{Rect, Size};
 use photocraft_raster::spill;
 use std::io::{Read, Seek, SeekFrom, Write};
 
+static SCRATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn failed_effect_build_is_not_reused_after_original_pixels_recover() {
+    let _guard = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
     photocraft_raster::spill::use_test_volume_space();
     let dir = std::env::temp_dir().join(format!("photocraft-compose-scratch-retry-{}", std::process::id()));
     spill::configure(Some(&dir), 1).unwrap();
@@ -47,4 +50,54 @@ fn failed_effect_build_is_not_reused_after_original_pixels_recover() {
     drop((doc, file));
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn split_retries_an_already_unreadable_pattern_after_recovery() {
+    use photocraft_compose::{pattern::PatternSpace, shape_split};
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Fill, Pattern};
+
+    let _guard = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+    spill::use_test_volume_space();
+    let dir = std::env::temp_dir().join(format!("photocraft-stroke-retry-{}", std::process::id()));
+    spill::configure(Some(&dir), 1).unwrap();
+    let mut pixels = photocraft_raster::Surface::new(PixelFormat::RGBA8);
+    pixels.fill_rect(Rect::new(0, 0, 2, 2), &[0.0, 0.0, 1.0, 1.0]);
+    let pattern = Pattern::new("blue", pixels, 2, 2);
+    let paint = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint, ..ShapeStroke::default() };
+    let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)])]);
+    let shape = ShapeLayer { path, fill: Some(Fill::Solid(photocraft_color::Color::BLACK)), stroke: Some(stroke), ..ShapeLayer::default() };
+    let edge = || {
+        let patterns = std::slice::from_ref(&pattern);
+        let (_, stroke) =
+            shape_split::split_with_patterns(&shape, Rect::new(0, 0, 40, 40), SampleType::U8, patterns, PatternSpace::Mode(ColorMode::Rgb)).unwrap();
+        stroke.pixel(11, 20)
+    };
+    let expected = edge();
+    assert!(expected[3] > 0.0);
+    shape_split::purge_cache();
+    spill::settle();
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    file.rewind().unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+    file.rewind().unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    let tile = pattern.surface.tiles().next().unwrap().1;
+    assert!(tile.try_bytes().is_err());
+    let damaged = edge();
+    file.rewind().unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    tile.try_bytes().unwrap();
+    let recovered = edge();
+    shape_split::purge_cache();
+    drop((pattern, file));
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert_ne!(damaged, expected);
+    assert_eq!(recovered, expected);
 }
