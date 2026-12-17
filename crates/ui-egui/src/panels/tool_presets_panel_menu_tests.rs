@@ -405,7 +405,7 @@ fn convert_one_menu_uses_the_selected_duplicate_row() -> Result<(), String> {
         ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 20.0}}) },
         ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 80.0}}) },
     ];
-    select(&mut app, r#"tool-row:["Ink",1]"#);
+    crate::panels::preset_panels::tool_presets::select_row(&mut app, r#"tool-row:["Ink",1]"#);
     fire(&mut app, ToolPresetsCommand::ConvertOne);
     assert_eq!(app.session.tools.presets.last().unwrap().brush.size, 80.0);
     Ok(())

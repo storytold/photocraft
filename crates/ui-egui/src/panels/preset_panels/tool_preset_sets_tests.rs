@@ -6,7 +6,7 @@
 
 use craft::host::{Picked, ScriptedFiles};
 use craft::ui::runtime::commands::CommandRef;
-use photocraft_engine::presets::tools::{builtin, print_size_set, type_set};
+use photocraft_engine::presets::tools::{ToolPreset, builtin, print_size_set, type_set};
 use serde_json::json;
 use std::sync::Arc;
 

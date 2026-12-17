@@ -183,12 +183,17 @@ pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
 /// and [`select`] applies it.
 pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
     remember_selection(app, name);
-    select(app, name);
+    select_row(app, name);
 }
 
 /// Apply a tool preset through the same command as the control channel.
 pub fn select(app: &mut PhotocraftApp, name: &str) {
-    run(app, "tool.presets.select", row_params(name));
+    run(app, "tool.presets.select", json!({"preset": name}));
+}
+
+/// Apply a picker or browser row key, including its encoded occurrence.
+pub(crate) fn select_row(app: &mut PhotocraftApp, key: &str) {
+    run(app, "tool.presets.select", row_params(key));
 }
 
 /// Run the registered command against the destination tool's brush. Commit the tool switch and
@@ -392,6 +397,26 @@ mod tests {
         assert_eq!(Tool::CloneStamp.id(), "cloneStamp");
         assert_eq!(Tool::PatternStamp.id(), "patternStamp");
         assert_eq!(Tool::from_name(Tool::CustomShape.id()), Some(Tool::CustomShape));
+    }
+
+    #[test]
+    fn literal_names_and_picker_rows_select_distinct_presets() {
+        let mut app = app();
+        let literal = r#"tool-row:["Ink",1]"#;
+        use photocraft_engine::presets::tools::ToolPreset;
+        app.session.presets_mut().tool_presets = vec![
+            ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 10.0}}) },
+            ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 80.0}}) },
+            ToolPreset { name: literal.into(), tool: "crop".into(), options: json!({"toolOptions": {"crop_ratio": "1:1"}}) },
+        ];
+        crate::tools::crop_presets::select(&mut app, literal);
+        assert_eq!(app.ui.tool, Tool::Crop);
+        pick(&mut app, &row_key("Ink", 1));
+        assert_eq!(app.ui.tool, Tool::Brush);
+        assert_eq!(app.session.tools.brush.size, 80.0);
+        pick(&mut app, &row_key(literal, 0));
+        assert_eq!(app.ui.tool, Tool::Crop);
+        assert!(selection_is_current(&app));
     }
 
     /// A crop preset picked in Tool Presets fits the frame to its ratio at once, as the options
