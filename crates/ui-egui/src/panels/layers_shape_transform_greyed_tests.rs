@@ -202,3 +202,65 @@ fn a_header_hold_does_not_block_the_layer_rows_visibility_action() {
     click(&mut h, at, Modifiers::NONE);
     assert_eq!(layer(&h).visible, !was, "the row still dispatches its ordinary visibility edit");
 }
+
+fn mixed_fixture(live: bool, pixel_primary: bool) -> (H, [photocraft_doc::LayerId; 2]) {
+    let mut h = fixture("shape");
+    let s = &mut h.state_mut().session;
+    let shape_id = s.active().unwrap().active_layer.unwrap();
+    if !live {
+        let st = s.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        let LayerContent::Shape(shape) = &mut doc.layer_mut(shape_id).unwrap().content else { panic!("shape fixture") };
+        shape.live = None;
+    }
+    s.execute("layer.new.layer", json!({"name": "Synthetic pixels"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#77aa44"})).unwrap();
+    s.execute("layer.setProps", json!({"opacity": 0.63, "fill": 0.47})).unwrap();
+    let pixel = s.active().unwrap().active_layer.unwrap();
+    let primary = if pixel_primary { pixel } else { shape_id };
+    let ids = [shape_id, pixel];
+    s.restore_layer_selection(Some(primary), &ids, Some(primary)).unwrap();
+    h.state_mut().sync_views();
+    h.run_steps(6);
+    (h, ids)
+}
+
+#[test]
+fn a_live_shape_in_the_captured_multi_transform_holds_the_header_in_either_active_order() {
+    for pixel_primary in [false, true] {
+        let (mut h, ids) = mixed_fixture(true, pixel_primary);
+        let before = h.state().session.active().unwrap().doc.clone();
+        let count = history(&h);
+        open(&mut h);
+        let transform = h.state().ui.transform.as_ref().unwrap();
+        assert_eq!(transform.layer, ids[usize::from(pixel_primary)].0);
+        assert_eq!(transform.layers.len(), 2);
+        assert!(ids.iter().all(|id| transform.layers.contains(&id.0)));
+        header(&h, true);
+
+        let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
+        let at = panel.get_by_role_and_label(Role::ComboBox, "Blend Mode").rect().center();
+        click(&mut h, at, Modifiers::NONE);
+        assert!(h.query_by_role(Role::ListBox).is_none());
+        assert!(h.query_by_role(Role::Menu).is_none());
+        header(&h, true);
+        assert_eq!(history(&h), count);
+        assert!(std::sync::Arc::ptr_eq(&h.state().session.active().unwrap().doc, &before));
+
+        crate::transform_tool::cancel(h.state_mut());
+        h.run_steps(6);
+        assert!(h.state().ui.transform.is_none());
+        header(&h, false);
+        assert_eq!(history(&h), count);
+    }
+}
+
+#[test]
+fn a_nonlive_shape_and_pixel_multi_transform_leaves_the_header_enabled() {
+    let (mut h, ids) = mixed_fixture(false, true);
+    open(&mut h);
+    let transform = h.state().ui.transform.as_ref().unwrap();
+    assert_eq!(transform.layers.len(), 2);
+    assert!(ids.iter().all(|id| transform.layers.contains(&id.0)));
+    header(&h, false);
+}

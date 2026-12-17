@@ -124,6 +124,24 @@ impl AuthorizedWorkspace {
         Some(root.configured_path.join(relative))
     }
 
+    /// Whether a scoped write would replace the tracked source.
+    pub fn replaces_file(&self, requested: &str, source: &Path) -> bool {
+        #[cfg(windows)]
+        if let Some(entry) = self.unc_replacement_location(requested) {
+            let source = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+            return entry == source || entry.to_string_lossy().eq_ignore_ascii_case(&source.to_string_lossy());
+        }
+        self.write_location(requested).is_some_and(|target| photocraft_engine::file_cmds::same_destination(target, source))
+    }
+
+    /// A UNC write replaces the named entry without following its final component.
+    #[cfg(windows)]
+    pub(crate) fn unc_replacement_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref().filter(|root| is_unc_root(root))?;
+        let relative = scoped_path(path, root).ok()??;
+        Some(below_root(root, &relative))
+    }
+
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
             return Err(AutomationError::PathNotAuthorized(format!("{DENIED}: read authority is absent")));

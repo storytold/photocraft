@@ -93,10 +93,28 @@ fn each_document_keeps_its_own_state_and_show_all_checks_it() {
 }
 
 #[test]
+fn a_document_reopened_under_a_closed_ones_id_shows_its_outline() {
+    let mut app = app_with(1);
+    menu(&mut app, "view.patternPreview").unwrap();
+    let copy = (*app.session.active().unwrap().doc).clone();
+    menu(&mut app, TILE_BOUNDS).unwrap();
+    assert!(!checked(&app));
+    // A saved copy carries the closed document's persisted id; no sync runs in between, as within one command batch.
+    drop(app.session.close(0));
+    let index = app.session.add_document(copy.clone(), None);
+    assert_eq!(app.session.documents()[index].doc.id, copy.id, "the reopened document takes the closed one's id");
+    assert!(checked(&app), "the reopened document is checked");
+    app.sync_views();
+    assert!(app.ui.view.tile_bounds_hidden.is_empty(), "the closed document's choice goes with it");
+    let reopened = crate::view_cmds::doc_instance(&app, copy.id).unwrap();
+    assert!(app.ui.view.shows_tile_bounds(reopened));
+}
+
+#[test]
 fn extras_hides_the_outline_without_changing_the_check() {
     let mut app = app_with(1);
     menu(&mut app, "view.patternPreview").unwrap();
-    let doc = app.session.active().unwrap().doc.id;
+    let doc = crate::view_cmds::doc_instance(&app, app.session.active().unwrap().doc.id).unwrap();
     assert!(app.ui.view.shows_tile_bounds(doc));
     menu(&mut app, "view.extras").unwrap();
     assert!(!app.ui.view.shows_tile_bounds(doc), "Extras off hides it");
