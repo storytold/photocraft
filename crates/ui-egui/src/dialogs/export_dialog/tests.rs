@@ -851,7 +851,11 @@ fn lossy_webp_preview_displays_the_decoded_estimate_once_per_quality() {
 #[test]
 fn failed_requested_source_cannot_report_actual_pixels_or_exact_size() {
     let doc = std::sync::Arc::new(Document::with_background(
-        "detail", photocraft_doc::Size::new(48, 32), ColorMode::Rgb, photocraft_doc::SampleType::U8, photocraft_doc::Color::WHITE,
+        "detail",
+        photocraft_doc::Size::new(48, 32),
+        ColorMode::Rgb,
+        photocraft_doc::SampleType::U8,
+        photocraft_doc::Color::WHITE,
     ));
     let profile = photocraft_engine::color_cmds::document_profile(&doc);
     let fields = json!({"format": "webp", "quality": 80, "lossless": false}).as_object().unwrap().clone();

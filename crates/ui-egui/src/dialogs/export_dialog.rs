@@ -1149,10 +1149,8 @@ fn poll_or_start_exact_preview(
     let texture_side = ctx.input(|input| input.max_texture_side).min(4096) as u32;
     let started = std::thread::Builder::new().name("export-estimate".into()).spawn(move || {
         let permit = permit;
-        let size = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            exact_requested_preview(doc, &fields, &source_profile, texture_side)
-        }))
-        .unwrap_or(None);
+        let size =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exact_requested_preview(doc, &fields, &source_profile, texture_side))).unwrap_or(None);
         *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(size);
         drop(permit);
         repaint.request_repaint();
