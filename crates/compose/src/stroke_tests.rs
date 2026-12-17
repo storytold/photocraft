@@ -843,3 +843,85 @@ fn outside_stroke_does_not_show_through_a_feathered_fill() {
         assert!(p[0] - p[1] < 0.02, "the stroke tints the soft edge at x={x}: {p:?}");
     }
 }
+
+fn pattern_stroke_doc(align: StrokeAlign, patterned_fill: bool) -> Document {
+    let mut d = doc(40, 40);
+    let mut tile = photocraft_raster::Surface::new(PixelFormat::RGBA8);
+    tile.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 1.0, 1.0]);
+    tile.fill_rect(Rect::new(1, 0, 2, 1), &[0.0, 1.0, 0.0, 1.0]);
+    let pattern = photocraft_doc::Pattern::new("stripes", tile, 2, 1);
+    let paint = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+    d.patterns.push(pattern);
+    let fill = if patterned_fill { paint.clone() } else { Fill::Solid(Color::rgb(1.0, 0.0, 0.0)) };
+    let stroke = ShapeStroke { width: 4.0, align, paint, ..ShapeStroke::default() };
+    let mut layer = shape(10.0, 30.0, fill, Some(stroke));
+    let LayerContent::Shape(sh) = &mut layer.content else { unreachable!() };
+    sh.cache = Some(shape_paint::render_shape(&d, sh, PixelFormat::RGBA8, d.bounds()));
+    d.layers.push(layer);
+    d
+}
+
+#[test]
+fn pattern_stroke_survives_zero_fill_on_both_sides_of_the_path() {
+    for patterned in [false, true] {
+        for (align, start) in [(StrokeAlign::Inside, 10), (StrokeAlign::Center, 8), (StrokeAlign::Outside, 6)] {
+            let mut d = pattern_stroke_doc(align, patterned);
+            let before = render(&d, d.bounds());
+            d.layers[1].fill_opacity = 0.0;
+            let after = render(&d, d.bounds());
+            assert!(close4(after.px[20 * 40 + 20], [1.0; 4]));
+            for x in start..start + 4 {
+                let i = 20 * 40 + x;
+                assert!(!close4(before.px[i], [1.0; 4]));
+                assert!(close4(after.px[i], before.px[i]), "{align:?}, pattern fill {patterned}, x={x}: {:?} vs {:?}", after.px[i], before.px[i]);
+            }
+        }
+    }
+}
+
+#[test]
+fn pattern_stroke_stays_above_clipped_pixels_and_interior_effects() {
+    let mut d = pattern_stroke_doc(StrokeAlign::Inside, true);
+    let edge = px(&d, 10, 20);
+    let mut clip = Layer::raster("clip", PixelFormat::RGBA8);
+    clip.surface_mut().unwrap().fill_rect(d.bounds(), &[1.0, 0.0, 0.0, 1.0]);
+    clip.clipped = true;
+    d.layers.push(clip);
+    assert!(close4(px(&d, 20, 20), [1.0, 0.0, 0.0, 1.0]));
+    assert!(close4(px(&d, 10, 20), edge));
+    d.layers.pop();
+    d.layers[1].effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::BLACK }];
+    assert!(close4(px(&d, 20, 20), [0.0, 0.0, 0.0, 1.0]));
+    assert!(close4(px(&d, 10, 20), edge));
+}
+
+#[test]
+fn pattern_stroke_cache_distinguishes_same_id_with_different_pixels() {
+    let mut d = pattern_stroke_doc(StrokeAlign::Inside, false);
+    d.layers[1].fill_opacity = 0.0;
+    let first = px(&d, 10, 20);
+    d.patterns[0].surface.fill_rect(Rect::new(0, 0, 2, 1), &[0.0, 0.0, 0.0, 0.5]);
+    let second = px(&d, 10, 20);
+    assert!(!close4(first, second));
+    assert!(close4(second, [0.5, 0.5, 0.5, 1.0]), "{second:?}");
+}
+
+#[test]
+fn pattern_stroke_keeps_its_inks_across_cmyk_tiles() {
+    let mut source = pattern_stroke_doc(StrokeAlign::Inside, false);
+    let mut d = Document::new("inks", Size::new(40, 40), ColorMode::Cmyk, SampleType::U8);
+    d.patterns = source.patterns;
+    let mut layer = source.layers.pop().unwrap();
+    let LayerContent::Shape(sh) = &mut layer.content else { unreachable!() };
+    sh.cache = Some(shape_paint::render_shape(&d, sh, PixelFormat::CMYKA8, d.bounds()));
+    d.layers.push(layer);
+    let before = cmyk::render_cmyk(&d, d.bounds()).unwrap();
+    d.layers[0].fill_opacity = 0.0;
+    let after = cmyk::render_cmyk_tiled(&d, d.bounds(), 11).unwrap();
+    assert_eq!(after.px[20 * 40 + 20][4], 0.0);
+    for x in 10..14 {
+        let i = 20 * 40 + x;
+        assert!(before.px[i][4] > 0.0);
+        assert_eq!(after.px[i], before.px[i]);
+    }
+}
