@@ -86,6 +86,7 @@ fn select_partial(s: &mut Session) {
 
 #[test]
 fn example_invert_matches_builtin_invert_and_round_trips_the_registry() {
+    let _serial = serial();
     // One test owns the example plug-in's id (the registry is process-wide).
     let r = crate::session().execute("plugin.install", json!({"data": b64(INVERT)})).unwrap();
     assert_eq!(r["id"], INVERT_ID);
@@ -139,6 +140,7 @@ fn example_invert_matches_builtin_invert_and_round_trips_the_registry() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn installing_a_file_that_is_not_wasm_names_what_it_is() {
+    let _serial = serial();
     // #10362: the Plug-ins > Install Plug-in dialog pointed at an old Photoshop plug-in (.8bt, a
     // native Windows module) failed with a message that said nothing about that file. `path` goes
     // through `registry::load_file`, so this is the exact user path.
@@ -155,6 +157,7 @@ fn installing_a_file_that_is_not_wasm_names_what_it_is() {
 
 #[test]
 fn params_are_validated_and_passed() {
+    let _serial = serial();
     let bytes = wat_plugin("test.cmds.grey", r#"{"amount":{"type":"number","min":0,"max":1,"default":1}}"#, GREY);
     crate::session().execute("plugin.install", json!({"data": b64(&bytes)})).unwrap();
     let list = crate::session().execute("plugin.list", json!({})).unwrap();
@@ -180,6 +183,7 @@ fn params_are_validated_and_passed() {
 /// the command's own keys alone.
 #[test]
 fn preview_scales_the_plugin_pixel_params() {
+    let _serial = serial();
     let id = "test.cmds.px";
     let params = concat!(
         r#"{"amount":{"type":"number","min":0,"max":100,"default":12,"unit":"px"},"#,
@@ -233,6 +237,7 @@ fn preview_scales_the_plugin_pixel_params() {
 
 #[test]
 fn locked_layers_refuse_plugin_filters() {
+    let _serial = serial();
     // Like built-in filters: locked pixels (or Lock All) refuse the run with no undo step.
     let id = "test.cmds.locks";
     crate::session().execute("plugin.install", json!({"data": b64(&wat_plugin(id, "{}", GREY))})).unwrap();
@@ -283,6 +288,7 @@ fn locked_layers_refuse_plugin_filters() {
 
 #[test]
 fn hostile_plugins_fail_without_touching_the_document() {
+    let _serial = serial();
     for (id, body) in [
         ("test.cmds.trap", "unreachable"),
         ("test.cmds.spin", "(loop $l (br $l)) (i32.const 0)"),
@@ -303,6 +309,7 @@ fn hostile_plugins_fail_without_touching_the_document() {
 
 #[test]
 fn bad_params_are_errors_not_panics() {
+    let _serial = serial();
     let mut s = doc(8);
     for (cmd, p) in [
         ("plugin.install", json!({})),
@@ -352,6 +359,7 @@ fn preference_folder_is_loaded() {
 
 #[test]
 fn bitmap_documents_refuse_plugin_filters_but_keep_plugin_management() {
+    let _serial = serial();
     // #10484: Photoshop 2025 refuses its filter plug-in modules (Solarize, Clouds, Average) on a
     // Bitmap document and runs them on a Grayscale one. Installing, listing and removing stay.
     let id = "test.cmds.bitmap";
@@ -374,10 +382,15 @@ fn bitmap_documents_refuse_plugin_filters_but_keep_plugin_management() {
     s.execute("plugin.remove", json!({"id": id})).unwrap();
 }
 
+/// Plug-in tests that install or remove share the process-wide registry and `USER_DIR`: one at a time.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn with_user_dir(ids: &[&str], body: impl FnOnce(&std::path::Path)) {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = serial();
     let dir = tempfile::tempdir().unwrap();
     let plugins_dir = dir.path().join("Plugins");
     set_user_dir(Some(plugins_dir.clone()));

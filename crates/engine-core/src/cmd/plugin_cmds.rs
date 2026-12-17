@@ -267,7 +267,7 @@ fn remove_file_if_present(path: &std::path::Path) -> Result<()> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn persist_plugin(id: &str, bytes: &[u8], previous_source: Option<&str>) -> Result<()> {
+fn persist_plugin(id: &str, bytes: &[u8], stale_sources: [Option<&str>; 2]) -> Result<()> {
     // Hold the read lock across disk writes so `set_user_dir` waits for in-flight saves.
     let guard = USER_DIR.read().unwrap_or_else(|e| e.into_inner());
     let Some(dir) = guard.as_deref() else { return Ok(()) };
@@ -276,17 +276,17 @@ fn persist_plugin(id: &str, bytes: &[u8], previous_source: Option<&str>) -> Resu
     photocraft_format::atomic_write(&dest, bytes).map_err(|e| EngineError::Other(format!("{}: {e}", dest.display())))?;
     // If a file with another name was manually placed in our managed folder for the same id,
     // remove the stale copy so startup does not reload it alongside the replacement.
-    if let Some(src) = previous_source.map(std::path::Path::new)
-        && src != dest
-        && src.parent() == Some(dir)
-    {
-        remove_file_if_present(src)?;
+    // This includes the file the module was installed from, so no alias outlives its removal.
+    for src in stale_sources.into_iter().flatten().map(std::path::Path::new) {
+        if src != dest && src.parent() == Some(dir) {
+            remove_file_if_present(src)?;
+        }
     }
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-fn persist_plugin(_id: &str, _bytes: &[u8], _previous_source: Option<&str>) -> Result<()> {
+fn persist_plugin(_id: &str, _bytes: &[u8], _stale_sources: [Option<&str>; 2]) -> Result<()> {
     Ok(())
 }
 
@@ -331,7 +331,7 @@ fn install(_s: &mut Session, p: &Value) -> Result<Value> {
     if !replace && existing.is_some() {
         return Err(bad(CMD, format!("a plug-in with id {:?} is already installed", plugin.id())));
     }
-    persist_plugin(plugin.id(), &bytes, existing.as_ref().and_then(|p| p.source()))?;
+    persist_plugin(plugin.id(), &bytes, [existing.as_ref().and_then(|p| p.source()), plugin.source()])?;
     Ok(describe(&registry::install(plugin)))
 }
 
