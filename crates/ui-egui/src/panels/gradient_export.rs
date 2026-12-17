@@ -65,15 +65,19 @@ fn export_keys(library: &[photocraft_engine::presets::Group<photocraft_engine::p
                 if library.iter().any(|group| group.name == name && !group.items.is_empty()) {
                     groups.push(json!(name));
                 }
-            },
-            PresetKey::GradientFolder(path)
-                if path.split_first().is_some_and(|(root, folder)| {
-                    library.iter().any(|group| group.name == super::panel_group_parts(GRADIENTS, root).0 && group.items.iter().any(|preset| preset.folder.starts_with(folder)))
-                }) =>
-            {
-                let mut path = path.clone();
-                path[0] = super::panel_group_parts(GRADIENTS, &path[0]).0;
-                groups.push(json!(path))
+            }
+            PresetKey::GradientFolder(path) => {
+                if let Some((root, folder)) = path.split_first() {
+                    let root = super::panel_group_parts(GRADIENTS, root).0;
+                    let exists = library.iter().any(|group| {
+                        group.name == root && group.items.iter().any(|preset| preset.folder.starts_with(folder))
+                    });
+                    if exists {
+                        let mut path = path.clone();
+                        path[0] = root;
+                        groups.push(json!(path));
+                    }
+                }
             }
             _ => {}
         }
@@ -237,6 +241,7 @@ mod tests {
         assert_eq!(request.filters.len(), 1);
         assert_eq!(request.filters[0].extensions, ["grd"]);
     }
+
     #[test]
     fn export_distinguishes_literal_separator_names_from_subgroup_rows() {
         let literal = "A\u{1f}B\u{1f}C";

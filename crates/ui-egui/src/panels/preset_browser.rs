@@ -570,7 +570,8 @@ fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<Resolve
                 .items
                 .iter()
                 .map(|preset| {
-                    let item_key = if prefix.is_empty() { gradient_component(&preset.name) } else { format!("{key}{SUBGROUP_SEP}{}", gradient_component(&preset.name)) };
+                    let name = gradient_component(&preset.name);
+                    let item_key = if prefix.is_empty() { name } else { format!("{key}{SUBGROUP_SEP}{name}") };
                     (item_key, preset.name.clone())
                 })
                 .collect(),
@@ -587,7 +588,8 @@ fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<Resolve
     ) {
         let key = if prefix.is_empty() { gradient_component(&group.name) } else { format!("{prefix}{SUBGROUP_SEP}{}", gradient_component(&group.name)) };
         for preset in &group.items {
-            let item_key = if prefix.is_empty() { gradient_component(&preset.name) } else { format!("{key}{SUBGROUP_SEP}{}", gradient_component(&preset.name)) };
+            let name = gradient_component(&preset.name);
+            let item_key = if prefix.is_empty() { name } else { format!("{key}{SUBGROUP_SEP}{name}") };
             out.push((item_key, preset.folder.clone(), preset.resolve(fg, bg)));
         }
         for sg in &group.subgroups {
@@ -2165,7 +2167,8 @@ mod gradient_folder_move_tests {
         assert_eq!(gradient_path(&key), json!([literal]));
         assert_eq!(gradient_path(&nested), json!(["A", "B", "C"]));
         let component = "X\u{1e}s\u{1f}Y";
-        let qualified = format!("{}{SUBGROUP_SEP}{}{SUBGROUP_SEP}{}", gradient_component(component), gradient_component(component), gradient_component(component));
+        let encoded = gradient_component(component);
+        let qualified = format!("{encoded}{SUBGROUP_SEP}{encoded}{SUBGROUP_SEP}{encoded}");
         assert_eq!(gradient_path(&qualified), json!([component, component, component]));
         assert_eq!(gradient_path("Red"), json!(["Red"]));
     }
