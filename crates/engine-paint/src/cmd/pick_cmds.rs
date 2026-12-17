@@ -234,7 +234,8 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
         return out;
     }
     for (path, _, l) in doc.walk().iter().rev() {
-        if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
+        // A filter layer covers the whole canvas, as an adjustment does: no marquee picks it.
+        if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Filter(_))
             || doc.is_background(l.id)
             || {
                 let locks = crate::layer_multi_cmds::move_locks(doc, l.id);

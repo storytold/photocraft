@@ -227,6 +227,8 @@ pub fn preview_command<'a>(key: &str, command: &'a str, captured: &Value) -> &'a
         crate::smart_filter_dialog::COMMAND
     } else if crate::smart_filter_dialog::is_target(captured) {
         "layer.smartFilter.setParams"
+    } else if crate::filter_layer_dialog::is_target(captured) {
+        photocraft_engine::filter_layer::SET
     } else {
         command
     }
@@ -237,6 +239,10 @@ pub fn confirm_command(app: &PhotocraftApp, captured: &Value, command: String, p
     // One builder for the preview and for OK, so the two cannot differ.
     if crate::smart_filter_dialog::is_target(captured) {
         return crate::smart_filter_dialog::params_command(app, captured, &command, params);
+    }
+    // A filter layer's editor sets the layer's parameters (#11408).
+    if crate::filter_layer_dialog::is_target(captured) {
+        return crate::filter_layer_dialog::params_command(app, captured, params);
     }
     Ok((command, params))
 }

@@ -1270,7 +1270,11 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, cc: &mut dyn FnMut(&mut 
         match e {
             Effect::DropShadow(s) | Effect::InnerShadow(s) => cc(&mut s.color),
             Effect::OuterGlow(g) | Effect::InnerGlow(g) => paint_colors(&mut g.paint, cc),
-            Effect::Stroke(s) => paint_colors(&mut s.paint, cc),
+            Effect::Stroke(s) => match &mut s.paint {
+                // A recorded Method keeps the gradient's editable stops too (#16766), as an overlay's.
+                FxPaint::Gradient(g) => convert_gradient(&mut g.stops, &g.opacity_stops, s.fill.interpolation.as_mut(), from, cc),
+                paint => paint_colors(paint, cc),
+            },
             Effect::ColorOverlay { color, .. } => cc(color),
             Effect::GradientOverlay { gradient, interpolation, .. } => {
                 convert_gradient(&mut gradient.stops, &gradient.opacity_stops, interpolation.as_mut(), from, cc);

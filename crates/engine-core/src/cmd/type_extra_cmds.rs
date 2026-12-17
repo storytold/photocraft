@@ -1405,7 +1405,7 @@ pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
 }
 
 /// The runs of `t` whose font the font database cannot supply, as `(start, end)` character offsets (the unit
-/// `type.edit`'s `runs` take), in text order.
+/// `type.edit`'s `runs` take), in text order. Empty text with a missing font gives `(0, 0)`.
 pub fn missing_font_ranges(t: &TextLayer) -> Vec<(usize, usize)> {
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Vec::new();
@@ -1413,7 +1413,9 @@ pub fn missing_font_ranges(t: &TextLayer) -> Vec<(usize, usize)> {
     let (mut byte, mut chars) = (0usize, 0usize);
     for r in t.char_runs() {
         let count = t.text.get(byte..byte + r.len).map_or(0, |run| run.chars().count());
-        if count > 0 && style_font_missing(&mut engine.fonts, &r.style) {
+        // Empty text still has one zero-length run carrying the family: it is the layer's missing font, and
+        // `type.edit` restyles it with the range `(0, 0)`.
+        if (count > 0 || t.text.is_empty()) && style_font_missing(&mut engine.fonts, &r.style) {
             out.push((chars, chars + count));
         }
         byte += r.len;
