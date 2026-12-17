@@ -19,7 +19,7 @@ use crate::theme::AppTheme;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-const FILTER_TYPE: &str = "Filter type";
+const FILTER_TYPE: &str = "Kind filter type";
 const SMART_OBJECT: &str = "Smart Object";
 
 /// How close the Light theme's edge comes to its measured blue, in levels per channel.
@@ -116,7 +116,8 @@ fn a_mouse_pick_in_the_filter_type_dropdown_shows_the_focus_edge_from_the_measur
 
         let colors = Env::of_root(&h.ctx).tokens.color;
         let focus = colors.line.focus;
-        let field = h.get_by_role_and_label(Role::ComboBox, FILTER_TYPE).rect();
+        // The select is named by the type it shows (craft-libs, #18188).
+        let field = h.get_by_role_and_label(Role::ComboBox, &format!("{SMART_OBJECT} filter type")).rect();
         let painted = outlines(&h, field);
         assert!(painted.contains(&focus), "{name}: the dropdown's edge after the pick is line.focus {focus:?}; painted {painted:?}");
 
