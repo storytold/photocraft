@@ -87,7 +87,10 @@ fn set_mask_with(s: &mut Session, p: &Value, label: &str, mask: Option<LayerMask
             if mask.is_some() {
                 crate::extra_cmds::background_to_layer_for_mask(doc, *id);
             }
+            // A Pattern Fill's tiles stay where they are when its mask goes or changes (#19912).
+            let anchor = crate::pattern_cmds::fill_anchor(doc, *id);
             doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.mask = mask.clone();
+            crate::pattern_cmds::keep_tiles_in_place(doc, *id, anchor);
         }
         if deselect {
             doc.selection = None;

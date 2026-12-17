@@ -188,7 +188,7 @@ pub fn effect_defaults(kind: &str) -> Value {
             json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "spread": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "innerGlow" => {
-            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
+            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "stroke" => json!({"size": 1, "position": "inside", "blend": "Normal", "opacity": 100, "overprint": false, "color": "#000000"}),
         "colorOverlay" => json!({"blend": "Normal", "color": "#ff0000", "opacity": 100}),
@@ -214,7 +214,8 @@ pub type ContourPoint = (f32, f32, bool);
 /// Built-in contour presets, in the order of Photoshop's default contour picker. Each is Photoshop's
 /// own curve as measured in Photoshop 27.11 (a Satin of each preset against a Linear one, 38
 /// levels per curve, read back through Satin's mirrored lookup — see
-/// `photocraft_compose::effects::satin_lut` — and thinned to within 1 %), joined by straight
+/// `photocraft_compose::effects::satin_lut` — and thinned to within 1 %, except Ring's point at
+/// 0.914, which is adjusted to fit the measured Anti-aliased Satin column), joined by straight
 /// segments (every inner point a corner). Imported PSD contours keep their own points.
 pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
     ("Linear", &[(0.0, 0.0, false), (1.0, 1.0, false)]),
@@ -351,7 +352,10 @@ pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
             (0.836, 0.234, true),
             (0.859, 0.344, true),
             (0.891, 0.445, true),
-            (0.914, 0.547, true),
+            // 0.547 after thinning; lifted to 0.5625 so the Anti-aliased Ring Satin column of the
+            // #14984 document lands within 3 levels at y 100 (#17342). The column without
+            // Anti-aliased is within 3 levels there with either value.
+            (0.914, 0.5625, true),
             (0.945, 0.734, true),
             (0.977, 0.875, true),
             (1.0, 1.0, false),
@@ -831,8 +835,8 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     if let Some(x) = f_of(p, "range") {
         g.range = (x / 100.0).clamp(0.01, 1.0);
     }
-    // Jitter is Outer Glow's (#14949); Inner Glow's is not measured yet (#14925).
-    if !inner && let Some(x) = f_of(p, "jitter") {
+    // Jitter: Outer Glow's (#14949) and Inner Glow's (#14925).
+    if let Some(x) = f_of(p, "jitter") {
         g.jitter = (x / 100.0).clamp(0.0, 1.0);
     }
     if let Some(x) = f_of(p, "noise") {
@@ -1071,6 +1075,9 @@ pub(crate) fn allows_several(e: &Effect) -> bool {
     matches!(e, Effect::Stroke(_) | Effect::DropShadow(_) | Effect::InnerShadow(_) | Effect::ColorOverlay { .. } | Effect::GradientOverlay { .. })
 }
 
+/// The param a step loaded from a recorded Set of a layer's effects carries: the Set itself.
+pub(crate) const RECORDED_SET: &str = "_atnLayerEffectsSet";
+
 /// Upper bound on the effects one `layer.layerStyle.replace` call accepts, so an
 /// automation mistake can't ask for an unbounded document change.
 const MAX_EFFECTS: usize = 256;
@@ -1093,6 +1100,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut list = Vec::with_capacity(entries.len());
     let mut pats = Vec::new();
+    // A step of a recorded Set of the layer's effects (#9805) carries the Set it was loaded from.
+    let recorded = p.get(RECORDED_SET).is_some();
     for e in entries {
         let kind = e.get("kind").and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect needs a `kind` string"))?;
         let mut params = match e.get("params") {
@@ -1139,7 +1148,17 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 fx
             }
         };
-        let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx)?;
+        let (fx, pat) = crate::pattern_cmds::resolve_effect_as(s, fx, recorded)?;
+        // A recorded Set's pattern stroke or bevel texture naming a pattern installed nowhere would
+        // draw nothing: the step stops, as for a Pattern Overlay, so the layer does not get an
+        // incomplete style (#9805). A switched-off one draws nothing either way and stays as
+        // recorded; the Layer Style dialog's edit passes such a reference through.
+        if recorded
+            && fx.enabled()
+            && let Some(why) = crate::pattern_cmds::missing_effect_pattern(s, &fx, pat.as_ref())
+        {
+            return Err(bad(CMD, why));
+        }
         if let Some(pat) = pat {
             pats.push(pat);
         }
@@ -1151,6 +1170,12 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => Err(bad(CMD, format!("`{key}` must be an object"))),
     };
     let blending = options("blendingOptions")?;
+    // A recorded Set of the layer's effects carries the list's master switch (#9805); the dialog
+    // leaves it out and keeps the layer's.
+    let visible = match p.get("effectsVisible") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(CMD, "`effectsVisible` must be true or false"))?),
+    };
     let light = options("globalLight")?
         .map(|params| {
             let current = s.active().ok_or(EngineError::NoDocument)?.doc.global_light;
@@ -1181,14 +1206,18 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         // The list's master switch (`layer.setEffectsVisible`, the Layers panel's "Effects" eye)
-        // survives the edit: the dialog models per-effect state, not the switch (#3648). A layer
-        // with no effects yet still has the default `enabled: true`, so its style shows.
+        // survives the edit unless `effectsVisible` sets it: the dialog models per-effect state,
+        // not the switch (#3648). A layer with no effects yet still has the default
+        // `enabled: true`, so its style shows.
         let mut items: Vec<Effect> = list.into_iter().map(|e| e.in_mode(mode)).collect();
         // The dialog's draft carries existing effects in storage order and appends new ones; the
         // stack is stored in Photoshop's canonical kind order whatever the draft held (drop shadow
         // last), which also puts an older file's list back in order on the first style edit.
         photocraft_doc::sort_effects_canonical(&mut items);
         l.effects.items = items;
+        if let Some(visible) = visible {
+            l.effects.enabled = visible;
+        }
         Ok(())
     })?;
     Ok(json!({ "layer": id.0, "effects": count }))
@@ -1312,7 +1341,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
@@ -1349,7 +1378,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Layer Style",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}]} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params)"##,
+            params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}],"effectsVisible":bool? (the list's master switch, the Layers panel's "Effects" eye, as a recorded Set of the layer's effects sets it; absent: the layer's switch is kept)} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params)"##,
             enabled: has_layer,
             run: replace_effects,
             journal: true,
@@ -1430,11 +1459,16 @@ mod gradient_overlay_defaults_tests;
 mod satin_defaults_tests;
 #[cfg(test)]
 mod satin_ranges_tests;
+#[cfg(test)]
+mod satin_ring_preset_tests;
 
 #[cfg(test)]
 mod outer_glow_defaults_tests;
 #[cfg(test)]
 mod outer_glow_jitter_tests;
+
+#[cfg(test)]
+mod inner_glow_jitter_tests;
 
 #[cfg(test)]
 mod drop_shadow_ranges_tests;

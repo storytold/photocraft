@@ -44,6 +44,8 @@ use crate::state::Tool;
 use crate::{PhotocraftApp, color_picker_ui};
 
 #[cfg(test)]
+mod bevel_range_alert_tests;
+#[cfg(test)]
 mod bevel_reset_angle_tests;
 #[cfg(test)]
 mod blend_mode_list_tests;
@@ -62,6 +64,10 @@ mod gradient_method_tests;
 mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod gradient_overlay_last_values_tests;
+#[cfg(test)]
+mod inner_shadow_local_angle_tests;
+#[cfg(test)]
+mod opacity_alert_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
@@ -192,9 +198,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
             set(&mut v, if matches!(e, Effect::OuterGlow(_)) { "spread" } else { "choke" }, json!((g.spread * 100.0).round()));
             set(&mut v, "size", json!(g.size));
             set(&mut v, "range", json!((g.range * 100.0).round()));
-            if matches!(e, Effect::OuterGlow(_)) {
-                set(&mut v, "jitter", json!((g.jitter * 100.0).round()));
-            }
+            set(&mut v, "jitter", json!((g.jitter * 100.0).round()));
             set(&mut v, "contour", photocraft_engine::layer_style::contour_param(&g.contour));
             set(&mut v, "antiAlias", json!(g.anti_alias));
             set(&mut v, "noise", json!((g.noise * 100.0).round()));
@@ -675,7 +679,11 @@ fn edited_in_dialog(e: &EffectInstance, light: f32, loaded: &[(EffectId, String)
         return true;
     }
     let Some(loaded) = fx_of(&e.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok()) else { return true };
-    loaded.enabled() != e.on || style_params_json(&effect_params(e.kind, &loaded, light)) != style_params_json(&e.params)
+    // The own angle kept while Use Global Light is on is the dialog's: the applied effect does not store it, so a
+    // reset that writes it is no edit (#15895 review).
+    let mut params = e.params.clone();
+    params.0.remove(LOCAL_ANGLE);
+    loaded.enabled() != e.on || style_params_json(&effect_params(e.kind, &loaded, light)) != style_params_json(&params)
 }
 
 /// After an OK: keeps the values of the committed style's last enabled instance of each [`STARTS_FROM_LAST`] kind that
@@ -759,8 +767,8 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                 // #14893: the Drop Shadow's Distance goes up to 30000 px, as the command's range does.
                 *max = DROP_SHADOW_MAX_DISTANCE;
             }
-            if kind == EffectKind::OuterGlow {
-                // #14949: Jitter closes the Quality group, below Range, 0..100 %.
+            if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
+                // #14949, #14925: Jitter closes the Quality group, below Range, 0..100 %.
                 let jitter = EffectField {
                     key: "jitter".into(),
                     label: tl!("Jitter").to_string().into(),
@@ -1031,7 +1039,7 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                     edits.remove("angle");
                 }
             }
-            if kind == "outerGlow"
+            if matches!(kind, "outerGlow" | "innerGlow")
                 && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
                 && let Some(edits) = params.as_object_mut()
             {
@@ -1354,16 +1362,26 @@ fn reanchor_pattern_snapshot(draft: &mut LayerStyleDraft, instance: EffectId, ha
     }
 }
 
+/// The parameter that keeps an effect's own angle apart from the shared light while Use Global Light is on; the draft
+/// shows it as the Angle once the check is turned off (craft-libs' `LayerStyleDraft::set_param`, #15895).
+const LOCAL_ANGLE: &str = "localAngle";
+
 /// Writes the user's default (or the factory defaults before the first Make Default) into the instance.
 /// An effect lit by the shared light takes the dialog's light angle, not the default's own `angle`
 /// (120 for the factory): the same seeding [`fresh_params`] and the draft's `add_instance` apply to a
 /// new instance, so Reset to Default leaves a globally lit effect at the shared angle (#14843).
+///
+/// Use Global Light is written first, so no other value is written under the instance's old check: an `angle` written
+/// to an instance still lit would move the shared light, and turning the check on after it would keep that angle as
+/// the instance's own. A lit effect then gets its default own angle (`localAngle`): the stored default's, else the
+/// page's factory one (90 for the Inner Shadow, as the reference application measures), else the shared angle a new
+/// instance keeps. The shared light does not move (#15895).
 fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId) {
-    let Some((kind, light)) = app
+    let Some((kind, light, lit_now)) = app
         .framework
         .dialogs
         .get_by_id::<HostedLayerStyle>(dialog)
-        .and_then(|d| d.draft().style.effect(instance).map(|e| (e.kind, f64::from(d.draft().style.global_light))))
+        .and_then(|d| d.draft().style.effect(instance).map(|e| (e.kind, f64::from(d.draft().style.global_light), e.params.bool("useGlobalLight"))))
     else {
         return;
     };
@@ -1374,11 +1392,6 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         values = with_defaults(kind.key(), &values);
     }
     drop_from_to(&mut values);
-    if values.get("useGlobalLight").and_then(Value::as_bool) == Some(true)
-        && let Some(o) = values.as_object_mut()
-    {
-        o.insert("angle".into(), json!(light));
-    }
     let mut params = style_params(kind, &values, None);
     let starts_from_last = STARTS_FROM_LAST.contains(&kind);
     if starts_from_last {
@@ -1399,8 +1412,18 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         .flatten()
         .and_then(|(id, doc, layer)| (id == dialog).then_some((doc, layer)))
         .and_then(|(doc, layer)| app.session.active().filter(|s| s.doc.id == doc).and_then(|s| pattern_anchor(&s.doc, layer)));
+    // The check the effect has after the reset: the stored default's, else the factory one merged above, else the
+    // instance's own. Decided once every value is merged, so a partial default's `angle` never reaches a lit effect.
+    let lit = params.bool("useGlobalLight").or(lit_now) == Some(true);
+    if lit {
+        params.0.insert("angle".into(), StyleValue::Number(light));
+    }
+    let local_angle = lit.then(|| params.number(LOCAL_ANGLE).or_else(|| EffectSpec::photoshop(kind).defaults.number(LOCAL_ANGLE)).unwrap_or(light));
     if let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(dialog) {
         let keys: Vec<String> = params.0.keys().cloned().collect();
+        if let Some(on) = params.0.remove("useGlobalLight") {
+            d.draft_mut().set_param(instance, "useGlobalLight", on);
+        }
         for (key, value) in params.0 {
             d.draft_mut().set_param(instance, &key, value);
         }
@@ -1408,6 +1431,9 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         // missing key applies. The loaded snapshot (`fx`) stays.
         if starts_from_last && let Some(e) = d.draft_mut().style.effect_mut(instance) {
             e.params.0.retain(|key, _| key == "fx" || keys.contains(key));
+        }
+        if let Some(angle) = local_angle {
+            d.draft_mut().set_param(instance, LOCAL_ANGLE, StyleValue::Number(angle));
         }
         if kind == EffectKind::PatternOverlay && (has_phase_x || has_phase_y) {
             reanchor_pattern_snapshot(d.draft_mut(), instance, has_phase_x, has_phase_y, anchor);

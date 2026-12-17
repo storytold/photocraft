@@ -415,6 +415,26 @@ fn shapes_place_as_shape_layers() {
 }
 
 #[test]
+fn placing_a_lone_join_contour_on_a_shape_uses_the_requested_operation() {
+    use photocraft_doc::vector::{Path, PathOp, Subpath};
+
+    let mut s = session(8);
+    let mut contour = Subpath::polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    contour.op = PathOp::Join;
+    let path = crate::vector_cmds::path_json(&Path::new(vec![contour]));
+    s.execute("shape.presets.new", json!({"name": "Joined box", "path": path})).unwrap();
+    for (op, expected) in [("combine", PathOp::Combine), ("subtract", PathOp::Subtract), ("intersect", PathOp::Intersect)] {
+        let created = s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 30, 30]})).unwrap();
+        let id = LayerId(created["layer"].as_u64().unwrap());
+        s.execute("shape.presets.place", json!({"preset": "Joined box", "rect": [20, 20, 30, 20], "addTo": id.0, "op": op})).unwrap();
+        let layer = s.active().unwrap().doc.layer(id).unwrap();
+        let LayerContent::Shape(shape) = &layer.content else { panic!("not a shape layer") };
+        assert_eq!(shape.path.subpaths.len(), 2);
+        assert_eq!(shape.path.subpaths[1].op, expected);
+    }
+}
+
+#[test]
 fn moving_a_shape_by_position_moves_the_named_row_only() {
     use crate::presets::{Group, shapes::ShapePreset};
 
@@ -554,7 +574,6 @@ fn tool_preset_names_and_params_are_checked() {
     let n = s.presets().tool_presets.len();
     let long = "x".repeat(crate::brush_preset_cmds::MAX_NAME + 1);
     for bad in [
-        json!({"name": long, "tool": "crop"}),
         json!({"name": 7, "tool": "crop"}),
         json!({"name": ["a"], "tool": "crop"}),
         json!({"tool": 3}),
@@ -568,10 +587,17 @@ fn tool_preset_names_and_params_are_checked() {
     assert_eq!(s.presets().tool_presets.len(), n);
     // An empty or blank name falls back to the tool's; the longest name fits.
     assert_eq!(s.execute("tool.presets.new", json!({"name": "   ", "tool": "crop"})).unwrap()["name"], "crop");
-    let max = "é".repeat(crate::brush_preset_cmds::MAX_NAME);
+    let max = "é".repeat(super::tools::MAX_TOOL_PRESET_NAME);
     assert_eq!(s.execute("tool.presets.new", json!({"name": max, "tool": "crop"})).unwrap()["name"], json!(max));
-    assert!(s.execute("tool.presets.edit", json!({"action": "rename", "preset": "crop", "name": long})).is_err());
-    assert!(s.execute("tool.presets.edit", json!({"action": "rename", "preset": "crop", "name": "  "})).is_err());
+    // A longer name is cut, when a preset is made and when it is renamed; a blank rename is refused.
+    let made = s.execute("tool.presets.new", json!({"name": long, "tool": "crop"})).unwrap();
+    assert!(made["name"].as_str().is_some_and(|name| name.chars().count() < long.chars().count() && long.starts_with(name)), "{made}");
+    let longer = "y".repeat(300);
+    let renamed = s.execute("tool.presets.edit", json!({"action": "rename", "preset": "crop", "name": longer})).unwrap();
+    let renamed = renamed["name"].as_str().unwrap_or_default().to_owned();
+    assert!(renamed.len() < longer.len() && longer.starts_with(&renamed), "{renamed}");
+    assert!(s.presets().tool_presets.iter().any(|preset| preset.name == renamed), "the preset holds the cut name");
+    assert!(s.execute("tool.presets.edit", json!({"action": "rename", "preset": renamed, "name": "  "})).is_err());
     // The store is capped.
     while s.presets().tool_presets.len() < super::tools::MAX_PRESETS {
         let i = s.presets().tool_presets.len();
@@ -939,6 +965,10 @@ fn settling_at_launch_keeps_another_instances_library_change() {
     assert!(after.presets().shapes.is_empty(), "b's shapes survive a's save");
     assert_ne!(after.prefs().general.beep_when_done, crate::session().prefs().general.beep_when_done, "and so does a's preference");
 }
+
+/// Tool Presets › Convert to Brush Preset (#17817), in the presets' test module.
+#[path = "tool_preset_convert_tests.rs"]
+mod tool_preset_convert_tests;
 
 /// An applied style preset sits in Photoshop's canonical list order whatever order the preset
 /// stored its effects in (drop shadow last).
