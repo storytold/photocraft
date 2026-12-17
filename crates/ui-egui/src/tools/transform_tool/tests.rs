@@ -2564,6 +2564,48 @@ fn undo_after_an_ordinary_warp_on_a_masked_stored_warp_previews_the_unwarped_sou
     assert_eq!(texels(&app), [24, 24], "the source without the stored warp, not the render with it");
 }
 
+/// A stored warp's kept texels don't stand in for an ordinary Warp's: after editing the stored warp
+/// and leaving it, Warp on the moved box shows the box's texels with the unlinked mask applied, and
+/// leaving that brings the box's texels back, not the unwarped source.
+#[test]
+fn warp_on_a_moved_box_after_leaving_a_masked_stored_warp_shows_the_mask() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.warp", json!({"style": "cylinder", "values": [8, 32, 32, 8, 0.5, 0.5, 0.85], "rect": [8, 8, 32, 32]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 20, 64), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    let texels = |app: &PhotocraftApp| app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap().0;
+    let of_box = texels(&app);
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    assert_eq!(texels(&app).size, [24, 24], "the stored warp is edited from the unwarped source");
+    leave_warp(&mut app);
+    settle(&mut app);
+    assert_eq!(texels(&app), of_box, "back on the box's texels");
+    move_box(&mut app, 4.0, 0.0);
+    settle(&mut app);
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    assert!(open(&app).session.warp().is_some(), "in Warp");
+    let masked = texels(&app);
+    assert_eq!(masked.size, of_box.size, "an ordinary Warp over the box's texels");
+    assert!(masked.pixels.iter().zip(&of_box.pixels).any(|(m, b)| b.a() > 0 && m.a() == 0), "Warp's texels carry the mask");
+    leave_warp(&mut app);
+    settle(&mut app);
+    assert_eq!(texels(&app), of_box, "leaving shows the box's texels, not the unwarped source");
+}
+
 /// Warp switched off by the options bar's toggle or the box's menu (an edit through the session, not
 /// [`leave_warp`]) brings the box's texels back too: they leave the unlinked mask to the composite, and a
 /// second Warp shows the mask again.

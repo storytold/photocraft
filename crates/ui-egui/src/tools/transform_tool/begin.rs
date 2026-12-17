@@ -1019,10 +1019,9 @@ fn keep_placed_masks_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let (id, session) = (LayerId(t.layer), t.id);
     let Some(layer) = st.doc.layer(id) else { return };
-    // A stored smart-object warp's texels are its own ([`preview_without_smart_warp`]).
-    if pv.other_texels.as_ref().is_some_and(|o| o.stored_warp) {
-        return;
-    }
+    // This is an ordinary Warp: a stored warp is edited without coming here ([`enter_warp`]). A
+    // pair left from editing it earlier is stale like any other: the session is back on the box's
+    // texels, and leaving this Warp must bring those back, not the unwarped source.
     let stale = pv.other_texels.is_some();
     // The area the box's texels cover, as the mesh takes it ([`enter_warp`]): a placed smart
     // object's frame, an unfiltered source's, else the box's.
