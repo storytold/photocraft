@@ -1255,6 +1255,8 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 }
                 crate::transform_tool::begin(app, ctx)?;
             }
+            // Picked in Warp mode, the box comes back with the warp held, as the reference does (#12493).
+            crate::transform_tool::hold_warp(app);
             let mode = crate::transform_tool::mode_for_command(id);
             crate::transform_tool::apply_menu_mode(app, ctx, mode);
             super::state::remember_transform_mode(app, ctx, id);
