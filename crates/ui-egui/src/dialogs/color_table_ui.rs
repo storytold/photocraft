@@ -175,6 +175,10 @@ pub fn warn_flattened(app: &mut PhotocraftApp, command: &str, result: &Value) {
 }
 
 #[cfg(test)]
+#[path = "color_table_preview_tests.rs"]
+mod color_table_preview_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
