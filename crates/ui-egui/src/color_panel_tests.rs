@@ -252,3 +252,26 @@ fn normal_exit_flushes_color_panel_mode_to_disk() {
     assert_eq!(reopened.ui.color_panel.panel.mode, ColorPanelMode::ColorWheel);
     assert_eq!(reopened.ui.color_panel.panel.ramp, ColorPanelRamp::GrayscaleRamp);
 }
+
+/// #22756: a preference change (`prefs.set`) pending when a later request edits the Color panel in the same frame
+/// reaches the panel first, so the panel edit lands on top of it instead of being overwritten at the frame's end.
+#[test]
+fn panel_edit_after_a_preference_change_in_one_frame_stays() {
+    let mut app = new_app();
+    crate::color_panel_ui::persist(&mut app);
+    let ctx = app.ctx().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = app.with_control(rx);
+    // An earlier request of this frame chose Color Wheel through the preferences.
+    let mut wheel = app.ui.color_panel;
+    wheel.panel.mode = ColorPanelMode::ColorWheel;
+    app.session.prefs.edit(|p| p.color_panel = serde_json::to_value(wheel).unwrap());
+    let (req, reply) = crate::control::ControlRequest::new("ui.set", json!({"colorPanel": {"mode": "rgbSliders"}}));
+    tx.send(req).unwrap();
+    app.drain_control(&ctx);
+    assert_eq!(reply.recv().unwrap()["ok"], true);
+    crate::color_panel_ui::persist(&mut app);
+    assert_eq!(app.ui.color_panel.panel.mode, ColorPanelMode::RgbSliders, "the later panel edit stays");
+    let stored: crate::state::ColorPanelState = serde_json::from_value(app.session.prefs().color_panel.clone()).unwrap();
+    assert_eq!(stored.panel.mode, ColorPanelMode::RgbSliders, "and is the one remembered");
+}
