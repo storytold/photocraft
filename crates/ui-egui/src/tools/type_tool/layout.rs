@@ -400,16 +400,19 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     // What `hit_layer` finds the edited text on: its lines, or for pixel-hit text the pixels its glyphs cover (kept to
     // the frame's reach, which is all the areas are kept to). Only a layer above it is cut by them.
     let mut edited_cover = edited_lines.clone();
-    if edited_by_pixels && edited_at.is_some_and(|at| at > 0) {
+    let frame_window = {
         let xs = edited_frame.map(|p| p.x);
         let ys = edited_frame.map(|p| p.y);
         let fold = |v: [f64; 4], f: fn(f64, f64) -> f64, init: f64| v.into_iter().fold(init, f);
-        let window = kurbo::Rect::new(
+        kurbo::Rect::new(
             fold(xs, f64::min, f64::INFINITY) - reach_out,
             fold(ys, f64::min, f64::INFINITY) - reach_out,
             fold(xs, f64::max, f64::NEG_INFINITY) + reach_out,
             fold(ys, f64::max, f64::NEG_INFINITY) + reach_out,
-        );
+        )
+    };
+    if edited_by_pixels && edited_at.is_some_and(|at| at > 0) {
+        let window = frame_window;
         // Only where a layer above has its areas do they cut anything.
         let above = ids[..edited_at.unwrap_or(0)].to_vec();
         let reached = above
@@ -453,6 +456,19 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
         // laid-out lines, so below such text nothing is kept.
         if !below_edited {
             pieces.extend(other_lines.iter().map(|line| line.to_vec()));
+            // A layer above the edit that is hit by its pixels has no lines: the pixels its glyphs cover are its
+            // `Hit::Line`, which `hit_layer` finds before anything of the edited layer below, so they are kept whole.
+            if above_edited {
+                let other_laid = layout(app, other);
+                let other_by_pixels = app
+                    .session
+                    .active()
+                    .and_then(|st| text_layer(&st.doc, other))
+                    .is_some_and(|t| hits_by_pixels(t, other_laid.as_ref().map(|(l, aff, _)| (&**l, aff))));
+                if other_by_pixels {
+                    pieces.extend(glyph_quads(app, other, frame_window, app.tool_reach().ceil() as i32).iter().map(|q| q.to_vec()));
+                }
+            }
         } else if !edited_by_pixels {
             for line in &other_lines {
                 pieces.extend(edited_lines.iter().fold(vec![line.to_vec()], |kept, cut| kept.iter().flat_map(|piece| minus(piece, cut)).collect()));
