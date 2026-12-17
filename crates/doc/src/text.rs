@@ -434,6 +434,13 @@ pub enum TextShape {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         end: Option<f32>,
         flip: bool,
+        /// On a closed path, the lines after the first run along the half of the path opposite
+        /// `start`, the other way round and with their tops toward the other side of the path,
+        /// so they read upright where the first line would read upside down (#19136). Each line
+        /// keeps its paragraph alignment around that opposite point. No effect on an open path, on
+        /// vertical type or on a single line.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lower_half: bool,
     },
     /// Area type: paragraph text that wraps inside the closed subpaths of `path` (text-space
     /// pixels, before the layer transform), combined with their path operations and fill rule.
@@ -567,10 +574,22 @@ mod tests {
     /// Ensures `TextShape::Path` serializes backward-compatibly without an `"end"` field when `end` is `None`.
     #[test]
     fn path_end_is_backward_compatible() {
-        let shape = super::TextShape::Path { path: Default::default(), start: 2.0, end: None, flip: false };
+        let shape = super::TextShape::Path { path: Default::default(), start: 2.0, end: None, flip: false, lower_half: false };
         let value = serde_json::to_value(&shape).unwrap();
         assert!(value.get("Path").unwrap().get("end").is_none());
         assert_eq!(serde_json::from_value::<super::TextShape>(value).unwrap(), shape);
+    }
+
+    /// #19136: path text saved before `lower_half` existed opens with it off, and a layer that
+    /// has it on keeps it through a save.
+    #[test]
+    fn path_lower_half_is_saved_only_when_on() {
+        let off = super::TextShape::Path { path: Default::default(), start: 2.0, end: None, flip: false, lower_half: false };
+        let value = serde_json::to_value(&off).unwrap();
+        assert!(value.get("Path").unwrap().get("lower_half").is_none(), "older readers see the same data");
+        assert_eq!(serde_json::from_value::<super::TextShape>(value).unwrap(), off);
+        let on = super::TextShape::Path { path: Default::default(), start: 2.0, end: None, flip: false, lower_half: true };
+        assert_eq!(serde_json::from_value::<super::TextShape>(serde_json::to_value(&on).unwrap()).unwrap(), on);
     }
 
     use super::*;
