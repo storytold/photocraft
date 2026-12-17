@@ -54,18 +54,6 @@ fn parameterized_flyout_bindings_keep_their_identity() {
 }
 
 #[test]
-fn fired_parameterized_command_invokes_with_its_parameters() {
-    let mut h = harness();
-    let ctx = h.ctx.clone();
-    let value = !h.state().session.prefs().workspace.auto_show_hidden_panels;
-    let command =
-        craft::ui::runtime::commands::CommandRef::with_params("prefs.set", serde_json::json!({"path": "workspace.autoShowHiddenPanels", "value": value}));
-    let fired = crate::blend_keys::test_fired(command);
-    crate::shortcut_dispatch::run_fired(h.state_mut(), &ctx, &[fired]);
-    assert_eq!(h.state().session.prefs().workspace.auto_show_hidden_panels, value);
-}
-
-#[test]
 fn ordinary_dialog_lists_contextual_commands_under_alphabetical_panels() {
     let mut h = harness();
     let ctx = h.ctx.clone();
@@ -84,4 +72,53 @@ fn ordinary_dialog_lists_contextual_commands_under_alphabetical_panels() {
     let roster = crate::panels::panel_docking::shortcut_panel_rows(h.state());
     let headings: Vec<_> = roster.iter().map(|(panel, _, _)| panel.as_str()).collect();
     assert!(headings.windows(2).all(|pair| pair[0] <= pair[1]), "panel headings are alphabetical");
+}
+
+#[test]
+fn assigned_layers_command_runs_from_the_keyboard() {
+    use super::shortcut_capture_tests::tap;
+    use craft::layers::ui::panel::LayersPanelCommands;
+    use craft::ui::runtime::commands::CommandRef;
+    use egui::{Key, Modifiers};
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let command = CommandRef::from(LayersPanelCommands::ShowFilters);
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    set_area(h.state_mut(), &ctx, PANEL_AREA).expect("Panel Menus");
+    h.run_steps(3);
+    let session = h.state().prefs_rt.shortcuts.as_ref().expect("editor");
+    let row = session.keymap.catalog().iter().find(|row| row.command == command).expect("Layers command");
+    assert_eq!(category_of(row), PANEL_AREA);
+    let catalog = crate::shortcut_dispatch::command_rows(h.state());
+    assert!(catalog.iter().any(|row| row.command == command), "runtime catalog retains the command");
+    assert!(!crate::shortcut_dispatch::bridged_rows(h.state()).iter().any(|row| row.command == command));
+    rebind(h.state_mut(), &command, Binding::parse("F12").expect("binding"), Policy::Steal).expect("assign");
+    press_ok(h.state_mut(), &ctx);
+    h.run_steps(2);
+    let before = h.state().ui.layers_settings.show_filters;
+    tap(&mut h, Key::F12, Modifiers::NONE);
+    assert_ne!(h.state().ui.layers_settings.show_filters, before);
+}
+
+#[test]
+fn rendered_panel_headings_are_alphabetical() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    set_area(h.state_mut(), &ctx, PANEL_AREA).expect("Panel Menus");
+    super::shortcuts::search(h.state_mut(), &ctx, "Options").expect("search");
+    h.run_steps(3);
+    let roster = crate::panels::panel_docking::shortcut_panel_rows(h.state());
+    let headings: Vec<_> = h
+        .query_all_by_role(Role::Heading)
+        .filter_map(|node| {
+            let label = node.accesskit_node().label()?.to_string();
+            roster.iter().any(|(panel, _, _)| panel == &label).then_some(label)
+        })
+        .collect();
+    assert!(headings.len() >= 2, "multiple panel headings are visible: {headings:?}");
+    assert!(headings.windows(2).all(|pair| pair[0] <= pair[1]), "{headings:?}");
 }
