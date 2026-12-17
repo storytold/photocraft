@@ -454,7 +454,8 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         crate::dialogs::alerts::alert(app, tl!(LOCKED));
         return Err(LOCKED.into());
     }
-    let b = tc::transform_frame_of(&doc, &ids);
+    // The box frames the whole layers, not the part inside the selection (#25373).
+    let b = tc::whole_frame_of(&doc, &ids);
     let path = app.session.active().and_then(|state| state.path.clone());
     let authorize = super::preview_authorization(app);
     let filtered =
@@ -1266,6 +1267,10 @@ pub fn leave_warp(app: &mut PhotocraftApp) {
 #[cfg(test)]
 #[path = "warp_smart_style_tests.rs"]
 mod warp_smart_style_tests;
+
+#[cfg(test)]
+#[path = "several_layers_frame_ignores_selection_tests.rs"]
+mod several_layers_frame_ignores_selection_tests;
 
 #[cfg(test)]
 #[test]
