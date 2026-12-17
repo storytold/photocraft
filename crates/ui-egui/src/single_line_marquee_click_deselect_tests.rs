@@ -27,6 +27,8 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     app.ui.tool = tool;
     app.ui.tool_options.set_selection_mode(tool, 0);
     app.ui.extras.snap = false;
+    // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+    app.ui.panels.context_task_bar = false;
     app
 }
 

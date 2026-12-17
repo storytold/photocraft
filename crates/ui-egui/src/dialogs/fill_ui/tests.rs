@@ -64,6 +64,33 @@ fn mode_opacity_and_preserve_transparency() {
     assert!(close(px(&app, 5, 5), [0.5, 0.5, 0.5, 1.0]));
 }
 
+/// The Mode list has Behind and Clear after Dissolve, greyed when the target has no transparency, and picking
+/// Behind paints only where the layer is transparent (#14646).
+#[test]
+fn behind_and_clear_follow_dissolve_and_grey_without_transparency() {
+    let mode_row = |app: &PhotocraftApp| rows(app, None, None, false).into_iter().find(|p| p.key == "mode").unwrap();
+    let mut app = app();
+    let ParamKind::Blend { modes, .. } = &mode_row(&app).kind else { panic!("Mode is a blend row") };
+    let keys: Vec<&str> = modes.iter().map(|(entry, _)| entry.key.as_str()).collect();
+    let dissolve = keys.iter().position(|k| *k == BlendMode::Dissolve.key()).unwrap();
+    assert_eq!(keys.get(dissolve + 1..dissolve + 3), Some(&["behind", "clear"][..]), "{keys:?}");
+    assert!(mode_row(&app).option_enabled("behind") && mode_row(&app).option_enabled("clear"));
+
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
+    fill(&mut app, json!({"contents": "white"}));
+    app.run("select.deselect", json!({})).unwrap();
+    fill(&mut app, json!({"contents": "black", "mode": "behind"}));
+    assert!(close(px(&app, 5, 5), [1.0; 4]), "the opaque white stays: {:?}", px(&app, 5, 5));
+    assert!(close(px(&app, 30, 5), [0.0, 0.0, 0.0, 1.0]), "the empty half takes the black: {:?}", px(&app, 30, 5));
+    assert!(has_transparency(&app, &json!("pixels")));
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    assert!(!has_transparency(&app, &json!("pixels")), "the Background layer has no transparency");
+    let row = mode_row(&app);
+    assert!(!row.option_enabled("behind") && !row.option_enabled("clear"));
+}
+
 /// A targeted Smart Object mask is admitted and only the selected mask pixels fill.
 #[test]
 fn shift_f5_fills_the_selected_area_of_a_smart_object_mask() {
@@ -313,7 +340,7 @@ fn reset_fill_restores_the_original_native_inks_for_the_same_rgb() {
     use std::{cell::RefCell, rc::Rc};
     let original = [0., 0., 0., 1.];
     let reset = defaults([0.; 3], None, Some(original), None);
-    let rows = rows(&app(), None, None);
+    let rows = rows(&app(), None, None, false);
     let fields = Rc::new(RefCell::new(reset.clone()));
     let shown = fields.clone();
     let mut fixture = Fixture::new(move |ui| {

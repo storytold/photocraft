@@ -219,6 +219,9 @@ pub struct FontDb {
     /// [`Self::fallback_stack`] (#1909). Off, only the default family shapes the text.
     missing_glyph_protection: bool,
     face_cache: HashMap<String, Vec<FaceInfo>>,
+    /// Answers of [`Self::family_draws_face`] by (family, PostScript name, weight, italic): the
+    /// type controls ask on every frame. Cleared with `face_cache`.
+    draws_cache: HashMap<(String, String, u16, bool), bool>,
     pub(crate) match_cache: Option<Box<crate::match_font::MatchCache>>,
     /// Each family's [`crate::FamilyTraits`] (font menu filters), filled lazily; `None` for a
     /// family whose fonts can't be read.
@@ -293,6 +296,7 @@ impl FontDb {
             fallbacks: Vec::new(),
             missing_glyph_protection: true,
             face_cache: HashMap::new(),
+            draws_cache: HashMap::new(),
             match_cache: None,
             traits_cache: HashMap::new(),
             face_aliases: HashMap::new(),
@@ -365,6 +369,7 @@ impl FontDb {
         self.register_unfiled(catalog, faces.iter().filter(|f| is_installed_face(f) && f.path.is_none()));
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
     }
@@ -461,6 +466,7 @@ impl FontDb {
         self.register_unfiled(catalog, update.unfiled.iter());
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
         GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -520,6 +526,7 @@ impl FontDb {
         names.sort_by_key(|n| (is_hidden_family(n), n.to_lowercase()));
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
         GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -673,20 +680,63 @@ impl FontDb {
     /// regular face can lack a feature that its italic or bold sibling has (or vice versa).
     pub(crate) fn selected_face_has_feature(&mut self, family: &str, weight: u16, italic: bool, feature: Tag) -> bool {
         let family = if family.is_empty() || !self.has_family(family) { DEFAULT_FAMILY } else { family };
-        let Some(info) = self.fcx.collection.family_by_name(family) else {
+        let Some((blob, index)) = self.matched_face(family, weight, italic) else {
             return false;
         };
-        let style = if italic { FontStyle::Italic } else { FontStyle::Normal };
-        let Some(font) = info.match_font(FontWidth::default(), style, FontWeight::new(weight.clamp(1, 1000) as f32), true) else {
-            return false;
-        };
-        let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else {
-            return false;
-        };
-        let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
+        let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), index) else {
             return false;
         };
         Self::has_gsub_feature(&font, feature)
+    }
+
+    /// The data and collection index of the face of `family` that CSS weight and slant select.
+    fn matched_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<(Blob<u8>, u32)> {
+        let info = self.fcx.collection.family_by_name(family)?;
+        let style = if italic { FontStyle::Italic } else { FontStyle::Normal };
+        let font = info.match_font(FontWidth::default(), style, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
+        let blob = font.load(Some(&mut self.fcx.source_cache))?;
+        Some((blob, font.index()))
+    }
+
+    /// The OpenType features the face of the character run at character `ci` of `layer` offers to that run: the
+    /// face's features for the run's script and language, falling back to the script's default language system, or
+    /// every feature the face lists for a run with no language (#18314). Past the end it reads the last run. The face
+    /// is the one layout draws the run with. `None` when the run's family is not available (a missing font) or its
+    /// face can't be read: what the face offers is unknown then.
+    pub fn opentype_features_at(&mut self, layer: &photocraft_doc::TextLayer, ci: usize) -> Option<crate::opentype_features::AvailableFeatures> {
+        let at = crate::byte_index(&layer.text, ci);
+        let mut start = 0usize;
+        let mut found = None;
+        for run in layer.char_runs() {
+            let end = start.saturating_add(run.len);
+            let inside = at < end;
+            found = Some((start, end, run.style));
+            if inside {
+                break;
+            }
+            start = end;
+        }
+        let (start, end, mut style) = found?;
+        if style.font_family.is_empty() {
+            style.font_family = DEFAULT_FAMILY.to_owned();
+        }
+        if !self.has_family(&style.font_family) {
+            return None;
+        }
+        self.select_named_face(&mut style);
+        let (blob, index) = self.matched_face(&style.font_family, style.weight, style.italic)?;
+        let font = skrifa::FontRef::from_index(blob.as_ref(), index).ok()?;
+        let text = layer.text.get(start..end).unwrap_or_default();
+        Some(crate::opentype_features::features_for(&font, text, style.language.as_deref()))
+    }
+
+    /// Whether the face a character style selects has the OpenType GSUB feature `tag` (four ASCII
+    /// characters, e.g. `"expt"`); `false` for any other tag.
+    pub fn style_has_feature(&mut self, style: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
+        let Ok(bytes) = <[u8; 4]>::try_from(tag.as_bytes()) else {
+            return false;
+        };
+        tag.is_ascii() && self.selected_face_has_feature(&style.font_family, style.weight, style.italic, Tag::new(&bytes))
     }
 
     fn has_gsub_feature(font: &skrifa::FontRef<'_>, feature: Tag) -> bool {
@@ -765,6 +815,39 @@ impl FontDb {
     /// Resolve a menu style to its actual metadata instead of guessing from its spelling.
     pub fn named_face(&mut self, family: &str, style: &str) -> Option<FaceInfo> {
         self.faces(family).into_iter().find(|f| f.style.eq_ignore_ascii_case(style))
+    }
+
+    /// Whether `family` has a face that draws a style naming the PostScript face `ps` at `weight`
+    /// and `italic` as stored: the face of that name, a variable face's named instance of that
+    /// name, or a face of that weight and slant (a variable face whose weight axis spans it
+    /// counts). A family with only other faces draws such text in a different face (#10142).
+    pub fn family_draws_face(&mut self, family: &str, ps: &str, weight: u16, italic: bool) -> bool {
+        let key = (family.to_string(), ps.to_string(), weight, italic);
+        if let Some(&draws) = self.draws_cache.get(&key) {
+            return draws;
+        }
+        let draws = self.family_draws_face_uncached(family, ps, weight, italic);
+        self.draws_cache.insert(key, draws);
+        draws
+    }
+
+    fn family_draws_face_uncached(&mut self, family: &str, ps: &str, weight: u16, italic: bool) -> bool {
+        let faces = self.faces(family);
+        if faces.iter().any(|f| f.postscript_name.as_deref() == Some(ps)) {
+            return true;
+        }
+        let w = f32::from(weight);
+        let same_face = faces.iter().any(|f| {
+            f.italic == italic && (f.weight.round() as u16 == weight || f.axes.iter().any(|(tag, min, _, max)| tag == "wght" && (*min..=*max).contains(&w)))
+        });
+        if same_face {
+            return true;
+        }
+        // Selecting the face adds the instance's axis values to the style's variations only when
+        // `ps` names a variable face's instance, the same lookup rendering uses.
+        let mut style = photocraft_doc::text::CharStyle { font_family: family.to_string(), postscript_name: Some(ps.to_string()), ..Default::default() };
+        self.select_named_face(&mut style);
+        !style.variations.is_empty()
     }
 
     /// Select an exact face for shaping. Private aliases are runtime-only: the document keeps

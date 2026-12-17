@@ -232,7 +232,7 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
     matches!(app.ui.tool, Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::PathSelection)
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
-        && app.ui.view.shows(app.ui.view.show.target_path)
+        && app.ui.view.shows(app.active_show().target_path)
         && matches!(target_path(app), Some((PathRef::Work, _)))
 }
 
@@ -253,7 +253,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && app.ui.direct_selection.editing.is_none()
-        && app.ui.view.shows(app.ui.view.show.target_path)
+        && app.ui.view.shows(app.active_show().target_path)
     {
         return match crate::path_components::selected(app) {
             Some((target @ (PathRef::Layer(_) | PathRef::Saved(_)), _, heads)) => {
@@ -273,7 +273,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && ds.editing.is_none()
-        && app.ui.view.shows(app.ui.view.show.target_path);
+        && app.ui.view.shows(app.active_show().target_path);
     usable.then_some(())?;
     let holds = crate::direct_select::still_valid(app, ds);
     if holds
@@ -381,6 +381,34 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
         return None;
     }
     let (target, path) = target_path(app)?;
+    path.control_bounds()?;
+    let mut params = target.params(app);
+    if let Some(anchors) = free_transform_anchor_selection(app, target, &path) {
+        params.as_object_mut()?.insert("anchors".into(), json!(anchors));
+    }
+    Some((params, path))
+}
+
+/// The path the image task bar's Free Transform icon transforms instead of the layer, whatever the
+/// tool (#19686), and `path.transform`'s params that name it, as [`free_transform_path`] builds them.
+/// On the Background, the work or saved path active in the Paths panel; on another pixel layer, the
+/// work or saved path a selected component belongs to (the one Path Selection edits). Other layers
+/// and states were not measured and give `None`, so the icon keeps transforming the layer.
+pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
+    let st = app.session.active()?;
+    let id = st.active_layer?;
+    if !matches!(st.doc.layer(id)?.content, LayerContent::Raster(_)) {
+        return None;
+    }
+    let (target, path) = target_path(app)?;
+    if !matches!(target, PathRef::Work | PathRef::Saved(_)) {
+        return None;
+    }
+    if st.doc.is_background(id) {
+        selected_document_geometry(app)?;
+    } else if crate::path_components::selected(app)?.0 != target {
+        return None;
+    }
     path.control_bounds()?;
     let mut params = target.params(app);
     if let Some(anchors) = free_transform_anchor_selection(app, target, &path) {

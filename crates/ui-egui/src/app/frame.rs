@@ -172,7 +172,7 @@ impl PhotocraftApp {
         // A software adapter or CPU mode chosen at startup is every document's reason.
         crate::render_path::frame(self);
         // Every frame that started its stage record closes it, whichever way `ui_body` returns.
-        self.ui_body(ui);
+        type_tool::insertion_style::with_plain_paste_availability(self, |app| app.ui_body(ui));
         // What an injected step changed is the target of the rest of its request: only a change
         // between passes withdraws queued input (`withdraw_stale_input`).
         #[cfg(not(target_arch = "wasm32"))]
@@ -234,9 +234,13 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        // The shell binds a copy of the options bar's place; a grip drop writes it, and it goes back through the
+        // workspace's one writer after the pass. Home hides the docked bar; a floating bar stays over it.
+        let mut options_place = self.workspaces.options_place;
+        let options_shown = options_bar && (!home || options_place.floating);
         // The tool preset picker hangs from the options bar's tool icon: with the bar not drawn nothing could show or
         // close it, so it is closed rather than reopening unasked when the bar returns.
-        if home || !options_bar {
+        if !options_shown {
             self.ui.tool_preset_picker = false;
         }
         let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
@@ -261,8 +265,11 @@ impl PhotocraftApp {
             .edge_reveal(auto_show_hidden_panels)
             .delay_side_reveal(true)
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
-            .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
+            .options_bar(options_shown, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
+            // The grip floats the bar and only the band under the menu bar docks it again.
+            .options_place(Bind::bound(&mut options_place))
+            .options_bottom_dock(false)
             .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
@@ -279,6 +286,12 @@ impl PhotocraftApp {
             })
             .show(ui, self);
         self.ui.view.screen_mode = mode;
+        // A grip drop moved the options bar. The grip of a docked bar is disabled under Lock Workspace, so the writer's
+        // refusal of an undock under the lock has nothing to tell.
+        if options_place != self.workspaces.options_place {
+            let _ = crate::workspace_ui::set_options_place(self, options_place);
+        }
+        crate::dialogs::full_screen_notice::finish_cycle(self, &ctx);
         // The Properties Reset session starts anew once the panel was not shown (`properties_hidden`).
         // Home shows no dock, so no Properties panel either.
         if home || !crate::panel_docking::is_front(self, "properties") {
@@ -303,7 +316,10 @@ impl PhotocraftApp {
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
-        if !crate::dialogs::find_replace_ui::escape(self, &ctx) && !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
+        if !crate::dialogs::match_font_ui::escape(self, &ctx)
+            && !crate::dialogs::find_replace_ui::escape(self, &ctx)
+            && !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked)
+        {
             crate::shortcuts::escape_keys(self, &ctx);
         }
         // A device lost while drawing this frame: switch to the CPU canvas before the next one.
@@ -312,6 +328,8 @@ impl PhotocraftApp {
         // picker's view, in the frame loop, so the control channel can set it with the panels
         // closed; the engine's revision counter keeps an unchanged brush free.
         last_brush::persist(self, &ctx);
+        // The page's Path Options and the path tools' gear are one setting (#18995).
+        crate::state::ToolOptions::sync_path_options(self);
         // Tool options are remembered between launches the same way (#2814).
         tool_memory::persist(self, &ctx);
         // So are View › Extras, Show and Snap To (#3762).

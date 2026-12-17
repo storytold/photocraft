@@ -132,7 +132,7 @@ pub(super) fn mask_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
     }
     let size = c.size_pt * shown_scale(app);
     // Only inherit a size `type.create` would itself accept, asked through the engine's own
-    // `check_size_tracking` so the range stays single-sourced (0.1-1296 pt today). `json!` turns
+    // `check_size_tracking` so the range stays single-sourced (0.01–1296 pt). `json!` turns
     // a non-finite product into `null`, which the check refuses; a FINITE shown size can leave
     // the range too: an 800 pt layer under a 2x transform shows 1600 pt, and a corrupt document
     // can carry a 0 pt run. A refused parameter fails the whole create, and the click would make
@@ -317,8 +317,12 @@ pub(super) fn apply_to_layers(app: &mut PhotocraftApp, props: serde_json::Value,
 
 /// Open the shared Color Picker with a snapshot of the text target. Sampling or cancelling
 /// the dialog never changes the text selection, tool colours, or document history.
+/// While a Type Mask is edited a colour applies to nothing: the picker still opens, and its OK changes nothing (#12081).
 pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::dialog::DialogId {
-    if let Some(params) = formatting_params(app) {
+    if !super::options_bar::colour_applies(app) {
+        let target = crate::color_picker_ui::PickTarget::Inapplicable;
+        crate::color_picker_ui::open_for(app, "Color Picker (Text Color)", craft::theme::Srgba::from_rgb_array(rgb), None, target)
+    } else if let Some(params) = formatting_params(app) {
         crate::color_picker_ui::open_for_command(app, "Color Picker (Text Color)", rgb, "type.setStyle", params)
     } else {
         crate::color_picker_ui::open(app, "foreground")
@@ -326,8 +330,12 @@ pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::d
 }
 
 /// While characters are selected in a type layer, a new foreground colour (Color and Swatches
-/// panels, the Color Picker) recolours them, in the editing session's history step.
+/// panels, the Color Picker) recolours them, in the editing session's history step. A Type Mask
+/// edit has no colour: the foreground changes and its characters do not (#12081).
 pub fn foreground_changed(app: &mut PhotocraftApp) {
+    if !super::options_bar::colour_applies(app) {
+        return;
+    }
     let Some((layer, Some(range))) = target(app) else { return };
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
     let p = json!({"layer": layer, "range": range, "color": hex(app.session.tools.foreground), "coalesce": ed.session});

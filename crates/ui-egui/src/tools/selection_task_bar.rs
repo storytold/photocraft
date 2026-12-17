@@ -1,0 +1,145 @@
+//! The selection's contextual task bar (#16752): while a pixel selection is active, a bar under the selection's
+//! bottom edge, left-aligned with it (under the canvas and centred when the selection covers the whole canvas).
+//! Left to right:
+//!
+//! 1. the grip (the bar's);
+//! 2. Modify selection: an icon menu of Transform Selection, Select Border, Smooth Selection, Expand Selection,
+//!    Contract Selection, Feather Selection and Select and Mask, which run the Select menu's commands;
+//! 3. Invert selection (Select › Inverse);
+//! 4. Create mask from selection (Layer › Layer Mask › Reveal Selection);
+//! 5. Fill (Edit › Fill…);
+//! 6. New adjustment layer: an icon menu of Layer › New Adjustment Layer's entries;
+//! 7. the ••• menu (the bar's: Hide, Pin and Reset);
+//! 8. Deselect (Select › Deselect).
+//!
+//! The reference's generative buttons are left out. The bar steps aside for the Crop tool, a Free Transform box, a
+//! text edit and the bars of shape layers, frames and the Adjustment Brush; it takes the image layer bar's place.
+
+use craft::behavior::IconId;
+use craft::behavior::kurbo::Point;
+use craft::behavior::overlay::{Align, Side};
+use craft::ui::buttons::{Button, IconButton};
+use craft::ui::canvas_controls::TaskBar;
+use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, Trigger};
+use craft::ui::menu::Menu;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::state::{TaskBarContext, Tool};
+
+/// Modify selection's entries, top to bottom, with their commands.
+const MODIFY: [(&str, &str); 7] = [
+    ("Transform Selection", "select.transformSelection"),
+    ("Select Border…", "select.modify.border"),
+    ("Smooth Selection…", "select.modify.smooth"),
+    ("Expand Selection…", "select.modify.expand"),
+    ("Contract Selection…", "select.modify.contract"),
+    ("Feather Selection…", "select.modify.feather"),
+    ("Select and Mask…", "select.selectAndMask"),
+];
+
+/// The bar shows: Window › Contextual Task Bar ticked, no dialog, the chrome not hidden by Tab, no Free Transform
+/// box, not the Crop tool, no text edit, and no other bar that has the canvas.
+fn wanted(app: &PhotocraftApp) -> bool {
+    app.ui.panels.context_task_bar
+        && !app.dialog_open()
+        && !crate::view_cmds::chrome_hiding(app)
+        && app.ui.transform.is_none()
+        && app.ui.tool != Tool::Crop
+        && app.ui.text_edit.is_none()
+        && !crate::transform_task_bar::eligible(app)
+        && !crate::shape_task_bar::eligible(app)
+        && !crate::tools::type_tool::task_bar::eligible(app)
+        && crate::frame_tool::task_bar::wanted(app).is_none()
+        && !crate::tools::adjustment_brush::task_bar_eligible(app)
+}
+
+/// The cache key of document `doc`'s selection bounds, the one the selection outline uses.
+fn bounds_key(doc: u64) -> u64 {
+    u64::MAX - doc
+}
+
+/// The part of `selection` on the canvas: the whole canvas for a selection whose pixels past its tiles are selected
+/// (an inverted selection), else its pixels' bounds clipped to the canvas.
+fn on_canvas(selection: &photocraft_raster::Surface, bounds: photocraft_geom::Rect, canvas: photocraft_geom::Rect) -> photocraft_geom::Rect {
+    if selection.default_pixel().first().is_some_and(|v| *v > 0.0) { canvas } else { bounds.intersect(&canvas) }
+}
+
+/// Whether the bar can show now: [`wanted`] and a pixel selection with pixels on the canvas. `ui.inspect` checks it,
+/// so a bar that can no longer show does not report last frame's rect.
+pub fn eligible(app: &PhotocraftApp) -> bool {
+    if !wanted(app) {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    let Some(selection) = st.doc.selection.as_ref() else { return false };
+    !on_canvas(selection, app.known_bounds(bounds_key(st.doc.id.0), selection), st.doc.bounds()).is_empty()
+}
+
+/// The selection's part on the canvas and whether that is the whole canvas, for the active document.
+fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect, bool)> {
+    let st = app.session.active()?;
+    let (doc, canvas) = (st.doc.id.0, st.doc.bounds());
+    let selection = st.doc.selection.clone()?;
+    let bounds = on_canvas(&selection, app.cached_bounds(bounds_key(doc), &selection), canvas);
+    (!bounds.is_empty()).then_some((doc, bounds, bounds == canvas))
+}
+
+/// Shows the bar under the active document's selection, inside `area` (the canvas body's rect). Returns whether it
+/// showed, so the image layer bar steps aside.
+pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
+    if !wanted(app) {
+        return false;
+    }
+    let Some((doc, b, whole)) = anchor(app) else { return false };
+    let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
+    let corners = [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)];
+    // A whole-canvas selection puts the bar under the canvas, centred, as the image layer bar sits.
+    let align = if whole { Align::Center } else { Align::Start };
+    // A new or changed selection is a new context: an unpinned bar that was moved goes back under it.
+    app.ui.enter_task_bar_context(TaskBarContext::Selection { doc, bounds: [b.x0, b.y0, b.x1, b.y1] });
+    let enabled = |id: &str| crate::menus::is_enabled(app, id);
+    let modify: Vec<Entry<&'static str>> = MODIFY.iter().map(|(label, id)| Entry::new(*id, tl!(label).to_string()).enabled(enabled(id))).collect();
+    let adjustments: Vec<Entry<&'static str>> = crate::menu_catalog::CATALOG
+        .iter()
+        .filter(|(path, ..)| *path == ["Layer", "New Adjustment Layer"])
+        .map(|(_, label, _, id)| if *id == "---" { Entry::separator() } else { Entry::new(*id, tl!(label).to_string()).enabled(enabled(id)) })
+        .collect();
+    let [invert, mask, fill, deselect] = ["select.inverse", "layer.layerMask.revealSelection", "edit.fill", "select.deselect"].map(enabled);
+    let mut place = app.ui.panels.task_bar;
+    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).side(Side::Below, align).show(ui, area, |ui, cx| {
+        let mut picked = None;
+        let menu = IconButton::new(IconId::new("brush")).label(tl!("Modify selection")).popup(PopupKind::Menu).show(ui);
+        picked = Menu::new(tl!("Modify selection").to_string()).opened_by(&menu, Trigger::Click).pick(ui, &modify).picked.or(picked);
+        for (icon, label, id, on) in [
+            ("adjustment_invert", tl!("Invert selection"), "select.inverse", invert),
+            ("layer_mask", tl!("Create mask from selection"), "layer.layerMask.revealSelection", mask),
+            ("paint_bucket", tl!("Fill"), "edit.fill", fill),
+        ] {
+            if IconButton::new(IconId::new(icon)).label(label).enabled(on).show(ui).clicked() {
+                picked = Some(id);
+            }
+        }
+        let menu = IconButton::new(IconId::new("adjustment_layer")).label(tl!("New adjustment layer")).popup(PopupKind::Menu).show(ui);
+        picked = Menu::new(tl!("New adjustment layer").to_string()).opened_by(&menu, Trigger::Click).pick(ui, &adjustments).picked.or(picked);
+        cx.more_menu(ui);
+        if Button::new(tl!("Deselect")).enabled(deselect).show(ui).clicked() {
+            picked = Some("select.deselect");
+        }
+        picked
+    });
+    app.ui.panels.task_bar = place;
+    if shown.output.hide {
+        app.ui.panels.context_task_bar = false;
+        return true;
+    }
+    let r = shown.output.rect;
+    app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    if let Some(id) = shown.inner.flatten() {
+        let ctx = ui.ctx().clone();
+        if let Err(e) = crate::menus::invoke(app, &ctx, id, json!({})) {
+            crate::notices::error(app, e);
+        }
+    }
+    true
+}

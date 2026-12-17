@@ -216,6 +216,13 @@ impl Session {
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::layer_menu_cmds::has_effects(self);
         }
+        // Align To = Canvas (#10337 / PR #10358): an explicit `to: "canvas"` aligns one layer to the
+        // canvas, so it needs only a document and one selected layer; the menu (no `to`) keeps the
+        // two-layer rule.
+        if spec.id.starts_with("layer.align.") && params.get("to").and_then(Value::as_str) == Some("canvas") {
+            let d = self.active().ok_or_else(|| "no document open".to_string())?;
+            return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
+        }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -232,6 +239,11 @@ impl Session {
         // A warp that names its layer (an open warp session's commit) runs whatever else is
         // selected; the menu (no params) is greyed with several layers selected.
         if let Some(r) = crate::distort_cmds::named_layer_enabled(spec.id, self, params) {
+            return r;
+        }
+        // Kana and Roman Italics listing their `layers` are judged on those layers, not on the
+        // selection the menu reads (#18312).
+        if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
             return r;
         }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
