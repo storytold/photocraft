@@ -57,7 +57,9 @@ fn first_stroke_makes_a_masked_adjustment_layer_in_one_history_state() {
     assert_eq!(order, vec![bg, l.id]);
     // Black outside the dab, white at its centre.
     assert_eq!(mask_at(&s, 10, 10), 0.0);
-    assert_eq!(mask_at(&s, 680, 450), 0.0);
+    // (The soft tip's faint tail reaches ~85 px; the 8-bit dither is salted by the stroke's seed,
+    // so a pixel inside the tail may round to 1 level.)
+    assert_eq!(mask_at(&s, 700, 450), 0.0);
     assert!(mask_at(&s, 600, 450) >= 250.0, "centre {}", mask_at(&s, 600, 450));
     // The mask is the target, white over black.
     assert!(st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask);

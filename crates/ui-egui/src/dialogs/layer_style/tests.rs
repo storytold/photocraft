@@ -311,6 +311,34 @@ fn pending_style_is_the_dialogs_and_leaves_the_document_alone() {
     assert_eq!(rgba.len(), 32 * 32 * 4);
 }
 
+/// A stroke whose pattern only the document holds still shows in the swatch beside the other
+/// effects: the swatch's scratch session has the library's patterns, not the document's.
+#[test]
+fn the_swatch_shows_a_style_with_a_document_only_pattern_stroke() {
+    let mut s = session();
+    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+    let library = photocraft_engine::Session::new().patterns.clone();
+    let builtin = library.items.first().unwrap().clone();
+    let mine = photocraft_doc::Pattern { id: "mine-id".into(), name: "Mine".into(), ..builtin };
+    s.edit("Pattern fixture", |doc, _| {
+        doc.patterns.push(mine.clone());
+        Ok(())
+    })
+    .unwrap();
+    let mut stroke = photocraft_engine::layer_style::effect_from_params("stroke", &json!({})).unwrap();
+    let Effect::Stroke(st) = &mut stroke else { panic!("not a stroke") };
+    st.paint = FxPaint::Pattern { name: "Mine".into(), id: "mine-id".into(), scale: 1.0 };
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let mut entries: Vec<Value> =
+        layer_effects(&s).iter().map(|e| json!({"kind": photocraft_engine::layer_style::kind_of(e), "params": {}, "fx": e})).collect();
+    entries.push(json!({"kind": "stroke", "params": {}, "fx": stroke}));
+    s.execute("layer.layerStyle.replace", json!({"layer": layer.0, "effects": entries})).unwrap();
+    assert!(layer_effects(&s).iter().any(|e| matches!(e, Effect::Stroke(_))));
+    let preset = pending_style(&library, &drafted(&s)).expect("the swatch builds");
+    assert!(preset.effects.iter().any(|e| matches!(e, Effect::DropShadow(_))), "{:?}", preset.effects);
+    assert!(preset.effects.iter().any(|e| matches!(e, Effect::Stroke(_))), "{:?}", preset.effects);
+}
+
 #[test]
 fn baked_gradient_overlay_keeps_endpoint_colours_on_reopen() {
     let mut s = session();
@@ -336,8 +364,9 @@ fn gradient_strokes_survive_the_dialog() {
     let style = drafted(&s);
     let stroke = style.instances(EffectKind::Stroke).next().unwrap();
     let params = &style.effect(stroke).unwrap().params;
-    assert!(params.get("color").is_none(), "the dialog doesn't model the gradient, so no colour is stored for it");
-    assert!(params.0.values().any(|v| matches!(v, StyleValue::Other(_))), "the gradient travels as unmodelled data");
+    // The page shows the stroke's Fill Type and its stops (#16766).
+    assert_eq!(params.get("fillType"), Some(&StyleValue::Text("gradient".into())));
+    assert!(matches!(params.get("stops"), Some(StyleValue::Gradient(g)) if g.color.len() == 2), "{:?}", params.get("stops"));
     reapply(&mut s);
     let strokes = strokes_of(&s);
     assert_eq!(strokes.len(), 1);
@@ -685,6 +714,33 @@ fn unedited_outer_glow_keeps_imported_fractional_jitter() {
     }
 }
 
+/// #14925: the same for Inner Glow's Jitter slider.
+#[test]
+fn unedited_inner_glow_keeps_imported_fractional_jitter() {
+    for typed in [None, Some(70.0)] {
+        let mut s = session();
+        s.execute("layer.layerStyle.innerGlow", json!({})).unwrap();
+        s.edit("imported jitter", |doc, active| {
+            let Effect::InnerGlow(g) = &mut doc.layer_mut(active.unwrap()).unwrap().effects.items[0] else { panic!("inner glow") };
+            g.jitter = 0.404;
+            Ok(())
+        })
+        .unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let mut d = LayerStyleDraft::new(drafted(&s));
+        let glow = d.style.instances(EffectKind::InnerGlow).next().unwrap();
+        if let Some(jitter) = typed {
+            d.set_param(glow, "jitter", StyleValue::Number(jitter));
+        }
+        apply(&d.style, id, None, |cmd, p| s.execute(cmd, p).map_err(|e| e.to_string())).unwrap();
+        let Effect::InnerGlow(after) = &layer_effects(&s)[0] else { panic!("inner glow") };
+        match typed {
+            None => assert_eq!(after.jitter, 0.404, "an untouched slider keeps the imported jitter"),
+            Some(_) => assert!(after.jitter > 0.5, "a moved slider applies: {}", after.jitter),
+        }
+    }
+}
+
 fn overlay_color(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> photocraft_color::Color {
     match &doc.layer(layer).unwrap().effects.items[0] {
         Effect::ColorOverlay { color, .. } => *color,
@@ -864,7 +920,8 @@ fn the_glow_page_rows_group_noise_under_opacity() {
     };
     // #14949: Jitter closes the Quality block, below Range.
     assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range", "jitter"]);
-    assert_eq!(row_keys("innerGlow"), ["blend", "opacity", "noise", "color", "technique", "source", "choke", "size", "contour", "range"]);
+    // #14925: and on the Inner Glow page.
+    assert_eq!(row_keys("innerGlow"), ["blend", "opacity", "noise", "color", "technique", "source", "choke", "size", "contour", "range", "jitter"]);
     assert_eq!(
         row_keys("dropShadow"),
         ["blend", "color", "opacity", "angle", "useGlobalLight", "distance", "spread", "size", "contour", "noise", "knocksOut"],
@@ -977,4 +1034,33 @@ fn layer_style_checkbox_drag_clears_then_checks_without_touching_the_next_effect
     assert_eq!(states(h.state()), [false, false, false, true]);
     fast_checkbox_drag(&mut h, [shadow, stroke, bevel]);
     assert_eq!(states(h.state()), [true; 4]);
+}
+
+/// The picker lists the framework's contour presets and the engine has its own table of the same names: a preset
+/// crosses the command parameter by name in both directions, whatever either table's points.
+#[test]
+fn every_contour_preset_survives_both_directions() {
+    use super::contour::{from_param, to_param};
+    for preset in craft::imaging::layer_style::Contour::presets() {
+        let param = to_param(&preset);
+        assert_eq!(param, json!(preset.name), "{} is sent by name", preset.name);
+        assert_eq!(from_param(&param).as_ref(), Some(&preset), "{} comes back as the picker's preset", preset.name);
+    }
+}
+
+#[test]
+fn the_engines_built_in_contour_is_the_picker_preset_of_that_name() {
+    use super::contour::from_param;
+    use photocraft_engine::layer_style::{builtin_contour, contour_param};
+    for preset in craft::imaging::layer_style::Contour::presets() {
+        let Some(built_in) = builtin_contour(&preset.name) else { panic!("{} is not an engine built-in", preset.name) };
+        assert_eq!(from_param(&contour_param(&built_in)).as_ref(), Some(&preset), "{} from the engine's curve", preset.name);
+    }
+}
+
+#[test]
+fn an_edited_contour_preset_is_sent_as_its_curve() {
+    let mut edited = craft::imaging::layer_style::Contour::preset("Ring").unwrap();
+    edited.points[1].output += 0.01;
+    assert!(super::contour::to_param(&edited).is_object());
 }
