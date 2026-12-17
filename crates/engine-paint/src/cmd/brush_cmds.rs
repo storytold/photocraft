@@ -1891,23 +1891,24 @@ fn define_from_selection_with_renderer_budget(
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
     let name = name_param(p, "brush.defineFromSelection")?;
-    let (mut brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
+    let (brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
     // Defining a tip adds a preset, even when its name already exists.
     s.tools.pending_preset_entry = None;
     s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
-    std::sync::Arc::make_mut(&mut *s.tools.presets).push(BrushPreset {
+    let preset = BrushPreset {
         name: name.clone(),
-        brush: brush.clone(),
+        brush,
         builtin: false,
         group: String::new(),
         folder: Vec::new(),
         captures: PresetCaptures { tool_settings: false, ..Default::default() },
-    });
+    };
+    // The new tip becomes the current brush, but the options bar keeps its Mode, Opacity, Flow, pressure
+    // toggles and Smoothing, and any locked section, as picking the preset later does (#23118).
+    let current = preset.picked_over(&s.tools.brush);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
     s.brush_presets_changed();
-    // The new tip becomes the current brush, but the options bar keeps its Mode, Opacity, Flow and
-    // pressure toggles, as picking the preset later does (#23118).
-    brush.keep_tool_settings(&s.tools.brush);
-    *s.tools.brush = brush;
+    *s.tools.brush = current;
     s.tools.current_preset = Some(name.clone());
     s.tools.brush_changed();
     Ok(json!({ "name": name, "width": tw, "height": th }))
@@ -2844,6 +2845,32 @@ mod preset_tool_options_tests {
         let b = &s.tools.brush;
         assert_eq!((b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity), (photocraft_color::BlendMode::Multiply, 0.5, 0.6, true, false));
         assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+
+    #[test]
+    fn defining_a_brush_keeps_smoothing_and_locked_sections() {
+        // The review of photocraft#23118's fix: Smoothing and a locked section stay the tool's when the
+        // defined tip becomes the current brush, as when the preset is picked later.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+        s.edit("setup", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 8, 8), &[0.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+        let mut current = (*s.tools.brush).clone();
+        current.smoothing.amount = 0.4;
+        current.smoothing.pulled_string = true;
+        current.texture.enabled = true;
+        current.locks.texture = true;
+        *s.tools.brush = current.clone();
+        s.execute("brush.defineFromSelection", json!({"name": "Defined"})).unwrap();
+        let b = &s.tools.brush;
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the defined tip is the current brush");
+        assert_eq!(b.smoothing, current.smoothing, "Smoothing stays the tool's");
+        assert_eq!((b.locks.texture, b.texture.enabled), (true, true), "the locked Texture section stays");
+        assert_eq!(b.size, s.tools.presets.iter().find(|p| p.name == "Defined").unwrap().brush.size, "the new tip keeps its own size");
     }
 
     #[test]
