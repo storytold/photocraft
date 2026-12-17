@@ -234,6 +234,13 @@ pub fn normalize_date(value: &str) -> Option<String> {
             if chrono::DateTime::parse_from_rfc3339(&stamp).is_ok() {
                 return Some(stamp);
             }
+            // Validate a minute-precision XMP date with a zone without storing invented seconds.
+            if let Some((clock, zone)) = time.split_at_checked(5)
+                && matches!(zone.as_bytes(), [b'Z'] | [b'+' | b'-', _, _, b':', _, _])
+                && chrono::DateTime::parse_from_rfc3339(&format!("{date}T{clock}:00{zone}")).is_ok()
+            {
+                return Some(stamp);
+            }
             chrono::NaiveDateTime::parse_from_str(&stamp, "%Y-%m-%dT%H:%M:%S%.f").ok().map(|d| d.format("%Y-%m-%dT%H:%M:%S%.f").to_string())
         }
         None if year(&date) => Some(date),

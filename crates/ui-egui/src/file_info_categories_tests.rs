@@ -549,6 +549,23 @@ fn file_info_iptc_uses_one_accessible_draft_with_basic_and_commits_it_once() {
 }
 
 #[test]
+fn file_info_iptc_minute_precision_date_created_keeps_its_precision_on_save() {
+    for stamp in ["2026-01-02T10:30Z", "2026-01-02T10:30-05:30"] {
+        let mut h = harness(vec2(1200.0, 900.0), true);
+        open(&mut h);
+        set(&mut h, "category", json!("iptc"));
+        set(&mut h, "dateCreated", json!(stamp));
+        let before = h.state().session.active().unwrap().history.entries().len();
+        assert_eq!(call(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}))["ok"], true);
+        let state = h.state().session.active().unwrap();
+        assert_eq!(state.history.entries().len(), before + 1);
+        let xmp = state.doc.metadata.xmp.as_deref().unwrap();
+        assert_eq!(photocraft_engine::file_cmds::read_file_info(Some(xmp))["dateCreated"], stamp);
+        assert!(xmp.contains("preserve-me"));
+    }
+}
+
+#[test]
 fn xmp_attribute_forms_supply_camera_and_basic_values_and_preserve_unrelated_content() {
     // Our own synthetic XML: ordinary double quotes, single quotes, and XML whitespace variants.
     for (before, around, quote) in [(" ", "", '"'), (" ", "", '\''), ("\t", " \t ", '"'), ("\n", "\r\n", '\''), ("\r", " ", '"')] {

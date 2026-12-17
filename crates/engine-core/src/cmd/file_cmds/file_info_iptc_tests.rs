@@ -110,6 +110,10 @@ fn file_info_iptc_rejects_wrong_types_and_invalid_dates_before_any_edit() {
         json!({"title":"Changed", "contactPhones":{"number":"123"}}),
         json!({"title":"Changed", "subjectCodes":["101",false]}),
         json!({"title":"Changed", "dateCreated":"2025/02/30 25:61:00"}),
+        json!({"title":"Changed", "dateCreated":"2025-02-30T10:30Z"}),
+        json!({"title":"Changed", "dateCreated":"2026-01-02T10:60Z"}),
+        json!({"title":"Changed", "dateCreated":"2026-01-02T10:30+24:00"}),
+        json!({"title":"Changed", "dateCreated":"2026-01-02T10:30"}),
     ] {
         assert!(matches!(session.execute("file.fileInfo", change), Err(crate::EngineError::BadParams { .. })));
         let actual = session.active().unwrap();
