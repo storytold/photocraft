@@ -1221,6 +1221,10 @@ impl<'a> Planner<'a> {
 
     /// adjust::apply_with on a slot (consumes it).
     fn adjust(&mut self, adj: &Adjustment, src: Slot) -> Result<Slot, Unsupported> {
+        // The RAW Develop pipeline has no kernel here (#1755).
+        if matches!(adj, Adjustment::RawDevelop { .. }) {
+            return Err(Unsupported("RAW Develop adjustment (evaluated on the CPU)".into()));
+        }
         if !adjustment_on_gpu(adj, self.cx.mode) {
             return Err(Unsupported(format!("{} on CMYK/Lab channels (evaluated on the CPU)", adj.label())));
         }
