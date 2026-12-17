@@ -141,11 +141,14 @@ def parse_nextest_json(text: str) -> list[TestCase]:
         if event == "started":
             started[str(obj.get("name", ""))] = None
             continue
-        if event not in ("ok", "failed", "ignored"):
-            continue
         raw_name = str(obj.get("name", ""))
         finished.add(raw_name)
         suite, name = split_name(raw_name)
+        if event not in ("ok", "failed", "ignored"):
+            # A final event this script does not know (for example a timeout or crash outcome) still
+            # means the test ran; keep it visible as unmeasured rather than dropping it.
+            cases.append(TestCase(suite=suite, name=name, seconds=0.0, status="unknown", timing=False))
+            continue
         exec_time = obj.get("exec_time")
         seconds, timing = _seconds(exec_time)
         status = {"ok": "passed", "failed": "failed", "ignored": "skipped"}[event]
@@ -172,7 +175,7 @@ def parse_nextest_json(text: str) -> list[TestCase]:
 
 def cases_with_result(cases: list[TestCase]) -> list[TestCase]:
     """The cases that came from a test result event or a testcase element (not synthetic markers)."""
-    return [c for c in cases if c.status in ("passed", "failed", "skipped")]
+    return [c for c in cases if c.status in ("passed", "failed", "skipped", "unknown")]
 
 
 def parse_report(text: str, fmt: str = "auto") -> list[TestCase]:

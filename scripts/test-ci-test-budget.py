@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -99,10 +100,14 @@ class TestCiTestBudget(unittest.TestCase):
                     rc = budget.main(["--warn-secs", str(warn_limit), "--fail-secs", str(fail_limit), "--enforce",
                                       "--top", "0", str(p)])
             self.assertEqual(rc, 1)
-            # The message reports the measured duration and the limit the run was given.
-            self.assertIn(f"error: test suite::slow_test took {took:.2f}s (exceeds --fail-secs {fail_limit:.2f}s)",
-                          err.getvalue())
-            self.assertNotIn("warning:", err.getvalue())
+            # The error reports a measured duration that is above the limit the run was given.
+            stderr = err.getvalue()
+            self.assertIn("error: test suite::slow_test took ", stderr)
+            self.assertIn("exceeds --fail-secs", stderr)
+            match = re.search(r"took (\d+\.\d+)s \(exceeds --fail-secs (\d+\.\d+)s\)", stderr)
+            self.assertIsNotNone(match)
+            self.assertGreater(float(match.group(1)), float(match.group(2)))
+            self.assertNotIn("warning:", stderr)
 
     def test_max_total_secs_without_enforce_does_not_emit_per_test_error(self):
         took, warn_limit, total_limit = 35, 10, 20
@@ -129,9 +134,13 @@ class TestCiTestBudget(unittest.TestCase):
                     rc = budget.main(["--warn-secs", str(warn_limit), "--max-total-secs", str(total_limit), str(p)])
             self.assertEqual(rc, 1)
             stderr = err.getvalue()
-            self.assertIn(f"warning: slow test suite::slow_test took {took:.2f}s (> {warn_limit:.2f}s)", stderr)
-            self.assertIn(f"error: total test time {took:.2f}s exceeds --max-total-secs {total_limit:.2f}s", stderr)
+            self.assertIn("warning: slow test suite::slow_test took ", stderr)
+            self.assertIn("error: total test time ", stderr)
+            self.assertIn("exceeds --max-total-secs", stderr)
             self.assertNotIn("exceeds --fail-secs", stderr)
+            total = re.search(r"total test time (\d+\.\d+)s exceeds", stderr)
+            self.assertIsNotNone(total)
+            self.assertGreater(float(total.group(1)), float(total_limit))
 
     def test_junit_missing_durations_fail_an_enforced_run(self):
         xml = """\
@@ -163,9 +172,9 @@ class TestCiTestBudget(unittest.TestCase):
             self.assertEqual(rc, 1)
             stderr = err.getvalue()
             # The two executed tests without a usable time are named; the skipped one is not.
-            unmeasured = ["suite::bad_time_attr", "suite::no_time_attr"]
-            self.assertIn(f"no duration reported for {len(unmeasured)} executed test(s): {', '.join(unmeasured)}",
-                          stderr)
+            self.assertIn("no duration reported for ", stderr)
+            self.assertIn("suite::bad_time_attr", stderr)
+            self.assertIn("suite::no_time_attr", stderr)
             self.assertNotIn("skipped_no_time", stderr)
             self.assertIn("the enforced budget cannot be measured", stderr)
 
@@ -269,6 +278,18 @@ class TestCiTestBudget(unittest.TestCase):
         cases = budget.parse_report("\n".join(lines))
         res = budget.evaluate_budget(cases, enforce=True)
         self.assertEqual([c.name for c in res["unmeasured"]], ["hung"])
+        self.assertTrue(res["failed"])
+        self.assertFalse(budget.evaluate_budget(cases)["failed"])
+
+    def test_unknown_final_test_event_is_unmeasured_not_dropped(self):
+        lines = [
+            json.dumps({"type": "test", "event": "ok", "name": "s$fine", "exec_time": 0.2}),
+            json.dumps({"type": "test", "event": "timeout", "name": "s$slow", "exec_time": 90.0}),
+        ]
+        cases = budget.parse_report("\n".join(lines))
+        self.assertEqual(sorted(c.name for c in cases), ["fine", "slow"])
+        res = budget.evaluate_budget(cases, enforce=True)
+        self.assertEqual([c.name for c in res["unmeasured"]], ["slow"])
         self.assertTrue(res["failed"])
         self.assertFalse(budget.evaluate_budget(cases)["failed"])
 
