@@ -172,6 +172,10 @@ impl CompactRows {
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);
             }
             (_, Some(tolerance)) => self.key = crate::bg_eraser_popup::rows(ui, &mut self.brush, tolerance),
+            (Tool::Healing, None) => {
+                let out = crate::bg_eraser_popup::healing_rows(ui, &mut self.brush);
+                (self.key, self.out_of_range) = (out.key, out.out_of_range);
+            }
             (_, None) => {
                 let out = crate::bg_eraser_popup::quick_selection_rows(ui, &mut self.brush);
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);

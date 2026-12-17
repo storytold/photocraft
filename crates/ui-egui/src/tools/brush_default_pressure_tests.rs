@@ -200,7 +200,7 @@ fn generic_defaults_and_explicit_scripted_brushes_are_unchanged() {
 
 #[test]
 fn stable_neighboring_tool_defaults_do_not_gain_brush_dynamics() {
-    for tool in [Tool::BackgroundEraser, Tool::Healing, Tool::CloneStamp] {
+    for tool in [Tool::BackgroundEraser, Tool::SpotHealing, Tool::CloneStamp] {
         let fresh = super::fresh_brush(tool, &BrushSettings::default());
         assert_eq!(fresh.shape_dynamics, ShapeDynamics::default(), "{tool:?}");
         assert_eq!(fresh.transfer, Transfer::default(), "{tool:?}");
