@@ -2744,7 +2744,8 @@ fn align_bounds_ignore_an_invisible_pattern_stroke() {
         doc.patterns.push(pattern);
         if let Some(LayerContent::Shape(sh)) = doc.layer_mut(id).map(|l| &mut l.content) {
             let paint = photocraft_doc::Fill::Pattern { name: "white".into(), id: "white".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
-            sh.stroke = Some(photocraft_doc::ShapeStroke { width: 10.0, paint, opacity: 0.001, align: photocraft_doc::StrokeAlign::Outside, ..Default::default() });
+            sh.stroke =
+                Some(photocraft_doc::ShapeStroke { width: 10.0, paint, opacity: 0.001, align: photocraft_doc::StrokeAlign::Outside, ..Default::default() });
         }
         Ok(())
     })

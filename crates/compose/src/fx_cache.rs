@@ -526,7 +526,8 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
         }
         // Do not hold a cache lock while composing children: their maps may also be paged.
         let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
-        let mut maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns, group_stroke_canvas(layer, cx));
+        let mut maps =
+            effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns, group_stroke_canvas(layer, cx));
         if paged_group && let Some((shape, whole)) = distant_group_stroke_bounds(layer, cx, alloc)? {
             maps.use_stroke_shape_bounds(shape, whole);
         }
