@@ -168,6 +168,21 @@ fn can_reset_transform(s: &Session) -> std::result::Result<(), String> {
     }
     Ok(())
 }
+/// The Properties panel's Smart Object › Interpolation menu: a smart object that is not locked, itself or through
+/// a group, and has no visible smart filter PhotoCraft doesn't have, so the menu greys where the command would refuse
+/// (Lock All, or a re-render that would drop that filter). Linked contents that can't be read are left to the command's
+/// own refusal: checking them here would read the linked file on every repaint.
+fn can_set_interpolation(s: &Session) -> std::result::Result<(), String> {
+    let sm = active_smart(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.active_layer.is_some_and(|id| d.doc.effective_locks(id).all) {
+        return Err("the smart object is locked (Lock All)".into());
+    }
+    if let Some(filter) = rendering::unapplied_filters(sm).first() {
+        return Err(format!("the {filter} smart filter is not supported, so the smart object can't be re-rendered"));
+    }
+    Ok(())
+}
 /// A file embedded in an opened PSD is embedded, though PSD import keeps its uuid as a `Linked` path.
 fn has_linked(s: &Session) -> std::result::Result<(), String> {
     let source = &active_smart(s)?.source;
@@ -413,6 +428,7 @@ macro_rules! spec {
 
 mod contents;
 mod filters;
+mod interpolation;
 pub(crate) mod mockup;
 mod placing;
 mod rendering;
@@ -505,6 +521,14 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?} (the placement returns to 100 % of the current contents' own size with rotation, skew, Distort, Perspective and the Warp cleared, centred on the average of the placement's four corners; the smart filters stay; refused with nothing changed when the object can't be re-rendered (a visible filter PhotoCraft doesn't have, or contents that can't be read); one undo step)"##,
             can_reset_transform,
             reset_transform
+        ),
+        spec!(
+            "layer.smartObjects.setInterpolation",
+            "Smart Object Interpolation",
+            &[],
+            r##"{"layer":id?,"interpolation":"nearest"|"nearestNeighbor"|"bilinear"|"bicubic"} → {layer,interpolation} (the resampling the placement is rendered with; the object re-renders from its source in one undo step; the same value again changes nothing; refused with nothing changed when the object can't be re-rendered or is locked (Lock All); the Properties panel's Interpolation menu for a smart object; #12802)"##,
+            can_set_interpolation,
+            interpolation::set_interpolation
         ),
         spec!("layer.smartObjects.saveContents", "Save Contents", &[], "{} (in an Edit Contents document)", is_smart_child, |s, _| {
             let i = s.active_index().ok_or(EngineError::NoDocument)?;

@@ -26,3 +26,9 @@ Check of 2026-12-05 (standards/naming.md rule 4):
 - *Registers, 2026-12-08:* no mark named "Outline Fill" in any class. USPTO Trademark Search (`CM:"outline fill"`): no results. EUIPO TMview ("outline fill"): four figurative marks whose descriptions mention an outline and a fill; none is named Outline Fill. WIPO Global Brand Database (brand name "outline fill"): the closest matches are marks named "Outline" in unrelated classes.
 
 This is a naming record, not a legal determination.
+
+## Filter layers
+
+A filter that stands in the layer stack on its own, applied to the layers beneath it, is a **filter
+layer** (Layer › New Filter Layer, `docs/filter-layers.md`). The name describes the feature in
+plain words and uses no other product's name for it.
