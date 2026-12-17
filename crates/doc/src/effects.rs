@@ -210,6 +210,42 @@ pub struct StrokeFx {
     /// Overprint (PSD `overprint`).
     #[serde(default)]
     pub overprint: bool,
+    /// Dither and Method of a gradient fill, Link with Layer and phase of a pattern fill (#16766).
+    #[serde(default, skip_serializing_if = "StrokeFill::is_default")]
+    pub fill: StrokeFill,
+}
+
+/// A stroke's fill settings beyond its paint (Layer Style › Stroke, #16766): Dither and the
+/// recorded Method of a gradient fill, Link with Layer and the phase of a pattern fill. They stay
+/// whatever the Fill Type, as the dialog keeps a page's values while the type changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(default)]
+pub struct StrokeFill {
+    /// Gradient › Dither (PSD `Dthr`): the gradient's noise, as Gradient Overlay's Dither.
+    pub dither: bool,
+    /// Gradient › Method: the gradient as the Gradient Editor holds it behind the baked render
+    /// stops, as a Gradient Overlay keeps it ([`GradientInterpolation`]). `None`: no recorded
+    /// method, the stops render as they are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interpolation: Option<GradientInterpolation>,
+    /// Pattern › Link with Layer (PSD `Lnkd`): the pattern tiles from the layer, else from the
+    /// canvas origin.
+    pub link: bool,
+    /// Pattern phase (origin offset) in pixels.
+    pub phase: (f32, f32),
+}
+
+impl Default for StrokeFill {
+    fn default() -> Self {
+        StrokeFill { dither: false, interpolation: None, link: true, phase: (0.0, 0.0) }
+    }
+}
+
+impl StrokeFill {
+    /// Whether every setting is the default (the field is then left out of a saved effect).
+    pub fn is_default(&self) -> bool {
+        *self == StrokeFill::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -354,7 +390,12 @@ impl Effect {
         match &mut self {
             Effect::DropShadow(s) | Effect::InnerShadow(s) => cc(&mut s.color),
             Effect::OuterGlow(g) | Effect::InnerGlow(g) => paint(&mut g.paint),
-            Effect::Stroke(s) => paint(&mut s.paint),
+            Effect::Stroke(s) => {
+                paint(&mut s.paint);
+                if let Some(source) = &mut s.fill.interpolation {
+                    source.stops.iter_mut().for_each(|s| cc(&mut s.1));
+                }
+            }
             Effect::ColorOverlay { color, .. } => cc(color),
             Effect::GradientOverlay { gradient, interpolation, .. } => {
                 gradient.stops.iter_mut().for_each(|s| cc(&mut s.1));

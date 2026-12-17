@@ -668,6 +668,9 @@ impl PhotocraftApp {
         let state = self.session.active().ok_or("no document")?;
         let copy = copy || mockup_export_loses_editability(&state.doc, &path);
         self.check_mockup_export(&state.doc, &path, false)?;
+        if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
+            crate::dialogs::save_all::writes_copy(self, doc);
+        }
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
@@ -679,7 +682,7 @@ impl PhotocraftApp {
             self.session.own_mask_overlay(index);
         }
         let st = self.session.active().ok_or("no document")?;
-        ensure_memory_to_save(&st.doc, &path)?;
+        ensure_memory_to_save(&st.doc, &path, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
@@ -876,6 +879,7 @@ impl PhotocraftApp {
         }
         match written {
             Err(e) => {
+                crate::dialogs::save_all::failed(self, doc, &e);
                 self.ui.status = crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &e)]);
                 self.ui.status_error = true;
             }
@@ -957,7 +961,8 @@ impl PhotocraftApp {
             };
         }
         let state = self.session.active().ok_or_else(no_document)?;
-        ensure_memory_to_save(&state.doc, &target).map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
+        ensure_memory_to_save(&state.doc, &target, &settings)
+            .map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
         let (doc, revision) = (state.doc.id, state.revision);
         let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
         let (bytes, warnings) = export(&state.doc, &target, &settings).map_err(EngineError::Other)?;
@@ -1000,17 +1005,18 @@ impl PhotocraftApp {
     }
 }
 
-/// Refuses a save that won't fit in memory, before any encoding starts (#10024): on the web a
-/// failed allocation aborts the module and the unsaved document is lost with it. The document
-/// stays open and unchanged, and the message says how to free memory.
 fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path: &str) -> bool {
     photocraft_engine::file_cmds::mockup_export_loses_editability(doc, photocraft_engine::file_cmds::extension(path).as_deref())
 }
 
-pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str) -> Result<(), String> {
+/// Refuses a save that won't fit in memory, before any encoding starts (#10024): on the web a
+/// failed allocation aborts the module and the unsaved document is lost with it. The document
+/// stays open and unchanged, and the message says how to free memory. `settings` are the ones the
+/// save writes with: a TIFF saved without its layers is charged as the flat file it is (#17243).
+pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str, settings: &ExportSettings) -> Result<(), String> {
     let name = file_open::display_name(path);
-    photocraft_engine::memory_gate::ensure_for_save(&format!("save \u{201c}{name}\u{201d}"), photocraft_io::estimate_export_bytes(doc, path))
-        .map_err(|e| e.to_string())
+    let need = photocraft_io::estimate_export_bytes_with(doc, path, settings.tiff_layers);
+    photocraft_engine::memory_gate::ensure_for_save(&format!("save \u{201c}{name}\u{201d}"), need).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

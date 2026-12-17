@@ -208,6 +208,15 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             ui.label(egui::RichText::new(tl!("Invert has no settings.")).color(t.text_faint));
             return;
         }
+        Adjustment::RawDevelop { .. } => {
+            ui.label(
+                egui::RichText::new(tl!(
+                    "This RAW Develop layer can't be edited in the RAW Develop window yet. Its settings can be changed through automation (layer.setAdjustment)."
+                ))
+                .color(t.text_dim),
+            );
+            return;
+        }
         Adjustment::Unsupported { psd_key, .. } => {
             let template = "This adjustment ({key}) is kept as imported and can't be edited yet.";
             ui.label(egui::RichText::new(crate::i18n::fmt(tl!(template), &[("key", psd_key)])).color(t.text_faint));
