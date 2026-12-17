@@ -140,12 +140,26 @@ pub(crate) fn build_maps_prepared(
                 bevel_paint[i] = if strokes_inside(&strokes) { BevelPaint::Inner } else { BevelPaint::Both };
                 match band {
                     Some(band) => {
-                        // The shape keeps its own (anti-aliased) edge; the stroke adds what lies outside it.
-                        let outline = Map { w, h, v: shape.v.iter().zip(&band.v).map(|(a, s)| if *a > INSIDE_EPS { *a } else { a.max(*s) }).collect() };
-                        let mut maps = bevel_maps(&outline, &Bevel { style: BevelStyle::InnerBevel, ..(*b).clone() }, light, tex, patterns).0;
+                        // Strokes wholly outside (and not a vector outline's): Photoshop embosses outward from
+                        // the shape's own edge across the stroke band, shading the stroke's colour before its
+                        // anti-aliased coverage composites — an Outer Bevel of the shape alone, masked to the
+                        // band, painted inside the outside-stroke composite (#24006). Center and Inside strokes
+                        // keep the combined-outline path below.
+                        let outside_only = strokes_outside_only(&strokes)
+                            && (!matches!(layer.content, photocraft_doc::LayerContent::Shape(_)) || crate::effect_outline(layer).is_some());
+                        let mut maps = if outside_only {
+                            bevel_maps(&shape, &Bevel { style: BevelStyle::OuterBevel, ..(*b).clone() }, light, tex, patterns).0
+                        } else {
+                            // The shape keeps its own (anti-aliased) edge; the stroke adds what lies outside it.
+                            let outline = Map { w, h, v: shape.v.iter().zip(&band.v).map(|(a, s)| if *a > INSIDE_EPS { *a } else { a.max(*s) }).collect() };
+                            bevel_maps(&outline, &Bevel { style: BevelStyle::InnerBevel, ..(*b).clone() }, light, tex, patterns).0
+                        };
+                        // Outside-only emboss shading is clipped to the band, then composited by the band's
+                        // anti-aliased coverage once (paint_outside_strokes_with): masking the map itself by the
+                        // fractional band coverage would count that coverage twice (#24034 review).
                         for m in &mut maps {
                             for (v, s) in m.v.iter_mut().zip(&band.v) {
-                                *v *= s;
+                                *v *= if outside_only { f32::from(*s > 0.0) } else { *s };
                             }
                         }
                         maps
@@ -297,6 +311,16 @@ fn stroke_band(shape: &Map, st: &photocraft_doc::StrokeFx) -> Map {
 /// the layer, as an Inner Bevel does.
 fn strokes_inside(strokes: &[&photocraft_doc::StrokeFx]) -> bool {
     !strokes.is_empty() && strokes.iter().all(|st| stroke_widths(st).1 <= 0.0)
+}
+
+/// `true` if there are strokes and every one lies wholly outside the layer: Stroke Emboss then
+/// shades outward from the shape's edge across the stroke band (#24006).
+fn strokes_outside_only(strokes: &[&photocraft_doc::StrokeFx]) -> bool {
+    !strokes.is_empty()
+        && strokes.iter().all(|st| {
+            let (inside_w, outside_w) = stroke_widths(st);
+            inside_w <= 0.0 && outside_w > 0.0
+        })
 }
 
 /// `true` if an enabled effect painted inside the layer (with its content) blends in a mode
@@ -807,10 +831,24 @@ impl<'a> EffectPass<'a> {
 
     /// Bevel and emboss effects whose paint is `kind`. Inner ones paint into the layer relative
     /// to its `shape`; the others paint the maps as they are.
+    /// Whether Stroke Emboss shades inside the outside-stroke composite instead of over the finished
+    /// layer: strokes wholly outside a non-vector-outline shape (#24006). The maps are then an
+    /// Outer Bevel of the shape masked to the stroke band (see `build_maps_prepared`).
+    fn stroke_emboss_outside(&self) -> bool {
+        if self.vector_outline() {
+            return false;
+        }
+        let strokes: Vec<&photocraft_doc::StrokeFx> = self.items.iter().filter_map(|e| if let Effect::Stroke(st) = e { Some(st) } else { None }).collect();
+        strokes_outside_only(&strokes)
+    }
+
     fn paint_bevel(&self, target: &mut Buffer, kind: BevelPaint, shape: Option<&Map>) {
         for (i, e) in self.rev() {
             if let Effect::BevelEmboss(b) = e
                 && self.maps.bevel_paint[i] == kind
+                // Outside-only Stroke Emboss already shaded the stroke's colour in the outside-stroke
+                // composite; painting it again over the finished layer would emboss inward (#24006).
+                && !(kind == BevelPaint::Both && b.style == BevelStyle::StrokeEmboss && self.stroke_emboss_outside())
             {
                 let map = |k: usize| match shape {
                     Some(shape) => relative_to_shape(self.fx(i, k), shape),
@@ -843,12 +881,18 @@ impl<'a> EffectPass<'a> {
         let base = alloc.clone(work)?;
         let mut acc = alloc.filled(self.big, [0.0; 4])?; // premultiplied Σ share·blended
         let mut cover = alloc.scalar_filled(self.big, 0.0)?;
+        // Outside-only Stroke Emboss needs the band's geometric union (without stroke opacity or
+        // blend): a 0 % opacity stamp still embosses its band, and duplicate transparent stamps
+        // must not strengthen it. The paint cover stays separate (#24006, #24034 review). Only an
+        // enabled Stroke Emboss shades the band; without one the direct merge below is enough.
+        let emboss_outside = self.stroke_emboss_outside() && self.has_stroke_emboss();
+        let mut band_geom = emboss_outside.then(|| alloc.scalar_filled(self.big, 0.0)).transpose()?;
         for st in strokes.iter().copied() {
             let (_, out_w) = stroke_widths(st);
             if out_w <= 0.0 {
                 continue;
             }
-            let share = self.outside_share(st, shape, lay, fields, &mut cover, alloc)?;
+            let share = self.outside_share(st, shape, lay, fields, (&mut cover, band_geom.as_deref_mut()), alloc)?;
             let burst = burst_gradient(st).map(|g| (g, burst_outside(st, outside_field(fields, out_w, self.vector_outline()))));
             // The stroke blended over the backdrop at full coverage.
             let mut blended = alloc.clone(&base)?;
@@ -874,6 +918,51 @@ impl<'a> EffectPass<'a> {
                 }
             }
         }
+        if let Some(band_geom) = band_geom {
+            // Rebuild the composited stroke colour at full band coverage, shade it with the
+            // outside Stroke Emboss once, then composite by the band coverage: painting into each
+            // stroke's blended buffer diluted the shading by the stroke's opacity and dropped a
+            // transparent or Dissolve stroke's emboss (#24034 review). The weight is the larger of
+            // the geometric band and the stacked paint coverage: paint stacking can exceed the
+            // geometry (two opaque stamps over one band), while duplicate transparency must not.
+            let mut band = alloc.filled(self.big, [0.0; 4])?;
+            for ((((out, p), a), &c), &g) in band.px.iter_mut().zip(&base.px).zip(&acc.px).zip(&cover).zip(&band_geom) {
+                let b = c.max(g).min(1.0);
+                if b <= 0.0 {
+                    continue;
+                }
+                let k = (1.0 - c / b).max(0.0);
+                let alpha = p[3] * k + a[3] / b;
+                if alpha > 0.0 {
+                    *out = [(p[0] * p[3] * k + a[0] / b) / alpha, (p[1] * p[3] * k + a[1] / b) / alpha, (p[2] * p[3] * k + a[2] / b) / alpha, alpha.min(1.0)];
+                }
+            }
+            for (i, e) in self.rev() {
+                if let Effect::BevelEmboss(b) = e
+                    && b.style == BevelStyle::StrokeEmboss
+                {
+                    paint_color(&mut band, &self.fx(i, 0), rgb(&b.highlight_color), b.highlight.blend, b.highlight.opacity);
+                    paint_color(&mut band, &self.fx(i, 1), rgb(&b.shadow_color), b.shadow.blend, b.shadow.opacity);
+                }
+            }
+            for (((p, s), &c), &g) in work.px.iter_mut().zip(&band.px).zip(&cover).zip(&band_geom) {
+                let b = c.max(g).min(1.0);
+                if b <= 0.0 {
+                    continue;
+                }
+                let k = 1.0 - b;
+                let alpha = p[3] * k + s[3] * b;
+                if alpha > 0.0 {
+                    *p = [
+                        (p[0] * p[3] * k + s[0] * s[3] * b) / alpha,
+                        (p[1] * p[3] * k + s[1] * s[3] * b) / alpha,
+                        (p[2] * p[3] * k + s[2] * s[3] * b) / alpha,
+                        alpha.min(1.0),
+                    ];
+                }
+            }
+            return Ok(());
+        }
         for ((p, a), c) in work.px.iter_mut().zip(&acc.px).zip(&cover) {
             if *c <= 0.0 {
                 continue;
@@ -887,22 +976,32 @@ impl<'a> EffectPass<'a> {
         Ok(())
     }
 
+    /// Whether an enabled Stroke Emboss will shade the outside stroke band: without one the
+    /// outside-stroke pass needs no geometric band or reconstruction (#24034 review).
+    fn has_stroke_emboss(&self) -> bool {
+        self.items.iter().any(|e| matches!(e, Effect::BevelEmboss(b) if b.style == BevelStyle::StrokeEmboss))
+    }
+
     /// `true` for shape layers without a filled outline, whose vector outline is stroked.
     fn vector_outline(&self) -> bool {
         matches!(self.layer.content, photocraft_doc::LayerContent::Shape(_)) && !self.maps.outline
     }
 
     /// The share of each pixel an outside stroke `st` (outside width `out_w`) takes: its coverage
-    /// × opacity not yet taken by the strokes above, which `cover` accumulates.
+    /// × opacity not yet taken by the strokes above, which `accum.0` accumulates. When `accum.1`
+    /// is given, also accumulates the geometric band union (without stroke opacity or blend) for
+    /// an outside Stroke Emboss to shade even a transparent stroke: nested bands take their
+    /// widest coverage, so duplicate stamps never widen it.
     fn outside_share<A: BufferAlloc>(
         &self,
         st: &photocraft_doc::StrokeFx,
         shape: &Map,
         lay: &Buffer,
         fields: &StrokeFields,
-        cover: &mut [f32],
+        accum: (&mut [f32], Option<&mut [f32]>),
         alloc: &A,
     ) -> Result<Vec<f32>, A::Error> {
+        let (cover, mut band) = accum;
         let (_, out_w) = stroke_widths(st);
         let (w, big) = (self.w, self.big);
         // Shape layers without a filled outline stroke their vector outline, estimated from local
@@ -915,21 +1014,24 @@ impl<'a> EffectPass<'a> {
         let estimated = if vector_outline { fields.vcov.as_deref() } else { None };
         let mut share = alloc.scalar_filled(self.big, 0.0)?;
         for (i, sh) in share.iter_mut().enumerate() {
-            let band = (out_w + 0.5 - d[i]).clamp(0.0, 1.0);
+            let coverage = (out_w + 0.5 - d[i]).clamp(0.0, 1.0);
             // An unfilled outline has no path to measure an edge pixel against: its coverage is
             // estimated from its neighbours, so the stroke fills the rest of the pixel beneath
             // the edge (a hard 0 here let the backdrop show between a line and its stroke).
-            let k = if inside(shape.v[i]) {
+            let geom = if inside(shape.v[i]) {
                 // A vector outline with no estimate (a soft fill) counts as fully covered.
                 let cov = if vector_outline { estimated.and_then(|c| c.get(i)).copied().unwrap_or(1.0) } else { shape.v[i] };
-                band * outline_share(cov, lay.px[i][3])
+                coverage * outline_share(cov, lay.px[i][3])
             } else {
-                band
+                coverage
             };
-            let mut k = k * st.common.opacity;
+            let mut k = geom * st.common.opacity;
             if st.common.blend == BlendMode::Dissolve {
                 let (x, y) = (i64::from(big.x0) + (i % w) as i64, i64::from(big.y0) + (i / w) as i64);
                 k = if k > 0.0 && dissolves_in(x, y, k) { 1.0 } else { 0.0 };
+            }
+            if let Some(u) = band.as_deref_mut() {
+                u[i] = u[i].max(geom);
             }
             *sh = k * (1.0 - cover[i]);
             cover[i] += *sh;

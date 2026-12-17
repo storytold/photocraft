@@ -1411,9 +1411,11 @@ fn an_inside_stroke_emboss_counts_as_an_interior_blend() {
     assert!(!super::composite::blends_inside(&layer(vec![emboss])));
 }
 
-/// #8639 review, measured in the reference application: Stroke Emboss bevels the union of every
-/// enabled Stroke (a 4 px stroke listed over a 10 px one shades the whole 10 px band), and a
-/// stroke at 0 % opacity still has its band embossed over the backdrop.
+/// #8639 review, measured in the reference application: Stroke Emboss bevels the band of every
+/// enabled Stroke, and a stroke at 0 % opacity still has its band embossed over the backdrop.
+/// #24006: strokes wholly outside emboss outward from the shape's own edge (an Outer Bevel of the
+/// shape masked to the band), so the highlight sits within the bevel's reach of the shape edge
+/// (here Size 5: lit 3 px out, gone 5 px out), whatever the band's width beyond that.
 #[test]
 fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
     let stroke = |size: f32, position: StrokePosition, opacity: f32| {
@@ -1435,13 +1437,14 @@ fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
         let m = build_maps(&l, square(60, 20, 40).v, Rect::new(0, 0, 60, 60), &GlobalLight::default(), &no_tex());
         (m.per[n - 1].clone(), m.bevel_paint[n - 1])
     };
-    // 7 px above the shape: inside the 10 px band only; the bevel (light from the top) lights it.
-    let lit = |m: &[Map]| m[0].v[13 * 60 + 30];
+    // 3 px above the shape (y 17; the shape's top is y 20): within the bevel's reach, lit from the top.
+    let lit = |m: &[Map]| m[0].v[17 * 60 + 30];
     let (two, paint) = maps(vec![stroke(4.0, StrokePosition::Outside, 1.0), stroke(10.0, StrokePosition::Outside, 1.0), emboss.clone()]);
     assert!(lit(&two) > 0.1, "{}", lit(&two));
     assert_eq!(paint, BevelPaint::Both);
+    assert_eq!(two[0].v[13 * 60 + 30], 0.0, "7 px out is past the bevel's reach, band or no band");
     let (thin, _) = maps(vec![stroke(4.0, StrokePosition::Outside, 1.0), emboss.clone()]);
-    assert_eq!(lit(&thin), 0.0);
+    assert_eq!(lit(&thin), lit(&two), "the 4 px band already covers the bevel's reach");
     let (clear, _) = maps(vec![stroke(10.0, StrokePosition::Outside, 0.0), emboss.clone()]);
     assert!(lit(&clear) > 0.1, "{}", lit(&clear));
     // Inside only when every stroke is.
