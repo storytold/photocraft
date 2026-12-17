@@ -53,7 +53,7 @@ pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
 pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::show_only;
-use preview::{Above, composite_image};
+use preview::{Above, composite_image, detach_unkept_clips};
 #[cfg(test)]
 use preview::{covering, preview_image};
 pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
@@ -250,23 +250,21 @@ fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::Automat
 
 impl Several {
     /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers'.
-    /// Unclipped: a clipping base that isn't moving would clip them away (#5239).
+    /// Clipped layers whose clipping base is not moving are detached so the hidden base does not
+    /// clip them away (#5239); clipping groups whose base moves with them stay clipped (#22617), except those
+    /// moving whole over a base that lifts only its selected pixels: the rest of that base stays on
+    /// the canvas, so clipped to the lifted part they would vanish over it.
     fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)]) -> Document {
         let mut d = live.clone();
+        // Before `show_only`: whether a group base moves whole reads its children's own visibility.
+        let lifted_ids: Vec<LayerId> = lifted.iter().map(|(id, _)| *id).collect();
+        detach_unkept_clips(&mut d.layers, ids, &lifted_ids);
         show_only(&mut d.layers, ids);
         for id in ids {
-            if let Some(path) = d.path_of(*id) {
-                for n in 1..path.len() {
-                    if let Some(ancestor) = path.get(..n).and_then(|p| d.layer_at_mut(p)) {
-                        ancestor.clipped = false;
-                    }
-                }
-            }
-            if let Some(l) = d.layer_mut(*id) {
-                l.clipped = false;
-                if l.visible {
-                    let _ = preview::use_unfiltered_smart_pixels(live, l);
-                }
+            if let Some(l) = d.layer_mut(*id)
+                && l.visible
+            {
+                let _ = preview::use_unfiltered_smart_pixels(live, l);
             }
         }
         for (id, surf) in lifted {

@@ -496,6 +496,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`); the selected tool stays.
     let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
+    // The rail takes its current tool as the last one used in its group. A shown tool that isn't the selected one is no
+    // choice of the user's, so what the rail reports as last used is dropped then.
+    let shows_selected = current == app.ui.tool;
     let (show_more, ..) = shown(app);
     // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
     let cards = tool_cards::ToolCards::new(app);
@@ -523,7 +526,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         _ => {}
     }
-    if let Some(next) = &out.last_used {
+    if shows_selected && let Some(next) = &out.last_used {
         for slot in slots.iter().chain(std::iter::once(&**extras)) {
             if let Some(tool) = next.get(slot.id)
                 && remembered.get(slot.id) != Some(tool)

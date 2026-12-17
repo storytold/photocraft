@@ -102,20 +102,14 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
     }
 }
 
-/// The two convert commands stay in the catalog, so saved bindings keep working, but the dialog lists only the Type
-/// menu's one toggle, `type.convertTextShape` (#18338).
-pub(crate) fn hidden_in_dialog(b: &craft::keymap::CommandDef) -> bool {
-    matches!(b.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText")
-}
-
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
 /// menus, the panel commands, the tools, and the full-window workspaces.
 pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
-        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA && !hidden_in_dialog(b)),
-        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA && !hidden_in_dialog(b)),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA && !hidden_in_dialog(b)),
-        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA && !hidden_in_dialog(b)),
+        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA),
+        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA),
+        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA),
     ]
 }
 
@@ -423,6 +417,18 @@ pub(crate) fn profiles_of(prefs: &Preferences) -> Profiles {
 /// The keymap the dialog and the offer edit: the rows the runtime catalog binds, the platform the
 /// runtime's keymap is built for, and the preferences' bindings as overrides.
 pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
+    draft_keymap_listing(app, false)
+}
+
+/// The keymap the Keyboard Shortcuts dialog lists. It shows the Type menu's one convert toggle, not the two engine
+/// convert commands behind it (#18338): those stay in the runtime catalog and in [`draft_keymap`], which the `.kys`
+/// imports plan over, so a key saved or imported for either keeps working. The list shows one of them again while a
+/// real key is saved on it (in the preferences or a saved set), so that key can be seen and cleared.
+pub(crate) fn dialog_keymap(app: &PhotocraftApp) -> Keymap {
+    draft_keymap_listing(app, true)
+}
+
+fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Keymap {
     let platform = windows::os_of(app.ctx());
     // The runtime catalog's held rows while they are current; built here before the first frame holds them.
     let rows = match app.framework.catalog_rows_at(app.session.actions().list.revision(), app.session.prefs.catalog_rev()) {
@@ -430,6 +436,13 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
         None => crate::shortcut_dispatch::command_rows(app),
     };
     let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
+    if hide_unsaved_converts {
+        let prefs = app.session.prefs();
+        let keyed = |overrides: craft::keymap::Overrides, id: &str| overrides.get(id).is_some_and(|keys| keys.iter().any(|k| !k.is_empty()));
+        let saved =
+            |id: &str| keyed(keymap_defs::prefs_overrides(prefs), id) || prefs.shortcut_sets.values().any(|set| keyed(keymap_defs::set_overrides(set), id));
+        rows.retain(|row| !matches!(row.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText") || saved(row.command.id.as_str()));
+    }
     // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list.
     // The Menus tab reads the menu rows, which keep them, so a slot hidden earlier can be shown again.
     rows.retain(|row| !row.command.id.starts_with("file.openRecent."));
@@ -490,7 +503,7 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
         id: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         state: if tab == 1 { DialogState::new().with_tab("menus") } else { DialogState::new() },
         profiles: profiles_of(prefs),
-        keymap: draft_keymap(app),
+        keymap: dialog_keymap(app),
         menus: MenusDraft::of_prefs(prefs),
         menus_search: MenusSearch::default(),
         // The tree as the last OK left it; a Cancel left it collapsed (#14338).
