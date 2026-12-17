@@ -68,6 +68,15 @@ fn a_saved_preset_holds_the_tools_their_letters_and_the_default_toggles() {
     );
 }
 
+/// `write` leaves out a tool with no key, so a saved preset must hold Outline Fill, with its letter, to keep it.
+#[test]
+fn a_saved_preset_holds_outline_fill_with_its_letter() {
+    let (_, key) = TOOL_KEYS.iter().find(|(name, _)| *name == "OutlineFill").expect("Outline Fill has a .tbr key");
+    let preset = tbr::read(&save(&mut crate::session())).unwrap();
+    let outline = preset.toolbar.iter().flatten().find(|t| t.key == **key);
+    assert_eq!(outline.map(|t| &t.shortcut), Some(&Shortcut::Text("G".into())), "Outline Fill is in the preset on its letter");
+}
+
 #[test]
 fn a_preset_round_trips_the_lists_their_groups_and_the_letters() {
     let mut s = crate::session();
