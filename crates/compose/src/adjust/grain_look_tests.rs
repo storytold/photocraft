@@ -23,19 +23,22 @@ fn grain_leaves_pure_black_and_white_and_adds_one_encoded_rgb_delta() {
     let canvas = Rect::from_xywh(0, 0, 340, 390);
     let grain = GrainParams::new(91.0, 66.0, 47.0, 103, canvas);
     let rgb = [0.31, 0.47, 0.68];
-    let mut changed = false;
+    let (mut changed, mut clipped) = (false, false);
     for x in -31..39 {
         for hdr in [false, true] {
             assert_eq!(grain_px(&grain, [0.0; 3], x, 13, hdr), [0.0; 3]);
             assert_eq!(grain_px(&grain, [1.0; 3], x, 13, hdr), [1.0; 3]);
         }
         let adjusted = grain_px(&grain, rgb, x, 13, false);
-        let delta = adjusted[0] - rgb[0];
-        changed |= delta.abs() > f32::EPSILON;
-        for channel in 1..3 {
-            assert!((adjusted[channel] - rgb[channel] - delta).abs() < 4.0 * f32::EPSILON, "colour shift at x={x}");
-        }
+        // One encoded shift precedes clipping. At high Amount a single channel
+        // can hit the boundary while the other channels still show the full shift.
+        let delta = super::grain_noise(&grain, x, 13) * grain.amount;
+        let raw = rgb.map(|v| v + delta);
+        clipped |= raw != adjusted;
+        changed |= adjusted != rgb;
+        assert_eq!(adjusted, raw.map(|v| v.clamp(0.0, 1.0)), "colour shift at x={x}");
     }
+    assert!(clipped, "the sample must exercise channel clipping");
     assert!(changed, "the coloured patch received no grain");
 }
 
@@ -95,4 +98,30 @@ fn reduced_grain_on_a_flat_layer_matches_the_per_pixel_reference() {
     let reference = render_reduced_with(&doc, doc.bounds(), w, h, None, 0, false, &mut ReducedStats::default());
     assert!(reference.px.iter().any(|p| (p[0] - reference.px[0][0]).abs() > f32::EPSILON), "the reference lost its grain");
     assert_eq!(reduced.px, reference.px);
+}
+
+#[test]
+fn grain_strength_survives_clipping_near_black_and_white() {
+    let canvas = Rect::from_xywh(0, 0, 400, 300);
+    let spread = |grey: f32, amount, roughness| {
+        let g = GrainParams::new(amount, 25.0, roughness, 17, canvas);
+        let (mut sum, mut squares) = (0.0, 0.0);
+        for y in 0..canvas.height() {
+            for x in 0..canvas.width() {
+                let v = f64::from(grain_px(&g, [grey; 3], x as i32, y as i32, false)[0]);
+                sum += v;
+                squares += v * v;
+            }
+        }
+        let n = f64::from(canvas.width() * canvas.height());
+        (squares / n - (sum / n).powi(2)).sqrt()
+    };
+    let mid = spread(0.5, 50.0, 50.0);
+    assert!((0.08..0.10).contains(&mid), "midtone spread {mid}");
+    assert!((1.9..2.1).contains(&(spread(0.5, 100.0, 50.0) / mid)));
+    assert!((1.6..1.9).contains(&(spread(0.5, 50.0, 0.0) / mid)));
+    for grey in [8.0 / 255.0, 248.0 / 255.0] {
+        let ratio = spread(grey, 50.0, 50.0) / mid;
+        assert!((0.38..0.53).contains(&ratio), "edge spread relative to midtones {ratio}");
+    }
 }

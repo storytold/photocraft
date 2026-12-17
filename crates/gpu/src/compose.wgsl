@@ -601,7 +601,7 @@ fn grain(c: vec3<f32>, p0: vec4<f32>, p1: vec4<f32>, hdr: bool) -> vec3<f32> {
     var e = c;
     if (hdr) { e = sign(c) * pow(abs(c), vec3(1.0 / 2.2)); }
     let l = lum(e);
-    let k = p0.x * clamp(8.0 * min(abs(l), abs(1.0 - l)), 0.0, 1.0);
+    let k = p0.x * clamp(21.0 * min(abs(l), abs(1.0 - l)), 0.0, 1.0);
     let seed = u32(p1.x) | (u32(p1.y) << 16u);
     let o = e + vec3(grain_noise(p0, seed) * k);
     if (hdr) { return sign(o) * pow(abs(o), vec3(2.2)); }

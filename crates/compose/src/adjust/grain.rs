@@ -37,7 +37,7 @@ impl GrainParams {
         // One pixel at Size 0. At full Size, the shorter side adds one cell-width pixel per 256 pixels.
         let growth = pct(size) * edge / 256.0;
         GrainParams {
-            amount: pct(amount) * 0.12,
+            amount: pct(amount) * 0.75,
             inv_cell: 1.0 / (1.0 + growth),
             inv_fine_cell: 1.0 / (1.0 + growth / OCTAVE),
             roughness: pct(roughness),
@@ -84,7 +84,7 @@ fn grain_noise(g: &GrainParams, x: i32, y: i32) -> f32 {
 /// Full strength through the encoded midtones, fading linearly toward black and white.
 #[inline]
 fn tone_weight(l: f32) -> f32 {
-    (8.0 * l.abs().min((1.0 - l).abs())).clamp(0.0, 1.0)
+    (21.0 * l.abs().min((1.0 - l).abs())).clamp(0.0, 1.0)
 }
 
 /// One colour with grain at document pixel (`x`, `y`). `hdr`: a 32-bit document's linear samples,
