@@ -930,6 +930,30 @@ fn image_assets_are_generated_now_and_on_save() {
     assert_eq!(decode(&files[0]).dimensions(), (128, 80));
 }
 
+#[test]
+fn image_assets_refuse_a_layer_name_that_asks_for_thousands_of_files() {
+    let dir = tmp("asset-flood");
+    let s = session(8);
+    let mut d = (*s.active().unwrap().doc).clone();
+    let id = d.layers[0].id;
+    d.layer_mut(id).unwrap().name = (0..5000).map(|i| format!("a{i}.png")).collect::<Vec<_>>().join(",");
+    let (files, errors) = generate_assets(&d, &dir);
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
+#[test]
+fn image_assets_count_a_repeated_file_name_once_against_the_cap() {
+    let dir = tmp("asset-repeats");
+    let s = session(8);
+    let mut d = (*s.active().unwrap().doc).clone();
+    let id = d.layers[1].id;
+    d.layer_mut(id).unwrap().name = vec!["a.png"; 5000].join(",");
+    let (files, errors) = generate_assets(&d, &dir);
+    assert_eq!(files.len(), 1, "the distinct file is written");
+    assert!(!errors.is_empty() && errors.iter().all(|e| e.to_string().contains("already writes")), "the repeats are reported");
+}
+
 /// A Save Document script that closes an earlier clean tab (#11121): the asset generation that
 /// follows re-resolves the saved document's identity, so the shifted list neither skips A's
 /// outputs nor exports some other tab's.
