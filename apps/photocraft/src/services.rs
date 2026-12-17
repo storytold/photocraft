@@ -292,6 +292,13 @@ fn guarded_clipboard_set(mut write: impl FnMut(u32, u32, &[u8]) -> Result<(), St
 /// paste's error rather than a quiet "nothing to paste" (#17999): in a Flatpak, a file outside
 /// the folders the sandbox shares (such as one on a second drive) can't be opened at all.
 fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    image_from_files_within(paths, MAX_CLIPBOARD_IMAGE_BYTES)
+}
+
+/// [`image_from_files`], reading no file larger than `max` bytes. The copied files are anyone's:
+/// only a regular file is opened (a FIFO would block the open, on the UI thread on Windows and
+/// macOS), and a file over `max` is the paste's error rather than read whole (#25471).
+fn image_from_files_within(paths: &[PathBuf], max: u64) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     use std::io::Read;
     let mut unreadable: Option<(PathBuf, std::io::Error)> = None;
     for path in paths {
@@ -307,6 +314,24 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
                 unreadable = Some((path.clone(), error));
             }
         };
+        // The kind and size come first: links are followed (a copied shortcut to a picture
+        // pastes it), but what they lead to must be a regular file of a bounded size.
+        let size = match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(_) => {
+                note(std::io::Error::other("it is not a regular file"));
+                continue;
+            }
+            Err(error) => {
+                note(error);
+                continue;
+            }
+        };
+        if size > max {
+            note(std::io::Error::other(format!("it is larger than {} MB", max >> 20)));
+            continue;
+        }
         let mut head = Vec::with_capacity(256);
         match std::fs::File::open(&path).and_then(|file| file.take(256).read_to_end(&mut head)) {
             Ok(_) => {}
@@ -322,13 +347,19 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
             Some(photocraft_codecs::Format::Tga) if photocraft_codecs::from_extension(ext) != Some(photocraft_codecs::Format::Tga) => continue,
             Some(_) => {}
         }
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
+        // Bounded again as it is read: the file may have grown since it was measured.
+        let mut bytes = Vec::new();
+        match std::fs::File::open(&path).and_then(|file| file.take(max + 1).read_to_end(&mut bytes)) {
+            Ok(_) if bytes.len() as u64 > max => {
+                note(std::io::Error::other(format!("it is larger than {} MB", max >> 20)));
+                continue;
+            }
+            Ok(_) => {}
             Err(error) => {
                 note(error);
                 continue;
             }
-        };
+        }
         if let Ok(img) = photocraft_codecs::decode(&bytes) {
             return Ok(Some((img.width(), img.height(), img.to_rgba8())));
         }
@@ -478,9 +509,9 @@ fn read_file_list(offers_uri_list: Option<bool>, read: impl FnOnce() -> Result<V
     if should_read_file_list(offers_uri_list) { clipboard_read(read()) } else { Ok(None) }
 }
 
-/// Largest clipboard image payload read on Wayland (1 GiB, a 16K × 16K RGBA BMP), so no real
-/// screenshot is turned away, while a broken or hostile source can't make us allocate without end.
-#[cfg(target_os = "linux")]
+/// Largest clipboard image payload read (1 GiB, a 16K × 16K RGBA BMP), on Wayland and from a
+/// copied file, so no real screenshot is turned away, while a broken or hostile source can't make
+/// us allocate without end.
 const MAX_CLIPBOARD_IMAGE_BYTES: u64 = 4 * 16384 * 16384;
 
 /// The clipboard image arboard can't read on Wayland (#2546): arboard 3.6 asks for `image/png`
