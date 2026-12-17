@@ -130,6 +130,7 @@ fn supports_sources(doc: &Document, styles: Option<&PreparedStyles<'_>>) -> bool
                         LayerContent::Shape(shape) => shape.stroke.is_none() || styles.is_none_or(|prepared| find_shape(prepared.shapes, l.id).is_some()),
                         LayerContent::Fill(Fill::Gradient { .. }) => styles.is_none_or(|prepared| find_gradient(prepared.gradients, l.id).is_some()),
                         LayerContent::Fill(Fill::Solid(_) | Fill::Pattern { .. }) => true,
+                        LayerContent::Filter(_) => false,
                     }
             })
     }

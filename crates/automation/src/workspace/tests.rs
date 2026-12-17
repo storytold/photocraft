@@ -1419,6 +1419,7 @@ fn path_free_smart_object_commands_run_in_a_confined_session() {
     let ids = [
         "layer.smartObjects.rasterize",
         "layer.smartObjects.resetTransform",
+        "layer.smartObjects.setInterpolation",
         "layer.smartObjects.newSmartObjectViaCopy",
         "layer.smartObjects.warp",
         "layer.smartObjects.puppetWarp",
@@ -1433,6 +1434,8 @@ fn path_free_smart_object_commands_run_in_a_confined_session() {
     let (mut headless, layer) = headless_with_scaled_smart_object();
     let reset = headless.command_run("layer.smartObjects.resetTransform", serde_json::json!({"layer": layer})).unwrap();
     assert_eq!(reset["transform"][0], 1.0, "{reset}");
+    let sampled = headless.command_run("layer.smartObjects.setInterpolation", serde_json::json!({"layer": layer, "interpolation": "nearest"})).unwrap();
+    assert_eq!(sampled["interpolation"], "nearest", "{sampled}");
     headless.command_run("layer.smartObjects.warp", serde_json::json!({"layer": layer, "style": "arc", "bend": 30})).unwrap();
     headless.command_run("layer.smartObjects.puppetWarp", serde_json::json!({"pins": [{"src": [8, 8], "dst": [9, 8]}], "mode": "rigid"})).unwrap();
     let plane = serde_json::json!([{"src": [[4, 4], [12, 4], [12, 12], [4, 12]], "dst": [[4, 5], [12, 4], [12, 12], [5, 12]]}]);

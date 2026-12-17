@@ -66,6 +66,8 @@ pub(crate) fn layer_identity(layer: &Layer, h: &mut std::collections::hash_map::
             }
         }
         LayerContent::Adjustment(a) => format!("{a:?}").hash(h),
+        // A filter layer's filter shapes the group's alpha beneath it, so the maps.
+        LayerContent::Filter(f) => format!("{f:?}").hash(h),
         LayerContent::Shape(shape) => {
             layer.surface().map_or(0, |s| surface_fp(s, pin)).hash(h);
             format!("{:?}{:?}{:?}{:?}", shape.path, shape.fill, shape.stroke, shape.live).hash(h);
