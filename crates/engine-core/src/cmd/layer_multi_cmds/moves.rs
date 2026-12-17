@@ -321,7 +321,7 @@ pub fn set_position(s: &mut Session, p: &Value) -> Result<Value> {
     let bounds = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        crate::damage::align_bounds(l, doc.bounds(), doc.pixel_format().sample)
+        crate::damage::align_bounds(l, doc, doc.pixel_format().sample)
             .ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no pixels to position", l.name)))?
     };
     // A placement that moves nothing is still refused for a locked layer, as a move is.
