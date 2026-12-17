@@ -75,7 +75,12 @@ fn horizontal_paragraphs_show_the_bottommost_alignment() {
     for order in [vec![2, 1], vec![1, 2], vec![2, 1, 0], vec![0, 2, 1], vec![2]] {
         let mut app = super::super::vertical_align_buttons_tests::new_app(Tool::Type);
         let ids: [LayerId; 3] = std::array::from_fn(|i| {
-            let made = app.run("type.create", json!({"text": "Paragraph", "box": [40 + i * 180, 80, 160, 100]})).unwrap();
+            let params = if i == 2 {
+                json!({"text": "Paragraph", "box": [40 + i * 180, 80, 160, 100]})
+            } else {
+                json!({"text": "Paragraph", "x": 40 + i * 180, "y": 80})
+            };
+            let made = app.run("type.create", params).unwrap();
             let id = LayerId(made["layer"].as_u64().unwrap());
             let align = ["left", "center", "right"][i];
             app.run("type.setStyle", json!({"layer": id.0, "align": align})).unwrap();
