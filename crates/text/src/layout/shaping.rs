@@ -38,7 +38,7 @@ pub(super) fn resolve_run_styles(fonts: &mut FontDb, runs: &[photocraft_doc::tex
 }
 
 /// A style naming a PostScript face the family doesn't carry takes the family the face resolves to.
-fn adopt_postscript_face(fonts: &mut FontDb, s: &mut CharStyle) {
+pub(crate) fn adopt_postscript_face(fonts: &mut FontDb, s: &mut CharStyle) {
     let Some(ps) = s.postscript_name.clone() else {
         return;
     };

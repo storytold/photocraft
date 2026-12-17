@@ -475,6 +475,10 @@ fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
             if let Some(v) = &mut l.video {
                 v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()).for_each(re);
             }
+            // A generative layer's other variations turn with it, as its shown pixels do (#17243).
+            if let Some(g) = &mut l.generative {
+                Arc::make_mut(g).variations.iter_mut().for_each(re);
+            }
             match &mut l.content {
                 LayerContent::Raster(s) => re(s),
                 LayerContent::Text(t) => t.cache.iter_mut().for_each(re),
