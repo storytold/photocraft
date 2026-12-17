@@ -191,6 +191,7 @@ fn layer_sel(
             v["text"] = json!({"text": t.text, "font": t.font_family, "sizePt": t.size_pt});
             if detail {
                 v["text"]["antialias"] = serde_json::to_value(t.antialias).unwrap_or(Value::Null);
+                v["text"]["fractionalWidths"] = json!(t.fractional_widths);
                 v["text"]["runs"] = serde_json::to_value(t.char_runs()).unwrap_or(Value::Null);
                 v["text"]["paragraphs"] = serde_json::to_value(t.paragraph_runs()).unwrap_or(Value::Null);
             }
@@ -258,7 +259,7 @@ mod tests {
         lyr.effects.items.push(photocraft_doc::Effect::default_drop_shadow());
 
         let plain = layer(&lyr);
-        for key in ["antialias", "runs", "paragraphs"] {
+        for key in ["antialias", "fractionalWidths", "runs", "paragraphs"] {
             assert!(plain["text"].get(key).is_none(), "{key}");
         }
         assert!(plain["effects"].get("data").is_none());
