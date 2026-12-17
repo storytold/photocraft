@@ -799,3 +799,18 @@ fn planning_reads_cached_rows_instead_of_rebuilding_them() {
         assert!(rows.as_ref() == Some(&planted), "{}: the plan rebuilt rows the cache held", a.label());
     }
 }
+
+#[test]
+fn cmyk_viewport_uses_cpu_for_ink_blends() {
+    let mut doc = Document::new("CMYK", Size::new(4, 4), ColorMode::Cmyk, SampleType::U8);
+    doc.layers.push(Layer::raster("base", doc.pixel_format()));
+    let mut top = Layer::raster("ink", doc.pixel_format());
+    top.blend = BlendMode::Multiply;
+    doc.layers.push(top);
+    assert!(plan(&doc).is_err());
+    doc.layers[1].visible = false;
+    assert!(plan(&doc).is_ok());
+    doc.layers[1].visible = true;
+    doc.layers[1].blend = BlendMode::Hue;
+    assert!(plan(&doc).is_ok());
+}
