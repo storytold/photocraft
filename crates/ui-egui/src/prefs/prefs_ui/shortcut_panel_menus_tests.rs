@@ -112,22 +112,25 @@ fn rendered_panel_headings_are_alphabetical() {
     // Keep the full Panel Menus list mounted while checking heading positions.
     h.run_steps(3);
     let roster = crate::panels::panel_docking::shortcut_panel_rows(h.state());
-    // The app also exposes headings from the docked panels behind the dialog.
-    // Identify the common ancestor of two shortcut-table headings, then read
-    // only its descendants in screen order.
+    // The dock exposes its own headings. Restrict the query to the named
+    // shortcut dialog, whose Dialog role contains the table's section rows.
+    let dialogs: Vec<_> = h
+        .query_all_by_role(Role::Dialog)
+        .filter(|node| node.accesskit_node().label() == Some("Keyboard Shortcuts and Menus"))
+        .collect();
+    assert_eq!(dialogs.len(), 1, "one shortcut dialog");
+    let dialog = dialogs[0].accesskit_node().id();
+    let ancestors = |node: egui_kittest::Node<'_>| std::iter::successors(node.parent(), |n| n.parent()).map(|n| n.accesskit_node().id()).collect::<Vec<_>>();
     let nodes: Vec<_> = h
         .query_all_by_role(Role::Heading)
+        .filter(|node| ancestors(*node).contains(&dialog))
         .filter_map(|node| {
             let label = node.accesskit_node().label()?.to_string();
             roster.iter().any(|(panel, _, _)| panel == &label).then_some((node, label))
         })
         .collect();
-    let find_heading = |name: &str| nodes.iter().rev().find(|(_, label)| label == name).expect("table heading").0;
-    let ancestors = |node: egui_kittest::Node<'_>| std::iter::successors(node.parent(), |n| n.parent()).map(|n| n.accesskit_node().id()).collect::<Vec<_>>();
-    let other = ancestors(find_heading("Channels"));
-    let table = ancestors(find_heading("Actions")).into_iter().find(|id| other.contains(id)).expect("shared table");
     let mut headings: Vec<_> =
-        nodes.into_iter().filter(|(node, _)| ancestors(*node).contains(&table)).map(|(node, label)| (node.rect().top(), label)).collect();
+        nodes.into_iter().map(|(node, label)| (node.rect().top(), label)).collect();
     headings.sort_by(|a, b| a.0.total_cmp(&b.0));
     let headings: Vec<_> = headings.into_iter().map(|(_, label)| label).collect();
     assert!(headings.len() >= 2, "multiple panel headings are visible: {headings:?}");
