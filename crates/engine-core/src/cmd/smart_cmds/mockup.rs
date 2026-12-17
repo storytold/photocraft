@@ -64,7 +64,7 @@ pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
 }
 
 pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
-    let mode = p["mode"].as_str().unwrap_or("fabric");
+    let mode = p["mode"].as_str().unwrap_or("auto");
     if !matches!(mode, "auto" | "architecture" | "fabric") {
         return Err(other("Choose Architecture or Fabric."));
     }
