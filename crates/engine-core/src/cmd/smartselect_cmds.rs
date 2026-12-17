@@ -326,7 +326,7 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
         // The stroke's own part that survives the layer's transparency (#12918): a click on a
         // transparent pixel keeps nothing, so the result reports no bounds for it.
         if let Some(layer) = layer {
-            kept = drop_transparent(layer, region.clone()).content_bounds();
+            kept = drop_transparent(layer, region.clone(), doc.bounds()).content_bounds();
         }
         let out = match m {
             SelectionMode::Replace => region.clone(),
@@ -337,10 +337,11 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
         // Sample All Layers off on a pixel or type layer: the stroke also drops the layer's fully
         // transparent pixels from the selection it leaves, in every mode (#12919).
         let out = match layer {
-            Some(layer) => drop_transparent(layer, out),
+            Some(layer) => drop_transparent(layer, out, doc.bounds()),
             None => out,
         };
-        doc.selection = (!out.content_bounds().is_empty()).then_some(out);
+        // A full result can have no tiles: its default pixel is selected (#24861).
+        doc.selection = (photocraft_algo::selection::default_selected(&out) || !out.content_bounds().is_empty()).then_some(out);
         Ok(doc.selection.is_some())
     })?;
     let bounds = (!kept.is_empty()).then(|| json!([kept.x0, kept.y0, kept.width(), kept.height()]));
@@ -353,11 +354,19 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
 ///
 /// It visits the selection's own tiles, one at a time, so a stroke costs the tiles the selection
 /// holds, not its bounding box: two small pieces far apart don't make a canvas-sized RGBA buffer.
-fn drop_transparent(layer: &Layer, sel: photocraft_raster::Surface) -> photocraft_raster::Surface {
+///
+/// A selection whose default pixel is selected has no tiles to visit for the pixels it covers by
+/// default: those are cut to the layer's opaque pixels over `canvas` in one pass (#24861).
+fn drop_transparent(layer: &Layer, sel: photocraft_raster::Surface, canvas: Rect) -> photocraft_raster::Surface {
     if !matches!(layer.content, LayerContent::Raster(_) | LayerContent::Text(_)) {
         return sel;
     }
     let Some(surf) = layer.surface() else { return sel };
+    if photocraft_algo::selection::default_selected(&sel) {
+        let mask: Vec<u8> = SurfaceSampler(surf).rgba(canvas).iter().map(|p| if p[3] > 0.0 { 255 } else { 0 }).collect();
+        let opaque = matting::region_surface(&Region { bbox: canvas, mask });
+        return photocraft_algo::selection::combine_surfaces(&sel, &opaque, canvas, f32::min);
+    }
     let coords: Vec<photocraft_geom::TileCoord> = sel.tiles().map(|(tc, _)| *tc).collect();
     let mut out = sel.clone();
     for tc in coords {
@@ -1488,6 +1497,8 @@ mod quick_mode_refusal_tests;
 #[cfg(test)]
 mod quick_transparent_tests;
 
+#[cfg(test)]
+mod quick_add_full_tests;
 #[cfg(test)]
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
