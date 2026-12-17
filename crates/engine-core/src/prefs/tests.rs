@@ -575,6 +575,39 @@ fn whole_section_set_merges_keys() {
 }
 
 #[test]
+fn spring_timing_requires_valid_milliseconds_in_leaf_and_section_edits() {
+    let mut prefs = Preferences::default();
+    let timing = "tools.springLoadedTimingMs";
+    prefs.set(timing, json!(1500)).unwrap();
+    let before = prefs.tools.clone();
+
+    for invalid in [json!(199), json!(5000), json!(333.7), json!("300")] {
+        assert!(prefs.set(timing, invalid.clone()).is_err(), "leaf accepted {invalid}");
+        assert!(prefs.set("tools", json!({"springLoadedTimingMs": invalid, "springLoadedToolShortcuts": false})).is_err(), "section accepted {invalid}");
+        assert_eq!(prefs.tools, before, "a rejected edit leaves all tool preferences intact");
+    }
+
+    prefs.set("tools", json!({"springLoadedTimingMs": 700})).unwrap();
+    assert_eq!(prefs.get(timing), Some(json!(700)));
+    prefs.set("tools", json!({"springLoadedToolShortcuts": false})).unwrap();
+    assert!(!prefs.tools.spring_loaded_tool_shortcuts);
+}
+
+#[test]
+fn spring_timing_section_command_keeps_other_members_and_rejects_invalid_edits() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"path": "tools", "value": {"springLoadedTimingMs": 700, "overscroll": false}})).unwrap();
+    s.execute("prefs.set", json!({"path": "tools", "value": {"springLoadedToolShortcuts": false}})).unwrap();
+    let before = s.prefs().tools.clone();
+    assert_eq!(before.spring_loaded_timing_ms, 700);
+    assert!(!before.overscroll);
+    assert!(!before.spring_loaded_tool_shortcuts);
+
+    assert!(s.execute("prefs.set", json!({"path": "tools", "value": {"overscroll": true, "springLoadedTimingMs": 333.7}})).is_err());
+    assert_eq!(s.prefs().tools, before, "an invalid timing rolls back the entire command");
+}
+
+#[test]
 fn json_round_trip_tolerates_unknown_and_missing_keys() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"interface.theme": "studioLight", "fileHandling.autosaveMinutes": 5, "shortcuts.edit.fill": "Cmd+Shift+F"}}))
@@ -1282,6 +1315,39 @@ fn the_removed_enable_animations_preference_still_loads_and_is_unknown() {
         assert!(s.execute("prefs.set", json!({"path": "interface.enableAnimations", "value": value})).is_err());
     }
     assert!(s.execute("prefs.get", json!({"path": "interface.enableAnimations"})).is_err());
+}
+
+#[test]
+fn resetting_a_tooltips_reader_keeps_the_page_key_and_turns_tooltips_on() {
+    // #17388 review: a file with the page key on and one older reader off loads with tooltips off.
+    // Resetting that older key (or its section) to its default on must turn tooltips back on and must
+    // not write the merged off back over the page's own value.
+    for path in ["interface.showTooltips", "interface"] {
+        let mut s = crate::session();
+        s.load_prefs_json(r#"{"notifications": {"showTooltips": true}, "interface": {"showTooltips": false}}"#).unwrap();
+        assert!(s.prefs().notifications.show_tooltips, "the page key loaded on");
+        assert!(!s.prefs().tooltips_on(), "the older reader off keeps tooltips off");
+        s.execute("prefs.reset", json!({"path": path})).unwrap();
+        assert!(s.prefs().interface.show_tooltips, "the reset key is on again");
+        assert!(s.prefs().notifications.show_tooltips, "the page key stays on through an unrelated reset");
+        assert!(s.prefs().tooltips_on(), "resetting {path} leaves tooltips on");
+    }
+}
+
+#[test]
+fn a_tooltips_reset_never_collapses_the_page_value_and_a_notifications_reset_still_syncs() {
+    // Neighbours: an unrelated reset keeps the raw page value instead of the merged one, and a reset
+    // on the Notifications page still moves the two older readers with it.
+    let mut s = crate::session();
+    s.load_prefs_json(r#"{"notifications": {"showTooltips": true}, "tools": {"showTooltips": false}}"#).unwrap();
+    assert!(!s.prefs().tooltips_on(), "a reader off keeps tooltips off");
+    s.execute("prefs.reset", json!({"path": "performance.historyStates"})).unwrap();
+    assert!(s.prefs().notifications.show_tooltips, "an unrelated reset keeps the page value raw");
+    s.execute("prefs.set", json!({"path": "notifications.showTooltips", "value": false})).unwrap();
+    assert!(!s.prefs().interface.show_tooltips, "writing the page key moves the older readers");
+    s.execute("prefs.reset", json!({"path": "notifications"})).unwrap();
+    assert!(s.prefs().notifications.show_tooltips && s.prefs().interface.show_tooltips, "resetting the page syncs the older readers back on");
+    assert!(s.prefs().tooltips_on());
 }
 
 #[test]

@@ -124,3 +124,19 @@ fn a_levels_layer_keeps_painting_its_mask() {
     assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
     assert!(mask_level(&app, 32, 32) < 1.0, "the mask is painted");
 }
+
+/// The exception follows the layer the script names, not the active one: a named masked Levels layer keeps its
+/// mask fallback while Invert content is active.
+#[test]
+fn a_named_levels_layer_keeps_its_mask_fallback_with_invert_active() {
+    let mut app = app(Tool::MixerBrush);
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    let levels = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.sync_views();
+    app.run("channel.target.composite", json!({})).unwrap();
+    let named = app.with_mask_target("paint.mixerBrush", json!({"layer": levels.0}));
+    assert_eq!(named["target"], json!("mask"));
+    let active = app.with_mask_target("paint.mixerBrush", json!({}));
+    assert!(active.get("target").is_none(), "the active Invert content keeps its refusal");
+}

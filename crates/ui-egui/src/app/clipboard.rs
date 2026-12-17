@@ -174,6 +174,8 @@ impl PhotocraftApp {
             self.os_clip_svg = None;
             self.os_clip_sig = Some(clip_signature(w, h, bytes));
             self.clip_unmirrored = false;
+            // The kinds the menu probed before no longer describe the OS clipboard (#18253).
+            crate::menus::forget_clipboard_kinds(self.ctx());
         }
     }
 
