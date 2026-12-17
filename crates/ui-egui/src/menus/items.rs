@@ -72,6 +72,9 @@ pub(crate) struct ShowAll {
     /// The in-window bar opens that menu again (Show All Menu Items closed it) up to this pass: a few passes, since a
     /// pass egui discards drops the open; none once the bar shows a menu.
     pub(crate) reopen: Option<u64>,
+    /// The menu has shown as its own title's menu in this open: the overflow menu opening then takes its place. A menu
+    /// folded into "…" never has, so it stays whole there.
+    pub(crate) shown_as_title: bool,
 }
 
 /// The menu rows of one state of the app, built once and kept until a fact they show changes

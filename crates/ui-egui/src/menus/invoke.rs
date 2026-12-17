@@ -1373,7 +1373,7 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
 /// now, so an agent sees what was hidden.
 fn show_all_items(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
     let path = super::show_all_path(id).filter(|path| super::TOP_MENUS.contains(&path[0].as_str())).ok_or("no such menu")?;
-    app.menu_show_all = super::ShowAll { full: Some(path[0].clone()), reopen: Some(ctx.cumulative_pass_nr() + 4) };
+    app.menu_show_all = super::ShowAll { full: Some(path[0].clone()), reopen: Some(ctx.cumulative_pass_nr() + 4), shown_as_title: false };
     ctx.request_repaint();
     let items: Vec<Value> = super::menu_rows(app)
         .into_iter()

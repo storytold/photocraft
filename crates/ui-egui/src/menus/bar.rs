@@ -69,14 +69,22 @@ pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     if let Some(title) = command_opened {
         show_all.full = Some(title);
+        show_all.shown_as_title = true;
         ctx.request_repaint();
     } else if show_all.reopen.is_none() && !native {
         // Closed in this run of the bar and the pass before (the bar can run more than once in a pass), or another
-        // menu took its place: moving back to it is a new open, which hides the items again.
+        // menu took its place: another title's, or the overflow menu's once the menu showed under its own title.
+        // Moving back to it is a new open, which hides the items again.
         let closed = !shown.open && !craft::ui::menu::bar::is_open(&ctx);
-        let moved = open_title.is_some_and(|title| show_all.full.as_ref() != Some(&title));
+        let moved = match &open_title {
+            Some(title) => show_all.full.as_ref() != Some(title),
+            None => shown.open && show_all.shown_as_title,
+        };
         if closed || moved {
             show_all.full = None;
+            show_all.shown_as_title = false;
+        } else if open_title.is_some() {
+            show_all.shown_as_title = true;
         }
     }
 }
