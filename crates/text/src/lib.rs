@@ -38,12 +38,14 @@ mod match_font_recognition_tests;
 pub mod opentype_features;
 #[cfg(test)]
 mod opentype_features_per_language_tests;
+mod opentype_language_tags;
 pub mod optical;
 pub mod psd;
 mod psd_path;
 pub mod psd_styles;
 pub mod raster;
 pub mod render;
+mod script_ranges;
 pub mod scripts;
 pub mod served;
 pub mod spell;
