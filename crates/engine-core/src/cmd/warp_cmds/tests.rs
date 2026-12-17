@@ -610,9 +610,12 @@ fn composite_warp_matches_the_existing_composite_and_obeys_cancel() {
     let mut expected = base.clone();
     crate::transform_cmds::composite_over(&mut expected, &top);
     let mut actual = base.clone();
-    composite_warp(&mut actual, &top, &Interrupt::NONE).unwrap();
+    crate::transform_cmds::composite_over_checked(&mut actual, &top, &Interrupt::NONE).unwrap();
     assert_eq!(actual.read_region(r), expected.read_region(r));
     let mut cancelled_result = base.clone();
-    assert!(matches!(composite_warp(&mut cancelled_result, &top, &Interrupt::cancel_only(&|| true)), Err(EngineError::Cancelled)));
+    assert!(matches!(
+        crate::transform_cmds::composite_over_checked(&mut cancelled_result, &top, &Interrupt::cancel_only(&|| true)),
+        Err(EngineError::Cancelled)
+    ));
     assert_eq!(cancelled_result.read_region(r), base.read_region(r));
 }

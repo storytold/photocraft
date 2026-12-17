@@ -344,7 +344,7 @@ fn warp_layer_inner(
                         let (lifted, mut rest) = crate::transform_cmds::split_selected(surf, sel)?;
                         let moved = warp_mesh_surface_checked(&lifted, rect, &map, Fold::IN_PLACE, interp, outline, ctl)?.ok_or(EngineError::Cancelled)?;
                         cancelled(ctl)?;
-                        composite_warp(&mut rest, &moved, ctl)?;
+                        crate::transform_cmds::composite_over_checked(&mut rest, &moved, ctl)?;
                         rest.prune();
                         rest
                     }
@@ -360,7 +360,7 @@ fn warp_layer_inner(
                             warped
                         } else {
                             cancelled(ctl)?;
-                            composite_warp(&mut rest, &warped, ctl)?;
+                            crate::transform_cmds::composite_over_checked(&mut rest, &warped, ctl)?;
                             rest.prune();
                             rest
                         }
@@ -390,42 +390,6 @@ fn warp_layer_inner(
         vm.path = crate::vector_cmds::map_path(&vm.path, None, Some(w))?;
     }
     Ok(())
-}
-
-/// Composite the transparent-default warp into the private result, one tile at a time.
-/// A failed read or write rejects the edit before the document is installed.
-fn composite_warp(dst: &mut Surface, top: &Surface, ctl: &Interrupt) -> Result<()> {
-    let fmt = dst.format();
-    if !fmt.alpha || top.format() != fmt || top.default_pixel().last().is_some_and(|&a| a != 0.0) {
-        return Err(EngineError::Other("incompatible warp surfaces".into()));
-    }
-    let n = fmt.channels();
-    let a = n - 1;
-    for (tile, _) in top.tiles() {
-        cancelled(ctl)?;
-        let r = tile.rect();
-        let pixels = top.try_read_region(r)?;
-        let mut under = dst.try_read_region(r)?;
-        for (dp, tp) in under.chunks_exact_mut(n).zip(pixels.chunks_exact(n)) {
-            let (ta, da) = (tp[a], dp[a]);
-            if ta <= 0.0 {
-                continue;
-            }
-            if ta == 1.0 {
-                dp.copy_from_slice(tp);
-                continue;
-            }
-            let oa = ta + da * (1.0 - ta);
-            if oa > 0.0 {
-                for c in 0..a {
-                    dp[c] = (tp[c] * ta + dp[c] * da * (1.0 - ta)) / oa;
-                }
-            }
-            dp[a] = oa;
-        }
-        dst.try_write_region(r, &under)?;
-    }
-    cancelled(ctl)
 }
 
 /// Source boxes of the smart objects under a warped layer, by layer id.
