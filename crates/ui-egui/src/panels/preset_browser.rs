@@ -1366,6 +1366,12 @@ pub(crate) fn tool_preset_picker_row_items(presets: &[(String, String)], key: &P
 /// and selected that preset, so New, Rename and Delete take the Tool Presets panel menu's paths (its dialogs and
 /// confirmation), and Convert to Brush Preset the panel row menu's.
 pub(crate) fn tool_preset_picker_row_run(app: &mut PhotocraftApp, ctx: &egui::Context, name: &str, command: &str) {
+    // The picker sends the browser row key, including its occurrence for duplicate names.
+    // Bind menu actions to that row even if the selection event arrived on another frame.
+    if tool_presets::row_index(app, name).is_none() {
+        return;
+    }
+    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), name.to_owned());
     let panel_command =
         [ToolPresetsCommand::New, ToolPresetsCommand::Rename, ToolPresetsCommand::Delete].into_iter().find(|known| CommandRef::from(*known).id == command);
     if let Some(command) = panel_command {

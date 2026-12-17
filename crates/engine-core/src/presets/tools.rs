@@ -288,10 +288,9 @@ fn requested_index(presets: &[ToolPreset], name: &str, p: &Value, cmd: &str) -> 
     preset_index(presets, name, occurrence).ok_or_else(|| bad(cmd, format!("no tool preset \"{name}\" at occurrence {occurrence}")))
 }
 
-/// Puts `set` into the list: Replace makes it the list, Append adds each preset after the last row, in its order. While
-/// Sort by Tool is on, the list is then in tool order (a replaced list is sorted, an appended preset goes to its sorted
-/// place). An appended preset whose name is taken gets " 2", " 3"… as `tool.presets.new` gives, because selecting and
-/// the saved list both key on the name. A list that would pass [`MAX_PRESETS`] is refused and nothing changes.
+/// Replace installs the set. Append inserts each row at the end or in tool order when sorting is on.
+/// Print Size retains literal names and authored Replace order. Other sets and file imports number collisions.
+/// A list that would pass `MAX_PRESETS` is refused and nothing changes.
 fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str, literal_names: bool, sort_replace: bool) -> Result<usize> {
     let added = set.len();
     let before = if mode == Mode::Replace { 0 } else { s.presets().tool_presets.len() };
@@ -337,7 +336,7 @@ fn load_set(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad(CMD, format!("no bundled tool preset set \"{other}\" (sets: \"{PRINT_SIZE_SET}\", \"{TYPE_SET}\")"))),
     };
     let mode = mode_param(p, CMD, None)?;
-    let added = take_in(s, set, mode, CMD, true, set_id != PRINT_SIZE_SET)?;
+    let added = take_in(s, set, mode, CMD, set_id == PRINT_SIZE_SET, set_id != PRINT_SIZE_SET)?;
     Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
 }
 
@@ -917,7 +916,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":"rename|delete","preset":name|[names] (exact empty name is addressable),"name":str (rename; a longer name is cut to 240 characters),"allowEmptyName":bool=false (rename only; accepts an exactly empty inline name)}"##,
+            params: r##"{"action":"rename|delete","preset":name|[names] (exact empty name is addressable),"occurrence":integer?=0 (zero-based exact-name match for a scalar preset),"name":str (rename; a longer name is cut to 240 characters),"allowEmptyName":bool=false (rename only; accepts an exactly empty inline name)}"##,
             enabled: always,
             run: edit,
             journal: true,
@@ -977,7 +976,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Convert to Brush Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name (a tool preset of a brush tool)} → {name (the new brush preset, last in the list; a taken name gets " 2", " 3"…),preset,count} (the tool preset stays)"##,
+            params: r##"{"preset":name (a tool preset of a brush tool),"occurrence":integer?=0 (zero-based exact-name match)} → {name (the new brush preset, last in the list; a taken name gets " 2", " 3"…),preset,count} (the tool preset stays)"##,
             enabled: always,
             run: convert,
             journal: true,

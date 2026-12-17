@@ -96,7 +96,7 @@ impl PickerProps {
 pub(super) enum PickerEvent {
     /// The picker opened (`true`) or closed (`false`).
     Open(bool),
-    /// A row was picked: apply the preset of this name.
+    /// A row was picked: apply the preset identified by this browser key.
     Apply(String),
     /// The list's empty part was clicked: clear the picker's selected preset, applying nothing (#19788).
     Deselect,
@@ -105,7 +105,7 @@ pub(super) enum PickerEvent {
     /// A row of the gear menu, or the New button (`ToolPresetsCommand::New`), was picked: run it as the Tool Presets
     /// panel menu does.
     Command(ToolPresetsCommand),
-    /// A row of a preset's right-click menu was picked: the preset's name and the row's command (#19787).
+    /// A row of a preset's right-click menu was picked: the browser key and command (#19787).
     RowMenu(String, String),
     /// The picker was shown at this size, in points, other than the one last reported (#19786).
     Size(egui::Vec2),
