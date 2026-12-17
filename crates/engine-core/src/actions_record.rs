@@ -280,6 +280,15 @@ pub fn replayable(id: &str) -> bool {
             && (shell_view_command(id) || shell_save_command(id) || crate::commands::find(id).is_some_and(|c| c.journal)))
 }
 
+/// A call that keeps nothing: the Customize Toolbar dialog's preset previews (`edit.toolbar` with
+/// `apply: false`) are not steps of the action being recorded (#23793). Saving to a path still
+/// writes a file, so that call is recorded.
+pub fn keeps_nothing(id: &str, params: &Value) -> bool {
+    id == "edit.toolbar"
+        && params.get("apply").and_then(Value::as_bool) == Some(false)
+        && params.get("savePreset").and_then(|save| save.get("path")).and_then(Value::as_str).is_none()
+}
+
 /// File › Save, Save As and Save a Copy, and File › Export › Export As, recorded by the desktop
 /// shell once the file has a path (#2032, #4373, #7207). The shell replays them; batch and
 /// droplets write to their destination folder instead.
