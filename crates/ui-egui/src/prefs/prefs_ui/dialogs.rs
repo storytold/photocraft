@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use craft::host::Host;
 use craft::i18n::Lang;
+use craft::theme::Rgba;
 use craft::theme::variant::Tone;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
@@ -78,12 +79,35 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             Some(Ok(Value::Null))
         }
         crate::dialogs::find_replace_ui::COMMAND => Some(crate::dialogs::find_replace_ui::open(app)),
+        // A path with no area opens no dialog, as in Photoshop (#14295): an alert, or nothing for a subtract-only path.
+        "edit.defineCustomShape"
+            if app.session.is_enabled_with(id, &custom_shape_params(app))
+                && photocraft_engine::edit_menu_cmds::define_custom_shape_refusal(&app.session, crate::menus::targeted_custom_shape_path(app).as_deref())
+                    .is_some() =>
+        {
+            let refusal =
+                photocraft_engine::edit_menu_cmds::define_custom_shape_refusal(&app.session, crate::menus::targeted_custom_shape_path(app).as_deref());
+            if refusal == Some(photocraft_engine::edit_menu_cmds::ShapeRefusal::Empty) {
+                let _ = crate::dialogs::alerts::alert(app, tl!("Could not define the custom shape because the current path is empty."));
+            }
+            Some(Ok(json!({})))
+        }
         "edit.fade" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers" => {
-            if !app.session.is_enabled(id) {
+            // Define Custom Shape judges and stores the path targeted in the Paths panel, as the menu item does.
+            let params = custom_shape_params(app);
+            if !app.session.is_enabled_with(id, &params) {
                 return Some(Err(photocraft_engine::commands::find(id)
                     .map_or("not available".into(), |c| format!("{} is not available right now", c.label.trim_end_matches('…')))));
             }
-            dialog(crate::filter_dialog::open(app, id))
+            // Auto-Blend Layers: the Blend Method radios with their pictures and the two boxes (#14207).
+            if id == crate::dialogs::auto_blend_ui::COMMAND {
+                return dialog(Ok(crate::dialogs::auto_blend_ui::open(app)));
+            }
+            if id == "edit.defineBrushPreset" {
+                dialog(crate::filter_dialog::open_define_brush_preset(app))
+            } else {
+                dialog(crate::filter_dialog::open(app, id))
+            }
         }
         // Photoshop's Content-Aware Fill workspace (caf_ui); the engine command with params
         // still runs directly.
@@ -231,7 +255,13 @@ impl StackDialog for PrefsDialog {
         if let Some(general) = values.get_mut("general").and_then(Value::as_object_mut) {
             general.remove("resetWarningDialogs");
         }
-        Some(json!({"values": values, "page": self.state.selected}))
+        // The Notifications page's two lines have no setting behind them (#17388); keep them out of what
+        // a control client reads and might write back.
+        if let Some(notifications) = values.get_mut("notifications").and_then(Value::as_object_mut) {
+            notifications.remove("intro");
+            notifications.remove("systemAlerts");
+        }
+        Some(json!({"values": values, "page": self.state.selected, "search": self.state.search}))
     }
 
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
@@ -242,8 +272,14 @@ impl StackDialog for PrefsDialog {
                 }
                 self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))
             }
+            // A page picked over automation shows as a pick from the search suggestions does: the typed search
+            // stays and the list closes (#18242).
             "page" => {
-                self.state.selected = value.as_str().ok_or("`page` is not valid: not text")?.to_string();
+                self.state.pick_page(value.as_str().ok_or("`page` is not valid: not text")?);
+                Ok(())
+            }
+            "search" => {
+                value.as_str().ok_or("`search` is not valid: not text")?.clone_into(&mut self.state.search);
                 Ok(())
             }
             _ => Err(format!("the Preferences window has no field `{field}`")),
@@ -294,8 +330,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
             return;
         }
     };
-    let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
-    let doc = doc.pages(pages).rules(rules(app.ctx())).custom_page("cursors");
+    let doc = doc.pages(preference_pages()).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);
@@ -309,6 +344,25 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
     let dialog = PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, range_alert: None, edits: Vec::new() };
     app.framework.dialogs.open(dialog);
+}
+
+pub(crate) fn preference_pages() -> Vec<PageInfo> {
+    let mut pages: Vec<_> = StandardPage::ALL
+        .into_iter()
+        .map(|page| match page {
+            StandardPage::Integrations => PageInfo::new("integrations", "AI Integrations"),
+            // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
+            StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
+            _ => page.info(),
+        })
+        .collect();
+    // The reference application's page order puts Notifications between Workspace and Tools (#17388); the framework
+    // has no such standard page, so the app adds it to its list and the sort below places it.
+    if !pages.iter().any(|page| page.id == "notifications") {
+        pages.push(PageInfo::new("notifications", "Notifications"));
+    }
+    pages.sort_by_key(|page| SECTIONS.iter().position(|(id, _)| *id == page.id).unwrap_or(SECTIONS.len()));
+    pages
 }
 
 /// The language the draft's `interface.language` names, as the code stored in the draft.
@@ -395,7 +449,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
         && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d| d.doc.as_mut())
     {
-        doc.set_color(&key, color);
+        // The Guides, Grid & Slices colour rows draw themselves, so the window's own colour rule does not cover them: the
+        // answer goes to the draft as the row's `#rrggbb`, as the window writes its colour rows.
+        let [r, g, b, _] = Rgba::from(color).0;
+        doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
         ctx.request_repaint();
     }
     if let Err(error) = write_all(app, batches)
@@ -479,3 +536,61 @@ mod find_replace_empty_tests {
 #[cfg(test)]
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
+
+/// The params Define Custom Shape runs with: the path targeted in the Paths panel, if any.
+fn custom_shape_params(app: &PhotocraftApp) -> Value {
+    match crate::menus::targeted_custom_shape_path(app) {
+        Some(path) => json!({"path": path}),
+        None => Value::Null,
+    }
+}
+
+#[cfg(test)]
+#[path = "notifications_page_tests.rs"]
+mod notifications_page_tests;
+
+#[cfg(test)]
+#[path = "quiet_mode_tests.rs"]
+mod quiet_mode_tests;
+
+#[cfg(test)]
+mod language_preview_tests {
+    use super::*;
+
+    #[test]
+    fn changing_language_preserves_the_draft_rebase_and_custom_pages() {
+        if !crate::i18n::needs_catalogs() {
+            return;
+        }
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
+        app.run("prefs.set", json!({"path": "general.autoShowHomeScreen", "value": true})).unwrap();
+        app.run("prefs.set", json!({"path": "interface.showTooltips", "value": true})).unwrap();
+        open_preferences(&mut app, "cursors");
+        assert!(set_draft(&mut app, "general.autoShowHomeScreen", PrefValue::Bool(false)));
+        assert!(set_draft(&mut app, "interface.language", PrefValue::Choice("zh-hans".into())));
+        app.run("prefs.set", json!({"path": "interface.showTooltips", "value": false})).unwrap();
+
+        feed(&mut app);
+
+        let dialog = app.framework.dialogs.get::<PrefsDialog>().unwrap();
+        let doc = dialog.doc.as_ref().unwrap();
+        let pages = doc.pages();
+        assert_eq!(dialog.state.selected, "cursors");
+        assert_eq!(pages[0].id, "general");
+        assert_eq!(pages[1].id, "integrations");
+        assert!(pages.iter().any(|page| page.id == "cursors" && page.custom));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(pages[1].custom);
+
+        let lang = crate::i18n::Lang::from_code("zh-hans").unwrap();
+        let menu = crate::i18n::tr_id(lang, "edit.preferences.integrations", "AI Integrations…");
+        assert_eq!(crate::i18n::framework_i18n().code(dialog.labels), "zh-hans");
+        assert_eq!(pages[1].title, menu.trim_end_matches('…'));
+        assert_eq!(draft_language(doc).as_deref(), Some("zh-hans"));
+        assert_eq!(doc.draft().get::<bool>("general.autoShowHomeScreen"), Some(false));
+        assert_eq!(doc.draft().get::<bool>("interface.showTooltips"), Some(false));
+        assert_eq!(app.session.prefs().interface.language, "en");
+        assert!(app.session.prefs().general.auto_show_home_screen);
+    }
+}

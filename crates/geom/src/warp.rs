@@ -231,6 +231,105 @@ impl StyleWarp {
         (self.o.0 + px * self.size.0, self.o.1 + py * self.size.1)
     }
 
+    /// The point of the box that [`StyleWarp::apply`] maps nearest `(x, y)`: its inverse for a point the warp
+    /// draws on, else the nearest point the warped box reaches.
+    pub fn unapply(&self, x: f64, y: f64) -> (f64, f64) {
+        const N: usize = 32;
+        const STARTS: usize = 6;
+        let at = |s: f64, t: f64| self.apply(self.o.0 + s * self.size.0, self.o.1 + t * self.size.1);
+        let cost = |s: f64, t: f64| {
+            let q = at(s, t);
+            (q.0 - x).powi(2) + (q.1 - y).powi(2)
+        };
+        let mut grid: Vec<(f64, f64, f64)> = Vec::with_capacity((N + 1) * (N + 1));
+        for j in 0..=N {
+            for i in 0..=N {
+                let (s, t) = (i as f64 / N as f64, j as f64 / N as f64);
+                grid.push((s, t, cost(s, t)));
+            }
+        }
+        grid.sort_by(|a, b| a.2.total_cmp(&b.2));
+        // The best grid points that are apart from each other: the nearest point can lie in any of several basins.
+        let mut starts: Vec<(f64, f64)> = Vec::with_capacity(STARTS);
+        for &(s, t, _) in &grid {
+            if starts.iter().all(|&(a, b)| (a - s).abs().max((b - t).abs()) > 0.2) {
+                starts.push((s, t));
+                if starts.len() == STARTS {
+                    break;
+                }
+            }
+        }
+        let mut best = (0.5, 0.5, f64::MAX);
+        for (s0, t0) in starts {
+            let (s, t, d) = self.refine_unapply((s0, t0), (x, y), &at);
+            if d < best.2 {
+                best = (s, t, d);
+            }
+        }
+        (self.o.0 + best.0 * self.size.0, self.o.1 + best.1 * self.size.1)
+    }
+
+    /// Damped Gauss-Newton on the squared distance from `at(s, t)` to `target`, kept to the unit square: a
+    /// coordinate on its bound whose gradient points outward stays there. Returns `(s, t, distance²)`.
+    fn refine_unapply(&self, start: (f64, f64), target: (f64, f64), at: &impl Fn(f64, f64) -> (f64, f64)) -> (f64, f64, f64) {
+        let cost = |s: f64, t: f64| {
+            let q = at(s, t);
+            (q.0 - target.0).powi(2) + (q.1 - target.1).powi(2)
+        };
+        let (mut s, mut t) = start;
+        let mut c = cost(s, t);
+        let mut lambda = 1e-3;
+        for _ in 0..60 {
+            if c < 1e-24 {
+                break;
+            }
+            let h = 1e-6;
+            let (hs, ht) = (if s + h <= 1.0 { h } else { -h }, if t + h <= 1.0 { h } else { -h });
+            let (q, qs, qt) = (at(s, t), at(s + hs, t), at(s, t + ht));
+            let j = [[(qs.0 - q.0) / hs, (qt.0 - q.0) / ht], [(qs.1 - q.1) / hs, (qt.1 - q.1) / ht]];
+            let r = [q.0 - target.0, q.1 - target.1];
+            let g = [j[0][0] * r[0] + j[1][0] * r[1], j[0][1] * r[0] + j[1][1] * r[1]];
+            // Free coordinates: not on a bound with the gradient pushing outward.
+            let free = [!((s <= 0.0 && g[0] > 0.0) || (s >= 1.0 && g[0] < 0.0)), !((t <= 0.0 && g[1] > 0.0) || (t >= 1.0 && g[1] < 0.0))];
+            if !free[0] && !free[1] {
+                break;
+            }
+            let mut a = [[0.0; 2]; 2];
+            for (m, row) in a.iter_mut().enumerate() {
+                for (n, v) in row.iter_mut().enumerate() {
+                    *v = j[0][m] * j[0][n] + j[1][m] * j[1][n];
+                }
+            }
+            let mut moved = false;
+            // Raise the damping until a step lowers the distance.
+            for _ in 0..12 {
+                let (a00, a11) = (a[0][0] * (1.0 + lambda) + 1e-12, a[1][1] * (1.0 + lambda) + 1e-12);
+                let step = match free {
+                    [true, true] => {
+                        let det = a00 * a11 - a[0][1] * a[1][0];
+                        if det.abs() < 1e-300 { [0.0, 0.0] } else { [-(a11 * g[0] - a[0][1] * g[1]) / det, -(a00 * g[1] - a[1][0] * g[0]) / det] }
+                    }
+                    [true, false] => [-g[0] / a00, 0.0],
+                    _ => [0.0, -g[1] / a11],
+                };
+                let (ns, nt) = ((s + step[0]).clamp(0.0, 1.0), (t + step[1]).clamp(0.0, 1.0));
+                let nc = cost(ns, nt);
+                if nc < c {
+                    let gain = c - nc;
+                    (s, t, c) = (ns, nt, nc);
+                    lambda = (lambda / 3.0).max(1e-9);
+                    moved = gain > 1e-18;
+                    break;
+                }
+                lambda *= 4.0;
+            }
+            if !moved {
+                break;
+            }
+        }
+        (s, t, c)
+    }
+
     /// The style as one Bezier patch over its box (every preset is one exactly).
     pub fn mesh(&self) -> BezierMesh {
         let points = self.grid.iter().flatten().map(|p| [self.o.0 + p[0] * self.size.0, self.o.1 + p[1] * self.size.1]).collect();
@@ -429,7 +528,12 @@ fn bernstein(t: f64) -> [f64; 4] {
 }
 
 fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+    std::array::from_fn(|i| {
+        // Split parameters lie in [0, 1]. Opposite-sign endpoints can overflow b - a;
+        // their weighted terms have opposite signs, so that form cannot overflow.
+        // For same-sign endpoints, the difference is finite and keeps the usual rounding.
+        if a[i].is_sign_negative() != b[i].is_sign_negative() { (1.0 - t) * a[i] + t * b[i] } else { a[i] + (b[i] - a[i]) * t }
+    })
 }
 
 /// De Casteljau split of a cubic at `t`: 7 points (left 0..=3, right 3..=6).
@@ -664,8 +768,12 @@ impl BezierMesh {
     }
 
     /// Splits the patch column containing `s` at `s` (a vertical split line). Exact: the surface
-    /// is unchanged. Returns false when `s` is on or too close to an existing boundary.
+    /// is unchanged. Returns false for malformed meshes, at the 64-column limit, or when `s`
+    /// is on or too close to an existing boundary.
     pub fn split_u(&mut self, s: f64) -> bool {
+        if !self.is_valid() || self.us.len() >= 65 {
+            return false;
+        }
         let (pi, a) = Self::locate(&self.us, s);
         if !(0.01..=0.99).contains(&a) {
             return false;
@@ -684,8 +792,12 @@ impl BezierMesh {
         true
     }
 
-    /// Splits the patch row containing `t` at `t` (a horizontal split line). Exact.
+    /// Splits the patch row containing `t` at `t` (a horizontal split line). Exact; rejects
+    /// malformed meshes and splits beyond the 64-row limit.
     pub fn split_v(&mut self, t: f64) -> bool {
+        if !self.is_valid() || self.vs.len() >= 65 {
+            return false;
+        }
         self.transpose();
         let ok = self.split_u(t);
         self.transpose();
@@ -694,8 +806,12 @@ impl BezierMesh {
 
     /// Removes interior vertical boundary `k` (1..us.len()-1), merging its two patch columns.
     /// Exact when the patches came from an unedited split; otherwise the outer control points are
-    /// kept and the inner handles extrapolated.
+    /// kept and the inner handles extrapolated. Returns false without changes for malformed
+    /// meshes or extrapolated handles outside the finite coordinate range.
     pub fn remove_split_u(&mut self, k: usize) -> bool {
+        if !self.is_valid() {
+            return false;
+        }
         if k == 0 || k >= self.us.len().saturating_sub(1) {
             return false;
         }
@@ -709,6 +825,11 @@ impl BezierMesh {
             // De Casteljau inverse: q1 = lerp(p0, p1, a), r2 = lerp(p2, p3, a).
             let p1 = [(q1[0] - (1.0 - a) * p0[0]) / a, (q1[1] - (1.0 - a) * p0[1]) / a];
             let p2 = [(r2[0] - a * p3[0]) / (1.0 - a), (r2[1] - a * p3[1]) / (1.0 - a)];
+            // An edited patch can require handles outside f64's finite range when
+            // merging. Refuse the candidate before replacing any knots or points.
+            if !p1.iter().chain(p2.iter()).all(|v| v.is_finite()) {
+                return false;
+            }
             pts.extend_from_slice(&row[..c0]);
             pts.extend_from_slice(&[p0, p1, p2, p3]);
             pts.extend_from_slice(&row[c0 + 7..]);
@@ -718,8 +839,11 @@ impl BezierMesh {
         true
     }
 
-    /// Removes interior horizontal boundary `k`.
+    /// Removes interior horizontal boundary `k`; rejects malformed meshes and non-finite results.
     pub fn remove_split_v(&mut self, k: usize) -> bool {
+        if !self.is_valid() {
+            return false;
+        }
         self.transpose();
         let ok = self.remove_split_u(k);
         self.transpose();
@@ -762,8 +886,12 @@ impl BezierMesh {
         for _ in 0..12 {
             let h = 1e-5;
             let q = self.eval(s, t);
-            let (qs, qt) = (self.eval(s + h, t), self.eval(s, t + h));
-            let (a, b, c, d) = ((qs[0] - q[0]) / h, (qt[0] - q[0]) / h, (qs[1] - q[1]) / h, (qt[1] - q[1]) / h);
+            // eval clamps parameters to the box. Step inward near the upper edges;
+            // stepping outside would yield a zero derivative and stop refinement.
+            let hs = if s + h <= 1.0 { h } else { -h };
+            let ht = if t + h <= 1.0 { h } else { -h };
+            let (qs, qt) = (self.eval(s + hs, t), self.eval(s, t + ht));
+            let (a, b, c, d) = ((qs[0] - q[0]) / hs, (qt[0] - q[0]) / ht, (qs[1] - q[1]) / hs, (qt[1] - q[1]) / ht);
             let det = a * d - b * c;
             if det.abs() < 1e-12 {
                 break;
@@ -786,16 +914,24 @@ impl BezierMesh {
     /// its anchors and the neighbouring cells and dividers bend with the pull. Then the four inner
     /// control points of the grabbed patch make up the rest, so the grabbed point lands exactly at
     /// its start + `d`. Grabbing near an anchor moves that anchor more, and the inner points less.
+    /// Malformed meshes, non-finite inputs and drags whose result overflows are left unchanged.
     pub fn pull(&mut self, base: &[[f64; 2]], s: f64, t: f64, d: [f64; 2]) {
         /// Within this distance of the mesh border (in 0..1 box units) a grab starts to drag the
         /// border with it; further in, the border stays exactly where it is.
         const BORDER_ZONE: f64 = 0.12;
         /// Falloff radius, in the grabbed patch's size.
         const REACH: f64 = 1.8;
-        if base.len() != self.points.len() || !d.iter().all(|v| v.is_finite()) {
+        if !self.is_valid()
+            || base.len() != self.points.len()
+            || !s.is_finite()
+            || !t.is_finite()
+            || !d.iter().all(|v| v.is_finite())
+            || !base.iter().flatten().all(|v| v.is_finite())
+        {
             return;
         }
-        self.points.copy_from_slice(base);
+        // Keep the last displayed grid until the candidate has finite coordinates.
+        let previous_points = std::mem::replace(&mut self.points, base.to_vec());
         let (cols, rows) = (self.us.len() - 1, self.vs.len() - 1);
         let (pi, a) = Self::locate(&self.us, s);
         let (pj, b) = Self::locate(&self.vs, t);
@@ -933,6 +1069,9 @@ impl BezierMesh {
                 self.smooth_lines((3 * pi).saturating_sub(3), 3 * pi + 7, (3 * pj).saturating_sub(3), 3 * pj + 7);
             }
         }
+        if !self.points.iter().flatten().all(|v| v.is_finite()) {
+            self.points = previous_points;
+        }
     }
 
     /// Makes the tangent equal on both sides of every interior grid line, for the control points
@@ -973,11 +1112,19 @@ impl BezierMesh {
     /// - a handle moves with the two points beside it across its line, and the handle opposite
     ///   it on the same anchor turns the other way (with its two neighbours), so the line keeps
     ///   passing straight through the anchor instead of creasing there.
+    ///
+    /// Malformed meshes, non-finite inputs and drags whose result overflows are left unchanged.
     pub fn drag_point(&mut self, base: &[[f64; 2]], index: usize, d: [f64; 2]) {
-        if base.len() != self.points.len() || index >= base.len() || !d.iter().all(|v| v.is_finite()) {
+        if !self.is_valid()
+            || base.len() != self.points.len()
+            || index >= base.len()
+            || !d.iter().all(|v| v.is_finite())
+            || !base.iter().flatten().all(|v| v.is_finite())
+        {
             return;
         }
-        self.points.copy_from_slice(base);
+        // Keep the last displayed grid until the candidate has finite coordinates.
+        let previous_points = std::mem::replace(&mut self.points, base.to_vec());
         let (nx, ny) = (self.nx(), self.ny());
         let (i, j) = (index % nx, index / nx);
         let mut shift = |i: isize, j: isize, d: [f64; 2]| {
@@ -1025,6 +1172,9 @@ impl BezierMesh {
             }
             // An inner point of a patch has no handle of its own.
             _ => shift(ii, jj, d),
+        }
+        if !self.points.iter().flatten().all(|v| v.is_finite()) {
+            self.points = previous_points;
         }
     }
 

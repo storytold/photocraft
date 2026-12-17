@@ -6,7 +6,7 @@ grid image as Temperature and Tint, scripts/pack_temperature_tint.py). This scri
 local folder (they are observation data and are not committed) and writes the table file the compose crate
 embeds. Usage:
 
-    python scripts/pack_vibrance_modern.py <folder with g33/ exports> crates/compose/src/adjust/vibrance_modern.bin
+    python scripts/pack_vibrance_modern.py <folder with g33/ exports>
 
 Export names: g33/<temperature>_<tint>_<vibrance>_<saturation>.png. The grid image is 1089x33: input colour
 (r, g, b) (level indices 0..32 over 0, 8, ..., 248, 255) sits at flat pixel index r*1089 + g*33 + b.
@@ -18,7 +18,12 @@ first one: from the input grid itself), and each byte of that difference minus t
 red (0 before the first of a line), all wrapping at 256. Positive values are measured more densely: their
 response changes faster with the slider.
 """
-import sys, os, zlib
+import argparse
+import os
+import tempfile
+import zlib
+from pathlib import Path
+
 import numpy as np
 from PIL import Image
 
@@ -39,7 +44,11 @@ def identity():
     return np.stack([r, g, b], axis=-1).astype(np.int16)
 
 
-def main(folder, dest):
+def main(folder):
+    checkout = Path(__file__).resolve().parents[1]
+    dest = checkout / "crates/compose/src/adjust/vibrance_modern.bin"
+    if dest.resolve() != dest:
+        raise SystemExit("Expected the table destination at its regular checkout path.")
     raw = bytearray()
     for axis in range(2):
         for sign, anchors in ((1, POSITIVE), (-1, NEGATIVE)):
@@ -50,9 +59,13 @@ def main(folder, dest):
                 d = np.diff(t - prev, axis=2, prepend=0)
                 raw += (d & 255).astype(np.uint8).tobytes()
                 prev = t
-    with open(dest, 'wb') as fh:
-        fh.write(zlib.compress(bytes(raw), 9))
+    with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
+        packed = Path(staging) / dest.name
+        packed.write_bytes(zlib.compress(bytes(raw), 9))
+        packed.replace(dest)
 
 
 if __name__ == '__main__':
-    main(sys.argv[1], sys.argv[2])
+    parser = argparse.ArgumentParser(description="Pack current-method Vibrance / Saturation response grids.")
+    parser.add_argument("folder", help="folder containing the g33 exports")
+    main(parser.parse_args().folder)

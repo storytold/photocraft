@@ -29,6 +29,53 @@ fn named_face_metadata_replaces_old_postscript_identity() {
     assert_eq!(style.postscript_name.as_deref(), Some("ExplicitFace"));
 }
 
+#[test]
+fn a_family_choice_discards_stale_labels_and_preserves_compatible_styles() {
+    let mut style = CharStyle { font_family: "Old Family".into(), font_style: "Outline".into(), weight: 400, italic: false, ..Default::default() };
+    apply_char_props(&mut style, &json!({"weight": 400, "italic": false}));
+    assert_eq!(style.font_style, "Outline");
+    assert!(style.postscript_name.is_none());
+
+    apply_char_props(&mut style, &json!({"font": "Inter"}));
+    assert_eq!(style.font_family, "Inter");
+    assert!(style.font_style.is_empty());
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-Regular"));
+
+    apply_char_props(&mut style, &json!({"family": "Inter", "fontStyle": "SemiBold"}));
+    assert_eq!(style.font_style, "SemiBold");
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-SemiBold"));
+
+    apply_char_props(&mut style, &json!({"family": "Inter"}));
+    assert_eq!(style.font_style, "SemiBold", "the new family's chosen face has the same label");
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-SemiBold"));
+
+    apply_char_props(&mut style, &json!({"fontStyle": "Bold Italic"}));
+    apply_char_props(&mut style, &json!({"font": "Uninstalled Font for Family Change"}));
+    assert_eq!((style.weight, style.italic), (700, true));
+    assert_eq!(style.font_style, "Bold Italic", "keep the requested weight and slant label without an exact face");
+    assert!(style.postscript_name.is_none());
+}
+
+#[test]
+fn the_default_family_face_keeps_its_subfamily_without_a_postscript_name() {
+    let mut style = CharStyle { font_family: "New Family".into(), font_style: "Old Outline".into(), weight: 400, ..Default::default() };
+    let face = photocraft_text::fonts::FaceInfo {
+        family: "New Family".into(),
+        style: "Regular".into(),
+        postscript_name: None,
+        weight: 400.0,
+        italic: false,
+        axes: Vec::new(),
+        font_axes: Vec::new(),
+        instances: Vec::new(),
+    };
+
+    keep_family_face(&mut style, Some(face));
+
+    assert_eq!(style.font_style, "Regular");
+    assert!(style.postscript_name.is_none());
+}
+
 /// #3556: a font named by family stores the installed face's PostScript name, so PSD export
 /// names a real font instead of inventing "<Family>-Regular" that Photoshop calls missing.
 #[test]
@@ -87,6 +134,22 @@ fn absurd_type_size_and_tracking_are_rejected_as_bad_params() {
         Err(EngineError::BadParams { cmd, .. }) if cmd == "type.setStyle"
     ));
     assert_eq!(text_layer(&s, id).runs, before.runs);
+}
+
+#[test]
+fn set_style_accepts_hundredth_of_a_point_sizes() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"text": "abc", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    for size in [json!(0.01), json!(0.01_f32)] {
+        s.execute("type.setStyle", json!({"layer": id, "size": size})).unwrap();
+        assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.01);
+    }
+    let before = s.active().unwrap().history.entries().len();
+    assert!(matches!(
+        s.execute("type.setStyle", json!({"layer": id, "size": 0.009})),
+        Err(EngineError::BadParams { cmd, .. }) if cmd == "type.setStyle"
+    ));
+    assert_eq!(s.active().unwrap().history.entries().len(), before);
 }
 
 /// A font that arrives after the layer was drawn (served fonts on the web) re-renders it with
@@ -249,7 +312,7 @@ fn auto_name_follows_the_text() {
     assert_eq!(layer_name_of(&s, id), "Lorem Ipsum");
     s.execute("type.edit", json!({"layer": id, "replace": {"start": 0, "end": 11, "text": "H"}, "coalesce": "k"})).unwrap();
     s.execute("type.edit", json!({"layer": id, "replace": {"start": 1, "end": 1, "text": "eading\nsecond line"}, "coalesce": "k"})).unwrap();
-    assert_eq!(layer_name_of(&s, id), "Heading");
+    assert_eq!(layer_name_of(&s, id), "Headingsecond line", "every line, run together (#12047)");
     // Emptied, the name is the default one and keeps following.
     s.execute("type.edit", json!({"layer": id, "text": ""})).unwrap();
     assert_eq!(layer_name_of(&s, id), "Type Layer");
@@ -396,20 +459,20 @@ fn size_keys_step_each_run_and_respect_layer_scale() {
     s.execute("type.setStyle", json!({"layer": id, "range": [6, 11], "size": 20})).unwrap();
     s.execute("type.increaseSize", json!({})).unwrap();
     let sizes = |s: &Session| text_layer(s, id).char_runs().iter().map(|r| r.style.size_pt).collect::<Vec<_>>();
-    assert_eq!(sizes(&s), vec![14.0, 22.0], "every run grows by 2 pt");
+    assert_eq!(sizes(&s), vec![13.0, 21.0], "every run grows by 1 pt");
     s.execute("type.decreaseSizeMore", json!({"range": [0, 5]})).unwrap();
-    assert_eq!(sizes(&s)[0], 4.0, "only the range, by 10 pt");
-    for _ in 0..2 {
+    assert_eq!(sizes(&s)[0], 8.0, "only the range, by 5 pt");
+    for _ in 0..7 {
         s.execute("type.decreaseSize", json!({"range": [0, 5]})).unwrap();
     }
-    assert_eq!(sizes(&s)[0], TYPE_SIZE_MIN_PT as f32, "never below the smallest size");
+    assert_eq!(sizes(&s)[0], SIZE_KEY_MIN_PT, "the keys stop at their smallest size");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(sizes(&s)[0], 2.0, "one undo step per press");
 
     let scaled = s.execute("type.create", json!({"x": 0, "y": 80, "text": "Big", "size": 12})).unwrap()["layer"].as_u64().unwrap();
     s.execute("type.edit", json!({"layer": scaled, "transform": [2.0, 0.0, 0.0, 2.0, 0.0, 80.0]})).unwrap();
     s.execute("type.increaseSize", json!({"layer": scaled})).unwrap();
-    assert_eq!(text_layer(&s, scaled).char_runs()[0].style.size_pt, 13.0, "a 200% layer shows 24 pt and steps to 26 pt");
+    assert_eq!(text_layer(&s, scaled).char_runs()[0].style.size_pt, 12.5, "a 200% layer shows 24 pt and steps to 25 pt");
 }
 
 #[test]
@@ -429,10 +492,118 @@ fn size_keys_need_a_type_layer() {
 fn auto_name_skips_leading_blank_lines() {
     let mut s = session();
     let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "\n  \nHello\nworld"})).unwrap()["layer"].as_u64().unwrap();
-    assert_eq!(layer_name_of(&s, id), "Hello");
+    assert_eq!(layer_name_of(&s, id), "Helloworld", "the blank lines add nothing, the rest is run together");
     s.execute("type.edit", json!({"layer": id, "replace": {"start": 0, "end": 0, "text": "\n"}})).unwrap();
     s.execute("type.edit", json!({"layer": id, "text": "\n\nGoodbye"})).unwrap();
     assert_eq!(layer_name_of(&s, id), "Goodbye");
+}
+
+/// #12047: the name comes from every line of the text, run together without a separator, and is
+/// cut at 63 characters, counted as characters so a multi-byte line is not cut in half.
+#[test]
+fn a_layer_name_takes_every_line_and_cuts_at_63_characters() {
+    assert_eq!(layer_name("Hello\nB CA"), "HelloB CA");
+    assert_eq!(layer_name("  Hello  \n\n B CA  "), "HelloB CA", "spaces are trimmed, a blank line adds nothing");
+    assert_eq!(layer_name("\n\n"), "Type Layer");
+    // 80 characters of two-byte text: the cut is after the 63rd character, not the 63rd byte.
+    let text = format!("{}\n{}", "é".repeat(40), "ü".repeat(40));
+    let name = layer_name(&text);
+    assert_eq!(name.chars().count(), 63, "63 characters, not 63 bytes ({} bytes)", name.len());
+    assert_eq!(name, format!("{}{}", "é".repeat(40), "ü".repeat(23)));
+    assert_eq!(layer_name("a".repeat(200).as_str()), "a".repeat(63));
+}
+
+/// #12047: a layer named by the previous rule (first non-empty line, cut at 40 characters) came
+/// from its text too, so it keeps following the text after the rule changed.
+#[test]
+fn a_name_the_previous_rule_gave_still_follows_the_text() {
+    let mut s = session();
+    let multi = s.execute("type.create", json!({"x": 0, "y": 0, "text": "Hello\nworld"})).unwrap()["layer"].as_u64().unwrap();
+    let long_text = "x".repeat(50);
+    let long = s.execute("type.create", json!({"x": 0, "y": 40, "text": long_text})).unwrap()["layer"].as_u64().unwrap();
+    // As a document saved before the rule changed has them.
+    s.execute("layer.renameLayer", json!({"layer": multi, "name": "Hello"})).unwrap();
+    s.execute("layer.renameLayer", json!({"layer": long, "name": "x".repeat(40)})).unwrap();
+    for id in [multi, long] {
+        let l = s.active().unwrap().doc.layer(LayerId(id)).unwrap();
+        assert!(is_auto_named(l, None), "layer {id}: {} was its text's name", l.name);
+    }
+    s.execute("type.edit", json!({"layer": multi, "text": "Bye"})).unwrap();
+    assert_eq!(layer_name_of(&s, multi), "Bye");
+    s.execute("type.edit", json!({"layer": long, "text": "Short"})).unwrap();
+    assert_eq!(layer_name_of(&s, long), "Short");
+    // A name that is neither rule's is still the user's.
+    let mine = s.execute("type.create", json!({"x": 0, "y": 80, "text": "Hello\nworld"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.renameLayer", json!({"layer": mine, "name": "Hell"})).unwrap();
+    assert!(!is_auto_named(s.active().unwrap().doc.layer(LayerId(mine)).unwrap(), None));
+}
+
+/// #12047: a saved Duplicate Layer copy of a layer the previous rule named ("Hello copy",
+/// "Hello copy 2" for the text "Hello\nworld") came from its text too, so it follows the text
+/// like the layer itself; a copy name the user typed stays theirs.
+#[test]
+fn a_saved_copy_of_a_previous_rule_name_still_follows_the_text() {
+    let mut s = session();
+    let mut copies = Vec::new();
+    for (y, name) in [(0, "Hello copy"), (40, "Hello copy 2")] {
+        let id = s.execute("type.create", json!({"x": 0, "y": y, "text": "Hello\nworld"})).unwrap()["layer"].as_u64().unwrap();
+        // As a document saved before the rule changed has them.
+        s.execute("layer.renameLayer", json!({"layer": id, "name": name})).unwrap();
+        let l = s.active().unwrap().doc.layer(LayerId(id)).unwrap();
+        assert!(is_auto_named(l, None), "{name} was named from its text");
+        assert!(!is_auto_named(l, Some(name)), "{name} typed by the user stays theirs");
+        copies.push(id);
+    }
+    // A reopened document has no record of typed names: only the names decide.
+    if let Some(d) = s.active_mut() {
+        d.typed_names.clear();
+    }
+    s.execute("type.edit", json!({"layer": copies[0], "text": "Bye"})).unwrap();
+    assert_eq!(layer_name_of(&s, copies[0]), "Bye");
+    s.execute("type.edit", json!({"layer": copies[1], "text": "Bye"})).unwrap();
+    assert_eq!(layer_name_of(&s, copies[1]), "Bye");
+    // A copy of some other root is the user's.
+    let other = s.execute("type.create", json!({"x": 0, "y": 80, "text": "Hello\nworld"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.renameLayer", json!({"layer": other, "name": "Hell copy"})).unwrap();
+    assert!(!is_auto_named(s.active().unwrap().doc.layer(LayerId(other)).unwrap(), None));
+}
+/// #12047: `is_auto_named` still recognises the names the new rule gives, including a
+/// Duplicate Layer copy of one, so those layers keep following their text; a name the user gave
+/// is theirs. The Type tool's generic "Layer N" name is not an automatic one: it stands while the
+/// text is edited, and the commit's `type.edit` with `name` is what renames the layer.
+#[test]
+fn the_new_auto_names_and_their_copies_are_recognised() {
+    let auto_named = |s: &Session, id: u64, typed: Option<&str>| is_auto_named(s.active().unwrap().doc.layer(LayerId(id)).unwrap(), typed);
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Hello\nB CA"})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(layer_name_of(&s, id), "HelloB CA");
+    assert!(auto_named(&s, id, None), "the name came from all its lines");
+    s.execute("layer.select", json!({"layer": id})).unwrap();
+    s.execute("layer.duplicate", json!({})).unwrap();
+    let copy = s.active().unwrap().active_layer.unwrap().0;
+    assert_eq!(layer_name_of(&s, copy), "HelloB CA copy");
+    assert!(auto_named(&s, copy, None), "so is its Duplicate Layer copy");
+    assert!(auto_named(&s, copy, Some("HelloB CA")), "and the copy of a layer the user named");
+    s.execute("type.edit", json!({"layer": copy, "text": "Goodbye"})).unwrap();
+    assert_eq!(layer_name_of(&s, copy), "Goodbye", "the copy follows its new text");
+    s.execute("layer.select", json!({"layer": id})).unwrap();
+    s.execute("layer.duplicate", json!({})).unwrap();
+    let second = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("layer.renameLayer", json!({"layer": second, "name": "My Brand"})).unwrap();
+    assert!(!auto_named(&s, second, Some("My Brand")), "a name the user typed is kept");
+    s.execute("type.edit", json!({"layer": second, "text": "Fine"})).unwrap();
+    assert_eq!(layer_name_of(&s, second), "My Brand");
+    // The Type tool's flow: "Layer N" while the text is edited, the text's name from the commit.
+    let tool =
+        s.execute("type.create", json!({"x": 0, "y": 80, "text": "Lorem Ipsum", "name": "Layer 3", "coalesce": "k"})).unwrap()["layer"].as_u64().unwrap();
+    assert!(!auto_named(&s, tool, Some("Layer 3")), "the generic name is not one its text gave it");
+    s.execute("type.edit", json!({"layer": tool, "replace": {"start": 0, "end": 11, "text": "Hi\nthere"}, "coalesce": "k"})).unwrap();
+    assert_eq!(layer_name_of(&s, tool), "Layer 3", "it keeps \"Layer N\" while the text is edited");
+    s.execute("type.edit", json!({"layer": tool, "name": layer_name("Hi\nthere"), "coalesce": "k"})).unwrap();
+    assert_eq!(layer_name_of(&s, tool), "Hithere", "the commit names it after all its lines");
+    assert!(auto_named(&s, tool, Some("Hithere")), "and from then on it follows its text");
+    s.execute("type.edit", json!({"layer": tool, "text": "Later", "coalesce": "k"})).unwrap();
+    assert_eq!(layer_name_of(&s, tool), "Later");
 }
 
 #[test]
@@ -1068,4 +1239,25 @@ fn apply_box_clamps_sizes_to_a_finite_minimum_and_maximum() {
     assert_eq!((t.transform.m[4], t.transform.m[5]), (5.0, 6.0));
     apply_box(&mut t, [0.0, 0.0, -20.0, 0.25]);
     assert_eq!(box_size(&t), (1.0, 1.0));
+}
+
+/// #6685: the `digits` key takes the Arabic-script digit styles; the layer text keeps the digits as typed.
+#[test]
+fn digits_take_the_arabic_script_styles_and_keep_the_typed_text() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 5, "y": 50, "text": "Room 42, 7", "size": 30, "digits": "persian"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.setStyle", json!({"layer": id, "range": [5, 7], "digits": "arabicIndic"})).unwrap();
+    let t = text_layer(&s, id);
+    assert_eq!(t.text, "Room 42, 7", "the typed digits stay");
+    let mut drawn = Vec::new();
+    let mut at = 0;
+    for r in t.char_runs() {
+        drawn.extend(std::iter::repeat_n(r.style.digits, t.text[at..at + r.len].chars().count()));
+        at += r.len;
+    }
+    let (p, a) = (Digits::Persian, Digits::ArabicIndic);
+    assert_eq!(drawn, [p, p, p, p, p, a, a, p, p, p], "the range takes Arabic-Indic, the rest keeps Persian");
+    for bad in ["arabic", "ArabicIndic", "farsi"] {
+        assert!(s.execute("type.setStyle", json!({"layer": id, "digits": bad})).is_err(), "{bad}");
+    }
 }
