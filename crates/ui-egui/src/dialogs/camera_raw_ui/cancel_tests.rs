@@ -26,7 +26,7 @@ fn app() -> Box<PhotocraftApp> {
     let st = app.session.active().unwrap();
     let layer = st.active_layer.unwrap();
     let surface = st.doc.layer(layer).unwrap().surface().unwrap().clone();
-    open_pixels(&mut app, &ctx, layer, surface, CameraRaw::default(), Coverage::None, Target::NewFilter).unwrap();
+    open_pixels(&mut app, &ctx, layer, surface, CameraRaw::default(), Coverage::None, Target::NewFilter(json!("pixels"))).unwrap();
     app
 }
 

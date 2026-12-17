@@ -237,6 +237,7 @@ fn open_session(
     let source = Arc::new(PcRawSource::new(SourceInit {
         proxy,
         selection,
+        gray: matches!(&target, Target::NewFilter(t) if photocraft_engine::channel_cmds::gray_target(&json!({"target":t})).is_some()),
         proxy_size: (pw, ph),
         full_size: (w, h),
         block: k,
@@ -278,7 +279,7 @@ fn open_session(
         raw_open = Some(start.raw);
     }
     let raw_target = match target {
-        Target::NewFilter => RawTarget::Filter,
+        Target::NewFilter(_) => RawTarget::Filter,
         Target::SmartFilter(_) => RawTarget::SmartFilter,
         Target::OpenRaw => RawTarget::OpenRaw,
     };
@@ -315,7 +316,7 @@ fn open_session(
         #[cfg(test)]
         gpu,
     });
-    if target == Target::OpenRaw {
+    if raw_target == RawTarget::OpenRaw {
         super::filmstrip::sync_pictures(app, ctx);
     }
     Ok(())
