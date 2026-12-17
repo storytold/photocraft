@@ -117,3 +117,20 @@ fn switching_documents_before_the_double_click_settles_opens_no_dialog() {
     h.run_steps(10);
     assert!(h.state().framework.dialogs.is_empty(), "the double click was on another document");
 }
+
+#[test]
+fn closing_the_document_before_the_double_click_settles_opens_no_dialog() {
+    let mut h = harness();
+    h.state_mut().run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    assert!(h.state_mut().session.set_active(0));
+    h.run_steps(3);
+    let at = button_rect(&h).center();
+    click(&mut h, at);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(1);
+    // The next document takes index 0 and stays the active one at that index.
+    h.state_mut().session.close(0);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(10);
+    assert!(h.state().framework.dialogs.is_empty(), "the double click was on a document that is gone");
+}
