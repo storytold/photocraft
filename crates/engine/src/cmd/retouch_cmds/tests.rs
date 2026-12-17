@@ -1132,6 +1132,65 @@ fn patch_preview_matches_the_command_and_its_coarse_solve_is_close() {
     assert!(patch_preview(&s, &json!({"offset": [500, 0]}), 64, 1).is_err());
 }
 
+/// A Patch preserves unselected colour channels and alpha, and commits the exact single-channel preview.
+#[test]
+fn patch_selected_colour_channel_matches_preview_and_preserves_other_channels() {
+    for depth in DEPTHS {
+        for (channel, name) in ["red", "green", "blue"].into_iter().enumerate() {
+            for mode in ["source", "destination"] {
+                for transformed in [false, true] {
+                    let mut s = session(112, 64, depth, "rgb");
+                    paint_layer(&mut s, |x, y| if (15..33).contains(&x) && (30..34).contains(&y) { [0.1, 0.2, 0.3, 1.0] } else { [1.0; 4] });
+                    let (selection_x, offset) = if mode == "source" { (64, -56) } else { (8, 56) };
+                    s.execute("select.rect", json!({"x": selection_x, "y": 16, "width": 32, "height": 32})).unwrap();
+                    s.execute("channel.target", json!({"channel": name})).unwrap();
+                    let before = s.active().unwrap().doc.clone();
+                    let id = s.active().unwrap().active_layer.unwrap();
+                    let original = before.layer(id).unwrap().surface().unwrap();
+                    let mut params = json!({"mode": mode, "offset": [offset, 0], "deselect": true});
+                    if transformed {
+                        params["rotate"] = json!(90);
+                        params["scaleX"] = json!(125);
+                    }
+                    let (preview, _) = patch_preview(&s, &params, u64::MAX, 1).unwrap();
+                    let shown = preview.layer(id).unwrap().surface().unwrap();
+                    let steps = s.active().unwrap().history.past_len();
+                    s.execute("paint.patch", params).unwrap();
+                    let committed = s.active().unwrap().doc.clone();
+                    let actual = committed.layer(id).unwrap().surface().unwrap();
+                    let context = format!("depth {depth}, {name}, {mode}, transformed {transformed}");
+                    let mut changed = false;
+                    for y in 0..64 {
+                        for x in 0..112 {
+                            for component in 0..4 {
+                                let old = original.sample_channel(x, y, component);
+                                let new = actual.sample_channel(x, y, component);
+                                assert_eq!(new, shown.sample_channel(x, y, component), "{context}: preview at {x},{y}, component {component}");
+                                if component == channel {
+                                    changed |= (new - old).abs() > 0.05;
+                                } else {
+                                    assert_eq!(new, old, "{context}: protected component {component} at {x},{y}");
+                                }
+                            }
+                        }
+                    }
+                    assert!(changed, "{context}: the selected channel must actually change");
+                    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+                    assert!(committed.selection.is_none());
+                    s.execute("edit.undo", json!({})).unwrap();
+                    assert!(s.active().unwrap().doc.selection.is_some());
+                    let restored = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+                    for y in 0..64 {
+                        for x in 0..112 {
+                            assert_eq!(restored.rgba(x, y), original.rgba(x, y), "{context}: Undo at {x},{y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Check that both selection directions rotate the sample and that preview, commit, and Undo agree.
 #[test]
 fn transformed_patch_rotates_the_texture_in_both_directions() {
