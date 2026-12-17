@@ -191,6 +191,18 @@ pub fn stroke_brush(base: &BrushSettings, p: &Value) -> BrushSettings {
     }
 }
 
+fn queued_remove_pressure_size(base: bool, entry: &Value) -> bool {
+    flag(entry, "pressureSize", base)
+}
+
+/// Brush for the tint of a queued Remove stroke, including the pressure-sizing choice
+/// of that stroke. Older entries without the choice still use the session brush.
+pub fn queued_remove_brush(base: &BrushSettings, entry: &Value) -> BrushSettings {
+    let mut brush = stroke_brush(base, entry);
+    brush.pressure_size = queued_remove_pressure_size(brush.pressure_size, entry);
+    brush
+}
+
 /// Parse the shared brush params into a stroke on a layer (`None` when an alpha channel or the
 /// Quick Mask is targeted).
 fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<LayerId>)> {
@@ -254,7 +266,7 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
 }
 
 /// #18659 was measured for Erase to History in Brush mode on RGB/8 layer pixels.
-fn history_eraser_takes_time(s: &Session, p: &Value, cmd: &str) -> bool {
+pub fn history_eraser_takes_time(s: &Session, p: &Value, cmd: &str) -> bool {
     cmd == "paint.historyBrush"
         && flag(p, "eraseToHistory", false)
         && !flag(p, "pencil", false)
@@ -273,12 +285,27 @@ fn run_stroke(
     p: &Value,
     f: impl FnOnce(&Document, &mut Surface, Option<&Surface>, bool) -> Result<Rect>,
 ) -> Result<Rect> {
+    run_stroke_then(s, label, id, p, f, |_, _, _| {})
+}
+
+/// [`run_stroke`], then `after` on the document the stroke left, with the damaged area, in the same
+/// undoable step.
+fn run_stroke_then(
+    s: &mut Session,
+    label: &str,
+    id: Option<LayerId>,
+    p: &Value,
+    f: impl FnOnce(&Document, &mut Surface, Option<&Surface>, bool) -> Result<Rect>,
+    after: impl FnOnce(&Document, &mut Document, Rect),
+) -> Result<Rect> {
     let dmg = s.edit(label, |doc, _| {
         let pre = doc.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
         // No prune: retouching only rewrites pixels inside the stroke, and scanning every tile of a
         // large layer would dominate the cost of a dab.
-        f(&pre, surf, pre.selection.as_ref(), lock)
+        let dmg = f(&pre, surf, pre.selection.as_ref(), lock)?;
+        after(&pre, doc, dmg);
+        Ok(dmg)
     })?;
     s.hint_damage(dmg);
     Ok(dmg)
@@ -428,7 +455,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","strokes":[[[x,y,pressure?],…]|{"points":[…],"size"?,"hardness"?,"spacing"?,"subtract"?},…]? (several strokes removed together, as one job and one undo step, each with its own size, hardness and spacing when given; "subtract":bool=false on an entry takes its footprint back out of the hole, as the options bar's Subtract from brushed area and an Alt-drag send it (#12543); else "points"),"closeLoops":bool=true (a stroke around an object removes what it encloses),"sampleAllLayers":bool=false,"newLayer":bool=false (the fill goes to a new layer above the target, which stays as it was; always on for a Smart Object layer) → {"damage","layer"? (a new edits layer; with "smartObject":true when it holds edits taken from a Smart Object layer, which kept its own pixels)} (a background job)"#
+                r#","strokes":[[[x,y,pressure?],…]|{"points":[…],"size"?,"hardness"?,"spacing"?,"pressureSize"?:bool,"subtract"?},…]? (several strokes removed together, as one job and one undo step, each with its own size, hardness, spacing and pressure-size choice when given; "subtract":bool=false on an entry takes its footprint back out of the hole, as the options bar's Subtract from brushed area and an Alt-drag send it (#12543); else "points"),"closeLoops":bool=true (a stroke around an object removes what it encloses),"sampleAllLayers":bool=false,"newLayer":bool=false (the fill goes to a new layer above the target, which stays as it was; always on for a Smart Object layer) → {"damage","layer"? (a new edits layer; with "smartObject":true when it holds edits taken from a Smart Object layer, which kept its own pixels)} (a background job)"#
             ),
             enabled: remove::enabled,
             run: remove::remove,

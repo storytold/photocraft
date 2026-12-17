@@ -397,12 +397,26 @@ impl Compositor {
     /// the content's alpha is part of (`plan::fill_divides`), so the precision the slots lose shows.
     /// A layer with effects takes its alpha through the effect passes instead, which this does not
     /// refuse.
+    ///
+    /// It also keeps Darker Color and Lighter Color on 8-bit RGB documents on the CPU: they compare
+    /// luminosities rounded to a whole level (`level_lum`), and a backdrop read back from half
+    /// floats is up to 0.125 level off, enough to move it across a half level and pick the other
+    /// pixel (#24444 review).
     pub(crate) fn check_accumulation(&self, p: &Plan<'_>) -> Result<(), Unsupported> {
+        if self.acc_format != wgpu::TextureFormat::Rgba16Float {
+            return Ok(());
+        }
         let divides = |pass: &plan::Pass<'_>| pass.flags & plan::F_SHAPELESS != 0 && plan::fill_divides(pass.mode);
-        if self.acc_format == wgpu::TextureFormat::Rgba16Float && p.passes.iter().any(divides) {
+        if p.passes.iter().any(divides) {
             return Err(Unsupported(
                 "Transparency Shapes Layer off with Color Burn, Color Dodge, Vivid Light or Hard Mix on half-float accumulation (composited on the CPU)".into(),
             ));
+        }
+        let level_compare = |pass: &plan::Pass<'_>| {
+            pass.flags & plan::F_EIGHT_BIT != 0 && matches!(pass.mode, photocraft_color::BlendMode::DarkerColor | photocraft_color::BlendMode::LighterColor)
+        };
+        if p.passes.iter().any(level_compare) {
+            return Err(Unsupported("Darker Color or Lighter Color on an 8-bit document with half-float accumulation (composited on the CPU)".into()));
         }
         Ok(())
     }

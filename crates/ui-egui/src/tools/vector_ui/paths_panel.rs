@@ -280,6 +280,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 app.ui.direct_selection.escape_hidden = None;
             }
             app.ui.selected_path = selected;
+            // A selection made here is no ↩ right after a Freeform Pen stroke (#12833).
+            app.ui.freeform_enter_ready = None;
             crate::direct_select::clear_stale_escape(app);
         }
         PathsEvent::LoadSelection { key, operation, .. } => {

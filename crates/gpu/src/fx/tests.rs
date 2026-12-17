@@ -247,7 +247,14 @@ fn a_stroke_uses_the_chamfer_narrow_and_the_exact_field_wide() {
     use photocraft_doc::{FxCommon, FxPaint, StrokeFx, StrokePosition};
     let light = GlobalLight::default();
     let stroke = |size, position| {
-        Effect::Stroke(StrokeFx { common: FxCommon::new(BlendMode::Normal, 1.0), size, position, paint: FxPaint::Color(Color::BLACK), overprint: false })
+        Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            size,
+            position,
+            paint: FxPaint::Color(Color::BLACK),
+            overprint: false,
+            fill: Default::default(),
+        })
     };
     // Narrow (< STROKE_CHAMFER_MAX): the chamfer, exactly as before #3646.
     let narrow = program(&stroke(6.0, StrokePosition::Outside), &light, false);

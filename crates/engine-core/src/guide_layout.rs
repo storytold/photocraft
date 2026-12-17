@@ -1,6 +1,6 @@
 //! Pure guide-layout calculation shared by the command and its non-destructive UI preview.
 
-use photocraft_doc::Guides;
+use photocraft_doc::{GuideColor, Guides};
 use photocraft_geom::Rect;
 use serde_json::Value;
 
@@ -10,6 +10,15 @@ use crate::{EngineError, Result, Session};
 const COMMAND: &str = "view.newGuideLayout";
 const MAX_COUNT: u64 = 1000;
 const MAX_EDGES: u64 = 16_000;
+
+pub(crate) fn preference_color(s: &Session) -> [u8; 3] {
+    crate::prefs::parse_hex(&s.prefs().guides_grid_and_slices.guide_color).unwrap_or([0x4a, 0xff, 0xff])
+}
+
+pub(crate) fn color_new_guides(guides: &mut Guides, first_horizontal: usize, first_vertical: usize, rgb: [u8; 3]) {
+    guides.colors.extend(guides.vertical.iter().skip(first_vertical).map(|&position| GuideColor { vertical: true, position, rgb }));
+    guides.colors.extend(guides.horizontal.iter().skip(first_horizontal).map(|&position| GuideColor { vertical: false, position, rgb }));
+}
 
 fn bad(message: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: COMMAND.into(), msg: message.into() }
@@ -211,12 +220,15 @@ pub fn calculate(s: &Session, p: &Value) -> Result<Layout> {
         // inherit one.
         guides.prune_colors();
     }
+    let color = crate::cmd::edit_cmds::guide_color(p)?.unwrap_or_else(|| preference_color(s));
+    let (first_horizontal, first_vertical) = (guides.horizontal.len(), guides.vertical.len());
     for x in &added.vertical {
         push_unique(&mut guides.vertical, *x)?;
     }
     for y in &added.horizontal {
         push_unique(&mut guides.horizontal, *y)?;
     }
+    color_new_guides(&mut guides, first_horizontal, first_vertical, color);
     Ok(Layout { added, guides })
 }
 

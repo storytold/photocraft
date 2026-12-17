@@ -838,6 +838,39 @@ pub(crate) fn rasterize_checked(
     rasterize_passes(layout, transform, format, antialias, warp, true, MAX_PASS_PIXELS)
 }
 
+/// Whether [`rasterize_warped`] is known, without rasterizing, to draw these arguments: they have
+/// visible ink, pass the pixel, byte and pass-work budgets (the checks [`rasterize_passes`] makes
+/// before allocating) and paint no colour glyphs.
+/// `false` for a render it refuses or one with no visible ink, and also for text with colour
+/// glyphs: their budgets can only be checked by painting them, so only rasterizing tells. An
+/// allocation that fails while rasterizing is not foreseen.
+pub fn renders(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>) -> bool {
+    let format = PixelFormat { alpha: true, ..format };
+    let Ok(rect) = checked_ink_rect(layout, transform, warp) else { return false };
+    if rect.is_empty() || !fits_pixel_budget(rect) {
+        return false;
+    }
+    let colors = visible_color_passes(layout, warp);
+    !colors.is_empty()
+        && raster_budget(rect, format, colors.iter().any(|(_, bold, _)| *bold)).is_some()
+        && plan_color_passes(layout, transform, warp, rect, &colors, true).is_some()
+        && !paints_color_glyphs(layout, warp)
+}
+
+/// Whether [`paint_color_glyphs`] has a glyph to paint.
+fn paints_color_glyphs(layout: &TextLayout, warp: Option<&Warp>) -> bool {
+    layout.glyphs.iter().any(|g| {
+        let (Some(st), Some(face)) = (layout.styles.get(g.style as usize), layout.faces.get(g.face as usize)) else { return false };
+        let opacity = st.color.alpha.clamp(0.0, 1.0);
+        if opacity.is_nan() || opacity <= 0.0 {
+            return false;
+        }
+        let Ok(font) = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index) else { return false };
+        let coords: Vec<NormalizedCoord> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
+        color_glyph(&font, GlyphId::new(g.id), &coords).is_some() && place(layout, g, &font, face.size_px, &coords, warp).is_some()
+    })
+}
+
 /// [`rasterize_warped`] with every colour's coverage either confined to that colour's own ink
 /// (`per_colour`) or spanning the whole text, the oracle the tests compare it with (#8602).
 pub(crate) fn rasterize_passes(

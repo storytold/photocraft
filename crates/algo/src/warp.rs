@@ -112,7 +112,42 @@ pub fn place_source_sampled(
     if near(a, 1.0) && near(b, 0.0) && near(c, 0.0) && near(d, 1.0) && near(e, e.round()) && near(f, f.round()) {
         return Ok(crate::resample::translate_surface(src, e.round() as i32, f.round() as i32));
     }
-    crate::transform::warp_surface_in_canvas(src, src_rect, &crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]), interpolation, src_rect)
+    let h = crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]);
+    // Only scaled and moved: the reference application draws the placement in its box snapped
+    // out to whole pixels and nothing past it (a kernel's overshoot beyond the edge is dropped).
+    if near(b, 0.0)
+        && near(c, 0.0)
+        && let Some(clip) = snapped_box(src_rect, t.m)
+    {
+        return crate::transform::warp_surface_in_canvas_clipped(src, src_rect, &h, interpolation, src_rect, clip);
+    }
+    crate::transform::warp_surface_in_canvas(src, src_rect, &h, interpolation, src_rect)
+}
+
+/// The box `src_rect` lands in under the affine map `m` (`[a, b, c, d, e, f]`: `x' = a x + c y +
+/// e`, `y' = b x + d y + f`), snapped out to whole pixels: the bounds of all four mapped corners,
+/// so a skew too small for the axis-aligned test still moves the box as far as it moves the
+/// placement and no pixel the placement covers is clipped. Edges within 1e-6 px of a pixel
+/// boundary stay on it, so rounding noise in the stored placement does not add a row. `None` when
+/// it is empty, not finite, or has an edge past the `i32` range (the caller then draws the
+/// placement unclipped).
+fn snapped_box(src_rect: Rect, m: [f64; 6]) -> Option<Rect> {
+    const SNAP: f64 = 1e-6;
+    let [a, b, c, d, e, f] = m;
+    let (x0, y0, x1, y1) = (f64::from(src_rect.x0), f64::from(src_rect.y0), f64::from(src_rect.x1), f64::from(src_rect.y1));
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    if corners.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return None;
+    }
+    let lo = |v: [f64; 4]| (v.into_iter().fold(f64::INFINITY, f64::min) + SNAP).floor();
+    let hi = |v: [f64; 4]| (v.into_iter().fold(f64::NEG_INFINITY, f64::max) - SNAP).ceil();
+    let (xs, ys) = (corners.map(|p| p.0), corners.map(|p| p.1));
+    let r = [lo(xs), lo(ys), hi(xs), hi(ys)];
+    let limit = f64::from(i32::MAX);
+    if r.iter().any(|v| !v.is_finite() || v.abs() > limit) || r[2] <= r[0] || r[3] <= r[1] {
+        return None;
+    }
+    Some(Rect::new(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32))
 }
 
 /// [`place_source`] through a projective map `h` (source → document; Distort, Perspective): the
@@ -1273,6 +1308,32 @@ mod tests {
                     assert!(off <= 1.0 / 255.0, "({x}, {y}): {p:?}");
                 }
             }
+        }
+    }
+
+    /// A skew under the axis-aligned test's tolerance still moves a placement far from the origin
+    /// (here 0.9 px across a source a billion pixels down): the snapped box follows it, so the
+    /// clip drops none of the column the placement covers and the edge is drawn as the unclipped
+    /// resample draws it.
+    #[test]
+    fn a_tiny_skew_far_from_the_origin_keeps_its_edge_column() {
+        let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+        let r = Rect::new(0, 1_000_000_000, 40, 1_000_000_040);
+        src.fill_rect(r, &[1.0, 1.0, 1.0, 1.0]);
+        // x' = 0.5 x + 9e-10 y + 0.4 lands in 1.3..21.3; y' = 0.5 y - 500000000.3 in -0.3..19.7.
+        let [a, b, c, d, e, f] = [0.5, 0.0, 9e-10, 0.5, 0.4, -500_000_000.3];
+        let t = photocraft_geom::Affine { m: [a, b, c, d, e, f] };
+        let placed = place_source_sampled(&src, r, &t, None, Interp::Bilinear).unwrap();
+        let h = crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]);
+        let unclipped = crate::transform::warp_surface_in_canvas(&src, r, &h, Interp::Bilinear, r).unwrap();
+        for y in 5..15 {
+            let want = unclipped.pixel(21, y);
+            assert!(want[3] > 0.05, "row {y}: the placement covers part of column 21 ({want:?})");
+            let got = placed.pixel(21, y);
+            // Not to the bit: the clip changes the tiles, and source rows a billion pixels down
+            // round differently per tile centre.
+            let off = got.iter().zip(&want).map(|(g, w)| (g - w).abs()).fold(0.0f32, f32::max);
+            assert!(off < 1e-4, "row {y}: column 21 drawn as the unclipped resample draws it ({got:?}, want {want:?})");
         }
     }
 

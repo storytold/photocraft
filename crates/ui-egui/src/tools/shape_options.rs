@@ -316,7 +316,10 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                     .codec(codec)
                     // Up/Down step from the value as it is: 12.37 Up gives 13.37 (#19754).
                     .step_keeps_decimals()
-                    .scrub_by_label()
+                    // Only the caption scrubs; a drag on the field selects its text (#16814).
+                    .label_scrub_only()
+                    // Typing and Up/Down change only the text; the line changes when it commits (#19757).
+                    .applies_on_commit()
                     .show(ui);
                 (shown.edit.events, shown.out_of_range)
             })
@@ -348,6 +351,16 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
         }
     }
     alert
+}
+
+/// Keeps the unit the bar's stroke width or Radius was switched to, from its units menu or a typed length (#16812).
+fn keep_length_units(app: &mut PhotocraftApp, out: &craft::draw::ui::shape::ShapeBarOutput) {
+    if let Some(unit) = out.stroke_width_unit {
+        app.ui.tool_options.shape_stroke_width_unit = unit;
+    }
+    if let Some(unit) = out.radius_unit {
+        app.ui.tool_options.shape_radius_unit = unit;
+    }
 }
 
 pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, paint: bool) {
@@ -396,7 +409,10 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let cmyk_document = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk);
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
+    // The stroke width and the Radius each show their own unit (#16812); the values stay in pixels.
+    let units = (app.ui.tool_options.shape_stroke_width_unit, app.ui.tool_options.shape_radius_unit);
     let out = ShapeBar::new(kind, &settings, &appearance, ppi)
+        .length_units(units.0, units.1)
         .paint(paint)
         .fallbacks(srgba(fg), srgba(bg))
         .sampled(sampled)
@@ -405,6 +421,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         .show(ui);
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
     let inks = library.inks(cmyk_document);
+    keep_length_units(app, &out);
     let line_size_alert = line_size_fields(app, ui, tool, target.as_ref());
     tool_extras(app, ui, tool);
 

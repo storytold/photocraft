@@ -40,6 +40,11 @@ pub const MAX_TIP: u32 = 2500;
 /// Largest tip side for Define Brush Preset (Photoshop's limit).
 pub const MAX_DEFINED_TIP: u32 = 5000;
 
+/// Whether this density contributes paint to the sampled tip.
+pub fn sampled_paint(density: f32) -> bool {
+    density > 1e-4
+}
+
 /// A sampled-tip brush from a paint-amount map (`w`×`h`, row-major, 0 = no paint, 1 = full):
 /// cropped to the painted extent, at most [`MAX_DEFINED_TIP`] px a side. Shared by Define Brush
 /// Preset and importing an image file as a brush (`brush.presets.importImage`), which checks the
@@ -50,7 +55,7 @@ pub fn sampled_brush(cmd: &str, v: &[f32], w: usize, h: usize) -> Result<(BrushS
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
     for y in 0..h {
         for x in 0..w {
-            if at(x, y) > 1e-4 {
+            if sampled_paint(at(x, y)) {
                 x0 = x0.min(x);
                 y0 = y0.min(y);
                 x1 = x1.max(x + 1);

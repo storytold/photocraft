@@ -118,6 +118,11 @@ pub(crate) fn show_tip_cell(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: eg
     if cursor != Some(&Cursor::Painted(PaintedCursor::Hidden)) {
         return;
     }
+    show_outline(ui, &tip, rect);
+}
+
+/// Shows `tip` over the canvas body `rect`.
+pub(crate) fn show_outline(ui: &mut egui::Ui, tip: &TipCellOutline, rect: egui::Rect) {
     if tip.boxed {
         TipCell::new(tip.cell, tip.round).show_at(ui, rect);
         return;

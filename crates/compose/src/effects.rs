@@ -46,7 +46,8 @@ use blur::{blur, box_line, dilate, tent, tent_direct};
 pub use blur::{size_one_kernel, tent_kernel};
 pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, map_count};
 pub use composite::{
-    build_maps, composite_with_effects, groups_interior, outline_share, premerges_layer, shadow_see_through, stroke_under_interior, stroke_widths,
+    build_maps, composite_with_effects, estimates_edge, groups_interior, outline_share, premerges_layer, shadow_see_through, stroke_under_interior,
+    stroke_widths,
 };
 pub use distance::{FieldKind, STROKE_CHAMFER_MAX, bevel_distance_fields, distance_field, stroke_outside_exact};
 #[cfg(test)]
@@ -69,8 +70,8 @@ pub fn has_effects(layer: &Layer) -> bool {
 
 /// Whether an enabled effect is laid out over the layer's frame ([`crate::effects_frame`]), so
 /// growing or shrinking the layer repaints it everywhere, not only where its pixels changed: a
-/// Gradient Overlay, a gradient stroke (its frame is the shape's extent), and patterns linked with
-/// the layer without an effects reference point (overlays, pattern strokes and glows, and bevel
+/// Gradient Overlay, a gradient stroke (its frame is the shape's extent, or with Align with Layer
+/// off the layer's effects frame), and patterns linked with the layer without an effects reference point (overlays, pattern strokes and glows, and bevel
 /// textures tile from the frame's top-left).
 pub fn spans_frame(layer: &Layer) -> bool {
     let unanchored = layer.effects.reference.is_none();
@@ -79,7 +80,7 @@ pub fn spans_frame(layer: &Layer) -> bool {
         && layer.effects.items.iter().filter(|e| e.enabled()).any(|e| match e {
             Effect::GradientOverlay { .. } => true,
             Effect::PatternOverlay { link, .. } => *link && unanchored,
-            Effect::Stroke(s) => matches!(s.paint, FxPaint::Gradient(_)) || pattern(&s.paint),
+            Effect::Stroke(s) => matches!(s.paint, FxPaint::Gradient(_)) || (s.fill.link && pattern(&s.paint)),
             Effect::OuterGlow(g) | Effect::InnerGlow(g) => pattern(&g.paint),
             Effect::BevelEmboss(b) => unanchored && b.texture.as_ref().is_some_and(|t| t.link),
             _ => false,
@@ -250,7 +251,8 @@ impl GradientShape {
 #[derive(Clone)]
 pub struct GradientStrokeLayout {
     pub shape: GradientShape,
-    pub frames: Vec<Rect>,
+    /// Per gradient stroke ([`FxMaps::stroke_frame`]); `None` spans the layer's effects frame.
+    pub frames: Vec<Option<Rect>>,
 }
 
 /// Effect maps derived from a layer's shape (its alpha), computed once over the layer's whole
@@ -279,6 +281,9 @@ pub struct FxArrays {
     vdout: Option<Vec<f32>>,
     /// Shape layers: exact Euclidean distance outside the vector outline (from local coverage).
     vdout_exact: Option<Vec<f32>>,
+    /// Shape layers: the vector outline's coverage of each edge pixel, estimated from its
+    /// neighbours (the share of an edge pixel an outside stroke fills beneath the line).
+    vcov: Option<Vec<f32>>,
     /// `shape` joins the alpha with a filled shape's outline (`crate::effect_outline`).
     outline: bool,
     /// Frames of gradient strokes by outside width (bits): see [`stroke_frame`]. Absolute, so
@@ -345,6 +350,7 @@ impl FxMaps {
             && opt(&a.dout_exact, &b.dout_exact)
             && opt(&a.vdout, &b.vdout)
             && opt(&a.vdout_exact, &b.vdout_exact)
+            && opt(&a.vcov, &b.vcov)
             && a.outline == b.outline
             && a.frames == b.frames
     }
@@ -355,8 +361,13 @@ impl FxMaps {
         self.gradient_shape.as_ref()
     }
 
-    /// The frame of a gradient stroke `st` of this layer (see [`stroke_frame`]), if built.
+    /// The frame of a gradient stroke `st` of this layer (see [`stroke_frame`]), if built. `None`
+    /// for a stroke with Align with Layer off: it spans the layer's effects frame, as an unaligned
+    /// Gradient Overlay does ([`crate::gradient_overlay_box`]).
     pub fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Option<Rect> {
+        if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
+            return None;
+        }
         self.frames.iter().find(|f| f.0 == stroke_widths(st).1.to_bits()).map(|f| f.1)
     }
 }
@@ -371,7 +382,8 @@ impl FxMaps {
             + usize::from(self.dout.is_some())
             + usize::from(self.dout_exact.is_some())
             + usize::from(self.vdout.is_some())
-            + usize::from(self.vdout_exact.is_some()))
+            + usize::from(self.vdout_exact.is_some())
+            + usize::from(self.vcov.is_some()))
             * n
             * 4
             + self.gradient_shape.as_ref().map_or(0, |s| s.blocks.len() * std::mem::size_of::<((i32, i32), u64)>())
@@ -415,11 +427,15 @@ mod outer_glow_precise_alpha_tests;
 mod inner_shadow_noise_tests;
 
 #[cfg(test)]
+mod inner_glow_jitter_tests;
+#[cfg(test)]
 mod outer_glow_jitter_tests;
 #[cfg(test)]
 mod outer_glow_noise_tests;
 #[cfg(test)]
 mod outer_glow_precise_edge_tests;
+#[cfg(test)]
+mod outer_glow_softer_edge_tests;
 
 #[cfg(test)]
 mod outer_glow_size_one_tests;
@@ -452,9 +468,14 @@ mod gradient_overlay_dither_tests;
 mod inner_glow_noise_tests;
 
 #[cfg(test)]
+mod stroke_fill_tests;
+#[cfg(test)]
 mod stroke_partial_alpha_tests;
 #[cfg(test)]
 mod stroke_shape_burst_tests;
 
 #[cfg(test)]
 mod inner_glow_gradient_render_tests;
+
+#[cfg(test)]
+mod pattern_overlay_resampling_tests;

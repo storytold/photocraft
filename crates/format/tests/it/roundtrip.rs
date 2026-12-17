@@ -11,6 +11,24 @@ use photocraft_raster::Rgba8Image;
 
 const MODES: [ColorMode; 4] = [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab];
 
+#[test]
+fn elliptical_gradient_native_round_trip_and_omitted_legacy_ratio() {
+    use photocraft_doc::{Color, Fill, GradientStyle};
+    let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 0.5, GradientStyle::Radial, false);
+    let mut legacy = serde_json::to_value(&fill).unwrap();
+    legacy["Gradient"].as_object_mut().unwrap().remove("aspect_ratio");
+    assert_eq!(serde_json::from_value::<Fill>(legacy).unwrap(), fill, "older JSON defaults to circular geometry");
+    for ratio in [200.0 / 151.0, 20.0] {
+        if let Fill::Gradient { aspect_ratio, .. } = &mut fill {
+            *aspect_ratio = ratio;
+        }
+        let mut doc = Document::new("Elliptical fill", photocraft_geom::Size::new(800, 600), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("Gradient", LayerContent::Fill(fill.clone())));
+        let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+        assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+    }
+}
+
 /// Create inert historical conversion metadata with one native target and a separately stored original attachment.
 fn conversion_report() -> photocraft_doc::import_conversion::ImportConversion {
     use photocraft_doc::import_conversion::*;
@@ -906,6 +924,52 @@ fn previews_embedded_and_readable() {
     assert_eq!(m.composite.as_deref(), Some("composite/preview.png"));
     assert_eq!(m.format_version, FORMAT_VERSION);
     assert!(read_thumbnail(&save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap().is_none());
+}
+
+#[test]
+fn seekable_thumbnail_skips_unrelated_archive_payloads() {
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
+    struct CountedArchive<'a> {
+        cursor: Cursor<&'a [u8]>,
+        bytes_read: usize,
+    }
+
+    impl Read for CountedArchive<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.cursor.read(buf)?;
+            self.bytes_read += n;
+            Ok(n)
+        }
+    }
+
+    impl Seek for CountedArchive<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.cursor.seek(pos)
+        }
+    }
+
+    let doc = Document::new("Thumbnail", photocraft_geom::Size::new(4, 3), ColorMode::Rgb, SampleType::U8);
+    let opts = SaveOptions { thumbnail: Some(Rgba8Image::new(4, 3)), ..Default::default() };
+    let bytes = save_to_bytes(&doc, &opts).unwrap();
+    let source = zip::ZipReader::new(&bytes).unwrap();
+    let manifest = source.read_by_name("manifest.json", usize::MAX).unwrap();
+    let png = source.read_by_name("thumb.png", usize::MAX).unwrap();
+
+    let payload = vec![0x55; 512 * 1024];
+    let mut bundle = zip::ZipWriter::new();
+    bundle.add("manifest.json", &manifest).unwrap();
+    bundle.add("composite/preview.png", &payload).unwrap();
+    bundle.add("thumb.png", &png).unwrap();
+    let archive = bundle.finish().unwrap();
+    assert_eq!(read_thumbnail(&archive).unwrap().as_deref(), Some(png.as_slice()));
+
+    let mut counted = CountedArchive { cursor: Cursor::new(archive.as_slice()), bytes_read: 0 };
+    let archive_len = archive.len() as u64;
+    assert!(matches!(read_thumbnail_seekable(&mut counted, archive_len - 1), Err(FormatError::LimitExceeded(_))));
+    assert_eq!(counted.bytes_read, 0);
+    assert_eq!(read_thumbnail_seekable(&mut counted, archive_len).unwrap(), Some(png));
+    assert!(counted.bytes_read < payload.len(), "read {} archive bytes", counted.bytes_read);
 }
 
 /// The full-size composite is an optional manifest member: a bundle without it (every file saved
