@@ -46,7 +46,7 @@ impl Edge {
 
 /// Keep layers that have content bounds, in the given order.
 fn bounded_layers(doc: &Document, layers: Vec<LayerId>) -> Vec<(LayerId, Rect)> {
-    layers.into_iter().filter_map(|id| Some((id, align_bounds(doc.layer(id)?, doc.bounds(), doc.pixel_format().sample)?))).collect()
+    layers.into_iter().filter_map(|id| Some((id, align_bounds(doc.layer(id)?, doc, doc.pixel_format().sample)?))).collect()
 }
 
 /// The refusal for a selected layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:

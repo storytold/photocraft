@@ -8,7 +8,7 @@ use photocraft_color::PixelFormat;
 use photocraft_doc::{Document, Fill, Pattern, ShapeLayer};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
-use photocraft_vector::{Paint, PaintSource};
+use photocraft_vector::{CompiledShape, Paint, PaintSource};
 
 use crate::pattern::{PatternSpace, Placement, Tile};
 
@@ -54,4 +54,12 @@ pub fn pattern_paint(patterns: &[Pattern], space: PatternSpace, fill: &Fill, bou
 pub fn render_shape(doc: &Document, shape: &ShapeLayer, format: PixelFormat, clip: Rect) -> Surface {
     let (space, canvas) = (PatternSpace::of(doc), doc.bounds());
     photocraft_vector::render_shape_with(shape, format, clip, &|fill, bounds| pattern_paint(&doc.patterns, space, fill, bounds, canvas))
+}
+
+/// [`CompiledShape::with_frames`] for a shape in `doc` (gradients laid out in the document's
+/// frame), with pattern fills and strokes painted from the document's patterns as
+/// [`render_shape`] paints them: for measuring and hit-testing a shape beyond its cache.
+pub fn compile_shape(doc: &Document, shape: &ShapeLayer, tol: f64, coverage: Rect) -> CompiledShape {
+    let (space, canvas) = (PatternSpace::of(doc), doc.bounds());
+    CompiledShape::with_paints(shape, tol, coverage, canvas, &|fill, bounds| pattern_paint(&doc.patterns, space, fill, bounds, canvas))
 }

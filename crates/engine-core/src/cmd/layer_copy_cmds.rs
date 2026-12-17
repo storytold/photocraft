@@ -524,7 +524,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
     let (placed, measured, outside) = if center_outside || board.is_some() {
         let sample = sdoc.pixel_format().sample;
-        let each: Vec<Rect> = copies.layers.iter().filter_map(|l| crate::damage::align_bounds(l, sdoc.bounds(), sample)).collect();
+        let each: Vec<Rect> = copies.layers.iter().filter_map(|l| crate::damage::align_bounds(l, &sdoc, sample)).collect();
         let joint = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
         let placed = if joint.is_empty() { content } else { joint };
         // Into an artboard (#14613): the copies keep their source coordinates relative to the board's origin, and are

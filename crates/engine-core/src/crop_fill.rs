@@ -270,7 +270,7 @@ pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerI
     doc.walk().into_iter().any(|(_, _, layer)| {
         !matches!(layer.content, photocraft_doc::LayerContent::Group(_))
             && !filled.contains(&Some(layer.id))
-            && crate::damage::align_bounds(layer, canvas, sample).is_some_and(|bounds| !bounds.intersect(&added).is_empty())
+            && crate::damage::align_bounds(layer, doc, sample).is_some_and(|bounds| !bounds.intersect(&added).is_empty())
     })
 }
 

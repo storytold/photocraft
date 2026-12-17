@@ -821,16 +821,17 @@ pub fn layer_bounds(l: &Layer) -> Option<Rect> {
     (!r.is_empty()).then_some(r)
 }
 
-/// The bounds Align and Distribute move by, in a document of bounds `canvas`: [`layer_bounds`],
-/// except that a shape layer is measured over everything it draws, beyond the canvas too (its
-/// cache is clipped to the canvas, #8660), by rendering it again. Only those commands pay for that
-/// render, once per click; `canvas` is the frame a shape's gradients are laid out in, so an opacity
-/// stop measures as it renders, and `sample` is the document's sample type (see
+/// The bounds Align and Distribute move by, in `doc`: [`layer_bounds`], except that a shape layer
+/// is measured over everything it draws, beyond the canvas too (its cache is clipped to the
+/// canvas, #8660), by rendering it again. Only those commands pay for that render, once per click;
+/// the shape's gradients and patterns are laid out from `doc` as it renders, so an opacity stop or
+/// a pattern stroke measures as drawn, and `sample` is the document's sample type (see
 /// [`shape_pixel_bounds`]).
-pub(crate) fn align_bounds(l: &Layer, canvas: Rect, sample: SampleType) -> Option<Rect> {
+pub(crate) fn align_bounds(l: &Layer, doc: &Document, sample: SampleType) -> Option<Rect> {
+    let canvas = doc.bounds();
     let r = match &l.content {
-        LayerContent::Group(g) => g.children.iter().filter_map(|c| align_bounds(c, canvas, sample)).fold(Rect::EMPTY, |a, b| a.union(&b)),
-        LayerContent::Shape(sh) => shape_pixel_bounds(sh, canvas, sample).unwrap_or_else(|| {
+        LayerContent::Group(g) => g.children.iter().filter_map(|c| align_bounds(c, doc, sample)).fold(Rect::EMPTY, |a, b| a.union(&b)),
+        LayerContent::Shape(sh) => shape_pixel_bounds(sh, doc, sample).unwrap_or_else(|| {
             let cached = l.surface().map(|s| s.content_bounds()).unwrap_or(Rect::EMPTY);
             // A fill that shows everywhere covers the canvas, rendered yet or not.
             if cached.is_empty() && unbounded_fill(sh) { canvas } else { cached }
@@ -859,7 +860,7 @@ const SHAPE_BOUNDS_BAND_PX: u64 = 1 << 20;
 /// everything it can draw (its path, stroke and feather), unclipped, and measured from that. A fill
 /// that shows everywhere (an inverted path, or below 100 % density) has no extent of its own and
 /// keeps the canvas-clipped measure (`None`).
-pub fn shape_pixel_bounds(sh: &photocraft_doc::ShapeLayer, canvas: Rect, sample: SampleType) -> Option<Rect> {
+pub fn shape_pixel_bounds(sh: &photocraft_doc::ShapeLayer, doc: &Document, sample: SampleType) -> Option<Rect> {
     if unbounded_fill(sh) {
         return None;
     }
@@ -869,7 +870,8 @@ pub fn shape_pixel_bounds(sh: &photocraft_doc::ShapeLayer, canvas: Rect, sample:
     }
     // Gradients lay out in the document's frame (as the cached render does); the feather and the
     // clip cover the shape's whole reach, beyond the canvas too.
-    let shape = photocraft_vector::CompiledShape::with_frames(sh, photocraft_vector::DEFAULT_TOLERANCE, reach, canvas);
+    // Pattern fills and strokes paint from the document's patterns, so they count in the extent.
+    let shape = photocraft_compose::shape_paint::compile_shape(doc, sh, photocraft_vector::DEFAULT_TOLERANCE, reach);
     // Alpha at the document's own precision, as the document stores it: an 8-bit render drops the
     // faint stroke of a 16-bit or float document (the opaque body then aligns by a different
     // extent than the document draws), and a float one would find alpha an 8-bit document never

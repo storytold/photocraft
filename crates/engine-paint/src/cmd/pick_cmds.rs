@@ -69,7 +69,7 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool, pasteboard: boo
             LayerContent::Shape(sh) if off_canvas => off_canvas_part(sh).map_or(0.0, |sh| {
                 let r = Rect::from_xywh(x, y, 1, 1);
                 let reach = photocraft_vector::feather::grow(r, photocraft_vector::feather::feather_sigma(sh.feather));
-                let shape = photocraft_vector::CompiledShape::with_frames(&sh, photocraft_vector::DEFAULT_TOLERANCE, reach, doc.bounds());
+                let shape = photocraft_compose::shape_paint::compile_shape(doc, &sh, photocraft_vector::DEFAULT_TOLERANCE, reach);
                 let mut px = [[0.0f32; 4]; 1];
                 shape.render(doc.pixel_format(), r).read_rgba_into(r, &mut px);
                 px[0][3]
@@ -280,16 +280,19 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
                             .step_by(side as usize)
                             .map(move |x| Rect::new(x, y, x.saturating_add(step), y.saturating_add(step)).intersect(&probe))
                     });
-                    photocraft_vector::shape_may_draw(&part, doc.pixel_format().sample)
+                    // `shape_may_draw` sees a pattern paint as clear, so a shape painted with one is always probed.
+                    let patterned = |f: &photocraft_doc::Fill| matches!(f, photocraft_doc::Fill::Pattern { .. });
+                    let with_pattern = part.fill.as_ref().is_some_and(patterned) || part.stroke.as_ref().is_some_and(|s| patterned(&s.paint));
+                    (with_pattern || photocraft_vector::shape_may_draw(&part, doc.pixel_format().sample))
                         && tiles.any(|tile| {
                             let coverage = photocraft_vector::feather::grow(tile, sigma);
-                            let shape = photocraft_vector::CompiledShape::with_frames(&part, photocraft_vector::DEFAULT_TOLERANCE, coverage, canvas);
+                            let shape = photocraft_compose::shape_paint::compile_shape(doc, &part, photocraft_vector::DEFAULT_TOLERANCE, coverage);
                             !shape.render(doc.pixel_format(), tile).covered_bounds().is_empty()
                         })
                 };
                 draws.then_some(probe)
             } else {
-                crate::layer_multi_cmds::shape_pixel_bounds(&part, canvas, doc.pixel_format().sample)
+                crate::layer_multi_cmds::shape_pixel_bounds(&part, doc, doc.pixel_format().sample)
             };
             if let Some(drawn) = drawn.map(shown).filter(|d| !d.is_empty()) {
                 b = if b.is_empty() { drawn } else { b.union(&drawn) };
