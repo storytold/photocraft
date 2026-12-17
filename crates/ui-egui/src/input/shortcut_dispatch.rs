@@ -392,6 +392,27 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             }
         }
     }
+    // Panel flyouts share commands with the menu bar. Keep a single definition per
+    // canonical command key and give it the panel's path.
+    let mut panel_keys = std::collections::HashSet::new();
+    for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
+        let key = command.key();
+        // The runtime AppCatalog indexes by id, so parameterized variants
+        // cannot safely share an id with another definition yet.
+        if !panel_keys.insert(key.clone()) || key != command.id || is_bridged(&command.id) {
+            continue;
+        }
+        let path = vec![panel, "Panel Menus".into(), label.clone()];
+        if let Some(def) = rows.iter_mut().find(|def| def.command.key() == key) {
+            if matches!(def.kind, CommandKind::Tool { .. }) || def.paths.iter().any(|path| path.first().is_some_and(|part| part == "Tools")) {
+                continue;
+            }
+            def.import_paths.append(&mut def.paths);
+            def.paths.push(path);
+        } else {
+            rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
+        }
+    }
     rows
 }
 

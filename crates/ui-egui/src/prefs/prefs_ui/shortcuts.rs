@@ -60,16 +60,12 @@ fn is_tool(b: &craft::keymap::CommandDef) -> bool {
     matches!(b.kind, craft::keymap::CommandKind::Tool { .. })
 }
 
-/// The commands of the panels' own flyout menus, and the keys used inside a workspace: PhotoCraft has
-/// no rows for either yet (#14447 brings the flyout rows, the taskspace rows of #14315 the keys used
-/// inside a workspace), so these two categories are empty. The panel toggles and the commands that
-/// open a workspace stay under Application Menus, in the menu that lists them.
-const PANEL_ROWS: [&str; 0] = [];
+/// Workspace commands remain in their existing categories until workspace rows are provided.
 const TASKSPACE_ROWS: [&str; 0] = [];
 
-/// Whether the command is one of the panel flyout commands.
+/// Whether the catalog placed this command in a panel flyout.
 fn is_panel(b: &craft::keymap::CommandDef) -> bool {
-    PANEL_ROWS.contains(&b.command.id.as_str())
+    b.paths.iter().any(|path| path.get(1).is_some_and(|part| part == "Panel Menus"))
 }
 
 /// Whether the command is a key used inside one of the workspaces.

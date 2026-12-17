@@ -589,6 +589,38 @@ fn auto_show_toggle(app: &PhotocraftApp) -> CommandRef {
     CommandRef::with_params("prefs.set", json!({"path": AUTO_SHOW_HIDDEN_PANELS, "value": !on}))
 }
 
+/// Canonical commands from the registered panel flyouts, before menu customization IDs are applied.
+/// Submenus retain their labels and wrappers retain the underlying command.
+pub(crate) fn shortcut_panel_rows(app: &PhotocraftApp) -> Vec<(String, String, CommandRef)> {
+    fn walk(rows: &[PanelRow], panel: &str, prefix: &str, app: &PhotocraftApp, out: &mut Vec<(String, String, CommandRef)>) {
+        for row in rows {
+            match row {
+                PanelRow::Submenu(label, children) => walk(children, panel, &format!("{prefix}{} � ", label.as_str()), app, out),
+                PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => {
+                    walk(std::slice::from_ref(&**inner), panel, prefix, app, out);
+                }
+                _ => {
+                    let Some(command) = panel_row_command(row) else { continue };
+                    let label = match row {
+                        PanelRow::Labelled(label, _) => label.as_str(),
+                        _ => {
+                            out.push((panel.to_owned(), format!("{prefix}{}", craft::ui::runtime::commands::resolve(app.ctx(), command.clone()).label), command.clone()));
+                            continue;
+                        }
+                    };
+                    out.push((panel.to_owned(), format!("{prefix}{label}"), command.clone()));
+                }
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    for entry in registry::PANELS {
+        walk(&(entry.rows)(app), &(entry.label)(), "", app, &mut rows);
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    rows
+}
+
 /// The host's rows of a docked tab's and a docked icon's menu: Auto-Show Hidden Panels, checked from the preference,
 /// and Interface Options…, which opens Preferences › Interface.
 pub(crate) fn tab_rows(app: &PhotocraftApp) -> Vec<PanelRow> {

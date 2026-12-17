@@ -115,6 +115,8 @@ mod shortcut_capture_tests;
 #[cfg(test)]
 mod shortcut_categories_tests;
 #[cfg(test)]
+mod shortcut_panel_menus_tests;
+#[cfg(test)]
 mod shortcut_match_case_tests;
 #[cfg(test)]
 mod shortcut_menu_key_rules_tests;
