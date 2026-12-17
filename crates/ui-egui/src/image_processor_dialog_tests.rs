@@ -1,7 +1,7 @@
 //! Original synthetic source-form regressions for #13908; no external samples.
 use super::COMMAND;
 use crate::{PhotocraftApp, Services};
-use craft::host::{PickKind, Picked, ScriptedFiles};
+use craft::host::{PickId, PickKind, Picked, ScriptedFiles};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
 use egui::accesskit::{Role, Toggled};
@@ -145,15 +145,38 @@ fn legacy_current_xml_is_preserved_and_named_without_a_third_radio() -> Result<(
 fn an_old_folder_answer_cannot_change_a_reopened_form() -> Result<(), String> {
     let (mut h, _, files) = harness(true)?;
     click(&mut h, Role::Button, "Select Folder…");
+    assert_eq!(files.requests().len(), 1);
+    assert_eq!(files.open(), 1, "the first picker has not answered");
     click(&mut h, Role::Button, "Cancel");
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({}))?;
     h.run_steps(4);
     let next = h.state().framework.dialogs.stack().top().ok_or("missing replacement")?;
-    files.answer(Picked::Paths(vec![PathBuf::from("stale/source")])).ok_or("no pending old folder picker")?;
+    click(&mut h, Role::Button, "Select Folder…");
+    assert_eq!(files.requests().len(), 2, "the new form can pick before the closed form receives an answer");
+    assert_eq!(files.open(), 1, "only the replacement pick waits");
+    // This fresh ScriptedFiles allocates sequential tickets, starting at 1.
+    assert!(!files.answer_to(PickId(1), Picked::Paths(vec![PathBuf::from("stale/source")])));
     h.run_steps(4);
     assert_eq!(fields(&h, next)?.text("input"), Some(""));
     assert_eq!(fields(&h, next)?.text("source"), Some("folder"));
+    assert_eq!(files.open(), 1, "the old answer did not end the replacement pick");
+    assert!(files.answer_to(PickId(2), Picked::Paths(vec![PathBuf::from("fresh/source")])));
+    h.run_steps(4);
+    assert_eq!(fields(&h, next)?.text("input"), Some("fresh/source"));
+    Ok(())
+}
+
+#[test]
+fn closing_the_form_does_not_forget_the_settings_picker() -> Result<(), String> {
+    let (mut h, _, files) = harness(true)?;
+    click(&mut h, Role::Button, "Load…");
+    assert_eq!(files.open(), 1);
+    click(&mut h, Role::Button, "Cancel");
+    assert_eq!(files.open(), 1, "a settings picker is not a source-folder picker");
+    assert!(files.answer(Picked::Cancelled).is_some());
+    h.run_steps(4);
+    assert!(!h.state().file_dialog_open());
     Ok(())
 }
 

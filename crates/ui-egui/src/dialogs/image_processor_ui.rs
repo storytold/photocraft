@@ -171,7 +171,7 @@ fn pick_source_folder(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, St
     if let Some(path) = dialog.fields().text("input").filter(|path| !path.is_empty()) {
         request = request.directory(path);
     }
-    app.ask_file(request, move |app, picked| {
+    app.ask_image_processor_source_folder(id, request, move |app, picked| {
         if app.ctx().data(|data| data.get_temp::<u64>(generation_id())) != generation {
             return Ok(Value::Null);
         }

@@ -18,8 +18,9 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::PickId;
 use craft::host::{PickKind, PickRequest, Picked};
+use craft::ui::dialog::DialogId;
 #[cfg(not(target_arch = "wasm32"))]
-use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::DocId;
 use photocraft_engine::prefs::save_formats::SaveFormats;
@@ -93,6 +94,8 @@ type Then = Box<dyn FnOnce(&mut PhotocraftApp, Picked) -> Result<Value, String>>
 
 /// The file dialog in progress.
 pub(crate) struct Pending {
+    /// Only Image Processor Source Folder is retired when its owning form closes.
+    image_processor_source_owner: Option<DialogId>,
     /// The service's ticket for the pick.
     #[cfg(not(target_arch = "wasm32"))]
     id: PickId,
@@ -178,12 +181,42 @@ impl PhotocraftApp {
         Ok(json!({ "fileDialog": kind }))
     }
 
+    /// Uses the regular file picker, but ties this single purpose to its hosted form.
+    pub(crate) fn ask_image_processor_source_folder(
+        &mut self,
+        owner: DialogId,
+        request: PickRequest,
+        then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let result = self.ask_file(request, then)?;
+        if let Some(pending) = &mut self.file_dialog {
+            pending.image_processor_source_owner = Some(owner);
+        }
+        Ok(result)
+    }
+
+    /// Release only the pending source-folder picker owned by this Image Processor form.
+    pub(crate) fn forget_image_processor_source_folder(&mut self, owner: DialogId) {
+        let Some(pending) = self.file_dialog.take_if(|pending| pending.image_processor_source_owner == Some(owner)) else { return };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.framework.files().forget(pending.id);
+            if let Some(dialog) = pending.recovery {
+                let ctx = self.ctx().clone();
+                self.framework.dialogs.cancel_by_id(&ctx, dialog);
+                let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        drop(pending);
+    }
+
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
     fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
         // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
         let id = self.framework.files().pick(request.clone());
-        Ok(Pending { id, request, recovery: None, then })
+        Ok(Pending { image_processor_source_owner: None, id, request, recovery: None, then })
     }
 
     /// Shows the web dialog of [`Services::file_dialog`](crate::Services::file_dialog) for
@@ -194,7 +227,7 @@ impl PhotocraftApp {
         let show = self.services.file_dialog.as_mut().ok_or(CANCELLED)?;
         let (tx, answer) = std::sync::mpsc::channel();
         show(web_request(&request), None, FileDialogReply { tx, ctx });
-        Ok(Pending { answer, then })
+        Ok(Pending { image_processor_source_owner: None, answer, then })
     }
 
     /// The answer of the pick in progress, once it has come.

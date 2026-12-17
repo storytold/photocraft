@@ -379,6 +379,9 @@ pub(crate) mod params {
             // The dialog is gone: its eyedropper and its file pickers have nobody to answer.
             canvas_input::disarm_dropper(app);
             drop_picks(app, ctx, id);
+            if key == image_processor_ui::COMMAND {
+                app.forget_image_processor_source_folder(id);
+            }
             app.framework.captured.remove(&key);
         }
         answer_held(app);
