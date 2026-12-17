@@ -437,6 +437,9 @@ impl PhotocraftApp {
         let same = |p: &str| same_file(p, path, canon.as_deref());
         if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(same)) {
             self.session.set_active(i);
+            // A file opened next in the same set, with no frame in between, starts with this
+            // document's View › Snap To targets (#19610).
+            crate::view_cmds::sync_snap_to(self);
             self.jobs.focus = None;
         } else if let Some(o) = self.jobs.opens.iter().find(|o| o.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             // A template still loading opens as another Untitled, as it does once loaded.

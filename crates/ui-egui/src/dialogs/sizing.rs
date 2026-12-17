@@ -104,7 +104,8 @@ fn extension_param(extension: &CanvasExtension) -> Value {
         CanvasExtension::Background => json!("background"),
         CanvasExtension::White => json!("white"),
         CanvasExtension::Black => json!("black"),
-        CanvasExtension::Gray => json!(hex([0.5; 3])),
+        // The engine's named Gray, not `#808080`: they differ on 32-bit and Indexed documents.
+        CanvasExtension::Gray => json!("gray"),
         CanvasExtension::Other(rgb) => json!(hex(*rgb)),
         CanvasExtension::Transparent => json!("transparent"),
         _ => json!("background"),
@@ -130,7 +131,7 @@ pub(crate) fn note_canvas_extension(app: &PhotocraftApp, color: Value) {
     }
 }
 
-/// The canvas extension an `extensionColor` value names: a name, or `#rrggbb` (mid grey is Gray).
+/// The canvas extension an `extensionColor` value names: a name, or `#rrggbb` (an Other colour, even mid grey).
 fn extension_of(color: &Value) -> Option<CanvasExtension> {
     let name = color.as_str()?;
     Some(match name {
@@ -147,7 +148,7 @@ fn extension_of(color: &Value) -> Option<CanvasExtension> {
             }
             let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
             let rgb = [byte(0)?, byte(2)?, byte(4)?];
-            if rgb == [128, 128, 128] { CanvasExtension::Gray } else { CanvasExtension::Other(rgb.map(|b| f32::from(b) / 255.0)) }
+            CanvasExtension::Other(rgb.map(|b| f32::from(b) / 255.0))
         }
     })
 }
@@ -214,6 +215,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
 pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
+    let params = &recorded_pixels(command, params, &app.session.active()?.doc);
     let percent = command == IMAGE_COMMAND && recorded_percent(params).is_some();
     let seeded = params.get("width").is_some() || params.get("height").is_some() || percent;
     // A recorded size is in pixels, whatever the ruler unit; a recorded percentage in percent. A step whose pixels
@@ -258,6 +260,14 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
         if !seeded {
             values = kept_canvas(app, values, has_background);
         }
+        if let Some(anchor) = params.get("anchor").and_then(Value::as_str).and_then(anchor_from_key) {
+            values = values.anchor(anchor);
+        }
+        if let Some(extension) = params.get("extensionColor").and_then(extension_of)
+            && !(has_background && matches!(extension, CanvasExtension::Transparent))
+        {
+            values = values.extension(extension);
+        }
         app.framework
             .dialogs
             .open(HostedCanvasSize::new(values, move |values: Bind<'_, CanvasSizeValues>| CanvasSize::new(values).bytes_per_pixel(bytes_per_pixel)))
@@ -269,6 +279,76 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
 /// The percentage a step without a side scales both sides by (an explicit side wins, as in the command).
 fn recorded_percent(params: &Value) -> Option<&Value> {
     params.get("percent").filter(|value| value.is_number() && params.get("width").is_none() && params.get("height").is_none())
+}
+
+/// A recorded step's size in the pixels the dialog opens on (#24997): Image Size's `pt` sides and a `percent` beside one
+/// side, and Canvas Size's `percent` and `relative` sizes, resolved against `d` as the commands resolve them, so an unchanged OK
+/// applies what the step plays without its dialog.
+fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) -> Value {
+    let Some(object) = params.as_object() else { return params.clone() };
+    let mut p = object.clone();
+    let side = |key: &str| p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite());
+    let (ow, oh) = (f64::from(d.size.width), f64::from(d.size.height));
+    let units = p.get("units").and_then(Value::as_str);
+    let (w, h) = if command == IMAGE_COMMAND {
+        let (mut w, mut h) = (side("width"), side("height"));
+        // A side alone, a percentage alone or Keep Print Size stays as typed: the dialog opens on it in its own unit,
+        // and OK records it again (#11722). Points and a percentage beside one side resolve to pixels.
+        if units != Some("pt") && (w.is_some() == h.is_some() || side("percent").is_none()) {
+            return params.clone();
+        }
+        if units == Some("pt") {
+            // Without resampling the command ignores the sides; points are 1/72 inch at this document's resolution.
+            let scale = f64::from(d.resolution_dpi) / 72.0;
+            let resample = p.get("resample").and_then(Value::as_str) != Some("none");
+            w = w.filter(|_| resample).map(|v| v * scale);
+            h = h.filter(|_| resample).map(|v| v * scale);
+        }
+        if let Some(pc) = side("percent").filter(|pc| *pc > 0.0) {
+            w = w.or(Some(ow * pc / 100.0));
+            h = h.or(Some(oh * pc / 100.0));
+        }
+        // A missing side keeps the aspect ratio, from the other side before rounding, as the command derives it.
+        match (w, h) {
+            (Some(w), None) => (Some(w), Some(w * oh / ow.max(1.0))),
+            (None, Some(h)) => (Some(h * ow / oh.max(1.0)), Some(h)),
+            sides => sides,
+        }
+    } else {
+        let relative = p.get("relative").and_then(Value::as_bool).unwrap_or(false);
+        let percent = units == Some("percent");
+        let resolve = |v: Option<f64>, o: f64| {
+            let v = if percent { v.map(|v| v * o / 100.0) } else { v };
+            if relative { Some(o + v.unwrap_or(0.0)) } else { v }
+        };
+        (resolve(side("width"), ow), resolve(side("height"), oh))
+    };
+    for key in ["width", "height", "percent", "units", "relative"] {
+        p.remove(key);
+    }
+    for (key, v) in [("width", w), ("height", h)] {
+        if let Some(v) = v {
+            p.insert(key.into(), json!(v.round().clamp(1.0, 300_000.0)));
+        }
+    }
+    Value::Object(p)
+}
+
+/// The anchor an `image.canvasSize` anchor name stands for.
+fn anchor_from_key(key: &str) -> Option<Anchor9> {
+    [
+        Anchor9::TopLeft,
+        Anchor9::Top,
+        Anchor9::TopRight,
+        Anchor9::Left,
+        Anchor9::Centre,
+        Anchor9::Right,
+        Anchor9::BottomLeft,
+        Anchor9::Bottom,
+        Anchor9::BottomRight,
+    ]
+    .into_iter()
+    .find(|anchor| anchor_key(*anchor) == key)
 }
 
 /// Sets the recorded fields of `params` on the dialog `id`. A value the dialog refuses leaves the opening one.

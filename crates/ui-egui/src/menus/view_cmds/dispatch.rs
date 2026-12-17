@@ -312,7 +312,8 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(show.canvas_guides || (show.artboard_guides && !super::document_has_guides(app)));
     }
     if id == TILE_BOUNDS {
-        return Some(app.session.active().is_some_and(|d| !o.tile_bounds_hidden.contains(&d.doc.id)));
+        let active = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id));
+        return Some(active.is_some_and(|d| !o.tile_bounds_hidden.contains(&d)));
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
@@ -634,7 +635,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         return Ok(json!(show));
     }
     if id == TILE_BOUNDS {
-        let doc = app.session.active().map(|d| d.doc.id).ok_or("no document open")?;
+        let doc = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id)).ok_or("no document open")?;
         let o = &mut app.ui.view;
         if !o.pattern_preview {
             return Err("Pattern Preview Tile Bounds needs View › Pattern Preview on".into());
@@ -652,7 +653,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if let Some(k) = id.strip_prefix("view.show.") {
         app.sync_document_show();
         if k == "all" {
-            let active = app.session.active().map(|d| d.doc.id);
+            let active = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id));
             app.ui.view.tile_bounds_hidden.retain(|d| Some(*d) != active);
             app.ui.view.show = all_shown();
             app.ui.view.extras = true;
@@ -667,7 +668,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         }
         if k == "none" {
             // Every Show item off; rulers stay. Extras master switch is not measured (#18527).
-            if let Some(doc) = app.session.active().map(|d| d.doc.id)
+            if let Some(doc) = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id))
                 && !app.ui.view.tile_bounds_hidden.contains(&doc)
             {
                 app.ui.view.tile_bounds_hidden.push(doc);
