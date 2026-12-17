@@ -212,8 +212,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     None => (0.0, 0.0, 0.0),
                 };
                 let sat = colorize_saturation((*saturation / 100.0).clamp(-1.0, 1.0), *lightness / 100.0, *colorize, depth);
-                let out = hue_saturation_in(c, *hue + dh, sat, ds.clamp(-1.0, 1.0), (*lightness / 100.0).clamp(-1.0, 1.0), *colorize, depth);
-                range_lightness(out, dl)
+                hue_saturation_in(c, *hue + dh, sat, [ds.clamp(-1.0, 1.0), dl], (*lightness / 100.0).clamp(-1.0, 1.0), *colorize, depth)
             })
         }
         Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
