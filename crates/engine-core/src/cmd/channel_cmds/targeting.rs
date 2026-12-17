@@ -223,6 +223,19 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
             }
             Some(if id == crate::lens_cmds::RAW { crate::lens_cmds::raw_mode(s) } else { Ok(()) })
         }
+        // The plain filters (`has_filterable_layer`) judge the target the call runs with, not
+        // only the Channels panel's (#17243): an alpha channel or the Quick Mask the call names is
+        // filtered on any layer, as one targeted in the panel is, and the layer's pixels it names
+        // need a layer that takes the filter even while the panel targets a channel.
+        t if crate::filters::is_plain_filter(id) => {
+            let st = s.active()?;
+            match t {
+                Target::Pixels => Some(crate::filters::pixel_layer_filterable(s)),
+                Target::Alpha(i) if i < st.doc.channels.len() => Some(Ok(())),
+                Target::QuickMask if st.doc.quick_mask.is_some() => Some(Ok(())),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
