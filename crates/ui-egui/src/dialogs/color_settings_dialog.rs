@@ -101,16 +101,16 @@ fn check(key: &'static str, label: &'static str, default: bool) -> Param {
 }
 
 /// The rows of the dialog: the Settings menu on top, then the reference's four groups in its order,
-/// then the controls that are PhotoCraft's own. `app` supplies the monitor line's cell.
-pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
-    let installed = photocraft_engine::installed_profiles::installed();
+/// then the controls that are PhotoCraft's own. `app` supplies the monitor line's cell, `installed`
+/// the profiles installed in the system that the menus list.
+pub(crate) fn rows(app: &PhotocraftApp, installed: &[InstalledProfile]) -> Vec<Param> {
     let mut list = vec![
         // The Settings menu (#14229): where the values came from, above the groups, as today.
         color_settings_preset_row(Label::from(tl!("Settings"))),
         Param::section(tl!("Working Spaces")),
-        choice("workingRgb", tl!("RGB"), profile_options(&WORKING_RGB, "workingRgb", &installed), WORKING_RGB[0]),
-        choice("workingCmyk", tl!("CMYK"), profile_options(&WORKING_CMYK, "workingCmyk", &installed), WORKING_CMYK[0]),
-        choice("workingGray", tl!("Gray"), profile_options(&WORKING_GRAY, "workingGray", &installed), WORKING_GRAY[0]),
+        choice("workingRgb", tl!("RGB"), profile_options(&WORKING_RGB, "workingRgb", installed), WORKING_RGB[0]),
+        choice("workingCmyk", tl!("CMYK"), profile_options(&WORKING_CMYK, "workingCmyk", installed), WORKING_CMYK[0]),
+        choice("workingGray", tl!("Gray"), profile_options(&WORKING_GRAY, "workingGray", installed), WORKING_GRAY[0]),
         // The reference's Spot entry is a menu of dot gains, which PhotoCraft has no list of yet; its
         // dot-gain field stays, under the reference's name for the row.
         Param::new("spotDotGain", tl!("Spot"), ParamKind::range(SPOT_MIN, SPOT_MAX, SPOT_DEFAULT, SliderScale::Linear)),
@@ -132,7 +132,7 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
         // PhotoCraft's own controls stand under the reference's groups, outside Advanced Controls.
         Param::section_end("photocraftControls"),
         check("reset", tl!("Reset"), false),
-        choice("monitorProfile", tl!("Monitor Profile"), monitor_options(&installed), MONITOR_PROFILES[0]),
+        choice("monitorProfile", tl!("Monitor Profile"), monitor_options(installed), MONITOR_PROFILES[0]),
     ];
     // The checkbox beside the gamma field, in place of the range row above (#14243).
     color_settings_text_gamma_rows(&mut list);

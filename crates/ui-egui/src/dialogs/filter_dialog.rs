@@ -563,7 +563,7 @@ fn params_with(app: &mut PhotocraftApp, command: &str, spec: &str, installed: &[
     }
     // Color Settings: the reference dialog's four groups with its captions and profile names (#14227).
     if command == color_settings_presets::COMMAND {
-        list = super::color_settings_dialog::rows(app);
+        list = super::color_settings_dialog::rows(app, installed);
     }
     if command == "edit.defineCustomShape" {
         // The preview shows what OK stores: the path targeted in the Paths panel, if any (#14285).

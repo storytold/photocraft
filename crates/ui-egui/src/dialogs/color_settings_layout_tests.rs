@@ -102,7 +102,7 @@ fn sent(h: &H, id: DialogId) -> Value {
 /// The option ids and labels of the row `key`, as [`rows`] builds it.
 fn options(key: &str) -> Vec<(String, String)> {
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    let rows = rows(&app);
+    let rows = rows(&app, &photocraft_engine::installed_profiles::installed());
     let row = rows.iter().find(|p| p.key == key).unwrap_or_else(|| panic!("no {key} row"));
     let ParamKind::Choice { options, .. } = &row.kind else { panic!("{key} is no menu") };
     options.iter().map(|(id, label)| (id.clone(), label.as_str().to_owned())).collect()
