@@ -351,3 +351,42 @@ fn svg_copied_after_a_mirrored_copy_asks_even_with_the_same_pixels() {
     assert!(app.framework.dialogs.is_open::<HostedParamDialog>(), "SVG copied after the mirrored copy asks");
     assert_eq!(layer_count(&app), layers, "nothing is pasted while the dialog is open");
 }
+
+/// Record Again on a recorded Paste step: OK pastes the chosen kind and stores it in the step.
+#[test]
+fn record_again_on_a_paste_step_pastes_and_stores_the_choice() {
+    use craft::automation::ui::actions::{ActionSelection, ActionsPanelCommands};
+    use craft::ui::runtime::commands::CommandRef;
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let mut app = setup(true);
+    app.background_jobs = false;
+    // Recording the step pasted once, which also took the OS clipboard into the session.
+    app.run(COMMAND, json!({"as": "shape"})).unwrap();
+    let mut action = Action::new("A", vec![ActionStep::new(COMMAND, json!({"as": "shape"}))]);
+    action.disabled.insert(0);
+    action.dialogs.insert(0);
+    app.session.actions_mut().list.push(action).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Step(0, 0));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_max_steps(64)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+    h.run_steps(3);
+    let id = h.state().framework.dialogs.stack().top().unwrap_or_else(|| panic!("the editor opened: {}", h.state().ui.status));
+    assert_eq!(chosen(&h, id).as_deref(), Some("shape"), "the editor opens on the recorded choice");
+    let layers = layer_count(h.state());
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, KEY, json!("pixels")).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().framework.dialogs.is_open::<HostedParamDialog>(), "OK closes the editor");
+    assert_eq!(layer_count(h.state()), layers + 1, "the recorded step pastes");
+    assert!(matches!(active_content(h.state()), LayerContent::Raster(_)), "made {:?}", active_content(h.state()));
+    let step = h.state().session.actions().list.action(0).unwrap().steps[0].params.clone();
+    assert_eq!(step["as"], "pixels", "the step holds the new choice");
+}

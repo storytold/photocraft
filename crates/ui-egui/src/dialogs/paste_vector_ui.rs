@@ -81,8 +81,17 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     Ok(())
 }
 
-/// OK: the paste ran in [`check`], so nothing is left to do.
-pub fn run(_app: &mut PhotocraftApp, _ctx: &egui::Context, _result: ParamResult) {}
+/// OK: the paste ran in [`check`], so nothing is left to do, except for the editor Record Again opened on a recorded
+/// `edit.paste` step: its OK is judged by the step's check instead of [`check`], so the answer runs here, through the
+/// step, which pastes and stores the new `as` in it.
+pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    if !crate::actions::record_again::owns_dialog(app, result.id) {
+        return;
+    }
+    let mode = result.fields.text(KEY).unwrap_or(SMART).to_string();
+    let outcome = crate::actions::record_again::confirm(app, result.id, COMMAND, json!({ KEY: mode }));
+    super::alerts::report(app, outcome);
+}
 
 /// A background paste from the dialog ended: its choice is remembered only when the paste landed, not when it failed
 /// or was cancelled.
