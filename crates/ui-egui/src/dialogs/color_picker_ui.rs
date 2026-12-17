@@ -61,6 +61,8 @@ pub(crate) enum PickTarget {
     Pasteboard,
     /// The Remove tool's overlay colour (#12549).
     RemoveOverlayColor,
+    /// The Pen's Path Options popover colour (#25230).
+    PathOptionsColor,
     /// A colour row `key` of `window`, which the app holds itself; the answer waits in [`answer_for_window`].
     Window { window: PickWindow, key: String },
     /// A colour that applies to nothing, as a Type Mask edit's text colour: OK closes the picker and changes nothing (#12081).
@@ -104,6 +106,7 @@ impl PickTarget {
             PickTarget::NoteColor => "noteColor".into(),
             PickTarget::Pasteboard => "pasteboard".into(),
             PickTarget::RemoveOverlayColor => "removeOverlayColor".into(),
+            PickTarget::PathOptionsColor => "pathOptionsColor".into(),
             PickTarget::Inapplicable => "inapplicable".into(),
         }
     }
@@ -136,6 +139,7 @@ impl PickTarget {
             PickTarget::NoteColor => Identity::Plain("noteColor"),
             PickTarget::Pasteboard => Identity::Plain("pasteboard"),
             PickTarget::RemoveOverlayColor => Identity::Plain("removeOverlayColor"),
+            PickTarget::PathOptionsColor => Identity::Plain("pathOptionsColor"),
             PickTarget::Inapplicable => Identity::Plain("inapplicable"),
             PickTarget::Request { parent, key } => Identity::Request(*parent, key),
             PickTarget::Window { window, key } => Identity::Window(*window, key),
@@ -405,6 +409,7 @@ pub(crate) fn open_for_target(app: &mut PhotocraftApp, target: &str, label: &str
         "noteColor" => PickTarget::NoteColor,
         "pasteboard" => PickTarget::Pasteboard,
         "removeOverlayColor" => PickTarget::RemoveOverlayColor,
+        "pathOptionsColor" => PickTarget::PathOptionsColor,
         other => return Err(format!("unknown colour target: {other}")),
     };
     Ok(open_for(app, label, Srgba::from_rgb_array(rgb), None, which))
@@ -712,6 +717,11 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
         // Remove tool › Overlay options: the colour of its overlay over the brushed area (#12549).
         PickTarget::RemoveOverlayColor => {
             app.ui.tool_options.remove_overlay_color = Some(picked.color.to_rgb_array());
+            Ok(json!({ "color": color }))
+        }
+        // The Pen's Path Options popover: the colour of the path's lines and anchors (#25230).
+        PickTarget::PathOptionsColor => {
+            app.ui.tool_options.path_options.color = Some(picked.color.to_rgb_array());
             Ok(json!({ "color": color }))
         }
         PickTarget::Inapplicable => Ok(json!({})),

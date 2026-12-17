@@ -265,12 +265,20 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     if tool == Tool::Pen {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
-        // PLAN: `PathOptionsOutput::pick_color` (key PATH_OPTIONS_COLOR_KEY) is answered by the owner of the colour picker dialog.
         let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
             .show(ui, &mut open.path_options);
         // The popover's opener is manual and the host owns `open`: the gear's click toggles it (#25230).
         if clicked(&out.response) {
             open.path_options = !open.path_options;
+            // The popover was drawn this frame with the old flag: draw it again with the new one.
+            ui.ctx().request_repaint();
+        }
+        // The colour swatch asks the host for its picker; OK stores the colour in the options the pen host reads.
+        if out.pick_color.is_some() {
+            let rgb = app.ui.tool_options.path_options.color.unwrap_or([0.0, 0.0, 0.0]);
+            if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
+                crate::notices::error(app, message);
+            }
         }
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
