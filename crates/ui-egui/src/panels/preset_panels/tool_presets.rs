@@ -36,6 +36,7 @@ pub(crate) struct ToolSelection {
     row: ToolPreset,
     unique: bool,
     revision: (u64, u64),
+    rows: Vec<ToolPreset>,
 }
 
 /// The tracked library's source and write count.
@@ -50,7 +51,13 @@ pub(crate) fn remember_selection(app: &mut PhotocraftApp, key: &str) {
     let presets = &app.session.presets().tool_presets;
     let selected = preset_index(presets, &name, occurrence.unwrap_or(0)).map(|i| {
         let row = &presets[i];
-        ToolSelection { key: key.to_owned(), row: row.clone(), unique: presets.iter().filter(|p| *p == row).count() == 1, revision: revision(app) }
+        ToolSelection {
+            key: key.to_owned(),
+            row: row.clone(),
+            unique: presets.iter().filter(|p| *p == row).count() == 1,
+            revision: revision(app),
+            rows: presets.clone(),
+        }
     });
     app.ui.presets_ui.tool_selection = selected;
     if app.ui.presets_ui.tool_selection.is_some() {
@@ -91,7 +98,10 @@ pub(crate) fn reconcile_selection(app: &mut PhotocraftApp) {
 
 /// A menu can be invoked before the next paint reconciles a changed library.
 pub(crate) fn selection_is_current(app: &PhotocraftApp) -> bool {
-    app.ui.presets_ui.tool_selection.as_ref().is_some_and(|s| Some(&s.key) == app.ui.presets_ui.selected.get("toolPresets") && s.revision == revision(app))
+    app.ui.presets_ui.tool_selection.as_ref().is_some_and(|s| {
+        Some(&s.key) == app.ui.presets_ui.selected.get("toolPresets")
+            && (s.revision == revision(app) || (s.revision.0 == revision(app).0 && s.rows == app.session.presets().tool_presets))
+    })
 }
 
 fn preset_index(rows: &[photocraft_engine::presets::tools::ToolPreset], name: &str, occurrence: usize) -> Option<usize> {
@@ -358,6 +368,24 @@ mod tests {
         app
     }
 
+    #[test]
+    fn selection_tracks_renamed_and_created_rows_and_ignores_metadata() {
+        let mut app = app();
+        let reply = app.run("tool.presets.new", json!({"name": "Test Ink", "tool": "brush", "options": {}})).unwrap();
+        let name = reply["name"].as_str().unwrap();
+        remember_selection(&mut app, name);
+        let reply = app.run("tool.presets.edit", json!({"action": "rename", "preset": name, "name": "Test Ink Renamed"})).unwrap();
+        let key = renamed_row_key(name, reply["name"].as_str().unwrap());
+        remember_selection(&mut app, &key);
+        assert!(selection_is_current(&app));
+        app.session.presets_mut().tool_preset_sets.push("test set".into());
+        assert!(selection_is_current(&app));
+        app.session.presets_mut().tool_presets.push(ToolPreset { name: "Other".into(), tool: "brush".into(), options: json!({}) });
+        assert!(!selection_is_current(&app));
+        reconcile_selection(&mut app);
+        assert!(selection_is_current(&app));
+        assert_eq!(app.ui.presets_ui.selected.get("toolPresets"), Some(&key));
+    }
     #[test]
     fn tool_preset_switches_tool_and_options() {
         let mut app = app();

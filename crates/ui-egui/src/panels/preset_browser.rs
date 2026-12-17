@@ -2465,6 +2465,14 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
     }
     // A new shape is the last of its group; its name may be shared (a defined custom shape's), so it has its own key.
     let new_shape = (panel.id == SHAPES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New))).then(|| new_shape_key(app, reply)).flatten();
+    if panel.id == TOOL_PRESETS.id
+        && let PresetEvent::Rename { key: PresetKey::Item(key), .. } = event
+        && app.ui.presets_ui.selected.get(panel.id) == Some(key)
+        && let Some(name) = reply["name"].as_str()
+    {
+        tool_presets::remember_selection(app, &tool_presets::renamed_row_key(key, name));
+        return;
+    }
     let ui = &mut app.ui.presets_ui;
     if panel.id == GRADIENTS.id
         && let Some(selection) = &mut ui.gradient_selection

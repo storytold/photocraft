@@ -206,6 +206,6 @@ pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: Para
     }
     if let Some(reply) = run(app, "tool.presets.new", p) {
         let added = reply.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-        app.ui.presets_ui.selected.insert(super::super::preset_browser::TOOL_PRESETS.id.into(), added);
+        tool_presets::remember_selection(app, &tool_presets::row_key(&added, 0));
     }
 }
