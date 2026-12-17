@@ -56,9 +56,7 @@ fn export_params(app: &PhotocraftApp, target: Option<&PresetKey>) -> Option<Valu
     let mut groups = Vec::new();
     for key in keys {
         match key {
-            PresetKey::Item(name) if super::preset_browser::gradient_of_key(library, name).is_some() => {
-                presets.push(super::preset_browser::gradient_path(name))
-            }
+            PresetKey::Item(name) if super::gradient_of_key(library, name).is_some() => presets.push(super::gradient_path(name)),
             PresetKey::Group(name) if library.iter().any(|group| &group.name == name && !group.items.is_empty()) => groups.push(json!(name)),
             PresetKey::GradientFolder(path)
                 if path.split_first().is_some_and(|(root, folder)| {
