@@ -3,22 +3,32 @@ use photocraft_text::warp::Warp;
 
 use super::{Affine, Arc, Document, LayerContent, LayerId, PhotocraftApp, Point, PoisonError, TextLayer, TextLayout, text_layer};
 
-/// Layout of a type layer (cached per document revision and shared font generation) and its text → document transform.
+/// Layout of a type layer (cached per document revision and shared font generation, every layer's: the hit test and an open edit's claimed regions
+/// visit all of them each frame, #5400) and its text → document transform.
 pub fn layout(app: &mut PhotocraftApp, id: LayerId) -> Option<(Arc<TextLayout>, Affine, String)> {
     let dragged = crate::type_transform::current_transform(app, id);
     // Borrows the document in place (no clone): the canvas hover hit-tests type every frame.
     let st = app.session.active()?;
     let t = text_layer(&st.doc, id)?;
     let transform = dragged.unwrap_or(t.transform);
-    let key = (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation(), id.0);
-    if let Some((k, l)) = &app.type_layout
+    // A font registered later (served or installed) changes layouts without moving the revision.
+    let key = (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation());
+    if let Some((k, laid)) = &app.type_layout
         && *k == key
+        && let Some(l) = laid.get(&id.0)
     {
         return Some((l.clone(), transform, t.text.clone()));
     }
     let l = Arc::new(photocraft_text::shared().lock().ok()?.layout(t, st.doc.resolution_dpi));
-    app.type_layout = Some((key, l.clone()));
-    Some((l, transform, t.text.clone()))
+    let text = t.text.clone();
+    // Another document, revision or font set: its layouts are stale.
+    if app.type_layout.as_ref().is_none_or(|(k, _)| *k != key) {
+        app.type_layout = Some((key, Default::default()));
+    }
+    if let Some((_, laid)) = &mut app.type_layout {
+        laid.insert(id.0, l.clone());
+    }
+    Some((l, transform, text))
 }
 
 pub(super) fn to_text(aff: &Affine, x: f64, y: f64) -> (f32, f32) {
@@ -36,8 +46,8 @@ pub(crate) fn hit_layer(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<Layer
 }
 
 /// The layouts the canvas hover keeps, one per type layer, for one document revision and shared font generation (an
-/// installed font can change a layout the revision does not see): the hover asks every frame, and `layout` keeps a
-/// single entry, so with several type layers each would lay out the others again.
+/// installed font can change a layout the revision does not see): the hover asks every frame, and lays out no layer
+/// while the font scan still runs.
 #[derive(Debug, Default)]
 pub(super) struct HoverLayouts {
     key: Option<(u64, u64, u64)>,

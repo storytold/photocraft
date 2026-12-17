@@ -1011,6 +1011,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
 mod layer_alt_drag_duplicate_tests;
 
 #[cfg(test)]
+#[path = "layers_selection_into_group_tests.rs"]
+mod layers_selection_into_group_tests;
+
+#[cfg(test)]
 #[path = "layers_vector_mask_click_tests.rs"]
 mod layers_vector_mask_click_tests;
 
