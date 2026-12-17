@@ -138,6 +138,17 @@ pub(super) fn selective_color(relative: bool, adjustments: &[[f32; 4]; 9]) -> Ve
 
 /// Color Lookup payload, written as an identity cube when there is no usable table.
 pub(super) fn color_lookup(name: &str, lut: Option<&[f32]>, size: u32, dither: bool, source: Option<&LutSource>) -> Vec<u8> {
+    if let Some(profile) = source.filter(|source| source.format.is_profile()) {
+        let kind = if profile.format == LutFormat::AbstractProfile { "abstractProfile" } else { "deviceLinkProfile" };
+        let desc = Descriptor::new("null")
+            .with("lookupType", Value::Enumerated { type_id: Id::new("colorLookupType"), value: Id::new(kind) })
+            .with("NM  ", Value::Text(UnicodeString::new_nul(name)))
+            .with("Dthr", Value::Boolean(dither))
+            .with("profile", Value::RawData(profile.bytes.to_vec()));
+        let mut bytes = words(&[1]);
+        bytes.extend_from_slice(&VersionedDescriptor::new(desc).to_bytes());
+        return bytes;
+    }
     // A lookup without a usable table (none chosen yet, or a bad size) renders as the
     // identity, so it is written as a 2³ identity cube rather than dropped.
     let n = size as usize;

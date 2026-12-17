@@ -502,8 +502,7 @@ fn desc_enum<'a>(d: &'a Descriptor, key: &str) -> Option<&'a [u8]> {
 }
 
 /// `clrL`: version 1 + a versioned descriptor carrying the LUT file itself (`LUT3DFileData`, in
-/// the format named by `LUTFormat`). Profile-based lookups (abstract / device link) have no
-/// table and stay [`Adjustment::Unsupported`].
+/// the format named by `LUTFormat`) or an ICC profile in the `profile` field.
 fn parse_lookup(d: &[u8]) -> Option<Adjustment> {
     read_lookup(d).ok()
 }
@@ -517,6 +516,26 @@ fn read_lookup(d: &[u8]) -> Result<Adjustment, String> {
     }
     let (v, _) = VersionedDescriptor::parse_prefix(d.get(2..).unwrap_or_default()).map_err(|e| format!("unreadable settings ({e})"))?;
     let desc = v.descriptor;
+    let profile = match desc_enum(&desc, "lookupType") {
+        Some(b"abstractProfile") => Some(LutFormat::AbstractProfile),
+        Some(b"deviceLinkProfile") => Some(LutFormat::DeviceLinkProfile),
+        _ => None,
+    };
+    if let Some(format) = profile
+        && let Some(Value::RawData(bytes)) = desc.get("profile")
+        && !bytes.is_empty()
+    {
+        let source = LutSource { format, bytes: std::sync::Arc::new(bytes.clone()), data_order_bgr: false, table_order_rgb: false };
+        photocraft_compose::adjust::lookup_profile::transform(&source).map_err(|error| format!("its ICC profile can't be applied ({error})"))?;
+        return Ok(Adjustment::ColorLookup {
+            name: desc_text(&desc, "NM  ").unwrap_or_default(),
+            size: 0,
+            lut: None,
+            tetrahedral: false,
+            dither: desc_bool(&desc, "Dthr").unwrap_or(false),
+            source: Some(source),
+        });
+    }
     let bytes = match desc.get("LUT3DFileData") {
         Some(Value::RawData(b)) if !b.is_empty() => b,
         Some(_) => return Err("its LUT data is empty".into()),
@@ -575,6 +594,7 @@ fn parse_lut_source(format: LutFormat, bytes: &[u8]) -> Result<craft_cms::lutfil
         LutFormat::Cube => craft_cms::lutfile::Format::Cube,
         LutFormat::ThreeDl => craft_cms::lutfile::Format::ThreeDl,
         LutFormat::Look => craft_cms::lutfile::Format::Look,
+        _ => return Err(craft_cms::lutfile::LutError("an ICC profile is not a LUT file".into())),
     };
     craft_cms::lutfile::parse(&format!("x.{}", format.extension()), bytes)
 }
@@ -585,6 +605,7 @@ fn psd_lut_format(format: LutFormat) -> &'static str {
         LutFormat::Cube => "LUTFormatCUBE",
         LutFormat::ThreeDl => "LUTFormat3DL",
         LutFormat::Look => "LUTFormatLOOK",
+        _ => "LUTFormatCUBE",
     }
 }
 

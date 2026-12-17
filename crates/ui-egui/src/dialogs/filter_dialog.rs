@@ -669,6 +669,9 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if command == rows::LENS_BLUR {
         rows::lens_blur_channels(app, &mut fields);
     }
+    if command == "image.adjustments.colorLookup" {
+        fields.set(rows::LUT_ICC, false);
+    }
     if command == crate::bitmap_dialog::COMMAND {
         crate::bitmap_dialog::defaults(app, &mut fields);
     }
@@ -1005,6 +1008,12 @@ pub(crate) fn imported_profile_field(cmd: &str, space: &str, class: &str) -> Opt
 
 /// Load… on Color Settings or Proof Setup: import the picked `.icc` / `.icm` and select it.
 pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
+    use crate::adjust_ui::Lookup;
+    if matches!(action, "abstract" | "deviceLink") {
+        let kind = if action == "abstract" { Lookup::Abstract } else { Lookup::DeviceLink };
+        load_lookup_profile(app, id, kind);
+        return;
+    }
     if action != "load" {
         return;
     }
@@ -1032,6 +1041,43 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
         && e != crate::file_dialog::CANCELLED
     {
         crate::dialogs::alerts::report_error(app, e);
+    }
+}
+
+/// Profile-source actions are part of Color Lookup's own options rather than its footer.
+pub(crate) fn handles_profile_load(command: &str) -> bool {
+    offers_profile_load(command) || command == "image.adjustments.colorLookup"
+}
+
+fn load_lookup_profile(app: &mut PhotocraftApp, id: DialogId, kind: crate::adjust_ui::Lookup) {
+    let Some(serial) = app.framework.dialogs.open_serial(id) else { return };
+    let opened = app.ask_file(crate::adjust_ui::profile_request(), move |app, picked| {
+        if app.framework.dialogs.open_serial(id) != Some(serial) {
+            return Ok(Value::Null);
+        }
+        match crate::adjust_ui::picked_profile_params(picked, kind) {
+            Ok(Some(params)) => {
+                if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+                    for key in ["file", "data", "fileName", "abstract", "deviceLink"] {
+                        dialog.clear_field(key);
+                    }
+                    dialog.set_field("lut", FieldValue::Text("none".into()));
+                    dialog.set_field(rows::LUT_ICC, FieldValue::Bool(true));
+                    dialog.set_field("fileName", FieldValue::Text(params["fileName"].as_str().unwrap_or_default().to_owned()));
+                    dialog.set_field(kind.profile_key(), FieldValue::Json(params[kind.profile_key()].clone()));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                crate::dialogs::alerts::alert(app, error);
+            }
+        }
+        Ok(Value::Null)
+    });
+    if let Err(error) = opened
+        && error != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::report_error(app, error);
     }
 }
 
@@ -1372,6 +1418,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     if command == crate::menus::view_cmds::DATA_SETS {
         crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
+    }
+    if command == "image.adjustments.colorLookup" {
+        map.remove(rows::LUT_ICC);
     }
     // An emptied embedded LUT is no data: a stored empty `data` would be read over the chosen `lut`.
     if command == "image.adjustments.colorLookup" && map.get("data").and_then(Value::as_str).is_some_and(str::is_empty) {

@@ -103,6 +103,7 @@ pub fn selective_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adj
 
 /// Color Lookup from params: `"lut"` (a built-in look id or `"none"`), `"file"` (a .cube / .3dl /
 /// .look path, native only) or `"data"` (file text, or base64 with `"dataEncoding":"base64"`).
+/// An ICC lookup selects `"abstract"` or `"deviceLink"` with a file path or an object containing base64 `"data"`.
 /// `"lutFormat":"cube|3dl|look"` (`"auto"`: detect) can supply the format when the file name doesn't identify it.
 /// `"interpolation":"trilinear|tetrahedral"`, `"dither":bool`. `"dataOrder":"rgb|bgr"` (default
 /// `rgb`) and `"tableOrder":"rgb|bgr"` (default `bgr`, the standard layout) say how a 3D `.cube`
@@ -138,9 +139,19 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
         Some("look") => Some(craft_cms::lutfile::Format::Look),
         Some(_) => return Err(bad(CMD, "`lutFormat` must be \"auto\", \"cube\", \"3dl\" or \"look\"")),
     };
+    let lut_id = opt_str(CMD, p, "lut")?;
+    let data = opt_str(CMD, p, "data")?.filter(|s| !s.is_empty());
+    let file = opt_str(CMD, p, "file")?.filter(|s| !s.is_empty());
+    let abstract_profile = p.get("abstract");
+    let link_profile = p.get("deviceLink");
+    let profile = abstract_profile.map(|v| (LutFormat::AbstractProfile, v)).or_else(|| link_profile.map(|v| (LutFormat::DeviceLinkProfile, v)));
+    let has_lut = lut_id.is_some_and(|id| !id.is_empty() && id != "none") || data.is_some() || file.is_some();
+    if (abstract_profile.is_some() && link_profile.is_some()) || (profile.is_some() && has_lut) {
+        return Err(bad(CMD, "Choose one Color Lookup source: a LUT, an abstract profile, or a device link profile."));
+    }
     // The parsed table, its label and (for a file) the file as loaded, which a PSD save embeds.
     let mut loaded: Option<(craft_cms::lutfile::LutFile, String, Option<LutSource>)> = None;
-    if let Some(id) = opt_str(CMD, p, "lut")? {
+    if let Some(id) = lut_id {
         if id == "none" || id.is_empty() {
             name.clear();
             lut = None;
@@ -153,7 +164,7 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
         }
     }
     let file_name = opt_str(CMD, p, "fileName")?.filter(|s| !s.is_empty());
-    if let Some(text) = opt_str(CMD, p, "data")?.filter(|s| !s.is_empty()) {
+    if let Some(text) = data {
         let file_name = file_name.unwrap_or("lut.cube");
         let bytes = if encoding == "base64" {
             photocraft_paint::tile::b64_decode(text).ok_or_else(|| bad(CMD, "`data` is not valid base64"))?
@@ -164,11 +175,18 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
         let f = craft_cms::lutfile::parse_as(format, &bytes).map_err(|e| bad(CMD, e.0))?;
         loaded = Some((f, base_name(file_name), Some(lut_source(format, bytes))));
     }
-    if let Some(path) = opt_str(CMD, p, "file")?.filter(|s| !s.is_empty()) {
+    if let Some(path) = file {
         let bytes = read_file(path).ok_or_else(|| bad(CMD, format!("can't read {path}")))?;
         let format = format.unwrap_or_else(|| craft_cms::lutfile::Format::detect(path, &bytes));
         let f = craft_cms::lutfile::parse_as(format, &bytes).map_err(|e| bad(CMD, format!("{path}: {}", e.0)))?;
         loaded = Some((f, base_name(path), Some(lut_source(format, bytes))));
+    }
+    if let Some((format, value)) = profile {
+        let (label, selected) = lookup_profile_from_value(CMD, format, value, file_name)?;
+        name = label;
+        lut = None;
+        size = 0;
+        source = Some(selected);
     }
     let fresh = loaded.is_some();
     if let Some((f, label, mut src)) = loaded {
@@ -215,6 +233,34 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
         dither = b;
     }
     Ok(Adjustment::ColorLookup { name, lut, size, tetrahedral, dither, source })
+}
+
+/// Read a Color Lookup ICC source from a path or embedded base64, and validate its pipeline
+/// before the command changes history or attaches anything to a document.
+fn lookup_profile_from_value(cmd: &str, format: LutFormat, value: &Value, file_name: Option<&str>) -> Result<(String, LutSource)> {
+    use photocraft_compose::adjust::lookup_profile::{MAX_PROFILE_BYTES, transform};
+
+    let path = value.as_str().or_else(|| value.get("path").and_then(Value::as_str));
+    let data = value.get("data");
+    let (bytes, label) = match (path, data) {
+        (Some(path), None) if !path.trim().is_empty() => {
+            let bytes =
+                photocraft_format::read_file_limited(std::path::Path::new(path), MAX_PROFILE_BYTES as u64).map_err(|error| bad(cmd, error.to_string()))?;
+            (bytes, base_name(path))
+        }
+        (None, Some(data)) if value.get("path").is_none() => {
+            let data = data.as_str().filter(|s| !s.is_empty()).ok_or_else(|| bad(cmd, "ICC data must be a nonempty base64 string."))?;
+            if data.len() > MAX_PROFILE_BYTES.div_ceil(3) * 4 {
+                return Err(bad(cmd, "The ICC profile exceeds the 32 MiB limit."));
+            }
+            let bytes = photocraft_paint::tile::b64_decode(data).ok_or_else(|| bad(cmd, "ICC data is not valid base64."))?;
+            (bytes, base_name(file_name.unwrap_or("Color Lookup.icc")))
+        }
+        _ => return Err(bad(cmd, "Give one ICC file path or an object with base64 data.")),
+    };
+    let source = LutSource { format, bytes: std::sync::Arc::new(bytes), data_order_bgr: false, table_order_rgb: false };
+    transform(&source).map_err(|error| bad(cmd, error))?;
+    Ok((label, source))
 }
 
 /// Reads one UTF-16 code unit from its two bytes, little- or big-endian.
@@ -859,6 +905,16 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
 pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_mask: Option<&photocraft_doc::LayerMask>) -> Result<Option<Surface>> {
+    // ICC smart filters record the validated profile bytes at command time. A document's
+    // stored filter may replay only that embedded form, never request a new ICC file read.
+    if kind == "colorLookup"
+        && ["abstract", "deviceLink"]
+            .into_iter()
+            .filter_map(|key| p.get(key))
+            .any(|value| !value.is_object() || value.get("path").is_some() || value.get("data").and_then(Value::as_str).is_none_or(str::is_empty))
+    {
+        return Ok(None);
+    }
     // A Color Lookup filter re-reads its LUT `file`, a path stored in the document: followed only
     // as `doc_path` allows, else the filter can't run (like a missing file).
     let resolved;
@@ -1402,6 +1458,10 @@ mod hdr_toning_methods_tests;
 #[cfg(test)]
 #[path = "color_lookup_layer_order_tests.rs"]
 mod color_lookup_layer_order_tests;
+
+#[cfg(test)]
+#[path = "color_lookup_profile_tests.rs"]
+mod color_lookup_profile_tests;
 
 #[cfg(test)]
 mod hdr_toning_curve_validation_tests;

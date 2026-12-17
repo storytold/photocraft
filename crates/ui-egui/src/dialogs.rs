@@ -242,7 +242,7 @@ pub(crate) mod params {
             check: Some(filter_dialog::check),
             footer: Some(filter_dialog::profile_load),
             cancel: Some(filter_dialog::cancel),
-            ..ParamFamily::new(filter_dialog::offers_profile_load, filter_dialog::run)
+            ..ParamFamily::new(filter_dialog::handles_profile_load, filter_dialog::run)
         },
         ParamFamily { check: Some(filter_dialog::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(filter_dialog::owns, filter_dialog::run) },
     ];

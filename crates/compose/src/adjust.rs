@@ -12,6 +12,7 @@ use crate::Buffer;
 
 mod channels;
 mod color;
+pub mod lookup_profile;
 pub mod temperature_tint;
 mod tone;
 pub mod vibrance_modern;
@@ -338,7 +339,16 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 p[..3].copy_from_slice(&o);
             }
         }
-        // Not evaluated: identity (still round-trips through PSD).
+        Adjustment::ColorLookup { source: Some(source), .. } if source.format.is_profile() => {
+            if let Ok(transform) = lookup_profile::transform(source) {
+                map_rgb(buf, |rgb| {
+                    let mut out = rgb;
+                    let _ = transform.eval(&rgb, &mut out);
+                    out.map(|v| v.clamp(0.0, 1.0))
+                });
+            }
+        }
+        // Empty lookup or unsupported adjustment.
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => {}
     }
 }

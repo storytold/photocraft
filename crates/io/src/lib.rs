@@ -349,16 +349,21 @@ pub fn open_warnings(doc: &Document) -> Vec<String> {
     // Iterative, so no document's nesting can make this recurse.
     let mut stack: Vec<&Layer> = doc.layers.iter().rev().collect();
     while let Some(l) = stack.pop() {
-        if let LayerContent::Adjustment(Adjustment::ColorLookup { name: _, size, lut, .. }) = &l.content {
-            match lut.as_deref().zip(photocraft_doc::adjust::lut3d_len(*size)) {
-                Some((table, len)) if table.len() >= len => {}
-                Some((table, len)) => out.push(format!(
-                    "layer \"{}\": its Color Lookup table has {} values, but a {size}³ lookup needs {len}; the layer renders without the lookup",
-                    l.name,
-                    table.len()
-                )),
-                None => {
-                    out.push(format!("layer \"{}\": its Color Lookup has no usable table for a {size}³ lookup; the layer renders without the lookup", l.name))
+        if let LayerContent::Adjustment(Adjustment::ColorLookup { size, lut, source, .. }) = &l.content {
+            if let Some(source) = source.as_ref().filter(|source| source.format.is_profile()) {
+                if let Err(error) = photocraft_compose::adjust::lookup_profile::transform(source) {
+                    out.push(format!("layer \"{}\": its Color Lookup ICC profile cannot be applied ({error}); the layer renders without the lookup", l.name));
+                }
+            } else {
+                match lut.as_deref().zip(photocraft_doc::adjust::lut3d_len(*size)) {
+                    Some((table, len)) if table.len() >= len => {}
+                    Some((table, len)) => out.push(format!(
+                        "layer \"{}\": its Color Lookup table has {} values, but a {size}³ lookup needs {len}; the layer renders without the lookup",
+                        l.name,
+                        table.len()
+                    )),
+                    None => out
+                        .push(format!("layer \"{}\": its Color Lookup has no usable table for a {size}³ lookup; the layer renders without the lookup", l.name)),
                 }
             }
         }

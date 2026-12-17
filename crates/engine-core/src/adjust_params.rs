@@ -426,8 +426,14 @@ pub fn to_params(adj: &Adjustment) -> Value {
             }
             v
         }
-        Adjustment::ColorLookup { tetrahedral, dither, .. } => {
-            json!({"interpolation": if *tetrahedral { "tetrahedral" } else { "trilinear" }, "dither": dither})
+        Adjustment::ColorLookup { name, tetrahedral, dither, source, .. } => {
+            let mut params = json!({"interpolation": if *tetrahedral { "tetrahedral" } else { "trilinear" }, "dither": dither});
+            if let Some(source) = source.as_ref().filter(|s| s.format.is_profile()) {
+                let key = if source.format == photocraft_doc::adjust::LutFormat::AbstractProfile { "abstract" } else { "deviceLink" };
+                params[key] = json!({"data": photocraft_paint::tile::b64_encode(&source.bytes)});
+                params["fileName"] = json!(name);
+            }
+            params
         }
     }
 }

@@ -6,7 +6,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -101,7 +101,7 @@ fn a_look_picked_in_the_menu_drops_a_recorded_encoding_and_format() {
     set(h.state_mut(), id, "dataEncoding", json!("base64"));
     set(h.state_mut(), id, "lutFormat", json!("3dl"));
     h.run_steps(2);
-    h.get_all_by_label("3D LUT File").find(|n| n.accesskit_node().role() != Role::Label).expect("the 3D LUT File menu").click();
+    h.get_by_role_and_label(Role::ComboBox, "3D LUT File").click();
     h.run_steps(3);
     h.get_by_label("Warm Filter").click();
     h.run_steps(3);
