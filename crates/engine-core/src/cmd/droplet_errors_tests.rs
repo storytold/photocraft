@@ -344,7 +344,17 @@ fn an_error_log_naming_the_planned_output_of_a_failed_entry_never_replaces_it() 
 
 // ---------------------------------------------------------------- the launcher next to the droplet
 
-/// #15869 review: the guard above still missed one file of the run, the `.command` launcher
+/// The launcher `createDroplet` writes for the droplet `<dir>/<name>`: the `.lnk` shortcut on Windows,
+/// the `.command` script on macOS, the `.desktop` entry on Linux (#25039).
+fn launcher_path(dir: &str, name: &str) -> String {
+    #[cfg(windows)]
+    let path = format!("{dir}/{name}.pcdroplet.lnk");
+    #[cfg(not(windows))]
+    let path = format!("{dir}/{name}.{LAUNCHER_SUFFIX}");
+    path
+}
+
+/// #15869 review: the guard above still missed one file of the run, the launcher
 /// `createDroplet` writes next to the droplet (`write_shim`). It is neither the definition, a dropped
 /// input nor a batch result, so a droplet saved with its log aimed at the launcher replaced the
 /// launcher with UTF-16 log bytes and the next launch had no script to run. What counts as this
@@ -355,14 +365,13 @@ fn an_error_log_naming_the_planned_output_of_a_failed_entry_never_replaces_it() 
 fn an_error_log_naming_the_droplet_launcher_never_replaces_it() {
     let (_tmp, dir) = tmp("log-launcher");
     let (a, b) = inputs(&dir);
-    let launcher = format!("{dir}/Fails.command");
+    let launcher = launcher_path(&dir, "Fails");
     let dp = failing_droplet(&dir, json!({"errors": "log", "errorLog": launcher.clone(), "shim": true}));
     let script = std::fs::read(&launcher).expect("`\"shim\": true` writes the launcher next to the droplet");
-    assert_eq!(&script[..2], b"#!", "{launcher} is a shell script");
+    assert!(is_a_launcher(&launcher), "{launcher} announces itself as a launcher");
     let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": dp, "input": [a, b]})).unwrap();
     assert_eq!(r["errors"].as_array().map(Vec::len), Some(2), "the run went on to both files: {r}");
     assert_eq!(std::fs::read(&launcher).unwrap(), script, "{launcher} still holds the launcher, not the log");
-    assert_eq!(&script[..2], b"#!", "the launcher is still launchable");
     let refused = r["errorLogError"].as_str().unwrap_or_default().to_owned();
     assert!(refused.contains("errorLog") && refused.contains("must not replace an input or batch output"), "{r}");
 }
@@ -428,7 +437,7 @@ fn a_log_named_like_a_launcher_writes_when_no_launcher_was_generated() {
 fn a_droplet_that_lost_its_launcher_still_updates_its_own_log() {
     let (_tmp, dir) = tmp("log-launcher-deleted");
     let (a, b) = inputs(&dir);
-    let log = format!("{dir}/Fails.command");
+    let log = launcher_path(&dir, "Fails");
     let dp = failing_droplet(&dir, json!({"errors": "log", "errorLog": log.clone(), "shim": true}));
     assert!(std::path::Path::new(&log).is_file(), "`\"shim\": true` writes a launcher to delete");
     std::fs::remove_file(&log).unwrap();
@@ -453,7 +462,7 @@ fn a_droplet_that_lost_its_launcher_still_updates_its_own_log() {
 fn a_default_droplet_protects_its_launcher_only_where_one_was_written() {
     let (_tmp, dir) = tmp("log-launcher-default");
     let (a, b) = inputs(&dir);
-    let launcher = if cfg!(windows) { format!("{dir}/Default.pcdroplet.lnk") } else { format!("{dir}/Default.command") };
+    let launcher = launcher_path(&dir, "Default");
     let dp = crate::session()
         .execute(
             "file.automate.createDroplet",

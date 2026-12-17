@@ -67,7 +67,8 @@ use content::render_content;
 #[cfg(test)]
 use content::render_fill;
 pub use content::{
-    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, render_fill_content, render_fill_content_in, stroke_frame, surface_to_buffer,
+    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_in,
+    stroke_frame, surface_to_buffer,
 };
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]
@@ -218,6 +219,11 @@ pub(crate) trait BufferAlloc {
     }
     /// Borrow metadata prepared once for a particular layer, without cloning it per tile.
     fn gradient(&self, _layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &gradient_fill::Ramp, bool)> {
+        None
+    }
+    /// Fill layers' pixels end at this rectangle (the canvas) instead of running on past it: the
+    /// shape a group holding fill layers gives its effects (`extents::fill_layer_ends_at_canvas`).
+    fn fills_end_at(&self) -> Option<Rect> {
         None
     }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;

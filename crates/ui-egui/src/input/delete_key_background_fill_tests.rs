@@ -117,7 +117,7 @@ fn delete_opens_fill_on_content_aware_over_remembered_values() {
 fn edit_fill_on_the_background_keeps_its_opening_values() {
     let mut app = app_with_background_selection();
     crate::fill_ui::open(&mut app);
-    assert_eq!(fill_fields(&app).text("contents"), Some("foreground"));
+    assert_eq!(fill_fields(&app).text("contents"), Some("contentAware"), "the default Contents (#14642)");
 
     let mut app = app_with_background_selection();
     remember_another_fill(&app);

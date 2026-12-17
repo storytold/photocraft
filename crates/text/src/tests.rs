@@ -3150,6 +3150,65 @@ fn txt2_frame_moves_box_text_onto_its_bounds() {
     assert_eq!(l.transform, before);
 }
 
+/// #8314, #1431: a `Txt2` frame whose matrix carries a uniform scale places the frame; the type
+/// keeps the size its EngineData holds (shown, and redrawn when an edit starts), while point text
+/// stays on its anchor and box text keeps the corner and extent Photoshop drew it at.
+#[test]
+fn txt2_frame_scale_leaves_the_type_size() {
+    for s in [2.0, 0.5] {
+        // Point text: frame anchor (1000, 2100) mapped onto the text-space anchor (1100, 2050).
+        let mut t = point("2", 100.0);
+        t.transform = Affine::translate(-1000.0, -2000.0);
+        let tysh = with_text_index(&crate::psd::build_tysh(&t, 72.0, Some([1100.0, 1980.0, 1160.0, 2050.0])).unwrap(), 0);
+        let txt2 = crate::psd::parse_txt2(&txt2_with_frame("2", Some([1000.0, 2100.0]), [s, 0.0, 0.0, s, 1100.0 - 1000.0 * s, 2050.0 - 2100.0 * s])).unwrap();
+        let mut l = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        let file_size = l.size_pt;
+        crate::psd::apply_txt2_frame(&mut l, &tysh, &txt2);
+        let o = l.transform.apply(photocraft_geom::Point::new(0.0, 0.0));
+        assert!((o.x - 100.0).abs() < 1e-3 && (o.y - 50.0).abs() < 1e-3, "scale {s}: anchor at {o:?}");
+        let shown = l.size_pt * l.shown_scale();
+        assert!((shown - file_size).abs() < 1e-3, "scale {s}: point text shown at {shown} pt, the file's is {file_size} pt");
+
+        // Box text: frame-space box (500, 600) 300 x 90, drawn from text-space (960, 300).
+        let mut t = styled("Casemiro 45", CharStyle { size_pt: 25.0, ..Default::default() });
+        t.shape = TextShape::Box { x: 500.0, y: 600.0, width: 300.0, height: 90.0 };
+        t.transform = Affine::translate(-700.0, -300.0);
+        let built = with_text_index(&crate::psd::build_tysh(&t, 72.0, None).unwrap(), 0);
+        let drawn = [960.0, 300.0, 960.0 + 300.0 * s, 300.0 + 90.0 * s];
+        let tysh = with_bounds(&built, drawn);
+        let txt2 = crate::psd::parse_txt2(&txt2_with_frame("Casemiro 45", None, [s, 0.0, 0.0, s, 960.0 - 500.0 * s, 300.0 - 600.0 * s])).unwrap();
+        let mut l = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        let file_size = l.size_pt;
+        crate::psd::apply_txt2_frame(&mut l, &tysh, &txt2);
+        let TextShape::Box { x, y, width, height } = l.shape else { panic!("not a box") };
+        let corner = |px: f32, py: f32| l.transform.apply(photocraft_geom::Point::new(f64::from(px), f64::from(py)));
+        let (tl, br) = (corner(x, y), corner(x + width, y + height));
+        // The canvas is the text space moved by (-700, -300).
+        assert!((tl.x - (drawn[0] - 700.0)).abs() < 1e-3 && (tl.y - (drawn[1] - 300.0)).abs() < 1e-3, "scale {s}: box top left at {tl:?}");
+        assert!((br.x - (drawn[2] - 700.0)).abs() < 1e-2 && (br.y - (drawn[3] - 300.0)).abs() < 1e-2, "scale {s}: box bottom right at {br:?}");
+        let shown = l.size_pt * l.shown_scale();
+        assert!((shown - file_size).abs() < 1e-3, "scale {s}: box text shown at {shown} pt, the file's is {file_size} pt");
+    }
+}
+
+/// A `Txt2` frame matrix that stretches or skews is no uniform scale: it keeps being folded whole
+/// into the layer transform, as before.
+#[test]
+fn txt2_frame_non_uniform_matrix_keeps_the_whole_matrix() {
+    for m in [[2.0, 0.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0], [2.0, 0.0, 1.0, 1.0]] {
+        let mut t = point("2", 100.0);
+        t.transform = Affine::translate(-1000.0, -2000.0);
+        let tysh = with_text_index(&crate::psd::build_tysh(&t, 72.0, Some([1100.0, 1980.0, 1160.0, 2050.0])).unwrap(), 0);
+        let frame = [m[0], m[1], m[2], m[3], 1100.0 - 1000.0 * m[0] - 2100.0 * m[2], 2050.0 - 1000.0 * m[1] - 2100.0 * m[3]];
+        let txt2 = crate::psd::parse_txt2(&txt2_with_frame("2", Some([1000.0, 2100.0]), frame)).unwrap();
+        let mut l = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        let before = l.transform;
+        crate::psd::apply_txt2_frame(&mut l, &tysh, &txt2);
+        let whole = Affine { m: frame }.mul(&Affine::translate(1000.0, 2100.0));
+        assert_eq!(l.transform, before.mul(&whole), "matrix {m:?}: the whole frame matrix is folded in");
+    }
+}
+
 /// Preferences ▸ Type ▸ Missing Glyph Protection: off, only the default family is in the
 /// fallback stack, so a face without the glyph shows the missing-glyph box instead of a
 /// fallback's glyph (#1909).

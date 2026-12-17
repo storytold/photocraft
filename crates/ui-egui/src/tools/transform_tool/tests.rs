@@ -412,6 +412,122 @@ fn transform_menu_keeps_the_requested_mode_when_a_large_preview_finishes() {
 }
 
 #[test]
+fn large_frame_start_keeps_its_box_live_while_the_preview_is_pending() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint opposite corners", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[1.0, 0.0, 0.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Content;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 4097.0, 4096.0], "the Frame press opens from source geometry immediately");
+    assert!(app.ui.frame_tool.auto_transform, "release still owns the automatic Frame transform");
+    assert!(matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Pending(_)));
+    move_box(&mut app, 12.0, 0.0);
+    let moved = corners([12.0, 0.0, 4109.0, 4096.0]);
+    assert_eq!(quad_of(open(&app)), moved, "the drag updates the live transform before preparation resolves");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert!(preview_ready(&app), "the pending composite installs after the box has responded");
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 4097.0, 4096.0], "the transform retains its source frame");
+    assert_eq!(quad_of(open(&app)), moved, "preparation preserves the user's drag in the transformed corners");
+}
+
+#[test]
+fn small_uncovered_frame_preview_is_ready_on_press_with_background_jobs() {
+    let mut app = app_with_square(16, photocraft_geom::Rect::new(0, 0, 16, 16));
+    let content = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.frame", json!({"layer": content.0, "x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Frame;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 16.0, 16.0]);
+    assert!(app.ui.frame_tool.auto_transform);
+    assert!(matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Ready));
+    assert!(preview_ready(&app), "the bounded rectangular frame preview is available on press");
+}
+
+#[test]
+fn small_frame_start_uses_a_large_covering_composite_in_the_background() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let moving = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint small moving layer", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(8, 8, 24, 24), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let covering = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("bound the covering composite", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[0.0, 0.0, 1.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": moving.0})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    let plan = AbovePlan::new(doc, moving);
+    // The production threshold is 16 MP; only the covering composite reaches it here.
+    const PREPARE_IN_BACKGROUND_PX: u64 = 16 << 20;
+    assert!(plan.area() >= PREPARE_IN_BACKGROUND_PX, "the covering composite alone crosses the background threshold");
+    assert!(photocraft_engine::transform_cmds::transform_frame_of(doc, &[moving]).size().area() < PREPARE_IN_BACKGROUND_PX);
+
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Content;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert!(app.ui.transform.is_some(), "the Frame box opens immediately");
+    assert!(
+        matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Pending(_)),
+        "the expensive covering composite prepares asynchronously"
+    );
+    move_box(&mut app, 12.0, 0.0);
+    let moved = corners([20.0, 8.0, 36.0, 24.0]);
+    assert_eq!(quad_of(open(&app)), moved, "the Frame gesture responds before covering bounds finish");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert!(preview_ready(&app), "the existing worker path installs the covering preview");
+    assert_eq!(quad_of(open(&app)), moved, "installing the preview preserves the gesture");
+    let above = app.transform_preview.as_ref().unwrap().above.as_ref().expect("covering layers remain in the preview");
+    assert_eq!(above.ids, [covering]);
+    assert!(above.shown.is_some(), "the covering composite remains available after asynchronous preparation");
+}
+
+#[test]
 fn free_transform_nudges_before_a_drag_when_started_from_layers() {
     use craft::ui::runtime::focus;
 
@@ -1640,6 +1756,233 @@ fn several_preview_detaches_clipped_ancestors() {
     assert_eq!(image.pixels[16 * image.size[0] + 40], Color32::from_rgb(0, 255, 0));
 }
 
+/// #22617: selecting a clipping base together with layers clipped to it must keep those layers
+/// clipped in the Free Transform preview instead of revealing painted content outside the base.
+#[test]
+fn free_transform_of_clipping_base_and_clipped_layers_keeps_clipping() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
+    let base = app.session.active().unwrap().active_layer.unwrap();
+    let (clip1, clip2) = {
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        let mut c1 = Layer::raster("clip 1", PixelFormat::RGBA8);
+        c1.clipped = true;
+        c1.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 48, 48), &[0.0, 1.0, 0.0, 1.0]);
+        let mut c2 = Layer::raster("clip 2", PixelFormat::RGBA8);
+        c2.clipped = true;
+        c2.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(20, 20, 56, 56), &[0.0, 0.0, 1.0, 1.0]);
+        let ids = (c1.id, c2.id);
+        doc.layers.push(c1);
+        doc.layers.push(c2);
+        ids
+    };
+    app.session.execute("layer.select", json!({"layer": base.0})).unwrap();
+    app.session.execute("layer.select", json!({"layer": clip1.0, "mode": "add"})).unwrap();
+    app.session.execute("layer.select", json!({"layer": clip2.0, "mode": "add"})).unwrap();
+
+    begin(&mut app, &egui::Context::default()).unwrap();
+    assert_eq!(moving_texel(&app, [24, 24]).0, Some(Color32::BLUE), "top clipped layer shows inside the base");
+    assert_eq!(moving_texel(&app, [18, 18]).0, Some(Color32::GREEN), "first clipped layer shows inside the base");
+    assert_eq!(moving_texel(&app, [8, 8]).0, Some(Color32::TRANSPARENT), "first clipped layer stays clipped outside the base");
+    assert_eq!(moving_texel(&app, [48, 48]).0, Some(Color32::TRANSPARENT), "second clipped layer stays clipped outside the base");
+
+    // Edits while the box is open recomposite `Several::shown` and must keep clipping intact.
+    app.session.execute("layer.setProps", json!({"layer": clip2.0, "visible": false})).unwrap();
+    follow_edits(&mut app);
+    assert_eq!(moving_texel(&app, [24, 24]).0, Some(Color32::GREEN), "hiding the top clipped layer reveals the one below inside the base");
+    assert_eq!(moving_texel(&app, [8, 8]).0, Some(Color32::TRANSPARENT), "first clipped layer remains clipped after follow_edits");
+    cancel(&mut app);
+}
+
+/// Selecting only clipped layers without their base detaches every layer in the clipping group so
+/// none disappear and a higher clipped layer does not become clipped to a lower one.
+#[test]
+fn several_preview_detaches_clipped_layers_when_base_is_not_selected() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
+    let (clip1, clip2) = {
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        let mut c1 = Layer::raster("clip 1", PixelFormat::RGBA8);
+        c1.clipped = true;
+        c1.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 20, 20), &[0.0, 1.0, 0.0, 1.0]);
+        let mut c2 = Layer::raster("clip 2", PixelFormat::RGBA8);
+        c2.clipped = true;
+        c2.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(36, 36, 52, 52), &[0.0, 0.0, 1.0, 1.0]);
+        let ids = (c1.id, c2.id);
+        doc.layers.push(c1);
+        doc.layers.push(c2);
+        ids
+    };
+    app.session.execute("layer.select", json!({"layer": clip1.0})).unwrap();
+    app.session.execute("layer.select", json!({"layer": clip2.0, "mode": "add"})).unwrap();
+
+    begin(&mut app, &egui::Context::default()).unwrap();
+    assert_eq!(moving_texel(&app, [12, 12]).0, Some(Color32::GREEN), "first clipped layer shows when its base is not moving");
+    assert_eq!(moving_texel(&app, [44, 44]).0, Some(Color32::BLUE), "second clipped layer is not clipped to the first");
+    cancel(&mut app);
+}
+
+/// Selecting a clipping pair inside a clipped group whose outer base is not moving detaches the
+/// group from the unmoving outer base while preserving the clipping inside the group.
+#[test]
+fn several_preview_keeps_inner_clipping_while_detaching_unmoving_outer_base() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
+    let st = app.session.active_mut().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let inner_base = doc.layers.pop().unwrap();
+    let inner_base_id = inner_base.id;
+    let mut inner_clip = Layer::raster("inner clip", PixelFormat::RGBA8);
+    inner_clip.clipped = true;
+    inner_clip.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 48, 48), &[0.0, 1.0, 0.0, 1.0]);
+    let inner_clip_id = inner_clip.id;
+    let mut group = Layer::group("clipped group", vec![inner_base, inner_clip]);
+    group.clipped = true;
+    doc.layers.push(Layer::raster("unmoving outer base", PixelFormat::RGBA8));
+    doc.layers.push(group);
+
+    let shown = Several::shown(doc, &[inner_base_id, inner_clip_id], &[]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::GREEN, "inner clipped layer shows inside its moving inner base");
+    assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT, "inner clipped layer stays clipped outside its moving inner base");
+}
+
+/// Selecting a hidden clipping base together with its clipped layer keeps the layer clipped (so it
+/// does not suddenly pop into view while the base is hidden).
+#[test]
+fn several_preview_keeps_clipping_when_selected_base_is_hidden() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
+    let st = app.session.active_mut().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let base_id = doc.layers.last().unwrap().id;
+    doc.layers.last_mut().unwrap().visible = false;
+    let mut clip = Layer::raster("clip", PixelFormat::RGBA8);
+    clip.clipped = true;
+    clip.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 48, 48), &[0.0, 1.0, 0.0, 1.0]);
+    let clip_id = clip.id;
+    doc.layers.push(clip);
+
+    let shown = Several::shown(doc, &[base_id, clip_id], &[]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::TRANSPARENT, "hidden base keeps its clipped layer hidden");
+    assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT);
+}
+
+/// With a selection, a pixel base lifts only its selected half and the rest stays on the canvas, so
+/// a clipped group that moves whole must not be clipped to that half: its content over the unselected
+/// half would show in neither image.
+#[test]
+fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lifted_base() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 64})).unwrap();
+    let st = app.session.active_mut().unwrap();
+    let sel = st.doc.selection.clone().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let base_id = doc.layers.last().unwrap().id;
+    let mut inner = Layer::raster("inner", PixelFormat::RGBA8);
+    inner.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 60, 60), &[0.0, 1.0, 0.0, 1.0]);
+    let mut group = Layer::group("clipped group", vec![inner]);
+    group.clipped = true;
+    let group_id = group.id;
+    doc.layers.push(group);
+
+    let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
+    let shown = Several::shown(doc, &[base_id, group_id], &[(base_id, part)]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the group shows over the unselected part of its base");
+}
+
+/// Same as above, but the whole-moving layer is selected inside an unselected clipped group.
+#[test]
+fn several_preview_keeps_nested_whole_layers_over_the_unselected_part_of_a_lifted_base() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 64})).unwrap();
+    let st = app.session.active_mut().unwrap();
+    let sel = st.doc.selection.clone().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let base_id = doc.layers.last().unwrap().id;
+    let mut inner = Layer::raster("inner", PixelFormat::RGBA8);
+    inner.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 60, 60), &[0.0, 1.0, 0.0, 1.0]);
+    let nested = Layer::group("nested group", vec![inner]);
+    let nested_id = nested.id;
+    let mut outer = Layer::group("clipped group", vec![nested]);
+    outer.clipped = true;
+    doc.layers.push(outer);
+
+    let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
+    let shown = Several::shown(doc, &[base_id, nested_id], &[(base_id, part)]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the nested group shows over the unselected part of the base");
+}
+
+/// A group base that moves only some of its children shows only those in the moving image, so a
+/// layer clipped to it must not be clipped to that part: it would vanish over the children left behind.
+#[test]
+fn several_preview_detaches_layers_clipped_to_a_partly_moving_group_base() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(4, 4, 28, 60));
+    let st = app.session.active_mut().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let moving = doc.layers.pop().unwrap();
+    let moving_id = moving.id;
+    let mut staying = Layer::raster("staying", PixelFormat::RGBA8);
+    staying.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(36, 4, 60, 60), &[0.0, 0.0, 1.0, 1.0]);
+    doc.layers.push(Layer::group("base group", vec![moving, staying]));
+    let mut clip = Layer::raster("clip", PixelFormat::RGBA8);
+    clip.clipped = true;
+    clip.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 64, 64), &[0.0, 1.0, 0.0, 1.0]);
+    let clip_id = clip.id;
+    doc.layers.push(clip);
+
+    let shown = Several::shown(doc, &[moving_id, clip_id], &[]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[32 * image.size[0] + 48], Color32::GREEN, "the clipped layer shows over the group child left on the canvas");
+}
+
+/// A group base whose child lifts only its selected pixels leaves the rest of that child on the
+/// canvas, so a layer clipped to the group that moves whole must not be clipped to the lifted part.
+#[test]
+fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lifted_group_child() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 64})).unwrap();
+    let st = app.session.active_mut().unwrap();
+    let sel = st.doc.selection.clone().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let child = doc.layers.pop().unwrap();
+    let child_id = child.id;
+    let (part, _) = photocraft_engine::transform_cmds::split_selected(child.surface().unwrap(), &sel).unwrap();
+    doc.layers.push(Layer::group("base group", vec![child]));
+    let mut clip = Layer::raster("clip", PixelFormat::RGBA8);
+    clip.clipped = true;
+    clip.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 60, 60), &[0.0, 1.0, 0.0, 1.0]);
+    let clip_id = clip.id;
+    doc.layers.push(clip);
+
+    let shown = Several::shown(doc, &[child_id, clip_id], &[(child_id, part)]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the clipped layer shows over the unselected part of the group child");
+}
+
 #[test]
 fn unknown_preview_target_keeps_the_previous_document_fallback() {
     let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
@@ -2517,6 +2860,32 @@ fn ending_the_transform_brings_back_the_tools_options_bar() {
     }
 }
 
+/// #15971: turning off "Maintain aspect ratio" in the options bar survives a restart: the click is
+/// saved with the tool options and a fresh app restores the link off.
+#[test]
+fn the_aspect_link_stays_off_after_a_restart() {
+    use egui_kittest::kittest::Queryable as _;
+    let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    assert!(app.ui.tool_options.transform.aspect_linked, "the link starts on");
+    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    // The Properties panel's Transform section has a link of its own; the options bar's is the top one.
+    let links = h.query_all_by_label("Maintain aspect ratio");
+    links.min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).unwrap().click();
+    h.run_steps(2);
+    assert!(!h.state().ui.tool_options.transform.aspect_linked, "the click turned the link off");
+    crate::tool_memory::persist(h.state_mut(), &ctx);
+    let saved = h.state().session.prefs().tool_options.clone();
+
+    let mut restarted = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    restarted.session.prefs.edit(|p| p.tool_options = saved);
+    crate::tool_memory::restore(&mut restarted);
+    assert!(!restarted.ui.tool_options.transform.aspect_linked, "the link is still off after a restart");
+}
+
 #[test]
 fn save_copy_via_the_menu_writes_the_committed_transform() {
     let dir = tempfile::tempdir().unwrap();
@@ -2767,5 +3136,11 @@ fn an_emptied_paragraph_shows_no_transform_controls() {
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
 
+#[path = "right_click_distance_tests.rs"]
+mod right_click_distance_tests;
+
 #[path = "../../free_transform_smart_filter_preview_tests.rs"]
 mod free_transform_smart_filter_preview_tests;
+
+#[path = "warp_guide_options_tests.rs"]
+mod warp_guide_options_tests;

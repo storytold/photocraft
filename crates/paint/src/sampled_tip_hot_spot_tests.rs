@@ -120,7 +120,8 @@ fn unmeasured_transforms_grey_float_dual_and_reduced_mip_paths_keep_their_bits()
             (b.clone(), Dab { roundness: 0.4, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), Dab { flip_x: true, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), Dab { proj_scale: 0.8, ..d }, false, Some(PixelFormat::RGBA8)),
-            (b.clone(), Dab { radius: 1.0, ..d }, false, Some(PixelFormat::RGBA8)),
+            // Not exactly half size: half size is measured (#18235, sampled_tip_downscale_tests.rs).
+            (b.clone(), Dab { radius: 0.8, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), d, false, Some(PixelFormat::RGBA32F)),
             (b.clone(), d, false, None),
             (jitter, d, false, Some(PixelFormat::RGBA8)),
