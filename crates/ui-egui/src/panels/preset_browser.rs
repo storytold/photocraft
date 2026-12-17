@@ -1800,7 +1800,7 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         ToolPresetsCommand::ConvertOne => {
             // The picker stays as it is; the panel menu reveals the new brush preset, as its row menu does.
             if let Some(name) = visible_tool_preset(app)
-                && run(app, "tool.presets.convert", json!({"preset": name})).is_some()
+                && run(app, "tool.presets.convert", tool_presets::row_params(&name)).is_some()
                 && !app.ui.tool_preset_picker
             {
                 let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));

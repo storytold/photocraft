@@ -397,3 +397,16 @@ fn enabling_sort_clears_only_tool_preset_selection_and_disabling_preserves_selec
     let order_after_off: Vec<_> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
     assert_eq!(order_after_off, sorted_order);
 }
+
+#[test]
+fn convert_one_menu_uses_the_selected_duplicate_row() -> Result<(), String> {
+    let mut app = app(Services::default())?;
+    app.session.presets_mut().tool_presets = vec![
+        ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 20.0}}) },
+        ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 80.0}}) },
+    ];
+    select(&mut app, r#"tool-row:["Ink",1]"#);
+    fire(&mut app, ToolPresetsCommand::ConvertOne);
+    assert_eq!(app.session.tools.presets.last().unwrap().brush.size, 80.0);
+    Ok(())
+}
