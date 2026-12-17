@@ -127,7 +127,9 @@ fn take_in(app: &mut PhotocraftApp, source: &Source, mode: &str) {
             // Replace and sorted Append can change which row an occurrence names.
             app.ui.presets_ui.selected.remove("toolPresets");
         }
-        Err(error) => alerts::alert(app, error),
+        Err(error) => {
+            alerts::alert(app, error);
+        }
     }
 }
 

@@ -274,10 +274,10 @@ mod tests {
         assert_ne!(first, second);
         assert_ne!(second, reserved);
         assert_eq!(super::row_parts(&second), ("Print".into(), Some(1)));
-        assert_eq!(super::row_parts(&reserved), (second, Some(0)));
         assert_eq!(super::row_params(&first), serde_json::json!({"preset": "Print", "occurrence": 0}));
         assert_eq!(super::renamed_row_key(&second, "Print"), second);
         assert_eq!(super::renamed_row_key(&second, "New"), "New");
+        assert_eq!(super::row_parts(&reserved), (second, Some(0)));
     }
 
     use super::*;
