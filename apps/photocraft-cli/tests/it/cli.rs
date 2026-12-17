@@ -90,6 +90,34 @@ fn every_subcommand_answers_help() {
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "help wrote nothing");
 }
 
+#[test]
+fn scratch_directory_is_a_local_headless_startup_option() {
+    for name in ["info", "convert", "run", "batch", "serve", "mcp"] {
+        let help = ok(bin().args([name, "--help"])).stdout;
+        assert!(help.contains("--scratch-dir <DIR>"), "{name} offers the local scratch option");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let bad = root.path().join("ordinary-file");
+    std::fs::write(&bad, b"unchanged").unwrap();
+    let live = bin().args(["mcp", "--scratch-dir"]).arg(&bad).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(live.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&live.stderr).contains("--headless"));
+
+    for args in [&["serve"][..], &["mcp", "--headless"]] {
+        let failed = bin().args(args).arg("--scratch-dir").arg(&bad).env_remove("PHOTOCRAFT_TILE_BUDGET_MB").stdin(Stdio::null()).output().unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&failed.stderr));
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("--scratch-dir"));
+        assert!(failed.stdout.is_empty(), "startup failed before joining the protocol");
+    }
+    assert_eq!(std::fs::read(bad).unwrap(), b"unchanged");
+
+    let disabled = bin().args(["serve", "--scratch-dir"]).arg(root.path()).env("PHOTOCRAFT_TILE_BUDGET_MB", "0").stdin(Stdio::null()).output().unwrap();
+    assert_eq!(disabled.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&disabled.stderr).contains("PHOTOCRAFT_TILE_BUDGET_MB=0 disables scratch storage"));
+    assert!(disabled.stdout.is_empty(), "a disabled scratch configuration must fail before serving");
+}
+
 /// #423: a flag the subcommand doesn't take is a usage error naming it, before any work.
 #[test]
 fn unknown_flags_are_usage_errors() {
@@ -575,6 +603,35 @@ fn run_errors() {
     assert_eq!(o.status.code(), Some(1));
     let e = String::from_utf8_lossy(&o.stderr);
     assert!(e.contains("layer.new.layer") && e.contains("must be a JSON object"), "{e}");
+}
+
+/// Parameters written inside `--cmd` point to `--params` instead of reporting an unknown command,
+/// and nothing runs or is exported (#8673).
+#[test]
+fn run_points_inline_params_to_the_params_flag() {
+    let d = tmp("inline-params");
+    let out = d.join("result.png");
+    for cmd in [r#"layer.new.layer {"name":"x"}"#, r#"layer.new.layer{"name":"x"}"#, "  layer.new.layer   {}  "] {
+        let o = bin().args(["run", "--new", "{}", "--cmd", cmd, "--out"]).arg(&out).output().unwrap();
+        assert_eq!(o.status.code(), Some(1), "{cmd}");
+        assert!(o.stdout.is_empty(), "{cmd}");
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert!(!e.contains("unknown command"), "{e}");
+        assert!(e.contains("--cmd layer.new.layer --params '{"), "{e}");
+        assert!(!out.exists());
+    }
+    // The hint names the value once, and a long one is cut short.
+    let long = format!(r#"layer.new.layer {{"name":"{}"}}"#, "x".repeat(5000));
+    let o = bin().args(["run", "--new", "{}", "--cmd", &long]).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(e.matches("--params '").count(), 1, "{e}");
+    assert!(e.len() < 400, "{} bytes: {e}", e.len());
+    // A plain id with surrounding text that is not JSON stays an unknown command.
+    let o = bin().args(["run", "--new", "{}", "--cmd", "layer.new.layer extra"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("unknown command"));
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]

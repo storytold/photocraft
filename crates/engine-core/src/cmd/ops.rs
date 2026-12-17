@@ -87,7 +87,10 @@ fn set_mask_with(s: &mut Session, p: &Value, label: &str, mask: Option<LayerMask
             if mask.is_some() {
                 crate::extra_cmds::background_to_layer_for_mask(doc, *id);
             }
+            // A Pattern Fill's tiles stay where they are when its mask goes or changes (#19912).
+            let anchor = crate::pattern_cmds::fill_anchor(doc, *id);
             doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.mask = mask.clone();
+            crate::pattern_cmds::keep_tiles_in_place(doc, *id, anchor);
         }
         if deselect {
             doc.selection = None;
@@ -184,6 +187,12 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
     if let Some(v) = l.video.as_mut() {
         for f in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
             *f = move_px(f, wrap);
+        }
+    }
+    // A generative layer moves whole: every variation, so picking another one shows it here (#17243).
+    if let Some(g) = l.generative.as_mut() {
+        for v in &mut std::sync::Arc::make_mut(g).variations {
+            *v = move_px(v, wrap);
         }
     }
     match &mut l.content {

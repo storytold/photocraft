@@ -9,7 +9,7 @@ use craft::theme::Srgba;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::runtime::requests::ColorRequest;
 
-use super::{Child, child_of, take_child};
+use super::{Child, child_of, stroke_fill, take_child};
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::dialogs::canvas_input;
@@ -32,7 +32,8 @@ fn color_at(app: &PhotocraftApp, parent: DialogId, key: &str) -> Result<(Srgba, 
     let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(parent).ok_or("no Layer Style dialog")?;
     let id = EffectId::from_key(effect).ok_or("Layer Style effect no longer exists")?;
     let instance = dialog.draft().style.effect(id).ok_or("Layer Style effect no longer exists")?;
-    let spec = EffectSpec::photoshop(instance.kind);
+    // A stroke's rows follow its Fill Type: a gradient stroke's stops are a Gradient row (#16766).
+    let spec = if instance.kind == EffectKind::Stroke { stroke_fill::spec(&instance.params) } else { EffectSpec::photoshop(instance.kind) };
     let kind = &spec.field(field).ok_or("unknown Layer Style field")?.kind;
     let shown = instance.params.over(&spec.defaults);
     let color: Result<Srgba, String> = match (stop, kind, shown.get(field)) {

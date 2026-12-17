@@ -2,11 +2,15 @@ use super::edit::{
     TEMPLATE_NODES, all_copies_fit, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object,
     with_modes,
 };
-use super::import::{OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real};
+use super::import::{
+    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
+    pair_runs, parse_txt2, postscript_for, real,
+};
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
     TySh, UnicodeString, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
+use photocraft_doc::text::{DynamicLayout, DynamicText};
 
 /// A fill colour as EngineData and `Txt2` store it: the colour type (0 gray, 1 RGB, 2 CMYK) and
 /// its values, alpha first.
@@ -1137,9 +1141,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
             .map_or(3, |n| n as i64),
     };
     dict.set("AntiAlias", E::Int(antialias));
-    if dict.get("UseFractionalGlyphWidths").is_none() {
-        dict.set("UseFractionalGlyphWidths", E::Bool(true));
-    }
+    dict.set("UseFractionalGlyphWidths", E::Bool(layer.fractional_widths));
     let (shape_type, box_bounds) = match &layer.shape {
         // Type on a path: the path goes into the layer's `Txt2` frame ([`build_txt2`], #7962),
         // which only a file that already has a `Txt2` object for the layer gets; EngineData
@@ -1408,6 +1410,7 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     set(&mut text, "bounds", rect("bounds"));
     set(&mut text, "boundingBox", rect("boundingBox"));
     set(&mut text, "EngineData", D::RawData(ed::write(&e)));
+    write_dynamic(&mut text, layer.dynamic);
     let warp = match (&layer.warp, old.as_ref().and_then(|o| o.warp.clone())) {
         (Some(w), _) => Some(
             Descriptor::new("warp")
@@ -1424,6 +1427,53 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     let warped = warp.as_ref().is_some_and(|w| enum_value(w, "warpStyle").is_some_and(|s| s != "warpNone"));
     let bounds = if warped { [l, t, r, b] } else { [0.0; 4] };
     write_tysh(&TySh { transform: layer.transform, text, warp, bounds })
+}
+
+/// Writes `dynamic` as the type descriptor's `textDynamic*` keys. Keys that already read as
+/// `dynamic` stay as they are (offsets and key order included), and so do malformed keys on a
+/// layer without a layout; a layer whose layout was turned off keeps only
+/// `textDynamicMagicPath = false`.
+fn write_dynamic(text: &mut Descriptor, dynamic: Option<DynamicText>) {
+    let dynamic = dynamic.map(DynamicText::normalized);
+    let read = dynamic_text(text);
+    if read == dynamic {
+        return;
+    }
+    let items = match dynamic {
+        Some(d) => dynamic_items(text, d, read.map(|r| r.layout) == Some(d.layout)),
+        None => vec![(Id::new("textDynamicMagicPath"), D::Boolean(false))],
+    };
+    text.items.retain(|(k, _)| !k.as_bytes().starts_with(DYNAMIC_PREFIX.as_bytes()));
+    text.items.extend(items);
+}
+
+/// The `textDynamic*` keys of `d`, in the order the reference application writes them. The path
+/// offsets come from `old` when it has the same layout (`same_layout`), else 0 and the end
+/// offset a new conversion gets.
+fn dynamic_items(old: &Descriptor, d: DynamicText, same_layout: bool) -> Vec<(Id, D)> {
+    // A value written from an f32 setting, without the f32's binary noise (0.37, not 0.370000005).
+    let number = |v: f32| D::Double((f64::from(v) * 1e6).round() / 1e6);
+    let key = |k: &str, v: D| (Id::new(k), v);
+    let convert = DYNAMIC_LAYOUTS.iter().find(|(l, _)| *l == d.layout).map_or("textDynamicToBlockType", |(_, v)| *v);
+    let mut items = vec![key("textDynamicConvert", enumv("textDynamicConvert", convert))];
+    if d.layout.is_path() {
+        let (alignment, to) =
+            DYNAMIC_POSITIONS.iter().find(|(p, _, _)| *p == d.position).map_or(("textDynamicPathAlignmentHorizontalOrCenter", "Top"), |(_, a, t)| (*a, *t));
+        let offset = |k: &str| if same_layout { old.get(k).cloned() } else { None };
+        let end = if d.layout == DynamicLayout::Circle { 3.94 } else { 2.0 };
+        items.extend([
+            key("textDynamicPathAlignment", enumv("textDynamicPathAlignment", alignment)),
+            key("textDynamicPathDirection", enumv("textDynamicPathDirection", if d.reverse { "CounterClockwise" } else { "Clockwise" })),
+            key("textDynamicPathAlignTo", enumv("textDynamicPathAlignTo", to)),
+            key("textDynamicPathStartOffset", offset("textDynamicPathStartOffset").unwrap_or(D::Double(0.0))),
+            key("textDynamicPathEndOffset", offset("textDynamicPathEndOffset").unwrap_or(D::Double(end))),
+        ]);
+    } else {
+        items.push(key("textDynamicLineGap", number(d.line_spacing)));
+        items.push(key("textDynamicWordGapV2", number(d.word_spacing)));
+    }
+    items.push(key("textDynamicMagicPath", D::Boolean(true)));
+    items
 }
 
 #[cfg(test)]

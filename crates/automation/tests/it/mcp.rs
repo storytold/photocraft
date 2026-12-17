@@ -332,8 +332,8 @@ async fn command_ids_in_tool_schemas_exist() {
 /// Anchored on the declaration, not on the doc comment that mentions it first, and checked against
 /// the declared array length so a mis-parse fails loudly instead of testing the wrong names.
 fn ui_set_fields() -> Vec<String> {
-    let src =
-        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui-egui/src/control/params.rs")).expect("ui-egui control/params.rs");
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    let src = std::fs::read_to_string(std::path::Path::new(&manifest_dir).join("../ui-egui/src/control/params.rs")).expect("ui-egui control/params.rs");
     let (_, rest) = src.split_once("UI_SET_FIELDS: [&str; ").expect("UI_SET_FIELDS is declared");
     let declared: usize = rest.split_once(']').expect("declared length").0.parse().expect("declared length");
     let body = rest.split_once('[').expect("field array").1.split_once("];").expect("terminated array").0;
@@ -1028,6 +1028,12 @@ async fn doc_replace_smart_object_is_capability_scoped() {
     let layer = placed["layer"].clone();
     let replaced = call(&client, "doc_replace_smart_object", json!({"path": "inside.png", "layer": layer})).await;
     assert_ne!(replaced.is_error, Some(true), "{}", text(&replaced));
+    // #8065: `fit` reaches the command: a known value is taken, another one is refused by it.
+    let fitted = call(&client, "doc_replace_smart_object", json!({"path": "inside.png", "layer": layer, "fit": "contain"})).await;
+    assert_ne!(fitted.is_error, Some(true), "{}", text(&fitted));
+    let bad_fit = call(&client, "doc_replace_smart_object", json!({"path": "inside.png", "layer": layer, "fit": "stretch"})).await;
+    assert_eq!(bad_fit.is_error, Some(true));
+    assert!(text(&bad_fit).contains("`fit` is"), "{}", text(&bad_fit));
     let refused = call(&client, "doc_replace_smart_object", json!({"path": outside.join("outside.png").to_string_lossy(), "layer": layer})).await;
     assert_eq!(refused.is_error, Some(true));
     assert!(text(&refused).contains("must be inside an automation read root"), "{}", text(&refused));
