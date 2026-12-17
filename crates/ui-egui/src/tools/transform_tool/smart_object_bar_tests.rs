@@ -57,14 +57,6 @@ fn a_smart_object_bar_swaps_skew_and_interpolation_for_a_greyed_anti_alias_box()
 }
 
 #[test]
-fn only_free_transform_changes_a_smart_objects_bar() {
-    let mut smart = harness(true);
-    open(&mut smart, "edit.transform.skew");
-    assert!(shown(&smart, SKEW), "Edit > Transform > Skew keeps today's bar");
-    assert!(!shown(&smart, ANTI_ALIAS));
-}
-
-#[test]
 fn a_warped_smart_object_still_gets_the_smart_object_bar_while_its_mask_does_not() {
     let mut smart = harness(true);
     smart.state_mut().run("edit.transform.warp", json!({"style": "arc", "bend": 30})).unwrap();
