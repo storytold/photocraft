@@ -427,6 +427,7 @@ use contents::{
     convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
 };
 use filters::smart_mut;
+pub use filters::takes_smart_filters;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
@@ -690,7 +691,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartFilter.transfer",
             "Move or Copy Smart Filters",
             &[],
-            r##"{"from":id,"to":id,"filter":u32? (default: all, with the filter mask),"copy":bool=false}"##,
+            r##"{"from":id,"to":id,"filter":u32? (default: all, with the filter mask),"copy":bool=false} → {from,to,converted} — a pixel, type, shape or fill layer `to` is converted to a smart object first, in the same undo step; `to` in the result is that smart object"##,
             has_doc,
             transfer_filters
         ),
@@ -704,6 +705,8 @@ mod unpack;
 mod convert_opacity_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
+#[cfg(test)]
+mod filter_drop_convert_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]

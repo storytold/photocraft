@@ -701,6 +701,11 @@ impl LayerTree for PhotoLayers {
             && self.layer(to).is_some_and(|l| l.mask.is_none() || crate::dialogs::replace_layer_mask_prompt::asks_before_replacing(l))
     }
 
+    /// Smart Filters also land on a layer Convert to Smart Object takes, which the drop converts (#12991).
+    fn takes_smart_filters(&self, to: &LayerId) -> bool {
+        photocraft_engine::smart_cmds::takes_smart_filters(self.doc(), *to)
+    }
+
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
         match menu_kind(self, target) {
             MenuKind::Layer(id) => {

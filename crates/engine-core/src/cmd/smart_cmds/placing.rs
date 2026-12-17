@@ -387,37 +387,45 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_open_contents(s, &ids)?;
     let new_id = s.edit("Convert to Smart Object", |doc, active| {
         let ids = crate::layer_multi_cmds::top_level(doc, &ids);
-        let top = *ids.last().ok_or_else(|| other("no layer selected"))?;
-        let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
-        // A comp that saved a higher opacity than the layer has now could not be restored once
-        // the opacity lives inside the contents, so such a layer keeps it on the smart object.
-        // Dissolve was not measured and its coverage is not the same twice over (inside the
-        // contents and again on the smart object): it keeps the presentation on the smart object.
-        let fold = ids.len() == 1 && l.blend != BlendMode::Dissolve && !comp_saves_higher_opacity(doc, top, l.opacity);
-        let source_opacity = if fold { l.opacity } else { 1.0 };
-        let so = if fold {
-            layer_to_smart_folding_presentation(doc, l)?
-        } else if ids.len() == 1 {
-            layer_to_smart(doc, l)?
+        let new_id = if let [only] = ids[..] {
+            convert_layer(doc, only)?
         } else {
+            let top = *ids.last().ok_or_else(|| other("no layer selected"))?;
+            let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
             let children = ids.iter().map(|id| doc.layer(*id).cloned().ok_or(EngineError::NoLayer(*id))).collect::<Result<Vec<_>>>()?;
-            layers_to_smart(doc, &l.name, children)?
+            let so = layers_to_smart(doc, &l.name, children)?;
+            let new_id = so.id;
+            // As with Group Layers, place the result in the top selected root's parent. Insert
+            // before removal so paths shifting in other parents cannot discard unselected content.
+            doc.insert_above(Some(top), so);
+            for id in &ids {
+                doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
+            }
+            new_id
         };
-        let new_id = so.id;
-        // As with Group Layers, place the result in the top selected root's parent. Insert
-        // before removal so paths shifting in other parents cannot discard unselected content.
-        doc.insert_above(Some(top), so);
-        for id in &ids {
-            doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
-        }
-        if let [only] = ids[..] {
-            retarget_layer_refs(doc, only, new_id, source_opacity);
-        }
         *active = Some(new_id);
         Ok(new_id)
     })?;
     crate::layer_multi_cmds::reselect(s, vec![new_id], Some(new_id));
     Ok(json!({"layer": new_id.0}))
+}
+
+/// Converts the one layer `id` to a smart object where it stands, as Convert to Smart Object does for a single
+/// layer, and returns the smart object's id. Also the conversion a smart filter drop onto a layer makes (#12991).
+pub(crate) fn convert_layer(doc: &mut Document, id: LayerId) -> Result<LayerId> {
+    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    // A comp that saved a higher opacity than the layer has now could not be restored once
+    // the opacity lives inside the contents, so such a layer keeps it on the smart object.
+    // Dissolve was not measured and its coverage is not the same twice over (inside the
+    // contents and again on the smart object): it keeps the presentation on the smart object.
+    let fold = l.blend != BlendMode::Dissolve && !comp_saves_higher_opacity(doc, id, l.opacity);
+    let source_opacity = if fold { l.opacity } else { 1.0 };
+    let so = if fold { layer_to_smart_folding_presentation(doc, l)? } else { layer_to_smart(doc, l)? };
+    let new_id = so.id;
+    doc.insert_above(Some(id), so);
+    doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+    retarget_layer_refs(doc, id, new_id, source_opacity);
+    Ok(new_id)
 }
 
 /// Refuses to nest a smart object whose Edit Contents document is open: saving that document writes back into
