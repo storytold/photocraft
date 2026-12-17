@@ -1,9 +1,6 @@
-//! #14346: the destructive Image > Adjustments > Brightness/Contrast with Use Legacy scales
-//! contrast about the mean luma (0.30 R + 0.59 G + 0.11 B) of the pixels it changes (only the
-//! selected ones when there is a selection), not about middle gray. Contrast 100 is a threshold at
-//! that pivot, contrast -100 a flat fill with it, and brightness is added before contrast, which
-//! is about the pivot of the original pixels. Numbers measured in the reference application on the
-//! document [`strips`] builds (mean luma about 165) must come out within one level.
+//! Regression for #14346: destructive legacy Brightness/Contrast on 8-bit RGB scales
+//! contrast about the mean luma of the affected pixels. Fixtures are original strips generated
+//! below, and expectations come from their input levels and the documented adjustment equation.
 
 use photocraft_geom::Rect;
 use serde_json::json;
@@ -12,29 +9,42 @@ use crate::Session;
 
 const BC: &str = "image.adjustments.brightnessContrast";
 
-/// The measured document: 340 x 120, 17 gray strips 0, 16, ..., 240, 255 (20 px each) over colour
-/// strips (200,50,50), (50,200,50), (50,50,200), (255,128,0), (30,60,90), (128,128,128), then white.
+// Nine equal-area strips generated from our own RGB inputs. The first six are gray.
+const STRIPS: [[u8; 3]; 9] = [[24; 3], [72; 3], [128; 3], [184; 3], [232; 3], [255; 3], [220, 160, 60], [30, 200, 160], [200, 220, 255]];
+const STRIP_WIDTH: i32 = 12;
+const STRIP_HEIGHT: i32 = 8;
+
 fn strips() -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 340, "height": 120, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": STRIP_WIDTH * STRIPS.len() as i32, "height": STRIP_HEIGHT, "background": "white"})).unwrap();
     s.edit("strips", |doc, active| {
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-        let fill = |surf: &mut photocraft_raster::Surface, x: i32, y0: i32, rgb: [u8; 3]| {
-            let c = rgb.map(|v| f32::from(v) / 255.0);
-            surf.fill_rect(Rect::new(x, y0, x + 20, y0 + 60), &[c[0], c[1], c[2], 1.0]);
-        };
-        for i in 0..17 {
-            let g = if i == 16 { 255 } else { (i * 16) as u8 };
-            fill(surf, i * 20, 0, [g; 3]);
-        }
-        let colours = [[200, 50, 50], [50, 200, 50], [50, 50, 200], [255, 128, 0], [30, 60, 90], [128, 128, 128]];
-        for (i, c) in colours.iter().enumerate() {
-            fill(surf, i as i32 * 20, 60, *c);
+        for (i, rgb) in STRIPS.iter().enumerate() {
+            let [r, g, b] = rgb.map(|v| f32::from(v) / 255.0);
+            let x = i as i32 * STRIP_WIDTH;
+            surf.fill_rect(Rect::new(x, 0, x + STRIP_WIDTH, STRIP_HEIGHT), &[r, g, b, 1.0]);
         }
         Ok(())
     })
     .unwrap();
     s
+}
+
+/// The documented 0.30 R + 0.59 G + 0.11 B equation, evaluated in 8-bit level units.
+fn luma([r, g, b]: [f64; 3]) -> f64 {
+    (30.0 * r + 59.0 * g + 11.0 * b) / 100.0
+}
+
+fn strip_pivot() -> f64 {
+    // Every pixel is opaque, there is no selection, and the strips have equal area.
+    STRIPS.iter().map(|rgb| luma(rgb.map(f64::from))).sum::<f64>() / STRIPS.len() as f64
+}
+
+/// The documented affine curve in level units, with gain supplied by the test case.
+/// The surface quantizes the clamped result to an 8-bit level.
+fn curve_level(input: u8, brightness: i32, gain: f64) -> i32 {
+    let pivot = strip_pivot();
+    (pivot + gain * (f64::from(input) + f64::from(brightness) - pivot)).clamp(0.0, 255.0).round() as i32
 }
 
 fn bc(s: &mut Session, brightness: i32, contrast: i32) {
@@ -48,9 +58,8 @@ fn level(s: &Session, x: i32, y: i32) -> [i32; 3] {
     [0, 1, 2].map(|c| (px[c] * 255.0).round() as i32)
 }
 
-/// The gray strip holding input level `g` (0, 16, ..., 240, 255).
-fn gray_x(g: i32) -> i32 {
-    (if g == 255 { 16 } else { g / 16 }) * 20 + 10
+fn strip_level(s: &Session, index: usize) -> [i32; 3] {
+    level(s, index as i32 * STRIP_WIDTH + STRIP_WIDTH / 2, STRIP_HEIGHT / 2)
 }
 
 fn near(got: [i32; 3], want: i32) {
@@ -61,26 +70,26 @@ fn near(got: [i32; 3], want: i32) {
 fn contrast_up_pivots_at_the_mean_luma_not_at_middle_gray() {
     let mut s = strips();
     bc(&mut s, 0, 50);
-    near(level(&s, gray_x(128), 10), 91);
+    near(strip_level(&s, 2), curve_level(STRIPS[2][0], 0, 2.0));
 }
 
 #[test]
 fn contrast_down_pulls_the_extremes_toward_the_mean_luma() {
     let mut s = strips();
     bc(&mut s, 0, -50);
-    near(level(&s, gray_x(0), 10), 82);
-    near(level(&s, gray_x(255), 10), 210);
+    for i in [0, 5] {
+        near(strip_level(&s, i), curve_level(STRIPS[i][0], 0, 0.5));
+    }
 }
 
 #[test]
 fn contrast_100_is_a_threshold_at_the_pivot() {
     let mut s = strips();
     bc(&mut s, 0, 100);
-    for g in (0..=160).step_by(16) {
-        near(level(&s, gray_x(g), 10), 0);
-    }
-    for g in [176, 192, 208, 224, 240, 255] {
-        near(level(&s, gray_x(g), 10), 255);
+    let threshold = strip_pivot().round();
+    for (i, rgb) in STRIPS.iter().enumerate() {
+        let expected = rgb.map(|channel| if f64::from(channel) >= threshold { 255 } else { 0 });
+        assert_eq!(strip_level(&s, i), expected, "threshold on strip {i}");
     }
 }
 
@@ -88,10 +97,10 @@ fn contrast_100_is_a_threshold_at_the_pivot() {
 fn contrast_minus_100_fills_every_pixel_with_the_pivot() {
     let mut s = strips();
     bc(&mut s, 0, -100);
-    for (x, y) in [(10, 10), (330, 10), (10, 70), (50, 70), (130, 70), (330, 110)] {
-        near(level(&s, x, y), 165);
-        let [r, g, b] = level(&s, x, y);
-        assert!(r == g && g == b, "channels differ at {x},{y}: {r} {g} {b}");
+    for i in 0..STRIPS.len() {
+        let got = strip_level(&s, i);
+        near(got, strip_pivot().round() as i32);
+        assert!(got.iter().all(|&channel| channel == got[0]), "strip {i} is not gray: {got:?}");
     }
 }
 
@@ -99,16 +108,16 @@ fn contrast_minus_100_fills_every_pixel_with_the_pivot() {
 fn brightness_is_added_before_contrast_about_the_original_pivot() {
     let mut s = strips();
     bc(&mut s, 50, 50);
-    near(level(&s, gray_x(48), 10), 32);
-    near(level(&s, gray_x(64), 10), 63);
-    near(level(&s, gray_x(128), 10), 191);
+    for i in [1, 2, 3] {
+        near(strip_level(&s, i), curve_level(STRIPS[i][0], 50, 2.0));
+    }
 }
 
 #[test]
 fn brightness_alone_is_unchanged() {
     let mut s = strips();
     bc(&mut s, 50, 0);
-    near(level(&s, gray_x(128), 10), 178);
+    near(strip_level(&s, 2), curve_level(STRIPS[2][0], 50, 1.0));
 }
 
 /// A 20 x 10 document, black on the right half and `rgb` on the left.
@@ -127,7 +136,8 @@ fn half_black(rgb: [f32; 3]) -> Session {
 
 #[test]
 fn the_pivot_is_the_mean_luma_of_the_whole_layer() {
-    for (rgb, want) in [([1.0, 0.0, 0.0], 38), ([0.0, 1.0, 0.0], 75), ([0.0, 0.0, 1.0], 14), ([1.0, 1.0, 1.0], 128)] {
+    for rgb in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 1.0]] {
+        let want = (luma(rgb.map(|channel| 255.0 * f64::from(channel))) / 2.0).round() as i32;
         let mut s = half_black(rgb);
         bc(&mut s, 0, -100);
         near(level(&s, 2, 2), want);
@@ -175,7 +185,7 @@ fn smart_filter_keeps_the_fixed_pivot() {
     let p = json!({"brightness": 0, "contrast": -100, "legacy": true});
     let out = crate::adjust_cmds::adjust_as_filter("brightnessContrast", &p, &surf, None).unwrap().unwrap();
     near([0, 1, 2].map(|c| (out.rgba(2, 2)[c] * 255.0).round() as i32), 128);
-    // The destructive command pivots at the mean luma (38) on the same pixels.
+    // The destructive command uses the mean luma of an equal-area red and black pair.
     bc(&mut s, 0, -100);
-    near(level(&s, 2, 2), 38);
+    near(level(&s, 2, 2), (luma([255.0, 0.0, 0.0]) / 2.0).round() as i32);
 }
