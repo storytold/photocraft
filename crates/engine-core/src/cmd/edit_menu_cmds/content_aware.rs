@@ -233,12 +233,15 @@ fn has_soft_edits(edits: &[FillEdit]) -> bool {
 }
 
 /// `r` grown to hold a lasso's points, and the reach of its feather around them.
-fn lasso_reach(r: Rect, points: &[[f64; 2]], feather: f32) -> Rect {
+fn lasso_reach(r: Rect, points: &[[f64; 2]], feather: f32, canvas: Rect) -> Rect {
     use photocraft_algo::selection;
     let bounds = points.iter().fold(Rect::EMPTY, |b, q| {
         let (x, y) = (q[0].floor() as i32, q[1].floor() as i32);
-        b.union(&Rect::new(x, y, x + 1, y + 1))
+        b.union(&Rect::new(x, y, x.saturating_add(1), y.saturating_add(1)))
     });
+    // Feather operates on the canvas-clipped raster, so off-canvas points cannot
+    // contribute coverage or extend the working window.
+    let bounds = bounds.intersect(&canvas);
     if bounds.is_empty() { r } else { r.union(&bounds.inflate(selection::feather_reach(feather) as i32)) }
 }
 
@@ -260,6 +263,10 @@ fn lasso_incoming(points: &[[f64; 2]], canvas: Rect, er: Rect, size: (usize, usi
 /// Combines a soft lasso's coverage into the fill area's coverage and hole.
 fn apply_soft_lasso(cover: &mut [f32], hole: &mut [bool], op: SelOp, incoming: Vec<f32>) {
     for ((value, h), incoming) in cover.iter_mut().zip(hole.iter_mut()).zip(incoming) {
+        // An absent hit must leave the original selection precision intact.
+        if incoming == 0.0 && matches!(op, SelOp::Add | SelOp::Subtract) {
+            continue;
+        }
         *value = lasso_coverage(*value, incoming, op);
         *h = *value > 0.0;
     }
@@ -270,6 +277,9 @@ fn apply_soft_lasso(cover: &mut [f32], hole: &mut [bool], op: SelOp, incoming: V
 fn apply_hard_lasso(cover: &mut [f32], hole: &mut [bool], op: SelOp, hits: Vec<bool>, soft: bool) {
     if soft {
         for ((value, h), hit) in cover.iter_mut().zip(hole.iter_mut()).zip(hits) {
+            if !hit && matches!(op, SelOp::Add | SelOp::Subtract) {
+                continue;
+            }
             *value = lasso_coverage(*value, f32::from(u8::from(hit)), op);
             *h = *value > 0.0;
         }
@@ -411,14 +421,14 @@ pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str
     // The fill area: the selection, then the lasso edits, over a rectangle that holds them all.
     let grow: i32 = edits.iter().map(|e| if let FillEdit::Grow(b) = e { b.max(&0) } else { &0 }).sum();
     let reach = edits.iter().fold(sb, |r, e| match e {
-        FillEdit::Lasso { points, feather, .. } => lasso_reach(r, points, *feather),
+        FillEdit::Lasso { points, feather, .. } => lasso_reach(r, points, *feather, canvas),
         FillEdit::Grow(_) => r,
     });
     let er = reach.inflate(grow.saturating_add(1)).intersect(&canvas);
     let (ew, eh) = crate::content_sampling::window_size(er)?;
     let mut ecover = read_window_mask(sel, er, &cancel).ok_or(EngineError::Cancelled)?;
     let ehole: Vec<bool> = ecover.par_iter().map(|c| *c > 0.0).collect();
-    let ehole = apply_fill_edits(&edits, er, canvas, (ew, eh), &mut ecover, ehole, &stop)?;
+    let ehole = apply_fill_edits(&edits, er, canvas, (ew, eh), &mut ecover, ehole, stop)?;
     let soft = has_soft_edits(&edits);
     let (bx0, by0, bx1, by1) = mask_bounds(ew, eh, &ehole);
     if bx1 <= bx0 {

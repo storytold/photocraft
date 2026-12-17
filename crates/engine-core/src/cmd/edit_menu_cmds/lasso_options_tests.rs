@@ -42,3 +42,77 @@ fn lasso_edges_reach_the_fill_plan_and_stay_out_of_the_sampling_area() {
     assert!(plan(json!([edit("add", true, 1001)])).is_err());
     assert!(plan(json!([{"op":"add", "points":points, "antiAlias":"true"}])).is_err());
 }
+
+#[test]
+fn off_canvas_lassos_do_not_expand_the_working_window() {
+    use super::lasso_reach;
+    use photocraft_geom::Rect;
+
+    // A large virtual canvas exercises the planner's reach calculation without allocating its pixels.
+    let canvas = Rect::new(0, 0, 100_000, 100_000);
+    let selection = Rect::new(10, 10, 20, 20);
+    let outside = [[-900_000.0, 10.0], [-800_000.0, 10.0], [-800_000.0, 20.0]];
+    assert_eq!(lasso_reach(selection, &outside, 1000.0, canvas), selection);
+    let crossing = [[-900_000.0, 10.0], [5.0, 10.0], [5.0, 20.0]];
+    let reach = lasso_reach(selection, &crossing, 2.0, canvas);
+    assert!(reach.x0 >= -20 && reach.x1 < 100, "only the clipped bounds contribute");
+}
+
+#[test]
+fn off_canvas_edits_obey_each_operation() {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    session.execute("select.rect", json!({"x": 8, "y": 12, "width": 8, "height": 8})).unwrap();
+    let current = session.active().unwrap();
+    let plan = |edits| {
+        content_aware_plan(&current.doc, current.active_layer.unwrap(), &json!({"sampling": "rectangular", "fillEdits": edits}), "edit.contentAwareFill")
+    };
+    let outside = json!([[-4, 12], [-1, 12], [-1, 20], [-4, 20]]);
+    let edit = |op| json!({"op": op, "points": outside, "feather": 8});
+    let original = plan(json!([])).unwrap();
+    for op in ["add", "subtract"] {
+        let result = plan(json!([edit(op)])).unwrap();
+        assert_eq!(at(&result, 10, 15), at(&original, 10, 15));
+        assert_eq!(result.hole.iter().filter(|&&h| h).count(), original.hole.iter().filter(|&&h| h).count());
+    }
+    for op in ["new", "intersect"] {
+        assert!(plan(json!([edit(op)])).is_err(), "{op} clears the selection");
+    }
+}
+
+#[test]
+fn untouched_float_selection_keeps_precision_beside_soft_and_hard_hits() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    session
+        .edit("float selection", |doc, _| {
+            let mut selection = photocraft_raster::Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+            selection.fill_rect(photocraft_geom::Rect::new(8, 12, 16, 20), &[0.314159]);
+            doc.selection = Some(selection);
+            Ok(())
+        })
+        .unwrap();
+    let current = session.active().unwrap();
+    let plan = |edits| {
+        content_aware_plan(&current.doc, current.active_layer.unwrap(), &json!({"sampling": "rectangular", "fillEdits": edits}), "edit.contentAwareFill")
+            .unwrap()
+    };
+    let points = json!([[30.25, 12], [40.25, 12], [40.25, 22], [30.25, 22]]);
+    let original = plan(json!([]));
+    let precise = at(&original, 10, 15).0;
+    assert!((precise - 0.314159).abs() < 1e-6);
+    for op in ["add", "subtract"] {
+        for anti_alias in [false, true] {
+            let result = plan(json!([{"op": op, "points": points, "antiAlias": anti_alias}]));
+            assert_eq!(at(&result, 10, 15).0, precise, "{op} leaves untouched float coverage intact");
+        }
+    }
+    let paired = plan(json!([
+        {"op": "add", "points": points, "antiAlias": true, "feather": 3},
+        {"op": "subtract", "points": points, "antiAlias": true, "feather": 3}
+    ]));
+    assert_eq!(paired.rect, original.rect, "paired hits leave the original bounds");
+    assert_eq!(paired.cover, original.cover, "paired hits cancel on the byte grid");
+    assert_eq!(at(&paired, 10, 15).0, precise);
+}
