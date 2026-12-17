@@ -55,7 +55,11 @@ pub fn install(_ctx: &egui::Context, _app: &mut PhotocraftApp) -> Option<NativeM
 pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(native) = app.services.native_menu.as_mut() else { return };
     native.poll(ctx);
-    for command in native.take_clicks(ctx) {
+    let clicks = native.take_clicks(ctx);
+    for command in clicks {
+        if crate::dialogs::full_screen_notice::native_selection(app, &command) {
+            continue;
+        }
         fire(ctx, command, FireSource::Menu);
     }
 }

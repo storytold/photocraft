@@ -47,6 +47,7 @@ pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .help_search(true)
         .keyboard(!(gate.modal || gate.recording_shortcut))
         .show(ui);
+    crate::dialogs::full_screen_notice::after_menu(app, ui);
 }
 
 /// The commands of the menu model's bar as the command palette lists them, with each path and the English names the model carries. The model's

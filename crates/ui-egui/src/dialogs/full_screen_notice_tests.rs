@@ -53,7 +53,7 @@ fn forward_toolbar_entry_waits_and_cancel_preserves_the_previous_mode() {
     click(&mut h, Modifiers::NONE);
     pending(&h);
     assert_eq!(h.state().ui.view.screen_mode, initial, "no transient Full Screen mode before confirmation");
-    assert!(h.query_by_label("Enter Full Screen").is_some());
+    assert!(h.query_by_label("Full Screen").is_some());
     assert!(h.query_by_label("Cancel").is_some());
     h.get_by_label("Cancel").click();
     h.run_steps(5);
@@ -77,7 +77,7 @@ fn shift_click_from_standard_asks_and_cancel_keeps_standard() {
 
     click(&mut h, Modifiers::SHIFT);
     pending(&h);
-    h.get_by_label("Enter Full Screen").click();
+    h.get_by_label("Full Screen").click();
     h.run_steps(6);
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
     assert!(h.state().framework.dialogs.is_empty());
@@ -90,7 +90,7 @@ fn confirming_the_forward_toolbar_entry_enters_once_without_document_history() {
     let steps = h.state().session.active().unwrap().history.past_len();
     click(&mut h, Modifiers::NONE);
     pending(&h);
-    h.get_by_label("Enter Full Screen").click();
+    h.get_by_label("Full Screen").click();
     h.run_steps(6);
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
     assert!(h.state().framework.dialogs.is_empty());
@@ -179,4 +179,28 @@ fn toolbar_activation_checks_the_mode_applied_earlier_in_the_same_pass() {
     h.run_steps(4);
     pending(&h);
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+}
+
+#[test]
+fn explicit_menu_automation_returns_an_answerable_prompt_without_waiting() {
+    let mut h = app_harness(app(ScreenMode::Standard, false));
+    let document = h.state().session.active().unwrap().doc.clone();
+    let steps = h.state().session.active().unwrap().history.past_len();
+    let reply = control(&mut h, "ui.menu.invoke", json!({"id":"view.screenMode.fullScreen","wait":true}));
+    assert_eq!(reply["ok"], true);
+    let dialog = reply["result"]["dialog"].as_str().expect("the command names its open prompt").to_owned();
+    h.run_steps(4);
+    assert_eq!(pending(&h).value().to_string(), dialog);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
+    assert_eq!(control(&mut h, "ui.dialog.cancel", json!({"dialog":dialog}))["ok"], true);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
+    let reply = control(&mut h, "engine.execute", json!({"command":"view.screenMode.fullScreen","wait":false}));
+    assert_eq!(reply["ok"], true);
+    let dialog = reply["result"]["dialog"].as_str().expect("the command names its open prompt").to_owned();
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({"dialog":dialog}))["ok"], true);
+    h.run_steps(6);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+    assert!(Arc::ptr_eq(&document, &h.state().session.active().unwrap().doc));
 }
