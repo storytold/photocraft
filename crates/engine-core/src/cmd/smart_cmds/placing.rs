@@ -211,14 +211,15 @@ pub(super) fn shift_layer(l: &mut Layer, dx: i32, dy: i32) {
         }
         LayerContent::Smart(sm) => shift_smart(sm, dx, dy),
         LayerContent::Group(g) => g.children.iter_mut().for_each(|c| shift_layer(c, dx, dy)),
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) => {}
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => {}
     }
 }
 
 fn subtree_bounds(l: &Layer, canvas: Rect) -> Rect {
     match &l.content {
         LayerContent::Group(g) => g.children.iter().map(|c| subtree_bounds(c, canvas)).fold(Rect::EMPTY, |a, b| a.union(&b)),
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) => canvas,
+        // A filter layer filters the whole canvas beneath it, as an adjustment does.
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => canvas,
         _ => l.surface().map_or(Rect::EMPTY, Surface::content_bounds),
     }
 }
@@ -347,6 +348,12 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     }
     if b.is_empty() {
         return Err(other("the layer is empty, so there is nothing to convert"));
+    }
+    // A filter layer reads the canvas it is on (Mosaic lays its grid from the canvas origin, a
+    // blur repeats the canvas's edges): the contents keep the whole region uncropped, so they
+    // render what the cache holds.
+    if sub.layers.iter().any(|l| any_layer(l, &|x| matches!(x.content, LayerContent::Filter(_)))) {
+        b = region;
     }
     let fmt = doc.pixel_format();
     let mut cache = buffer_to_surface(&buf, fmt);
@@ -481,7 +488,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         if let LayerContent::Smart(sm) = &mut copy.content {
             // The copy drops the PSD record that placed it: restate its placement in source pixels first (#10553).
             if let Some((m, pixels)) = super::contents::psd_units_fit(doc, sm) {
-                super::contents::compose_fit(sm, &m, pixels);
+                super::contents::compose_fit(sm, &m, None, pixels);
             }
             // Independent contents: resolve to embedded bytes and drop the shared PSD uuid.
             sm.contents_id = SmartContentsId::fresh();

@@ -1,6 +1,6 @@
 # UI parity: tools, handles, modifiers and feel
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-09 · **Change:** minor (Shape tools keep their own Fill and Stroke colours, independent of the foreground and background, #6695; View › New Guide Layout… reopens with the layout its last OK applied, after a restart too, #12978; files dropped together open as tabs in name order, #12806) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-16 · **Change:** minor (Properties › Smart Object › Interpolation sets a placed smart object's resampling, beyond the reference application, #12802; Shape tools keep their own Fill and Stroke colours, independent of the foreground and background, #6695; View › New Guide Layout… reopens with the layout its last OK applied, after a restart too, #12978; files dropped together open as tabs in name order, #12806) · **Target:** Adobe Photoshop 2026
 
 How PhotoCraft's direct manipulation compares with Photoshop 2026 (27.11.0): the toolbox, the
 handles and modifier keys of each gesture, nudging, snapping, numeric precision, navigation,
@@ -8,7 +8,7 @@ shortcuts and panels. Painting feel has its own checklist in [`brush-parity.md`]
 and right-click menus in [`context-menu-parity.md`](context-menu-parity.md). The design system
 (themes, tokens, widgets) is [`ui-design.md`](ui-design.md).
 
-Status: **done** (behaves as in Photoshop, with a test), **partial** (exists, differs or untested),
+Status: **done** (behaves as in Photoshop, with a test; a setting PhotoCraft adds beyond Photoshop is done when it works and has a test), **partial** (exists, differs or untested),
 **missing**. Evidence is a file under `crates/ui-egui/src/` unless another path is given, a
 scorecard id, or an issue. Modifier names are macOS first (⌘ ⌥ ⇧); Windows/Linux use Ctrl and Alt.
 
@@ -280,11 +280,13 @@ floating windows.
 | Smart filter rows: drag up or down the stack to reorder (a line marks the drop; the bottom filter is applied first) | done | `smart_ui.rs` `reorder_drop`, `layer.smartFilter.move` |
 | Channels panel menu: New Channel…, Duplicate Channel, Delete Channel, New Spot Channel…, Merge Spot Channel, Channel Options…, Split Channels, Merge Channels…; the single-channel items act on the targeted row (a colour, alpha or spot channel, Quick Mask, the layer mask, a one-channel image's composite) and are greyed without one; New Channel…, New Spot Channel…, Channel Options… and Merge Channels… (only the modes the open grayscale documents fill, a different document per channel; greyed below three documents) open their dialogs, here and in the rows' menu, and Split Channels runs at once | done (2026-11-06) | `channels_panel.rs` `panel_menu`, `channels_panel/tests.rs`, `panel_docking/tests.rs`, `dialogs/merge_channels_ui.rs`; #11451. Panel Options (thumbnail size) to come |
 | Layer ▸ Smart Objects ▸ Reset Transform, and the same item in the Layers panel row menu under Edit Contents for a smart object layer: the placement returns to 100 % of the current contents' own size with rotation, skew, Distort, Perspective **and the Warp** cleared, as the reference application clears the warp with the rest of the transform, the object left centred on the average of the placement's four corners, in one undo step; the smart filters stay; a stack whose filters can't all be applied, or contents that can't be read, refuses the step whole rather than recording the old warped pixels under the new placement | done (2026-11-07) | `layer.smartObjects.resetTransform`, `smart_cmds/placing.rs` (`reset_transform`), `panels/layer_menu_ui.rs`, `smart_cmds/tests.rs`; #11662, semantics measured against the reference application 2026-11-06 (#11675 discussion) |
+| Properties panel › Smart Object › Interpolation for a smart object layer: Nearest Neighbor, Bilinear or Bicubic, the resampling its placement renders with; a pick re-renders the object from its source in one undo step, and later transforms that name no interpolation keep it. The reference application has no such setting (its Free Transform bar hides Interpolation for smart objects), so this goes beyond it, as the issue asks; the choice is saved in `.pcraft` only | done (2026-12-14) | `layer.smartObjects.setInterpolation`, `smart_cmds/interpolation.rs`, `panels/layer_props_ui.rs` (`smart_object_section`); #12802 |
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-16 | minor | Properties › Smart Object › Interpolation: Nearest Neighbor, Bilinear or Bicubic for a placed smart object, re-rendered from its source in one undo step (`layer.smartObjects.setInterpolation`, #12802); a setting the reference application doesn't have. No percentage changed. |
 | 2026-12-09 | minor | Options bar: a number field takes the wheel only once clicked into, and then only with the pointer over the bar's body, not over the canvas, where the plain wheel moves neither the field nor the view (`WheelScope::Bar`, #19747); the bar's dropdowns still step on hover; fields in panels and dialogs unchanged. No percentage changed. |
 | 2026-11-06 | minor | A trackpad or wheel scrolling a panel keeps scrolling it when a wheel dropdown (blend modes, Color Lookup…), a dialog slider or the font field passes under the pointer: they step only for a gesture that starts over them, as value fields not clicked into already did; a trackpad on macOS scrolls the panel even when the gesture starts over a control without focus; a panel floated into a window of its own follows that window's gestures (#11353); no percentage changed |
 | 2026-11-10 | minor | View › New Guide Layout… keeps the layout its last OK applied across restarts, in the remembered dialog settings of the preferences; a damaged saved value keeps its default (#12978); no percentage changed |
