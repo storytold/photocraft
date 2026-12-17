@@ -207,12 +207,17 @@ fn fx_cache() -> &'static std::sync::Mutex<FxCache> {
 /// Only when `rect`, what
 /// the caller composites the layer over, lies within the render rectangle: a group's effect shape
 /// (or anything else rendering children over a wider area) gets the whole region.
+#[cfg(test)]
 pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool) {
+    effect_region_in(layer, rect, cx, false)
+}
+
+fn effect_region_in(layer: &Layer, rect: Rect, cx: &Ctx, clip_local: bool) -> (Rect, bool) {
     let m = effects::margin(layer);
     let region = effect_source_bounds(layer, cx.canvas).inflate(m).intersect(&cx.canvas.inflate(m));
     let clip = *cx.fx_clip.lock().unwrap_or_else(|e| e.into_inner());
     match clip {
-        Some(c) if c.contains_rect(&rect) && (advanced::shapeless(layer) || cx.fx_over_budget) && effects::maps_are_local(layer) => {
+        Some(c) if c.contains_rect(&rect) && (advanced::shapeless(layer) || cx.fx_over_budget || clip_local) && effects::maps_are_local(layer) => {
             let part = region.intersect(&c.inflate(m.saturating_mul(2)));
             (part, part != region)
         }
@@ -267,7 +272,8 @@ pub(crate) fn effect_maps(layer: &Layer, rect: Rect, cx: &Ctx) -> std::sync::Arc
 
 pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<std::sync::Arc<effects::FxMaps>, A::Error> {
     use std::hash::{Hash, Hasher};
-    let (mut region, clipped) = effect_region(layer, rect, cx);
+    let projected = alloc.render_mode().is_some();
+    let (mut region, clipped) = effect_region_in(layer, rect, cx, projected);
     // Non-local effects keep their whole source region, which a few distant pixels stretch over
     // the canvas: past the cap the effects are left out instead of allocating it.
     let region_px = u64::from(region.width()) * u64::from(region.height());
@@ -289,6 +295,12 @@ pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &C
     // Prepared for this render (see `prepare_effects`): no global lookup, no build.
     if let Some((m, _)) = cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return Ok(m.clone());
+    }
+    // Projected renders keep their maps in the per-render table only, never in the global cache.
+    if projected {
+        let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
+        let maps = std::sync::Arc::new(effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns));
+        return Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone());
     }
     let maps = cached_effect_maps_with(layer, region, clipped, key, cx, alloc)?;
     Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone())

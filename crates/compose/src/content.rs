@@ -101,8 +101,8 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
         recycle_mask(Some(m));
     }
     // A Frame's stroke lies over its masked content; the frame doesn't clip it.
-    if let Some(stroke) = shape_split::frame_stroke(layer, cx.canvas, cx.depth) {
-        blend_into(&mut buf, &surface_to_buffer_with(&stroke, rect, alloc)?, BlendMode::Normal, 1.0);
+    if let Some(stroke) = shape_split::frame_stroke_buffer_with(layer, cx.canvas, rect, cx.depth, alloc)? {
+        blend_into(&mut buf, &stroke, BlendMode::Normal, 1.0);
     }
     Ok(Some(buf))
 }
@@ -220,7 +220,7 @@ fn surface_to_scratch(s: &Surface, rect: Rect) -> Buffer {
     buf
 }
 
-fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Option<&[f32]>, alloc: &A) -> Result<Buffer, A::Error> {
+pub(crate) fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Option<&[f32]>, alloc: &A) -> Result<Buffer, A::Error> {
     if let Some(buffer) = alloc.surface_with_coverage(s, rect, coverage)? {
         return Ok(buffer);
     }
