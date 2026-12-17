@@ -98,6 +98,7 @@ fn text(name: &str, r: Rect) -> Layer {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(1.0, 1.0, 1.0)),
             overprint: false,
+            fill: Default::default(),
         }),
     ];
     l
@@ -146,6 +147,7 @@ fn build(w: u32, h: u32) -> Document {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(0.1, 0.1, 0.1)),
             overprint: false,
+            fill: Default::default(),
         }),
     ];
     d.layers.push(band);

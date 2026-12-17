@@ -216,13 +216,26 @@ fn cmd_arrows_nudge_the_layer_from_the_brush() {
     assert_eq!(bounds(&app, copy), photocraft_geom::Rect::new(9, 17, 25, 33));
 }
 
-/// #2474: tools where ⌘ means something else in Photoshop (Pen and path tools, Hand, Zoom,
-/// Crop, Type) keep ⌘-arrows away from the layer, as does an active Free Transform.
+/// #9931: ⌘-arrows nudge the layer from the Zoom tool too, where ⌘ is the temporary Move tool.
+#[test]
+fn cmd_arrows_nudge_the_layer_from_the_zoom_tool() {
+    let mut app = app_with_layer();
+    app.ui.tool = Tool::Zoom;
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    assert!(press(&mut app, egui::Key::ArrowRight, CTRL));
+    assert!(press(&mut app, egui::Key::ArrowDown, MAC_CMD));
+    assert_eq!(bounds(&app, id), photocraft_geom::Rect::new(9, 9, 25, 25));
+    assert_eq!(app.ui.tool, Tool::Zoom);
+}
+
+/// #2474: tools where ⌘ means something else in Photoshop (Pen and path tools, Hand,
+/// Crop) keep ⌘-arrows away from the layer, as does an active Free Transform. (Type keeps them
+/// only while text is being edited, `hold_keys`.)
 #[test]
 fn cmd_arrows_leave_the_layer_alone_where_cmd_is_not_the_move_tool() {
     let mut app = app_with_layer();
     let id = app.session.active().unwrap().active_layer.unwrap();
-    for tool in [Tool::Pen, Tool::PathSelection, Tool::DirectSelection, Tool::Rectangle, Tool::Hand, Tool::Zoom, Tool::Crop, Tool::Type] {
+    for tool in [Tool::Pen, Tool::PathSelection, Tool::DirectSelection, Tool::Rectangle, Tool::Hand, Tool::Crop] {
         app.ui.tool = tool;
         assert!(!press(&mut app, egui::Key::ArrowRight, CTRL), "{tool:?}");
         assert!(!press(&mut app, egui::Key::ArrowRight, MAC_CMD | egui::Modifiers::SHIFT), "{tool:?}");
@@ -461,7 +474,16 @@ fn arrow_keys_ignored_during_text_edit() {
     let mut app = app_with_layer();
     let id = app.session.active().unwrap().active_layer.unwrap();
     let b0 = bounds(&app, id);
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id.0, document: None, caret: 0, anchor: 0, session: "test".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "test".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     assert!(!press(&mut app, egui::Key::ArrowRight, egui::Modifiers::NONE));
     assert!(!press(&mut app, egui::Key::ArrowDown, egui::Modifiers::SHIFT));
     assert!(!press(&mut app, egui::Key::ArrowLeft, egui::Modifiers::ALT));

@@ -127,6 +127,8 @@ fn layer_supported(l: &Layer, clipped: &[Layer], depth: u32) -> bool {
                 && stack_supported(&g.children, depth + 1)
         }
         LayerContent::Adjustment(a) => ink_adjustment(a) && separable(l.blend),
+        // A filter runs on the RGB compositor's composite.
+        LayerContent::Filter(_) => false,
     };
     content && clipped.iter().filter(|c| c.visible).all(|c| plain(c) && (cmyk_pixels(c) || adjusts_inks(c)) && separable(c.blend))
 }
@@ -624,7 +626,7 @@ fn render_tile(doc: &Document, rect: Rect, cx: &Ctx, space: Option<&Arc<CmykSpac
     // Blends stay clipped to 0..1 whatever the depth: unclipped (HDR) blending would make
     // brightness above 1, i.e. negative ink. Set explicitly, since a tile can run on a thread
     // that is in the middle of an RGB composite of a 32-bit document.
-    photocraft_color::convert::with_cmyk_space(space, || super::in_blend_space(false, false, || composite_stack(&doc.layers, &mut b, cx)));
+    photocraft_color::convert::with_cmyk_space(space, || super::in_blend_space(false, false, false, || composite_stack(&doc.layers, &mut b, cx)));
     b
 }
 
