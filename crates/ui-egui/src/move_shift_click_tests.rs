@@ -72,8 +72,10 @@ impl Fixture {
 
     fn convert_background(&mut self) {
         self.select(&[self.background]);
-        self.app.run("layer.new.layerFromBackground", json!({})).unwrap();
-        assert!(!self.app.session.active().unwrap().doc.is_background(self.background));
+        let converted = self.app.run("layer.new.layerFromBackground", json!({})).unwrap();
+        // The converted layer has a new id (#12621).
+        assert!(self.app.session.active().unwrap().doc.background().is_none());
+        self.background = LayerId(converted["layer"].as_u64().unwrap());
     }
 }
 

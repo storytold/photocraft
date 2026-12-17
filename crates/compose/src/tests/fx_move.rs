@@ -49,7 +49,7 @@ fn glow_fx(technique: GlowTechnique, source: GlowSource) -> Glow {
 }
 
 fn stroke_fx(size: f32, position: StrokePosition) -> Effect {
-    Effect::Stroke(StrokeFx { common: common(), size, position, paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)), overprint: false })
+    Effect::Stroke(StrokeFx { common: common(), size, position, paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)), overprint: false, fill: Default::default() })
 }
 
 fn bevel(technique: BevelTechnique, texture: Option<BevelTexture>) -> Effect {
@@ -227,6 +227,7 @@ fn non_local_effects_rebuild_after_a_move() {
         position: StrokePosition::Outside,
         paint: FxPaint::Gradient(Gradient::default()),
         overprint: false,
+        fill: Default::default(),
     });
     let stacks = [
         ("precise glow", Effect::OuterGlow(glow_fx(GlowTechnique::Precise, GlowSource::Edge))),
@@ -317,6 +318,45 @@ fn a_redefined_texture_pattern_is_not_reused_after_a_move() {
     let warm = flatten(&d);
     assert_eq!(fx_builds(id) - before, 1, "maps built from the old pattern are not reused");
     assert!(warm.px == cold(&d, d.bounds()).px, "renders like a cold build with the new pattern");
+}
+
+#[test]
+fn stationary_bevel_rebuilds_when_the_pattern_pixels_change() {
+    let _g = held();
+    let mut d = moving_doc(SampleType::U8, Rect::new(30, 30, 70, 60), vec![bevel(BevelTechnique::Smooth, Some(texture(false)))]);
+    let rect = d.bounds();
+    let first = flatten(&d);
+    assert!(flatten(&d).px == first.px, "unchanged inputs render identically");
+    let before = fx_builds(top_id(&d));
+
+    d.patterns[0] = colour_stripes();
+    let expected = cold(&d, rect);
+    assert!(expected.px != first.px, "the new texture changes the bevel");
+    let actual = flatten(&d);
+    assert!(actual.px == expected.px, "stationary layer matches a cold render after texture replacement");
+    assert_eq!(fx_builds(top_id(&d)) - before, 1);
+    let _ = flatten(&d);
+    assert_eq!(fx_builds(top_id(&d)) - before, 1, "the new exact maps are reused");
+}
+
+#[test]
+fn stationary_bevel_rebuilds_when_the_grayscale_pattern_space_changes() {
+    use crate::pattern::PatternSpace;
+    let _g = held();
+    let mut d = moving_doc_in(ColorMode::Grayscale, SampleType::U8, Rect::new(30, 30, 70, 60), vec![bevel(BevelTechnique::Smooth, Some(texture(true)))]);
+    d.patterns[0] = colour_stripes();
+    assert_eq!(PatternSpace::of(&d), PatternSpace::ProfileGray);
+    let rect = d.bounds();
+    let first = flatten(&d);
+    let before = fx_builds(top_id(&d));
+
+    d.icc_profile = Some(craft_cms::Builtin::GrayGamma22.profile().to_bytes());
+    assert_eq!(PatternSpace::of(&d), PatternSpace::Mode(ColorMode::Grayscale));
+    let expected = cold(&d, rect);
+    assert!(expected.px != first.px, "the preparations give the texture different greys");
+    let actual = flatten(&d);
+    assert!(actual.px == expected.px, "stationary layer matches a cold render in the new pattern space");
+    assert_eq!(fx_builds(top_id(&d)) - before, 1);
 }
 
 /// A linked texture in a Grayscale document is prepared in the document's whole pattern space:

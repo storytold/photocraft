@@ -1,5 +1,6 @@
 //! Opening files from disk: File › Open, Open Recent, drag-and-drop onto the window (except onto
-//! a document's canvas, which places the file as a layer), command-line paths at launch
+//! a document's canvas, which places the file as a layer, a PDF of several pages as a layer per
+//! page), command-line paths at launch
 //! and the OS's "open these documents" requests (macOS Finder double-click, Open With, drops on the
 //! Dock icon) all go through [`PhotocraftApp::open_file`], so each one names the document after the
 //! file, remembers its path (File › Save writes back to it) and adds it to Open Recent. Failures
@@ -115,13 +116,17 @@ pub(crate) enum DropPlace {
     /// comes and placed as that dialog places a single file. The web's picks carry their contents
     /// and wait as [`Self::Bytes`].
     Path(String),
+    /// A multi-page PDF dropped on the canvas (#13136), its pages still to be placed, the next one
+    /// first: each is placed as a layer of its own with its own Free Transform, as files dropped
+    /// together are, and the rest wait at the front of the queue.
+    Pages { source: Box<DropPlace>, pages: Vec<u32> },
 }
 
 impl DropPlace {
     /// The file contents held while it waits for its document (a path drop holds none yet).
     fn queued_bytes(&self) -> usize {
         match self {
-            Self::At { source, .. } => source.queued_bytes(),
+            Self::At { source, .. } | Self::Pages { source, .. } => source.queued_bytes(),
             Self::File(f) => f.bytes.as_ref().map_or(0, |b| b.len()),
             Self::Path(_) => 0,
             Self::Bytes(_, bytes) => bytes.len(),
@@ -132,7 +137,7 @@ impl DropPlace {
     /// only when its turn comes.
     fn holds_bytes(&self) -> bool {
         match self {
-            Self::At { source, .. } => source.holds_bytes(),
+            Self::At { source, .. } | Self::Pages { source, .. } => source.holds_bytes(),
             Self::File(f) => f.bytes.is_some(),
             Self::Path(_) => false,
             Self::Bytes(..) => true,
@@ -152,6 +157,27 @@ const MAX_QUEUED_DROP_BYTES: usize = 256 * 1024 * 1024;
 /// and `bytes` in all.
 fn queue_takes_drop(queued: usize, bytes: usize, incoming: usize) -> bool {
     queued < MAX_QUEUED_DROPS && bytes.saturating_add(incoming) <= MAX_QUEUED_DROP_BYTES
+}
+
+/// The most pages of one PDF dropped on the canvas that are placed, each as its own layer: the
+/// PDF importer's limit for one import.
+const MAX_DROPPED_PDF_PAGES: usize = 16;
+
+/// Whether `name` is a PDF's (`.pdf`, any case). Only those are read for their pages when dropped
+/// on the canvas; other artwork that is a PDF inside (`.ai`) is placed as one layer, as before.
+fn is_pdf_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
+}
+
+/// The pages of a PDF with `total` pages that a canvas drop places, one layer each (#13136):
+/// Preferences › File Handling's PDF page range (every page by default, as File › Open imports
+/// them), the first [`MAX_DROPPED_PDF_PAGES`] of it. Also how many pages the range holds.
+fn pdf_drop_range(total: u32, first_page: u32, last_page: u32) -> (Vec<u32>, usize) {
+    let first = first_page.max(1);
+    // A last page before the first is the first, as the importer reads the range.
+    let last = if last_page == 0 { total } else { last_page.max(first).min(total) };
+    let in_range = (first..=last).count();
+    ((first..=last).take(MAX_DROPPED_PDF_PAGES).collect(), in_range)
 }
 
 /// Whether the shell's place inbox, holding `files` files of `bytes` bytes together, takes one more
@@ -411,6 +437,9 @@ impl PhotocraftApp {
         let same = |p: &str| same_file(p, path, canon.as_deref());
         if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(same)) {
             self.session.set_active(i);
+            // A file opened next in the same set, with no frame in between, starts with this
+            // document's View › Snap To targets (#19610).
+            crate::view_cmds::sync_snap_to(self);
             self.jobs.focus = None;
         } else if let Some(o) = self.jobs.opens.iter().find(|o| o.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             // A template still loading opens as another Untitled, as it does once loaded.
@@ -471,11 +500,20 @@ impl PhotocraftApp {
     /// Files dropped onto the window, routed by `to` ([`DropTo`]). Preset files (brushes,
     /// gradients) always go to their libraries. A native drop carries an absolute path, read in
     /// bounded reads (#375); a drop without a path carries its bytes.
+    ///
+    /// Files dropped together to be opened are taken in name order ([`natural_cmp`]: `page_2`
+    /// before `page_10`), not the order the OS happens to list them in, and their tabs keep that
+    /// order however long each takes to open in the background (#12806). Files dropped on the
+    /// canvas are placed in the order they arrive.
     pub(crate) fn open_dropped(&mut self, ctx: &egui::Context, files: Vec<OsFile>, to: DropTo) {
         // Files dragged in from another app's window bring PhotoCraft to the front and give it the keyboard, as
         // Photoshop does, instead of leaving it behind the source (#5687). A drop on a floating panel's window
         // brings the main window.
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        let mut files: Vec<(String, OsFile)> = files.into_iter().map(|f| (dropped_name(&f), f)).collect();
+        if !matches!(to, DropTo::Canvas { .. }) {
+            files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+        }
         // The log tells a drop that never reached the app (the operating system, or an elevated
         // process, refused it) from one the app routed (#10492). File names stay out of it.
         log::info!("{} file(s) dropped on the window: {to:?}", files.len());
@@ -490,11 +528,18 @@ impl PhotocraftApp {
         // A box still open from an earlier drop (or any Free Transform) is applied first (#4833):
         // the queue below places the next file only once no box is open, so a separate drop
         // would otherwise wait unseen for ↩. Files dropped together still go one by one.
-        if matches!(to, DropTo::Canvas { .. }) && self.ui.transform.is_some() && files.iter().any(|f| to.route(&dropped_name(f)) == DropRoute::Place) {
+        if matches!(to, DropTo::Canvas { .. })
+            && self.ui.transform.is_some()
+            && !self.place_refused()
+            && files.iter().any(|(name, _)| to.route(name) == DropRoute::Place)
+        {
             crate::transform_tool::commit(self);
         }
-        for f in files {
-            let name = dropped_name(&f);
+        // Away from the tab strip the files are a set opened together, like File › Open's: a
+        // file that opens sooner than one before it still gets its tab after it. On the strip
+        // each file carries its own slot instead.
+        let batch = slot.is_none().then(|| crate::jobs_ui::begin_batch(self));
+        for (seq, (name, f)) in files.into_iter().enumerate() {
             let source = f.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
             let route = to.route(&name);
 
@@ -506,16 +551,23 @@ impl PhotocraftApp {
                 continue;
             }
             if route == DropRoute::Place {
+                if self.refuse_place().is_some() {
+                    continue;
+                }
                 if let Some(doc) = self.session.active().map(|st| st.doc.id) {
                     self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame });
                 }
                 continue;
             }
-            match self.open_dropped_file(&f, &name, slot) {
+            let order = batch.map(|batch| crate::jobs_ui::OpenOrder { batch, seq });
+            match self.open_dropped_file(&f, &name, slot, order) {
                 Ok(true) => slot = slot.map(|s| s + 1),
                 Ok(false) => {}
                 Err(e) => self.open_failed(&source, &e),
             }
+        }
+        if batch.is_some() {
+            crate::jobs_ui::end_batch(self);
         }
     }
 
@@ -538,10 +590,24 @@ impl PhotocraftApp {
         let to = self.drop_to(ctx, at);
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
-        if places.contains(&true) && self.ui.transform.is_some() {
+        if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
         places
+    }
+
+    /// Whether the active document takes no placed files (#19764).
+    fn place_refused(&self) -> bool {
+        self.session.active().is_some_and(|st| photocraft_engine::file_cmds::place_refusal(&st.doc).is_some())
+    }
+
+    /// When the active document takes no placed files (#19764), says why in an OK alert and
+    /// returns that message.
+    pub(crate) fn refuse_place(&mut self) -> Option<String> {
+        self.session.active().and_then(|st| photocraft_engine::file_cmds::place_refusal(&st.doc))?;
+        let why = tl!("Placing is not available for Indexed Color documents.");
+        crate::dialogs::alerts::alert(self, why);
+        Some(why.to_owned())
     }
 
     /// Where a web-build or window-wide drop at `at` lands (`canvas::window_drop`). Over a
@@ -566,16 +632,17 @@ impl PhotocraftApp {
     }
 
     /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
-    /// answered). True when it took the slot.
-    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>) -> Result<bool, String> {
+    /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
+    /// took the slot.
+    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
         if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
-            self.open_path_placed(&path_text(path, false)?, slot, None)?;
+            self.open_path_placed(&path_text(path, false)?, slot, order)?;
         } else if let Some(bytes) = &f.bytes {
-            self.open_bytes_placed(name, bytes, None, slot, None)?;
+            self.open_bytes_placed(name, bytes, None, slot, order)?;
         } else {
             return Err(tl!("couldn't read the file").to_string());
         }
@@ -607,6 +674,17 @@ impl PhotocraftApp {
         }
         // A box still preparing (or its canceled job not yet handled) holds the queue too: the
         // next place would lock the document before a canceled place could be taken back.
+        // The web build's drops arrive here without passing `open_dropped`. Refused before the
+        // wait for an open transform, so the alert comes when they land.
+        if let Some(active) = self.session.active().map(|st| st.doc.id)
+            && self.place_refused()
+        {
+            if self.drop_places.iter().any(|(doc, _)| *doc == active) {
+                self.drop_places.retain(|(doc, _)| *doc != active);
+                self.refuse_place();
+            }
+            return;
+        }
         while self.ui.transform.is_none() && self.transform_preparing.is_none() && self.jobs.place.is_none() && self.session.active_job().is_none() {
             let Some(active) = self.session.active().map(|st| st.doc.id) else { return };
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {
@@ -620,6 +698,21 @@ impl PhotocraftApp {
                 || serde_json::json!({}),
                 |frame| serde_json::json!({"frame": frame.map_or(serde_json::Value::Bool(false), |id| serde_json::json!(id.0))}),
             );
+            // A PDF of several pages dropped on the canvas (not on a frame, which takes one image)
+            // is placed page by page, a layer each, instead of as one layer holding every page
+            // side by side (#13136). Only a drop: a desktop drop is a `File` (with the frame under
+            // the pointer, if any), a web drop a bare `Bytes`. Files chosen in File › Place
+            // Embedded's dialog (a `Path`, or `Bytes` with `frame: Some(None)`) are placed as that
+            // dialog places a single file.
+            let canvas_drop = match &next {
+                DropPlace::File(_) => matches!(frame, None | Some(None)),
+                DropPlace::Bytes(..) => frame.is_none(),
+                _ => false,
+            };
+            let next = match canvas_drop.then(|| self.dropped_pdf_pages(&next)).flatten() {
+                Some(pages) => DropPlace::Pages { source: Box::new(next), pages },
+                None => next,
+            };
             let (name, placed) = match next {
                 DropPlace::At { .. } => {
                     self.failed(tl!("Invalid nested file drop").into());
@@ -650,6 +743,24 @@ impl PhotocraftApp {
                         .and_then(|bytes| self.place_bytes_with(&path, bytes, None, &params));
                     (display_name(&path), placed)
                 }
+                DropPlace::Pages { source, mut pages } => {
+                    if pages.is_empty() {
+                        continue;
+                    }
+                    let page = pages.remove(0);
+                    // Never into a frame: each page would replace the one before it there.
+                    let mut params = params.clone();
+                    params["frame"] = serde_json::Value::Bool(false);
+                    params["page"] = serde_json::json!(page);
+                    let (name, placed) = self.place_dropped_source(&source, &params);
+                    // The next page waits at the front, so the pages land in order before any file
+                    // dropped later. A page that fails is reported and the next one placed, as a
+                    // page that fails in a background job is.
+                    if !pages.is_empty() {
+                        self.drop_places.push_front((active, DropPlace::Pages { source, pages }));
+                    }
+                    (name, placed)
+                }
             };
             match placed {
                 // Running in the background: Free Transform starts when the layer has landed.
@@ -665,6 +776,83 @@ impl PhotocraftApp {
                 }
                 Err(e) => self.place_failed(&name, &e),
             }
+        }
+    }
+
+    /// The pages a file dropped on the canvas is placed as, one layer each, when it is a PDF of more
+    /// than one page (#13136): see [`pdf_drop_range`]. A range of one page places that page alone,
+    /// so its layer keeps only that page when it renders again. When the range holds more pages
+    /// than are placed, a notice says which were. `None` for any other file, for a PDF of one
+    /// page, for a range past its last page and for a PDF that can't be read: it is placed as one
+    /// layer, and that place reports what is wrong with it.
+    ///
+    /// A dropped path is read here, on the UI thread, to count the pages: only a `.pdf` one.
+    fn dropped_pdf_pages(&mut self, source: &DropPlace) -> Option<Vec<u32>> {
+        let (name, bytes): (String, std::borrow::Cow<'_, [u8]>) = match source {
+            DropPlace::File(f) => {
+                let name = dropped_name(f);
+                if !is_pdf_name(&name) {
+                    return None;
+                }
+                match (&f.bytes, f.path.as_deref().filter(|p| p.is_absolute())) {
+                    (Some(bytes), _) => (name, std::borrow::Cow::Borrowed(&**bytes)),
+                    (None, Some(path)) => (name, std::borrow::Cow::Owned(photocraft_format::read_file(path).ok()?)),
+                    (None, None) => return None,
+                }
+            }
+            DropPlace::Bytes(name, bytes) if is_pdf_name(name) => (display_name(name), std::borrow::Cow::Borrowed(bytes.as_slice())),
+            DropPlace::Path(path) if is_pdf_name(path) => {
+                (display_name(path), std::borrow::Cow::Owned(photocraft_format::read_file(std::path::Path::new(path)).ok()?))
+            }
+            _ => return None,
+        };
+        if !photocraft_io::imports_as_pdf(&name, &bytes) {
+            return None;
+        }
+        let total = u32::try_from(photocraft_io::pdf_page_count(&bytes)?).ok()?;
+        let handling = &self.session.prefs().file_handling;
+        let (pages, in_range) = pdf_drop_range(total, handling.pdf_first_page, handling.pdf_last_page);
+        if total < 2 || pages.is_empty() {
+            return None;
+        }
+        if in_range > pages.len() {
+            let (first, last) = (pages[0].to_string(), pages[pages.len() - 1].to_string());
+            let warning = crate::i18n::fmt(
+                tl!("The PDF has {count} pages in the page range; pages {first} to {last} are placed (the page limit is {limit})"),
+                &[("count", &in_range.to_string()), ("first", &first), ("last", &last), ("limit", &MAX_DROPPED_PDF_PAGES.to_string())],
+            );
+            notices::io_warnings(self, &name, &[warning]);
+        }
+        Some(pages)
+    }
+
+    /// Places one page of a dropped PDF (`params` name it) from where the file is: its path, or the
+    /// contents the drop or the browser gave. Returns the file's name and the place's result.
+    fn place_dropped_source(&mut self, source: &DropPlace, params: &serde_json::Value) -> (String, Result<serde_json::Value, String>) {
+        match source {
+            DropPlace::File(f) => {
+                let name = dropped_name(f);
+                let placed = if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
+                    path_text(path, false).and_then(|path| {
+                        let mut p = params.clone();
+                        p["path"] = serde_json::json!(path);
+                        self.run("file.placeEmbedded", p)
+                    })
+                } else if let Some(bytes) = &f.bytes {
+                    self.place_bytes_with(&name, bytes.to_vec(), None, params)
+                } else {
+                    Err(tl!("couldn't read the file").to_string())
+                };
+                (name, placed)
+            }
+            DropPlace::Bytes(name, bytes) => (name.clone(), self.place_bytes_with(name, bytes.clone(), None, params)),
+            DropPlace::Path(path) => {
+                let placed = photocraft_format::read_file(std::path::Path::new(path))
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| self.place_bytes_with(path, bytes, None, params));
+                (display_name(path), placed)
+            }
+            DropPlace::At { source, .. } | DropPlace::Pages { source, .. } => self.place_dropped_source(source, params),
         }
     }
 
@@ -809,7 +997,7 @@ fn visible_canvas_centre(app: &PhotocraftApp) -> Option<[f64; 2]> {
 /// Order names like a file browser does: runs of digits by their value (`File_2` before
 /// `File_10`), everything else case-insensitively; names equal that way fall back to the exact
 /// text so the order is total.
-pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
     loop {

@@ -42,8 +42,10 @@ pub(crate) fn planning_area(_app: &PhotocraftApp, doc: &Document) -> u64 {
     area
 }
 
+/// The live preview factor of `doc` in this app: 1 with reduced previews off, or when `doc` has a
+/// filter layer, whose filter sizes are in document pixels and would not shrink with a proxy.
 pub(crate) fn app_factor(app: &PhotocraftApp, doc: &Document) -> u32 {
-    if reduced_previews(app) { factor_for_area(planning_area(app, doc)) } else { 1 }
+    if reduced_previews(app) && !photocraft_compose::has_filter_layers(doc) { factor_for_area(planning_area(app, doc)) } else { 1 }
 }
 
 /// A live preview's factor `k` capped for a view at `zoom` (physical screen pixels per document
