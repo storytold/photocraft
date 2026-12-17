@@ -159,6 +159,7 @@ pub use dialogs::export_dialog;
 pub use dialogs::file_ui;
 pub use dialogs::fill_ui;
 pub use dialogs::filter_dialog;
+pub use dialogs::filter_layer_dialog;
 use dialogs::filter_preview_ui;
 pub(crate) use dialogs::format_prompts;
 pub use dialogs::gallery_ui;
@@ -389,6 +390,8 @@ pub struct PhotocraftApp {
     /// The menu bar's rows and the English text of its titles, rebuilt when their inputs change
     /// (`menus::MenuModel`).
     pub(crate) menu_model: Option<menus::MenuModel>,
+    /// The top-level menu shown with every row for one open (Show All Menu Items, a ⌘-click on its title, #14333).
+    pub(crate) menu_show_all: menus::ShowAll,
     /// The toolbar's slots for the stored layout (`tool_commands::ToolbarSlots`).
     pub(crate) toolbar_slots: panels::tool_commands::ToolbarSlots,
     /// The dock's spec model and kept panels (`panel_docking::DockModel`).
@@ -574,7 +577,8 @@ pub struct PhotocraftApp {
     /// Image › Adjustments dialog preview through a temporary clipped adjustment layer.
     pub(crate) adjust_preview: Option<adjust_preview::AdjustPreview>,
     /// The Properties panel's live adjustment-layer drag: its damage region and coverage
-    /// (`adjust_preview::live_key`).
+    /// (`adjust_preview::live_key`), and how fast its steps draw, which decides what a slow drag's canvas keeps while
+    /// the pointer moves (`adjust_preview::live_shown`, #6978).
     pub(crate) live_adjust_preview: Option<adjust_preview::LiveAdjust>,
     /// The Levels dialog's Alt-drag clipping display over the canvas.
     pub(crate) levels_clipping: Option<levels_clipping::Cache>,
@@ -862,7 +866,15 @@ mod blur_bar_pressure_size_tests;
 #[cfg(test)]
 mod brush_mode_greyed_tests;
 #[cfg(test)]
+mod brush_picker_double_click_tests;
+#[cfg(test)]
+mod brush_picker_escape_preset_tests;
+#[cfg(test)]
 mod brush_picker_escape_tests;
+#[cfg(test)]
+mod brush_picker_invalid_entry_tests;
+#[cfg(test)]
+mod brush_picker_search_escape_tests;
 #[cfg(test)]
 mod brush_preset_tool_switch_tests;
 #[cfg(test)]

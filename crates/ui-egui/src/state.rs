@@ -598,6 +598,10 @@ pub struct UiState {
     /// document has its own, kept in `layer_filters` while another is active (#10877); not saved.
     #[serde(skip)]
     pub layer_filter: LayerFilter,
+    /// The active document's filter switch is off (#18186): the panel lists every layer and the filter keeps its
+    /// criteria. Kept per document with `layer_filter`; not saved.
+    #[serde(skip)]
+    pub layer_filter_off: bool,
     /// The other open documents' Layers panel filters (`crate::layer_filter_ui::per_document`).
     #[serde(skip)]
     pub layer_filters: crate::layer_filter_ui::per_document::DocumentFilters,
@@ -862,6 +866,7 @@ impl Default for UiState {
             artboard_tool: Default::default(),
             shell: Default::default(),
             layer_filter: LayerFilter::default(),
+            layer_filter_off: false,
             layer_filters: Default::default(),
             layers_settings: LayersSettings::default(),
             pen: None,

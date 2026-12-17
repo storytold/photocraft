@@ -304,6 +304,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "help.checkForUpdates" => app.updates_rt.available(),
         i if i.starts_with("file.openRecent.") => true,
         i if i.starts_with(DOCUMENT_ITEM) => true,
+        i if i.starts_with(super::SHOW_ALL_ITEM) => true,
         i if crate::links::url_for(i).is_some() => true,
         // Interface brightness works with or without a document, as in Photoshop.
         "view.darkenInterface" | "view.lightenInterface" => true,
@@ -438,9 +439,10 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     // Check items stay check items with no document open (`Some(false)`, not `None`): a native
     // menu can't change an item's kind in place, so a change would rebuild the whole menu.
-    // Isolate Layers is the Layers panel filter's Selected type (#10882): checked while the active document's filter is it.
+    // Isolate Layers is the Layers panel filter's Selected type (#10882): checked while the active document's filter is it
+    // and switched on (#18186).
     if id == "select.isolateLayers" {
-        return Some(app.session.active().is_some() && app.ui.layer_filter.by == craft::layers::ui::filter::FilterBy::Selected);
+        return Some(app.session.active().is_some() && crate::layer_filter_ui::selected::isolating(&app.ui));
     }
     // Select › Edit in Quick Mask Mode carries a check while the active document is in Quick Mask;
     // the mode is the document's, so switching documents switches the mark (#17792).

@@ -50,6 +50,10 @@ pub struct Runtime {
     pub(crate) tool_colors: Option<[[[f32; 4]; 2]; 2]>,
     pub(crate) tool_cmyk_picks: crate::tool_memory::CmykPicks,
     pub(crate) tool_cmyk_roles: Option<crate::tool_memory::CmykRoles>,
+    pub(crate) tool_cmyk_profiles_dirty: bool,
+    /// Exact persistent role associations whose profile IDs have an accepted local or merged write.
+    /// The tuple-keyed converter cache can contain rejected candidates for rendering.
+    pub(crate) tool_cmyk_profile_write_roles: [Option<crate::tool_memory::CmykProfileWrite>; 4],
     pub(crate) group_tools: Option<Vec<crate::state::Tool>>,
     /// The tool owning the session brush and the other tools' brushes, as last remembered.
     pub(crate) tool_brushes: Option<crate::tool_memory::ToolBrushes>,
