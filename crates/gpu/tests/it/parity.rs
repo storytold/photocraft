@@ -3584,6 +3584,7 @@ fn premerged_layer_with_effects_over_partial_alpha_backdrop() {
     check(&mut g, &d, "premerged Difference with drop shadow over partial alpha");
     d.layers[1].effects.items.push(Effect::Stroke(StrokeFx {
         common: FxCommon::new(BlendMode::Normal, 0.8),
+        fill: Default::default(),
         size: 3.0,
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(0.1, 0.6, 0.9)),
@@ -3600,6 +3601,7 @@ fn premerged_layer_with_effects_over_partial_alpha_backdrop() {
     d.layers[1].fill_opacity = 1.0;
     d.layers[1].effects.items = vec![Effect::Stroke(StrokeFx {
         common: FxCommon::new(BlendMode::Normal, 0.2),
+        fill: Default::default(),
         size: 4.0,
         position: StrokePosition::Inside,
         paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),

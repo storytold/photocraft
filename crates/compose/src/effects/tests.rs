@@ -1579,6 +1579,7 @@ fn premerged_layer_translucent_inside_stroke_preserves_backdrop() {
         layer.blend = BlendMode::Multiply;
         layer.effects.items.push(Effect::Stroke(StrokeFx {
             common: FxCommon::new(BlendMode::Normal, 0.2),
+            fill: Default::default(),
             size: 4.0,
             position: StrokePosition::Inside,
             paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
