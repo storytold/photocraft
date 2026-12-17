@@ -81,6 +81,8 @@ mod pattern_overlay_picker_tests;
 #[cfg(test)]
 mod picker_canvas_sample_tests;
 #[cfg(test)]
+mod preview_swatch_size_tests;
+#[cfg(test)]
 mod satin_canvas_drag_tests;
 #[cfg(test)]
 mod satin_ranges_tests;
