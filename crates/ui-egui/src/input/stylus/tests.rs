@@ -130,6 +130,15 @@ fn pen_samples_reach_the_brush_stroke() {
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.ui.tool = crate::state::Tool::Brush;
     let m = egui::Modifiers::NONE;
+    // A mouse stroke stays at full pressure with no tilt. It comes first: the test's pointer events are injected, which
+    // read the pen's queued readings without taking them (a real pointer event takes them), so a pen stroke before it
+    // would leave its readings queued.
+    app.stylus.feed.set(None);
+    tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 60.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Up { x: 90.0, y: 60.0 }, m);
+    let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").cloned().unwrap();
+    assert_eq!(p["points"][0].as_array().unwrap()[..3], [json!(10.0), json!(60.0), json!(1.0)]);
+    assert!(p["points"][0].as_array().unwrap().iter().skip(3).take(3).all(|v| v.as_f64() == Some(0.0)), "no tilt or rotation");
     // The pen's readings go into the feed; each event carries the pressure of the reading it goes with.
     app.stylus.feed.set(Some(PenSample { rotation_available: None, pressure: 0.2, tilt_x: 40.0, tilt_y: 0.0, rotation: 30.0, eraser: false }));
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 40.0, pressure: 0.2 }, m);
@@ -145,13 +154,6 @@ fn pen_samples_reach_the_brush_stroke() {
     };
     near(&p["points"][0], [10.0, 40.0, f64::from(0.2f32), 40.0, 0.0, 30.0]);
     near(&p["points"][1], [100.0, 40.0, f64::from(0.9f32), 10.0, -5.0, 60.0]);
-    // A mouse stroke stays at full pressure with no tilt.
-    app.stylus.feed.set(None);
-    tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 60.0, pressure: 1.0 }, m);
-    tool_event(&mut app, ToolEvent::Up { x: 90.0, y: 60.0 }, m);
-    let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").cloned().unwrap();
-    assert_eq!(p["points"][0].as_array().unwrap()[..3], [json!(10.0), json!(60.0), json!(1.0)]);
-    assert!(p["points"][0].as_array().unwrap().iter().skip(3).take(3).all(|v| v.as_f64() == Some(0.0)), "no tilt or rotation");
 }
 
 #[test]
