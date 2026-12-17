@@ -101,22 +101,24 @@ fn close_menu(h: &mut H) {
     h.run_steps(3);
 }
 
-/// Click a mounted picker row with pointer events, as the picker handles pointer selection.
-fn click_picker_row(h: &mut H, at: egui::Pos2) {
+/// Activate a mounted picker row using the same double-click gesture as the tool picker tests.
+fn activate_picker_row(h: &mut H, at: egui::Pos2) {
     h.event(egui::Event::PointerMoved(at));
     h.run_steps(1);
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-        h.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
     }
     h.run_steps(3);
 }
 
-/// Picks `PRESET` with a single click, which selects it and keeps the picker open.
+/// Picks `PRESET` and closes the picker.
 fn select_preset(h: &mut H) {
     open_picker(h);
     let at = h.get_by_label(PRESET).rect().center();
-    click_picker_row(h, at);
+    activate_picker_row(h, at);
     assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some(PRESET), "the click selected the gradient");
 }
 
@@ -269,11 +271,12 @@ fn qualified_picker_gear_exports_renames_and_deletes_only_the_selected_subgroup_
         .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
         .expect("the subgroup preset");
     let at = selected_row.rect().center();
-    click_picker_row(&mut h, at);
+    activate_picker_row(&mut h, at);
     let key = "User\u{1f}Legacy\u{1f}Shared";
     assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some(key));
 
     let choose_gear = |h: &mut H, label: &str| {
+        open_picker(h);
         h.get_by_label(GEAR).click();
         h.run_steps(3);
         row(h, label).click();
