@@ -282,11 +282,28 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
         return;
     }
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
+    let carried_style = crate::tools::type_tool::insertion_style::pending(app).cloned();
     let params = json!({"layer": ed.layer, "transform": transform.m, "coalesce": ed.session});
-    if app.run("type.edit", params).is_ok()
-        && let Some(preview) = app.type_transform_preview.take().filter(|p| p.transform == transform)
-    {
-        crate::canvas::shown_as_document(app, preview.document, |key| key == preview.key);
+    if app.run("type.edit", params).is_ok() {
+        if let Some(p) = carried_style
+            && let (Some(ed), Some(st), Some(current)) = (app.ui.text_edit.as_ref(), app.session.active(), app.ui.type_insertion_style.as_mut())
+            && ed.layer == p.layer
+            && ed.session == p.session
+            && ed.caret == p.caret
+            && ed.anchor == p.caret
+            && st.doc.id.0 == p.document
+            && p.revision.checked_add(1) == Some(st.revision)
+            && current.document == p.document
+            && current.layer == p.layer
+            && current.session == p.session
+            && current.caret == p.caret
+            && current.revision == p.revision
+        {
+            current.revision = st.revision;
+        }
+        if let Some(preview) = app.type_transform_preview.take().filter(|p| p.transform == transform) {
+            crate::canvas::shown_as_document(app, preview.document, |key| key == preview.key);
+        }
     }
 }
 

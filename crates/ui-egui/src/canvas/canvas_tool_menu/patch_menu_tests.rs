@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use serde_json::{Value, json};
 
 use super::tests::{any_dialog, app, harness, open_here, pick, right_click, screen_of};
-use super::{NO_SELECTION_MENU, PATCH_DESTINATION, PATCH_SOURCE, PATCH_USE_PATTERN, SELECTION_MENU, available};
+use super::{MEASURED_SELECTION_MENU, NO_SELECTION_MENU, PATCH_DESTINATION, PATCH_SOURCE, PATCH_USE_PATTERN, available};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -69,7 +69,7 @@ fn outside_the_selection_the_patch_tool_opens_the_lassos_menu() {
     let patch = entries_at(&mut h, Tool::Patch, [26.0, 26.0]);
     assert_eq!(shown(&patch), shown(&lasso));
     assert_eq!(patch.iter().map(|e| &e["enabled"]).collect::<Vec<_>>(), lasso.iter().map(|e| &e["enabled"]).collect::<Vec<_>>());
-    assert_eq!(patch.len(), SELECTION_MENU.len(), "the selection menu, nothing added");
+    assert_eq!(patch.len(), MEASURED_SELECTION_MENU.len(), "the Lasso's selection menu, nothing added");
 }
 
 #[test]

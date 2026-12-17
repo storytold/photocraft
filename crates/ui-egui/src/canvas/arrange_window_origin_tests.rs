@@ -101,11 +101,9 @@ fn assert_image_fit(app: &PhotocraftApp, area: Rect, scale: f32) {
         let doc = &app.session.documents().iter().find(|st| Some(st.doc.id) == group.shown.map(|key| key.doc)).unwrap().doc;
         let image = egui::vec2(doc.size.width as f32, doc.size.height as f32);
         assert!(area.contains_rect(*rect), "{rect:?} must fit inside {area:?}");
-        assert!((rect.width() - rect.height() * image.x / image.y).abs() < 1.5, "{rect:?} should follow {image:?}");
-        assert!(rect.width() * scale >= image.x - 0.5, "the image fits at actual size");
-        if scale == 1.0 {
-            assert!((rect.size() - image).length() < 0.5, "expected {image:?}, got {rect:?}");
-        }
+        // The window is the document plus its own chrome (title and status bars, rulers, scroll bars).
+        assert!(rect.width() * scale >= image.x - 0.5 && rect.height() * scale >= image.y - 0.5, "the image fits at actual size in {rect:?}");
+        assert!(rect.width() < image.x * 1.5 && rect.height() < image.y * 1.5, "{rect:?} stays near {image:?}, only the chrome is added");
     }
 }
 

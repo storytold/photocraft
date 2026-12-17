@@ -416,11 +416,12 @@ fn a_file_over_the_limit_after_compression_is_psb() {
         let forced = document_to_psd_with(&doc, &PsdExportOptions { force_psb: true, ..Default::default() }).unwrap().0;
         let forced = forced.to_bytes().unwrap();
         assert!(bytes == forced, "{depth:?}: the promoted PSB differs from a PSB written directly");
-        assert_eq!(PsdFile::from_bytes(&bytes).unwrap(), PsdFile::from_bytes(&forced).unwrap(), "{depth:?}");
+        let back_file = PsdFile::from_bytes(&bytes).unwrap();
+        assert_eq!(back_file.header.version, Version::Psb, "{depth:?}");
         // The promoted model itself stays a consistent PSD for every reader.
         assert_eq!(file.header.version, Version::Psd);
         assert_eq!(crate::psd_to_document(&file).0.layers[0].surface().unwrap().pixel(511, 777), doc.layers[0].surface().unwrap().pixel(511, 777));
-        let (back, _) = crate::psd_to_document(&PsdFile::from_bytes(&bytes).unwrap());
+        let (back, _) = crate::psd_to_document(&back_file);
         for (x, y) in [(0, 0), (1023, 0), (511, 777), (1023, 1023)] {
             assert_eq!(back.layers[0].surface().unwrap().pixel(x, y), doc.layers[0].surface().unwrap().pixel(x, y), "{depth:?} ({x}, {y})");
         }
@@ -607,6 +608,7 @@ fn writer(doc: &Document) -> Ex<'static> {
         warnings: Vec::new(),
         guides: Default::default(),
         comps: None,
+        timeline_deleted: false,
         smart: SmartOut::new(doc, 8),
         patterns: Vec::new(),
         pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
@@ -638,12 +640,12 @@ fn a_layer_past_the_psd_size_limit_is_saved_without_its_pixels() {
     let mut wide = Surface::new(fmt);
     wide.write_region(Rect::new(0, 0, 1, 1), &one);
     wide.write_region(Rect::new(300_000, 0, 300_001, 1), &one);
-    let (rect, _, warnings) = ex.pixel_channels(&wide, "Wide");
+    let (rect, _, warnings) = ex.pixel_channels(&wide, None, "Wide");
     assert_eq!(rect, PsdRect::default());
     assert!(warnings.iter().any(|w| w.contains("\"Wide\"") && w.contains("saved without its pixels")), "{warnings:?}");
     let mut small = Surface::new(fmt);
     small.write_region(Rect::new(0, 0, 2, 1), &[one.clone(), one].concat());
-    let (rect, channels, warnings) = ex.pixel_channels(&small, "Small");
+    let (rect, channels, warnings) = ex.pixel_channels(&small, None, "Small");
     assert_eq!((rect.width(), rect.height(), channels.len(), warnings.len()), (2, 1, 4, 0));
     assert!(within_psd_limit(Rect::new(0, 0, 300_000, 300_000)) && !within_psd_limit(Rect::new(0, 0, 1, 300_001)));
 }
@@ -770,6 +772,7 @@ fn a_linked_fifo_is_not_read() {
     let smart = photocraft_doc::SmartObject {
         contents_id: SmartContentsId::fresh(),
         source: photocraft_doc::SmartSource::Linked { path: fifo.to_string_lossy().into_owned() },
+        source_size: None,
         transform: photocraft_geom::Affine::IDENTITY,
         smart_filters: vec![],
         cache: Some(Surface::new(doc.pixel_format())),
