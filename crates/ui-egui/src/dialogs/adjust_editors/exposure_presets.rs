@@ -23,24 +23,30 @@ const CUSTOM: usize = STOPS.len();
 // Only manual labels need storage. A preset is derived from the adjustment.
 type ManualLayers = HashMap<u64, HashSet<LayerId>>;
 
-fn position(st: &Tracked<DocState>) -> Option<(Id, u64)> {
-    Some((Id::unique(("exposure-preset-history", st.source())), st.history.row_id(st.history.past_len())?))
+pub(crate) struct Position {
+    key: Id,
+    row: u64,
+    next: u64,
 }
 
-pub(crate) fn current(app: &PhotocraftApp) -> Option<(Id, u64)> {
+fn position(st: &Tracked<DocState>) -> Option<Position> {
+    Some(Position { key: Id::unique(("exposure-preset-history", st.source())), row: st.history.row_id(st.history.past_len())?, next: st.history.next_row_id() })
+}
+
+pub(crate) fn current(app: &PhotocraftApp) -> Option<Position> {
     position(app.session.active_tracked()?)
 }
 
 /// Jobs may finish after a tab switch. Record each document's source row
 /// before polling, then match it by document and history identity.
-pub(crate) fn before_jobs(app: &PhotocraftApp) -> Vec<(DocId, (Id, u64))> {
+pub(crate) fn before_jobs(app: &PhotocraftApp) -> Vec<(DocId, Position)> {
     if !app.session.has_jobs() {
         return Vec::new();
     }
     app.session.documents().iter().filter_map(|st| Some((st.doc.id, position(st)?))).collect()
 }
 
-pub(crate) fn after_jobs(app: &PhotocraftApp, sources: Vec<(DocId, (Id, u64))>) {
+pub(crate) fn after_jobs(app: &PhotocraftApp, sources: Vec<(DocId, Position)>) {
     for (id, from) in sources {
         if let Some(st) = app.session.tracked(id) {
             inherit_row(app, st, from);
@@ -50,27 +56,42 @@ pub(crate) fn after_jobs(app: &PhotocraftApp, sources: Vec<(DocId, (Id, u64))>) 
 
 /// A non-linear edit can put former redo rows between its source and its result.
 /// Carry the source labels when the command records a row, even with Properties hidden.
-pub(crate) fn inherit(app: &PhotocraftApp, from: Option<(Id, u64)>) {
+pub(crate) fn inherit(app: &PhotocraftApp, from: Option<Position>) {
     if let (Some(st), Some(from)) = (app.session.active_tracked(), from) {
         inherit_row(app, st, from);
     }
 }
 
-fn inherit_row(app: &PhotocraftApp, st: &Tracked<DocState>, (source, old): (Id, u64)) {
-    let Some((key, row)) = position(st) else { return };
-    if source != key || row == old {
+fn inherit_row(app: &PhotocraftApp, st: &Tracked<DocState>, from: Position) {
+    let Some(Position { key, row, .. }) = position(st) else { return };
+    if from.key != key || row < from.next {
         return;
     }
-    let Some(before) = st.history.recorded_before() else { return };
+    let Some(last_before) = st.history.recorded_before() else { return };
     app.ctx().data_mut(|data| {
         let labels = data.get_temp_mut_or_default::<ManualLayers>(key);
-        if let Some(mut manual) = labels.get(&old).cloned() {
-            manual.retain(|&layer| {
-                matches!((before.layer(layer), st.doc.layer(layer)), (Some(a), Some(b))
-                    if matches!((&a.content, &b.content), (LayerContent::Adjustment(x), LayerContent::Adjustment(y)) if x == y))
-            });
-            if !manual.is_empty() {
-                labels.entry(row).or_insert(manual);
+        if let Some(mut manual) = labels.get(&from.row).cloned() {
+            // Scripts can record several undoable edits in one invocation. Walk
+            // only the new rows, stopping inheritance on the first changed value.
+            let end = st.history.past_len();
+            let mut start = end;
+            while start > 0 && st.history.row_id(start - 1).is_some_and(|id| id >= from.next) {
+                start -= 1;
+            }
+            let before = if start == end { Some(last_before) } else { st.history.row_of(from.row).and_then(|i| st.history.row_doc(i, &st.doc)) };
+            if let Some(mut before) = before {
+                for i in start..=end {
+                    let (Some(id), Some(after)) = (st.history.row_id(i), st.history.row_doc(i, &st.doc)) else { break };
+                    manual.retain(|&layer| {
+                        matches!((before.layer(layer), after.layer(layer)), (Some(a), Some(b))
+                            if matches!((&a.content, &b.content), (LayerContent::Adjustment(x), LayerContent::Adjustment(y)) if x == y))
+                    });
+                    if manual.is_empty() {
+                        break;
+                    }
+                    labels.entry(id).or_insert_with(|| manual.clone());
+                    before = after;
+                }
             }
         }
         if labels.len() > st.history.past_len() + 1 {
@@ -81,12 +102,12 @@ fn inherit_row(app: &PhotocraftApp, st: &Tracked<DocState>, (source, old): (Id, 
 }
 
 pub(crate) fn is_manual(app: &PhotocraftApp, layer: LayerId) -> bool {
-    let Some((key, row)) = current(app) else { return false };
+    let Some(Position { key, row, .. }) = current(app) else { return false };
     app.ctx().data_mut(|data| data.get_temp_mut_or_default::<ManualLayers>(key).get(&row).is_some_and(|layers| layers.contains(&layer)))
 }
 
 pub(crate) fn remember(app: &PhotocraftApp, layer: LayerId, manual: bool) {
-    let Some((key, row)) = current(app) else { return };
+    let Some(Position { key, row, .. }) = current(app) else { return };
     app.ctx().data_mut(|data| {
         let labels = data.get_temp_mut_or_default::<ManualLayers>(key);
         if manual {

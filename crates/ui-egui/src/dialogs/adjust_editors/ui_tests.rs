@@ -1009,6 +1009,34 @@ fn levels_handles_in_properties_follow_a_drag() {
 }
 
 #[test]
+fn exposure_label_survives_undo_to_an_intermediate_script_row() {
+    let mut h = app_harness("exposure", "rgb", 16);
+    let (id, _) = layer(&h);
+    for preset in ["+1 EV", "Custom"] {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(3);
+        h.get_by_label(preset).click();
+        h.run_steps(4);
+    }
+    let pixel = h.state().session.active().unwrap().doc.layers.iter().find(|l| l.id != id).unwrap().id;
+    let steps = history_len(&h);
+    h.state_mut()
+        .run(
+            "file.scripts.browse",
+            json!({"steps":[
+                ["layer.renameLayer",{"layer":pixel.0,"name":"First"}],
+                ["layer.renameLayer",{"layer":pixel.0,"name":"Second"}]
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(history_len(&h), steps + 2);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer":id.0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Custom"));
+}
+
+#[test]
 fn exposure_label_survives_a_background_filter() {
     let mut h = app_harness("exposure", "rgb", 16);
     let (id, _) = layer(&h);
