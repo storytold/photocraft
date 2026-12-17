@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::pattern::{PatternSpace, PreparedPatterns};
+use crate::pattern::{PREPARED_PATTERN_BYTES, PatternSpace, PreparedPatterns};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::vector::ShapeLayer;
 use photocraft_doc::{Fill, Layer, LayerContent, Pattern};
@@ -102,8 +102,17 @@ pub(crate) struct RenderCmykShapes(Mutex<HashMap<usize, CmykShapeSlot>>);
 impl RenderCmykShapes {
     /// Only document layers reach this path. Their addresses are stable throughout the render.
     pub(crate) fn split(&self, sh: &ShapeLayer, canvas: Rect, rect: Rect, depth: SampleType, patterns: &PreparedPatterns) -> (Surface, Surface) {
-        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(std::ptr::from_ref(sh) as usize).or_default().clone();
-        let compiled = slot.get_or_init(|| CompiledSplit::new(sh, canvas, patterns.source(), patterns.space()));
+        let key = std::ptr::from_ref(sh) as usize;
+        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().clone();
+        let compiled = slot.get_or_init(|| {
+            let generation = photocraft_raster::spill::read_error_generation();
+            let compiled = CompiledSplit::new(sh, canvas, patterns);
+            if !stroke_readable(sh, patterns.source(), generation) {
+                // Existing users can finish this band, but the next one must retry the read.
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            }
+            compiled
+        });
         let fmt = PixelFormat::CMYKA8.with_sample(depth);
         let clip = rect.intersect(&canvas);
         let mut parts = compiled.render(fmt, clip);
@@ -118,6 +127,12 @@ impl RenderCmykShapes {
     }
 }
 
+fn stroke_readable(sh: &ShapeLayer, patterns: &[Pattern], generation: u64) -> bool {
+    let Some(Fill::Pattern { id, name, .. }) = sh.stroke.as_ref().map(|s| &s.paint) else { return true };
+    photocraft_raster::spill::check_since(generation).is_ok()
+        && photocraft_doc::pattern::find(patterns, id, name).is_none_or(|p| p.surface.scratch_health().is_ok())
+}
+
 struct CompiledSplit {
     fill: CompiledShape,
     stroke: CompiledShape,
@@ -125,7 +140,7 @@ struct CompiledSplit {
 }
 
 impl CompiledSplit {
-    fn new(sh: &ShapeLayer, canvas: Rect, patterns: &[Pattern], space: PatternSpace) -> Self {
+    fn new(sh: &ShapeLayer, canvas: Rect, patterns: &PreparedPatterns) -> Self {
         // Fit the whole shape (the stroke's outer edge) to pixels once, never each part
         // to its own bounds. Compiling also builds any feather plane before tiling.
         let aligned = photocraft_vector::align_edges::aligned_shape(sh, DEFAULT_TOLERANCE);
@@ -137,7 +152,8 @@ impl CompiledSplit {
             fill: CompiledShape::new(&fill, DEFAULT_TOLERANCE, canvas),
             // A combined cache cannot tell us the stroke colour or alpha over an opaque fill.
             stroke: CompiledShape::with_paints(&stroke, DEFAULT_TOLERANCE, canvas, canvas, &|paint, bounds| {
-                crate::shape_paint::pattern_paint(patterns, space, paint, bounds, canvas)
+                let Fill::Pattern { id, name, .. } = paint else { return None };
+                crate::shape_paint::place_pattern(patterns.get(id, name)?, paint, bounds, canvas)
             }),
             cached_pattern: matches!(&sh.fill, Some(Fill::Pattern { .. })),
         }
@@ -180,12 +196,16 @@ pub fn split_with_patterns(sh: &ShapeLayer, canvas: Rect, depth: SampleType, pat
     if let Some(parts) = get(cache(), key) {
         return Some(parts);
     }
-    let compiled = CompiledSplit::new(sh, canvas, patterns, space);
+    let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES).in_space(space);
+    let compiled = CompiledSplit::new(sh, canvas, &prepared);
     let mut parts = compiled.render(fmt, canvas);
     if let Some(cache) = fitting_cache(sh, fmt) {
         fit_stroke(&mut parts, cache, canvas, compiled.cached_pattern);
     }
-    if photocraft_raster::spill::check_since(generation).is_err() || sh.cache.as_ref().is_some_and(|c| c.scratch_health().is_err()) {
+    if photocraft_raster::spill::check_since(generation).is_err()
+        || sh.cache.as_ref().is_some_and(|c| c.scratch_health().is_err())
+        || !stroke_readable(sh, patterns, generation)
+    {
         return Some(parts);
     }
     insert(cache(), key, &parts, sh.cache.as_ref());

@@ -14,7 +14,7 @@ use crate::pattern::{PatternSpace, Placement, Tile};
 
 /// A pattern laid out for one shape.
 struct PatternPaint {
-    tile: Tile,
+    tile: Arc<Tile>,
     place: Placement,
 }
 
@@ -43,8 +43,13 @@ fn shape_frame(bounds: (f64, f64, f64, f64), canvas: Rect) -> Rect {
 /// from `patterns` as it paints in `space`. `None` for other fills, and for a pattern that is
 /// missing or not paintable (the shape then draws no paint there, as a pattern fill layer).
 pub fn pattern_paint(patterns: &[Pattern], space: PatternSpace, fill: &Fill, bounds: (f64, f64, f64, f64), canvas: Rect) -> Option<Paint> {
-    let Fill::Pattern { name, scale, id, angle, link, phase } = fill else { return None };
+    let Fill::Pattern { name, id, .. } = fill else { return None };
     let tile = Tile::new_in(photocraft_doc::pattern::find(patterns, id, name)?, space)?;
+    place_pattern(Arc::new(tile), fill, bounds, canvas)
+}
+
+pub(crate) fn place_pattern(tile: Arc<Tile>, fill: &Fill, bounds: (f64, f64, f64, f64), canvas: Rect) -> Option<Paint> {
+    let Fill::Pattern { scale, angle, link, phase, .. } = fill else { return None };
     let place = Placement::new(shape_frame(bounds, canvas), *link, *phase, *scale, *angle);
     Some(Paint::Source(Arc::new(PatternPaint { tile, place })))
 }

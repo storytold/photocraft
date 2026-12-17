@@ -921,3 +921,23 @@ fn pattern_stroke_keeps_its_inks_across_cmyk_tiles() {
         assert_eq!(after.px[i], before.px[i]);
     }
 }
+
+#[test]
+fn cmyk_strokes_share_the_prepared_pattern() {
+    use crate::pattern::{PREPARED_PATTERN_BYTES, PreparedPatterns};
+    use crate::shape_split::RenderCmykShapes;
+    use std::sync::Arc;
+
+    let mut d = Document::new("inks", Size::new(40, 40), ColorMode::Cmyk, SampleType::U8);
+    add_pattern_stroke(&mut d, StrokeAlign::Inside, false);
+    let patterns = PreparedPatterns::new(&d.patterns, PREPARED_PATTERN_BYTES).in_doc(&d);
+    let tile = patterns.get(&d.patterns[0].id, "").unwrap();
+    let shapes = RenderCmykShapes::default();
+    let LayerContent::Shape(first) = &d.layers[0].content else { panic!("expected a stroked shape") };
+    let second = first.clone();
+    for shape in [first, &second] {
+        let refs = Arc::strong_count(&tile);
+        let _ = shapes.split(shape, d.bounds(), d.bounds(), SampleType::U8, &patterns);
+        assert!(Arc::strong_count(&tile) > refs, "each compiled stroke should reuse the prepared pixels");
+    }
+}
