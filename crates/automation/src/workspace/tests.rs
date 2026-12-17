@@ -1582,6 +1582,8 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "shape.info"
             | "shape.presets.list"
             | "shape.presets.new"
+            // Round Corners describes the shape layers it rounds as "drawn as a path" (#9820).
+            | "shape.roundCorners"
             | "path.list"
             | "path.info"
             | "path.addToSelection"

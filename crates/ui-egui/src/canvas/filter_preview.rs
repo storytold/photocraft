@@ -134,6 +134,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
     let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
+    let params = with_round_corner_layers(app, idx, &cmd, params);
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -266,6 +267,21 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let preview = app.filter_preview.as_ref()?;
     let result = preview.result.as_ref()?;
     Some((preview.key.k, key, [result.size.width, result.size.height]))
+}
+
+/// Round Corners rounds every selected shape layer drawn as a path, but the preview's session selects the active
+/// layer alone: the preview parameters carry the whole layer selection as `layers` for
+/// `preview_document_for_target`, and the command picks the path shapes from it as OK does.
+fn with_round_corner_layers(app: &PhotocraftApp, idx: usize, command: &str, mut params: serde_json::Value) -> serde_json::Value {
+    if command != "shape.roundCorners" || !params.get("layer").is_none_or(serde_json::Value::is_null) {
+        return params;
+    }
+    let Some(st) = app.session.documents().get(idx) else { return params };
+    let layers: Vec<u64> = st.selected_layers().iter().map(|id| id.0).collect();
+    if let Some(object) = params.as_object_mut() {
+        object.insert("layers".into(), serde_json::json!(layers));
+    }
+    params
 }
 
 /// Start with a detail-preserving frame only when the preview would otherwise need
