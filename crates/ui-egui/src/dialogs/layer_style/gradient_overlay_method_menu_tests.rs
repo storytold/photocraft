@@ -59,7 +59,7 @@ fn method_list(h: &mut Harness<'static, Box<PhotocraftApp>>) -> (Option<String>,
     (shown, options.into_iter().map(|(_, label)| label).collect())
 }
 
-/// An overlay without a recorded method, as older PSD imports and method commands leave it: a baked curve.
+/// An overlay without a recorded method, as older PSD imports leave it: a baked curve.
 fn baked_overlay(app: &mut PhotocraftApp) {
     use photocraft_color::Color;
     use photocraft_io::{GradientMethod, bake_gradient};
