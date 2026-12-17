@@ -140,6 +140,12 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     begin_with(app, ctx, Entry::Command)
 }
 
+/// [`begin`] for Edit > Transform > Skew, Distort and Perspective: a locked layer among several selected
+/// ones is refused with the "Could not transform ..." alert and its error icon, as the reference does.
+pub fn begin_distorting(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    begin_with(app, ctx, Entry::Distorting)
+}
+
 pub(crate) fn begin_from_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     begin_with(app, ctx, Entry::Controls)
 }
@@ -147,6 +153,8 @@ pub(crate) fn begin_from_controls(app: &mut PhotocraftApp, ctx: &egui::Context) 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Entry {
     Command,
+    /// The menu's Skew, Distort and Perspective: [`Entry::Command`] with its own locked-layer alert.
+    Distorting,
     Controls,
     Frame,
 }
@@ -272,7 +280,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // Frame and Controls do not need a size estimate before opening their session. In particular,
     // Frame's covering bounds can require scanning uncached raster content.
     let (plan, big) = match entry {
-        Entry::Command => {
+        Entry::Command | Entry::Distorting => {
             let plan = AbovePlan::new(&doc, id);
             let clipping_area = super::clip::ClipPreview::area(&doc, id);
             let big = plan.area().saturating_add(moving_area).saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX;
@@ -451,7 +459,13 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     use photocraft_engine::transform_cmds as tc;
     // The Background among them refuses the same way, rather than being left out (#11101).
     if tc::background_among(&doc, &ids).is_some() || ids.iter().any(|id| tc::locked_for_transform(&doc, *id)) {
-        crate::dialogs::alerts::alert(app, tl!(LOCKED));
+        if entry == Entry::Distorting {
+            use crate::canvas::CONTROLS_LOCKED;
+            let alert = craft::ui::dialog::Alert::new(tl!("PhotoCraft"), tl!(CONTROLS_LOCKED)).tone(craft::theme::variant::Tone::Bad, tl!("Error"));
+            crate::dialogs::alerts::show(app, alert);
+        } else {
+            crate::dialogs::alerts::alert(app, tl!(LOCKED));
+        }
         return Err(LOCKED.into());
     }
     let b = tc::transform_frame_of(&doc, &ids);

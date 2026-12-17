@@ -39,8 +39,8 @@ pub(crate) use begin::moving_layers;
 pub(crate) use begin::moving_texel;
 pub(crate) use begin::show_held_notice;
 pub use begin::{
-    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, leave_warp, warps_active_layer,
-    warps_type,
+    WARP_ONE_LAYER, begin, begin_copy, begin_distorting, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, leave_warp,
+    warps_active_layer, warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
@@ -501,6 +501,9 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod locked_alert_text_tests;
 
 #[cfg(test)]
 mod sharp_type_tests;

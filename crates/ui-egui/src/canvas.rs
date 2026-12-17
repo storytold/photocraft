@@ -79,7 +79,7 @@ pub(super) mod tile_overlay;
 pub mod tool_feedback;
 pub(crate) mod tools;
 mod transform_controls;
-pub(crate) use transform_controls::PlacedBoxMemo;
+pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo};
 pub(crate) mod viewport_pages;
 mod window_drop;
 pub(crate) mod zoom_all_windows;

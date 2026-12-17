@@ -1248,7 +1248,11 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 if let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)? {
                     return Ok(dialog_reply(prompt));
                 }
-                crate::transform_tool::begin(app, ctx)?;
+                if matches!(id, "edit.transform.skew" | "edit.transform.distort" | "edit.transform.perspective") {
+                    crate::transform_tool::begin_distorting(app, ctx)?;
+                } else {
+                    crate::transform_tool::begin(app, ctx)?;
+                }
             }
             let mode = crate::transform_tool::mode_for_command(id);
             crate::transform_tool::apply_menu_mode(app, ctx, mode);
