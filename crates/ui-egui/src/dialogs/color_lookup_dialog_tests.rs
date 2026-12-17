@@ -111,20 +111,22 @@ fn a_look_picked_in_the_menu_drops_a_recorded_encoding_and_format() {
     assert!(params.get("lutFormat").is_none_or(|v| v == "auto"), "{params}");
 }
 
-/// Interpolation has no control in the dialog, but it is still remembered between openings, as it was before the
-/// row was hidden: a value OK'd once is what the next opening holds and what the command then gets.
+/// Interpolation has no control in the dialog, and a hidden value OK'd once does not leak into an ordinary fresh
+/// opening. Explicit script and recorded-step values are covered separately above.
 #[test]
-fn a_hidden_interpolation_is_remembered_between_openings() {
+fn a_hidden_interpolation_is_not_remembered_between_openings() {
     let mut app = app_with_doc();
     let id = open(&mut app, COLOR_LOOKUP).unwrap();
     let first = field_json(&app, id, "interpolation");
     set(&mut app, id, "interpolation", json!("trilinear"));
+    let invocation = command_params(COLOR_LOOKUP, &fields_of(&app, id));
+    assert_eq!(invocation["interpolation"], json!("trilinear"), "the explicit value reaches its own invocation");
     ok(&mut app, id);
     let again = open(&mut app, COLOR_LOOKUP).unwrap();
-    let fields = fields_of(&app, again);
     assert_ne!(first, json!("trilinear"), "the test needs a value that is not the default");
-    assert_eq!(field_json(&app, again, "interpolation"), json!("trilinear"), "the next opening holds the OK'd value");
-    assert_eq!(command_params(COLOR_LOOKUP, &fields)["interpolation"], json!("trilinear"), "and the command gets it");
+    assert_eq!(field_json(&app, again, "interpolation"), json!("tetrahedral"), "the next opening uses the schema default");
+    let fresh = command_params(COLOR_LOOKUP, &fields_of(&app, again));
+    assert_eq!(fresh["interpolation"], json!("tetrahedral"), "the fresh dialog sends its default");
 }
 
 /// A value outside a hidden row's choices is refused when it is set, as the choice rows refused it before they were
