@@ -11,18 +11,18 @@
 //!   pressure level, a stroke's last moves as the pen lifts) as no force, which the runtime reads
 //!   as pressure 0 at a pen's press and as the contact's last force after it (#21432), never as a
 //!   mouse's full pressure. The desktop app's pointer message hook
-//!   (`photocraft-tablet`) reports which end of the pen is in use through `Services::pen_end`.
+//!   (`craft-tablet`) reports which end of the pen is in use through `Services::pen_end`.
 //! - **Web**: eframe forwards touch force but not pen pointer events, so the web runner listens
 //!   to `pointerdown`/`pointermove` itself and writes `pressure`, `tiltX`, `tiltY`, `twist` and
 //!   the eraser button of `pointerType == "pen"` events into the [`StylusFeed`].
 //! - **macOS**: winit 0.30 drops `NSEvent` tablet data, so the desktop app installs an AppKit
-//!   local event monitor (the `photocraft-tablet` crate) that writes pressure, tilt, rotation and
+//!   local event monitor (craft-libs' `craft-tablet` crate) that writes pressure, tilt, rotation and
 //!   the eraser end into the [`StylusFeed`] before winit handles each event.
 //! - **Linux X11**: the desktop app reads XInput2 raw valuator events on its own X connection
-//!   (`photocraft-tablet`, x11rb) and writes them into the [`StylusFeed`].
+//!   (`craft-tablet`, x11rb) and writes them into the [`StylusFeed`].
 //! - **Linux Wayland**: compositors give a pen only to clients that bind `zwp_tablet_v2`, and
 //!   then as tablet events instead of pointer events. The desktop app binds it on winit's
-//!   connection (`photocraft-tablet`) and, before each frame, adds the pen's moves and presses to
+//!   connection (`craft-tablet`) and, before each frame, adds the pen's moves and presses to
 //!   the window's input and writes each move's pressure, tilt, rotation and eraser end into the
 //!   [`StylusFeed`] (`Services::tablet_poll`).
 //!
@@ -44,13 +44,15 @@ pub struct PenSample {
     pub tilt_x: f32,
     pub tilt_y: f32,
     pub rotation: f32,
+    /// Confirmed rotation reading, known absence, or unknown producer availability.
+    pub rotation_available: Option<bool>,
     /// The pen's eraser end is in use.
     pub eraser: bool,
 }
 
 impl Default for PenSample {
     fn default() -> Self {
-        Self { pressure: 1.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, eraser: false }
+        Self { pressure: 1.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, rotation_available: None, eraser: false }
     }
 }
 
@@ -64,6 +66,7 @@ impl PenSample {
             tilt_y: f(self.tilt_y, -90.0, 90.0, 0.0),
             // `rem_euclid` rounds tiny negative angles up to exactly 360.
             rotation: if self.rotation.is_finite() { self.rotation.rem_euclid(360.0) % 360.0 } else { 0.0 },
+            rotation_available: if self.rotation.is_finite() { self.rotation_available } else { Some(false) },
             eraser: self.eraser,
         }
     }
@@ -73,6 +76,9 @@ impl PenSample {
         let mut p = PointerSample::new(self.pressure);
         p.tilt = [self.tilt_x.to_radians(), self.tilt_y.to_radians()];
         p.rotation = self.rotation.to_radians();
+        // Legacy Rust callers can supply a nonzero numeric reading without new metadata.
+        // Ambiguous zero remains unknown; actual platform producers retain per-pointer evidence.
+        p.rotation_available = self.rotation_available.or_else(|| (self.rotation != 0.0).then_some(true));
         p.eraser = self.eraser;
         p
     }
@@ -80,8 +86,15 @@ impl PenSample {
     /// The runtime's reading `p` in degrees, in the documented ranges.
     fn of_pointer(p: PointerSample) -> Self {
         let p = p.sanitized();
-        PenSample { pressure: p.pressure, tilt_x: p.tilt[0].to_degrees(), tilt_y: p.tilt[1].to_degrees(), rotation: p.rotation.to_degrees(), eraser: p.eraser }
-            .sanitized()
+        PenSample {
+            rotation_available: p.rotation_available,
+            pressure: p.pressure,
+            tilt_x: p.tilt[0].to_degrees(),
+            tilt_y: p.tilt[1].to_degrees(),
+            rotation: p.rotation.to_degrees(),
+            eraser: p.eraser,
+        }
+        .sanitized()
     }
 }
 
@@ -151,10 +164,14 @@ pub struct Stylus {
     peak: f32,
     /// The pen's touch contacts in the raw input, so a held pen is no press-and-hold right click.
     pub(crate) pen_contacts: PenContacts,
+    /// Pen presses made with the barrel button become right presses (`pen_barrel`).
+    pub(crate) barrel: crate::pen_barrel::BarrelRightClick,
     /// Tilt X, tilt Y, rotation of each point of the current drag (parallel to its points).
     pub(crate) stroke: Vec<[f32; 3]>,
     /// Whether each drag point carried pen pressure, independent of its numeric value.
     pressure_present: Vec<bool>,
+    /// Rotation availability is independent of pressure, including ambiguous API zeros.
+    rotation_available: Vec<Option<bool>>,
     /// Time in milliseconds of each point of the current drag (parallel to its points), from the
     /// pointers' times. Speed spacing, airbrush build-up and smoothing catch-up use it.
     pub(crate) times: Vec<f64>,
@@ -180,8 +197,10 @@ impl Stylus {
             time_ms: 0.0,
             peak: 0.0,
             pen_contacts: PenContacts::default(),
+            barrel: Default::default(),
             stroke: Vec::new(),
             pressure_present: Vec::new(),
+            rotation_available: Vec::new(),
             times: Vec::new(),
         }
     }
@@ -306,6 +325,7 @@ impl Stylus {
         self.peak = self.pose.map_or(0.0, |p| p.pressure);
         self.stroke.clear();
         self.pressure_present.clear();
+        self.rotation_available.clear();
         self.times.clear();
         self.record_point();
     }
@@ -314,6 +334,7 @@ impl Stylus {
     pub(crate) fn record_point(&mut self) {
         let sample = self.sample();
         self.pressure_present.push(sample.is_some());
+        self.rotation_available.push(sample.map_or(Some(false), |sample| sample.rotation_available));
         let s = sample.unwrap_or_default();
         self.stroke.push([s.tilt_x, s.tilt_y, s.rotation]);
         self.times.push(self.time_ms);
@@ -339,6 +360,9 @@ impl Stylus {
     pub(crate) fn stroke_point(&self, i: usize, p: &[f64; 3]) -> photocraft_paint::StrokePoint {
         let mut sp = photocraft_paint::StrokePoint::new(p[0], p[1], p[2] as f32);
         sp.pressure_present = self.pressure_present.get(i).or(self.pressure_present.last()).copied().unwrap_or(true);
+        // Unknown platform availability is not a confirmed sample. Keep its numeric pose for
+        // other dynamics, but never promote its zero (or interpolated residue) from pressure.
+        sp.rotation_present = Some(self.rotation_available.get(i).or(self.rotation_available.last()).copied().flatten().unwrap_or(false));
         let t = self.stroke.get(i).or(self.stroke.last()).copied().unwrap_or_default();
         (sp.tilt_x, sp.tilt_y, sp.rotation) = (t[0], t[1], t[2]);
         sp.time = self.point_ms(i) - self.point_ms(0);
@@ -348,9 +372,9 @@ impl Stylus {
     /// Stroke points for `paint.stroke`: `[x, y, pressure]`, extended with
     /// `tiltX, tiltY, rotation` when the drag carried any tilt or rotation, and with `timeMs`
     /// (from the drag's first point) when its points carry times. Mouse samples also carry
-    /// wheel and an explicit absent-pressure marker, so pressure 1 stays distinct from no pen.
+    /// wheel and explicit pressure/rotation markers. A pen's 0° remains distinct from no reading.
     pub fn stroke_points(&self, points: &[[f64; 3]]) -> Vec<Vec<f64>> {
-        let has_pose = self.stroke.iter().any(|t| t.iter().any(|v| *v != 0.0));
+        let has_pose = self.pressure_present.iter().any(|present| *present) || self.stroke.iter().any(|t| t.iter().any(|v| *v != 0.0));
         let t0 = self.point_ms(0);
         let has_time = self.times.iter().any(|t| *t != t0);
         points
@@ -365,14 +389,15 @@ impl Stylus {
                 if has_time {
                     v.push(self.point_ms(i) - t0);
                 }
-                if !self.stroke_point(i, p).pressure_present {
-                    // Preserve the first eight legacy fields; the ninth records provenance.
+                let point = self.stroke_point(i, p);
+                if !point.pressure_present || point.rotation_present != Some(true) {
                     if v.len() < 6 {
                         v.resize(6, 0.0);
                     }
                     v.resize(7, self.point_ms(i) - t0);
                     v.push(1.0);
-                    v.push(0.0);
+                    v.push(if point.pressure_present { 1.0 } else { 0.0 });
+                    v.push(point.rotation_present.map_or(-1.0, |present| if present { 1.0 } else { 0.0 }));
                 }
                 v
             })

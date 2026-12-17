@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     app.sync_views();
@@ -37,13 +37,13 @@ fn screen(h: &Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) -> Pos2 {
     crate::canvas::testing::to_screen(h.state(), [f64::from(x), f64::from(y)])
 }
 
-fn button(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32, down: bool) {
+pub(super) fn button(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32, down: bool) {
     let p = screen(h, x, y);
     h.event(egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
     h.run_steps(1);
 }
 
-fn move_to(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) {
+pub(super) fn move_to(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) {
     let p = screen(h, x, y);
     h.event(egui::Event::PointerMoved(p));
     h.run_steps(1);
@@ -70,8 +70,11 @@ fn moves_before_the_drag_threshold_reach_the_stroke() {
     button(&mut h, 60.0, 50.0, false);
     h.run_steps(2);
     let xs: Vec<f64> = committed_points(&h).iter().map(|p| p[0]).collect();
-    for x in [21.0, 22.0, 23.0] {
-        assert!(xs.iter().any(|v| (v - x).abs() < 0.01), "the move to {x} is part of the stroke: {xs:?}");
+    let press = *xs.first().expect("the stroke starts at its press");
+    // Native mouse dabs use screen-pixel centres. Travel from the press, including every
+    // pre-threshold move, is independent of that shared placement offset (#18236).
+    for travel in [1.0, 2.0, 3.0] {
+        assert!(xs.iter().any(|v| (v - press - travel).abs() < 0.01), "the move {travel} pixels from the press is part of the stroke: {xs:?}");
     }
 }
 
@@ -186,7 +189,7 @@ fn painted_width(h: &Harness<'static, Box<PhotocraftApp>>, y: i32) -> usize {
 
 /// Press and release at (`x`, 50) in one frame, the pen reporting `samples` (`None`: cleared, as
 /// a lifting pen or a mouse leaves it) before the UI runs: a tap shorter than a frame.
-fn tap(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, samples: &[Option<f32>]) {
+pub(super) fn tap(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, samples: &[Option<f32>]) {
     use crate::stylus::PenSample;
     move_to(h, x, 50.0);
     for p in samples {
@@ -505,7 +508,7 @@ fn a_shift_click_dodge_line_commits_its_live_pixels_unsmoothed() {
     let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.dodge").cloned().expect("a committed line");
     let ends: Vec<[f64; 2]> = p["points"].as_array().unwrap().iter().map(|q| [q[0].as_f64().unwrap(), q[1].as_f64().unwrap()]).collect();
     assert_eq!(ends, vec![[100.0, 50.0], [160.0, 70.0]]);
-    assert_eq!(p["smoothing"], json!(0.0));
+    assert_eq!(p["smoothing"], json!(false));
     assert!(app.retouch_from_live, "the release took the live pixels instead of rendering the line again");
     assert_eq!(app.session.tools.brush.smoothing.amount, 0.6);
 }
