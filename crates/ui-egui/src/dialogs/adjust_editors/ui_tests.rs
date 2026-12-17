@@ -892,6 +892,32 @@ fn levels_handles_in_properties_follow_a_drag() {
 }
 
 #[test]
+fn exposure_label_survives_a_background_filter() {
+    let mut h = app_harness("exposure", "rgb", 16);
+    let (id, _) = layer(&h);
+    for preset in ["+1 EV", "Custom"] {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(3);
+        h.get_by_label(preset).click();
+        h.run_steps(4);
+    }
+    let pixel = h.state().session.active().unwrap().doc.layers.iter().find(|l| l.id != id).unwrap().id;
+    h.state_mut().run("layer.select", json!({"layer": pixel.0})).unwrap();
+    h.state_mut().background_jobs = true;
+    let steps = history_len(&h);
+    let result = h.state_mut().run("filter.blur.gaussianBlur", json!({"radius":3})).unwrap();
+    assert_eq!(result["pending"], true);
+    let start = std::time::Instant::now();
+    while h.state().session.has_jobs() && start.elapsed() < std::time::Duration::from_secs(10) {
+        h.step();
+    }
+    assert_eq!(history_len(&h), steps + 1);
+    h.state_mut().run("layer.select", json!({"layer":id.0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Custom"));
+}
+
+#[test]
 fn exposure_label_follows_the_edited_state_across_a_branch_and_purge() {
     let mut h = app_harness("exposure", "rgb", 16);
     let (id, _) = layer(&h);

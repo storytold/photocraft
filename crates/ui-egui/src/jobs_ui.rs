@@ -595,7 +595,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // The active document can have changed since the frame began. Finished
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
-    for e in app.session.poll_jobs() {
+    let exposure = crate::adjust_editors::exposure_presets::before_jobs(app);
+    let events = app.session.poll_jobs();
+    if !events.is_empty() {
+        crate::adjust_editors::exposure_presets::after_jobs(app, exposure);
+    }
+    for e in events {
         on_event(app, ctx, e);
     }
     app.poll_os_clipboard_export(ctx);

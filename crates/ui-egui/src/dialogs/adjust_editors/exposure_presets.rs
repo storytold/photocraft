@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use craft::behavior::{EditEvent, EditEvents, Mixed};
 use craft::imaging::ui::adjust::{AdjustContext, AdjustField, AdjustSliders, AdjustWords};
-use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _, Tracked};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use egui::{Id, Ui};
-use photocraft_doc::{LayerContent, LayerId};
+use photocraft_doc::{DocId, LayerContent, LayerId};
+use photocraft_engine::DocState;
 
 use super::AdjustValue;
 use crate::PhotocraftApp;
@@ -22,20 +23,44 @@ const CUSTOM: usize = STOPS.len();
 // Only manual labels need storage. A preset is derived from the adjustment.
 type ManualLayers = HashMap<u64, HashSet<LayerId>>;
 
-pub(crate) fn current(app: &PhotocraftApp) -> Option<(Id, u64)> {
-    let st = app.session.active_tracked()?;
+fn position(st: &Tracked<DocState>) -> Option<(Id, u64)> {
     Some((Id::unique(("exposure-preset-history", st.source())), st.history.row_id(st.history.past_len())?))
+}
+
+pub(crate) fn current(app: &PhotocraftApp) -> Option<(Id, u64)> {
+    position(app.session.active_tracked()?)
+}
+
+/// Jobs may finish after a tab switch. Record each document's source row
+/// before polling, then match it by document and history identity.
+pub(crate) fn before_jobs(app: &PhotocraftApp) -> Vec<(DocId, (Id, u64))> {
+    if !app.session.has_jobs() {
+        return Vec::new();
+    }
+    app.session.documents().iter().filter_map(|st| Some((st.doc.id, position(st)?))).collect()
+}
+
+pub(crate) fn after_jobs(app: &PhotocraftApp, sources: Vec<(DocId, (Id, u64))>) {
+    for (id, from) in sources {
+        if let Some(st) = app.session.tracked(id) {
+            inherit_row(app, st, from);
+        }
+    }
 }
 
 /// A non-linear edit can put former redo rows between its source and its result.
 /// Carry the source labels when the command records a row, even with Properties hidden.
 pub(crate) fn inherit(app: &PhotocraftApp, from: Option<(Id, u64)>) {
-    let Some((key, row)) = current(app) else { return };
-    let Some((source, old)) = from else { return };
+    if let (Some(st), Some(from)) = (app.session.active_tracked(), from) {
+        inherit_row(app, st, from);
+    }
+}
+
+fn inherit_row(app: &PhotocraftApp, st: &Tracked<DocState>, (source, old): (Id, u64)) {
+    let Some((key, row)) = position(st) else { return };
     if source != key || row == old {
         return;
     }
-    let Some(st) = app.session.active() else { return };
     let Some(before) = st.history.recorded_before() else { return };
     app.ctx().data_mut(|data| {
         let labels = data.get_temp_mut_or_default::<ManualLayers>(key);
