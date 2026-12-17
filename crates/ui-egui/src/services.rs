@@ -434,6 +434,15 @@ pub type ClipboardGetSvgFn = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String>>
 /// reply answers (automation). `Ok(None)`: no text there.
 pub type ClipboardGetTextFn = Box<dyn FnMut() -> Result<Option<String>, String>>;
 
+/// A dedicated clipboard for Type selections. The character styles stay in the editor.
+/// An ordinary copy, even of the same text, must invalidate ownership.
+pub trait TypeClipboard {
+    /// Return false to leave the normal plain-text copy to the window.
+    fn copy(&mut self, text: &str) -> bool;
+    /// True only when the paste belongs to the last successful Type copy or cut.
+    fn owns_paste(&mut self) -> bool;
+}
+
 /// Whether the last clipboard read found no way to reach the OS clipboard at all.
 pub type ClipboardUnreadableFn = Box<dyn Fn() -> bool>;
 
@@ -678,6 +687,8 @@ pub struct Services {
     /// paste that no window paste reply answers: `ui.key` Ctrl+V and `ui.menu.invoke edit.paste` under automation
     /// (#18254). `None` where the host has no reader: the type-edit paste then asks the window.
     pub clipboard_get_text: Option<ClipboardGetTextFn>,
+    /// Identifies a live Type copy on hosts with a system clipboard.
+    pub type_clipboard: Option<Box<dyn TypeClipboard>>,
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
