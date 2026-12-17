@@ -6,7 +6,7 @@ use std::sync::Arc;
 use craft::behavior::CanvasView;
 use craft::ui::canvas::AppPaint;
 
-use super::display::{LiveProposal, hdr_preview, sync_display_lut};
+use super::display::{LiveProposal, active_only_key, hdr_preview, sync_display_lut};
 use super::document_display::CanvasHost;
 use super::filter_preview::{ensure_adjust_proxy, ensure_filter_preview, ensure_proxy_preview, filter_preview_display_doc};
 use super::textures::{ensure_gpu, preview_bounds, redraw_focus};
@@ -96,6 +96,11 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
             .or_else(|| ensure_proxy_preview(app, idx, req.render_zoom))
     {
         app.navigator_gpu.remove(&doc.id);
+        // These textures hold the document's every layer: under View › Show Active Layer Only (#9705) the CPU canvas
+        // draws the filtered preview instead (`canvas_picture`).
+        if active_only_key(app, doc) != 0 {
+            return None;
+        }
         let k = k.max(1);
         let reduced = [doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)];
         let shown = filter_preview_display_doc(app, doc, key);

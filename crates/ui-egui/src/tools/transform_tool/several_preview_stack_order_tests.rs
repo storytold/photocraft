@@ -275,3 +275,21 @@ fn adjacent_layers_and_one_layer_keep_the_moving_texture() {
         cancel(&mut app);
     }
 }
+
+/// View › Show Active Layer Only (#9705): the stack composite of a box over A and T draws only what the view draws, so
+/// the unselected M between them, which the view hides, does not show through the box.
+#[test]
+fn the_stack_composite_leaves_out_the_layers_show_active_layer_only_hides() {
+    let (mut app, [_, _, t]) = document(BlendMode::Normal, "AT");
+    assert_eq!(app.session.active().unwrap().active_layer, Some(t), "T is active");
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    open_box(&mut app);
+    let (image, plan) = styled_composite(&app, 1.0).expect("the box composites the stack");
+    let at = |x: i32, y: i32| {
+        let (wx, wy) = (x - plan.shown.x0, y - plan.shown.y0);
+        image.pixels[wy as usize * image.size[0] + wx as usize].to_srgba_unmultiplied()
+    };
+    assert_eq!(at(375, 400)[3], 0, "M and A, which the view hides, are not drawn: {:?}", at(375, 400));
+    assert_eq!(at(600, 300), [0, 0, 255, 255], "T, the active layer, is");
+    cancel(&mut app);
+}

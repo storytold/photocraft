@@ -27,9 +27,16 @@ pub(crate) struct Prepared {
     texture_rect: Option<photocraft_geom::Rect>,
     texture_frame: Option<craft::behavior::kurbo::Rect>,
     source_authorize: Option<crate::services::AutomationAuthorizeFn>,
+    /// The layer View › Show Active Layer Only showed when the covering layers were planned ([`covers_of`]).
+    view: Option<LayerId>,
 }
 
 impl Prepared {
+    pub(super) fn with_view(mut self, view: Option<LayerId>) -> Self {
+        self.view = view;
+        self
+    }
+
     pub(super) fn with_authorization(mut self, authorize: Option<crate::services::AutomationAuthorizeFn>) -> Self {
         self.source_authorize = authorize;
         self
@@ -67,7 +74,7 @@ impl Prepared {
         preview.bare = self.bare;
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
-        preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
+        preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids), view: self.view });
         app.transform_preview = Some(preview);
     }
 }
@@ -182,7 +189,8 @@ pub(super) fn open_pending_preview(
     );
     let mut preview = OpenPreview::new(session, doc, textures, app.ui.tool);
     preview.preparation = Preparation::Pending(pending);
-    preview.follow = selected.map(|ids| Follow { revision, hidden: Vec::new(), selected: Some(ids) });
+    let view = app.session.active().and_then(view_of);
+    preview.follow = selected.map(|ids| Follow { revision, hidden: Vec::new(), selected: Some(ids), view });
     app.transform_preview = Some(preview);
     app.ui.transform = Some(transform);
     Ok(())
@@ -232,6 +240,7 @@ pub(super) fn prepare_layer(
     canceled: &dyn Fn() -> bool,
 ) -> Result<Prepared, String> {
     let frame_only = matches!(mode, LayerPreview::Frame);
+    let view = plan.view;
     let layer = doc.layer(id).ok_or("no layer")?;
     // Preview document: the moving pixels removed (layer hidden, or the selection lifted out).
     let mut pd = (**doc).clone();
@@ -283,8 +292,8 @@ pub(super) fn prepare_layer(
     // A paragraph's frame is its text box, but its letters can draw outside it (descenders,
     // accents): the image covers both, and the frame's transform carries that area (`texture_quad`).
     let texture = if matches!(layer.content, LayerContent::Text(_)) { b.union(&photocraft_engine::transform_cmds::content_frame(doc, layer)) } else { b };
-    let ((image, uv), bounds) =
-        moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, Flat::box_phase(bare, styled), matches!(mode, LayerPreview::Unfiltered));
+    let how = Texels { flat: Flat::box_phase(bare, styled), fit_unfiltered_pixels: matches!(mode, LayerPreview::Unfiltered), view };
+    let ((image, uv), bounds) = moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, how);
     if bounds.is_empty() {
         return Err("Could not transform: the layer is empty".into());
     }
@@ -294,6 +303,7 @@ pub(super) fn prepare_layer(
     Ok(Prepared {
         texture_frame,
         source_authorize: None,
+        view: None,
         doc: if frame_only { doc.clone() } else { Arc::new(pd) },
         pixels: PreviewPixels::new(image, uv),
         above: (!frame_only).then(|| Above::from_plan(max_side, plan, above)),
@@ -308,16 +318,30 @@ pub(super) fn prepare_layer(
     })
 }
 
+/// The document the layers covering the moving one are planned from ([`AbovePlan`], [`Above`]): `doc` as the canvas
+/// draws it, so under View › Show Active Layer Only the layers the view hides don't come back over the box (#9705).
+pub(super) fn covers_of(st: &photocraft_engine::DocState, doc: &Arc<Document>) -> Arc<Document> {
+    view_of(st).and_then(|layer| photocraft_engine::select_extra_cmds::active_layer_only(doc, doc, layer)).map_or_else(|| doc.clone(), Arc::new)
+}
+
+/// The layer View › Show Active Layer Only shows of `st`'s document; `None` while the view is off. The box's covering
+/// layers and its clipping group follow it ([`covers_of`], `follow_edits`).
+pub(super) fn view_of(st: &photocraft_engine::DocState) -> Option<LayerId> {
+    st.active_layer.filter(|_| st.active_layer_only)
+}
+
 pub(super) fn prepare_several(
     doc: &Document,
+    covers: &Document,
     ids: Vec<LayerId>,
-    top: LayerId,
     b: photocraft_geom::Rect,
     session: u64,
     max_side: usize,
     canceled: &dyn Fn() -> bool,
 ) -> PreviewResult {
     use photocraft_engine::transform_cmds as tc;
+    // The topmost of the moving layers: the layers over it cover the box.
+    let top = *ids.last().ok_or("no layer")?;
     // `under`: the canvas under the box, without the moving pixels. `moving`: those pixels alone.
     let mut under = doc.clone();
     let mut lifted = Vec::new();
@@ -343,7 +367,7 @@ pub(super) fn prepare_several(
     }
 
     check_cancel(canceled)?;
-    let above = Above::new(doc, top, max_side);
+    let above = Above::new(covers, top, max_side);
     above.hide_in(&mut under.layers);
     // A shown layer between two moving ones keeps its place (#17842): the moving layers are kept
     // one by one too, and the stack is composited with them where the box puts them. Not with a
@@ -352,10 +376,12 @@ pub(super) fn prepare_several(
     let styled = stack.is_some();
     // Opacity, fill, masks and styles are in the composite already.
     let mut several =
-        Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b, stack };
+        Several { name: format!("transform-{session}"), max_side, moving: Several::shown(covers, &ids, &lifted), lifted, ids, frame: b, rect: b, stack };
     check_cancel(canceled)?;
     if b.is_empty() {
-        several.frame = Several::unfiltered_bounds(&several.moving, &several.ids);
+        // The edit moves every target, also those View › Show Active Layer Only leaves out of the moving pixels: their
+        // bounds come from the document, not from what the view draws.
+        several.frame = Several::unfiltered_bounds(&Several::shown(doc, &several.ids, &several.lifted), &several.ids);
         if several.frame.is_empty() {
             return Err("Could not transform: the layers are empty".into());
         }
@@ -364,6 +390,7 @@ pub(super) fn prepare_several(
     Ok(Prepared {
         texture_frame: None,
         source_authorize: None,
+        view: None,
         doc: Arc::new(under),
         pixels,
         above: Some(above),
@@ -408,6 +435,7 @@ pub(super) fn prepare_lone(
     Ok(Prepared {
         texture_frame: None,
         source_authorize: None,
+        view: None,
         doc: Arc::new(pd),
         pixels: read_surface(&lifted, b, max_side),
         above: None,
@@ -605,12 +633,12 @@ pub(super) fn preview_image(
     max_side: usize,
     bare: bool,
 ) -> (egui::ColorImage, [f32; 2]) {
-    moving_preview_image(doc, id, lifted, b, max_side, Flat::box_phase(bare, bare), false).0
+    moving_preview_image(doc, id, lifted, b, max_side, Texels::flat(Flat::box_phase(bare, bare))).0
 }
 
 /// [`preview_image`] for the Warp mode, which draws the texels through its mesh without the box's
 /// composite: a flattened render keeps the unlinked masks, which warp with the pixels. `composited`
-/// as the box's texels were read ([`Flat::box_phase`]), so both modes' texels agree.
+/// as the box's texels were read ([`Flat::box_phase`]), so both modes' texels agree. `view` as in [`Texels`].
 pub(super) fn warp_preview_image(
     doc: &Document,
     id: LayerId,
@@ -618,8 +646,27 @@ pub(super) fn warp_preview_image(
     max_side: usize,
     bare: bool,
     composited: bool,
+    view: Option<LayerId>,
 ) -> (egui::ColorImage, [f32; 2]) {
-    moving_preview_image(doc, id, None, b, max_side, Flat { bare, opaque: bare || composited, placed_masks: true }, false).0
+    let flat = Flat { bare, opaque: bare || composited, placed_masks: true };
+    moving_preview_image(doc, id, None, b, max_side, Texels { view, ..Texels::flat(flat) }).0
+}
+
+/// How [`moving_preview_image`] reads the moving texels: `flat` for a flattened render; `fit_unfiltered_pixels` reads an
+/// unfiltered smart object's source where it lies; under View › Show Active Layer Only, `view` is the layer it shows,
+/// and only the adjustments it draws reach the texels (#9705).
+#[derive(Clone, Copy)]
+pub(super) struct Texels {
+    pub(super) flat: Flat,
+    pub(super) fit_unfiltered_pixels: bool,
+    pub(super) view: Option<LayerId>,
+}
+
+impl Texels {
+    /// The texels read as `flat` says, nothing else.
+    pub(super) fn flat(flat: Flat) -> Self {
+        Self { flat, fit_unfiltered_pixels: false, view: None }
+    }
 }
 
 /// A placed object can keep its transform box while its preview texture covers a different area.
@@ -629,9 +676,9 @@ pub(super) fn moving_preview_image(
     lifted: Option<&photocraft_raster::Surface>,
     mut b: photocraft_geom::Rect,
     max_side: usize,
-    flat: Flat,
-    fit_unfiltered_pixels: bool,
+    how: Texels,
 ) -> ((egui::ColorImage, [f32; 2]), photocraft_geom::Rect) {
+    let Texels { flat, fit_unfiltered_pixels, view } = how;
     let layer = doc.layer(id);
     // Groups and type/fill layers preview from a flattened render of just that layer.
     let rendered;
@@ -690,7 +737,9 @@ pub(super) fn moving_preview_image(
         None => pixels,
     };
     // The styled preview draws the style over the bare pixels, so the adjustments can't go under it.
-    let image = if flat.bare { pixels.image } else { adjusted(doc, id, b, pixels.image) };
+    // Under View › Show Active Layer Only, the adjustments over the layer that the view hides don't reach it.
+    let shown = view.and_then(|active| photocraft_engine::select_extra_cmds::active_layer_only(doc, doc, active));
+    let image = if flat.bare { pixels.image } else { adjusted(shown.as_ref().unwrap_or(doc), id, b, pixels.image) };
     ((image, pixels.base_uv), b)
 }
 
@@ -1007,6 +1056,9 @@ pub(crate) struct StackSource<'a> {
     /// Where the box puts the moving layers' rectangle (`Several::rect`).
     quad: [Point; 4],
     nearest: bool,
+    /// The layer View › Show Active Layer Only shows, while it is on: the stack and the document under it are composited
+    /// as the view draws them (#9705).
+    view: Option<LayerId>,
     revision: u64,
 }
 
@@ -1018,8 +1070,10 @@ impl<'a> StackSource<'a> {
         let layers = pv.several.as_ref()?.stack.as_deref()?;
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (st.revision, pv.session).hash(&mut hasher);
+        let view = view_of(st);
+        (st.revision, pv.session, view).hash(&mut hasher);
         Some(Self {
+            view,
             doc: &st.doc,
             under: &pv.doc,
             covering: pv.above.as_ref().map_or(&[][..], |a| a.ids.as_slice()),
@@ -1058,7 +1112,11 @@ impl StyledSource for StackSource<'_> {
         let r = photocraft_geom::Rect::new(edge(shown.x0, false), edge(shown.y0, false), edge(shown.x1, true), edge(shown.y1, true));
         let to_unit = Homography::unit_to_quad(self.quad)?.inverse()?;
         let inside = Point::new(self.quad.iter().map(|p| p.x / 4.0).sum(), self.quad.iter().map(|p| p.y / 4.0).sum());
-        let mut d = self.doc.clone();
+        // The documents as the canvas draws them: under the view, the layers it hides stay out of the composite.
+        let viewed = |doc: &Document| self.view.and_then(|layer| photocraft_engine::select_extra_cmds::active_layer_only(doc, self.doc, layer));
+        let mut d = viewed(self.doc).unwrap_or_else(|| self.doc.clone());
+        let under = viewed(self.under);
+        let under = under.as_ref().unwrap_or(self.under);
         hide_ids(self.covering, &mut d.layers);
         for (id, image) in self.layers {
             let moved = resample(image, [1.0, 1.0], &to_unit, inside, PixelRect::new(r.x0, r.y0, r.x1, r.y1), self.nearest);
@@ -1072,7 +1130,7 @@ impl StyledSource for StackSource<'_> {
         let full = composite_at(&d, r, size, s)?;
         // Drawn over the document under the box, which holds the layers that stay: where that is
         // not opaque, only what the stack adds to it.
-        let out = if full.px.iter().all(|p| p[3] >= 1.0) { full } else { over_under(full, &composite_at(self.under, r, size, s)?) };
+        let out = if full.px.iter().all(|p| p[3] >= 1.0) { full } else { over_under(full, &composite_at(under, r, size, s)?) };
         Some(crate::transform_fx::image(&out))
     }
 }
@@ -1146,6 +1204,9 @@ pub(super) struct AbovePlan {
     pub(super) ids: Vec<LayerId>,
     up: Document,
     rect: photocraft_geom::Rect,
+    /// The layer View › Show Active Layer Only showed when the plan was made from what it draws ([`covers_of`]): the
+    /// moving texels take only the adjustments it draws (#9705).
+    view: Option<LayerId>,
 }
 
 impl AbovePlan {
@@ -1167,7 +1228,12 @@ impl AbovePlan {
             .filter(|l| l.visible)
             .fold(photocraft_geom::Rect::EMPTY, |r, l| r.union(&photocraft_compose::composite_bounds(l, canvas).unwrap_or(canvas)))
             .intersect(&canvas);
-        Self { ids, up, rect }
+        Self { ids, up, rect, view: None }
+    }
+
+    /// The plan made from `doc` as View › Show Active Layer Only draws it while it shows `view` ([`covers_of`]).
+    pub(super) fn in_view(self, view: Option<LayerId>) -> Self {
+        Self { view, ..self }
     }
 
     /// How many canvas pixels the covering composite spans.

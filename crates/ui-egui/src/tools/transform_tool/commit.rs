@@ -503,12 +503,18 @@ fn selected_layers_changed(st: &photocraft_engine::DocState, t: &FreeTransform, 
 /// reads the preview, so it never caches a revision with the old preview.
 pub fn follow_edits(app: &mut PhotocraftApp) {
     let authorize = super::preview_authorization(app);
+    let max_side = super::begin::texture_limit(app, app.ctx());
     let (Some(t), Some(pv)) = (&app.ui.transform, app.transform_preview.as_mut()) else { return };
     if !pv.ready() {
         return;
     }
     let Some(follow) = pv.follow.as_mut() else { return };
-    let Some(st) = app.session.active().filter(|st| st.doc.id == pv.doc.id && st.revision != follow.revision) else { return };
+    let Some(st) = app.session.active().filter(|st| st.doc.id == pv.doc.id && (st.revision != follow.revision || super::preview::view_of(st) != follow.view))
+    else {
+        return;
+    };
+    let view = super::preview::view_of(st);
+    let view_changed = view != follow.view;
     let ids = moving_layers(t);
     let mut pd = (*st.doc).clone();
     for id in &ids {
@@ -519,7 +525,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         }
     }
     if let (Some(a), Some(top)) = (pv.above.as_mut(), ids.last()) {
-        a.rebuild(&st.doc, *top);
+        a.rebuild(&super::preview::covers_of(st, &st.doc), *top);
         a.hide_in(&mut pd.layers);
     }
     // A clipping mask made or released while the box is open changes the group it previews with,
@@ -554,11 +560,70 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
         pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
     }
+    // View › Show Active Layer Only turned on or off under the box, or showing another layer: the adjustments over the
+    // moving layer that its texels take are the ones the view draws (#9705). Texels read bare take none. In Warp, the
+    // box's texels are kept for leaving it and Warp draws them with the unlinked masks applied
+    // (`keep_placed_masks_in_warp` in begin.rs): both are made again.
+    if view_changed
+        && bare.is_none()
+        && !pv.bare
+        && let Some((b, max_side)) = pv.clip.as_ref().map(super::clip::ClipPreview::frame)
+        && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Smart(_)))
+        && super::preview::adjusts(&st.doc, moving.id)
+    {
+        let mut doc = (*st.doc).clone();
+        if let Some(l) = doc.layer_mut(moving.id) {
+            l.content = moving.content.clone();
+        }
+        super::clip::show_with_ancestors(&mut doc, moving.id);
+        let warp_kept = if t.session.warp().is_some() { pv.other_texels.as_mut().filter(|o| !o.stored_warp) } else { None };
+        let area = warp_kept.as_ref().map_or(pv.texture_rect, |o| o.texture_rect).unwrap_or(b);
+        let how = super::preview::Texels { view, ..super::preview::Texels::flat(super::preview::Flat::box_phase(false, pv.styled.is_some())) };
+        let ((image, uv), _) = super::preview::moving_preview_image(&doc, moving.id, None, area, max_side, how);
+        let session = pv.session;
+        let mask = warp_kept.as_ref().and_then(|_| st.doc.layer(moving.id)).and_then(|l| crate::transform_fx::PlacedMask::all(l, st.doc.bounds()));
+        let masked = mask.map(|mask| {
+            let mut image = image.clone();
+            mask.clip_image(&mut image, uv, area);
+            image
+        });
+        let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
+        let box_texels = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), pixels);
+        match (warp_kept, masked) {
+            (Some(kept), Some(masked)) => {
+                kept.texture = box_texels;
+                let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(masked, uv);
+                pv.textures =
+                    craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-masked"), pixels);
+            }
+            _ => pv.textures = box_texels,
+        }
+    }
+    // The same for the pixels a selection lifted out of a pixel layer: read them again from the document, as the box
+    // read them when it opened (`prepare_layer`), with the adjustments the view draws now.
+    if view_changed
+        && pv.clip.is_none()
+        && pv.several.is_none()
+        && t.layers.is_empty()
+        && t.target.is_none()
+        && t.path.is_none()
+        && let Some(layer) = st.doc.layer(LayerId(t.layer)).filter(|l| !photocraft_engine::transform_cmds::moves_whole(l))
+        && let (Some(sel), Some(surf)) = (st.doc.selection.as_ref(), layer.surface())
+        && super::preview::adjusts(&st.doc, layer.id)
+        && let Ok((part, _)) = photocraft_engine::transform_cmds::split_selected(surf, sel)
+    {
+        let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &[layer.id]);
+        let how = super::preview::Texels { view, ..super::preview::Texels::flat(super::preview::Flat::box_phase(false, false)) };
+        let ((image, uv), _) = super::preview::moving_preview_image(&st.doc, layer.id, Some(&part), b, max_side, how);
+        let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
+        pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
+    }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
-    // again when an edit changed how they look.
+    // again when an edit changed how they look, or View › Show Active Layer Only changed which of them it draws.
     if let Some(sv) = pv.several.as_mut() {
         let authorize = pv.source_authorize.or(authorize);
-        let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || Several::shown(&st.doc, &sv.ids, &sv.lifted));
+        let shown = super::preview::covers_of(st, &st.doc);
+        let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || Several::shown(&shown, &sv.ids, &sv.lifted));
         if now.layers != sv.moving.layers {
             sv.moving = now;
             pv.textures = sv.render(&mut app.texture_serials);
@@ -570,6 +635,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         pv.opacity = if live.visible { live.opacity * live.fill_opacity } else { 0.0 };
     }
     follow.revision = st.revision;
+    follow.view = view;
     pv.doc = Arc::new(pd);
 }
 
