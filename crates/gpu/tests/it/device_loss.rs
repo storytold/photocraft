@@ -217,8 +217,13 @@ fn assert_recovery_after_invalid_encoder(encode_only: bool) {
     let _lock = GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some((adapter, device, queue)) = device() else { return };
     let mut comp = Compositor::try_new_with_format(&device, Compositor::preferred_acc_format(&adapter)).unwrap();
-    let mut d = doc();
-    d.layers[1].effects.items = vec![photocraft_doc::Effect::default_drop_shadow()];
+    // Keep the shape and its visible shadow inside one tile, with background clearance.
+    let mut d = Document::with_background("effect recovery", Size::new(64, 64), ColorMode::Rgb, SampleType::U8, Color::rgba(0.9, 0.9, 0.9, 1.0));
+    let mut shape = Surface::new(d.pixel_format());
+    shape.fill_rect(Rect::new(20, 20, 44, 44), &[0.8, 0.1, 0.1, 0.7]);
+    let mut layer = Layer::new("red", LayerContent::Raster(shape));
+    layer.effects.items.push(photocraft_doc::Effect::default_drop_shadow());
+    d.layers.push(layer);
     // Pipeline creation errors are not proof of missing hardware capabilities: check the
     // adapter and the features actually enabled on this device before allowing a skip.
     let required = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -266,6 +271,13 @@ fn assert_recovery_after_invalid_encoder(encode_only: bool) {
     let recovered = render_to_vec(&mut comp, &device, &queue, &d, d.bounds()).unwrap();
     let mut fresh = Compositor::try_new_with_format(&device, Compositor::preferred_acc_format(&adapter)).unwrap();
     let expected = render_to_vec(&mut fresh, &device, &queue, &d, d.bounds()).unwrap();
+    let mut without_shadow = d.clone();
+    without_shadow.layers[1].effects.items.clear();
+    let plain = render_to_vec(&mut fresh, &device, &queue, &without_shadow, without_shadow.bounds()).unwrap();
+    assert!(
+        expected.iter().zip(&plain).any(|(a, b)| a.iter().zip(b).any(|(a, b)| (a - b).abs() > 1.0 / 255.0)),
+        "the recovery fixture must visibly render its shadow"
+    );
     for (a, b) in recovered.iter().zip(expected.iter()) {
         for (a, b) in a.iter().zip(b.iter()) {
             assert!((a - b).abs() <= 1.0 / 255.0, "recovered cached pixels differ: {a} vs {b}");
