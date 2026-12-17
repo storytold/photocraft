@@ -100,7 +100,7 @@ jobs:
           fi
 
       - name: Install xwin and cargo-nextest
-        uses: step-security/taiki-e-install-action@76747d22a7567cc4438546a84f11bdf18e670ab8 # v2.87.32
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: xwin@${{ env.XWIN_VERSION }},cargo-nextest@0.9.150
 
@@ -230,7 +230,7 @@ jobs:
           fi
 
       - name: Install xwin
-        uses: step-security/taiki-e-install-action@76747d22a7567cc4438546a84f11bdf18e670ab8 # v2.87.32
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: xwin@${{ env.XWIN_VERSION }}
 
@@ -333,7 +333,7 @@ jobs:
         uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
 
       - name: Install cargo-nextest
-        uses: step-security/taiki-e-install-action@76747d22a7567cc4438546a84f11bdf18e670ab8 # v2.87.32
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.150
 
