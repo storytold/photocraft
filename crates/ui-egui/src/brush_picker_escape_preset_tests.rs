@@ -1,0 +1,86 @@
+//! #25070: Escape in the Brush Preset picker puts back a preset clicked while it was open, with its size and hardness,
+//! as it does the typed and dragged values; Enter keeps the click. The revert is a tool setting: no history step.
+
+use crate::app::framework::BuildApp as _;
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::state::Tool;
+
+/// The canvas picker open on a 13 px, 0 % hardness Soft Round brush.
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("tools.setBrush", json!({"preset": "Soft Round"})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 13, "hardness": 0.0}})).unwrap();
+    app.ui.tool = Tool::Brush;
+    app.sync_views();
+    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).with_context(app.ctx().clone()).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                return;
+            }
+            // The canvas shows the picker itself (`canvas_tool_menu::run`).
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    let c = h.state().last_canvas_rect.center();
+    crate::brush_picker::open(h.state_mut(), [c.x, c.y]);
+    h.run_steps(3);
+    h
+}
+
+/// Size, hardness and the current preset of the brush tool.
+fn brush(h: &Harness<'static, Box<PhotocraftApp>>) -> (f32, f32, Option<String>) {
+    let tools = &h.state().session.tools;
+    (tools.brush.size, tools.brush.hardness, tools.current_preset.clone())
+}
+
+const OPENED: (f32, f32) = (13.0, 0.0);
+
+#[test]
+fn escape_puts_back_a_clicked_preset_and_its_brush() {
+    let mut h = harness();
+    let steps = h.state().session.active().unwrap().history.past_len();
+    assert_eq!(brush(&h).2.as_deref(), Some("Soft Round"));
+    h.get_by_label_contains("Hard Round").click();
+    h.run_steps(3);
+    assert_eq!(brush(&h).2.as_deref(), Some("Hard Round"), "the click picks the preset");
+    assert_eq!(brush(&h).1, 1.0, "and brings its hardness");
+    assert!(h.state().ui.brush_picker.is_some(), "the picker stays open");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.brush_picker, None, "Escape closes the picker");
+    let (size, hardness, preset) = brush(&h);
+    assert_eq!((size, hardness), OPENED, "the brush is back");
+    assert_eq!(preset.as_deref(), Some("Soft Round"), "and so is its preset");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "no history step");
+}
+
+#[test]
+fn escape_without_a_pick_keeps_the_brush_the_picker_opened_with() {
+    let mut h = harness();
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let (size, hardness, preset) = brush(&h);
+    assert_eq!((size, hardness), OPENED);
+    assert_eq!(preset.as_deref(), Some("Soft Round"));
+}
+
+#[test]
+fn enter_keeps_a_clicked_preset() {
+    let mut h = harness();
+    h.get_by_label_contains("Hard Round").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.brush_picker, None, "Enter closes the picker");
+    assert_eq!(brush(&h).2.as_deref(), Some("Hard Round"), "and keeps the preset");
+    assert_eq!(brush(&h).1, 1.0);
+}

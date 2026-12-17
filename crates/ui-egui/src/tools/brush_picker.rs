@@ -201,6 +201,12 @@ fn commit_edits<T>(app: &mut PhotocraftApp, events: &EditEvents<T>, set: impl Fn
 /// of range (the picker stays open under it, #11817), the saved view and the picks. `keys` are every row's key in list
 /// order (a reorder pick is placed by them); `ui` words the alert's range.
 pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], out: BrushPresetPickerOutput<BrushKey>) {
+    if out.first_pick {
+        remember_before_pick(app, ui.ctx());
+    }
+    if let Some(preset) = &out.reverted_preset {
+        restore_before_pick(app, ui.ctx(), preset.as_ref());
+    }
     commit_edits(app, &out.diameter, |b, v| b.size = *v as f32);
     commit_edits(app, &out.hardness, |b, v| b.hardness = *v as f32);
     commit_edits(app, &out.tip, |b, v| {
@@ -224,6 +230,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], o
     if let Some(alert) = &out.out_of_range {
         crate::tools::option_cells::range_alert(app, ui, alert);
     }
+    // Text that is no number in Size or Hardness: the value stayed and the picker closed (#25073).
+    if let Some(alert) = &out.invalid_entry {
+        crate::tools::option_cells::invalid_entry_alert(app, ui, alert);
+    }
     if let Some(settings) = &out.settings {
         save(app, settings);
     }
@@ -233,6 +243,47 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], o
             other => run_picks(app, vec![other], keys),
         }
     }
+}
+
+/// The brush and the current preset as the open picker found them before the first preset was picked in it: what Escape
+/// puts back (#25070).
+#[derive(Clone, Default)]
+struct BeforePick {
+    brush: BrushSettings,
+    preset: Option<String>,
+}
+
+fn before_pick_id() -> egui::Id {
+    egui::Id::unique("photocraft.brush_picker.before_pick")
+}
+
+/// Notes the brush before the first pick of an opening, replacing the note of an earlier opening.
+fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
+    let tools = &app.session.tools;
+    let before = BeforePick { brush: (*tools.brush).clone(), preset: tools.current_preset.clone() };
+    ctx.data_mut(|data| data.insert_temp(before_pick_id(), before));
+}
+
+/// Escape after a pick: the brush and the current preset the picker opened with come back, `preset` being the preset
+/// the picker reports (the one it opened with). A tool setting, so no history step.
+fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Option<&BrushKey>) {
+    let Some(before) = ctx.data_mut(|data| data.remove_temp::<BeforePick>(before_pick_id())) else { return };
+    let named = match preset {
+        Some(BrushKey::Preset(name)) => Some(name.clone()),
+        _ => before.preset.clone(),
+    };
+    let known = named.as_ref().filter(|name| app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)));
+    let params = match known {
+        Some(name) => json!({ "preset": name }),
+        None => json!({ "reset": true }),
+    };
+    if let Err(e) = app.run("tools.setBrush", params) {
+        app.ui.status = e;
+        return;
+    }
+    // The preset brings its own values; the brush the user had goes over them.
+    let now = (*app.session.tools.brush).clone();
+    commit_keyed(app, &now, &before.brush, None);
 }
 
 /// The picker at the point `app.ui.brush_picker` holds (a right-click on the canvas), while it is open. A tool without
