@@ -9,6 +9,7 @@
 
 use photocraft_algo::content_aware::FillOptions;
 use photocraft_color::{BlendMode, ColorMode, SampleType};
+use photocraft_engine_core::RoleModel;
 use photocraft_geom::Rect;
 #[cfg(test)]
 use photocraft_geom::TILE_SIZE;
@@ -215,8 +216,8 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let history_doc;
     let source = match contents {
         // As the document takes the swatch: its gray profile's value in a Grayscale document (#11940, #17469).
-        "foreground" => color_source(s, swatch_in_doc(s, s.tools.foreground), 0),
-        "background" => color_source(s, swatch_in_doc(s, s.tools.background), 1),
+        "foreground" => color_source(s, swatch_in_doc(s, s.tools.foreground), 0, st.doc.mode),
+        "background" => color_source(s, swatch_in_doc(s, s.tools.background), 1, st.doc.mode),
         "color" => {
             let picked = color_param(CMD, p, "color", s.tools.foreground)?;
             // The picked inks are matched on the colour as picked; only the written value is converted.
@@ -224,7 +225,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             match cmyk_param(CMD, p, "colorCmyk")? {
                 Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
                 Some(_) => return Err(bad("`colorCmyk` requires an opaque color")),
-                None if p.get("color").is_none_or(Value::is_null) => color_source(s, rgba, 0),
+                None if p.get("color").is_none_or(Value::is_null) => color_source(s, rgba, 0, st.doc.mode),
                 None => match s.tools.matching_cmyk([picked[0], picked[1], picked[2]]) {
                     Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
                     _ => Source::Color(rgba),
@@ -344,18 +345,20 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
     // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11 (#17485).
     let source = match source {
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if inks && matches!(contents, "foreground" | "background" | "color") => {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } | Source::Lab { rgba: c, .. } if inks && matches!(contents, "foreground" | "background" | "color") => {
             Source::Color(multichannel_grey(s, c))
         }
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => match quick_mask_gray(s, p, c) {
-            Some(g) => Source::Color(g),
-            None => source,
-        },
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } | Source::Lab { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => {
+            match quick_mask_gray(s, p, c) {
+                Some(g) => Source::Color(g),
+                None => source,
+            }
+        }
         source => source,
     };
     // One colour fills as its nearest table entry, uniform over the area, with no dither.
     let source = match (&table, source) {
-        (Some(t), Source::Color(c) | Source::Cmyk { rgba: c, .. }) => Source::Color(table_color(t, c)),
+        (Some(t), Source::Color(c) | Source::Cmyk { rgba: c, .. } | Source::Lab { rgba: c, .. }) => Source::Color(table_color(t, c)),
         (_, source) => source,
     };
     if !area.is_empty() {
@@ -648,7 +651,14 @@ fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
-fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source<'static> {
+fn color_source(s: &Session, c: [f32; 4], role: usize, mode: ColorMode) -> Source<'static> {
+    // A colour picked as Lab in a Lab document is written as picked, not as its sRGB clip (#25356).
+    if mode == ColorMode::Lab
+        && c[3] >= 1.0
+        && let Some((RoleModel::Lab, lab)) = s.tools.picked_role_model(role)
+    {
+        return Source::Lab { rgba: c, lab };
+    }
     match s.tools.picked_role_cmyk(role) {
         Some(cmyk) if c[3] >= 1.0 => Source::Cmyk { rgba: c, cmyk },
         _ => Source::Color(c),
@@ -718,3 +728,7 @@ mod fill_quick_mask_gray_weights_tests;
 #[cfg(test)]
 #[path = "../fill_history_missing_layer_tests.rs"]
 mod fill_history_missing_layer_tests;
+
+#[cfg(test)]
+#[path = "fill_lab_out_of_srgb_tests.rs"]
+mod fill_lab_out_of_srgb_tests;

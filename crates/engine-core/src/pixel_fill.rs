@@ -205,6 +205,12 @@ pub enum Source<'a> {
         rgba: [f32; 4],
         cmyk: [f32; 4],
     },
+    /// An opaque colour that was picked as Lab: `rgba` is its sRGB stand-in (clipped to sRGB), `lab` the L (0..100),
+    /// a and b (-128..127) a Lab target gets as they are.
+    Lab {
+        rgba: [f32; 4],
+        lab: [f32; 3],
+    },
     /// Straight RGBA per pixel of `rect` (row-major).
     Pixels(Rect, Vec<[f32; 4]>),
     /// Another surface's pixels, as straight RGBA. [`blend_into`] reads them a tile at a time,
@@ -217,7 +223,7 @@ impl Source<'_> {
     pub fn at(&self, x: i32, y: i32) -> [f32; 4] {
         match self {
             Source::Color(c) => *c,
-            Source::Cmyk { rgba, .. } => *rgba,
+            Source::Cmyk { rgba, .. } | Source::Lab { rgba, .. } => *rgba,
             Source::Pixels(r, px) => {
                 if !r.contains(x, y) {
                     return [0.0; 4];
@@ -233,12 +239,18 @@ impl Source<'_> {
 /// `source`'s opaque colour as samples of `fmt` (alpha last, as in [`from_rgba_into`]), or `None`
 /// for a source that is not one colour. A CMYK pick keeps its inks in a CMYK target.
 pub fn encode_color(fmt: &photocraft_color::PixelFormat, source: &Source, enc: &mut [f32; 8]) -> Option<usize> {
-    let (rgba, cmyk) = match source {
-        Source::Color(c) if c[3] >= 1.0 => (*c, None),
-        Source::Cmyk { rgba, cmyk } => (*rgba, Some(*cmyk)),
+    let (rgba, cmyk, lab) = match source {
+        Source::Color(c) if c[3] >= 1.0 => (*c, None, None),
+        Source::Cmyk { rgba, cmyk } => (*rgba, Some(*cmyk), None),
+        Source::Lab { rgba, lab } => (*rgba, None, Some(*lab)),
         _ => return None,
     };
     let n = from_rgba_into(fmt, rgba, enc);
+    if let Some(l) = lab
+        && fmt.mode == photocraft_color::ColorMode::Lab
+    {
+        enc[..3].copy_from_slice(&[l[0] / 100.0, (l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0]);
+    }
     if let Some(k) = cmyk
         && fmt.mode == photocraft_color::ColorMode::Cmyk
     {
