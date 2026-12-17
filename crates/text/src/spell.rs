@@ -300,9 +300,10 @@ impl Dictionary {
         // User words arrive lowercased but in whatever normalisation form they were typed
         // or pasted in — composed, decomposed, or mixed. The set is the caller's, so it
         // cannot be normalised once at construction; compare canonically instead. The scan
-        // runs only for a non-ASCII word that missed the direct lookup, over a user
-        // dictionary that is normally a handful of words.
-        if user.contains(&*lower) || (!lower.is_ascii() && user.iter().any(|u| u.to_lowercase().nfc().eq(lower.chars()))) {
+        // runs only when a stored word is non-ASCII (a canonically equivalent form of an
+        // ASCII word, e.g. U+212A KELVIN SIGN for `k`, is non-ASCII even when the checked
+        // word is not), over a user dictionary that is normally a handful of words.
+        if user.contains(&*lower) || user.iter().any(|u| !u.is_ascii() && u.to_lowercase().nfc().eq(lower.chars())) {
             return true;
         }
         let Some(forms) = self.by_lower.get(&*lower) else {
@@ -691,6 +692,12 @@ mod tests {
         assert!(matches!(normalize(ascii), Cow::Borrowed(p) if std::ptr::eq(p, ascii)));
         assert!(matches!(lower_nfc(ascii), Cow::Borrowed(p) if std::ptr::eq(p, ascii)));
         assert_eq!(lower_nfc("Cafe"), "cafe");
+        // A user word in a canonically equivalent non-ASCII form still matches an
+        // ASCII checked word: U+212A KELVIN SIGN lowercases/NFCs to plain `k`, so
+        // the user-dictionary scan must not be skipped just because `lower` is ASCII.
+        let user: HashSet<String> = ["\u{212A}elvin".to_string()].into();
+        assert!(Dictionary::from_list("").check("kelvin", &user));
+        assert!(Dictionary::from_list("").check("Kelvin", &user));
         // Byte ranges still span the original decomposed token.
         let text = "a cafe\u{301}z b";
         assert_eq!(words(text), vec![(0, 1), (2, 9), (10, 11)]);
