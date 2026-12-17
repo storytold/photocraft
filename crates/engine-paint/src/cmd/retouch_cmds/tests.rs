@@ -638,11 +638,13 @@ fn protect_detail_sharpens_with_every_stamp_of_a_count_but_not_with_airbrush_rep
     // each has its own footprint, and a larger one must sharpen the ring only it covers (the
     // stamps after the first used to get no share at all). An airbrush click repeats the same
     // stamp, which adds nothing, so the measured click is kept.
-    let click = |set: &dyn Fn(&mut photocraft_paint::BrushSettings)| {
+    let click = |set: &dyn Fn(&mut photocraft_paint::BrushSettings), seed: u64| {
         let mut s = session(80, 40, 8, "rgb");
         paint_layer(&mut s, |x, _| if x < 40 { [96.0 / 255.0, 96.0 / 255.0, 96.0 / 255.0, 1.0] } else { [160.0 / 255.0, 160.0 / 255.0, 160.0 / 255.0, 1.0] });
         set(&mut s.tools.brush);
-        s.execute("paint.sharpen", json!({"points": [[40, 20]], "size": 40, "hardness": 100, "strength": 100})).unwrap();
+        // The stroke's seed comes from its params or first point, not the stored brush seed: pass
+        // the one the jitter case chose so the command paints the stamps it selected.
+        s.execute("paint.sharpen", json!({"points": [[40, 20]], "size": 40, "hardness": 100, "strength": 100, "seed": seed})).unwrap();
         // The whole image, row by row: a larger stamp's ring meets the step above and below the click.
         (0..40).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| (rgba(&s, x, y)[0] * 255.0).round() as i32).collect::<Vec<i32>>()
     };
@@ -676,27 +678,36 @@ fn protect_detail_sharpens_with_every_stamp_of_a_count_but_not_with_airbrush_rep
             dabs.len() == 4 && dabs[1..].iter().any(|d| d.radius > dabs[0].radius + 3.0)
         })
         .expect("a seed with a larger later stamp");
-    let one = click(&|b| {
-        jitter(b);
-        b.seed = seed;
-    });
-    let four = click(&|b| {
-        count(b);
-        b.seed = seed;
-    });
+    let one = click(
+        &|b| {
+            jitter(b);
+            b.seed = seed;
+        },
+        seed,
+    );
+    let four = click(
+        &|b| {
+            count(b);
+            b.seed = seed;
+        },
+        seed,
+    );
     let moved = |img: &[i32]| img.iter().enumerate().map(|(i, v)| (v - if i % 80 < 40 { 96 } else { 160 }).abs()).sum::<i32>();
     assert!(moved(&four) > moved(&one), "seed {seed}: Count 4 sharpens the ring its larger stamp adds ({} vs {})", moved(&four), moved(&one));
     assert!(four.iter().all(|v| (1..=254).contains(v)), "no black and white bands");
-    let plain = click(&|_| {});
-    let airbrush = click(&|b| b.build_up = true);
+    let plain = click(&|_| {}, 0);
+    let airbrush = click(&|b| b.build_up = true, 0);
     assert_eq!(airbrush, plain, "an airbrush click repeats its stamp, which adds nothing");
     // With size jitter the airbrush click's two dabs differ in size; the second still doesn't
     // sharpen what the first already did.
-    let airbrush_jitter = click(&|b| {
-        jitter(b);
-        b.seed = seed;
-        b.build_up = true;
-    });
+    let airbrush_jitter = click(
+        &|b| {
+            jitter(b);
+            b.seed = seed;
+            b.build_up = true;
+        },
+        seed,
+    );
     let centre = 20 * 80 + 39..=20 * 80 + 40;
     assert_eq!(airbrush_jitter[centre.clone()], one[centre], "a jittered airbrush repeat doesn't sharpen the centre again");
 }
@@ -4076,6 +4087,31 @@ fn art_history_brush_from_another_format_paints_as_a_full_conversion() {
             assert!(tiles < 6, "{src}-bit source, {change}, {pts:?}: converted {tiles} tiles, the whole source");
         }
     }
+}
+
+/// #23964: a retouching stroke's seed comes from its params or its first point — not from the
+/// base brush's stored seed, which made every stroke scatter identically. Deriving from the
+/// first point keeps a live preview (press point only) and its commit (every point) on one seed.
+#[test]
+fn stroke_brush_takes_its_seed_from_the_params_or_the_points() {
+    let base = BrushSettings::default();
+    let explicit = stroke_brush(&base, &json!({"seed": 42, "points": [[1, 2], [3, 4]]}));
+    assert_eq!(explicit.seed, 42, "an explicit seed wins");
+    let first = stroke_brush(&base, &json!({"points": [[10, 10, 1.0], [20, 10, 1.0]]}));
+    let again = stroke_brush(&base, &json!({"points": [[10, 10, 1.0], [20, 10, 1.0]]}));
+    assert_eq!(first.seed, again.seed, "the same points replay with the same seed");
+    let other = stroke_brush(&base, &json!({"points": [[10, 10, 1.0], [21, 10, 1.0]]}));
+    assert_eq!(first.seed, other.seed, "the seed comes from the first point: the live preview has only that one");
+    let elsewhere = stroke_brush(&base, &json!({"points": [[30, 40, 1.0], [20, 10, 1.0]]}));
+    assert_ne!(first.seed, elsewhere.seed, "a stroke starting elsewhere scatters differently");
+    // The live preview and the commit of one stroke use the same seed.
+    let live = stroke_brush(&base, &json!({"points": [[10, 10, 1.0]]}));
+    assert_eq!(live.seed, first.seed, "the press point alone gives the commit's seed");
+    assert_eq!(first.seed, photocraft_paint::rng::seed_from_bytes(json!([10.0, 10.0]).to_string().as_bytes()), "derived from the first point's position");
+    // Rows the parser skips (no numeric coordinates) must not change the seed: the command and
+    // the live preview derive it from the same first valid point (#24003 review).
+    let skipped = stroke_brush(&base, &json!({"points": [[null, 10], ["x", 10], [10, 10, 1.0], [20, 10, 1.0]]}));
+    assert_eq!(skipped.seed, first.seed, "an invalid leading row is skipped, as the parser skips it");
 }
 
 #[test]
