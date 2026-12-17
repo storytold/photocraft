@@ -43,6 +43,8 @@ struct KernSlot {
 pub(super) struct LineFrame {
     pub(super) index: usize,
     pub(super) last: bool,
+    /// Whether the paragraph's direction is right-to-left: its lines start at their right end.
+    pub(super) rtl: bool,
     /// The slot the area breaker gave this line.
     pub(super) slot: Option<Slot>,
     pub(super) baseline: f32,
@@ -457,10 +459,19 @@ impl Para<'_> {
     fn line_start(&self, f: &LineFrame, offset: f32, adv: f32, line_kern: f32) -> f32 {
         if !self.env.wraps {
             let span = self.env.path_range.unwrap_or(0.0);
-            let target = match self.ps.align {
-                TextAlign::Center | TextAlign::JustifyCenter => (span - adv - line_kern) / 2.0,
-                TextAlign::Right | TextAlign::JustifyRight => span - adv - line_kern,
-                _ => self.indent_start,
+            // A paragraph's first line starts the first-line indent in from its start edge, as on
+            // box lines: left-to-right, a left-aligned line moves right by all of it and a centred
+            // one by half; right-to-left, the start is the right end, so a right-aligned line
+            // moves left by all of it, a centred one by half, and a left-aligned one stays
+            // (#11111).
+            let first = if f.index == 0 { self.first_indent } else { 0.0 };
+            let target = match (self.ps.align, f.rtl) {
+                (TextAlign::Center | TextAlign::JustifyCenter, false) => (span + first - adv - line_kern) / 2.0,
+                (TextAlign::Center | TextAlign::JustifyCenter, true) => (span - first - adv - line_kern) / 2.0,
+                (TextAlign::Right | TextAlign::JustifyRight, false) => span - adv - line_kern,
+                (TextAlign::Right | TextAlign::JustifyRight, true) => span - first - adv - line_kern,
+                (_, false) => self.indent_start + first,
+                (_, true) => self.indent_start,
             };
             return target - offset;
         }
@@ -514,7 +525,7 @@ impl Para<'_> {
     }
 
     /// Where line `index` of `nlines` goes, advancing `flow` past it; `None` if a box clips it.
-    pub(super) fn frame_line(&self, line: &Line<'_>, index: usize, nlines: usize, slot: Option<Slot>, flow: &mut Flow) -> Option<LineFrame> {
+    pub(super) fn frame_line(&self, line: &Line<'_>, index: usize, nlines: usize, rtl: bool, slot: Option<Slot>, flow: &mut Flow) -> Option<LineFrame> {
         let env = self.env;
         let LineMetrics { ascent, descent, leading } = line_metrics(line, env.styles, &self.ps, env.k, self.first_style(), env.vertical);
         let (box_x, box_y, box_w, box_h) = env.box_rect;
@@ -542,7 +553,7 @@ impl Para<'_> {
             return None;
         }
         flow.prev_baseline = Some(baseline);
-        Some(LineFrame { index, last: index + 1 == nlines, slot, baseline, ascent, descent })
+        Some(LineFrame { index, last: index + 1 == nlines, rtl, slot, baseline, ascent, descent })
     }
 
     /// Appends one line's clusters, glyphs, decorations and `LineInfo` to `out`.

@@ -572,7 +572,8 @@ fn dropped_files_open_with_path_and_recent() {
             // through egui's whole-file `std::fs::read`.
             dropped(abs, Err("egui's reader must not be used".into())),
             // Unreadable and undecodable drops are errors; no path means no recent entry.
-            dropped("gone.psd", Err("permission denied".into())),
+            // They open in name order: "dropped" (no name), dropped.psd, rel.psd, unreadable.psd.
+            dropped("unreadable.psd", Err("permission denied".into())),
             dropped("rel.psd", Ok(b"x".to_vec())),
             dropped("", Ok(b"bad".to_vec())),
         ],
@@ -584,9 +585,10 @@ fn dropped_files_open_with_path_and_recent() {
     assert_eq!(app.session.documents()[1].path, None);
     assert_eq!(*app.ui.recent_files, vec![abs_s]);
     assert!(app.ui.status_error);
-    assert_eq!(open_error_messages(&app), ["Couldn't open gone.psd: couldn't read the file", "Couldn't open dropped: not an image"]);
+    // The alerts come in the order the files open, and the status shows the last.
+    assert_eq!(open_error_messages(&app), ["Couldn't open dropped: not an image", "Couldn't open unreadable.psd: couldn't read the file"]);
     assert!(app.ui.notices.is_empty(), "open failures use modal alerts, not corner notices");
-    assert_eq!(app.ui.status, "Couldn't open dropped: not an image");
+    assert_eq!(app.ui.status, "Couldn't open unreadable.psd: couldn't read the file");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1554,6 +1556,50 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
     assert_eq!(doc_names(&app), ["dropped.psd", "existing.psd", "f0.psd", "f1.psd", "f2.psd", "f3.psd", "late.psd"]);
 }
 
+/// #12806: files dropped together open in name order, not the order the OS lists them in.
+#[test]
+fn dropped_files_open_in_name_order() {
+    let ctx = egui::Context::default();
+    let pages = || ["page_10.png", "page_2.png", "Page_01.png", "page_03.png"].map(|name| dropped(name, Ok(b"x".to_vec()))).to_vec();
+    // On the window away from the tab strip: after the documents already there.
+    let (mut app, _) = app_with(Vec::new());
+    app.open_bytes("existing.psd", b"x").unwrap();
+    app.open_dropped(&ctx, pages(), DropTo::Window);
+    assert_eq!(doc_names(&app), ["existing.psd", "Page_01.png", "page_2.png", "page_03.png", "page_10.png"]);
+    assert!(app.jobs.batches.is_empty(), "nothing left opening");
+    // On the tab strip, before the first tab: in name order from that slot.
+    let mut app = app_with_canvas();
+    app.open_dropped(&ctx, pages(), DropTo::Slot(0));
+    assert_eq!(doc_names(&app), ["Page_01.png", "page_2.png", "page_03.png", "page_10.png", "canvas.psd"]);
+    assert!(app.jobs.batches.is_empty(), "a slot needs no set");
+}
+
+/// #12806: dropped files opening in the background are a set, like File › Open's: their tabs
+/// end up in name order however the opens finish.
+#[test]
+fn dropped_files_opening_in_the_background_keep_their_name_order() {
+    use crate::jobs_ui;
+    let ctx = egui::Context::default();
+    let (mut app, _) = app_with(Vec::new());
+    app.open_bytes("existing.psd", b"x").unwrap();
+    app.background_jobs = true;
+    let pages = ["page_10.png", "page_2.png", "page_1.png"].map(|name| dropped(name, Ok(b"x".to_vec()))).to_vec();
+    app.open_dropped(&ctx, pages, DropTo::Window);
+    let opening: Vec<_> = app.jobs.opens.iter().map(|o| (o.name.clone(), o.slot, o.order.map(|x| x.seq))).collect();
+    assert_eq!(opening, [("page_1.png".to_string(), None, Some(0)), ("page_2.png".to_string(), None, Some(1)), ("page_10.png".to_string(), None, Some(2))]);
+    assert_eq!(app.jobs.batches.len(), 1, "kept while its members are opening");
+    // They finish last, first, middle.
+    for seq in [2usize, 0, 1] {
+        let i = app.jobs.opens.iter().position(|o| o.order.is_some_and(|x| x.seq == seq)).unwrap();
+        let tab = app.jobs.opens.remove(i);
+        let index = app.session.add_document(Document::new(&tab.name, Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
+        let id = app.session.documents()[index].doc.id;
+        jobs_ui::finish_open_tab(&mut app, &tab, &json!({"document": index, "docId": id.0})).unwrap();
+    }
+    assert_eq!(doc_names(&app), ["existing.psd", "page_1.png", "page_2.png", "page_10.png"]);
+    assert!(app.jobs.batches.is_empty(), "forgotten once every member opened");
+}
+
 /// #4373: Save a Copy is recorded in an action, like Save and Save As, and played back as a copy:
 /// the document keeps its own file and unsaved changes.
 #[test]
@@ -1634,6 +1680,51 @@ fn export_as_is_recorded_and_replayed() {
     assert!(played.get("failed").is_none(), "{played}");
     assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 50, 30, Some(65))], "the played document, scaled as recorded");
     assert!(!app.dialog_open(), "no dialog on playback");
+}
+
+/// #19865: a Save a Copy step with Alpha Channels off, played in the window, leaves the Quick Mask and the alpha
+/// channels out of the copy as `file.saveACopy` does; without it the copy keeps them. The open document stays in
+/// Quick Mask either way.
+#[test]
+fn a_played_save_a_copy_with_alpha_channels_off_leaves_out_the_quick_mask() {
+    type Exported = Rc<RefCell<Vec<(String, bool, usize)>>>;
+    let exported: Exported = Rc::default();
+    let e = exported.clone();
+    let services = Services {
+        export: Some(Box::new(move |doc: &Document, path: &str, _s: &crate::ExportSettings| {
+            e.borrow_mut().push((path.to_string(), doc.quick_mask.is_some(), doc.channels.len()));
+            Ok((b"out".to_vec(), Vec::new()))
+        })),
+        write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.session.execute("select.saveSelection", json!({"name": "Alpha 1"})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let steps = [("/pics/off.psd", json!(false)), ("/pics/on.psd", json!(true)), ("/pics/default.psd", serde_json::Value::Null)];
+    for (path, alpha) in &steps {
+        let mut params = json!({"path": path});
+        if !alpha.is_null() {
+            params["alphaChannels"] = alpha.clone();
+        }
+        app.session
+            .actions_mut()
+            .list
+            .push(craft::automation::actions::Action::new(*path, vec![craft::automation::actions::ActionStep::new("file.saveACopy", params)]))
+            .unwrap();
+    }
+    for index in 0..steps.len() {
+        let played = app.run("actions.play", json!({"action": index})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+    }
+    assert_eq!(
+        *exported.borrow(),
+        [("/pics/off.psd".to_string(), false, 0), ("/pics/on.psd".to_string(), true, 1), ("/pics/default.psd".to_string(), true, 1)]
+    );
+    let st = app.session.active().unwrap();
+    assert!(st.doc.quick_mask.is_some() && st.doc.channels.len() == 1, "the open document keeps its Quick Mask and channel");
 }
 
 /// #4400: a new document saved under a name is listed in Open Recent (and on the Home screen),
@@ -2018,4 +2109,212 @@ fn synchronous_svg_place_displays_omitted_image_warning() {
     app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("omitted.svg".into(), svg.to_vec())));
     app.place_next_dropped(&egui::Context::default());
     assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.contains("embedded") && line.contains("omitted"))));
+}
+
+/// A PDF with one page per `(width, height)` in points, each painted black all over.
+fn painted_pdf(pages: &[(u32, u32)]) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    let mut object = |out: &mut Vec<u8>, n: usize, body: String| {
+        offsets.push((n, out.len()));
+        out.extend_from_slice(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes());
+    };
+    let n = pages.len();
+    object(&mut out, 1, "<< /Type /Catalog /Pages 2 0 R >>".into());
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + i)).collect();
+    object(&mut out, 2, format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")));
+    for (i, (w, h)) in pages.iter().enumerate() {
+        object(&mut out, 3 + i, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << >> /Contents {} 0 R >>", 3 + n + i));
+    }
+    for (i, (w, h)) in pages.iter().enumerate() {
+        let paint = format!("0 0 0 rg 0 0 {w} {h} re f");
+        object(&mut out, 3 + n + i, format!("<< /Length {} >>\nstream\n{paint}\nendstream", paint.len()));
+    }
+    offsets.sort();
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
+    for (_, at) in &offsets {
+        out.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
+    out
+}
+
+/// Width over height of what each smart object layer of the active document shows.
+fn smart_layer_aspects(app: &PhotocraftApp) -> Vec<f64> {
+    app.session
+        .active()
+        .unwrap()
+        .doc
+        .layers
+        .iter()
+        .filter_map(|l| match &l.content {
+            photocraft_doc::LayerContent::Smart(sm) => sm.cache.as_ref().map(|px| px.content_bounds()),
+            _ => None,
+        })
+        .map(|b| f64::from(b.x1 - b.x0) / f64::from(b.y1 - b.y0))
+        .collect()
+}
+
+/// Width over height of the contents each smart object layer of the active document holds, as Edit
+/// Contents or a new render of the layer reads them.
+fn smart_contents_aspects(app: &PhotocraftApp) -> Vec<f64> {
+    app.session
+        .active()
+        .unwrap()
+        .doc
+        .layers
+        .iter()
+        .filter_map(|l| match &l.content {
+            photocraft_doc::LayerContent::Smart(sm) => match &sm.source {
+                photocraft_doc::SmartSource::Embedded { file_name, bytes } => photocraft_engine::smart_cmds::decode_source(file_name, bytes).ok(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .map(|d| f64::from(d.size.width) / f64::from(d.size.height))
+        .collect()
+}
+
+/// #13136: a three-page PDF dropped on the canvas lands as three layers, one page each, placed one
+/// after another in Free Transform like files dropped together, instead of one layer holding every
+/// page side by side. Each keeps showing its own page once its transform is applied.
+#[test]
+fn a_multi_page_pdf_dropped_on_the_canvas_is_placed_page_by_page() {
+    let (mut app, _) = app_with(Vec::new());
+    app.run("file.new", json!({"width": 2000, "height": 2000, "depth": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let doc = app.session.active().unwrap().doc.id;
+    let layers = layer_count(&app);
+    // A wide page, a square one and a tall one.
+    let pdf = painted_pdf(&[(100, 60), (80, 80), (60, 100)]);
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("pres.pdf".into(), pdf)));
+    for placed in 1..=3 {
+        app.place_next_dropped(&ctx);
+        assert_eq!(layer_count(&app), layers + placed, "page {placed} is a layer of its own: {}", app.ui.status);
+        assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place), "page {placed} is in Free Transform");
+        crate::transform_tool::commit(&mut app);
+    }
+    app.place_next_dropped(&ctx);
+    assert_eq!(layer_count(&app), layers + 3, "three pages, three layers");
+    assert!(app.drop_places.is_empty());
+    let aspects = smart_layer_aspects(&app);
+    assert_eq!(aspects.len(), 3, "{aspects:?}");
+    assert_eq!(aspects.iter().filter(|a| **a > 1.3).count(), 1, "one wide page: {aspects:?}");
+    assert_eq!(aspects.iter().filter(|a| (**a - 1.0).abs() < 0.1).count(), 1, "one square page: {aspects:?}");
+    assert_eq!(aspects.iter().filter(|a| **a < 0.8).count(), 1, "one tall page: {aspects:?}");
+    let contents = smart_contents_aspects(&app);
+    assert!(contents.len() == 3 && contents.iter().all(|a| *a < 2.0), "each layer holds its own page, not all three side by side: {contents:?}");
+}
+
+/// A PDF of one page is placed as one layer, as before.
+#[test]
+fn a_one_page_pdf_dropped_on_the_canvas_is_placed_as_before() {
+    let (mut app, _) = app_with(Vec::new());
+    app.run("file.new", json!({"width": 2000, "height": 2000, "depth": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let doc = app.session.active().unwrap().doc.id;
+    let layers = layer_count(&app);
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("one.pdf".into(), painted_pdf(&[(80, 80)]))));
+    app.place_next_dropped(&ctx);
+    assert_eq!(layer_count(&app), layers + 1);
+    crate::transform_tool::commit(&mut app);
+    assert!(app.drop_places.is_empty(), "nothing more waits");
+}
+
+/// The pages a canvas drop places follow Preferences › File Handling's PDF page range and stop at
+/// the page limit.
+#[test]
+fn dropped_pdf_pages_follow_the_page_range_and_limit() {
+    assert_eq!(pdf_drop_range(3, 0, 0), (vec![1, 2, 3], 3), "every page by default");
+    assert_eq!(pdf_drop_range(5, 2, 4), (vec![2, 3, 4], 3));
+    assert_eq!(pdf_drop_range(5, 4, 0), (vec![4, 5], 2), "a range with no last page runs to the end");
+    assert_eq!(pdf_drop_range(3, 2, 9), (vec![2, 3], 2), "a last page past the end stops at the end");
+    assert!(pdf_drop_range(3, 5, 0).0.is_empty(), "a range past the end places nothing page by page");
+    assert_eq!(pdf_drop_range(3, 3, 1), (vec![3], 1), "a last page before the first is the first, as the importer reads it");
+    let (pages, in_range) = pdf_drop_range(40, 0, 0);
+    assert_eq!((pages.len(), in_range), (MAX_DROPPED_PDF_PAGES, 40));
+    assert!(pages.windows(2).all(|w| w[0] < w[1]), "in page order");
+}
+
+/// #13136: with Preferences › File Handling's page range on one page of a multi-page PDF, a canvas
+/// drop places that page alone, and its layer keeps showing that page once its transform is
+/// applied, not every page squeezed into the page's box.
+#[test]
+fn a_one_page_range_of_a_multi_page_pdf_dropped_on_the_canvas_keeps_that_page() {
+    let (mut app, _) = app_with(Vec::new());
+    app.run("file.new", json!({"width": 2000, "height": 2000, "depth": 8})).unwrap();
+    app.session.edit_prefs(|p| (p.file_handling.pdf_first_page, p.file_handling.pdf_last_page) = (2, 2));
+    let ctx = app.ctx().clone();
+    let doc = app.session.active().unwrap().doc.id;
+    let layers = layer_count(&app);
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("pres.pdf".into(), painted_pdf(&[(100, 60), (80, 80), (60, 100)]))));
+    app.place_next_dropped(&ctx);
+    assert_eq!(layer_count(&app), layers + 1, "{}", app.ui.status);
+    crate::transform_tool::commit(&mut app);
+    app.place_next_dropped(&ctx);
+    assert_eq!(layer_count(&app), layers + 1, "one page in range, one layer");
+    let contents = smart_contents_aspects(&app);
+    assert!(contents.len() == 1 && (contents[0] - 1.0).abs() < 0.1, "the layer holds square page 2 alone: {contents:?}");
+}
+
+/// #13136 splits only drops on the canvas: a multi-page PDF chosen with other files in File › Place
+/// Embedded's dialog is placed as one layer, as the dialog places a single file.
+#[test]
+fn a_multi_page_pdf_picked_in_place_embedded_is_one_layer() {
+    let (mut app, _) = app_with(Vec::new());
+    app.run("file.new", json!({"width": 2000, "height": 2000, "depth": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let doc = app.session.active().unwrap().doc.id;
+    let layers = layer_count(&app);
+    let pick = crate::file_open::DropPlace::Bytes("pres.pdf".into(), painted_pdf(&[(100, 60), (80, 80), (60, 100)]));
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::At { source: Box::new(pick), frame: None }));
+    app.place_next_dropped(&ctx);
+    assert_eq!(layer_count(&app), layers + 1, "{}", app.ui.status);
+    crate::transform_tool::commit(&mut app);
+    app.place_next_dropped(&ctx);
+    assert_eq!(layer_count(&app), layers + 1, "the picked PDF is one layer");
+    assert!(app.drop_places.is_empty());
+}
+
+/// A `.pdf` whose header does not start the file is read by the PDF importer all the same, so a
+/// canvas drop of it is placed page by page too.
+#[test]
+fn a_multi_page_pdf_whose_header_is_not_first_is_placed_page_by_page() {
+    let (mut app, _) = app_with(Vec::new());
+    app.run("file.new", json!({"width": 2000, "height": 2000, "depth": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let doc = app.session.active().unwrap().doc.id;
+    let layers = layer_count(&app);
+    let mut pdf = b"\n".to_vec();
+    pdf.extend(painted_pdf(&[(100, 60), (80, 80)]));
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("pres.pdf".into(), pdf)));
+    for placed in 1..=2 {
+        app.place_next_dropped(&ctx);
+        assert_eq!(layer_count(&app), layers + placed, "page {placed} is a layer of its own: {}", app.ui.status);
+        crate::transform_tool::commit(&mut app);
+    }
+    assert!(app.drop_places.is_empty());
+    let contents = smart_contents_aspects(&app);
+    assert!(contents.len() == 2 && contents.iter().all(|a| *a < 1.8), "each layer holds its own page: {contents:?}");
+}
+
+/// #13136: a page range saved with its last page before its first places the first page alone,
+/// as File › Open reads that range, and the layer keeps only that page.
+#[test]
+fn a_reversed_page_range_dropped_on_the_canvas_places_its_first_page() {
+    let (mut app, _) = app_with(Vec::new());
+    app.run("file.new", json!({"width": 2000, "height": 2000, "depth": 8})).unwrap();
+    app.session.edit_prefs(|p| (p.file_handling.pdf_first_page, p.file_handling.pdf_last_page) = (2, 1));
+    let ctx = app.ctx().clone();
+    let doc = app.session.active().unwrap().doc.id;
+    let layers = layer_count(&app);
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("pres.pdf".into(), painted_pdf(&[(100, 60), (80, 80), (60, 100)]))));
+    app.place_next_dropped(&ctx);
+    assert_eq!(layer_count(&app), layers + 1, "{}", app.ui.status);
+    crate::transform_tool::commit(&mut app);
+    app.place_next_dropped(&ctx);
+    assert_eq!(layer_count(&app), layers + 1, "one page in range, one layer");
+    let contents = smart_contents_aspects(&app);
+    assert!(contents.len() == 1 && (contents[0] - 1.0).abs() < 0.1, "the layer holds square page 2 alone: {contents:?}");
 }

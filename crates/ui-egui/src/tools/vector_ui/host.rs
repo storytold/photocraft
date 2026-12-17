@@ -87,7 +87,7 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
         if tool == Tool::Rectangle {
             options = options.constraints(super::shapes::constraints_of(o));
         }
-        state.shapes.options(options).snapping(SHAPE_SNAP).preview(true);
+        state.shapes.options(options).snapping(SHAPE_SNAP).box_pixels(crate::canvas::snap_ui::box_pixels(app)).preview(true);
         return Which::Shapes;
     }
     match tool {
@@ -138,6 +138,9 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
+        Which::Anchors(PathTool::DirectSelection) => {
+            Box::new(DirectSelectionPass { anchors: AnchorTool::new(PathTool::DirectSelection).draft(&mut state.pen) })
+        }
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
         Which::Freeform => {
@@ -154,6 +157,69 @@ struct PenPass<'a> {
     pen: &'a mut PenTool,
     /// The Pen took a press in this pass: drawing may have begun though `app.ui.pen` hears of it only at `drain`.
     pressed: bool,
+}
+
+/// Direct Selection for one pass: the framework's anchor tool, with the cursor it shows off the overlay's parts
+/// replaced by `cursor_policy::direct_selection_cursor` (#13220).
+struct DirectSelectionPass<'a> {
+    anchors: AnchorTool<'a>,
+}
+
+impl CanvasTool for DirectSelectionPass<'_> {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.anchors.each_pass(cx);
+    }
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.anchors.press(pointer, cx)
+    }
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.anchors.drag(pointer, cx);
+    }
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.anchors.release(pointer, cx);
+    }
+    fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.anchors.hover(pointer, cx);
+    }
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.anchors.cancel(reason, cx);
+    }
+    fn claims(&self) -> ToolClaims {
+        self.anchors.claims()
+    }
+    fn regions(&self) -> Vec<ToolRegion> {
+        self.anchors.regions()
+    }
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        self.anchors.key(key, cx)
+    }
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.anchors.paint(draw, cx);
+    }
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        crate::canvas::cursor_policy::direct_selection_cursor(cx.mods, cx.precise())
+    }
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        self.anchors.takes(button, mods)
+    }
+    fn autoscrolls(&self) -> bool {
+        self.anchors.autoscrolls()
+    }
+    fn autoscrolls_on_hover(&self) -> bool {
+        self.anchors.autoscrolls_on_hover()
+    }
+    fn view_only(&self) -> bool {
+        self.anchors.view_only()
+    }
+    fn takes_every_move(&self) -> bool {
+        self.anchors.takes_every_move()
+    }
+    fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
+        self.anchors.access(cx)
+    }
+    fn command_form(&self) -> ToolPath {
+        self.anchors.command_form()
+    }
 }
 
 /// #17301: the Pen's bare ↩ with nothing being drawn and the Work Path selected (after Esc ended the path) deselects
@@ -266,6 +332,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 super::shapes::finish_drag_pressed(app, state.shapes.kind(), &after, mods, state.press_mods);
             }
             ShapeDragEvent::Click { at, kind, .. } => {
+                // The press of a box tool is not snapped to the pixel grid (its drag grows outward instead): a click
+                // keeps the whole-pixel point the grid gave it.
+                let outward = crate::canvas::snap_ui::box_pixels(app) == craft::draw::geometry::shape::BoxPixels::Outward;
+                let at = if outward { at.round() } else { at };
                 super::shapes::click(app, kind, [at.x, at.y]);
             }
             _ => {}
@@ -304,7 +374,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 if app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
                     crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
-                crate::path_components::press(app, at, shift);
+                let on_selected = crate::path_components::press(app, at, shift);
+                state.path_selection.pressed_on_selected(on_selected);
                 if let Some(owner) = VectorOwner::capture(app) {
                     state.path_selection.owned_by(owner);
                 }

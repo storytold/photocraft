@@ -71,8 +71,9 @@ impl PrefsStore {
 }
 
 /// The preferences file format written by [`SavedPrefsExt::prefs_value`](crate::prefs::SavedPrefsExt::prefs_value). 2: Use Shift Key for Tool
-/// Switch stored as chosen (before, a stored `false` was the old default; see `load_prefs_json`).
-pub const PREFS_VERSION: u64 = 2;
+/// Switch stored as chosen (before, a stored `false` was the old default; see `load_prefs_json`). 3: Show Font Names
+/// in English stored as chosen (before, a stored `true` cannot be told from the old default).
+pub const PREFS_VERSION: u64 = 3;
 
 /// A saved preference [`SavedPrefsExt::load_prefs_json`](crate::prefs::SavedPrefsExt::load_prefs_json) couldn't read (a wrong type, an unknown
 /// choice) and left at its default.
